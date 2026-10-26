@@ -58,6 +58,28 @@ def test_saved_selection_reference_is_exact_including_relation_kind():
     select_root_relations(chart,[detail]);assert chart['evidence_relations']==['a']
 
 
+def test_same_saved_call_with_richer_metadata_is_drawn_once_per_clip():
+    sparse=dict(id='function:988',source_id='A',thread_id=1,name='Choreographer#doFrame 641508',
+        start_ms=5,end_ms=15,depth=0,parent_event_id=None)
+    rich=dict(sparse,refkind='thread_function_index',source_call_index=988,
+        original_start_ns=105_000_000,original_end_ns=115_000_000,source_line=16936,closed=True)
+    base=dict(view(),tracks=[dict(source_id='A',thread_id=1,kind='slice',events=[rich])])
+    prefix=dict(view(),tracks=[dict(source_id='A',thread_id=1,kind='slice',events=[sparse])])
+    before=deepcopy((base,prefix));combined=combine_saved_context(base,prefix)
+    events=combined['tracks'][0]['events']
+    assert events==[rich] and combined['event_count']==1
+    assert combine_saved_context(combined,prefix)==combined
+    assert combine_saved_context(prefix,base)['tracks'][0]['events']==[rich]
+    assert (base,prefix)==before
+    # The same call in a disjoint observed clip must remain separate; equal
+    # names/bounds with different call IDs or namespaces are different calls.
+    variants=[dict(sparse,start_ms=16,end_ms=18),dict(sparse,id='function:989'),
+        dict(sparse,refkind='sqlite_row_id',source_row_id=988)]
+    for event in variants:
+        other=dict(prefix,tracks=[dict(prefix['tracks'][0],events=[event])])
+        assert len(combine_saved_context(base,other)['tracks'][0]['events'])==2
+
+
 def test_saved_prefix_is_shifted_once_and_missing_prefix_is_not_fabricated():
     current=view();prefix=deepcopy(current)
     current['tracks'][0]['events'][0]['clip_windows']=[dict(start_ms=2,end_ms=8)]
@@ -101,6 +123,17 @@ def test_identity_roles_place_present_after_composition_and_keep_native_ranges()
     assert projected['tracks']==current['tracks'] and not projected['evidence_relations']
     assert project_window_preview(row,projected)==projected
     assert (row,current)==before
+
+
+def test_window_preview_carries_saved_platform_without_changing_tracks():
+    current=view()
+    for platform in ('aosp','guest','harmony'):
+        row=dict(window=dict(source_id='A',start_ms=100,end_ms=120),
+                 frame_decision=dict(frame_platform=platform))
+        before=deepcopy((row,current));projected=project_window_preview(row,current)
+        assert projected['frame_platform']==platform
+        assert projected['tracks']==current['tracks']
+        assert (row,current)==before
 
 
 def test_report_pipeline_keeps_saved_prefix_when_raw_window_exists():

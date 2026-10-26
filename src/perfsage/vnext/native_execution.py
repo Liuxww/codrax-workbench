@@ -39,7 +39,7 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
-                  parallel=True,can_admit=lambda:True,on_unit=None,stage_metrics=None,checkpoint_stream=False):
+                  parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False):
     from .case_scheduler import prepared_batches
     abort=Event();root=run/'native-unit-checkpoints';references=[]
     stage='fragment_inventory' if jobs and all(job['request'].get('planning_mode') for job in jobs) else 'native_unit'
@@ -76,6 +76,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             if on_unit is not None:
                 with timing.phase('checkpoint_replay',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                     on_unit(job,durable_outcome(_load_outcome(saved,cancelled=stopped)))
+            if on_checkpoint is not None:
+                with timing.phase('checkpoint_callback',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                    on_checkpoint(job,saved)
             if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
                         stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_unit_checkpoint',
@@ -176,6 +179,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         memory.mark("checkpoint_saved_result_retained")
         if on_unit is not None:
             on_unit(job,durable_outcome(_load_outcome(reference,cancelled=stopped) if checkpoint_stream else outcome))
+        if on_checkpoint is not None:
+            with timing.phase('checkpoint_callback',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                on_checkpoint(job,reference)
         return dict(working,reference=reference,committed=True,
                     stage_metric=dict(stage=stage,cache_hit=False,
                         cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
@@ -251,7 +257,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             slot_limit=lambda job:slot_limits[id(job)],
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
-            ready_bypass=tools is None and on_unit is None,
+            ready_bypass=tools is None and on_unit is None and on_checkpoint is None,
             ready=prefetch.ready if prefetch is not None else lambda job:True,
             retire=prefetch.release if prefetch is not None else lambda job:None))
         try:

@@ -1,5 +1,148 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-26 Runnable 同 CPU 占用资源投影
+
+`UnitQueryPort` 在原 `runnable_observations/1` 取证之外，为资源测量追加
+`runnable-contention/1` 和 `summary.runnable_same_cpu_running_ns`。沿用
+`explanation_min_duration_ms`（缺省 1ms）作为补查准入；低于阈值不补查。
+先复用已保存的 Runnable 片段和同 CPU 运行见证；原见证截断或连续切换能恢复 CPU 时，
+仅在相同半开区间内借用现有调度索引补查，最多检查 256 个候选线程并累计 256 条
+运行见证，片段仍限 64。
+保留取消检查、未知 CPU、未知调度、截断、原 Trace 完整性及耗时记录。
+Runnable 状态未填 CPU 时，仅从紧邻的 Running→Runnable 切换恢复最后观测 CPU；
+不采用唤醒者 CPU 或之后恢复运行的 CPU 代替，不能恢复的片段继续标为未知。
+
+按原始 TID 区分线程，同一线程的重叠区间取并集；不合并同名线程。
+最后观测 CPU 不是亲和性约束，同 CPU 占用不证明抢占责任，不能作为新增根因或可节省
+时间。原始根因、取证记录、分析预算、缓存版本与 ABI 不变。Python 仅投影新资源测量，
+仅完整样本参与既有 C++ 中位数；旧整帧其他线程 Running 改称“同期其他线程”。
+
+## 2026-10-26 启动任务执行完成与取证质量分离
+
+Task facade 的启动任务终态复用内核 `execution_status`：执行成功且无窗口/输入错误时，
+根因未解释、调度覆盖不足或原生启动计算 `status=PARTIAL` 不阻止任务标为 completed。
+原生分析状态、取证诊断、未知区间和根因准入不改，也不将不足证据晋升为已确认根因。
+真实执行 partial/failed、取消、错误列表和缺失执行状态仍按原约定处理；发布围栏、
+输入错误检查和租约取消复核保持不变。Python 只调整运行终态投影，不改 C++ 计算。
+
+## 2026-10-26 自动调度的统一对话
+
+`ConsoleChatGateway.POST /chat` 只接收message/history/profile_id/selected_job_id/
+attachment_ids/inquiry_context，当前输入经统一验证后由`ChatIntentRouter`复用既有意图
+规则选链。报告→轻量查询；明确深入→原隔离MCP；任务/来源/统计/导航→原助手计划。
+不增加分类LLM，不接受客户端mode/provider，不把MCP不可用转换为提交任务。
+平台计划的执行/确认规则、actor/CSRF和业务端点授权不变；路由本身不执行任务。
+
+同一会话可连续切换这些能力。旧会话读取不删除或迁移记录，客户端继续使用时保留
+报告锚点并采用现有40条有界历史；任务助手只接收末6条、每条4096字符投影。
+普通问答忽略遗留附件的原始取证意图，历史内容不授权本轮MCP；明确取证仍使用当前
+源授权和原预算。兼容旧API，界面移除模式选项及按模式隐藏附件/快捷入口的CSS。
+原根因证据归属、报告引用、统计投影与C++分析接口保持不变。
+
+## 2026-10-25 原根因事件归属与回答发布约束
+
+报告索引保留 `saved-cause-impact/1`，新增 `cause-event-bindings/1`：离线保存原结论
+已有打点的源、OS tid、纳秒起止。显式具名根因绑定该条；只指定VSYNC时绑定保存顺序
+中的原首因。存在typed function ref时先核对已保存native work函数身份，不能把索引当
+SQLite row id；无ID的旧打点仅以已保存同线程完整时间区间作唯一桥接，不按名称选事件。
+缺失、歧义、跨线程或未补建索引均不扩大取证。无根因打点时直接返回证据不足。
+
+HiTrace适配复用上游查询，SQLite递归CTE仅投影已绑定打点的同线程同步子树身份，
+最多32个原打点、48个返回事件，显式部分覆盖；这是事实身份投影，不新增分析决策。
+绑定后不将整帧路径/热点交给模型。查询数据库必须来自本轮已授权Trace的转换结果。
+
+`AgentEvidenceGate` 使用Pydantic校验最终 `{status,event_ids,notes}`，status为
+refined/insufficient/conflict；禁止自由正文、模型数值、新根因及额外字段。事件需通过
+来源、原窗口、根打点与父子链验证；原根因、名称、墙钟时间、证据路径和引用由服务端
+填入固定文案。原根因及影响/统计不变。实际映射冲突不能被隐藏为普通一致结果。
+原始JSON和未校验答案不流式发布。失败最多在既有4次模型调用中纠正一次，末轮禁工具，
+不新增取证、重试或工具预算。跨线程因果与未打点代码保持未知，不自动追查新机制。
+
+普通报告解释继续轻量路径；该约束仅用于已定位帧的深入调查。C++根因、ABI、缓存
+和发布原件保持不变；索引升级只替换派生产物并重封印，原报告/结果摘要不可改变。
+
+## 2026-10-25 HiTrace 追问事件树
+
+`AgentFrameScope.bind_hitrace_query` 将 `query_metrics.indicators` 中的
+`cold_launch_hitrace_calltree` 绑定为已选单帧 OS tid、原时钟半开窗的毫秒投影；
+模型提交的线程与窗口不决定调查范围。既有原根因、统计和引用保持不变。
+MCP适配复用上游算子，分配独立派生目录并内联本次txt产物；拒绝输出位置和iterate覆盖。
+产物最多读取256 KiB，返回8 KiB预览及已返回路径中上游self字段最大的6条记录，
+各名称/路径有字节限额。原目录真实路径校验、部分覆盖与截断显式返回；不开放文件工具。
+`hitrace_evidence` 表示同步事件的墙钟时间证据，不表示完整函数栈、CPU时间或新增根因。
+这是Python工具编排和MCP结果投影，无C++决策、ABI或缓存版本变化。
+
+## 2026-10-25 鸿蒙启动过程：阶段、早期初始化与首帧上报
+
+新增 `startup_evidence.harmony_process`（`harmony-startup-process/1`），由
+`native/unit_harmony_startup_phases.cpp` 在既有启动决策完成后生成。ScopePlanner
+继续拥有启动实例、桌面点击关联和用户窗口；新模块只借用 SourceLease 内只读事实，
+不改原始 scope、首因、响应耗时、首帧提交/Fence 指标、启动类型及既有比较统计。
+不新增 C ABI；源码/头文件制品哈希经既有实现身份隔离新缓存，旧结果仍可读。
+
+按源建立最多 512 条点位引用的紧凑索引：先扫描最多 2097152 条源函数寻找目标 PID
+首帧上报，再扫描最多 262144 条目标主线程函数；瞬时 marker 单独限额 2097152 条。
+上报扫描与应用阶段扫描分别记录覆盖，前者截断不阻止后者保留已证实阶段。
+无关 UI 线程不占目标点位容量；超限标记不完整，不能据此确认首帧上报或完整阶段。
+引用列为 `[tid, source_line, end_line, start_ns, end_ns]`，不保存借用指针。
+实例按 source、main tid、activation 及相邻启动界限约束；重叠/同激活实例不强选。
+早期点位包括 ClearEnvHook、SpawningHook、MainThread::Attach；原窗口外的早期
+工作或首帧报告必须有显式 fork/newtask 生命周期证明，未知进程出生不能用首条观测代替。
+点击前已执行的准备只保留上下文，不计入点击后总时长，不推断为预加载。
+
+首帧报告解析 `RSJankStats::ReportEventFirstFrame app pid <pid>` 的负载 PID，
+支持同步调用和已有瞬时点，不以 RS 上报线程 PID 代替目标。PID 必须完整匹配，
+同刻重复去重，不同时刻的多个候选返回 ambiguous。首帧报告是独立观测，
+`presentation_claim=false`；不存在则保持 not_observed，不把既有提交/Fence 改称上报。
+
+新过程窗口起点为显式窗口/已关联点击，否则为已确认应用侧工作；默认终点为唯一
+首帧上报，缺失/歧义时使用既有观察终点并标明 end_basis。显式窗口不扩张，阶段
+裁切后展示，窗外报告仅作上下文。阶段依次为进程准备初始化、Application/Ability
+加载、业务初始化、页面加载与首轮绘帧、首帧上报前后续区间；边界来自对应事件的
+start/end，WM 身份须为主线程精确 tid。边界缺失/倒置保留 phase_status 与未归属
+区间。phases 是半开互斥区间，含拉起前置和未归属时间，其 duration 之和等于
+过程窗口长度；边界零时长不与缺失混淆。末段不能直接称为物理送显等待。
+
+ABC/Instantiate/Evaluate/Build/Layout/Submission 作为最多 16 条独立嵌套工作事件，
+只记录裁切墙钟跨度，`additive_to_total=false`，不冒充 Running 或额外根因影响。
+全部阶段与时长计算在 C++；Python 只投影保存结果，沿用原报告模板，整段原根因
+不按比例分摊到新阶段。首帧上报测量不混入旧 first_frame 统计。
+
+2026-10-26 执行流程接入：C++ 输出 `startup-execution-flow/1`，复用已解析调用及 parent
+关系，最多选取 96 个启动相关同步调用、输出 193 个互斥片段；未知片段显式保留，
+截断通过 complete/covered_until_ns 表示。每阶段附 `scheduler_overlap/1` 的原始调度
+状态交集与未观测时间；覆盖不足或重叠不冒充完整结果，不新增根因影响。
+`root_intervals` 仅绑定现有 function_load 主因及其已保存 source_call_ids 的真实调用
+跨度，最多 4 个根因、各 16 个区间；整段影响量保持不变，不能视为阶段内影响量。
+Python 只转换单位、坐标、标签；阶段轴、流程轴、选择器及局部证据使用同一原生窗口，
+不再把整段根因摘要作为执行流程。旧保存结果无新字段时不补造原生结果。
+展示层次固定：启动阶段沿用响应／首帧／完成；执行流程使用原生进程初始化、
+Application/Ability 加载等过程区间。`startup-execution-flow/1` 的筛选调用片段保留为
+底层事实，不直接替代主图执行流程；详细调用仍从支撑证据时序查看。
+启动根因选择／详情／图例复用 `append_native_supplementary` 的已支持具名结论与
+身份去重规则：首因保持第一，补充结论按原生顺序追加。显示集合不替换原首因统计集合，
+整段估算影响不与首因累加；未保存逐事件定位的供给结论只展示上下文，不制造事件标记。
+补充记录中 supported 但共享标题仍为“原因待确认”的 Sleep 只展示为未定位线索，不升级为根因。
+启动供给细条复用丢帧 `project_supply_bands` 与 `saved-supply-band/1` 绘制，输入仅为
+已保存 `native_frame_work_facts.resource_context.frequency_supply`；缺失不补造频点。
+过程轴重基、阶段/流程局部缩放同步移动和裁切细条及未知段；整段影响量保留原值，
+被裁切片段明确标为原片段估算，不在 Python 或 JS 重新分摊内核影响。
+启动根因标记与丢帧共用具体事件块的编号彩色实线框，不绘制跨线程层级的时间范围大框。
+旧原生 `function:<Store index>` ID 仅用于同源同线程 `source_call_ids` 精确绑定，
+不当作 SQLite 行号或工作事实局部编号；歧义、未知命名空间及缺失事件保持未定位。
+每过程预付 640KiB/32KiB；镜像/合并的新字段单行上限 3072 节点/32KiB 字符串，
+扩展合并限额 2MiB/160KiB，仍受原共享 8MiB/256KiB 总额约束。
+
+新增输出、临时索引及收据副本预付现有共享 8MiB/256KiB 派生证据预算，未增加总额。
+每源索引和每条过程分别预付；不足时摘要记录 omitted/budget_limited。旧证据摘要
+retained 仍描述原 R13 元数据，新过程覆盖由其 harmony_process 子摘要描述。
+原 R13 未保留的鸿蒙行可保存过程专用 evidence，legacy_metadata_status=not_retained。
+归并使用原有唯一单元收集、源/启动/范围核验；含新过程时局部合并上限为 512KiB/
+64KiB（仍受共享总额约束），单行最多 640 节点/12KiB 字符；旧结果局部上限不变。
+保存/恢复/去重归并不重开源 Trace。取消与 source lease 生命周期沿用已有契约。
+
+验收分别记录生产 DLL 合成回归、真实 Trace、批量性能和现场验证；当前变更不部署。
+
 ## 2026-10-25 报告身份问答不走产品介绍
 
 AgentMCPTransport 和权限范围不变。LangChainRuntime 对单一显式 job ID/8位尾号的报告
@@ -622,6 +765,11 @@ Fence 窗口的独立 CompThread 阶段只有在当前选择为 `long_frame`，�
 C++ 预览在最终 `primary_conclusion`／`hypotheses` 确定后，按其已保存 `sleep_detail.blocker_thread_id` 和嵌套根因选择对应调查分段的实际唤醒路径。主结论即使原因未完全确认，仍可显示已记录的阻塞路径；次级只取实际发布且 supported 的解释，不取 validation 或其他 blocker_ranking 候选。路径只在同源、同调查段的已保存图中选择，以 source_lines 对应原 Store 唤醒；不按线程名称、近邻时间或所有唤醒连通图推断因果，不新增调查或改变原根因顺序。
 
 每个原生 `frame_trace_window`／窗口 `raw_trace_window` 保存 `preview_selection`：`schema=native-preview-selection/1`、`authoritative=true`、`source_id`、整数数组 `fixed_thread_ids`、`causal_thread_ids`、原关系 ID 数组 `relation_ids`。身份均受 source_id 限定，名单反映原显示预算内实际准入。main、RenderThread、已有真实合成／PresentFence／内容生产者及启动固定角色保持原准入；可选线程先由最终路径选择再物化其有界原始状态／调用。无对应路径时保固定线程、0唤醒关系，不重新扫描固定线程的全部 wake。
+
+2026-10-26 展示约束：Fence 报告投影透传已保存的 `frame_decision.frame_platform` 为缩略图
+`frame_platform`（缺失时取已选 representative.platform）；Android／卓易通的
+`fence_window_cohort` 缩略图不绘制宿主 `render_service` 轨道。仅前端展示过滤，
+原生准入名单、事实、根因与影响统计保留；鸿蒙和非 Fence 报告不应用该隐藏规则。
 
 窗口原始底图只读取该 source＋输入 row 所属实际长帧代表／明确 pipeline_parent_frame 的已选预览，不混另一窗口或前序短帧的图。短帧和附加帧前解释保持各自已选预览，组合层只能按同 source 的权威名单求并集。Python/JS 只执行该保存合同，不重新 BFS、按线程对截断或从无合同补图恢复被排除线程。旧保存图无此合同保持显式兼容。
 
@@ -4194,6 +4342,10 @@ Running/Runnable 的激活前缀。它们以 ipc 阶段（与 vsync_request 共�
 
 ## 2026-10-19 Fence 总览与最终帧页首条一致；IO 对象缺失计数
 
+2026-10-25 批次排序调整：`perfsage_problem_totals` 输出的总览问题顺序仅按去重后的
+影响帧数降序；帧数相同时保留问题首次出现顺序，不按累计影响时长打破平局。
+普通帧与 Fence 共用此统计排序；计数、占比、影响量及单帧首因选择规则保持不变。
+
 用户授权窗口 Fence 报告采用 overview_conclusion_basis=displayed_first_conclusion。
 先完成帧页补充、稳定影响排序、未知归并和五条截断，再读取最终 analysis_results[0]；
 保存紧凑 displayed_primary_problem，通过已有 C++ problem_totals 去重计数与累计影响。
@@ -4544,15 +4696,25 @@ FrameExperienceIndex 借用不可变 Store，在窗口组合点按源复用紧�
 DOWN 后 200ms 内 1–3 次 MOVE 且无 UP 分别归类。操作名称不参与证明，取消和半开区间
 保持；Python 仅规范化和展示。原生构建必须包含该实际生产源及 smoke，不接受回退代验。
 
-前序补充只针对选中的真实长帧，使用同源同线程最近 preceding doFrame，区分已覆盖区间
-与未覆盖 gap。未闭合前序标记保留 unchecked。额外 gap 通过同一事实查询和根因实现，
-图表上下文为 [previous.end,current.end)；只向 window.pre_frame_analysis / explanations
-追加，不把补充 finding 混入原帧计数、首因或空档贡献统计。共享预算与取消继续生效。
-按相关线程一次建立紧凑目录索引，避免对每窗口全帧扫描。
+2026-10-26 统一帧范围（取代连续后缀及独立帧前调查方案）：
+`WindowSubmissionIndex.pre_frame_scope` 在既有同源、同进程、同线程、四邻帧／1秒界限内
+找到本帧已观测工作的起点；该起点到 doFrame 结束是一个 ScopeDescriptor，先统一判断
+长帧，再通过原共享事实查询和根因引擎调查一次。保留 doFrame 身份用于精确流水线关联，
+不把工作拆成两个 finding，不分别保存或展示帧前／帧内结论，也不将两次调查的影响相加。
+新增范围后由共享规则自然决定第一根因及统计，旧规则的相对优先顺序保持；这是用户指定
+的范围和准入业务变化，旧保存结果不重解释，不重生成冻结基线。
 
-内核 scope／帧前补充路径遇到 std::bad_variant_access 时仍拒绝本次原生单元，
+准入的 accounted_duration_ns 为已观测 Running／Runnable／D／IO、明确阻塞调用覆盖的
+Sleep 片段及 doFrame 时长，单线程片段去重；未知和未归属 Sleep 不作为准入耗时。
+Sleep 不清空同一帧中已经观测到的工作；纯 Sleep 不制造长帧。分析范围是这些事实的真实
+包围区间，combined_duration_ns 记录墙钟跨度；两者语义分开，不能伪造连续忙碌。
+缺少前帧或局部调度缺口保留 incomplete 和 coverage_gaps，但已知工作超过阈值仍进入
+同一长帧分析；未闭合前序帧不据此扩展。不扩大查询预算，沿用共享取消和错误合同。
+Python 和报告只投影此单一结果，显示统一帧时长、分析范围及覆盖限制。
+
+内核共享 scope 路径遇到 std::bad_variant_access 时仍拒绝本次原生单元，
 只在内部错误中追加 flow/substage/source_index/tid/ordinal/purpose/observation_id，
-帧前组合点可附 window_row。原始异常 what 保留；不记录 Trace 内容、路径或函数名，
+窗口组合点可附 window_row。原始异常 what 保留；不记录 Trace 内容、路径或函数名，
 不增加报告字段，不把失败或部分输出发布为成功。取消、bad_alloc 和其他错误按原路径传播。
 诊断仅更新常量阶段标记，不新增事实查询、完整 JSON 或正常输出的统计／根因变化。
 
@@ -5117,8 +5279,11 @@ every evidence_events reference, including different ranks and ranges on one cal
 Source/thread/refkind plus the saved call ID define marker identity; an ambiguous
 legacy bare ID must not select multiple identity domains. Neither names nor time
 proximity identify a new event. Explicit saved cause intervals may restrict an
-already ID-bound call; an absent call remains an unlocated range overlay/legend,
-never another function slice. No analysis conclusion, root order or count changes.
+already ID-bound call; an absent call remains an unlocated legend entry,
+never another function slice. As of 2026-10-25, unlocated evidence_causes entries
+omit ranges and the renderer ignores legacy unlocated ranges; no dashed thread
+box or range badge is generated. Explicit range_only observations retain their
+solid scope boxes. No analysis conclusion, root order or count changes.
 
 Existing supported root-to-recorded-wake projection is shared to resolve per-rank
 evidence_relation_marks against original same-source/kind/thread/ID or source-line
@@ -5566,6 +5731,40 @@ POSIX 创建后立即 unlink 并设置 close-on-exec；Windows 使用不继承�
 
 ## LangChain 对话接入（2026-10-23）
 
+2026-10-25 追问分流：普通报告问答在服务内复用同一有界图和授权报告查询，不创建隔离
+子进程、不装配源 Trace 工具、不启动任何 MCP。依赖首次在线程冷加载，后续复用 Python
+导入缓存；不新增进程池或第二套问答规则。保留每工具会话校验、引用校验、读取预算、
+2 并发、600 秒、4 次模型/6 次工具预算、流式取消及最终工具记录。仅当前轮明确要求
+调用 MCP、解析源 Trace 或深入取证时，进入原隔离调查链；“详细解释报告”保持轻量。
+当前轮“不用 MCP/只看报告”优先，不因历史调用过 MCP 自动启动。原隔离资源限制仅适用
+深入调查及兼容 task 路径；普通报告工具仍在父服务执行原有受控只读查询，不加载外部工具。
+
+同日线程识别补强：深入调查的资源上下文提供 authorized_trace_sources，仅来自本轮
+trace_grants 已验证的文件，返回前逐数据集复核 raw_trace.read，不传 fingerprint。
+复用身份和摘要已核对的引用，不强制模型重复 get_trace_source。明确选中任务且本轮没有
+显式任务 ID/文件纠正时，在首次模型调用前查询该任务报告；显式不存在/歧义身份不回退。
+辨认候选源的应用/OS 线程属于元数据调查，允许先查多个候选，不要求先选单帧；性能调查
+仍须唯一源与原报告范围。适配器转换工具可选 lookup_thread_id，使用现成 Node SQLite
+只读查询 thread.tid 与 process 关联，并保留纳秒整数精度；不是采样指标或根因决策。
+失败不解释为空匹配，多源匹配不解释为唯一来源。原 6 工具/4 模型预算不增加。
+
+同日预算收尾与诊断：复用 LangChain ToolCallLimitMiddleware，额度扣除模型前的本地
+预取调用；并行批次超额部分不执行，只作为未执行工具消息交给模型。工具额度已用尽或
+即将进入第 4 次模型调用时，移除该次模型可见工具，要求仅汇总已返回事实与未确认项。
+内部图递归步数 20→28 只容纳新增中间件节点，不增加 6 次工具/4 次模型/600 秒限制，
+原底层硬限制仍保留。MCP 启动目录已取得完整指标清单，发现指标无需重复调用目录。
+tools_for_turn 保留调查主体的原始异常；SDK 清理包装/替换错误只作为因果链保留，不把
+真正的后台故障误当作取消。共享 exception_summary 仅记录有界类型、因果关系和代码帧，
+不记录异常原文、局部变量、工具参数、端点或凭据；stdio stderr 仍不进入模型/日志。
+
+同日引用收尾补强：“进一步取证/分析、深入取证、继续取证/分析”沿用已选报告的最近用户
+主题进行摘录排名，显式任务 ID 或应用纠正仍优先。每次模型输出分开收集，只发布最后
+一条答复，不把工具前的规划或已废弃草稿拼入最终正文。引用校验委托同一 ReportReferences，
+仅把显式 [n=1]/[ref:1] 写法规范化，仍须对应本轮已登记摘录，不猜测编号映射。
+最终答复引用无效且原 4 次模型额度仍有剩余时，通过原生 after_model 钩子至多纠正一次，
+不再调用报告/MCP工具；失败或已耗尽模型额度时继续拒绝未核验断言。原始模型输出先计费，
+引用纠正也占一次额度；内部图步数改为 36 仅容纳校验钩子，实际 4 模型/6 工具/600 秒不变。
+
 新增 GET /api/workbench/v1/agent/status、POST /agent/chat（NDJSON；stream=false兼容JSON）。
 mode=inquiry 默认只读；mode=task 显式增加原助手草稿委托，原始用户输入和原校验保留，
 结果强制 execution=confirm，Agent 内无任务执行器。内部Agent协议仍保留inquiry/task兼容；公开界面task/langchain会话隔离；前端只读分支不执行计划，不能把回复JSON当作操作。
@@ -5605,6 +5804,37 @@ SDK会话清理。SDK的Windows可选Job回退不作为本平台的退出保证�
 
 
 ### 2026-10-23：统一 CPU 调频域与供给反事实（业务规则变更）
+
+2026-10-25 供给输出规则补充（覆盖下述旧版仅跨阈值才输出的规则）：
+共享 C++ `running_supply_output_rule` 返回 0=证据不足/无正影响、1=影响排序、
+2=扣除估算影响后整帧低于丢帧阈值。规则 1 不设置 10%、1ms 或额外影响时长准入门槛；
+保持既有频率覆盖、源完整性、线程与机制约束。供给给满仍不能消除丢帧时，也把其正向
+估算影响与函数工作及其他已输出根因一起按影响时长稳定降序排列。规则 2 额外保证输出，
+显示条数上限不足时替换最后一个非必显项，保留影响顺序；不固定占第一位。
+
+供给分支不再因提前返回而丢弃独立函数负载，已有函数证据规则保留。原生 Finding/
+hypotheses 按上述顺序保存；`conclusion_order=impact_descending` 指示 Python 只按已保存
+影响投影，`supply_output_rule=impact_ranking|threshold_crossing` 与
+`impact_admission=supply_impact_ranking` 保存决定；供给 impact_threshold_ns 为 0。
+供给影响为估算，与限频/提频慢等来源不可相加。配对差异仍走既有 delta 准入，不能用
+绝对供给影响冒充版本差异。调查身份升为 48-supply-impact-ranking；旧结果不重写。
+
+2026-10-25 用户要求接入 perf MCP 的核簇算力系数。`CpuFrequencyDomains`
+另按整份 Trace 每个 CPU 的正频率最小/最大值分组，依最高频升序排列；最高簇系数
+为 1，向前依次乘 2/3，四舍五入到 4 位小数。此分组只用于算力估算，不能替代下面的
+调频域归属，不能跨簇传播限频点。每段 `compute_ratio = ratio * compute_scale`，
+Running 数值 ABI 使用 compute_ratio；已有明确硬件/正常参考频率继续优先，缺省仍用
+所属域 Trace 最高频。未知频率不缩短，非 Running 不缩短，整帧准入阈值保持不变。
+本次只接入核簇系数，不新增 perf MCP 的 SMT 猜测或固定折扣。
+
+`frequency_supply` 保持 schema `cpu-frequency-supply/1`，追加
+`compute_policy=perf-mcp-trace-cluster-scale/1`、`compute_scale_basis=heuristic_not_measured`、
+`compute_clusters`（CPU、观测频率范围和系数）、`compute_saved_ns`、`cluster_saved_ns`；
+原 `saved_ns` 和限频/提频慢分解继续只表示域内频率影响。
+`compute_saved_ns = saved_ns + cluster_saved_ns`（总量取整后守恒），核簇差距不能冒充提频慢。
+供给反事实投影保留这些依据，reference_policy 使用 compute_policy，估计不是硬件实测。
+旧 interval 缺少 compute_ratio 时按已保存 ratio 的域内口径读取，不重写历史结果。
+调查身份升为 47-perf-mcp-compute-coefficients，原生制品哈希同时隔离缓存；冻结基线不重生。
 
 `CpuFrequencyDomains` 在 SourceQueryGeneration 生命周期内借用只读频率数值行，一源一索引，
 不复制/序列化完整 Trace。域数量不设为二/三/四，CPU 编号不要求连续。显式来源元数据
@@ -6010,3 +6240,151 @@ Workbench 自动启用，直接调用尊重禁用；已启用 directory_map 保�
 显式旧适配器不改。只读表、IO-only 无工具准入、agent 预算与原生 apply 约定不变。
 本次不增加 ABI，不改变业务 schema、首因、统计、预算和缓存版本。验证及回退见
 ../oct23-residency-rollback-20261024.md。
+
+## 2026-10-25 VSYNC 帧定位与 MCP 交接
+
+这是 Python 报告发布、输入选择与受控工具编排职责，不新增 C++ 分析规则。
+`ResultReader.iter_source_headers()` 流式投影来源 ID、side、摘要/身份 key、文件名及
+`file_identity.kind`；不展开来源清单和分析证据。索引沿用 `codrax-report-query/1`，
+新增显式能力标记 `frame_identity=trace-vsync/1`，不改变分析结果 schema 或缓存身份。
+VSYNC 复用报告已有 `_frame_vsync` 的权威字段与优先级，不从函数/根因文字抽取编号。
+
+`read_report.filters` 增加整数 `vsync_id` 和精确 `application`；返回有界
+`observations`，包含原 observation/source/thread/side、原始半开纳秒窗和保存的来源身份。
+结构化身份独立于1600字符摘录截断，来源以 `(source_id,side)` 区分；同键身份冲突保持未知。
+旧索引的原查询继续兼容，缺少能力时返回 `index_upgrade_required`，只允许既有离线
+`scripts/build_report_query_indexes.py` 补建，不在追问内扫描大结果或重解析 Trace。
+
+`agent_frame_scope` 复用原任务解析器和应用选择器，明确 VSYNC 数字不作为任务尾号。
+单条匹配自动补齐线程、来源和窗口；重号返回候选，支持来源 ID、应用、side 和显式
+`[start,end) ns` 进一步筛选，不选第一条。普通帧问答仍走服务内轻量路径。
+深入取证在父进程先查已封存索引，再按保存来源身份从原任务/附件元数据中选择一个源，
+之后才调用原 `validate_manifest_entry` 并启动隔离 Agent/MCP；不先准备整个批次。
+内容 SHA256 与既有不可变文件身份区分 kind/key；后者不冒充内容摘要。
+不唯一或身份/窗口缺失时不启动 MCP；转换请求必须使用已绑定源路径。
+帧绑定且已配置 perf 时，本轮只启用其转换、芯片、指标目录及查询工具，排除无关
+filesystem MCP；原始 Trace 内容不进入模型上下文。
+原结论、排序、统计、六次工具/四次模型/600秒预算与取消清理约定保留。
+
+真实模型协议验证补充：收尾及引用纠正除清空工具列表外，必须通过模型绑定参数
+显式发送 `tool_choice=none`；无工具时框架不转发 ModelRequest.tool_choice 本身。
+原生工具调用轮及 DeepSeek DSML 控制前缀不作为用户正文流出，不解析或执行文本协议。
+仅有协议文本而无分析正文时返回 `agent_incomplete`，不绕过原公开信息与引用检查。
+
+## 2026-10-25 指定根因的代表帧取证
+
+Python 报告查询与工具编排复用已封存工件、`mechanism_label` 与已有根因标题身份，
+不重新判定根因或计算影响。发布索引增加 `cause_selection=saved-cause-impact/1`：
+原始首因及已保存 `native_frame_explanations` 分别留存原名、机制 ID、证据及影响时长；
+同一帧同一机制的重复表示只取最大已保存值，不求和、不改变原报告排序与统计。
+关联机制引用使用独立稳定摘录 ID，不混入帧记录或导致重复帧匹配。
+
+`read_report.filters.cause` 接受根因名称／机制或带明确名称的请求。明确 vsync/observation
+优先；未指定帧时，SQLite 在全部匹配帧中按该根因的已保存影响时长降序选一帧，
+不按帧总时长、Running 时长或首屏24条选取。同值依来源、side、起点、记录 ID 稳定选择。
+未量化保持未知；全部未量化、名称不唯一或元信息不足时先澄清，不猜测或跳到较小可用帧。
+旧索引仅通过原离线补建脚本升级，前台不扫描大 JSON 或原始 Trace。
+
+单说“进一步调查”不启用 MCP。明确根因或帧的深度分析可启用 MCP，不要求用户输入工具名。
+父进程先选择范围，再只授权所选源；状态消息先提示可指定 vsync ID，未指定即按上述默认执行。
+最终正文由服务端附上所选 vsync ID、Trace、source_id、side 和影响时长，明确只调查代表帧，
+不声称已经覆盖整个根因的全部帧。原始 Trace 留在本机、4轮模型/6次工具/600秒预算保留。
+
+2026-10-25 供给细条展示：`supply_preview_projection.project_supply_bands` 仅消费保存的
+`cpu-frequency-supply/1` 区间和最终支持的 `cpu_supply` 结论，在报告图中追加
+`saved-supply-band/1`。source/thread 必须匹配；同 CPU、参考频率与核簇系数且连续的
+Running 分段按至少 1 ms（长图按像素放大）聚合，保留时间加权频率、供给比例、频率范围和
+原始段数，不跨迁核、等待或缺失数据。未知 Running 单独标记；片段估算不替代保存的
+根因总影响。前端在状态轨道下显示 8px 细条，深色表示较大供给差距，悬停/点击查看依据。
+只变更 Python 展示 DTO 与前端，不查询 Trace、不重跑内核、不改变首因、排序、阈值、统计或缓存。
+
+同日原始事件引用修复：报告标记读取保存的 `trace_markers.source_function_ref`
+（`native-work-function-ref/1`）；其中 id 是线程内 Store 调用索引，通过已有
+source/thread/source_call_index 唯一索引绑定，不能当作 SQLite row id。独立 Buffer
+提交汇总只绑定同一 finding 的 `content-path-validation/1` 中同进程、线程、路径、半开
+提交范围内的 recorded producer；继承 source 必须有 containing_native_source 声明，
+并核对 refkind/SQLite row id。显式引用无效或有歧义时保持未定位，不按名字或时间猜测。
+保留原始调用轨道、根因排序/影响值和 causal_claim=false，不恢复无事件引用的虚线范围框。
+
+2026-10-25 OH 响应阶段：启动发生项沿原始同步调用祖先判定，原具名 HandleLaunchAbility
+保持优先；缺少该祖先时，同一具名 UIAbilityThread::HandleAbilityTransaction 内唯一
+OnStart 之后的 OnForeground 属于同一发生项，不重复争用桌面点击。不同原始调用、前台
+独立启动、多个 OnStart 或不完整祖先仍保留原歧义。事务的组件名只供发生项身份使用，
+不当作应用包名；包名仍使用原 HandleLaunchAbility／进程证据。桌面点击与响应终点门控
+不放宽，仍须原桌面事务→RS 消费→Fence 等待结束的完整证据，不按最近时间补值。
+
+2026-10-25 等效大核运行时长：`CpuFrequencyDomains::equivalent_running` 与 `supply`
+共享同一积分内核，逐 Running／跑核／频点计算 dt × 核簇系数 × min(1,频率/该域参考最高频)。
+完整覆盖时等效时长加供给影响等于原 Running。部分频点缺口与现有供给反事实一致：缺口
+不缩短，单独保存 equivalent_unknown_running_ns/status；完全无频率覆盖保持 null。
+全窗口 top20 线程使用原范围；Runnable 高负载前5线程只使用目标 Runnable 半开区间内
+的原 Running，不新增同核准入条件；原排序和根因准入/影响不变。仅生成紧凑数值，不复制
+频点序列；comparison_basic 不增加该积分。应用资源汇总与报告 cpu_load 消费保存的
+equivalent_running_ns（纳秒转毫秒），禁止用原 Running 冒充缺失的等效值。
+
+2026-10-25 非 Fence Android／卓易通丢帧：原生 scope planning 将普通 AOSP/guest
+jank_event_sync 的 ContentPathIndex 限定到已确认的应用 PID，只构建提交、回调及应用
+绘制索引，不构建 RS、Acquire、Commit、PresentFence 索引，不回查下游合成批次，因此
+不再追加这些 RS 上下文线程的状态／调用轨道。应用独立提交与自身 RenderThread 保留；
+pipeline_association=not_requested_application_frame 明确区分未请求与未观测。PID 缺失
+不回退到全源查询。缓存按 source/PID 隔离并使用现有 source residency 回收；Fence-gap、
+Fence-window 与 OH 原生分析保留原索引和取证路径。不是前端过滤；无新 ABI、持久缓存
+版本或根因准入规则，少掉的 Fence 关联数量是本次明确取消下游取证的业务变化。
+### 2026-10-26 启动任务无完成单元时的失败投影修复
+
+启动等待根因标记：Java Monitor 锁竞争绑定已保存的锁点 Store 调用 ID；旧结果仅有
+caller 与等待区间时，复用既有原生 ART 解码器核对保存的函数事实，再以其 ID 定位
+原始事件，不按渲染后的名称挑选调用。CPU 调度延迟和优先级不足仅标记该分析线程、
+该分析半开区间内已保存的 Runnable 段，范围外裁切，不标记其他线程或 Sleep。
+源、线程、调用身份不匹配或身份不唯一时仍保持未定位；不新增根因、改写影响统计或
+查询 Trace。仅修复报告投影，无新增跨语言接口、缓存版本或类关系。
+
+启动任务在内存保护或交付截止前没有提交任何单元时，原生空归约分支仍返回既有
+`execution_status=failed`，与 `startup_calculations.status=FAIL` 分别表示执行和启动状态。
+Python 沿用既有投影契约，保留 excluded_sources 中的原始失败原因及零完成计数，
+生成失败诊断报告，不把中止误报为状态冲突或成功。内存保护日志包含 USS、预算、
+触发阈值、系统可用内存及采样根进程；不提高内存预算、不改变根因或重试策略。
+这是既有字段的漏传修复，无新增跨语言接口、类关系或缓存版本。
+
+启动分析在最后一次查询与原生校验完成后、结果投影前释放查询会话及其索引缓存。
+ScopeEvidence 仍独立持有所需列缓冲区，SourceSet 继续拥有事实，补充证据和输出范围
+不变。普通帧与后续 RS 查询入口保留原会话生命周期；不提高原内存预算。
+
+### 2026-10-25 总览操作分布保留未匹配丢帧
+
+总览操作分布投影保存的 `operation_frame_inventory.unassigned_frame_observations`
+及 `operation_frame_observations.rows` 中明确 `operation_alignment.status=unmatched`
+的已检测丢帧，按已知应用、用例展示“未匹配到操作”，无操作序号。应用或用例
+未知时明确显示未知，不从候选操作借用身份；目标、基线均保留未匹配丢帧，缺侧保持
+未记录。复用 `perfsage_saved_operation_statistics` 对 source/thread/start/end
+相同的保存帧去重并累计整数计数，未知检测状态和正常帧不补为丢帧。
+仅增加报告展示，不改变原生帧归属、目标丢帧操作保留范围、操作详情或顶部检测账本；
+不以总数差值猜测未匹配数，不读取 Trace，不将基线已匹配但未准入的操作误标为未匹配。
+
+
+## 2026-10-26 原生结果镜像字段无损去重
+
+检查点增加 native-checkpoint-shared-fields/3，继续接受无 codec、v1 和 v2。保留既有
+receipt_payload_from_analysis 与可选 continuation_budget_from_receipt；nested_fields 为
+成对的绝对路径（目标、来源），只允许同一事实对象的 result 字段镜像，以及 wait_chain
+引用同对象 sleep_investigation。C++ 在完整逐类型逐值相等且至少512字节时省略镜像，
+保留来源字段，不裁剪事实、未知扩展、范围、预算或决策。按写入顺序的逆序恢复子树，
+每个镜像独立可变，保留大整数、有符号零、数组顺序及原生对象键顺序。
+
+所有路径只含字符串／非负整数；拒绝未知元数据、重复目标、跨对象引用、缺失来源、
+已存在目标及非法索引。文件大小、SHA256、身份和 UTF-8／JSON 校验优先级保持。
+ReductionInputStore 的完整、按字段和 receipt 归并视图都在消费前恢复相应子树；
+receipt 共享分析字段的重定位受原字段索引约束，不因压缩绕过重复冲突比较。
+
+Fence 归并的内部流传输可显式请求 result_subtree_codec=native-result-shared-subtrees/1。
+C++ 仅接受带受控 writer 的 Fence reduce，响应 native-stream-result/1 的校验头携带
+subtree_codec／subtree_aliases；Python 必须验证协议并在返回结果之前完整还原，旧库
+缺少该能力显式报错要求配套构建。Trace 的外部 findings 行流和其他模式不启用该传输。
+公开业务结果、最终 result.json／报告、根因名称和排序、统计和事实缓存版本不变。
+
+_execute_jobs 新增仅接收已提交引用的 on_checkpoint 窄回调；计算成功与可重用恢复均在
+原发布门禁提交后调用。run_rows 的 on_batch_checkpoint 复用该接口；工作台 Fence 任务
+保留原生检查点作为恢复权威，不再回读全量结果另写重复的旧窗口检查点。旧 on_batch
+和旧窗口列表检查点仍显式可读，需完整批次的外部调用者仍取得完整数据。引用回调失败
+不抹掉已提交检查点，恢复复验原身份后重放回调，不重新解析 Trace；取消、owner／lease
+门禁、慢操作不占全局 SQLite 写事务及失败清理合同保持。

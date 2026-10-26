@@ -7,6 +7,7 @@ from .vnext.native_preview_projection import preview_window
 from .analysis.results import _hypothesis_title
 from .vnext.native_supplementary_projection import append_native_supplementary
 import json
+from .startup_process_projection import process_stages,process_view
 
 
 def _scope_key(source, observation):
@@ -23,10 +24,16 @@ def _boundary(name):
 def _analysis_diagnostics(findings):
     """Expose saved admission outcomes; never promote an insufficient root."""
     from .vnext.report_conclusions import MAX_FRAME_CONCLUSIONS
-    candidates=[];seen=set();supported=False
+    candidates=[];unresolved=[];seen=set();supported=False
     for finding in findings:
         for hypothesis in [finding.get('primary_conclusion') or {}]+(finding.get('hypotheses') or []):
             supported|=hypothesis.get('status')=='supported'
+            if (hypothesis.get('status')=='supported' and _hypothesis_title(hypothesis)=='原因待确认'
+                    and hypothesis.get('mechanism')=='sleep_dependency'):
+                item=dict(title='Sleep 等待线索（原因待确认）',
+                          impact_duration_ns=hypothesis.get('impact_duration_ns'),
+                          reason='未记录具体依赖或阻塞根因，不能作为已确认根因')
+                if item not in unresolved:unresolved.append(item)
             if hypothesis.get('status')!='insufficient':continue
             key=(finding.get('observation_id'),hypothesis.get('mechanism'),hypothesis.get('function'))
             if key in seen:continue
@@ -38,7 +45,24 @@ def _analysis_diagnostics(findings):
                 impact_duration_ns=hypothesis.get('impact_duration_ns'),
                 impact_threshold_ns=hypothesis.get('impact_threshold_ns'),gaps=audit.get('gaps') or []))
     return dict(status='supported' if supported else 'insufficient' if findings else 'unavailable',
-        candidates=candidates)
+        candidates=candidates,unresolved=unresolved)
+
+
+def _cause_cost(finding,verdict,*,title=None,supplementary=False):
+    """Format one already-admitted verdict; preserve its whole-scope measure."""
+    detail=verdict.get('function_detail') or {}
+    name=verdict.get('function') or detail.get('name') or title or _hypothesis_title(verdict)
+    observation=(finding.get('scope_identity') or {}).get('observation') or {}
+    tid=verdict.get('thread_id',finding.get('thread_id'))
+    return dict(cause_id=verdict.get('id') or finding['observation_id']+(':'+str(verdict.get('mechanism')) if supplementary else ''),
+        title=title or _hypothesis_title(verdict),function_name=name,path=[name],
+        thread_id=tid,thread_name='主线程' if tid==observation.get('main_thread_id',observation.get('thread_id'))
+                    else verdict.get('thread_name') or (finding.get('thread_name') if tid==finding.get('thread_id') else None) or str(tid),
+        state=verdict.get('scheduler_state') or verdict.get('state') or '未确认',
+        duration_ms=verdict['impact_duration_ns']/1e6,impact_ms=verdict['impact_duration_ns']/1e6,
+        count=detail.get('calls','—'),intervals_us=[[finding['start_ns']/1000,finding['end_ns']/1000]],
+        wait_root_causes=[verdict],function_load_projection='exclusive_running/1' if verdict.get('mechanism')=='function_load' else None,
+        supplementary=supplementary,evidence_binding='scope_only' if verdict.get('mechanism')=='cpu_supply' else 'recorded_events')
 
 
 def _response_preview(view,endpoint):
@@ -83,33 +107,40 @@ def project(result):
         observation=row['observation']
         start=row['start_ns'];end=row['end_ns']
         owned=findings.get(_scope_key(row.get('source_id'),observation),[])
-        costs=[];supplements=[]
+        costs=[];display_costs=[];supplements=[]
         for finding in owned:
             primary=finding.get('primary_conclusion') or {}
             if primary.get('status')=='supported' and primary.get('impact_duration_ns') is not None:
-                detail=primary.get('function_detail') or {}
-                name=primary.get('function') or detail.get('name') or _hypothesis_title(primary)
-                costs.append(dict(cause_id=primary.get('id') or finding['observation_id'],
-                    title=_hypothesis_title(primary),function_name=name,path=[name],
-                    thread_name='主线程' if finding.get('thread_id')==observation.get('main_thread_id',observation.get('thread_id'))
-                        else finding.get('thread_name') or str(finding.get('thread_id')),
-                    state=primary.get('scheduler_state') or primary.get('state') or '未确认',
-                    duration_ms=primary['impact_duration_ns']/1e6,impact_ms=primary['impact_duration_ns']/1e6,
-                    count=detail.get('calls','—'),intervals_us=[[finding['start_ns']/1000,finding['end_ns']/1000]],
-                    wait_root_causes=[primary],function_load_projection='exclusive_running/1'))
+                cost=_cause_cost(finding,primary)
+                costs.append(cost);display_costs.append(cost)
             supplements.extend(finding.get('native_frame_explanations') or [])
             seed=([dict(root_cause_id=primary.get('root_cause_id') or primary.get('mechanism'),
                 root_cause=_hypothesis_title(primary),thread_id=finding.get('thread_id'))]
                 if primary.get('status')=='supported' else [])
-            supplements.extend(append_native_supplementary(seed,finding)[len(seed):])
+            secondary=append_native_supplementary(seed,finding)[len(seed):]
+            supplements.extend(secondary)
+            for item in secondary:
+                verdict=next((h for h in finding.get('hypotheses',[]) if h.get('status')=='supported' and
+                    (h.get('id')==item['native_decision_id'] if item.get('native_decision_id') else
+                     h.get('mechanism')==item.get('root_cause_id'))),None)
+                if verdict is not None and item.get('impact_duration_ns') is not None:
+                    display_costs.append(_cause_cost(finding,verdict,title=item['root_cause'],supplementary=True))
         stages=[dict(group='启动过程',stage=_boundary(stage['start_boundary'])+' → '+_boundary(stage['end_boundary']),
             start_us=stage['start_ns']/1000,end_us=stage['end_ns']/1000,
             duration_ms=stage['duration_ns']/1e6,causes=[],render_work=[])
             for stage in row['stages'] if 'start_ns' in stage and 'end_ns' in stage]
+        native_process_stages=process_stages(row)
+        if native_process_stages is not None:stages=native_process_stages
+        process=(row.get('startup_evidence') or {}).get('harmony_process') or {}
+        ranges={p['id']:p['intervals'] for p in process.get('root_intervals',[])}
+        for rank,cost in enumerate(display_costs,1):
+            cost['rank']=rank
+            recorded=ranges.get(cost.get('cause_id'))
+            if recorded:cost['intervals_us']=[(a/1000,b/1000) for a,b in recorded]
         if costs:
             stages.append(dict(group='启动过程',stage='启动区间整体取证（未按阶段分摊）',
                 start_us=start/1000,end_us=end/1000,duration_ms=(end-start)/1e6,
-                causes=costs,render_work=[]))
+                causes=costs,render_work=[],evidence_only=True))
         endpoint=row.get('first_frame_endpoint') or {}
         first=endpoint.get('timestamp_ns') if endpoint.get('status')=='observed' else None
         durations={key:value/1e6 for key,value in (row.get('report_measurements') or {}).items()}
@@ -123,8 +154,20 @@ def project(result):
         for finding in owned:
             if not finding.get('frame_trace_window'):continue
             raw=preview_window(finding['frame_trace_window'])
-            marked=_marked_frame_trace_window(dict(finding,result=dict(finding,frame_trace_window=raw)),
+            context=dict(finding,result=dict(finding,frame_trace_window=raw))
+            marked=_marked_frame_trace_window(context,
                 finding.get('primary_conclusion') or {})
+            from .vnext.native_preview_projection import mark_raw_preview
+            causes=[dict(root_cause=c['title'],state_hypothesis=c['wait_root_causes'][0],rank=c['rank'],
+                         root_cause_id=c['wait_root_causes'][0].get('mechanism'),status='supported',
+                         impact_duration_ns=c['wait_root_causes'][0].get('impact_duration_ns'))
+                    for c in display_costs if c['wait_root_causes'][0] in
+                    [finding.get('primary_conclusion')]+list(finding.get('hypotheses') or [])]
+            marked=mark_raw_preview(marked or raw,context,finding.get('primary_conclusion') or {},causes)
+            from .vnext.supply_preview_projection import project_supply_bands
+            marked=project_supply_bands(marked,finding,causes)
+            if marked.get('supply_bands'):
+                marked=dict(marked,supply_bands=[dict(b,impact_scope='whole_startup') for b in marked['supply_bands']])
             views.append(marked or dict(raw,evidence_events=[],evidence_relations=[]))
         if len(views)>1:raise ValueError('startup report requires a composed native preview')
         view=_response_preview(views[0],observation.get('response_endpoint')) if views else None
@@ -136,8 +179,11 @@ def project(result):
                 focus_regions=[dict(label=cost['title'],start_ms=(min(a for a,b in cost['intervals_us'])*1000-start)/1e6,
                     end_ms=(max(b for a,b in cost['intervals_us'])*1000-start)/1e6,
                     duration_ms=cost['duration_ms'],impact_ms=cost['impact_ms'],
-                    evidence_events=view.get('evidence_events') or [],
-                    evidence_relations=view.get('evidence_relations') or []) for cost in costs])
+                    rank=cost['rank'],evidence_binding=cost['evidence_binding'],
+                    ranges=[dict(start_ms=(a*1000-start)/1e6,end_ms=(b*1000-start)/1e6) for a,b in cost['intervals_us']],
+                    evidence_events=[m for m in view.get('evidence_events',[]) if m.get('label')==cost['title']],
+                    evidence_relations=[] if cost['supplementary'] else view.get('evidence_relations') or []) for cost in display_costs])
+            view=process_view(row,view)
         converted=dict(row,trace_id=observation.get('trace_id') or row.get('source_id'),
             trace_path=observation.get('trace_path',''),platform=row.get('startup_platform') or 'aosp',
             process_id=observation.get('main_thread_id',observation.get('thread_id')),
@@ -150,7 +196,7 @@ def project(result):
                 first_frame=endpoint.get('kind') if first is not None else 'not_observed',
                 complete=row.get('completion_evidence','not_observed')),
             flow_analysis=dict(stages=stages,completion_observed='content' in durations),
-            startup_causes=costs,supplementary_explanations=supplements,trace_view=view,
+            startup_causes=costs,startup_display_causes=display_costs,supplementary_explanations=supplements,trace_view=view,
             analysis_diagnostics=_analysis_diagnostics(owned),
             slices=[],execution_tracks=[],startup_comparison=dict(status=row.get('comparison_status','unpaired')))
         converted.pop('optimization_proposals',None)

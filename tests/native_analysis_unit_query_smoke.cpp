@@ -91,6 +91,51 @@ void test_runnable_origins_and_same_cpu_witnesses() {
     request.ranges={{10,0,198}};const auto capped=limited_query->query(request);
     const auto& cap=capped->metadata.at("runnable_observations");
     assert(cap.at("episodes").items().size()==64&&std::get<bool>(cap.at("truncated").data));
+
+    // Small waits retain the original witnesses without an additional query.
+    assert(result->metadata.at("resource_measurements").at("runnable_contention").at("status").text()=="below_threshold");
+    auto busy=std::make_shared<facts::Store>();busy->names[10]="target";
+    busy->states[10]={{0,2000000,1,2,0,2},{2000000,3000000,2,3,0,1}};
+    for(I i=0;i<21;++i) {
+        busy->names[100+i]="other-cpu";
+        busy->states[100+i]={{0,2000000,3,4,i+1,1}};
+    }
+    busy->names[200]="same-cpu";
+    busy->states[200]={{1500000,2000000,5,6,0,1}};
+    SourceSet busy_sources;auto busy_entry=source;busy_entry.owner=busy;busy_entry.store=busy.get();
+    busy_sources.entries.push_back(busy_entry);
+    auto busy_query=make_scope_queries(busy_sources,policy,budget,control);
+    request.profile="all";request.ranges={{10,0,3000000}};
+    const auto busy_result=busy_query->query(request);
+    const auto& resource=busy_result->metadata.at("resource_measurements");
+    assert(resource.at("runnable_contention").at("evidence_source").text()=="supplemented");
+    assert(!std::get<bool>(resource.at("runnable_contention").at("causal_claim").data));
+    assert(resource.at("summary").at("runnable_same_cpu_running_ns").at("same-cpu (TID 200)").integer()==500000);
+    assert(resource.at("runnable_contention").at("occupant_count").integer()==1);
+    auto simple=std::make_shared<facts::Store>(*busy);
+    for(I i=0;i<21;++i)simple->states.erase(100+i);
+    SourceSet simple_sources;auto simple_entry=source;simple_entry.owner=simple;simple_entry.store=simple.get();
+    simple_sources.entries.push_back(simple_entry);
+    auto simple_query=make_scope_queries(simple_sources,policy,budget,control);
+    const auto reused=simple_query->query(request);
+    assert(reused->metadata.at("resource_measurements").at("runnable_contention").at("evidence_source").text()=="reused");
+    assert(reused->metadata.at("resource_measurements").at("summary").at("runnable_same_cpu_running_ns").at("same-cpu (TID 200)").integer()==500000);
+    auto switched=std::make_shared<facts::Store>(*simple);
+    switched->states[10]={{0,1000000,1,2,0,1},{1000000,2000000,2,3,-1,2},{2000000,3000000,3,4,0,1}};
+    SourceSet switched_sources;auto switched_entry=source;switched_entry.owner=switched;switched_entry.store=switched.get();
+    switched_sources.entries.push_back(switched_entry);
+    auto switched_query=make_scope_queries(switched_sources,policy,budget,control);
+    const auto recovered=switched_query->query(request);
+    assert(recovered->metadata.at("runnable_observations").at("episodes").items().front().at("last_cpu").null());
+    assert(recovered->metadata.at("resource_measurements").at("runnable_contention").at("recovered_last_cpu_episodes").integer()==1);
+    assert(recovered->metadata.at("resource_measurements").at("summary").at("runnable_same_cpu_running_ns").at("same-cpu (TID 200)").integer()==500000);
+    request.ranges={{10,2000000,3000000}};
+    const auto no_wait=busy_query->query(request);
+    assert(no_wait->metadata.at("resource_measurements").at("runnable_contention").at("status").text()=="below_threshold");
+    // Cancellation is still checked before querying or reusing evidence.
+    cancelled=1;bool stopped=false;
+    try{(void)busy_query->query(request);}catch(const std::runtime_error&){stopped=true;}
+    assert(stopped);cancelled=0;
 }
 void test_complete_drawing_directory_is_independent_of_preview_cap() {
     using namespace perfsage::facts;

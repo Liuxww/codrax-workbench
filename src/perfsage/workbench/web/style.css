@@ -100,9 +100,6 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{top:auto;botto
 #assistant-attachments{order:-1}
 #assistant-panel[data-empty=false] .assistant-shortcuts{display:none}
 #assistant-panel[data-empty=true] .assistant-heading{display:flex}
-.assistant-provider-label{display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap}
-.assistant-provider-label select{width:auto;margin:0;padding:5px 8px;font-size:12px}
-#assistant-panel[data-provider=langchain] .assistant-shortcuts,#assistant-panel[data-provider=langchain] #assistant-attachments{display:none}
 @media(max-width:700px){.chat-main .assistant-heading{flex-wrap:wrap;gap:8px}}
 #assistant-panel[data-empty=true] .assistant-messages{flex:0 0 auto;margin-top:auto;padding:0 24px;overflow:visible}
 #assistant-panel[data-empty=true] .chat-welcome{margin:0!important}

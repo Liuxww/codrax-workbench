@@ -27,10 +27,14 @@ class ReportReferences:
         return dict(result,excerpts=excerpts)
 
     def finish(self,reply):
+        # Normalize explicit citation syntax only; the number must still resolve
+        # to an excerpt actually retrieved in this turn. Never guess a replacement.
+        reply=re.sub(r'\[\s*(?:n\s*=|ref(?:erence)?\s*[:=])\s*(\d+)\s*\]',
+                     lambda match:'[%d]'%int(match.group(1)),reply,flags=re.I)
         cited={int(ref) for ref in re.findall(r'\[(\d+)\]',reply)}
         allowed={source['reference'] for source in self.sources.values()}
         if self.jobs and (cited-allowed or not cited and not re.search(r'未提供|没有提供|无法|不足|未记录|未知|请.*(?:明确|确认|指定)',reply)):
-            raise WorkbenchError('invalid_report_citation',503,message='回答未提供有效报告引用，请缩小问题后重试。')
+            raise WorkbenchError('invalid_report_citation',503,message='部分引用无法对应本轮已核验的报告证据，暂不能发布该结论。')
         if len(cited)>24:raise WorkbenchError('agent_budget_exceeded',429)
         result=dict(provider='langchain',reply=reply)
         if self.jobs:

@@ -28,6 +28,16 @@ HEARTBEAT_RETRY_SECONDS=1
 LOG=logging.getLogger(__name__)
 
 
+def _terminal_status(result,kind):
+    """Task completion follows execution, not startup explanation coverage."""
+    terminal=str(result.get('status','completed')).lower()
+    if (kind=='startup' and terminal=='partial' and not result.get('errors') and
+            str(result.get('execution_status','')).lower() in ('succeeded','completed','pass')):
+        terminal='completed'
+    return ('cancelled' if terminal=='cancelled' else 'failed' if terminal in ('failed','fail')
+            else 'partial' if terminal=='partial' else 'completed')
+
+
 class EngineChangedError(ValueError):
     """Stable classification for a frozen task that cannot reuse checkpoints."""
     code='analysis_engine_changed'
@@ -330,6 +340,12 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             atomic_text(checkpoint,json.dumps(list(by_row.values()),ensure_ascii=False,allow_nan=False))
             completed_sources.add(path)
             append_event(run,stage='windows',finished=len(completed_sources),total=len(request['sources']),unit='traces')
+    def commit_native(path,reference):
+        # The full source result is already atomically committed and verified by
+        # the native checkpoint owner. Recovery reuses that same frozen receipt.
+        with publication_guard():
+            completed_sources.add(path)
+            append_event(run,stage='windows',finished=len(completed_sources),total=len(request['sources']),unit='traces')
     @contextmanager
     def publication_guard():
         # Owner transitions share this per-task gate. Slow publication never
@@ -399,11 +415,10 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
                     workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
                     resume=resume,completed_batches=completed,completed_records=completed_records,
-                    on_batch=commit if request['kind']=='fence-gap' else None,allow_partial=True)
+                    on_batch=commit if request['kind']=='fence-gap' else None,
+                    on_batch_checkpoint=commit_native if request['kind']=='fence-gap' else None,allow_partial=True)
         check_heartbeat()
-        terminal=str(result.get('status','completed')).lower()
-        final=('cancelled' if is_cancelled() or terminal=='cancelled' else
-               'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')
+        final='cancelled' if is_cancelled() else _terminal_status(result,request['kind'])
     except Exception as exc:
         failure=exc;cancelled=False
         with preserve_failure(exc,'task_failure_cancel_probe',run_id=run_id,owner=owner):

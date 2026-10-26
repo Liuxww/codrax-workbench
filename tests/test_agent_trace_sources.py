@@ -64,3 +64,47 @@ def test_trace_source_honors_cancellation(service):
     store, accepted, _, _ = admitted_trace(service)
     with pytest.raises(WorkbenchError):
         get_trace_source(store, lambda *a: None, accepted['asset_id'], lambda: True)
+
+
+def legacy_windows_manifest(store,dataset_id,path,monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from perfsage.workbench import inputs
+    original=inputs._fingerprint
+    def full_fingerprint(info):
+        value=original(info)
+        value[0]=(value[0]&0xffffffff)|(1<<48)
+        return value
+    monkeypatch.setattr(inputs,'os',SimpleNamespace(**{**vars(os),'name':'nt'}))
+    monkeypatch.setattr(inputs,'_fingerprint',full_fingerprint)
+    with store.db(write=True) as db:
+        manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()[0])
+        manifest['entries'][0]['fingerprint']=full_fingerprint(path.stat())
+        manifest['entries'][0]['fingerprint'][0]&=0xffffffff
+        db.execute('UPDATE datasets SET manifest=? WHERE id=?',(json.dumps(manifest),dataset_id))
+
+
+def test_old_windows_volume_serial_still_requires_same_content(service,monkeypatch):
+    store,accepted,path,content=admitted_trace(service)
+    legacy_windows_manifest(store,accepted['id'],path,monkeypatch)
+    with store.db() as db:before=db.execute('SELECT manifest FROM datasets WHERE id=?',(accepted['id'],)).fetchone()[0]
+    source=get_trace_source(store,lambda *a:None,accepted['asset_id'])
+    assert source['size']==len(content)
+    with store.db() as db:assert db.execute('SELECT manifest FROM datasets WHERE id=?',(accepted['id'],)).fetchone()[0]==before
+    path.write_bytes(b'x'*len(content))
+    # Even with current metadata, a legacy serial cannot make changed bytes valid.
+    legacy_windows_manifest(store,accepted['id'],path,monkeypatch)
+    with pytest.raises(WorkbenchError) as error:get_trace_source(store,lambda *a:None,accepted['asset_id'])
+    assert error.value.code=='input_changed'
+
+
+@pytest.mark.parametrize('field',[0,1,2,3,4])
+def test_legacy_windows_serial_does_not_allow_other_identity_changes(service,monkeypatch,field):
+    store,accepted,path,_=admitted_trace(service)
+    legacy_windows_manifest(store,accepted['id'],path,monkeypatch)
+    with store.db(write=True) as db:
+        manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(accepted['id'],)).fetchone()[0])
+        manifest['entries'][0]['fingerprint'][field]+=1
+        db.execute('UPDATE datasets SET manifest=? WHERE id=?',(json.dumps(manifest),accepted['id']))
+    with pytest.raises(WorkbenchError) as error:get_trace_source(store,lambda *a:None,accepted['asset_id'])
+    assert error.value.code=='input_changed'

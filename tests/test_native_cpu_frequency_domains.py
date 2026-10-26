@@ -8,6 +8,16 @@ from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
+def test_heuristic_supply_report_labels_estimate_and_preserves_legacy():
+    from perfsage.vnext.legacy_report_adapter import _hypothesis_detail
+    supply=dict(supply_ratio=.5,impact_duration_ns=20_000_000)
+    hypothesis=dict(mechanism='cpu_supply',status='supported',supply_counterfactual=supply)
+    assert _hypothesis_detail(hypothesis)=='供给 50.0%，影响时长 20.00 ms'
+    supply['compute_scale_basis']='heuristic_not_measured'
+    detail=_hypothesis_detail(hypothesis)
+    assert '影响时长（估算） 20.00 ms' in detail and '按 Trace 频率范围推定' in detail
+
+
 def _trace(path, *, rise=False, cap=1_000_000, work=True, wait=True):
     events = []
 
@@ -46,7 +56,7 @@ def _trace(path, *, rise=False, cap=1_000_000, work=True, wait=True):
 
 
 @pytest.mark.parametrize('kind', ['trace', 'startup'])
-@pytest.mark.parametrize('threshold,supported', [(100, True), (80, False)])
+@pytest.mark.parametrize('threshold,supported', [(100, True), (70, False)])
 def test_native_full_frame_uses_domain_reference_and_representative_cap(tmp_path, monkeypatch, kind, threshold, supported):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
     path = tmp_path / 'domains.ftrace'
@@ -70,12 +80,21 @@ def test_native_full_frame_uses_domain_reference_and_representative_cap(tmp_path
     findings = analysis['startup_calculations']['findings'] if kind == 'startup' else analysis['findings']
     finding = next(f for f in findings if f.get('primary_conclusion'))
     primary = finding['primary_conclusion']
-    assert (primary['mechanism'] == 'cpu_supply') is supported
+    supply_cause=next(h for h in finding['hypotheses'] if h['mechanism']=='cpu_supply')
+    assert supply_cause['supply_output_rule']==('threshold_crossing' if supported else 'impact_ranking')
+    assert primary['mechanism']=='function_load'  # Actual work is larger than the supply estimate.
+    assert [h['impact_duration_ns'] for h in finding['hypotheses'] if h['status']=='supported']==sorted(
+        [h['impact_duration_ns'] for h in finding['hypotheses'] if h['status']=='supported'],reverse=True)
     counterfactual = primary['supply_counterfactual']
-    assert counterfactual['counterfactual_estimate_ns'] == pytest.approx(83_333_333, abs=2)
+    assert counterfactual['counterfactual_estimate_ns'] == pytest.approx(72_223_333, abs=2)
     assert counterfactual['observed_duration_ns'] == 150_000_000
-    # The 5GHz CPU in another domain must not be used as this frame's reference.
-    assert counterfactual['impact_duration_ns'] == pytest.approx(66_666_667, abs=2)
+    # The other cluster changes the compute coefficient, never the local
+    # frequency/cap reference. Non-Running time still cannot be shortened.
+    assert counterfactual['impact_duration_ns'] == pytest.approx(77_776_667, abs=2)
+    assert counterfactual['frequency_total_saved_ns'] == pytest.approx(66_666_667, abs=2)
+    assert counterfactual['compute_scale_basis'] == 'heuristic_not_measured'
+    assert counterfactual['reference_policy'] == 'perf-mcp-trace-cluster-scale/1'
+    assert [c['compute_scale'] for c in counterfactual['compute_clusters']] == [.6667, 1.]
     assert counterfactual['limit_saved_ns'] == pytest.approx(66_666_667, abs=2)
     assert counterfactual['ramp_saved_ns'] == 0
     assert counterfactual['threshold_ns'] == threshold * 1_000_000
@@ -89,14 +108,22 @@ def test_native_full_frame_uses_domain_reference_and_representative_cap(tmp_path
         assert caps[0]['impact_is_additive'] is False
 
 
-def _source_explanation_finding(tmp_path, monkeypatch, *, rise=False, cap=1_000_000, work=True, wait=True, threshold=100):
+def _source_explanation_finding(tmp_path, monkeypatch, *, rise=False, cap=1_000_000, work=True, wait=True, threshold=100,near_max=False,excluded=(),no_frequency=False):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
     path = tmp_path / 'cap-then-ramp.ftrace'
     _trace(path, rise=rise, cap=cap, work=work, wait=wait)
+    if near_max:
+        path.write_text(''.join(line.replace('cpu_frequency: state=1000000 ',
+            'cpu_frequency: state=2990000 ') for line in path.read_text('utf8').splitlines(keepends=True)
+            if 'cpu_frequency: state=5000000 cpu_id=9' not in line),encoding='utf8')
+    if no_frequency:
+        path.write_text(''.join(line for line in path.read_text('utf8').splitlines(keepends=True)
+            if 'cpu_frequency:' not in line),encoding='utf8')
     source = _source('domain-source', path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     config = _config('frame_duration')
     config['frame_platform'] = 'aosp'
     config['jank_detection']['frame_duration_ms'] = threshold
+    if excluded:config['constraints']['exclude_mechanisms']=list(excluded)
     manifest = dict(run_id='frequency-decomposition', config=config, sources=[source], metrics=[],
                     local_scopes=[], comparison_context={})
     request = _request(manifest, 'frequency-decomposition', 'frequency-decomposition', native_unit.implementation_identity())
@@ -108,7 +135,7 @@ def test_native_cap_release_then_ramp_has_disjoint_reported_benefits(tmp_path, m
     finding = _source_explanation_finding(tmp_path, monkeypatch, rise=True)
     primary = finding['primary_conclusion']
     assert primary['mechanism'] == 'function_load'  # 130ms remains above the 100ms threshold.
-    assert primary['supply_counterfactual']['counterfactual_estimate_ns'] == 130_000_000
+    assert primary['supply_counterfactual']['counterfactual_estimate_ns'] == pytest.approx(103_336_000, abs=2)
     causes = {row['root_cause_id']: row for row in finding['native_frame_explanations']}
     cap, ramp = causes['resource_frequency_cap'], causes['frequency_ramp_delay']
     assert cap['impact_duration_ms'] == pytest.approx(13.333333, abs=.000002)
@@ -122,7 +149,7 @@ def test_native_cap_release_then_ramp_has_disjoint_reported_benefits(tmp_path, m
 def test_native_nonbinding_limit_is_observation_without_claimed_savings(tmp_path, monkeypatch):
     finding = _source_explanation_finding(tmp_path, monkeypatch, cap=2_000_000)
     primary = finding['primary_conclusion']
-    assert primary['mechanism'] == 'cpu_supply'
+    assert primary['mechanism'] == 'function_load'
     assert primary['supply_counterfactual']['limit_saved_ns'] == 0
     cap, = [row for row in finding['native_frame_explanations']
             if row['root_cause_id'] == 'resource_frequency_cap' and row['thread_id'] == 100]
@@ -132,8 +159,43 @@ def test_native_nonbinding_limit_is_observation_without_claimed_savings(tmp_path
     assert cap['investigation_detail']['active_limit_overlap_ns'] == 100_000_000
 
 
-def test_candidate_cap_does_not_hide_observed_thread_load(tmp_path, monkeypatch):
-    finding = _source_explanation_finding(tmp_path, monkeypatch, cap=2_000_000, work=False, wait=False, threshold=40)
-    assert finding['primary_conclusion']['mechanism'] != 'cpu_supply'
-    assert finding['frame_local_conclusion']['eligible'] is True
+def test_uninstrumented_work_keeps_ranked_supply_and_candidate_cap_distinct(tmp_path, monkeypatch):
+    finding = _source_explanation_finding(tmp_path, monkeypatch, cap=2_000_000, work=False, wait=False, threshold=20)
+    assert finding['primary_conclusion']['mechanism'] == 'cpu_supply'
+    assert finding['primary_conclusion']['supply_output_rule']=='impact_ranking'
+    assert finding['frame_local_conclusion']['eligible'] is False
     assert any(row.get('status') == 'candidate' for row in finding['native_frame_explanations'])
+
+
+@pytest.mark.parametrize('threshold,rule',[(100,'impact_ranking'),(149.8,'threshold_crossing')])
+def test_submillisecond_supply_survives_without_impact_admission_floor(tmp_path,monkeypatch,threshold,rule):
+    from perfsage.vnext.legacy_report_adapter import _saved_frame_conclusions
+    finding=_source_explanation_finding(tmp_path,monkeypatch,near_max=True,threshold=threshold)
+    cause=next(h for h in finding['hypotheses'] if h['mechanism']=='cpu_supply')
+    assert cause['status']=='supported' and cause['supply_output_rule']==rule
+    assert cause['impact_duration_ns']==pytest.approx(333333,abs=2)
+    assert cause['impact_threshold_ns']==0
+    assert finding['primary_conclusion']['mechanism']=='function_load'
+    rows=_saved_frame_conclusions(finding)
+    displayed=next(row for row in rows if row.get('root_cause_id')=='cpu_supply')
+    assert displayed['impact_duration_ns']==cause['impact_duration_ns']
+    assert '实测贡献' not in displayed['evidence'] and '估算' in displayed['evidence']
+
+
+def test_deadline_supply_is_retained_in_capped_impact_ranking():
+    from perfsage.vnext.report_conclusions import finalize_conclusions
+    causes=[dict(root_cause='work'+str(i),root_cause_id='work'+str(i),rank=i+1,
+        impact_duration_ns=(10-i)*1_000_000,status='supported') for i in range(6)]
+    causes.append(dict(root_cause='supply',root_cause_id='cpu_supply',rank=7,
+        impact_duration_ns=1,status='supported',supply_output_rule='threshold_crossing'))
+    rows,primary,omitted=finalize_conclusions(causes,impact_order=True)
+    assert len(rows)==5 and omitted==2 and primary==1
+    assert rows[-1]['root_cause_id']=='cpu_supply'
+    assert [r['impact_duration_ns'] for r in rows]==sorted([r['impact_duration_ns'] for r in rows],reverse=True)
+
+
+@pytest.mark.parametrize('options',[dict(excluded=('cpu_supply',)),dict(no_frequency=True)])
+def test_ranked_supply_still_requires_frequency_evidence_and_respects_constraints(tmp_path,monkeypatch,options):
+    finding=_source_explanation_finding(tmp_path,monkeypatch,**options)
+    assert not any(h.get('mechanism')=='cpu_supply' and h.get('status')=='supported'
+        for h in finding['hypotheses'])

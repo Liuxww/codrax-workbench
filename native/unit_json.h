@@ -12,6 +12,10 @@ facts::Value parse_json(std::string_view);
 // Previously verified private snapshot bytes; still poll during JSON parsing.
 facts::Value parse_verified_json(std::string_view,const ControlView&);
 facts::Value parse_verified_checkpoint(std::string_view,const ControlView&);
+// Lossless storage aliases only; logical results and mutable read ownership stay intact.
+facts::Value compact_checkpoint_subtrees(facts::Value&,const ControlView&,const facts::Array& prefix={});
+void restore_checkpoint_subtrees(facts::Value&,const facts::Value&,const ControlView&,
+    const facts::Array& prefix={},bool selected=false);
 std::string sha256_bytes(std::string_view);
 std::string stable_identity(std::string_view prefix,const facts::Value&);
 // Python stable_id compatibility for identities made from strings, integers,

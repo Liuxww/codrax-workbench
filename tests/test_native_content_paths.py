@@ -295,20 +295,47 @@ def jank_fence_trace(path):
     return path
 
 
-def test_jank_scope_links_submission_to_present_fence_batch(tmp_path):
+@pytest.mark.parametrize('platform',['guest','aosp','android'])
+@pytest.mark.parametrize('mode',['jank_event_sync','frame_duration'])
+def test_non_fence_application_scope_does_not_query_or_materialize_rs_pipeline(tmp_path,platform,mode):
     path = jank_fence_trace(tmp_path / 'jank-fence.ftrace')
-    source = _source('jank-fence', path, platform='guest',
+    source = _source('jank-fence', path, platform=platform,
                      sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-    findings = _execute(tmp_path, [source], mode='jank_event_sync')['analysis']['findings']
+    findings = _execute(tmp_path, [source], mode=mode)['analysis']['findings']
+    assert findings
+    for finding in findings:
+        chart=finding['result']['frame_trace_window']
+        assert not {300,301,302,303}.intersection(t['thread_id'] for t in chart['tracks'])
+        assert not {300,301,302,303}.intersection(chart['preview_selection']['fixed_thread_ids'])
+    if mode!='jank_event_sync':return
     classification = findings[0]['content_path_validation']
     assert classification['status'] == 'independent_submission_observed'
     path_row = classification['paths'][0]
     assert path_row['producer_tid'] == 102
-    assert path_row['queue_id'] == 123
-    assert path_row['buffer_sequence'] == 7
-    assert path_row['present_fence']['thread_id'] == 303
+    assert classification['pipeline_association']=='not_requested_application_frame'
+    assert not any(key in path_row for key in ('queue_id','buffer_sequence','present_fence','composition','commit','acquire'))
     assert classification['presentation_claim'] is False
     summaries = findings[0]['content_submission_summaries']
     assert summaries[0]['submitted_frame_count'] == 1
-    assert summaries[0]['fence_linked_frame_count'] == 1
+    assert summaries[0]['fence_linked_frame_count'] == 0
     assert summaries[0]['presentation_claim'] is False
+
+
+def test_non_fence_submission_indexes_are_isolated_by_application_pid(tmp_path):
+    import re
+    path=content_trace(tmp_path/'two-apps.ftrace')
+    first=path.read_text(encoding='utf-8')
+    second=(first.replace('(100)','(200)').replace('B|100|','B|200|')
+        .replace('-100 ','-200 ').replace('-102 ','-202 ')
+        .replace('prev_pid=100','prev_pid=200').replace('next_pid=100','next_pid=200')
+        .replace('com.example.app','com.other.app'))
+    lines=(first+second).splitlines(True)
+    lines.sort(key=lambda line:float(re.search(r' (\d+\.\d+):',line).group(1)))
+    path.write_text(''.join(lines),encoding='utf-8')
+    source=_source('two-apps',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    findings=_execute(tmp_path,[source],mode='jank_event_sync')['analysis']['findings']
+    assert {f['thread_id'] for f in findings}=={100,200}
+    for finding in findings:
+        producer=finding['thread_id']+2
+        assert {p['producer_tid'] for p in finding['content_path_validation']['paths']}=={producer}
+        assert {t['thread_id'] for t in finding['result']['frame_trace_window']['tracks']}=={finding['thread_id'],producer}

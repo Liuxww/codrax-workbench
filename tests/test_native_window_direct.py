@@ -55,6 +55,25 @@ def request(tmp_path, *, rows=None, source_id='target', baseline=False, catalog=
     return data
 
 
+@pytest.mark.parametrize('extra_ns',[0,45000])
+def test_native_verdict_text_uses_ms_without_changing_numeric_ns(tmp_path,extra_ns):
+    data=request(tmp_path)
+    if extra_ns:
+        path=Path(data['manifest']['sources'][0]['path'])
+        path.write_text(path.read_text('utf8').replace('1.101000000','1.101045000'),encoding='utf8')
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+        for source in data['manifest']['sources']+data['input_assets']:source['sha256']=digest
+    result=native_unit.execute(data)
+    primary=result['analysis']['window_calculations'][0]['native_window_conclusion']
+    assert primary['mechanism']=='function_load'
+    assert isinstance(primary['observed_ns'],int) and primary['observed_ns']>0
+    assert isinstance(primary['impact_duration_ns'],int) and primary['impact_duration_ns']>0
+    assert primary['impact_duration_ns']==99_000_000+extra_ns
+    assert '状态时长 %.2f ms'%(primary['observed_ns']/1e6) in primary['reason']
+    assert '候选影响 %.2f ms'%(primary['impact_duration_ns']/1e6) in primary['reason']
+    assert ' ns' not in primary['reason']
+
+
 def assert_independent(analysis):
     assert not any(field in analysis for field in POPULATION_FIELDS)
     assert analysis.get('comparison_contract',{})=={}

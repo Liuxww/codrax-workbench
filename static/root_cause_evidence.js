@@ -47,7 +47,7 @@
       `<p>阻塞链 ${esc(word(row.status))} · ${esc(mechanismName(row.nested_mechanism))}（${esc(word(row.nested_status))}）`+
       ` · 保存贡献 ${esc(ms(row.contribution_ns))}${row.sleep_segment_count!=null?` · ${esc(row.sleep_segment_count)} 段 Sleep`:''}</p>`+
       `<small>${esc(scopeText(row.scope,sources))}</small><p>${esc(coverageText(row.coverage))}</p>`+
-      (Object.keys(row.states_ns||{}).length?table(['该阻塞线程已保存状态','时长'],Object.entries(row.states_ns).map(([key,value])=>[key,ms(value)])):'')+
+      (Object.keys(row.states_ns||{}).length?`<p>该阻塞线程已保存状态：${Object.entries(row.states_ns).map(([key,value])=>`${esc(key)} ${esc(ms(value))}`).join(' · ')}</p>`:'')+
       (row.function_count===0?note('暂无函数点位。'):row.function_count!=null?note(`该取证范围保存 ${row.function_count} 个函数点位。`):'')+`</section>`;
   }
 

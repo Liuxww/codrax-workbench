@@ -1,12 +1,8 @@
 """Execution cutoff only; committed units and native reduction retain authority."""
 import json
 import math
-import logging
 import os
 from time import time,monotonic
-from threading import Lock
-
-LOG=logging.getLogger(__name__)
 
 
 class DeliveryCutoffReached(RuntimeError):
@@ -41,31 +37,19 @@ def computation_check(cancel_check,run,workers,policy):
     from ..parse_admission import settings,memory_sample
     memory=settings(run.parent,workers=workers);budget=memory.get('memory_bytes')
     next_sample=0.
-    sampling=Lock()
     def check():
         nonlocal next_sample
         cancel_check();check_cutoff(policy)
         now=monotonic()
-        if budget is None or now<next_sample:return
-        # All native pollers share this checker. Never queue another process-
-        # tree USS walk behind a slow one or block their cancellation checks.
-        if not sampling.acquire(blocking=False):return
-        try:
-            started=monotonic()
-            if started<next_sample:return
+        if budget is not None and now>=next_sample:
+            next_sample=now+.5
             used,available=memory_sample(memory.get('root_pid'))
-            finished=monotonic()
-            # A scan can exceed the interval; its start is not a safe deadline
-            # for the next scan. Failed observations remain immediately due.
-            next_sample=finished+.5
-            if finished-started>=.5:
-                LOG.warning('stage=delivery_memory_sample status=slow root_pid=%s '
-                    'elapsed_s=%.6f uss_bytes=%s available_bytes=%s budget_bytes=%s',
-                    memory.get('root_pid'),finished-started,used,available,budget)
-            cancel_check();check_cutoff(policy)
             if available<=0 or used>=budget*9//10:
-                raise DeliveryCutoffReached('memory headroom reserved for report finalization',reason='memory_pressure')
-        finally:sampling.release()
+                raise DeliveryCutoffReached(
+                    'memory headroom reserved for report finalization '
+                    '(used_uss_bytes=%s, budget_bytes=%s, cutoff_bytes=%s, available_bytes=%s, root_pid=%s)'
+                    %(used,budget,budget*9//10,available,memory.get('root_pid')),
+                    reason='memory_pressure')
     return check
 
 

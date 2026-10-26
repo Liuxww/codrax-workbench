@@ -15,12 +15,18 @@ public:
     facts::Value describe() const;
     facts::Value supply(I tid,const std::vector<std::pair<I,I>>& ranges,
                         const std::uint32_t* cancelled=nullptr) const;
+    // Same integration as supply(), without materializing interval receipts.
+    facts::Value equivalent_running(I tid,const std::vector<std::pair<I,I>>& ranges,
+                        const std::uint32_t* cancelled=nullptr) const;
 private:
+    facts::Value integrate(I tid,const std::vector<std::pair<I,I>>& ranges,
+                        const std::uint32_t* cancelled,bool detailed) const;
     struct Data;
     std::unique_ptr<Data> data_;
 };
-// Values are ratios to each interval's own domain reference. This lets the
-// existing numeric Running ABI use reference=1 without a cross-domain maximum.
+// Values combine domain frequency ratios and inferred perf MCP cluster scales.
+// Saved intervals without compute_ratio keep their explicit legacy meaning.
+// The existing numeric Running ABI still uses reference=1.
 void normalized_frequency_columns(const facts::Value&,std::vector<std::int64_t>& bounds,
     std::vector<std::int64_t>& cpus,std::vector<double>& values);
 }

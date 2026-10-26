@@ -12,7 +12,7 @@ for(const [name,frame] of Object.entries(cases)){
   const other=[...html.matchAll(/<g data-frame-trace-event="[^"]*" data-frame-trace-source="B"[\s\S]*?<\/g>/g)];
   assert.equal(other.length,2);assert(other.every(match=>!match[0].includes('data-frame-trace-cause-badge')));
  }
- if(name==='unlocated'){assert(html.includes('data-frame-trace-unlocated-cause-rank="3"'));assert(!html.includes('data-frame-trace-cause-badge='));}
+ if(name==='unlocated'){assert(!html.includes('data-frame-trace-unlocated-cause-rank'));assert(!html.includes('data-frame-trace-range-cause='));assert(!html.includes('stroke-dasharray'));assert(!html.includes('data-frame-trace-cause-badge='));}
  if(name==='wake'){assert.equal((html.match(/marker-end=/g)||[]).length,2);assert.equal((html.match(/data-frame-trace-relation-cause="3"/g)||[]).length,2);}
  assert.equal(JSON.stringify(frame),before);
 }

@@ -56,6 +56,7 @@ struct FenceMarker {
 extern "C" int perfsage_fence_application_range(const FenceMarker*,std::size_t,
     const I*,std::size_t,I,I,I,I*,std::size_t);
 extern "C" int perfsage_select_application_window(const I*,std::size_t,I,I,I,I*);
+extern "C" int perfsage_busy_frame_scope(const I*,const I*,std::size_t,const FenceMarker*,std::size_t,I*);
 
 const Object* object(const Value& value){return std::get_if<Object>(&value.data);}
 const Array* array(const Value& value){return std::get_if<Array>(&value.data);}
@@ -2055,9 +2056,37 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         }
         if(!harmony&&content_frame_linked)fence_pipeline["application_association"]="buffer_queue_sequence_cycle_batch";
     }
+    Array pre_frame_scopes;I pre_frame_selected=-1;
+    if(submission_indices&&!frames.empty()) {
+        auto& index=(*submission_indices)[*source];
+        if(!index)index=std::make_shared<perfsage::unit::WindowSubmissionIndex>(store,control);
+        for(const auto& frame:frames) {
+            check_cancelled(control);
+            auto assessment=index->pre_frame_scope(frame,control);
+            const I a=frame.at("start_ns").integer(),b=frame.at("end_ns").integer();
+            const I left=assessment.at("included_start_ns").integer();
+            // Admission uses observed work, not unknown or unattributed Sleep.
+            // Investigation uses one real enclosing interval for this frame.
+            const I active=assessment.at("pre_frame_included_ns").integer();
+            const I measured_start=a-active;I bounds[]={measured_start,a,b,threshold,0,measured_start},admission[4]={};
+            if(perfsage_busy_frame_scope(bounds,&active,1,nullptr,0,admission))
+                throw std::runtime_error("native pre-frame admission rejected scope");
+            const auto& gaps=assessment.at("coverage_gaps").items();
+            const bool unclosed=std::any_of(gaps.begin(),gaps.end(),[](const Value& gap){return gap.text()=="previous_frame_unclosed";});
+            const bool promoted=!unclosed&&(admission[0]||
+                (b-a>threshold&&active>0&&!assessment.at("previous_frame").null()))&&
+                frame.at("overlap_ns").integer()>0;
+            assessment["frame"]=frame;assessment["promoted"]=promoted;
+            if(promoted&&(pre_frame_selected<0||b-left>
+                    pre_frame_scopes[std::size_t(pre_frame_selected)].at("combined_duration_ns").integer()))
+                pre_frame_selected=I(pre_frame_scopes.size());
+            pre_frame_scopes.push_back(std::move(assessment));
+        }
+    }
     I indices[4]={-1,-1,-1,-1};
     if(perfsage_select_application_window(columns.data(),frames.size(),start,end,threshold,indices))
         throw std::runtime_error("native application window selector rejected frame directory");
+    if(indices[0]<0&&pre_frame_selected>=0)indices[0]=pre_frame_selected;
     // Keep main-frame priority; a single long linked render/composition task
     // also admits the owning frame. A sum of short stages is not a long task.
     Value pipeline_selection;perfsage::unit::FramePipelineWork selected_pipeline;
@@ -2210,6 +2239,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         !frames.empty()&&std::all_of(frames.begin(),frames.end(),has_content_association);
     if(!selected_content_association&&text(application_field(fence_pipeline,"application_association"))=="buffer_queue_sequence_cycle_batch")
         fence_pipeline["application_association"]="unresolved";
+    const bool pre_frame_promoted=indices[0]>=0&&std::size_t(indices[0])<pre_frame_scopes.size()&&
+        std::get<bool>(pre_frame_scopes[std::size_t(indices[0])].at("promoted").data);
     Value decision=Object{{"kind",frames.empty()?(content_paths.empty()?"no_frame":"content_producer"):indices[0]>=0?"long_frame":"short_frames"},
         {"representative",Value()},{"threshold_ns",threshold},{"candidate_frames",Value(frames)},
         {"refresh_period_ns",round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))))},
@@ -2218,6 +2249,10 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             qualities<plan.fence_quality.items().size()?
                 text(plan.fence_quality.items()[qualities].at("selection_method")):"explicit_thread_window"}};
     decision["frame_platform"]=platform;
+    decision["pre_frame_scopes"]=pre_frame_scopes;
+    if(indices[0]>=0&&std::size_t(indices[0])<pre_frame_scopes.size())
+        decision["pre_frame_scope"]=pre_frame_scopes[std::size_t(indices[0])];
+    else if(!pre_frame_scopes.empty())decision["pre_frame_scope"]=pre_frame_scopes.back();
     decision["candidate_frames_truncated"]=admitted_truncated;
     if(!application_selection.null())decision["application_selection"]=application_selection;
     record_gap(drawing_cursor,end);
@@ -2269,6 +2304,13 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         decision["analysis_interval"]=Object{{"start_ns",left},{"end_ns",frame.at("end_ns")},
             {"interval_ns",frame.at("end_ns").integer()-left},
             {"basis",indices[3]>=0?"previous_frame_end_to_current_frame_end":"frame_duration"}};
+        if(pre_frame_promoted) {
+            const I included=decision.at("pre_frame_scope").at("included_start_ns").integer();
+            decision["basis"]="frame_interval";decision["gap_scope"]=true;
+            decision["drawing_duration_ns"]=frame.at("duration_ns");
+            decision["analysis_interval"]=Object{{"start_ns",included},{"end_ns",frame.at("end_ns")},
+                {"interval_ns",frame.at("end_ns").integer()-included},{"basis","observed_frame_work"}};
+        }
         if(!pipeline_selection.null()) {
             // Keep the original main-frame identity/display bounds. Add only
             // proven stage work not already enclosed by the main scope so a
@@ -2417,6 +2459,16 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             }),plan.scopes.end());
         for(std::size_t i=begin;i<plan.scopes.size();++i)plan.scopes[i].ordinal=i;
         decision["conclusion_scope"]="selected_frame_and_linked_pipeline";
+        if(pre_frame_promoted)for(std::size_t i=begin;i<plan.scopes.size();++i) {
+            auto& scope=plan.scopes[i];
+            if(scope.tid==frame.at("thread_id").integer()&&scope.start_ns==frame.at("start_ns").integer()&&
+                    scope.end_ns==frame.at("end_ns").integer()) {
+                scope.start_ns=decision.at("analysis_interval").at("start_ns").integer();
+                scope.observation["start_ns"]=scope.start_ns;
+                scope.observation["pipeline_parent_frame"]=frame;
+                scope.observation["pre_frame_scope"]=decision.at("pre_frame_scope");
+            }
+        }
     }
     if((kind=="fence-gap"||kind=="fence-window")&&content_indices) {
         const auto key=std::make_pair(*source,row.at("row").integer(-1));
@@ -4190,21 +4242,29 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 // launches unless an actual synchronous call ancestry proves that
                 // this callback belongs to a uniquely observed OnStart invocation.
                 const auto& functions=store.function_rows(item.first);
+                struct StartupOwnership {
+                    I launch=-1,transaction=-1;
+                    bool under_start=false;
+                    I occurrence() const {return launch>=0?launch:transaction;}
+                };
                 const auto ownership=[&](const Function& seed) {
-                    std::pair<I,bool> result{-1,false};
+                    StartupOwnership result;
                     I parent=seed.parent;std::size_t hops=0;
                     while(parent>=0&&std::uint64_t(parent)<functions.size()) {
                         check_cancelled(control);
-                        if(++hops>functions.size())return std::pair<I,bool>{-1,false};
+                        if(++hops>functions.size())return StartupOwnership{};
                         const auto& ancestor=functions[std::size_t(parent)];
                         if(!ancestor.closed||ancestor.asynchronous||ancestor.tid!=seed.tid||
                            ancestor.start>seed.start||ancestor.end<seed.end)
-                            return std::pair<I,bool>{-1,false};
+                            return StartupOwnership{};
                         if(ancestor.name.find("JsUIAbility::OnStart")!=std::string::npos)
-                            result.second=true;
-                        if(result.first<0&&ancestor.name.find("HandleLaunchAbility")!=std::string::npos) {
-                            const auto split=ancestor.name.rfind("##");
-                            if(split!=std::string::npos&&split+2<ancestor.name.size())result.first=parent;
+                            result.under_start=true;
+                        const auto split=ancestor.name.rfind("##");
+                        if(split!=std::string::npos&&split+2<ancestor.name.size()) {
+                            if(result.launch<0&&ancestor.name.find("HandleLaunchAbility")!=std::string::npos)
+                                result.launch=parent;
+                            if(result.transaction<0&&ancestor.name.find("UIAbilityThread::HandleAbilityTransaction")!=std::string::npos)
+                                result.transaction=parent;
                         }
                         parent=ancestor.parent;
                     }
@@ -4213,16 +4273,16 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 std::map<I,std::pair<std::size_t,I>> owning_starts;
                 for(const auto* seed:seeds)if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos) {
                     const auto owner=ownership(*seed);
-                    if(owner.first>=0) {
-                        auto& entry=owning_starts[owner.first];++entry.first;entry.second=seed->start;
+                    if(owner.occurrence()>=0) {
+                        auto& entry=owning_starts[owner.occurrence()];++entry.first;entry.second=seed->start;
                     }
                 }
                 seeds.erase(std::remove_if(seeds.begin(),seeds.end(),[&](const auto* seed){
                     if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos)return false;
                     const auto owner=ownership(*seed);
-                    if(owner.second)return true;
-                    const auto started=owning_starts.find(owner.first);
-                    return owner.first>=0&&started!=owning_starts.end()&&started->second.first==1&&
+                    if(owner.under_start)return true;
+                    const auto started=owning_starts.find(owner.occurrence());
+                    return owner.occurrence()>=0&&started!=owning_starts.end()&&started->second.first==1&&
                         started->second.second<=seed->start;
                 }),seeds.end());
                 for(std::size_t index=0;index<seeds.size();++index) {
@@ -4256,7 +4316,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         // or one unique completed launch in this lifecycle segment.
                         const Function* named_launch=nullptr;
                         const auto owner=ownership(*seed);
-                        if(owner.first>=0)named_launch=&functions[std::size_t(owner.first)];
+                        if(owner.launch>=0)named_launch=&functions[std::size_t(owner.launch)];
                         else if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos) {
                             I naming_floor=prior_floor;
                             for(const auto& lifecycle:functions) {
@@ -4582,6 +4642,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     WindowStartupIndexCache window_indices;
     WindowSubmissionIndexCache submission_indices;
     ContentPathIndexCache content_indices;
+    std::map<std::size_t,std::map<I,std::shared_ptr<const perfsage::unit::ContentPathIndex>>> application_content_indices;
     HarmonyFrameDetailCache harmony_indices;
     FenceApplicationCache application_selections;
     BufferDependencyIndexCache buffer_indices;
@@ -4589,6 +4650,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     PresentSignalCache signal_facts;
     auto planning_residency=sources.residency?sources.residency->observe(&window_indices,[&](std::size_t index) {
         window_indices.erase(index);submission_indices.erase(index);content_indices.erase(index);
+        application_content_indices.erase(index);
         buffer_indices.erase(index);ledger_frames.erase(index);signal_facts.erase(index);
     }):std::shared_ptr<void>();
     if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
@@ -4709,9 +4771,12 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         const auto& wrapped=scope.observation.at("metric");
         if(!object(wrapped)||!object(wrapped.at("scope"))||text(wrapped.at("scope").at("detector"))!="jank_event_sync")continue;
         const auto& source=sources.acquire(scope.source_index);if(!source.store)continue;
-        auto& index=content_indices[scope.source_index];
-        if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control);
         const auto* pid=source.store->process_id(scope.tid);
+        const bool application_only=kind!="fence-gap"&&kind!="fence-window"&&
+            normalize_platform(source.descriptor,wrapped.at("scope"))=="aosp";
+        if(application_only&&(!pid||*pid<=0))continue;
+        auto& index=application_only?application_content_indices[scope.source_index][*pid]:content_indices[scope.source_index];
+        if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control,application_only?*pid:-1);
         const auto validation=index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
         if(!validation.at("paths").items().empty()) {
             scope.observation["content_path_validation"]=validation;

@@ -9,4 +9,25 @@ assert.equal(context.frameIdentityLabel({function_name:'H:OnVsyncEvent now:123',
 assert.equal(context.frameIdentityLabel({frame_display_name:'doFrame 1、doFrame 2',function_name:'doFrame 2',vsync_id:'1、2'}),'doFrame 1、doFrame 2');
 assert.equal(context.frameIdentityLabel({}),'未提供');
 assert(source.includes('${kv("帧 ID",frameIdentityLabel(data))}'));
+const issueContext={items:[
+  {frame_key:'observation-a',target:{frame_display_name:'doFrame 2649',vsync_id:2649}},
+  {frame_key:'observation-b',target:{function_name:'H:OnVsyncEvent now:123',vsync_id:42}},
+  {frame_key:'observation-c',target:{function_name:'H:OnVsyncEvent now:456'}},
+  {frame_key:'observation-d',interval_label:'操作窗口',target:{vsync_id:7}},
+  {frame_key:'observation-e',target:{frame_display_name:'doFrame 2649',vsync_id:2649}}
+]};
+vm.createContext(issueContext);
+vm.runInContext(source.slice(source.indexOf('  const issueFramesByKey='),end),issueContext);
+assert.equal(issueContext.functionNameFromFrameKey('observation-a'),'doFrame 2649');
+assert.equal(issueContext.functionNameFromFrameKey('observation-b'),'ReceiveVsync 42');
+assert.equal(issueContext.functionNameFromFrameKey('observation-c'),'ReceiveVsync（帧号未关联）');
+assert.equal(issueContext.functionNameFromFrameKey('observation-d'),'操作窗口');
+assert.equal(issueContext.functionNameFromFrameKey('observation-e'),'doFrame 2649');
+assert.equal(issueContext.functionNameFromFrameKey('observation-missing'),'帧号未关联');
+assert.equal(issueContext.functionNameFromFrameKey('trace::doFrame 99'),'doFrame 99');
+vm.runInContext(source.slice(source.indexOf('  function getIssueCopyText('),source.indexOf('  function renderIssueList(')),issueContext);
+const copied=issueContext.getIssueCopyText({representative_frame_keys:['observation-a','observation-b']});
+assert(copied.includes('典型帧：doFrame 2649、ReceiveVsync 42'));
+assert(!copied.includes('observation-'));
+assert(source.includes('data-frame-key="${esc(f)}">${esc(functionNameFromFrameKey(f))}'));
 console.log('Frame Trace prefixes preserved in titles and version details');

@@ -24,7 +24,7 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
     from .report_scope_projection import prepare as prepare_scopes
     result=prepare_scopes(result)
     frame_items=data.get('frame',{}).get('items',[])
-    from .report_operation_statistics import project as project_operation_statistics
+    from .report_operation_statistics import project as project_operation_statistics,overview_distribution
     projected_statistics=project_operation_statistics(result)
     statistics_known=isinstance(result.get('operation_frame_inventory'),dict)
     if projected_statistics or statistics_known:result=dict(result,_report_operation_comparisons=projected_statistics)
@@ -34,11 +34,8 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
     data['report_layout']=layout
     if projected_statistics or statistics_known:
         data['application_operation_comparison']=projected_statistics
-        data['overview']=dict(data.get('overview') or {},operation_distribution=[dict(
-            app_name=row['business_identity']['application_name'],test_scene_name=row['business_identity']['test_case_name'],
-            operation_ordinal=row['business_identity']['operation_index'],operation_name=row['business_identity']['operation_name'],
-            target_count=row['target_anomaly_frames'] if row['target_execution_count'] else None,
-            baseline_count=row['baseline_anomaly_frames'] if row['baseline_execution_count'] else None) for row in projected_statistics])
+        data['overview']=dict(data.get('overview') or {},
+            operation_distribution=overview_distribution(result,projected_statistics))
     from .report_version_comparison import project as version_projection
     data['root_version_comparison']=version_projection(data,result)
     operation_previews=previews(result,frame_items=frame_items,work_measurements=data.get('comparison_work_measurements'))

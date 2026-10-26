@@ -5,9 +5,13 @@ import re
 from .contracts import WorkbenchError
 
 
-def trace_grants(store,authorize,dataset_ids,job_id=None,cancelled=lambda:False):
+def trace_grants(store,authorize,dataset_ids,job_id=None,cancelled=lambda:False,*,source_identity=None):
     """Parent-only, exact-file grants selected by the request, never by the model."""
     datasets=set(dataset_ids)
+    if source_identity is not None and (not isinstance(source_identity,dict) or set(source_identity)!={'kind','key'}
+            or not isinstance(source_identity['kind'],str) or not 1<=len(source_identity['kind'])<=128
+            or not isinstance(source_identity['key'],str) or not re.fullmatch(r'[a-f0-9]{64}',source_identity['key'])):
+        raise WorkbenchError('invalid_agent_query')
     with store.db() as db:
         if job_id:
             row=db.execute('SELECT project_id,dataset_id,request FROM jobs WHERE id=?',(job_id,)).fetchone()
@@ -16,14 +20,28 @@ def trace_grants(store,authorize,dataset_ids,job_id=None,cancelled=lambda:False)
             if row['dataset_id']:datasets.add(row['dataset_id'])
             datasets.update(json.loads(row['request']).get('dataset_ids',[]))
         identities=[]
-        for dataset_id in sorted(datasets):
-            identifier(dataset_id)
-            row=db.execute('SELECT project_id FROM datasets WHERE id=?',(dataset_id,)).fetchone()
-            if not row:raise WorkbenchError('not_found',404)
-            authorize(row['project_id'],'raw_trace.read')
-            identities.extend(row[0] for row in db.execute("SELECT id FROM assets WHERE dataset_id=? AND kind='trace' AND available=1 ORDER BY id LIMIT 33",(dataset_id,)))
-            if len(identities)>32:raise WorkbenchError('agent_trace_scope_exceeded',413,message='单轮最多授权32份 Trace，请选择更少的源文件。')
-    return {identity:get_trace_source(store,authorize,identity,cancelled,grant=True) for identity in identities}
+        if source_identity:
+            for dataset_id in datasets:identifier(dataset_id)
+            # Saved identity selects metadata before opening/hashing any file.
+            # JSON1 avoids SQLite's bind-variable limit for large saved batches.
+            row=db.execute("SELECT id,project_id FROM assets WHERE dataset_id IN (SELECT value FROM json_each(?)) "
+                "AND kind='trace' AND available=1 AND sha256=? ORDER BY id LIMIT 1",
+                (json.dumps(sorted(datasets)),source_identity['key'])).fetchone()
+            if row:
+                authorize(row['project_id'],'raw_trace.read')
+                identities.append(row['id'])
+        else:
+            for dataset_id in sorted(datasets):
+                identifier(dataset_id)
+                row=db.execute('SELECT project_id FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+                if not row:raise WorkbenchError('not_found',404)
+                authorize(row['project_id'],'raw_trace.read')
+                identities.extend(row[0] for row in db.execute("SELECT id FROM assets WHERE dataset_id=? AND kind='trace' AND available=1 ORDER BY id LIMIT 33",(dataset_id,)))
+                if len(identities)>32:raise WorkbenchError('agent_trace_scope_exceeded',413,message='单轮最多授权32份 Trace，请选择更少的源文件。')
+    granted={identity:get_trace_source(store,authorize,identity,cancelled,grant=True) for identity in identities}
+    if source_identity and any(source['source_identity']!=source_identity for source in granted.values()):
+        raise WorkbenchError('source_changed',409,message='已定位帧的来源身份与授权Trace不一致；未启动MCP。')
+    return granted
 
 
 def identifier(value):

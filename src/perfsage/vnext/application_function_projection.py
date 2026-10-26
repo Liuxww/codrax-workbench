@@ -25,11 +25,12 @@ def project(report,result, *, by_operation=False,operation_executions=None):
         from ..analysis.model_candidates import is_llm_candidate
         for finding in result.get('findings',[]):
             saved=finding.get('result') or {}
-            if saved.get('unknown_ns')==0:
-                role=next((h['thread_role'] for h in finding.get('hypotheses',[]) if h.get('thread_role')), 'frame')
-                work=[dict(name=row.get('name'),thread_role=role,exclusive_running_ns=row.get('exclusive_running_ns'))
-                      for row in saved.get('functions') or [] if row.get('measurement_complete') is True]
-                if work:yield dict(status='complete',frame_ref=dict(side=finding.get('side'),source_id=finding.get('source_id'),observation_id=finding.get('observation_id')),work=work)
+            # Native completeness covers each function's calls, independently of
+            # scheduler gaps elsewhere in the observation window.
+            role=next((h['thread_role'] for h in finding.get('hypotheses',[]) if h.get('thread_role')), 'frame')
+            work=[dict(name=row.get('name'),thread_role=role,exclusive_running_ns=row.get('exclusive_running_ns'))
+                  for row in saved.get('functions') or [] if row.get('measurement_complete') is True]
+            if work:yield dict(status='complete',frame_ref=dict(side=finding.get('side'),source_id=finding.get('source_id'),observation_id=finding.get('observation_id')),work=work)
             for hypothesis in finding.get('hypotheses',[]):
                 if hypothesis.get('status')!='supported' or is_llm_candidate(hypothesis):continue
                 if hypothesis.get('source_id') not in (None,finding.get('source_id')):continue

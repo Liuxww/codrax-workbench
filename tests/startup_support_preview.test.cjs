@@ -41,3 +41,23 @@ for(const source_kind of ['vnext_frame_facts','fence_chain_facts','fence_window_
  const full=api.render({trace_evidence:{target:ordinary}});assert(full.includes('unrelated-service'));
 }
 console.log('startup support preview: saved calls/ancestry/endpoints retained; unrelated wake graph omitted; ordinary/Fence unchanged');
+const scopeOnly={...w,process_phase_model:'harmony-startup-process/1',
+  focus_regions:[{label:'supply-context-only',start_ms:0,end_ms:20,duration_ms:3,rank:2,evidence_binding:'scope_only'}],
+  evidence_causes:[{rank:2,title:'supply-context-only',unlocated:true}]};
+html=api.render({trace_evidence:{startup:true,target:scopeOnly}});
+assert(html.includes('supply-context-only'));
+assert(!html.includes('data-startup-phase-cause="supply-context-only"'));
+assert(html.includes('整段估算'));
+const eventStyle={...w,evidence_events:[{id:'call',rank:2,label:'call load'}],
+  evidence_causes:[{rank:2,title:'call load'}],
+  focus_regions:[{label:'call load',start_ms:3,end_ms:12,duration_ms:4,rank:2,
+    evidence_events:[{id:'call',rank:2,label:'call load'}]}]};
+html=api.render({trace_evidence:{startup:true,target:eventStyle}});
+assert(html.includes('data-frame-trace-cause-rank="2"'));
+assert(html.includes('data-frame-trace-cause-badge="2"'));
+assert(html.includes('data-frame-trace-evidence-range="call"'));
+assert(!html.includes('data-startup-phase-cause='));
+const legacyStyle={...eventStyle,preview_profile:undefined,evidence_events:[]};
+html=api.render({trace_evidence:{startup:true,target:legacyStyle}});
+assert(html.includes('data-frame-trace-evidence-range="call"'));
+assert(!html.includes('data-startup-phase-cause='));

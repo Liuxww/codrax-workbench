@@ -41,4 +41,7 @@ def test_saved_function_measurements_do_not_require_a_supported_function_cause()
     assert len(rows)==1 and rows[0]['name']=='work' and rows[0]['target_ns']==7
     assert finding==before
     finding['result']['unknown_ns']=1
+    rows=project({},dict(findings=[finding]))['app']['rows']
+    assert len(rows)==1 and rows[0]['name']=='work' and rows[0]['target_ns']==7
+    finding['result']['functions'][0]['measurement_complete']=False
     assert project({},dict(findings=[finding]))=={}

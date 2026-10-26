@@ -5,6 +5,7 @@ presentation adapter so the existing product navigation, cards, filters,
 tables and timelines remain the single visual language.
 """
 from collections import defaultdict
+from math import isfinite
 import logging
 from copy import deepcopy
 from pathlib import Path
@@ -686,6 +687,9 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
         ratio=supply.get('supply_ratio')
         impact_ns=max(0,_number(supply.get('impact_duration_ns')))
         if ratio is not None:
+            if supply.get('compute_scale_basis')=='heuristic_not_measured':
+                return '供给 %.1f%%，影响时长（估算） %.2f ms；核簇算力系数按 Trace 频率范围推定' % (
+                    max(0,min(1,_number(ratio)))*100,impact_ns/1e6)
             return '供给 %.1f%%，影响时长 %.2f ms' % (max(0,min(1,_number(ratio)))*100,
                                                      impact_ns/1e6)
     detail=hypothesis.get('function_detail') or {}
@@ -754,7 +758,9 @@ def _runnable_high_load_threads(hypothesis):
     rows=sorted((dict(row,thread_name=normalize_thread_name(row.get('thread_name'))) for row in rows
                  if _number(row.get('running_ns'))>0),
                 key=lambda row:(-_number(row.get('running_ns')),str(row.get('thread_id'))))[:5]
-    return [dict(row,running_time=_number(row.get('running_ns'))/1e6,
+    return [dict(row,**({'cpu_load':row['equivalent_running_ns']/1e6}
+                 if type(row.get('equivalent_running_ns')) in (int,float) and isfinite(row['equivalent_running_ns']) else {}),
+                 running_time=_number(row.get('running_ns'))/1e6,
                  measurement_scope='runnable_intervals',measurement_kind='cpu_load') for row in rows]
 
 
@@ -1012,7 +1018,7 @@ def _saved_frame_conclusions(finding, explanations=()):
                    evidence=_hypothesis_detail(primary))
         for field in ('status', 'impact_duration_ns', 'root_cause_display', 'scheduler_state',
                       'impact_threshold_ns', 'impact_admission', 'io_detail', 'lock_events',
-                      'merged_explanations', 'code_guidance'):
+                      'merged_explanations', 'code_guidance', 'supply_output_rule'):
             if field in primary:
                 row[field] = primary[field]
         rows.append(row)
@@ -1021,7 +1027,8 @@ def _saved_frame_conclusions(finding, explanations=()):
     rows = append_native_supplementary(rows, finding)
     rows = append_content_submission_summaries(rows, finding)
     rows = append_native_investigation_evidence(rows, finding)
-    return finalize_conclusions(project_native_cause_titles(rows))[0]
+    return finalize_conclusions(project_native_cause_titles(rows),
+        impact_order=finding.get('conclusion_order')=='impact_descending')[0]
 
 
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit):
@@ -1066,7 +1073,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         local_observation=frame_local_observation(finding)
         if local_observation:target['frame_local_observation']=local_observation
         # Presentation only: causal admission and measurement belong to C++.
-        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission'):
+        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if result.get('android_frame_scope') or result.get('joint_frame_scope'):
             target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
@@ -1132,15 +1139,19 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                         '同帧线程阶段有效时长 %.3f ms，按%s进入长帧分析；并行重叠时间已去重，主线程帧时长保留原值。'%(
                             pipeline['duration_ns']/1e6,'相对周边帧异常' if pipeline.get('basis')=='pipeline_relative_outlier' else '线程流水线固定阈值'))
             frame_ids = interval.get('frame_ids') or []
+            if interval.get('pre_frame_scope'):
+                target['pre_frame_scope']=interval['pre_frame_scope']
+                target['observation_window']=dict(start_ms=(finding.get('scope') or {}).get('observation_start_ms'),
+                    end_ms=(finding.get('scope') or {}).get('observation_end_ms'))
             target['vsync_id'] = '、'.join(str(value) for value in frame_ids) if frame_ids else None
             target['frame_display_name']=_frame_display_name(finding,frame_ids) or '未找到应用帧'
             target['duration_label'] = ('主线程帧时长' if pipeline.get('duration_ns') is not None
-                                        else '分析区间' if interval.get('drawing_duration_ms') is not None
+                                        else '帧时长' if interval.get('drawing_duration_ms') is not None
                                         else '绘帧间隔' if interval.get('interval_measurement') == 'frame_interval'
                                         else '帧时长' if interval.get('interval_measurement') == 'frame_duration'
                                         else '观测区间')
             if interval.get('drawing_duration_ms') is not None:
-                target.setdefault('analysis_limitations',[]).append('doFrame 自身耗时 %.3f ms；调度和根因统计包含帧间工作。'%interval['drawing_duration_ms'])
+                target.setdefault('analysis_limitations',[]).append('同一帧的全部已观测工作统一分析；未知和未归属 Sleep 不作为长帧准入耗时。')
         experience = normalize_experience(
             (finding.get('window_evidence') or {}).get('experience_impact') or {})
         if experience.get('code') in ('first_frame_after_event', 'initial_touch_moves', 'click_first_frame'):
@@ -1203,7 +1214,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         from .report_conclusions import finalize_conclusions
         target['analysis_results'],primary_rank,omitted=finalize_conclusions(
             target['analysis_results'],primary_rank,
-            impact_order=interval.get('conclusion_order') in (
+            impact_order=finding.get('conclusion_order')=='impact_descending' or interval.get('conclusion_order') in (
                 'impact_descending','native_window_conclusion_before_frame_details'),
             primary_first=interval.get('conclusion_order')=='native_window_conclusion_before_frame_details')
         if omitted:target['analysis_results_omitted']=omitted
@@ -1240,6 +1251,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             if (baseline.get('scope') or {}).get('platform'):
                 baseline_data['platform']=(baseline.get('scope') or {})['platform']
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)
+        if trace_evidence:
+            from .supply_preview_projection import project_supply_bands
+            trace_evidence=dict(trace_evidence,target=project_supply_bands(
+                trace_evidence.get('target'),finding,target['analysis_results']))
         from .paired_frame_report import project_difference, project_causes, conclusion_mode
         measurements = project_difference(finding, baseline, trace_evidence) if baseline else []
         differences = project_causes(finding, trace_evidence,
@@ -1248,6 +1263,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if baseline_data is not None and mode != 'difference':
             baseline_data['analysis_results'] = _saved_frame_conclusions(
                 baseline, mechanism_results.get(baseline['observation_id'], []))
+        if trace_evidence and baseline and baseline_data:
+            trace_evidence['baseline']=project_supply_bands(trace_evidence.get('baseline'),baseline,
+                baseline_data.get('analysis_results',[]))
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            **({'oh_frame_diagnosis':finding['oh_frame_diagnosis']}
                               if isinstance(finding.get('oh_frame_diagnosis'),dict) else {}),

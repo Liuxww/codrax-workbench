@@ -49,7 +49,16 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
         rows=primary+(measured_impact_order(secondary) if impact_order else secondary)
     elif impact_order:rows=measured_impact_order(rows)
     omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
-    rows=rows[:MAX_FRAME_CONCLUSIONS]
+    kept=rows[:MAX_FRAME_CONCLUSIONS]
+    # The native deadline rule explicitly requires this supply cause to be
+    # shown even when its impact falls outside the normal display quota.
+    required=[row for row in rows if row.get('supply_output_rule')=='threshold_crossing']
+    for row in required:
+        if row in kept:continue
+        replacement=next((i for i in range(len(kept)-1,-1,-1)
+                          if kept[i].get('supply_output_rule')!='threshold_crossing'),None)
+        if replacement is not None:kept[replacement]=row
+    rows=[row for row in rows if any(row is selected for selected in kept)]
     if details_only and rows:
         # Attach after sorting/capping so the saved investigation stays visible.
         # Do not transfer the removed primary marker or any impact/statistics.

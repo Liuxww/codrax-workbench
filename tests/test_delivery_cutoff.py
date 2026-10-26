@@ -81,6 +81,8 @@ def test_memory_pressure_reserves_finalization_without_requesting_user_cancel(tm
     check=delivery.computation_check(lambda:None,tmp_path,1,{})
     with pytest.raises(delivery.DeliveryCutoffReached) as failure:check()
     assert failure.value.reason=='memory_pressure'
+    for value in ('used_uss_bytes=91','budget_bytes=100','cutoff_bytes=90','available_bytes=1000','root_pid=42'):
+        assert value in str(failure.value)
     assert not (tmp_path/'cancel.request.json').exists()
 
 
@@ -89,6 +91,21 @@ def test_user_cancellation_takes_priority_over_delivery_cutoff(tmp_path,monkeypa
     def cancelled():raise native_unit.NativeUnitCancelled('user cancelled')
     check=delivery.computation_check(cancelled,tmp_path,1,dict(cutoff=0))
     with pytest.raises(native_unit.NativeUnitCancelled,match='user cancelled'):check()
+
+
+@pytest.mark.parametrize('reason', ['memory_pressure', 'delivery_deadline'])
+def test_startup_cutoff_before_first_commit_publishes_original_failure(tmp_path,monkeypatch,reason):
+    from perfsage.vnext import mode_execution
+    def cutoff(*args,**kwargs):
+        raise delivery.DeliveryCutoffReached('controlled cutoff before first startup commit',reason=reason)
+    monkeypatch.setattr(mode_execution,'_execute_jobs',cutoff)
+    run=tmp_path/'startup'
+    result=mode_execution.run_startup_inputs(inputs(tmp_path)[:1],run,
+        configuration=configuration(),workers=1)
+    assert result['status']=='FAIL' and result['execution_status']=='failed'
+    assert not result['startups'] and not result['findings']
+    assert result['errors'] and all(row['error_code']==reason for row in result['errors'])
+    assert (run/'report.html').is_file() and (run/'analysis.json').is_file()
 
 
 def test_diagnostic_report_can_be_registered_without_promoting_failed_status(service):

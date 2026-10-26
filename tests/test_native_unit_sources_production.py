@@ -39,6 +39,20 @@ def test_run_budget_is_not_replaced_by_the_direct_parser_default(tmp_path):
     assert 'budget' in failed['sources'][0]['error']
 
 
+def test_trace_findings_preserve_original_work_evidence(tmp_path):
+    outcome = execute(tmp_path)
+    analysis = outcome['analysis']
+    finding = analysis['findings'][0]
+    assert finding['primary_conclusion']['function'] == 'ShaderCompile'
+    assert finding['functions']
+    records = analysis['analysis_depth_summary']['scope_records']
+    assert records and finding['decision_ids']
+    assert any(row['diagnosis_refs'] == finding['decision_ids'][:32] for row in records)
+    payload = outcome['receipt']['payload']
+    for key in ('analysis_depth_summary', 'work_evidence_summary'):
+        assert analysis[key] == payload[key]
+
+
 def test_function_columns_and_unselected_state_do_not_change_primary_groups(tmp_path):
     text='''com.demo.app-10 ( 10) [000] .... 1.000000000: sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=10 next_prio=120
 com.demo.app-10 ( 10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42

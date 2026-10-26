@@ -135,7 +135,9 @@ def test_native_continuation_after_budget_alias(tmp_path):
     assert restored==durable_outcome(original)
     expected=native_unit.execute(_continue_request(request,original))
     actual=native_unit.execute(_continue_request(request,restored))
-    for key in ('analysis','receipt','continuation'):assert actual[key]==expected[key]
+    from test_checkpoint_subtrees import without_computation_stopwatch
+    for key in ('analysis','receipt','continuation'):
+        assert without_computation_stopwatch(actual[key])==without_computation_stopwatch(expected[key])
 
 
 def test_cancelled_budget_comparison_leaves_original_unchanged():

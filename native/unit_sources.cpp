@@ -732,8 +732,13 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         auto content_end=line_end;if(content_end>line_start&&mapped.data[content_end-1]=='\r')--content_end;
         const auto line_size=content_end-line_start;
         if(line_size>max_line)throw ParseBudgetExceeded("text trace line exceeds record budget");
-        if(line_size) {
-            const std::string_view raw_line(reinterpret_cast<const char*>(mapped.data+line_start),line_size);
+        const std::string_view raw_line(reinterpret_cast<const char*>(mapped.data+line_start),line_size);
+        // atrace emits these exact envelope lines before the ftrace stream.
+        // They are not discarded events. Inside a started stream, retain the
+        // existing malformed-line integrity gate, including these same texts.
+        const bool atrace_preamble=event_count==0&&
+            (raw_line=="capturing trace... done"||raw_line=="TRACE:");
+        if(line_size&&!atrace_preamble) {
             if(raw_line.front()=='#'||raw_line.rfind("CPU:",0)==0||raw_line.rfind("CPU ",0)==0)
                 perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             NativeTraceLine row{};std::size_t required=0;

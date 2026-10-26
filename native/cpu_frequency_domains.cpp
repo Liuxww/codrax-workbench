@@ -44,6 +44,9 @@ struct CpuFrequencyDomains::Data {
     std::vector<Domain> domains;
     std::map<I,std::size_t> membership;
     std::map<I,std::vector<std::size_t>> next_rise;
+    struct ComputeCluster {I minimum,maximum;double scale;std::vector<I> cpus;};
+    std::vector<ComputeCluster> compute_clusters;
+    std::map<I,std::size_t> compute_membership;
     explicit Data(const facts::Store& source):store(source){}
 };
 CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::uint32_t* cancelled)
@@ -142,6 +145,26 @@ CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::ui
             pending.push_back(i);
         }
     }
+    // This heuristic describes relative compute, never cpufreq membership.
+    std::map<std::pair<I,I>,std::vector<I>> clusters;
+    for(I cpu:cpus) {
+        I low=std::numeric_limits<I>::max(),high=0;
+        for(const auto& point:store.point_rows("cpu_frequencies",cpu)) {
+            if((checked++&4095u)==0)poll(cancelled);
+            if(point.a>0){low=std::min(low,point.a);high=std::max(high,point.a);}
+        }
+        if(high>0)clusters[{low,high}].push_back(cpu);
+    }
+    for(const auto& cluster:clusters)
+        d.compute_clusters.push_back({cluster.first.first,cluster.first.second,1.,cluster.second});
+    std::sort(d.compute_clusters.begin(),d.compute_clusters.end(),[](const auto& a,const auto& b){
+        return std::tie(a.maximum,a.minimum)<std::tie(b.maximum,b.minimum);
+    });
+    for(std::size_t i=0;i<d.compute_clusters.size();++i) {
+        auto& cluster=d.compute_clusters[i];
+        cluster.scale=std::round(std::pow(2./3.,double(d.compute_clusters.size()-1-i))*10000.)/10000.;
+        for(I cpu:cluster.cpus)d.compute_membership.emplace(cpu,i);
+    }
 }
 CpuFrequencyDomains::~CpuFrequencyDomains()=default;
 Value CpuFrequencyDomains::describe()const {
@@ -157,8 +180,14 @@ Value CpuFrequencyDomains::describe()const {
     return result;
 }
 Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled)const {
+    return integrate(tid,ranges,cancelled,true);
+}
+Value CpuFrequencyDomains::equivalent_running(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled)const {
+    return integrate(tid,ranges,cancelled,false);
+}
+Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed)const {
     poll(cancelled);
-    const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0;
+    const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0,compute_saved=0;
     I previous_end=-1;std::size_t visited=0;
     for(std::size_t range_index=0;range_index<ranges.size();++range_index) {
         auto range=ranges[range_index];
@@ -190,7 +219,7 @@ Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& range
             const auto& caps=d.store.point_rows("cpu_frequency_limits",domain.representative);
             auto observation=std::upper_bound(caps.begin(),caps.end(),a,[](I t,const auto& row){return t<row.stamp;});
             if(observation!=caps.begin())--observation;
-            for(;observation!=caps.end()&&observation->stamp<b;++observation) {
+            for(;detailed&&observation!=caps.end()&&observation->stamp<b;++observation) {
                 if((visited++&4095u)==0)poll(cancelled);
                 if(observation->b<=0||observation->b>=domain.reference)continue;
                 const auto after=std::next(observation);
@@ -216,10 +245,20 @@ Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& range
                     if(end<=left){++cap;continue;}
                     const double ratio=std::min(1.,double(point->a)/domain.reference);
                     const double loss=double(end-left)*(1-ratio);covered+=end-left;saved+=loss;
+                    const auto compute_member=d.compute_membership.find(frequency_cpu);
+                    const double scale=compute_member==d.compute_membership.end()?1.:
+                        d.compute_clusters[compute_member->second].scale;
+                    const double compute_ratio=ratio*scale;
+                    compute_saved+=double(end-left)*(1-compute_ratio);
+                    if(!detailed) {
+                        left=end;if(cap!=caps.end()&&cap->stamp<=left)++cap;
+                        continue;
+                    }
                     const double ceiling=active&&active->b>0?std::min(domain.reference,double(active->b)):domain.reference;
                     Value record=Object{{"start_ns",left},{"end_ns",end},{"cpu",state->cpu},
                         {"domain_id",domain.id},{"frequency",point->a},{"reference_frequency",domain.reference},
                         {"reference_kind",domain.reference_kind},{"ratio",ratio},{"source_line",point->line},
+                        {"compute_scale",scale},{"compute_ratio",compute_ratio},
                         {"frequency_cap",active&&active->b>0?Value(active->b):Value()},
                         {"limit_source_line",active?Value(active->line):Value()},{"saved_ns",rounded(loss)}};
                     intervals.push_back(record);
@@ -242,9 +281,26 @@ Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& range
             }
         }
     }
+    if(!detailed)return Object{
+        {"equivalent_running_ns",covered||!total?Value(total-rounded(compute_saved)):Value()},
+        {"equivalent_known_running_ns",covered-rounded(compute_saved)},
+        {"equivalent_unknown_running_ns",total-covered},
+        {"equivalent_running_status",covered==total?"complete":covered?"partial":"unavailable"},
+        {"equivalent_running_basis","perf-mcp-trace-cluster-scale/1"},
+        {"unknown_running_policy","uncovered_running_not_shortened"}};
     const I total_saved=rounded(saved),limit_saved=std::min(total_saved,rounded(cap_saved)),
         rise_saved=std::min(total_saved-limit_saved,rounded(ramp_saved));
+    Array compute_clusters;
+    for(const auto& cluster:d.compute_clusters) {
+        Array cpus;for(I cpu:cluster.cpus)cpus.emplace_back(cpu);
+        compute_clusters.emplace_back(Object{{"cpus",std::move(cpus)},
+            {"observed_min_frequency",cluster.minimum},{"observed_max_frequency",cluster.maximum},
+            {"compute_scale",cluster.scale}});
+    }
     return Object{{"schema","cpu-frequency-supply/1"},{"domains",describe()},
+        {"compute_policy","perf-mcp-trace-cluster-scale/1"},{"compute_scale_basis","heuristic_not_measured"},
+        {"compute_clusters",std::move(compute_clusters)},{"compute_saved_ns",rounded(compute_saved)},
+        {"cluster_saved_ns",std::max<I>(0,rounded(compute_saved)-total_saved)},
         {"total_running_ns",total},{"covered_running_ns",covered},{"coverage_ratio",total?double(covered)/total:0.},
         {"saved_ns",total_saved},{"limit_saved_ns",limit_saved},{"ramp_saved_ns",rise_saved},
         {"unexplained_saved_ns",total_saved-limit_saved-rise_saved},{"active_limit_overlap_ns",limit_overlap},
@@ -257,7 +313,8 @@ void normalized_frequency_columns(const Value& supply,std::vector<I>& bounds,std
     bounds.clear();cpus.clear();values.clear();
     for(const auto& row:rows(get(supply,"intervals"))) {
         bounds.insert(bounds.end(),{get(row,"start_ns").integer(),get(row,"end_ns").integer()});
-        cpus.push_back(get(row,"cpu").integer());values.push_back(real(get(row,"ratio")));
+        cpus.push_back(get(row,"cpu").integer());
+        values.push_back(real(get(row,"compute_ratio").null()?get(row,"ratio"):get(row,"compute_ratio")));
     }
 }
 }

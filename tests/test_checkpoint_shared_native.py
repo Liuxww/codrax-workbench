@@ -58,9 +58,9 @@ def test_continuation_uses_retained_facts_after_other_source_cleanup(tmp_path):
     assert all(Path(asset['path']).is_file() for asset in needed['input_assets'])
     expected=native_unit.execute(_continue_request(request,original))
     actual=native_unit.execute(needed)
-    assert actual['analysis']==expected['analysis']
-    assert actual['receipt']==expected['receipt']
-    assert actual['continuation']==expected['continuation']
+    from test_checkpoint_subtrees import without_computation_stopwatch
+    for key in ('analysis','receipt','continuation'):
+        assert without_computation_stopwatch(actual[key])==without_computation_stopwatch(expected[key])
     assert (root/'analysis.json').read_bytes()==result_bytes
 
 

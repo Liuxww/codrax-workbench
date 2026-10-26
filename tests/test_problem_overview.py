@@ -72,6 +72,32 @@ def test_cpp_dominant_distribution_is_exclusive_across_duplicate_observations():
     assert list(values[:,1])==[1,0]
 
 
+def test_cpp_batch_order_uses_frame_count_and_stable_ties_not_duration():
+    values,order=totals([(0,0,1000,1),(1,1,10,1),(1,2,10,1),
+        (2,3,-1,0),(2,4,-1,0),(3,5,2000,1),(1,1,10,1)],4)
+    assert list(order)==[1,2,0,3]
+    assert values.tolist()==[[1000,1,0,1],[20,2,0,1],[0,2,2,0],[2000,1,0,1]]
+
+
+@pytest.mark.parametrize('displayed_first',[False,True])
+def test_batch_overview_orders_more_frames_before_longer_impact(displayed_first):
+    items=[];by_id={}
+    for index,(label,amount) in enumerate([('Long',90),('Frequent',5),('Frequent',5)]):
+        row=dict(finding(str(index)),source_id='trace-'+str(index));by_id[str(index)]=row
+        cause=dict(key=label,label=label,mechanism='function_load',impact_ns=amount*1_000_000,
+            spans=[],exact_attribution=False,evidence='saved')
+        items.append(dict(frame_key=str(index),target=dict(problem_causes=[cause],
+            displayed_primary_problem=cause)))
+    original=deepcopy(items)
+    core,distribution=aggregate(items,by_id,3,displayed_first=displayed_first)
+    assert [row['root_cause'] for row in core]==['Frequent','Long']
+    assert [row['affected_frames'] for row in core]==[2,1]
+    assert [row['measured_impact_ms'] for row in core]==[10,90]
+    assert [row['total_frame_ratio'] for row in core]==[66.7,33.3]
+    assert [row['root_cause'] for row in distribution]==['Frequent','Long']
+    assert items==original
+
+
 def test_compact_report_summaries_keep_problem_measurements():
     from perfsage.vnext.external_report import _frame_summary
     row=finding();item=frame(row)

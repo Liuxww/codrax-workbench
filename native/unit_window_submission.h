@@ -20,6 +20,9 @@ public:
     // At most four completed neighbouring frames on either side, same main
     // thread and within one second. No facts or queries cross this boundary.
     std::vector<Value> neighbours(const Value& frame,const ControlView&) const;
+    // Inspect the bounded preceding main-thread interval before long-frame
+    // selection. All observed work joins one frame scope; gaps remain unknown.
+    Value pre_frame_scope(const Value& frame,const ControlView&) const;
 private:
     struct Data;
     std::shared_ptr<const Data> data_;

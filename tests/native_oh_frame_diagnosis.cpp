@@ -88,6 +88,19 @@ void dependency_chains() {
     assert(p.at("deferred_in").items().size()==2);
     assert(!std::get<bool>(p.at("blocking_predecessor_claim").data));
     assert(d.at("transaction_chains").items().back().at("application").at("status").text()=="unknown");
+    const auto before_noise=findings.json();
+    // Candidate-name filtering must keep the old marker eligibility, including
+    // malformed envelopes, async markers and incomplete matching calls.
+    for(int i=0;i<128;++i) {
+        add(300,1,2,"ordinary unrelated function");
+        add(300,1,2,"H:[not-an-envelope]#RSMainThread::ProcessCommandUni [100,1]");
+    }
+    add(300,1,2,"H:[1,2,3]#RSMainThread::ProcessCommandUni [100,1]|D00");
+    store.functions[300].back().closed=false;
+    add(300,1,2,"MarshRSTransactionData transactionFlag:[300,1] timestamp:0");
+    store.functions[300].back().asynchronous=true;
+    findings=Array{f};append_oh_frame_dependencies(store,"source",findings,{});
+    assert(findings.json()==before_noise);
     // A wait starting exactly at the end is outside this half-open finding.
     findings=Array{f};findings.items()[0]["thread_id"]=I(301);
     append_oh_frame_dependencies(store,"source",findings,{});

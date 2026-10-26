@@ -6,8 +6,8 @@
 
 namespace perfsage::unit {
 
-// Projects already-computed native kernel columns. This layer does not choose
-// a cause or infer evidence that the kernel did not measure.
+// Composes computed kernel candidates using the shared Running supply output
+// rule and stable impact order. No fact queries or report-based decisions.
 struct ProjectedFrame {
     Value finding=Value::object();
     Value decisions=Value::array();

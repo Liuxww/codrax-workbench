@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');const vm=require('node:vm');const path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
+const source=fs.readFileSync(process.argv[2] || path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
 class Element {
  constructor(tag,text='') {this.tag=tag;this.textContent=text;this.children=[];this.hidden=false;this.disabled=false;this.dataset={};}
  append(...nodes){this.children.push(...nodes);}

@@ -31,6 +31,10 @@ def _assert_recovered_equal(initial, cached, path=()):
     elif isinstance(initial, dict):
         assert isinstance(cached, dict) and initial.keys() == cached.keys(), path
         for key in initial:
+            if key=='elapsed_ns' and initial.get('schema')==cached.get('schema')=='runnable-contention/1':
+                assert type(initial[key]) is int and type(cached[key]) is int
+                assert initial[key]>=0 and cached[key]>=0
+                continue  # Computation stopwatch; all Trace times remain exact below.
             _assert_recovered_equal(initial[key], cached[key], path + (key,))
     elif isinstance(initial, list):
         assert isinstance(cached, list) and len(initial) == len(cached), path
@@ -149,10 +153,8 @@ def test_same_trace_rows_keep_own_conclusion_and_cache_recovery(tmp_path, count,
             assert main["primary_conclusion"]["mechanism"] == "function_load"
             assert saved["native_window_conclusion"]["mechanism"] == "function_load"
         if scenario == "long_gap":
-            gap = saved["pre_frame_analysis"]
-            assert gap["status"] == "analyzed"
-            assert (gap["start_ns"], gap["end_ns"]) == (1035000000, 1055000000)
-            assert gap["explanations"][0]["id"] == "pre_frame_observation"
+            assert not saved.get("pre_frame_analysis")
+            assert (main["start_ns"], main["end_ns"]) == (1035000000, 1105000000)
             assert not any(item.get("analysis_purpose") == "pre_frame" for item in saved["details"])
         elif scenario == "long_no_gap":
             assert not saved.get("pre_frame_analysis")

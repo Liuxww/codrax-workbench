@@ -46,14 +46,13 @@ def test_one_original_call_keeps_both_ranks_and_their_own_ranges():
     assert marked['tracks']==chart['tracks'] and (chart,finding,causes)==before
 
 
-def test_unlocated_cause_keeps_only_saved_range_without_a_function():
+def test_unlocated_cause_has_no_range_box_without_a_function():
     chart=preview_window(raw_context());finding=dict(source_id='A',thread_id=10,result={})
     cause=dict(rank=3,root_cause='not saved',primary_function='missing',trace_markers=[dict(
         source_id='A',thread_id=10,start_ns=103_000_000,end_ns=104_000_000)])
     marked=mark_raw_preview(chart,finding,{},[cause])
     assert marked['tracks']==chart['tracks'] and not marked.get('evidence_events')
-    assert marked['evidence_causes']==[dict(rank=3,title='not saved',unlocated=True,
-        ranges=[dict(source_id='A',thread_id=10,start_ms=3,end_ms=4)])]
+    assert marked['evidence_causes']==[dict(rank=3,title='not saved',unlocated=True)]
     assert mark_raw_preview(chart,dict(finding,source_id='B'),{},[cause])==chart
 
 

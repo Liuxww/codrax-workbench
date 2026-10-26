@@ -304,8 +304,8 @@ PERFSAGE_KERNEL int perfsage_problem_impacts(const int64_t* rows,size_t n,size_t
     out[3*p]=dominant;return 0;
 } catch(...) {return 4;}
 
-// Deduplicate actual observations per mechanism and rank the portfolio by
-// measured time, then affected observations. Unknown contributions stay unknown.
+// Deduplicate actual observations per mechanism and rank by affected count.
+// Equal counts retain first-seen order. Unknown contributions stay unknown.
 PERFSAGE_KERNEL int perfsage_problem_totals(const int64_t* rows,size_t n,size_t p,int exclusive,
         int64_t* out,int64_t* order) try {
     if((n&&!rows)||(p&&(!out||!order)))return 2;
@@ -333,7 +333,7 @@ PERFSAGE_KERNEL int perfsage_problem_totals(const int64_t* rows,size_t n,size_t 
             if(!member.second.second)out[4*i+3]=0;}
     }
     std::stable_sort(order,order+p,[&](int64_t a,int64_t b){
-        if(out[4*a]!=out[4*b])return out[4*a]>out[4*b];return out[4*a+1]>out[4*b+1];});
+        return out[4*a+1]>out[4*b+1];});
     return 0;
 } catch(...) {return 4;}
 

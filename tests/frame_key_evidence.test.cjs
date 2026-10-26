@@ -12,6 +12,15 @@ assert.equal(hidden.compactCauseEvidence(fixture,false),'');
 const context={esc:v=>String(v),causeTitle:v=>v,displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
 vm.createContext(context);vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;'+functions,context);
 const html=context.compactCauseEvidence(fixture,false);
+const unavailable=context.compactCauseEvidence({high_load_threads:[
+  {thread_name:'sysevent_store',running_time:11.33,equivalent_running_status:'unavailable'},
+  {thread_name:'TurboNet',running_time:4.759,cpu_load:3.612689,equivalent_running_status:'complete'},
+  {thread_name:'old-report',running_time:1},
+  {thread_name:'partial',cpu_load:2,equivalent_running_status:'partial'}]},false);
+for(const text of ['11.33 ms','3.61 ms','无法计算（运行区间缺少频率数据）',
+  '未记录（需使用新版分析重新生成）','2.00 ms（频率覆盖不完整，缺失段未折算）'])assert(unavailable.includes(text));
+assert.equal(context.equivalentRunningText({cpu_load:0}),'0.00 ms');
+assert(!context.equivalentRunningText({cpu_load:NaN}).includes('NaN'));
 const lockHtml=context.compactCauseEvidence(null,false,{lock_events:[
   {lock_kind:'art_runtime_lock',lock_name:'InternTable lock',owner_tid:28600,start_ns:0,end_ns:30000},
   {lock_kind:'art_runtime_lock',lock_name:'InternTable lock',owner_tid:28600,start_ns:50000,end_ns:90000}]});

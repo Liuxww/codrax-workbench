@@ -44,6 +44,7 @@
         "cancel(task, actor): CancelReceipt",
         "resume(task, actor): TaskRef",
         "window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write",
+        "startup terminal status: completed when execution_status succeeds without input/window errors; explanation coverage remains separate native evidence quality",
         "TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish",
         "run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative",
         "job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel",
@@ -279,7 +280,8 @@
         "coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]",
         "native case admission: ordered level-fill shares 1..4 by source demand; prepared_batches slot_limit(job) freezes each cap within remaining lease; 31/8 -> 7x4+3, 32/31 -> 2+30x1; occupancy is not CPU utilization",
         "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged",
-        "job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat"
+        "job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat",
+        "committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit"
       ]
     },
     "BatchSourceLifecycle": {
@@ -328,7 +330,8 @@
         "workbench.trace_links: project prefix + download URL for online/download reports",
         "native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics",
         "checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable",
-        "native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation"
+        "native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation",
+        "checkpoint shared-fields/3: native equal-large result mirrors and wait-chain aliases; strict paths, independent mutable restoration; logical outputs unchanged"
       ]
     },
     "ArtifactRepository": {
@@ -505,7 +508,8 @@
         "reduce transient reduction_workspace = task run directory; outside frozen/cache identity",
         "legacy stream ABI 1 retains INT_MAX; separately negotiated stream64 ABI 1 permits signed-int64 cumulative bytes with 64KiB callbacks; Python requires capability, full chunk acceptance and integer receipt count, no silent fallback; same cancellation and ownership contract",
         "native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized",
-        "Trace reduction findings: one-pass ijson decoding into invocation-owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content"
+        "Trace reduction findings: one-pass ijson decoding into invocation-owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content",
+        "Fence reduce stream subtree codec/1: explicit paired request; aliases in checked header; bounded raw bytes; restore before public return"
       ]
     },
     "KernelSession": {
@@ -521,6 +525,8 @@
         "frame_preview_facts(final conclusions): select saved blocker paths before optional thread materialization; authoritative source-scoped IDs and unchanged display caps",
         "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
+        "harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation",
+        "harmony-startup-process/1: same-source/instance and proven process-birth guards for evidence outside original scope; explicit windows clipped; shared 8MiB/256KiB optional envelope; checkpoint/reduction preserve saved evidence without source reopening",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",
         "resident_bytes(): uint64",
@@ -538,11 +544,10 @@
         "source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots",
         "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication",
         "reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial",
-        "verified receipt reads: cooperative read/hash/UTF8/parse; restore native-checkpoint-shared-fields/1 aliases before consumers; ordered values/errors; join before ABI returns; global merge stays ordered",
+        "verified receipt reads: cooperative read/hash/UTF8/parse; restore native-checkpoint-shared-fields/1,/2,/3 aliases before consumers; ordered values/errors; join before ABI returns; global merge stays ordered",
         "plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population",
         "validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests",
         "reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference",
-        "append_window_pre_frame_analyses(long selected frame): same-source/thread nearest preceding frame; query uncovered gap through shared root engine; append explanations and bounded chart, preserve original cause/count/impact",
         "operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation normal baseline count-only queries; keep assigned timeline facts through global retention; all baseline janks enter shared root rules independently of target pairing; defer normal source indexes; preserve unknowns and anomaly rules"
       ]
     },
@@ -579,7 +584,8 @@
       "members": [
         "borrow(Store, ControlView): immutable compact source index",
         "reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only",
-        "observe(pid, start, end): ContentPathValidation",
+        "ContentPathIndex(Store, control, application_pid=-1): positive PID indexes application submissions only; no RS/Fence indices or downstream batch association",
+        "observe(pid, start, end): ContentPathValidation; non-Fence AOSP/guest jank keeps producer/task evidence; Fence and OH native retain the full pipeline",
         "fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps; saved present_fence_wait context",
         "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
@@ -682,6 +688,8 @@
         "window_submissions(known ordered candidate states, bounded owned markers): all-none only application-not-submitted; terminal submitted plus any preceding missing IDs => preceding; preserve partial positives; no physical-presentation claim",
         "Fence window primary: selected long exact scope or proven parent stage only; preserve insufficient primary; child submissions observed separately; explicit short native unknown blocks report reclassification",
         "WindowSubmissionIndex.pipeline_work(frame, paths): whole linked tasks; neighbours(frame): <=4 each side within 1s; no missing-stage zero fill",
+        "WindowSubmissionIndex.pre_frame_scope(frame): same-process/thread work within existing 1s/four-frame bound; observed active and proven blocking durations admit one real frame scope before short/long routing; unknown/Sleep excluded from admission, incomplete coverage retained",
+        "One frame scope includes all observed work through doFrame end: one query and shared root investigation, one conclusion list and frame count; no separate prefix findings or summed impacts",
         "Fence pipeline stages: guest main/render/composition; Harmony main/RS main/RS render/composition; shared root engine regardless of main-frame threshold",
         "delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan",
         "rs_transaction_selection(name): selected/deferred/index_skip; shared native uint64 grammar",
@@ -782,6 +790,7 @@
         "measure_pair_differences(raw_summaries): PairMeasurementBatch",
         "borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch",
         "measure_competitors(scopes, resources): ResourceMeasurementBatch",
+        "Runnable contention: reuse runnable_observations; supplement truncated witnesses or CPUs recovered from adjacent Running->Runnable switches only above explanation minimum; 64 episodes / 256 candidate threads / 256 marks; same-last-CPU overlap, not causal responsibility",
         "project_root_cause_categories(final supported causes): narrow cause refs; source+observation union and per-app counts; original groups retained",
         "shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8",
         "cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved",
@@ -1217,6 +1226,7 @@
       "members": [
         "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
+        "saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
         "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
         "application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first",
         "operation saved measurements: complete result.functions exclusive Running retained in compact report summaries; shared saved_io_objects for nested/merged/blocker IO; wait_detail.caller labels; opaque file identity survives redaction; no Trace queries or kernel recomputation",
@@ -1341,6 +1351,8 @@
       "kind": "cpp",
       "members": [
         "sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead",
+        "running_supply_output_rule: positive estimated impact joins stable ranking without duration admission floor; deadline crossing additionally requires display",
+        "Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged",
         "running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members",
         "file_descriptor_paths(process, fd, open/close lifetime): path source index",
         "running_fallback_states(state amounts, duration): core states, maximum three",
@@ -1773,7 +1785,10 @@
       "members": [
         "source-lifetime immutable policy membership; arbitrary domain count",
         "explicit related_cpus or synchronized complete sequences with unique limit representative; unknown CPUs isolated",
-        "per-domain hardware/normal/observed reference provenance; no cross-domain frequency maximum",
+        "per-domain hardware/normal/observed reference provenance; frequency attribution keeps local references",
+        "perf MCP compute clusters by observed min/max; descending 2/3 heuristic coefficients, four decimals; distinct from policy membership",
+        "compute_ratio combines domain frequency ratio and cluster scale; compute/cluster savings and heuristic provenance projected to Running verdict",
+        "equivalent_running(tid, half-open ranges): compact shared supply integration; sum Running * compute_ratio, same supply policy for uncovered time; no interval receipt materialization",
         "half-open carried cap states and disjoint cap/ramp/unknown Running savings",
         "normalized bounded frequency columns reuse the existing Running numeric ABI"
       ]
@@ -1883,6 +1898,7 @@
         "read_metadata(*, exclude=()): non-findings projection; default unchanged",
         "has_field(name): generation-bound field presence without receipt hydration",
         "iter_findings(ids?, result_fields?): stored-order projection",
+        "iter_source_headers(): streaming scalar source_id/sha256/path/side/file_identity.kind; no inventory or evidence hydration",
         "iter_scope_descriptors(): logical DFS scope fields; declared pool paths; no whole-result load"
       ]
     },
@@ -1983,9 +1999,10 @@
         "load(position): owned current unit; original shared-field validation",
         "reduction_input(position): receipt payload + metadata + matching contract; no recovery budget/full findings",
         "analysis(position, fields): owned field view; no source query",
-        "close on success/error/cancel; read v1/v2 immutable checkpoints; compact reduction omits recovery budget, complete conflict view restores v2",
+        "close on success/error/cancel; read v1/v2/v3 immutable checkpoints; compact reduction omits recovery budget, complete conflict view restores v2",
         "identical_bytes(first, second): exact chunk comparison AFTER full verification; unequal bytes keep original conflict checks",
-        "runtime workspace -> exclusive delete-on-close/unlinked file; no inherited handle; IO failure explicit"
+        "runtime workspace -> exclusive delete-on-close/unlinked file; no inherited handle; IO failure explicit",
+        "read v3 local subtree aliases in complete, selected analysis and receipt views; remap only validated analysis-shared payload fields"
       ]
     },
     "ReductionAnalyses": {
@@ -2001,10 +2018,10 @@
       "kind": "module",
       "implementation": "workbench/app.py + web/app.js; implemented phase 1",
       "members": [
-        "public modes: platform assistant (task) | inquiry (langchain); no framework branding in UI",
-        "platform assistant -> existing intent / action executor; inquiry -> bounded report/MCP process without codrax job submission",
+        "single chat UI; POST /chat chooses platform plans, lightweight reports or bounded MCP internally; no user mode selector",
+        "current request + existing resource/intent rules decide route; old endpoints retained; MCP unavailability never submits a job instead",
         "actor authentication + CSRF; per-tool session validation and independent capacity",
-        "retired conversations project to current modes without deleting transcripts",
+        "legacy conversations retain transcripts, report anchors and bounded history; planner receives only last six capped messages",
         "retired deployment key ignored; no LibreChat routes, launcher or service dependency",
         "NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history",
         "private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results",
@@ -2016,7 +2033,7 @@
       "kind": "module",
       "implementation": "workbench/agent_process.py + processes.WindowsJob",
       "members": [
-        "one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft",
+        "explicit deep inquiry / compatible task only: one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft",
         "8GiB Linux virtual address space/process (stdio children inherit), Windows Job total; one allowed logical CPU; normal scheduling priority; 30 CPU seconds; shared 600 wall seconds",
         "Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied",
         "parent owns per-turn temporary root; reap all owned processes before removing cache/analysis scratch; grant verification shares turn deadline",
@@ -2031,10 +2048,16 @@
       "implementation": "workbench/agent_chat.py",
       "members": [
         "reply(config, model, message, history, mode, authorized_handlers): async events",
+        "needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; report explanations/negative MCP instructions stay local, history never enables external tools",
         "inquiry: authorized read/reference tools and configured MCP Trace analysis; task: existing planner draft, confirmation required",
         "inquiry prompt: one Trace + verified frame/time scope + published conclusion/citations; MCP supplements evidence, no new root conclusions; clarify missing scope; schema unchanged",
+        "selected deep inquiry preloads report/resources; reuse authorized_trace_sources; metadata-only OS tid identification may compare candidates, multiple matches remain ambiguous",
         "2 concurrent at gateway; 600s; 4 model calls; 6 tools; LangSmith tracing disabled",
+        "standard ToolCallLimitMiddleware deducts prefetch and blocks excess parallel calls; final model round/tool exhaustion removes tools and summarizes acquired evidence only; graph step allowance 36 includes citation hooks, actual budgets unchanged",
+        "citation after_model hook runs after model charging; at most one tool-free correction within four calls; final stream replaces earlier model drafts rather than concatenating them",
+        "tool-free final/citation calls bind tool_choice=none into model_settings for the actual HTTP request; native tool rounds and split DSML control text never become public prose; protocol-only final rejects",
         "operator MCP read-only allowlist; no task credentials forwarded",
+        "HiTrace synchronous-event investigations prefer cold_launch_hitrace_calltree; inline paths and existing self values explain published causes only, wall time not CPU, incomplete coverage explicit",
         "parallel prepare_task: one delegated draft per run; every call counts toward tool budget",
         "MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names",
         "cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; shared 600s deadline",
@@ -2044,7 +2067,30 @@
         "single explicit job ID/8-hex suffix report question: authorized resources + unique resolve_job + registered report facts before first model; original six-tool budget, no latest fallback",
         "product-intro shortcut matches complete product questions only; terse refusal without policy details; short follow-up tracks nearest user topic",
         "shared disclosure checks before model/tool access, on tool data and before text publication; scrub private history; official sources separate from report citations",
-        "invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors"
+        "invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors",
+        "frame deepening uses AgentEvidenceGate: original first cause unless named cause selected; insufficient bindings stop before MCP; structured answers rendered server-side"
+      ]
+    },
+    "AgentFrameScope": {
+      "kind": "module",
+      "implementation": "Python workbench/agent_frame_scope.py; saved report identity and tool orchestration only",
+      "members": [
+        "requested_vsync/without_vsync_ids: explicit scalar identity, never job suffix or first of range",
+        "select_report/query_frame: shared resolver, bounded exact SQL refinements; no raw Trace reads",
+        "named deep cause: indexed saved maximum cause impact across all matching frames; explicit VSYNC wins, ties stable, unknowns remain unknown",
+        "selection_notice: preflight hint plus mandatory final VSYNC/Trace/source/side/impact identification; one representative frame only",
+        "resolve_frame/scope_error: single saved record, original ns window, source kind/key; ambiguity remains explicit",
+        "bind_hitrace_query: query_metrics indicators bound to selected OS tid and original frame ns window projected to ms; model window cannot broaden scope",
+        "parent resolves before source grants; only one matching admitted source reaches isolated MCP; ordinary report path remains local",
+        "indexed cause_scope: saved event roots and incomplete flag; query binds roots, cause/source/observation identity as server-owned evidence scope"
+      ]
+    },
+    "AgentDiagnostics": {
+      "kind": "module",
+      "implementation": "workbench/agent_diagnostics.py",
+      "members": [
+        "exception_summary(error): at most 16 causal/group entries, depth 6, six basename/function/line frames each",
+        "no exception text, local variables, provider bodies, credentials, URLs or tool arguments"
       ]
     },
     "AgentQueryTools": {
@@ -2052,11 +2098,15 @@
       "implementation": "workbench/agent_queries.py + agent_trace_sources.py + report_answers.py + report_query_session.py + report_index.py + report_references.py",
       "members": [
         "resources(store, authorize, selection, message): bounded existing metadata",
+        "deep resource context adds authorized_trace_sources from current verified grants only; reauthorize raw_trace.read, omit fingerprints; ordinary inquiry exposes no source paths",
         "read_report(store, authorize, job, question): published artifact identity and hash",
         "up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse",
         "report_context bounded raw-text buffer; stable hash/ordinal source references; exact excerpt_id requery across turns",
+        "generic further/deep MCP follow-ups retain prior report topic; explicit task/application corrections win; explicit citation syntax normalization preserves registered excerpt identity and strict unknown-number rejection",
         "publication builds report-query.sqlite3 with shared ReportExcerpts and ResultReader; registered internal artifact, full hash verification before sealing file identities",
-        "read_report filters: observation_id/source_id/thread_id/side/half-open ns window/after; stored frame and thread measurements only, no causal recomputation",
+        "read_report filters: vsync_id/application/observation_id/source_id/thread_id/side/half-open ns window/after; bounded typed observations plus original excerpts; no causal recomputation",
+        "additive trace-vsync/1 capability, compatible legacy queries; explicit offline upgrade only; side-aware saved source identity, conflicting identities stay unknown",
+        "saved-cause-impact/1: report_cause_index stores primary/native explanation identities and measured impacts with separate stable excerpts; SQLite global max selection, no frame-duration fallback or causal recomputation",
         "existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup",
         "list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input",
         "get_trace_source(asset_id): request-selected grant only; validate_manifest_entry and raw_trace.read; reject source before reading; at most 32 exact files; no codrax jobs",
@@ -2077,8 +2127,11 @@
     },
     "AgentMCPTransport": {
       "kind": "module",
-      "implementation": "workbench/agent_mcp.py; SDK-owned direct stdio",
+      "implementation": "workbench/agent_mcp.py; SDK-owned direct stdio; scripts/perf_mcp_stdio.mjs",
       "members": [
+        "perf conversion optional lookup_thread_id: Node SQLite read-only thread/process metadata, OS tid not row id, exact ns strings; no arbitrary SQL or root-cause rules",
+        "HiTrace query: upstream span-tree operator, per-query assigned output; no caller output location or iteration; read only own txt <=256KiB, inline <=8KiB and six upstream self-value paths, byte limits and partial coverage explicit",
+        "body exceptions preserved across SDK teardown wrapping; cancellation/background failures remain distinct; shared bounded causal diagnostics",
         "configuration preserved; configured stdio executes under service-account host permissions; remote HTTP remains disabled",
         "tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session",
         "static command/argv only; explicit env expansion; no full service environment forwarded",
@@ -2127,6 +2180,26 @@
         "cross-composition transaction deferral; no predecessor or lost-frame inference",
         "UiFirst actual production ancestry / wait branch; absent task generation stays unresolved",
         "4096 source entries / 64 rows per kind; saturation disables identity joins; no root queries"
+      ]
+    },
+    "AgentEvidenceGate": {
+      "kind": "module",
+      "implementation": "Python workbench/agent_evidence.py + scripts/perf_mcp_evidence.mjs; evidence identity and answer projection only",
+      "members": [
+        "saved cause markers: typed native work ref checked before exact source/thread/ns bridge; no name fallback, no SQLite/index identity confusion",
+        "SQLite recursive CTE: selected synchronous subtree IDs and parent IDs only; 32 roots/48 events; missing/ambiguous/partial explicit",
+        "Pydantic status/event_ids/notes; no model prose, numbers or new root; validate source/window/ancestry then server renders original cause and tool times",
+        "per-turn converted database identity; no other metric or cross-thread expansion; one existing-budget correction; raw JSON never published"
+      ]
+    },
+    "ChatIntentRouter": {
+      "kind": "module",
+      "implementation": "Python workbench/chat_router.py",
+      "members": [
+        "route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry",
+        "reuse existing source operations, report/statistics and console intents; filenames are handles, no classification LLM or task execution",
+        "explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in",
+        "gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation"
       ]
     }
   },
@@ -2264,7 +2337,11 @@
         "LangChainRuntime",
         "AgentQueryTools",
         "AgentMCPTransport",
-        "UploadSessionStorage"
+        "AgentDiagnostics",
+        "AgentFrameScope",
+        "UploadSessionStorage",
+        "AgentEvidenceGate",
+        "ChatIntentRouter"
       ],
       "edges": [
         [
@@ -2478,10 +2555,46 @@
           "bounded HTTP or owned stdio tools"
         ],
         [
+          "LangChainRuntime",
+          "AgentDiagnostics",
+          "dependency",
+          "safe model/tool error chains"
+        ],
+        [
+          "LangChainRuntime",
+          "AgentFrameScope",
+          "dependency",
+          "exact saved frame and source binding"
+        ],
+        [
+          "ConsoleChatGateway",
+          "AgentFrameScope",
+          "dependency",
+          "resolve before one-source admission"
+        ],
+        [
+          "AgentMCPTransport",
+          "AgentDiagnostics",
+          "dependency",
+          "preserved body and teardown causes"
+        ],
+        [
           "UploadSessions",
           "UploadSessionStorage",
           "dependency",
           "schema 6 scoped SQL index; compact terminal receipts; offline rollback"
+        ],
+        [
+          "LangChainRuntime",
+          "AgentEvidenceGate",
+          "dependency",
+          "validate cause-bound evidence and render"
+        ],
+        [
+          "ConsoleChatGateway",
+          "ChatIntentRouter",
+          "dependency",
+          "automatic current-request routing"
         ]
       ]
     },

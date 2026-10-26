@@ -1,0 +1,28 @@
+"""Choose existing dialogue handlers; routing never executes a console action."""
+import re
+
+
+def route(message,history,selected_job_id,attachment_ids,context,*,inquiry_available):
+    from .agent_chat import needs_investigation
+    from .assistant import is_source_operation,common_plan
+    from .assistant_intents import command_plan,explicit_request,without_filenames
+    from .report_answers import is_report_question
+    from .statistics import statistics_intent
+    from .dialogue_disclosure import public_answer
+    if public_answer(message,history) is not None:return 'platform'
+    description=without_filenames(without_filenames(message),context)
+    new_task=explicit_request(description) and bool(re.search(
+        r'重新分析|重跑|新建.*(?:分析|任务)|创建.*(?:分析|任务)|提交.*(?:分析|任务)|发起.*分析|(?:^|请|帮我|先|再)(?:导入|接入|上传)',description))
+    # A request to investigate with MCP cannot fall through to task submission,
+    # including when the optional investigation runtime is unavailable.
+    if needs_investigation(message,(),selected_job_id) and not new_task:return 'inquiry'
+    if new_task:return 'platform'
+    if is_source_operation(message,context) or statistics_intent(message):return 'platform'
+    report=is_report_question(message,history,selected_job_id)
+    report=report or bool(re.search(r'报告',message) and not re.search(r'打开|查看报告|下载|导出|加载结果|归档|删除|取消|停止|恢复|提交|新建',message))
+    if report:return 'inquiry' if inquiry_available else 'platform'
+    if command_plan(message,context):return 'platform'
+    if common_plan(message,context).get('action') not in ('help','chat'):return 'platform'
+    if selected_job_id or re.fullmatch(r'(?:请|帮我)?(?:进一步|继续)(?:分析|调查|取证)[。！!?？\s]*',message):
+        return 'inquiry' if inquiry_available else 'platform'
+    return 'platform'

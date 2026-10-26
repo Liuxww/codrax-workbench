@@ -5,6 +5,56 @@ from ..analysis.resource_sample_statistics import operation_statistics,target_fa
 from .saved_report_inputs import source_applications
 
 
+def overview_distribution(result, statistics):
+    """Keep saved unmatched frames visible without inventing operation scope."""
+    output=[dict(app_name=row['business_identity']['application_name'],
+        test_scene_name=row['business_identity']['test_case_name'],
+        operation_ordinal=row['business_identity']['operation_index'],
+        operation_name=row['business_identity']['operation_name'],
+        target_count=row['target_anomaly_frames'] if row['target_execution_count'] else None,
+        baseline_count=row['baseline_anomaly_frames'] if row['baseline_execution_count'] else None)
+        for row in statistics]
+    inventory=result.get('operation_frame_inventory') or {}
+    observations=result.get('operation_frame_observations') or {}
+    sources={row['source_id']:row for row in result.get('sources',[])}
+    apps=source_applications(result)
+    def identity(row):
+        return tuple(row.get(field) for field in ('source_id','thread_id','start_ns','end_ns'))
+    # Timeline rows retain known case/application coordinates; the compact
+    # unassigned inventory remains usable when timeline rows were omitted.
+    annotations={identity(row):row for row in observations.get('rows',[])
+        if (row.get('operation_alignment') or {}).get('status')=='unmatched'}
+    candidates=list(inventory.get('unassigned_frame_observations') or [])
+    candidates.extend(annotations.values())
+    groups={};intervals={};physical={};records=[]
+    for raw in candidates:
+        key=identity(raw)
+        if any(value is None for value in key):continue
+        row=annotations.get(key,raw);source=sources.get(key[0],{})
+        side=row.get('side') or source.get('side') or source.get('role')
+        if side not in ('target','baseline'):continue
+        state=row.get('detection_state',raw.get('detection_state'))
+        if type(state) is not int or state<=0:continue
+        scope=row.get('scope') or {}
+        app=scope.get('application_name') or scope.get('application') or apps.get(key[0]) or '未知应用'
+        case=scope.get('test_case_name') or source.get('test_case_name') or '未知用例'
+        group=groups.setdefault((app,case),len(groups))
+        interval=intervals.setdefault((side,*key),len(intervals))
+        execution=physical.setdefault(source.get('physical_execution_identity') or key[0],len(physical))
+        # The existing native statistics kernel deduplicates exact saved frame
+        # intervals and sums integer detector counts. No Trace query or detector.
+        records.append((group,0 if side=='target' else 1,execution,interval,1,0,1,0,-1,-1))
+    if records:
+        values=operation_statistics(records,len(groups))
+        for (app,case),group in groups.items():
+            value=values[group]
+            output.append(dict(app_name=app,test_scene_name=case,operation_ordinal=None,
+                operation_name='未匹配到操作',operation_alignment='unmatched',
+                target_count=int(value[6]) if value[0] else None,
+                baseline_count=int(value[7]) if value[1] else None))
+    return output
+
+
 def project(result):
     from .operation_report import _display_ordinal
     sources={row['source_id']:row for row in result.get('sources',[])}

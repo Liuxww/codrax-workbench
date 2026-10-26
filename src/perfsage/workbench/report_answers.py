@@ -27,7 +27,7 @@ def is_report_question(message,history=(),selected_job_id=None):
 def report_followup_query(message,history=()):
     """Keep the last user topic for excerpt ranking; never retain report payloads."""
     from .assistant_intents import requested_application
-    if (not re.search(r'这个|该|上述|刚才|这类|它|详细|展开|再解释|下一步',message)
+    if (not re.search(r'这个|该|上述|刚才|这类|它|详细|展开|再解释|下一步|进一步(?:取证|分析)|深入取证|继续(?:取证|分析)',message)
             or requested_application(message)
             or re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',message)):
         return message

@@ -21,12 +21,18 @@ def exact_new_candidate():
     for name in ('unit_startup_observations.cpp','unit_startup_observations.h'):
         assert name in sources
         assert hashlib.sha256(sources[name][0].read_bytes()).hexdigest()==sources[name][1]
-        expected_sources={'unit_startup_observations.cpp':'082600a0fa17b41e194fc77674d6e0150741b5e4c38884a7ebb5998d729c1c19',
-        'unit_startup_observations.h':'1093f46112592965123417af97fb9d484b5e7a9cea047963c1e036943b4a4411'}
-        assert sources[name][1]==expected_sources[name]
+        # Source binding changes for the additive Harmony process merge budget;
+        # the original R13 behavioral expectations and frozen outputs stay fixed.
+        expected_sources={'unit_startup_observations.cpp':'476276e440b6a136dd86c7349f05d2f0998a6be307c266a73537a8e31afef233',
+                         'unit_startup_observations.h':'faa6ce0bbe3b0c864459bc5007d73a3a6fe8b4e28fb5dcde4e971d84607a6ed3'}
+        # Git may check this source out as CRLF on Windows. The build receipt
+        # above binds the exact bytes; the pinned source binds LF-normalized text.
+        normalized=sources[name][0].read_bytes().replace(b'\r\n',b'\n')
+        assert hashlib.sha256(normalized).hexdigest()==expected_sources[name]
     population=sources['unit_population.cpp'][0].read_text('utf8')
     assert 'StartupEvidenceUnitCollector startup_evidence_units' in population
-    assert 'merge_startup_observations(startup_evidence_units.view()' in population
+    assert 'auto startup_units=startup_evidence_units.view()' in population
+    assert 'merge_startup_observations(startup_units,' in population
 
 def rewrite(path,transform):
     lines=path.read_text('utf8').splitlines();lines=transform(lines)
@@ -49,11 +55,19 @@ def test_ams_pid_and_instant_right_boundary(tmp_path,case):
             stamp=f'{activation//1_000_000_000}.{activation%1_000_000_000:09d}'
             return [f'system_server-1 (1) [000] .... {stamp}: print: F|1|launchingActivity#7|0' if 'F|1|launchingActivity#7' in line else line for line in lines]
         return lines+['system_server-1 (1) [000] .... 2.110000000: sched_process_exit: comm=system_server pid=1 prio=120']
-    modified=tmp_path/'negative.ftrace';modified.write_bytes(path.read_bytes());rewrite(modified,changes)
+    # Keep the trace's display identity equal while changing only the evidence.
+    modified=tmp_path/'negative'/'control.ftrace';modified.parent.mkdir()
+    modified.write_bytes(path.read_bytes());rewrite(modified,changes)
     checked=row(native_unit.execute(author.request(tmp_path/'negative',modified)))
     assert checked['startup_evidence']['launch_measurement']['status']=='unknown'
+    def behavior(value):
+        # Moving the async end in chronological input necessarily shifts later
+        # physical lines. Preserve all semantic fields, identities and times.
+        if isinstance(value,dict):return {k:behavior(v) for k,v in value.items() if k not in ('source_line','end_line')}
+        if isinstance(value,list):return [behavior(v) for v in value]
+        return value
     for key in ('observation','first_frame_endpoint','start_ns','end_ns'):
-        assert checked[key]==original[key]
+        assert behavior(checked[key])==behavior(original[key]) if case=='activation-at-end' else checked[key]==original[key]
 
 def test_premain_clipping_reaches_unit_and_global_without_rewriting_legacy(tmp_path):
     path=author.raw(tmp_path/'stages.ftrace')

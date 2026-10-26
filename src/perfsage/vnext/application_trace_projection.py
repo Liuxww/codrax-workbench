@@ -66,13 +66,19 @@ def special_jank(result, *, by_operation=False):
     return dict(output)
 
 
+def resource_previews(applications):
+    """Render already bound samples through the shared native statistics table."""
+    from .operation_resource_summary import summary_table
+    return {app:summary_table(samples).replace('系统资源对比','应用帧样本资源对比').replace('本操作','本应用')
+            for app,samples in applications.items()}
+
+
 def attach(report,result):
     from .operation_report import _resource_groups
-    from .operation_resource_summary import summary_table
     findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
     applications=defaultdict(list)
     for (app,_,_,_),samples in _resource_groups(result,findings).items():applications[app].extend(samples)
-    report['application_resource_previews']={app:summary_table(samples).replace('系统资源对比','应用帧样本资源对比').replace('本操作','本应用') for app,samples in applications.items()}
+    report['application_resource_previews']=resource_previews(applications)
     report['application_special_jank']=special_jank(result)
     from .application_function_projection import project as function_projection
     report['application_function_distribution']=function_projection(report,result)

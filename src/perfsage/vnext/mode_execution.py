@@ -40,7 +40,7 @@ def _window_source_aliases(input_rows, prepared):
 
 
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
-             publication_guard=nullcontext, resume=True, on_batch=None, on_result=None,
+             publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
              download_workers=None, allow_partial=False):
     """Input acquisition is Python; all window/startup analysis is one native unit."""
@@ -135,7 +135,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
         finished=[0];progress_lock=Lock()
         def committed(job,outcome):
-            if on_batch is not None:
+            if on_batch is not None and on_batch_checkpoint is None:
                 from .native_result_projection import mode_result
                 view=mode_result(outcome['analysis'],job['request']['manifest'],kind)
                 on_batch(job['request']['manifest']['sources'][0]['path'],view['windows'])
@@ -143,6 +143,9 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                 from perfsage.startup_checkpoint import decode_decision
                 for item in outcome['receipt']['payload'].get('startup_decisions',[]):
                     on_record(item['record'],decode_decision(item['decision']))
+        def committed_checkpoint(job,reference):
+            if on_batch_checkpoint is not None:
+                on_batch_checkpoint(job['request']['manifest']['sources'][0]['path'],reference)
             with progress_lock:
                 finished[0]+=1
                 if on_progress is not None:on_progress(dict(stage='native_unit',finished=finished[0],total=len(jobs),unit='traces'))
@@ -152,7 +155,8 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             compute_check();return False
         try:
             references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
-                resume=resume,on_unit=committed,checkpoint_stream=True)
+                resume=resume,on_unit=committed if on_record is not None or (on_batch is not None and on_batch_checkpoint is None) else None,
+                on_checkpoint=committed_checkpoint,checkpoint_stream=True)
         except DeliveryCutoffReached as stop:
             _check(cancelled)
             references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)

@@ -94,9 +94,9 @@ def test_prepared_native_problem_overview_keeps_saved_names_counts_and_order(tmp
         with project_report(path,frame_rows=frames) as (report,_):actual=materialized(report)
     assert actual==expected
     issues=actual['overview']['core_issues']
-    assert [row['root_cause'] for row in issues]==['Work1高负载','Work0高负载']
+    assert [row['root_cause'] for row in issues]==['Work0高负载','Work1高负载']
     assert [row['affected_frames'] for row in issues]==[1,1]
-    assert [row['measured_impact_ms'] for row in issues]==[30,20]
+    assert [row['measured_impact_ms'] for row in issues]==[20,30]
     assert actual['comparison_audit']['method']=='raw_counts_only'
     assert [f['target']['analysis_results'][0]['root_cause'] for f in actual['frame']['items']]==[
         'Work0高负载','Work1高负载']

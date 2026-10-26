@@ -19,6 +19,7 @@
 #include "unit_work_evidence_budget.h"
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
+#include "unit_harmony_startup_phases.h"
 #include "unit_memory_observation.h"
 #include "unit_execution_progress.h"
 #include "unit_oh_rs_frames.h"
@@ -565,9 +566,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     auto investigation=investigate_scopes(sources,plan,evidence,comparisons,*queries,root_policy,budget,control);
     check(control);
     if(independent_windows) {
-        enter("window_pre_frame_analysis");
-        append_window_pre_frame_analyses(sources,plan,*queries,root_policy,budget,control,investigation);
-        check(control);
         enter("window_raw_preview");
         append_window_raw_previews(sources,plan,*queries,investigation,control);
         check(control);
@@ -660,6 +658,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
         population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     }
+    // Startup has no later RS queries. ScopeEvidence owns its measured columns;
+    // release query indexes/caches before constructing the result/receipt copies.
+    if(request.at("kind").text()=="startup") {
+        queries.reset();
+        memory.mark("startup_queries_released");
+    }
     enter("result_projection");
     memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
@@ -689,14 +693,30 @@ Value execute_unit(const Value& request,const ControlView& input_control){
            additional.request.identity.at("metric_kind").text()=="jank_control")
             normal_controls.insert(additional.request.identity.at("observation_id").text());
     Array business_findings,validation_findings,business_optimizations;
-    for(const auto& finding:array(investigation.findings,"investigation findings")) {
-        const auto& identity=finding.at("scope_identity");object(identity,"finding scope identity");
-        const bool reference=baseline_references.count(finding.at("observation_id").text())&&
-            finding.at("side").text()=="baseline"&&finding.at("metric_kind").text()=="jank_reference";
-        const bool control_finding=normal_controls.count(finding.at("observation_id").text())&&
-            finding.at("side").text()=="target"&&finding.at("metric_kind").text()=="jank_control";
-        (original_scopes.count(finding_scope_key(identity))||reference||control_finding?business_findings:validation_findings).push_back(finding);
-    }
+    const auto partition_findings=[&](bool consume) {
+        array(investigation.findings,"investigation findings");
+        if(consume) {
+            // Value's map move can throw on Windows. Without prepaid capacity,
+            // vector growth copies the already transferred findings again.
+            business_findings.reserve(investigation.findings.items().size());
+            validation_findings.reserve(investigation.findings.items().size());
+        }
+        for(auto& finding:investigation.findings.items()) {
+            const auto& identity=finding.at("scope_identity");object(identity,"finding scope identity");
+            const bool reference=baseline_references.count(finding.at("observation_id").text())&&
+                finding.at("side").text()=="baseline"&&finding.at("metric_kind").text()=="jank_reference";
+            const bool control_finding=normal_controls.count(finding.at("observation_id").text())&&
+                finding.at("side").text()=="target"&&finding.at("metric_kind").text()=="jank_control";
+            auto& output=original_scopes.count(finding_scope_key(identity))||reference||control_finding?
+                business_findings:validation_findings;
+            if(consume)output.push_back(std::move(finding));
+            else output.push_back(finding);
+        }
+        if(consume)investigation.findings=Array{};
+    };
+    // Trace work projectors still borrow the original rows. Transfer them only
+    // after those consumers finish, instead of retaining a second full copy.
+    if(!trace_mode)partition_findings(false);
     for(const auto& optimization:array(investigation.optimizations,"investigation optimizations"))
         if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(optimization);
     {
@@ -722,8 +742,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"external_frame_resolution",std::move(public_resolutions)},{"fragment_inventory",plan.fragment_inventory},
             {"frame_inventory",plan.frame_inventory},
             {"comparison_contract",comparisons.contract}};
-        fixed[trace_mode?"findings":"scope_findings"]=std::move(business_findings);
-        fixed["validation_findings"]=std::move(validation_findings);
+        if(!trace_mode) {
+            fixed["scope_findings"]=std::move(business_findings);
+            fixed["validation_findings"]=std::move(validation_findings);
+        }
         fixed["optimizations"]=std::move(business_optimizations);
         for(std::size_t index=0;index<sources.entries.size();++index){
             auto descriptor=sources.entries.at(index).descriptor;
@@ -762,10 +784,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         merge_unique(analysis,std::move(fixed));
         identity(analysis,"run_id",manifest.at("run_id"));
         identity(analysis,"analysis_fingerprint",request.at("analysis_fingerprint"));
-        if(trace_mode){project_business_result(analysis,manifest);project_native_frame_explanations(analysis,manifest,control);require_trace_fields(analysis);}
-        else identity(analysis,"kind",request.at("kind"));
+        if(!trace_mode)identity(analysis,"kind",request.at("kind"));
     }
-    analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
+    if(!trace_mode)analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
     enter("work_evidence");
     WorkIdentityView work_identities;
     work_identities.prior_reservation=combine_evidence_reservations(
@@ -835,12 +856,30 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             analysis["startup_calculations"],completed_optional_reservation,control);
         completed_optional_reservation=combine_evidence_reservations(
             completed_optional_reservation,startup_projection.reservation);
+        const auto harmony_process=append_harmony_startup_process(sources,
+            analysis["startup_calculations"],completed_optional_reservation,control);
+        completed_optional_reservation=combine_evidence_reservations(
+            completed_optional_reservation,harmony_process.reservation);
+        if(!harmony_process.summary.null()&&std::holds_alternative<Object>(analysis["startup_calculations"].at("startup_evidence_summary").data))
+            analysis["startup_calculations"]["startup_evidence_summary"]["harmony_process"]=harmony_process.summary;
         mirror_startup_observations(analysis.at("startup_calculations"),population.receipt["startup_calculations"],control);
     }
     // Both original U02 documents are fixed; no collector/projector replay.
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
         work_projection_reservation.derived_bytes?&completed_optional_reservation:nullptr,
         analysis,population.receipt,control);
+    if(trace_mode) {
+        // U02/O04/R13 have completed every synchronous use of the original
+        // findings. Their borrowed pointers are not read after this transfer.
+        partition_findings(true);
+        analysis["findings"]=std::move(business_findings);
+        analysis["validation_findings"]=std::move(validation_findings);
+        memory.mark("trace_findings_transferred");
+        project_business_result(analysis,manifest);
+        project_native_frame_explanations(analysis,manifest,control);
+        require_trace_fields(analysis);
+        analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
+    }
     // Independent ordinary OH RS population. Run after all original UI work so
     // existing root decisions, query priority and UI statistics stay frozen.
     Value rs_continuation=Value::object();
@@ -1024,7 +1063,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
     if(!result)return 2;*result={nullptr,0,nullptr};
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
-    bool shared_transport=false,checkpoint_storage=false;
+    bool shared_transport=false,checkpoint_storage=false;std::string result_subtree_codec;
     const auto publish=[&](Value value,bool observe_cancellation=true,const ReductionFindings* finding_rows=nullptr){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
@@ -1032,7 +1071,17 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             auto header=checkpoint_storage?checkpoint_header(value):Value(Object{{"schema","native-stream-result/1"}});
             if(checkpoint_storage) {
                 std::get<Object>(value.data).erase("diagnostics");compact_checkpoint(value,stop);
+                auto aliases=compact_checkpoint_subtrees(value,ControlView{stop});
+                if(!aliases.items().empty()) {
+                    if(value.at("checkpoint_codec").null())value["checkpoint_codec"]=Object{{"receipt_payload_from_analysis",Array{}}};
+                    value["checkpoint_codec"]["schema"]="native-checkpoint-shared-fields/3";
+                    value["checkpoint_codec"]["nested_fields"]=std::move(aliases);
+                }
             } else if(shared_transport)compact_transport(value,stop);
+            if(!result_subtree_codec.empty()) {
+                header["subtree_codec"]=result_subtree_codec;
+                header["subtree_aliases"]=compact_checkpoint_subtrees(value,ControlView{stop},{"analysis"});
+            }
             const facts::ResultArrayView rows{finding_rows?finding_rows->size():0,
                 [&](std::size_t at){return finding_rows->read(at);}};
             const auto count=facts::stream_result_json(value,[&](const char* data,std::size_t n){
@@ -1057,6 +1106,11 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         const auto codec=field(request,"transport_codec").text();
         if(!codec.empty()&&codec!="native-checkpoint-shared-fields/1")throw std::invalid_argument("unsupported native result transport codec");
         shared_transport=!codec.empty();
+        result_subtree_codec=field(request,"result_subtree_codec").text();
+        if(!field(request,"result_subtree_codec").null()&&
+                (result_subtree_codec!="native-result-shared-subtrees/1"||!reduce||!writer||
+                 field(field(request,"frozen_input"),"kind").text()!="fence-gap"))
+            throw std::invalid_argument("invalid native result subtree transport codec");
         const auto storage=field(request,"result_storage").text();
         if(!storage.empty()&&(storage!="checkpoint"||!writer||reduce))throw std::invalid_argument("invalid native result storage mode");
         checkpoint_storage=storage=="checkpoint";

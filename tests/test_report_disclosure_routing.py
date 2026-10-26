@@ -83,3 +83,73 @@ def test_inquiry_receives_verified_report_before_its_first_model_answer(fake_mod
     assert '138ms' in result['reply'] and result['report_job_id']==job
     assert result['sources'][0]['reference']==1
     assert [event['call']['tool'] for event in events if event['type']=='tool_call' and event['call']['status']=='succeeded']==['list_resources','read_report']
+
+
+def test_preloaded_report_also_supplies_authorized_trace_identity(fake_model,monkeypatch,tmp_path):
+    import langchain.agents
+    install, AI = fake_model
+    job = 'job-' + '1' * 24 + '18f710f5'
+    asset = 'asset-authorized-trace'
+    install([AI(content='', tool_calls=[dict(name='get_trace_source', args={'asset_id':asset}, id='source')]),
+             AI(content='原结论保持不变，补充证据仍不足。[1]')])
+    original = langchain.agents.create_agent
+    def capture(*args, **kwargs):
+        assert asset in kwargs['system_prompt']
+        return original(*args, **kwargs)
+    monkeypatch.setattr(langchain.agents, 'create_agent', capture)
+    async def resources():
+        return {'jobs':[{'id':job}], 'datasets':[{'id':'dataset-trace', 'trace_files':[{'asset_id':asset}]}]}
+    async def report(**kwargs):
+        return {'status':'ready', 'job_id':job, 'sha256':'a'*64,
+                'excerpts':[{'text':'调用链证据不足', 'excerpt_id':'a'*64+':0'}]}
+    async def source(asset_id):
+        assert asset_id == asset
+        return {'path':str(tmp_path/'trace.ftrace')}
+    async def files(**kwargs):
+        pytest.fail('authorized trace identity should already be supplied')
+    async def run():
+        return [event async for event in agent_chat.reply({'enabled':True,'mcp_servers':{}},MODEL,
+            '18f710f5 报告用 MCP 补充证据',[],'inquiry',
+            dict(list_resources=resources,read_report=report,get_trace_source=source,list_trace_files=files),lambda:None)]
+    events = asyncio.run(run())
+    assert [event['call']['tool'] for event in events if event['type']=='tool_call' and event['call']['status']=='succeeded'] == ['list_resources','read_report','get_trace_source']
+
+
+@pytest.mark.parametrize('preauthorized',[False,True])
+def test_two_trace_thread_identification_finishes_within_original_budget(fake_model,monkeypatch,tmp_path,preauthorized):
+    from contextlib import asynccontextmanager
+    from langchain_core.tools import StructuredTool
+    job='job-'+'f'*32
+    assets=['asset-one','asset-two'];paths=[str(tmp_path/(name+'.sys')) for name in assets]
+    alias=agent_chat.remote_tool_name('harmony_perf','convert_hitrace_to_sqlite')
+    install,AI=fake_model
+    source_calls=[] if preauthorized else [AI(content='',tool_calls=[dict(name='get_trace_source',args=dict(asset_id=asset),id=asset) for asset in assets])]
+    install([*source_calls,AI(content='',tool_calls=[dict(name=alias,args=dict(trace_path=path,lookup_thread_id=15255),id='convert'+str(i)) for i,path in enumerate(paths)]),
+             AI(content='两份文件均包含 photos 的 OS 线程15255，不能据此唯一选源；原报告对象见[1]。')])
+    async def convert(trace_path:str,lookup_thread_id:int):
+        """Convert one authorized source and identify an OS thread in its metadata."""
+        assert trace_path in paths and lookup_thread_id==15255
+        return dict(thread_lookup=dict(status='ready',matches=[dict(os_tid=15255,process_name='wei.hmos.photos')]))
+    @asynccontextmanager
+    async def stdio(*args):yield [StructuredTool.from_function(coroutine=convert,name='convert_hitrace_to_sqlite')]
+    monkeypatch.setattr('perfsage.workbench.agent_mcp._stdio_tools',stdio)
+    async def resources():
+        return dict(selected_job_id=job,jobs=[dict(id=job)],datasets=[dict(id='dataset-both',trace_files=[dict(asset_id=asset) for asset in assets])],
+                    **(dict(authorized_trace_sources=[dict(asset_id=asset,path=path) for asset,path in zip(assets,paths)]) if preauthorized else {}))
+    async def report(job_id,question,**kwargs):
+        assert job_id==job
+        return dict(status='ready',job_id=job,sha256='a'*64,excerpts=[dict(text='报告含 photos 线程15255，来源尚未唯一确认。',excerpt_id='a'*64+':0')])
+    async def source(asset_id):
+        assert not preauthorized,'do not re-fetch prevalidated sources'
+        return dict(path=paths[assets.index(asset_id)])
+    async def forbidden(**kwargs):pytest.fail('do not repeat trace listing')
+    async def run():
+        return [event async for event in agent_chat.reply(dict(enabled=True,mcp_servers={'harmony_perf':dict(command='synthetic',args=[],read_only=True)}),
+            MODEL,'授权我先用 MCP 判定哪份 trace 含 photos 线程 15255',[],'inquiry',
+            dict(list_resources=resources,read_report=report,get_trace_source=source,list_trace_files=forbidden),lambda:None)]
+    events=asyncio.run(run())
+    completed=[event['call'] for event in events if event['type']=='tool_call' and event['call']['status']=='succeeded']
+    assert len(completed)==(4 if preauthorized else 6)
+    assert [call['tool'] for call in completed].count('convert_hitrace_to_sqlite')==2
+    assert sum(event.get('phase')=='waiting_model' for event in events)==(2 if preauthorized else 3)
+    assert events[-1]['type']=='result' and '不能据此唯一选源' in events[-1]['result']['reply']

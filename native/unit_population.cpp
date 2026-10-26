@@ -2471,6 +2471,7 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
             result["window_calculations"]=V(std::move(windows));
             project_window_execution(result);
         } else if(kind=="startup") {
+            result["execution_status"]=copy(get(result,"status"));
             const auto* excluded=array(get(frozen_input,"excluded_sources"));
             const auto* windows=manifest?get(*manifest,"window_rows"):nullptr;
             const auto startup_windows=project_startup_windows(windows,V::array(),

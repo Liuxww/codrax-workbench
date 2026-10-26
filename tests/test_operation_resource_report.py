@@ -53,18 +53,40 @@ def test_partial_and_absent_object_samples_are_not_zero_filled():
              dict(target=row('t2',{},True),baselines=[]),
              dict(target=row('t3',{'worker':100000000},False),baselines=[])]
     html=_resource_tables(samples)
-    assert 'CPU争用线程 Running / worker</td><td>4</td>' in html
+    assert 'worker</td><td>4</td>' in html
+    assert 'CPU争用线程 Running / worker' not in html
     assert '1/3 · 0/0' in html
 
 
-def test_frequency_samples_with_different_units_are_not_combined():
+def test_frequency_samples_with_known_units_are_converted_before_comparison():
     def row(identity,unit):
         return dict(source_id='trace',observation_id=identity,resource_measurements=dict(
             schema='native-resource-measurements/1',summary=dict(median_cpu_frequency=1000),
             units=dict(median_cpu_frequency=unit),coverage=dict(median_cpu_frequency=dict(complete=True))))
     html=_resource_tables([dict(target=row('t','kHz'),baselines=[row('b','MHz')])])
-    assert '单位不一致，未汇总' in html
+    assert '<td>0.001</td><td>1</td><td>-0.999</td><td>GHz</td>' in html
     assert '目标样本' not in html
+
+
+def test_legacy_native_khz_and_frequency_limit_use_ghz():
+    resource=dict(schema='native-resource-measurements/1',
+        summary=dict(median_cpu_frequency=558000,median_cpu_max_limit=1720000),
+        coverage={field:dict(complete=True) for field in ('median_cpu_frequency','median_cpu_max_limit')})
+    row=dict(source_id='trace',observation_id='t',resource_measurements=resource)
+    before=deepcopy(row)
+    html=_resource_tables([dict(target=row,baselines=[])])
+    assert '<td>0.558</td><td>未测量</td><td>不可比较</td><td>GHz</td>' in html
+    assert '<td>1.72</td><td>未测量</td><td>不可比较</td><td>GHz</td>' in html
+    assert row==before
+
+
+def test_unrecognized_frequency_unit_remains_unknown():
+    row=dict(source_id='trace',observation_id='t',resource_measurements=dict(
+        schema='native-resource-measurements/1',summary=dict(median_cpu_frequency=558000),
+        units=dict(median_cpu_frequency='unknown'),coverage=dict(median_cpu_frequency=dict(complete=True))))
+    html=_resource_tables([dict(target=row,baselines=[])])
+    assert '单位未知</td><td>未测量</td><td>不可比较</td><td>GHz</td>' in html
+    assert '558000' not in html
 
 
 def test_system_resources_limit_competing_threads_to_top_ten_in_existing_table():
@@ -76,12 +98,29 @@ def test_system_resources_limit_competing_threads_to_top_ten_in_existing_table()
             coverage=dict(competing_running_ns=dict(complete=True),io_duration_ns=dict(complete=True))))
     samples=[dict(target=row('target'),baselines=[row('baseline')])]
     before=deepcopy(samples);html=_resource_tables(samples)
-    assert html.count('<table ')==1 and html.count('<tr><td>CPU争用线程 Running / worker-')==10
+    assert html.count('<table ')==5 and html.count('<tr><td>worker-')==10
     assert html.index('worker-12')<html.index('worker-11')<html.index('worker-03')
     assert 'worker-02' not in html and 'worker-00' not in html
     assert 'worker-12</td><td>12</td><td>6</td><td>6</td>' in html
     assert 'IO等待</td><td>3</td><td>3</td><td>0</td>' in html
     assert samples==before
+
+
+def test_runnable_same_cpu_occupants_are_separate_from_whole_frame_running():
+    sample=dict(source_id='trace',observation_id='frame',resource_measurements=dict(
+        schema='native-resource-measurements/1',summary=dict(
+            competing_running_ns={'other CPU':99_000_000},
+            runnable_same_cpu_running_ns={'worker (TID 20)':2_000_000}),
+        coverage={field:dict(complete=True) for field in ('competing_running_ns','runnable_same_cpu_running_ns')}))
+    html=_resource_tables([dict(target=sample,baselines=[])])
+    assert '同期其他线程' in html and 'Runnable 期间同 CPU 占用' in html
+    assert 'worker (TID 20)</td><td>2</td>' in html
+    assert '不证明抢占责任' in html and '未达阈值' in html
+    assert html.count('<table ')==6
+    sample['resource_measurements']['coverage']['runnable_same_cpu_running_ns']=dict(complete=False,status='partial')
+    html=_resource_tables([dict(target=sample,baselines=[])])
+    assert 'worker (TID 20)</td><td>覆盖不完整</td>' in html
+    assert 'worker (TID 20)</td><td>2</td>' not in html
 
 
 def test_partial_coverage_is_distinguished_from_missing_measurements():
@@ -133,3 +172,31 @@ def test_resource_summary_uses_the_same_native_medians_and_keeps_missing_unknown
     summaries=[]
     summary_table([dict(target=row('target',4e6),baselines=[])],summary_out=summaries)
     assert summaries==[]
+
+
+def test_resource_categories_keep_tables_pagers_and_summaries_separate():
+    import re
+    def measured(side,scale):
+        values=dict(median_cpu_frequency=1000000*scale,median_cpu_max_limit=1500000*scale,
+            cpu_idle_ns=1000000*scale,interrupt_ns={'irq':2000000*scale},
+            competing_running_ns={'worker':3000000*scale},binder_pair_count=4*scale,
+            blocked_callers={'lock':5*scale},io_duration_ns=6000000*scale)
+        return dict(source_id=side,observation_id=side,resource_measurements=dict(
+            schema='native-resource-measurements/1',summary=values,
+            coverage={field:dict(complete=True) for field in values}))
+    samples=[dict(target=measured('target',2),baselines=[measured('baseline',1)])]
+    before=deepcopy(samples);html=_resource_tables(samples)
+    sections=dict(re.findall(r'data-resource-category="([^"]+)">(.*?)</section>',html))
+    assert list(sections)==['cpu','contention','ipc','blocking','io']
+    expected={'cpu':['帧内 CPU 频率','CPU空闲','中断占用'],
+        'contention':['worker'],'ipc':['IPC调用次数'],
+        'blocking':['阻塞调用 / lock'],'io':['IO等待']}
+    for category,texts in expected.items():
+        section=sections[category]
+        assert section.count('<table ')==1 and section.count('data-resource-page-status')==1
+        assert 'resource-difference-summary' in section
+        assert all(text in section for text in texts)
+        assert all(text not in sections[other] for text in texts for other in sections if other!=category)
+    assert '<td>2</td><td>1</td><td>1</td><td>GHz</td>' in sections['cpu']
+    assert 'Top 10' in sections['contention'] and 'Top 10' not in sections['io']
+    assert samples==before

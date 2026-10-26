@@ -35,3 +35,28 @@ const ordinary=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{tar
 assert(!ordinary.includes('调用已限量')&&!ordinary.includes('祖先有缺口'));
 
 console.log('raw context keeps every saved call/state; only root-referenced wake arrows are rendered: passed');
+
+const pipeline={...chart,relations:[],selection_events:[
+  {id:'function:1:8',purpose:'pipeline_context',role:'render',label:'nested'},
+  {id:'producer',purpose:'pipeline_context',role:'producer',label:'QueueBuffer'},
+  {id:'flush',purpose:'pipeline_context',role:'flush',label:'FlushBuffer'}],
+  evidence_events:[{id:'function:1:8',rank:2,label:'绘制高负载'}],
+  tracks:[...chart.tracks,...['producer','flush'].map((id,i)=>({thread_key:String(19050+i),
+    thread_id:19050+i,thread_name:i?'OS_IPC':'VOutle2-V15',kind:'slice',events:[
+      {id,name:i?'FlushBuffer':'QueueBuffer',start_ms:3,end_ms:5,depth:0}]}))]};
+const pipelineBefore=JSON.stringify(pipeline);
+const pipelineHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:pipeline}});
+assert(!pipelineHtml.includes('data-frame-trace-selection=')&&!pipelineHtml.includes('stroke="#087f8c"'));
+assert(pipelineHtml.includes('流水线上下文（非根因） · Buffer 生产'));
+assert(pipelineHtml.includes('流水线上下文（非根因） · Buffer 提交'));
+assert.equal((pipelineHtml.match(/data-frame-trace-event=/g)||[]).length,6);
+assert.equal((pipelineHtml.match(/data-frame-trace-cause-rank="2"/g)||[]).length,1);
+assert.equal((pipelineHtml.match(/data-frame-trace-cause-badge="2"/g)||[]).length,1);
+assert(pipelineHtml.includes('stroke="#b66d00" stroke-width="3"'));
+for(const id of ['producer','flush']){
+  const event=pipelineHtml.match(new RegExp('<g data-frame-trace-event="'+id+'"[\\s\\S]*?</g>'))?.[0];
+  assert(event?.includes('流水线上下文（非根因）'));
+  assert(!event.includes('data-frame-trace-cause-rank=')&&!event.includes('data-frame-trace-cause-badge='));
+}
+assert.equal(JSON.stringify(pipeline),pipelineBefore);
+console.log('pipeline context has no outline; a shared root event retains its numbered solid evidence box: passed');

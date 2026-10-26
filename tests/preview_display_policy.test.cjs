@@ -31,3 +31,17 @@ assert.equal((foreign.match(/marker-end=/g)||[]).length,0);
 const ordinary=render({...chart,context_kind:undefined,source_kind:'vnext_frame_facts',evidence_relations:[]});
 assert((ordinary.match(/marker-end=/g)||[]).length>0);
 console.log('raw root arrows, identity role order, original stacks and independent yellow analysis range: passed');
+
+const rs=track(1864,'render_service',[['Sleep',0,40]]);
+const guest={...chart,frame_platform:'aosp',tracks:[...chart.tracks,rs]};
+const guestBefore=JSON.stringify(guest);
+for(const frame_platform of ['aosp','android','guest']){
+  const drawn=render({...guest,frame_platform});
+  assert(!drawn.includes('render_service(tid:1864)'));
+  assert(!drawn.includes('data-frame-trace-thread="1864"'));
+  assert(drawn.includes('composition(tid:9)')&&drawn.includes('presentation(tid:7)'));
+}
+for(const frame_platform of ['harmony','ohos',undefined])assert(render({...guest,frame_platform}).includes('render_service(tid:1864)'));
+assert(render({...guest,source_kind:'vnext_frame_facts'}).includes('render_service(tid:1864)'));
+assert.equal(JSON.stringify(guest),guestBefore);
+console.log('guest Fence hides render_service only; Harmony, ordinary views and saved facts preserved: passed');

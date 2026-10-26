@@ -176,9 +176,10 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
                 row.signal=found->second;
             }
         }
-        // Only retained frame/fallback candidates escape this source lease.
-        // Their small envelope remains valid after the full Store is evicted.
-        for(auto& row:candidates) {
+        // Unit-owned Stores outlive this candidate list. Copy envelopes only
+        // for an explicit evicting cache, where the next source can invalidate
+        // the borrowed function; ordinary version scans keep the original rows.
+        if(sources.residency)for(auto& row:candidates) {
             row.retained_function=std::make_shared<const facts::Function>(*row.function);
             row.function=row.retained_function.get();
         }

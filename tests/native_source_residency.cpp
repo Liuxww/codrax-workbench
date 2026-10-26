@@ -2,6 +2,7 @@
 #include "unit_json.h"
 #include "unit_operations_detail.h"
 #include "unit_source_probe.h"
+#include "unit_fragments.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -12,6 +13,34 @@ using perfsage::facts::Store;
 using perfsage::unit::SourceResidency;
 
 int main() {
+    {
+        using namespace perfsage::unit;
+        using perfsage::facts::Array;using perfsage::facts::Object;using perfsage::facts::Value;
+        const auto make_store=[](I index) {
+            Store store;const I tid=100+index;store.names[tid]="main";store.processes[tid]=tid;
+            store.first=0;store.last=100;store.event_count=2;
+            perfsage::facts::Function call;call.tid=tid;call.pid=tid;call.start=1;call.end=50;
+            call.name="Choreographer#doFrame 1";call.closed=true;call.line=1;call.end_line=2;
+            store.functions[tid].push_back(std::move(call));
+            store.states[tid].push_back({0,100,1,2,0,1});return store;
+        };
+        SourceSet resident,cached;cached.residency=std::make_shared<SourceResidency>(8,2);
+        for(I i=0;i<8;++i) {
+            SourceEntry entry;entry.descriptor=Object{{"source_id","source-"+std::to_string(i)},
+                {"path","source-"+std::to_string(i)+".ftrace"},{"side","target"},
+                {"sha256",std::string(64,'a')},{"status","observed"}};
+            auto owner=std::make_shared<Store>(make_store(i));entry.owner=owner;entry.store=owner.get();
+            resident.entries.push_back(entry);
+            auto shell=std::make_shared<Store>(make_store(i));entry.owner=shell;entry.store=shell.get();
+            entry.residency_index=std::size_t(i);cached.entries.push_back(entry);
+            cached.residency->add(std::size_t(i),shell,[&,i]{return make_store(i);});
+        }
+        const Value input=Object{{"kind","trace"}},policy=Object{{"jank_detection",Object{{"mode","external"}}}};
+        const auto expected=collect_fragment_candidates(resident,input,policy,{}).json();
+        const auto actual=collect_fragment_candidates(cached,input,policy,{}).json();
+        assert(actual==expected);
+        std::cout<<"fragment candidate ownership: eight resident sources and explicit two-slot eviction match\n";
+    }
     // A unit must keep its loaded facts alive without reopening recovery files.
     // The four-parser limit must not evict earlier sources from a six-source unit.
     try {

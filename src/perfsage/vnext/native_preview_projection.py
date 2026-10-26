@@ -151,7 +151,7 @@ def combine_saved_context(base,supplement):
     if not source or str(supplement.get('source_id') or '')!=source:return enforce_preview_selection(base)
     view=deepcopy(base)
     start=min(base['start_ns'],supplement['start_ns']);end=max(base['end_ns'],supplement['end_ns'])
-    tracks={};relations=[];marks={'evidence_events':[],'selection_events':[]};milestones=[]
+    tracks={};clips={};relations=[];marks={'evidence_events':[],'selection_events':[]};milestones=[]
     for saved in (supplement,base):
         offset=(saved['start_ns']-start)/1e6
         for original in saved.get('tracks') or []:
@@ -165,8 +165,22 @@ def combine_saved_context(base,supplement):
                 event['start_ms']+=offset;event['end_ms']+=offset
                 for span in event.get('clip_windows') or []:
                     span['start_ms']+=offset;span['end_ms']+=offset
-                # Deduplicate exact saved clips only. Disjoint observations
-                # must not acquire an unobserved continuous duration.
+                # Identity and observed clip, not optional provenance fields,
+                # determine whether two saved copies draw the same call.
+                if original['kind']=='slice' and event.get('id'):
+                    namespace=event.get('refkind') or original.get('refkind') or (
+                        'thread_function_index' if str(event['id']).startswith('function:') else '')
+                    bounds=lambda span:tuple(round(span[field]*1e6) for field in ('start_ms','end_ms'))
+                    identity=(key,str(event.get('source_id') or sid),str(event.get('thread_id',tid)),
+                        namespace,str(event['id']),bounds(event),
+                        tuple(bounds(span) for span in event.get('clip_windows') or []))
+                    previous=clips.get(identity)
+                    if previous is not None:
+                        previous.update({field:value for field,value in event.items()
+                                         if value is not None or field not in previous})
+                        continue
+                    clips[identity]=event
+                # Disjoint clips stay separate; never fill an unobserved gap.
                 if event not in track['events']:track['events'].append(event)
         for original in saved.get('relations') or []:
             if str(original.get('source_id') or saved.get('source_id') or '')!=source:continue
@@ -201,8 +215,19 @@ def raw_preview_index(chart):
         if track.get('kind')!='slice':continue
         for event in track.get('events') or []:
             namespace=event.get('refkind') or track.get('refkind')
-            sid=str(event.get('source_id') or track.get('source_id') or '')
-            tid=event.get('thread_id',track.get('thread_id'))
+            sid=str(event.get('source_id') or track.get('source_id') or chart.get('source_id') or '')
+            tid=event.get('thread_id',track.get('thread_id',track.get('thread_key')))
+            # The original native codec used function:<Store index>. Bind its
+            # recorded index to source_call_ids only; it is not a SQLite row ID
+            # or a scoped work-fact ordinal. Never recover identity by name.
+            identity=str(event.get('id') or '')
+            legacy=identity.removeprefix('function:')
+            if (chart.get('schema') in ('native-frame-trace-window/1','native-frame-preview-facts/1')
+                    and not namespace and sid and tid is not None and identity.startswith('function:') and 0<len(legacy)<=19
+                    and legacy.isascii() and legacy.isdecimal() and str(int(legacy))==legacy
+                    and event.get('source_call_index') is None):
+                by_index.setdefault((sid,str(tid),legacy),[]).append(event)
+                continue
             if not sid or tid is None or namespace not in ('thread_function_index','sqlite_row_id'):continue
             by_event.setdefault((sid,str(tid),namespace,str(event.get('id'))),[]).append(event)
             if event.get('source_call_index') is not None:
@@ -215,6 +240,91 @@ def raw_preview_index(chart):
 def mark_raw_preview(chart,finding,hypothesis,causes,primary_rank=1):
     view=deepcopy(chart)
     return enforce_preview_selection(_mark_raw_view(view,finding,hypothesis,causes,primary_rank))
+
+
+def _saved_cause_calls(source,finding,cause,by_index):
+    """Resolve saved native identities only; names/times never select a call."""
+    matches=[]
+    for marker in cause.get('trace_markers') or []:
+        ref=marker.get('source_function_ref') or {}
+        if not isinstance(ref,dict):continue
+        if (ref.get('schema')!='native-work-function-ref/1' or
+                ref.get('field')!='native_frame_work_facts.functions' or
+                ref.get('source_id')!=source or marker.get('source_id',source)!=source or
+                marker.get('thread_id',ref.get('thread_id'))!=ref.get('thread_id') or
+                type(ref.get('id')) is not int):continue
+        saved=by_index.get((source,str(ref.get('thread_id')),str(ref['id'])),[])
+        if len(saved)==1:matches.extend(saved)
+    if (cause.get('schema')!='content-submission-summary/1' or
+            cause.get('root_cause_id')!='content_submission_observed'):return matches
+    validation=finding.get('content_path_validation') or {}
+    if validation.get('schema')!='content-path-validation/1':return matches
+    left=cause.get('start_ns');right=cause.get('end_ns')
+    if type(left) is not int or type(right) is not int or right<=left:return matches
+    for path in validation.get('paths') or []:
+        if (path.get('process_id')!=cause.get('process_id') or path.get('path')!=cause.get('path') or
+                path.get('source_id',source)!=source or validation.get('source_id',source)!=source):continue
+        producer=path.get('producer') or {}
+        sid=producer.get('source_id') or (source if producer.get('source_context')=='containing_native_source' else None)
+        stamp=producer.get('start_ns');call=producer.get('source_call_index')
+        if (sid!=source or producer.get('thread_id')!=cause.get('thread_id') or
+                producer.get('identity_status')!='recorded_function' or type(call) is not int or
+                type(stamp) is not int or not left<=stamp<right):continue
+        saved=by_index.get((source,str(producer['thread_id']),str(call)),[])
+        if len(saved)!=1 or saved[0].get('refkind')!=producer.get('refkind'):continue
+        if producer.get('refkind')=='sqlite_row_id' and saved[0].get('source_row_id')!=producer.get('source_row_id'):continue
+        matches.extend(saved)
+    return matches
+
+
+def _saved_wait_events(view,finding,native,source,by_index):
+    """Bind a saved wait verdict to its recorded calls/states, never rerun a rule."""
+    mechanism=native.get('mechanism')
+    tid=(native.get('scope_identity') or {}).get('thread_id',finding.get('thread_id'))
+    if tid is None:return []
+    if mechanism in ('cpu_scheduling_delay','priority_insufficiency'):
+        left=finding.get('start_ns');right=finding.get('end_ns')
+        if type(left) is not int or type(right) is not int or right<=left:return []
+        matches=[];counts={}
+        for track in view.get('tracks') or []:
+            if track.get('kind')!='state' or str(track.get('thread_id',track.get('thread_key')))!=str(tid):continue
+            for event in track.get('events') or []:
+                sid=str(event.get('source_id') or track.get('source_id') or source)
+                if sid!=source or str(event.get('thread_id',tid))!=str(tid):continue
+                if str(event.get('name') or '').lower()!='runnable':continue
+                a=max(event['start_ms'],(left-view['start_ns'])/1e6)
+                b=min(event['end_ms'],(right-view['start_ns'])/1e6)
+                if b<=a:continue
+                key=str(event['id']);counts[key]=counts.get(key,0)+1
+                matches.append((dict(event,thread_id=tid),[dict(start_ms=a,end_ms=b)]))
+        return [(event,ranges) for event,ranges in matches if counts[str(event['id'])]==1]
+    if mechanism!='lock_contention' or native.get('scheduler_state')!='sleep':return []
+    detail=native.get('wait_detail') or {}
+    ids=detail.get('source_call_ids')
+    if ids is not None:
+        return [(events[0],None) for identity in ids
+                if len(events:=by_index.get((source,str(tid),str(identity)),[]))==1]
+    # Older saved verdicts record a caller and exact wait intervals instead of
+    # call IDs. Decode saved native function facts using the existing C++ ART
+    # decoder, then bind their Store IDs; never select a rendered call by name.
+    caller=detail.get('caller');intervals=detail.get('intervals') or []
+    if not caller or caller=='Java' or not intervals:return []
+    calls=[row for row in (finding.get('native_frame_work_facts') or {}).get('functions') or []
+           if type(row.get('id')) is int and str(row.get('thread_id',tid))==str(tid)
+           and row.get('source_id',source)==source and type(row.get('start_ns')) is int
+           and type(row.get('end_ns')) is int and any(
+               type(span.get('start_ns')) is int and type(span.get('end_ns')) is int
+               and min(row['end_ns'],span['end_ns'])>max(row['start_ns'],span['start_ns'])
+               for span in intervals)]
+    from ..analysis.lock_owners import java_lock_events
+    matches=[]
+    for call in calls:
+        decoded=java_lock_events([call])
+        if not decoded or decoded[0]['lock_kind']!='java_monitor':continue
+        if '('+caller+')' not in (decoded[0].get('blocking_from') or ''):continue
+        events=by_index.get((source,str(tid),str(call['id'])),[])
+        if len(events)==1:matches.append((events[0],None))
+    return matches
 
 
 def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
@@ -236,6 +346,7 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
         name=cause.get('primary_function') or native.get('function')
         matches=[];ref_ranges={}
         explicit=cause.get('trace_event_refs') or []
+        saved_refs=any('source_function_ref' in marker for marker in cause.get('trace_markers') or []) or cause.get('schema')=='content-submission-summary/1'
         for ref in explicit:
             if str(ref.get('source_id') or '')!=source:continue
             key=(str(ref.get('source_id') or ''),str(ref.get('thread_id')),
@@ -247,7 +358,14 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
                 ranges=ref_ranges.setdefault(key,[])
                 for span in ref['ranges']:
                     if span not in ranges:ranges.append(deepcopy(span))
-        if name and not explicit:
+        if not explicit:matches.extend(_saved_cause_calls(source,finding,cause,by_index))
+        if not explicit and not saved_refs:
+            for event,ranges in _saved_wait_events(view,finding,native,source,by_index):
+                matches.append(event)
+                if ranges is not None:
+                    key=(source,str(event.get('thread_id')),event.get('refkind'),str(event['id']))
+                    ref_ranges[key]=ranges
+        if name and not explicit and not saved_refs:
             # Names select a saved native aggregate; IDs alone locate calls.
             for group in groups:
                 if group.get('name')!=name:continue
@@ -309,8 +427,10 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
             located=True
         entry=dict(rank=rank,title=title)
         if not located:
-            entry['range_only' if observation and spans else 'unlocated']=True
-            if spans:entry['ranges']=spans
+            if observation and spans:
+                entry.update(range_only=True,ranges=spans)
+            else:
+                entry['unlocated']=True
         causes_view=view.setdefault('evidence_causes',[])
         if entry not in causes_view:causes_view.append(entry)
     return view

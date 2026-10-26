@@ -31,6 +31,8 @@ CASES=[
     ('distinct-call-instances',owner(3.05,3.3)+start(3.1)+submission(3.2)+owner(4.05,4.3)+foreground(4.1)+submission(4.2),['JsUIAbility::OnStart','JsUIAbility::OnForeground']),
     ('different-component-calls',owner(3.05,3.3,'com.example.r13/AbilityA')+start(3.1)+submission(3.2)+owner(4.05,4.3,'com.example.r13/AbilityB')+foreground(4.1)+submission(4.2),['JsUIAbility::OnStart','JsUIAbility::OnForeground']),
     ('unique-same-call',owner(3.05,3.4)+start(3.1)+foreground(3.15)+submission(3.2),['JsUIAbility::OnStart']),
+    ('same-typed-lifecycle-transaction',span(3.05,3.4,'UIAbilityThread::HandleAbilityTransaction##com.example.r13.MainAbility')+start(3.1)+foreground(3.15)+submission(3.2),['JsUIAbility::OnStart']),
+    ('different-lifecycle-transactions',span(3.05,3.3,'UIAbilityThread::HandleAbilityTransaction##com.example.r13.MainAbility')+start(3.1)+submission(3.2)+span(4.05,4.3,'UIAbilityThread::HandleAbilityTransaction##com.example.r13.MainAbility')+foreground(4.1)+submission(4.2),['JsUIAbility::OnStart','JsUIAbility::OnForeground']),
     ('nested-start-call',span(3.1,3.2,'JsUIAbility::OnStart')+foreground(3.12)+submission(3.3),['JsUIAbility::OnStart']),
     ('foreground-only',foreground(3.1)+submission(3.2),['JsUIAbility::OnForeground']),
     ('same-name-no-call-identity',start(3.1)+foreground(3.12)+submission(3.2),['JsUIAbility::OnStart','JsUIAbility::OnForeground']),

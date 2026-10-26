@@ -11,7 +11,7 @@ from perfsage.workbench.deployment import load_deployment
 from test_workbench_app import service
 
 
-def test_public_selector_has_only_product_modes():
+def test_public_chat_has_no_mode_selector():
     from html.parser import HTMLParser
     class Selector(HTMLParser):
         active=False
@@ -24,7 +24,7 @@ def test_public_selector_has_only_product_modes():
             if self.active and data.strip():self.options.append(data.strip())
     parser=Selector()
     parser.feed((Path(__file__).parents[1]/'src/perfsage/workbench/web/index.html').read_text('utf-8'))
-    assert parser.options==['平台助手','追问模式']
+    assert parser.options==[]
 
 
 def test_retired_private_config_is_ignored_without_activating_service(tmp_path):

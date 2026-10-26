@@ -171,7 +171,7 @@ def _load_outcome(reference,*,cancelled=lambda:False,resume_only=False):
         if parse_error is not None:
             raise native_unit.NativeUnitRejected('native checkpoint contains invalid UTF-8/JSON') from parse_error
     if not isinstance(value,dict):raise native_unit.NativeUnitRejected('native checkpoint is not an outcome object')
-    value=decode_checkpoint(value,resume_only=resume_only)
+    value=decode_checkpoint(value,resume_only=resume_only,cancelled=cancelled)
     receipt=value.get('receipt') or {}
     if not isinstance(receipt,dict):
         raise native_unit.NativeUnitRejected('native checkpoint receipt is not an object')

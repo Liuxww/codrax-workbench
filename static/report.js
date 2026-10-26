@@ -222,6 +222,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     sceSolutionsView();
   }
 
+  function focusReportFrame(key){
+    if(!key||!frs)return;
+    // An evidence reference identifies one sample, independent of prior filters.
+    [fra,frc,fro,frr,frm,frb].filter(Boolean).forEach(input=>{input.value='';});
+    if(frr)delete frr.overviewFirstConclusionRoot;
+    if(frEvidence)frEvidence.checked=false;
+    cascadeFrame();
+    frs.value=key;
+    showPage('frame');
+  }
+
   (function bindSavedCoreEvidence(){
     ['page-root-cause','page-application','page-test-case','page-operation'].forEach(id=>{
     const page=document.getElementById(id);
@@ -229,16 +240,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     page.addEventListener('click',event=>{
       const button=event.target?.closest?.('[data-sce-frame]');
       if(!button)return;
-      const key=button.dataset.sceFrame;
-      const search=document.getElementById('frSearch');
-      if(!key||!search)return;
-      // An evidence reference identifies one sample, independent of prior filters.
-      [fra,frc,fro,frr,frm,frb].filter(Boolean).forEach(input=>{input.value='';});
-      if(frEvidence)frEvidence.checked=false;
-      cascadeFrame();
-      search.value=key;
-      if(typeof showPage==='function')showPage('frame');
-      if(frameUiReady)renderFrames();
+      focusReportFrame(button.dataset.sceFrame);
     });
     });
   })();
@@ -447,6 +449,14 @@ function versionPanel(kind,data,title,showAnalysisFields){
     collect(cause);return output;
   }
 
+  function equivalentRunningText(row){
+    if(typeof row.cpu_load==='number'&&Number.isFinite(row.cpu_load)){
+      const value=displayNumber(row.cpu_load)+' ms';
+      return row.equivalent_running_status==='partial'?value+'（频率覆盖不完整，缺失段未折算）':value;
+    }
+    return row.equivalent_running_status==='unavailable'?'无法计算（运行区间缺少频率数据）':'未记录（需使用新版分析重新生成）';
+  }
+
   function compactCauseEvidence(fact, matched, cause){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
@@ -473,7 +483,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       const unitFor=metric=>rows.find(r=>r.metric===metric)?.unit||'';
       return `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">${esc(t.title)}对比</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>对象</th>${metrics.map(metric=>`<th>${esc(labels[metric]||metric)}${unitFor(metric)?`（${esc(unitFor(metric))}）`:''}<small>目标 / 基线 / 差值</small></th>`).join('')}</tr></thead><tbody>${names.map(name=>`<tr><td>${esc(name)}</td>${metrics.map(metric=>`<td>${metricCell(lookup.get(`${name}\u0000${metric}`))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
     }).join('');
-const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(num(v.cpu_load))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
+const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
     if(!lockEvidence&&!ioEvidence&&!comparison&&!otherFunctions&&!targetOnly)return "";
     return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${lockEvidence}${ioEvidence}${comparison}${otherFunctions}${targetOnly}</div>`;
   }
@@ -667,8 +677,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return `${displayNumber(low)}～${displayNumber(Math.max(low,high))} ms`;
   }
 
+  const issueFramesByKey=new Map(items.map(item=>[String(item.frame_key),item]));
   function functionNameFromFrameKey(frameKey){
+    const item=issueFramesByKey.get(String(frameKey));
+    if(item)return item.interval_label || frameDisplayName(item);
     const value=String(frameKey||"");
+    if(value.startsWith('observation-'))return '帧号未关联';
     const separator=value.indexOf("::");
     return separator>=0?value.slice(separator+2):value;
   }
@@ -740,7 +754,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const labels={cnt:'调用次数',running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数',cpu_load:'等效大核运行时长'};
     const factDiff=(i.key_evidence||[]).map(f=>(f.comparison_tables||[]).map(t=>`<h4>根因 ${esc(f.rank)} · ${esc(t.title)}对比</h4><div class="table-wrap"><table><thead><tr><th>对象</th><th>指标</th><th>目标</th><th>基线</th><th>差值（目标−基线）</th></tr></thead><tbody>${t.rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(labels[r.metric]||r.metric)} ${esc(r.unit)}</td><td>${val(r.target)}</td><td>${val(r.baseline)}</td><td>${r.delta==null?'不可计算':val(r.delta)}</td></tr>`).join('')}</tbody></table></div>`).join('')).join('');
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
-    return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cpu_load))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
+    return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
   function targetFrameAnalysis(target, title, evidence){
     const local=target?.frame_local_observation;
@@ -887,7 +901,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const txt=[
         i.app_name,i.test_scene_name,i.atom_scene_operation,
         i.root_cause,i.owner_domain,i.evidence_summary,
-        ...(i.representative_frame_keys||[])
+        ...(i.representative_frame_keys||[]),
+        ...(i.representative_frame_keys||[]).map(functionNameFromFrameKey)
       ].join(" ").toLowerCase();
       return txt.includes(search);
     });
@@ -944,14 +959,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
     list.querySelectorAll(".frame-chip").forEach(btn=>{
       btn.addEventListener("click", ()=>{
-        const frameKey=btn.dataset.frameKey;
-        const tab=document.querySelector('[data-tab="frame"]');
-        if(tab)tab.click();
-        const searchBox=document.getElementById("frSearch");
-        if(searchBox){
-          searchBox.value=frameKey;
-          searchBox.dispatchEvent(new Event("input",{bubbles:true}));
-        }
+        focusReportFrame(btn.dataset.frameKey);
       });
     });
   }
@@ -1668,6 +1676,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function applicationSpecialJank(appName){
     const rows=REPORT_DATA.application_special_jank?.[appName]||[],names={cold:'冷启动期间丢帧',warm:'温启动期间丢帧',hot:'热启动期间丢帧',first_frame:'首帧',click_frame:'点击帧',scroll_frame:'滑动帧',background_frame:'后台帧'};
+    if(!rows.length)return '';
     const value=x=>Number.isFinite(x)?esc(x):'未记录';
     return `<section class="capability-card"><h4>特殊帧丢帧分布</h4>${rows.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>场景</th><th>目标</th><th>基线</th><th>差值</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${names[row.frame_type||row.startup_type]||esc(row.frame_type||row.startup_type)}</td><td>${value(row.target_count)}</td><td>${value(row.baseline_count)}</td><td>${value(row.delta)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">暂无特殊帧类型数据。</p>'}<p class="muted">帧类型可重叠。</p></section>`;
   }

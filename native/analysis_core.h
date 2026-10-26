@@ -91,6 +91,13 @@ struct PerfsageRunningResult {
 PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     const PerfsageRunningScope*, PerfsageRunningResult*);
 
+namespace perfsage {
+// Independent of function/interrupt precedence: 0 unavailable, 1 rank by
+// positive estimated impact, 2 additionally crosses the frame deadline.
+// Evidence/coverage guards remain; there is no impact-duration admission floor.
+int running_supply_output_rule(const PerfsageRunningScope&,const PerfsageRunningResult&);
+}
+
 // Each bounded raw-pair decision is synchronous and independent. Candidate
 // rows: state code, local candidate index, target measure, baseline bound. No published verdict
 // enters the kernel. Witnesses are indexed by state; final order indexes only

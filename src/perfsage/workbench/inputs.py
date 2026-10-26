@@ -443,7 +443,18 @@ def _entry_identity(path,entry,cancelled):
         try:return validate_identity(path,identity)
         except OSError:raise WorkbenchError('input_unavailable',503,retryable=True) from None
         except ValueError:raise WorkbenchError('input_changed',409) from None
-    return _hash(path,entry['fingerprint'],cancelled)
+    expected=entry['fingerprint']
+    if os.name=='nt' and len(expected)==5:
+        actual=_fingerprint(path.stat())
+        # Older Windows Python persisted a 32-bit volume serial; newer Python
+        # can expose its 64-bit form. Only content-hashed entries may bridge
+        # that representation change. Keep file ID, size and times exact, and
+        # let _hash verify the full current fingerprint around the entire read.
+        if (actual[1:]==expected[1:] and type(expected[0]) is int
+                and 0<=expected[0]<=0xffffffff<actual[0]
+                and actual[0]&0xffffffff==expected[0]):
+            expected=actual
+    return _hash(path,expected,cancelled)
 
 
 def decode_windows(path, default_application=None, max_bytes=None, *, allow_trace_sources=False):

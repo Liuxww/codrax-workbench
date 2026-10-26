@@ -13,7 +13,7 @@ from test_workbench_app import service
 
 
 def test_inquiry_delivers_text_before_final_result_over_real_http(service, monkeypatch):
-    from perfsage.workbench import agent_process
+    from perfsage.workbench import agent_chat
     original, _, _, _, _ = service
     release = threading.Event()
     async def reply(*args, **kwargs):
@@ -21,7 +21,7 @@ def test_inquiry_delivers_text_before_final_result_over_real_http(service, monke
         await asyncio.to_thread(release.wait)
         yield dict(type='text', text='first fragment and second', provisional=True)
         yield dict(type='result', result=dict(provider='langchain', reply='verified answer'))
-    monkeypatch.setattr(agent_process, 'reply', reply)
+    monkeypatch.setattr(agent_chat, 'reply', reply)
     app = create_app(original.state.store.root, hosts=('testserver',), origins=('http://testserver',),
                      agent_chat={'enabled': True})
     sock = socket.socket()

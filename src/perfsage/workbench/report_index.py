@@ -19,6 +19,13 @@ from .report_answers import ReportExcerpts
 NAME = 'report-query.sqlite3'
 SCHEMA = 'codrax-report-query/1'
 FINDING_BASE = 1_000_000_000
+FRAME_IDENTITY = 'trace-vsync/1'
+
+
+def saved_vsync(value):
+    """Only canonical integer identities, never numbers mined from cause text."""
+    if isinstance(value,str) and re.fullmatch(r'[0-9]{1,19}',value):value=int(value)
+    return value if type(value) is int and 0<=value<2**63 else None
 
 
 def file_identity(path):
@@ -41,6 +48,7 @@ def build(paths, hashes, *, check=lambda: None):
     from .report_query_session import tokens
     from .artifacts import _digest
     from ..vnext.result_store import ResultReader
+    from . import report_cause_index as causes
     started = time.monotonic()
     before = seal(paths)
     report=Path(paths['report.html'])
@@ -56,13 +64,16 @@ def build(paths, hashes, *, check=lambda: None):
         db.execute('PRAGMA temp_store=FILE')
         db.execute('CREATE TABLE metadata(name TEXT PRIMARY KEY, value TEXT NOT NULL)')
         db.execute('CREATE TABLE entries(ordinal INTEGER PRIMARY KEY, text TEXT NOT NULL, anchor TEXT NOT NULL, '
-                   'observation_id TEXT, thread_id INTEGER, side TEXT, start_ns INTEGER, end_ns INTEGER, source_id TEXT)')
+                   'observation_id TEXT, thread_id INTEGER, side TEXT, start_ns INTEGER, end_ns INTEGER, source_id TEXT, '
+                   'vsync_id INTEGER, application TEXT)')
+        db.execute('CREATE TABLE source_catalog(source_id TEXT,side TEXT NOT NULL,sha256 TEXT,trace_name TEXT,identity_kind TEXT,ambiguous INTEGER NOT NULL,PRIMARY KEY(source_id,side))')
         db.execute("CREATE VIRTUAL TABLE search USING fts5(terms, content='')")
-        def collect(ordinal, text, anchor, observation=None, thread=None, side=None, start=None, end=None, source=None):
+        causes.initialize(db)
+        def collect(ordinal, text, anchor, observation=None, thread=None, side=None, start=None, end=None, source=None, vsync=None, application=None):
             check()
             if len(text) > 1600: text = text[:1600]
-            db.execute('INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?)',
-                       (ordinal, text, anchor[:256], observation, thread, side, start, end, source))
+            db.execute('INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                       (ordinal, text, anchor[:256], observation, thread, side, start, end, source, vsync, application))
             db.execute('INSERT INTO search(rowid,terms) VALUES(?,?)', (ordinal, tokens(text)))
         excerpts = ReportExcerpts('', collector=collect)
         phase='report_text'
@@ -79,8 +90,22 @@ def build(paths, hashes, *, check=lambda: None):
         if result_name:
             phase='saved_observations'
             from ..analysis.results import _display_hypothesis, _hypothesis_title
-            from ..vnext.legacy_report_adapter import _scope
+            from ..vnext.legacy_report_adapter import _scope, _frame_vsync
             reader = ResultReader(paths[result_name])
+            for source in reader.iter_source_headers():
+                check()
+                identity=source.get('source_id');digest=source.get('sha256')
+                if not isinstance(identity,str) or not identity:continue
+                digest=digest if isinstance(digest,str) and re.fullmatch(r'[a-f0-9]{64}',digest) else None
+                name=re.split(r'[/\\]',str(source.get('path') or ''))[-1][:256]
+                # Conflicting saved identities remain unknown, never last-write-wins.
+                side=source.get('side') if source.get('side') in ('target','baseline') else ''
+                immutable=source.get('file_identity')
+                kind=immutable.get('kind') if isinstance(immutable,dict) else 'content_sha256' if immutable is None else None
+                kind=kind if isinstance(kind,str) and 1<=len(kind)<=128 else None
+                db.execute('INSERT INTO source_catalog VALUES(?,?,?,?,?,0) ON CONFLICT(source_id,side) DO UPDATE '
+                           'SET ambiguous=ambiguous OR sha256 IS NOT excluded.sha256 OR identity_kind IS NOT excluded.identity_kind',
+                           (identity,side,digest,name,kind))
             fields=('status','process_name','thread_name','states_ns','unknown_ns')
             for position, row in enumerate(reader.iter_findings(result_fields=fields)):
                 check()
@@ -94,23 +119,30 @@ def build(paths, hashes, *, check=lambda: None):
                 end = end if type(end) is int and 0 <= end < 2**63 else None
                 thread = thread if type(thread) is int and 0 <= thread < 2**63 else None
                 scope = _scope(row)
+                vsync=saved_vsync(_frame_vsync(row))
                 source=row.get('source_id') if isinstance(row.get('source_id'),str) else None
                 facts=row.get('result') or {}
                 text = json.dumps(dict(observation_id=observation, source_id=source, thread_id=thread,
-                    side=row.get('side'), start_ns=start, end_ns=end, interval='half_open',
+                    side=row.get('side'), start_ns=start, end_ns=end, vsync_id=vsync, interval='half_open',
                     metric_kind=row.get('metric_kind'), scope=scope,
                     primary_cause=_hypothesis_title(_display_hypothesis(row)),
                     saved_thread={key:facts[key] for key in fields if key in facts}), ensure_ascii=False, separators=(',', ':'))
                 # Reuse the same path redaction as published report excerpts.
                 text = re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]', text)
-                collect(FINDING_BASE + position, text, '', observation, thread, row.get('side'), start, end, source)
+                application=re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',scope['app_name'])
+                collect(FINDING_BASE + position, text, '', observation, thread, row.get('side'), start, end, source, vsync, application)
+                causes.add(db,FINDING_BASE+position,row,collect)
             if _digest(Path(paths[result_name])) != hashes[result_name]: raise WorkbenchError('artifact_changed', 409)
         phase='index_commit'
         db.execute('CREATE INDEX entries_observation ON entries(observation_id,ordinal)')
         db.execute('CREATE INDEX entries_thread ON entries(thread_id,side,start_ns,end_ns,ordinal)')
         db.execute('CREATE INDEX entries_window ON entries(start_ns,end_ns,ordinal)')
         db.execute('CREATE INDEX entries_source_thread ON entries(source_id,thread_id,ordinal)')
+        db.execute('CREATE INDEX entries_vsync ON entries(vsync_id,source_id,side,ordinal)')
         db.executemany('INSERT INTO metadata VALUES(?,?)', [('schema', SCHEMA), ('hashes', json.dumps(hashes, sort_keys=True))])
+        db.execute('INSERT INTO metadata VALUES(?,?)',('frame_identity',FRAME_IDENTITY))
+        db.execute('INSERT INTO metadata VALUES(?,?)',('cause_selection',causes.CAPABILITY))
+        db.execute('INSERT INTO metadata VALUES(?,?)',('cause_bindings',causes.BINDING_CAPABILITY))
         db.commit(); db.close(); db = None
         if seal(paths) != before: raise WorkbenchError('artifact_changed', 409)
         check(); os.replace(temporary, target)
@@ -196,12 +228,12 @@ def _backfill(store,job_id,*,check):
 
 def validate_filters(value):
     if value is None:return None
-    allowed={'observation_id','source_id','thread_id','side','start_ns','end_ns','after'}
+    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause'}
     if not isinstance(value,dict) or not value or set(value)-allowed:
         raise WorkbenchError('invalid_agent_query')
     for key,item in value.items():
-        if key in ('observation_id','source_id'):
-            valid=isinstance(item,str) and 1<=len(item)<=256
+        if key in ('observation_id','source_id','application','cause'):
+            valid=isinstance(item,str) and 1<=len(item)<=(2048 if key=='cause' else 256)
         elif key=='side':valid=item in ('target','baseline')
         else:valid=type(item) is int and (0<=item<2**63 if key!='after' else -1<=item<FINDING_BASE)
         if not valid:raise WorkbenchError('invalid_agent_query')
@@ -213,6 +245,7 @@ def validate_filters(value):
 def query_published(store, job, report, question, excerpt_id='', filters=None, cancelled=lambda:False):
     """Read only a sealed index, never hash/scan a huge artifact in the request."""
     from .artifacts import _controlled
+    from . import report_cause_index as causes
     filters=validate_filters(filters)
     with store.db() as catalog:
         rows=[dict(row) for row in catalog.execute("SELECT * FROM artifacts WHERE job_id=? ORDER BY name",(job['id'],))
@@ -238,17 +271,33 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         expected={row['name']:row['sha256'] for row in rows if row['name']!=NAME}
         if metadata.get('schema')!=SCHEMA or json.loads(metadata['hashes'])!=expected:
             raise WorkbenchError('artifact_changed',409)
+        frame_identity=metadata.get('frame_identity')==FRAME_IDENTITY
+        cause_selection=None
+        if filters and 'cause' in filters and (metadata.get('cause_selection')!=causes.CAPABILITY
+                or metadata.get('cause_bindings')!=causes.BINDING_CAPABILITY):
+            return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],message='旧索引未保存根因关联或事件绑定，请离线补建；未启动MCP。')
+        if filters and ('vsync_id' in filters or 'application' in filters) and not frame_identity:
+            return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
+                message='该报告旧索引尚未保存vsync ID，请离线补建索引；未读取或重新分析Trace。')
         clauses=[];arguments=[]
         if excerpt_id:
             clauses.append('e.ordinal=?');arguments.append(int(excerpt_id.split(':')[1]))
         if filters:
             clauses.append('e.ordinal>=?');arguments.append(FINDING_BASE)
-            for key in ('observation_id','source_id','thread_id','side'):
+            clauses.append('e.ordinal<?');arguments.append(causes.CAUSE_BASE)
+            for key in ('observation_id','source_id','vsync_id','application','thread_id','side'):
                 if key in filters:clauses.append('e.'+key+'=?');arguments.append(filters[key])
             if 'start_ns' in filters:
                 clauses.extend(('e.start_ns<?','e.end_ns>?'));arguments.extend((filters['end_ns'],filters['start_ns']))
             if 'after' in filters:
                 clauses.append('e.ordinal>?');arguments.append(FINDING_BASE+filters['after'])
+            if 'cause' in filters:
+                cause_selection,selected=causes.select(db,filters['cause'],question,clauses,arguments,
+                    automatic='vsync_id' not in filters and 'observation_id' not in filters)
+                if 'status' in cause_selection:return dict(cause_selection,job_id=job['id'])
+                clauses.append('e.ordinal IN (SELECT frame_ordinal FROM causes WHERE cause_key=?)')
+                arguments.append(cause_selection['cause_key'])
+                if selected:clauses.append('e.ordinal=?');arguments.append(selected[0])
         columns='e.ordinal,e.text,e.anchor'
         if not excerpt_id and not filters:
             terms=sorted(ReportExcerpts(question).terms)[:64]
@@ -262,8 +311,39 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             found=db.execute('SELECT '+columns+' FROM entries e WHERE '+' AND '.join(clauses)+' ORDER BY e.ordinal LIMIT 25',arguments).fetchall()
         unique={row[0]:row for row in found}
         found=list(unique.values())
+        frame_rows=found[:24]
+        if cause_selection:
+            extra=[]
+            for ordinal,_,_ in frame_rows[:12]:
+                extra.extend(db.execute('SELECT x.ordinal,x.text,x.anchor FROM causes c JOIN entries x ON x.ordinal=c.excerpt_ordinal '
+                    'WHERE c.frame_ordinal=? AND c.cause_key=?',(ordinal,cause_selection['cause_key'])).fetchall())
+            citation_rows=(frame_rows[:12]+extra)[:24]
+        else:citation_rows=frame_rows
         excerpts=[dict(reference=i,text=text,anchor=anchor,excerpt_id=report['sha256']+':'+str(ordinal))
-                  for i,(ordinal,text,anchor) in enumerate(found[:24],1)]
+                  for i,(ordinal,text,anchor) in enumerate(citation_rows,1)]
+        observations=[]
+        if frame_identity and filters and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters):
+            # Identity is separate from the bounded/truncated display excerpt.
+            for ordinal,_,_ in frame_rows:
+                row=db.execute('SELECT observation_id,vsync_id,source_id,thread_id,side,start_ns,end_ns,application '
+                               'FROM entries WHERE ordinal=?',(ordinal,)).fetchone()
+                source=db.execute('SELECT sha256,trace_name,ambiguous,identity_kind FROM source_catalog WHERE source_id=? '
+                    'AND side IN (?,?) ORDER BY side=? DESC LIMIT 1',(row[2],row[4] or '','',row[4] or '')).fetchone()
+                identity=dict(kind=source[3],key=source[0]) if source and not source[2] and source[0] and source[3] else None
+                row=(*row,source[0] if identity and source[3]=='content_sha256' else None,source[1] if source else None)
+                observations.append(dict(zip(('observation_id','vsync_id','source_id','thread_id','side','start_ns','end_ns',
+                    'application','source_sha256','trace_name'),row),interval='half_open',timestamp_unit='ns',clock='original_trace',
+                    excerpt_id=report['sha256']+':'+str(ordinal),source_identity=identity))
+                if metadata.get('cause_bindings')==causes.BINDING_CAPABILITY:
+                    condition=' AND c.cause_key=?' if cause_selection else ''
+                    parameters=(ordinal,cause_selection['cause_key']) if cause_selection else (ordinal,)
+                    binding=db.execute('SELECT c.cause_key,c.title,c.label,b.roots,c.excerpt_ordinal,b.incomplete FROM causes c '
+                        'JOIN cause_bindings b USING(frame_ordinal,cause_key) WHERE c.frame_ordinal=?'+condition+
+                        ' ORDER BY c.excerpt_ordinal LIMIT 1',parameters).fetchone()
+                    if binding:
+                        observations[-1]['cause_scope']=dict(cause_key=binding[0],title=binding[1],label=binding[2],
+                            event_roots=json.loads(binding[3]),roots_incomplete=bool(binding[5]),
+                            excerpt_id=report['sha256']+':'+str(binding[4] if cause_selection else ordinal))
     except sqlite3.OperationalError as error:
         if 'interrupted' in str(error):
             if cancelled():raise WorkbenchError('cancelled',409) from error
@@ -277,6 +357,8 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                  if row['name'] in paths]
     if current!=rows or seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
     return dict(status='ready',job_id=job['id'],sha256=report['sha256'],excerpts=excerpts,question=question[-2048:],
+        **({'observations':observations} if filters and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters) and frame_identity else {}),
+        **({'frame_selection':cause_selection} if cause_selection else {}),
         truncated=len(found)>24,next_after=found[23][0]-FINDING_BASE if filters and len(found)>24 else None,
         scope='Indexed published text and saved analyzed observations only. Half-open windows; stored order. '
               'Missing threads/frames are unknown; no new Trace analysis or aggregate recomputation.')

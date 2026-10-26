@@ -1,6 +1,7 @@
 #include "unit_json.h"
 #include "analysis_unit_contract.h"
 #include "native_io_path.h"
+#include "unit_tools.h"
 #include <charconv>
 #include <array>
 #include <algorithm>
@@ -284,6 +285,109 @@ std::string stable_integer_identity(std::string_view prefix,const facts::Value& 
     }
     return stable_identity(prefix,value);
 }
+facts::Value compact_checkpoint_subtrees(facts::Value& value,const ControlView& control,const facts::Array& prefix) {
+    facts::Array aliases,path=prefix;std::size_t visits=0;
+    const auto equal_large=[&](const Value& left,const Value& right) {
+        if(!std::holds_alternative<facts::Array>(left.data)&&!std::holds_alternative<facts::Object>(left.data))return false;
+        try {if(facts::bounded_result_json(left,control.cancelled,512).size()<512)return false;}
+        catch(const facts::ResultTooLarge&){}
+        return external_tools::same_transport_value(left,right,control.cancelled,visits);
+    };
+    const auto alias=[&](facts::Array target,facts::Array source) {
+        auto target_path=path,source_path=path;
+        target_path.insert(target_path.end(),target.begin(),target.end());
+        source_path.insert(source_path.end(),source.begin(),source.end());
+        aliases.emplace_back(facts::Array{std::move(target_path),std::move(source_path)});
+    };
+    const auto walk=[&](const auto& self,Value& node)->void {
+        receipt_poll(&control);
+        if(auto* fields=std::get_if<facts::Object>(&node.data)) {
+            const auto result=fields->find("result");
+            if(path.size()>=3&&fields->count("scope_identity")&&result!=fields->end())if(auto* mirror=std::get_if<facts::Object>(&result->second.data))
+                for(auto it=mirror->begin();it!=mirror->end();) {
+                    const auto source=fields->find(it->first);
+                    if(source!=fields->end()&&source!=result&&equal_large(it->second,source->second)) {
+                        alias({"result",it->first},{it->first});it=mirror->erase(it);
+                    }else ++it;
+                }
+            const auto sleep=fields->find("sleep_investigation"),wait=fields->find("wait_chain");
+            if(path.size()>=3&&sleep!=fields->end()&&wait!=fields->end()&&equal_large(wait->second,sleep->second)) {
+                alias({"wait_chain"},{"sleep_investigation"});fields->erase(wait);
+            }
+            for(auto& field:*fields) {
+                if(path.empty()&&field.first=="checkpoint_codec")continue;
+                path.emplace_back(field.first);self(self,field.second);path.pop_back();
+            }
+        }else if(auto* rows=std::get_if<facts::Array>(&node.data))for(std::size_t i=0;i<rows->size();++i) {
+            path.emplace_back(I(i));self(self,(*rows)[i]);path.pop_back();
+        }
+    };
+    walk(walk,value);return aliases;
+}
+void restore_checkpoint_subtrees(Value& value,const Value& encoded,const ControlView& control,
+        const facts::Array& prefix,bool selected) {
+    const auto* aliases=std::get_if<facts::Array>(&encoded.data);
+    if(!aliases)throw std::invalid_argument("native checkpoint shared-field subtree table is invalid");
+    std::set<std::string> seen;
+    const auto path_of=[&](const Value& raw)->const facts::Array& {
+        const auto* path=std::get_if<facts::Array>(&raw.data);
+        if(!path||path->empty())throw std::invalid_argument("native checkpoint shared-field subtree path is invalid");
+        for(const auto& step:*path)if(!std::holds_alternative<std::string>(step.data)&&
+                (!std::holds_alternative<I>(step.data)||step.integer()<0))
+            throw std::invalid_argument("native checkpoint shared-field subtree path is invalid");
+        return *path;
+    };
+    for(auto it=aliases->rbegin();it!=aliases->rend();++it) {
+        receipt_poll(&control);const auto* pair=std::get_if<facts::Array>(&it->data);
+        if(!pair||pair->size()!=2)throw std::invalid_argument("native checkpoint shared-field subtree reference is invalid");
+        const auto& target=path_of((*pair)[0]);const auto& source=path_of((*pair)[1]);
+        const auto same_step=[](const Value& a,const Value& b) {
+            return a.data.index()==b.data.index()&&(std::holds_alternative<std::string>(a.data)?a.text()==b.text():a.integer()==b.integer());
+        };
+        bool local=source.size()>=4&&(target.size()==source.size()||target.size()==source.size()+1);
+        for(std::size_t i=0;local&&i+1<source.size();++i)local=same_step(target[i],source[i]);
+        local=local&&(target.size()==source.size()?
+            target.back().text()=="wait_chain"&&source.back().text()=="sleep_investigation":
+            target[source.size()-1].text()=="result"&&source.back().text()!="result"&&same_step(target.back(),source.back()));
+        if(!local)throw std::invalid_argument("native checkpoint shared-field subtree reference is not local");
+        if(!seen.insert((*pair)[0].json()).second)throw std::invalid_argument("native checkpoint shared-field subtree target is duplicated");
+        const auto matches=[&](const facts::Array& path) {
+            if(path.size()<=prefix.size())return false;
+            for(std::size_t i=0;i<prefix.size();++i)if(!same_step(path[i],prefix[i]))return false;
+            return true;
+        };
+        if(!matches(target)||!matches(source)) {
+            if(selected)continue;
+            throw std::invalid_argument("native checkpoint shared-field subtree prefix is invalid");
+        }
+        const auto resolve=[&](const facts::Array& path,bool parent)->Value* {
+            Value* node=&value;
+            for(std::size_t i=prefix.size();i<path.size()-(parent?1:0);++i) {
+                if(const auto* key=std::get_if<std::string>(&path[i].data)) {
+                    auto* fields=std::get_if<facts::Object>(&node->data);
+                    if(!fields||!fields->count(*key)) {
+                        if(selected&&i==prefix.size())return nullptr;
+                        throw std::invalid_argument("native checkpoint shared-field subtree source is missing");
+                    }
+                    node=&fields->at(*key);
+                }else {
+                    auto* rows=std::get_if<facts::Array>(&node->data);const auto offset=path[i].integer();
+                    if(!rows||std::size_t(offset)>=rows->size())throw std::invalid_argument("native checkpoint shared-field subtree index is invalid");
+                    node=&(*rows)[std::size_t(offset)];
+                }
+            }
+            return node;
+        };
+        auto* parent=resolve(target,true);auto* original=resolve(source,false);
+        if(!parent||!original)continue;
+        auto* fields=std::get_if<facts::Object>(&parent->data);const auto* key=std::get_if<std::string>(&target.back().data);
+        if(!fields||!key||fields->count(*key)||
+                (!std::holds_alternative<facts::Object>(original->data)&&!std::holds_alternative<facts::Array>(original->data)))
+            throw std::invalid_argument("native checkpoint shared-field subtree target is invalid");
+        fields->emplace(*key,*original);
+    }
+}
+
 namespace {
 facts::Value restore_checkpoint(facts::Value value,const ControlView* control){
     auto* fields=std::get_if<facts::Object>(&value.data);
@@ -298,11 +402,13 @@ facts::Value restore_checkpoint(facts::Value value,const ControlView* control){
     auto* payload=receipt_fields&&receipt_fields->count("payload")?
         std::get_if<facts::Object>(&receipt_fields->at("payload").data):nullptr;
     const auto schema=codec->second.at("schema").text();
-    const bool budget_shared=schema=="native-checkpoint-shared-fields/2";
-    if(!table||table->size()!=(budget_shared?3u:2u)||
-            (schema!="native-checkpoint-shared-fields/1"&&!budget_shared)||
+    const bool nested=schema=="native-checkpoint-shared-fields/3";
+    const bool budget_shared=schema=="native-checkpoint-shared-fields/2"||
+        (nested&&table&&table->count("continuation_budget_from_receipt"));
+    if(!table||table->size()!=(2u+(budget_shared?1u:0u)+(nested?1u:0u))||
+            (schema!="native-checkpoint-shared-fields/1"&&!budget_shared&&!nested)||
             value.at("schema").text()!="native-analysis-unit-result/1"||!keys||
-            (keys->empty()&&!budget_shared)||!business||!payload)
+            (keys->empty()&&!budget_shared&&!nested)||!business||!payload)
         throw std::invalid_argument("native checkpoint shared-field codec is invalid");
     facts::Object* continuation=nullptr;
     const facts::Value* budget=nullptr;
@@ -316,6 +422,11 @@ facts::Value restore_checkpoint(facts::Value value,const ControlView* control){
         if(!enabled||!*enabled||!continuation||continuation->count("budget_receipt")||!budget||
                 (!std::holds_alternative<facts::Object>(budget->data)&&!std::holds_alternative<facts::Array>(budget->data)))
             throw std::invalid_argument("native checkpoint shared-field budget reference is invalid");
+    }
+    if(nested) {
+        const auto* aliases=std::get_if<facts::Array>(&codec->second.at("nested_fields").data);
+        if(!aliases||aliases->empty())throw std::invalid_argument("native checkpoint shared-field subtree table is invalid");
+        restore_checkpoint_subtrees(value,codec->second.at("nested_fields"),control?*control:ControlView{});
     }
     std::set<std::string> seen;
     for(const auto& key:*keys){

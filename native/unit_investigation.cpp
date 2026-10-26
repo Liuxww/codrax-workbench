@@ -44,6 +44,7 @@
 #include <optional>
 #include <regex>
 #include <set>
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -73,6 +74,22 @@ void add_checked(I& target,I value,const char* label) {
     if(value<0||value>kMaxExact-target)throw std::runtime_error(std::string(label)+" exceeds native integer range");
     target+=value;
 }
+std::vector<perfsage::Span> runnable_ranges(const facts::Store& store,I target,
+        const std::vector<perfsage::Span>& scopes,const ControlView& control) {
+    std::vector<perfsage::Span> spans;
+    const auto& target_states=store.state_rows(target);
+    for(const auto& scope:scopes) {
+        auto ready=std::lower_bound(target_states.begin(),target_states.end(),scope.first,
+            [](const auto& row,I t){return row.end<=t;});
+        for(;ready!=target_states.end()&&ready->start<scope.second;++ready) {
+            check_cancel(control);if(ready->kind!=2)continue;
+            const I a=std::max(scope.first,ready->start),b=std::min(scope.second,ready->end);
+            if(a<b)spans.emplace_back(a,b);
+        }
+    }
+    return perfsage::interval_union(std::move(spans));
+}
+
 Value runnable_observations(const facts::Store& store,I tid,
         const std::vector<std::pair<I,I>>& scopes,
         const std::vector<std::array<I,3>>& competitors,const ControlView& control) {
@@ -267,6 +284,94 @@ I checked_ns(double milliseconds,const char* label) {
     if(!std::isfinite(milliseconds)||milliseconds<0||milliseconds>double(kMaxExact)/1e6)
         throw std::invalid_argument(std::string("invalid ")+label);
     return I(milliseconds*1e6);
+}
+
+// Measurement-only supplement. Original Runnable witnesses and verdict inputs
+// remain unchanged; only significant waits may seek beyond their preview cap.
+void append_runnable_contention(Value& resource,const Value& observed,
+        const facts::Store& store,I tid,I runnable_ns,I unknown_ns,I minimum_ns,
+        const std::vector<std::array<I,3>>& competitors,const ControlView& control) {
+    const auto started=std::chrono::steady_clock::now();
+    Value detail=Object{{"schema","runnable-contention/1"},{"runnable_ns",runnable_ns},
+        {"minimum_ns",minimum_ns},{"thread_id",tid},{"causal_claim",false},{"impact_is_additive",false},
+        {"evidence_source","reused"},{"status","below_threshold"},
+        {"boundary","Same last-observed CPU overlap is not affinity or proof of preemption."}};
+    if(runnable_ns>0&&runnable_ns>=minimum_ns) {
+        constexpr std::size_t candidate_limit=256,mark_limit=256;
+        bool supplement=value_bool(observed.at("truncated"));
+        bool truncated=observed.at("measured_runnable_ns").integer()!=runnable_ns;
+        bool cpu_known=true;std::size_t marks=0,recovered_cpus=0;
+        std::vector<I> episode_cpus;episode_cpus.reserve(observed.at("episodes").items().size());
+        std::map<I,std::vector<perfsage::Span>> spans;
+        std::set<std::tuple<I,I,I,I>> witnesses;
+        for(const auto& episode:observed.at("episodes").items()) {
+            check_cancel(control);
+            I cpu=episode.at("last_cpu").integer(-1);
+            if(cpu<0) {
+                // A non-running state need not carry a CPU. Reuse only the
+                // immediately preceding Running -> Runnable switch, never a
+                // wakeup's caller CPU or the eventual resume CPU.
+                const auto& axis=store.state_rows(tid);
+                auto ready=std::upper_bound(axis.begin(),axis.end(),episode.at("start_ns").integer(),
+                    [](I stamp,const auto& row){return stamp<row.end;});
+                if(ready!=axis.end()&&ready->kind==2&&ready!=axis.begin()) {
+                    const auto& prior=*std::prev(ready);
+                    if(prior.kind==1&&prior.end==ready->start&&prior.cpu>=0) {
+                        cpu=prior.cpu;++recovered_cpus;supplement=true;
+                    }
+                }
+            }
+            episode_cpus.push_back(cpu);
+            if(cpu<0)cpu_known=false;
+            for(const auto& witness:episode.at("same_cpu_running").items()) {
+                const I other=witness.at("thread_id").integer(),a=witness.at("start_ns").integer(),b=witness.at("end_ns").integer();
+                if(witnesses.emplace(other,cpu,a,b).second){spans[other].emplace_back(a,b);++marks;}
+            }
+        }
+        if(supplement&&competitors.size()>candidate_limit)truncated=true;
+        std::size_t episode_index=0;
+        if(supplement)for(const auto& episode:observed.at("episodes").items()) {
+            check_cancel(control);
+            const I cpu=episode_cpus[episode_index++],a=episode.at("start_ns").integer(),b=episode.at("end_ns").integer();
+            if(cpu<0)continue;
+            for(std::size_t i=0;i<competitors.size()&&i<candidate_limit;++i) {
+                check_cancel(control);const I other=competitors[i][0];if(other==tid)continue;
+                const auto& axis=store.state_rows(other);
+                auto run=std::lower_bound(axis.begin(),axis.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
+                for(;run!=axis.end()&&run->start<b;++run) {
+                    check_cancel(control);
+                    if(run->kind!=1||run->cpu!=cpu)continue;
+                    const I left=std::max(a,run->start),right=std::min(b,run->end);
+                    if(right<=left||witnesses.count({other,cpu,left,right}))continue;
+                    if(marks==mark_limit){truncated=true;break;}
+                    witnesses.emplace(other,cpu,left,right);spans[other].emplace_back(left,right);++marks;
+                }
+                if(marks==mark_limit){truncated=true;break;}
+            }
+            if(marks==mark_limit)break;
+        }
+        Object totals;
+        for(auto& [other,ranges]:spans) {
+            check_cancel(control);I amount=0;
+            for(const auto& span:perfsage::interval_union(std::move(ranges)))add_checked(amount,span.second-span.first,"Runnable same-CPU overlap");
+            const auto* name=store.thread_name(other);
+            totals[(name?*name:std::string("线程"))+" (TID "+std::to_string(other)+")"]=amount;
+        }
+        const bool complete=!truncated&&cpu_known&&unknown_ns==0;
+        detail["status"]=complete?"observed":"partial";
+        detail["evidence_source"]=supplement?"supplemented":"reused";
+        detail["truncated"]=truncated;detail["cpu_known"]=cpu_known;
+        detail["unknown_ns"]=unknown_ns;detail["occupant_count"]=I(totals.size());
+        detail["witness_count"]=I(witnesses.size());
+        detail["recovered_last_cpu_episodes"]=I(recovered_cpus);
+        detail["trace_integrity"]=observed.at("trace_integrity");
+        resource["summary"]["runnable_same_cpu_running_ns"]=std::move(totals);
+        resource["coverage"]["runnable_same_cpu_running_ns"]=Object{
+            {"complete",complete},{"status",complete?"complete":"partial"},
+            {"requested_ns",runnable_ns},{"basis","observed_runnable_last_cpu"}};
+    }
+    detail["elapsed_ns"]=I(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());
+    resource["runnable_contention"]=std::move(detail);
 }
 
 struct OwnedHandle {
@@ -743,8 +848,11 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
             const auto found=std::upper_bound(points.begin(),points.end(),previous_end,[](I stamp,const facts::Point& point){return stamp<point.stamp;});
             if(found!=points.begin())priority=&*std::prev(found);};
         prior(other_tid);if(!priority)if(const auto* pid=store.process_id(other_tid))prior(*pid);
-        top_running_threads.emplace_back(Object{{"thread_id",other_tid},{"thread_name",name?Value(*name):Value()},
-            {"running_ns",amount},{"scheduler_priority",priority?Value(priority->a):Value()}});
+        auto normalized=profile=="comparison_basic"?Value(Object{}):
+            generation.frequency_domains->equivalent_running(other_tid,exact_resource_scopes,control_.cancelled);
+        normalized["thread_id"]=other_tid;normalized["thread_name"]=name?Value(*name):Value();
+        normalized["running_ns"]=amount;normalized["scheduler_priority"]=priority?Value(priority->a):Value();
+        top_running_threads.push_back(std::move(normalized));
     }
     std::map<I,std::pair<I,I>> competitor_totals;
     for(const auto& row:competitor_rows) {
@@ -759,6 +867,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     std::stable_sort(ordered_competitors.begin(),ordered_competitors.end(),[](const auto& a,const auto& b){
         return a[1]>b[1]||(a[1]==b[1]&&a[0]<b[0]);
     });
+    const auto runnable_scopes=profile!="comparison_basic"&&!ordered_competitors.empty()?
+        runnable_ranges(store,tid,exact_resource_scopes,control_):std::vector<perfsage::Span>{};
     for(const auto& row:ordered_competitors) {
         const I competitor_tid=row[0],amount=row[1],right=row[2];
         const facts::Point* priority=nullptr;
@@ -771,9 +881,14 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         find_priority(competitor_tid);
         if(!priority)if(const auto* pid=store.process_id(competitor_tid))find_priority(*pid);
         const auto* name=store.thread_name(competitor_tid);
-        runnable_running_threads.emplace_back(Object{{"thread_id",competitor_tid},
+        Value normalized=Object{{"thread_id",competitor_tid},
             {"thread_name",name?Value(*name):Value(std::string())},{"running_ns",amount},
-            {"scheduler_priority",priority?Value(priority->a):Value()}});
+            {"scheduler_priority",priority?Value(priority->a):Value()}};
+        if(profile!="comparison_basic"&&runnable_running_threads.size()<5) {
+            const auto equivalent=generation.frequency_domains->equivalent_running(competitor_tid,runnable_scopes,control_.cancelled);
+            for(const auto& field:std::get<Object>(equivalent.data))normalized[field.first]=field.second;
+        }
+        runnable_running_threads.push_back(std::move(normalized));
     }
     Array fact_families{"scheduler_states"};
     Object fact_family_status{{"scheduler_states",unknown==0&&total_known==requested_ns?"queried":"partial"}};
@@ -804,8 +919,14 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         {"fact_families",std::move(fact_families)},
         {"fact_family_status",std::move(fact_family_status)},
         {"resource_measurements",std::move(resource_summary)}};
-    if(competitor_profile)metadata["runnable_observations"]=runnable_observations(
-        store,tid,exact_resource_scopes,ordered_competitors,control_);
+    if(competitor_profile) {
+        metadata["runnable_observations"]=runnable_observations(
+            store,tid,exact_resource_scopes,ordered_competitors,control_);
+        append_runnable_contention(metadata["resource_measurements"],metadata.at("runnable_observations"),
+            store,tid,state_totals[1],unknown,
+            checked_ns(value_number(explanation_policy_.at("explanation_min_duration_ms"),1.0),"explanation minimum"),
+            ordered_competitors,control_);
+    }
     if(profile!="comparison_basic") {
         std::vector<std::pair<I,I>> frequency_ranges;
         for(const auto& range:ranges)frequency_ranges.emplace_back(range.start_ns,range.end_ns);
@@ -3604,6 +3725,12 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 static_cast<std::uint64_t>(kMaxExact)))}};
         const auto observation_id=value_text(scope.observation.at("observation_id"));
         for(auto& decision:frame_decisions)facts::gate_trace_conclusion(decision,source.store->metadata.at("trace_integrity"));
+        if(value_text(projected.finding.at("conclusion_order"))=="impact_descending")
+            std::stable_sort(frame_decisions.begin(),frame_decisions.end(),[](const Value& a,const Value& b){
+                const bool left=value_text(a.at("status"))=="supported",right=value_text(b.at("status"))=="supported";
+                if(left!=right)return left;
+                return value_number(a.at("impact_duration_ns"),-1)>value_number(b.at("impact_duration_ns"),-1);
+            });
         Array decision_ids;
         std::map<I,Value> blocked_subjects;
         for(auto& decision:frame_decisions) {
@@ -3813,166 +3940,6 @@ void append_frame_differences(const SourceSet& sources,const ScopePlan& plan,con
             if(value_text(member(finding,"observation_id"))==value_text(member(target_scope.observation,"observation_id")))
                 finding["comparison"]=item.comparison;
     }
-}
-
-void append_window_pre_frame_analyses(const SourceSet& sources,const ScopePlan& plan,
-        ScopeQueryPort& query,const Value& policy,Value& budget,const ControlView& control,
-        InvestigationResults& output) {
-    if(!plan.frames)return;
-    Array analyses;std::set<std::pair<std::size_t,I>> visited;
-    struct Job {const ScopeDescriptor* original;I row,tid,start,end;
-        const FrameDirectoryRow *current=nullptr,*previous=nullptr;};
-    std::vector<Job> jobs;
-    for(const auto& resolution:value_array(plan.external_frame_resolution)) {
-        if(control.cancelled&&*control.cancelled)throw std::runtime_error("pre-frame analysis cancelled");
-        const auto& decision=member(resolution,"frame_decision");
-        if(value_text(member(decision,"kind"))!="long_frame")continue;
-        const auto& window=member(resolution,"observation");
-        const auto& selected=member(decision,"representative");
-        const I row=value_int(member(window,"row"),-1),tid=value_int(member(selected,"thread_id"),-1);
-        const I start=value_int(member(selected,"start_ns"),-1),end=value_int(member(selected,"end_ns"),-1);
-        if(row<0||tid<=0||start<0||end<=start)continue;
-        const ScopeDescriptor* original=nullptr;
-        for(const auto& scope:plan.scopes) {
-            const auto& own=member(scope.observation,"window");
-            if(scope.tid==tid&&value_int(member(own,"row"),-2)==row&&
-                    scope.start_ns<=start&&scope.end_ns>=end) {
-                if(original&&original->source_index!=scope.source_index)
-                    throw std::runtime_error("ambiguous pre-frame window source");
-                original=&scope;
-            }
-        }
-        if(!original||original->source_index>=sources.entries.size())continue;
-        const auto index=original->source_index;
-        if(!visited.emplace(index,row).second)continue;
-        jobs.push_back({original,row,tid,start,end});
-    }
-    if(jobs.empty())return;
-    // Index only requested windows, not every Trace frame. One directory pass
-    // assigns each prior frame to its next selected start; a prefix maximum
-    // then propagates the nearest predecessor to subsequent selected windows.
-    std::map<std::pair<std::size_t,I>,std::vector<Job*>> selected_by_thread;
-    for(auto& job:jobs)selected_by_thread[{job.original->source_index,job.tid}].push_back(&job);
-    for(auto& thread:selected_by_thread)std::stable_sort(thread.second.begin(),thread.second.end(),
-        [](const Job* a,const Job* b){return a->start<b->start;});
-    const auto nearer=[](const FrameDirectoryRow* a,const FrameDirectoryRow* b) {
-        return b&&(!a||b->end_ns>a->end_ns||(b->end_ns==a->end_ns&&b->start_ns>a->start_ns))?b:a;
-    };
-    std::size_t scanned=0;
-    for(const auto& frame:plan.frames->rows) {
-        if((scanned++&1023u)==0&&control.cancelled&&*control.cancelled)
-            throw std::runtime_error("pre-frame directory scan cancelled");
-        const auto found=selected_by_thread.find({frame.source_index,frame.tid});
-        if(found==selected_by_thread.end())continue;
-        const auto& selected=found->second;
-        auto current=std::lower_bound(selected.begin(),selected.end(),frame.start_ns,
-            [](const Job* job,I stamp){return job->start<stamp;});
-        for(;current!=selected.end()&&(*current)->start==frame.start_ns;++current)
-            if((*current)->end==frame.end_ns)(*current)->current=&frame;
-        const auto next=std::lower_bound(selected.begin(),selected.end(),frame.end_ns,
-            [](const Job* job,I stamp){return job->start<stamp;});
-        if(next!=selected.end()&&frame.start_ns<(*next)->start)
-            (*next)->previous=nearer((*next)->previous,&frame);
-    }
-    for(auto& thread:selected_by_thread) {
-        const FrameDirectoryRow* previous=nullptr;
-        for(auto* job:thread.second){previous=nearer(previous,job->previous);job->previous=previous;}
-    }
-    for(const auto& job:jobs) {
-        if(control.cancelled&&*control.cancelled)throw std::runtime_error("pre-frame analysis cancelled");
-        const auto* original=job.original;const auto index=original->source_index;
-        const I row=job.row,tid=job.tid,start=job.start,end=job.end;
-        const char* type_stage="pre_frame_setup";
-        try {
-        const auto& source=sources.acquire(index);if(!source.store)continue;
-        const auto *current=job.current,*previous=job.previous;
-        if(!current||!previous||previous->end_ns>=original->start_ns||previous->end_ns>=start)continue;
-        const auto& calls=source.store->function_rows(tid);
-        if(previous->source_call<0||current->source_call<0||
-                std::size_t(previous->source_call)>=calls.size()||std::size_t(current->source_call)>=calls.size())continue;
-        const auto& prior=calls[std::size_t(previous->source_call)];
-        const auto& call=calls[std::size_t(current->source_call)];
-        // Thread reuse cannot connect different recorded process incarnations.
-        if(prior.pid!=call.pid)continue;
-        Value analysis=Object{{"status","unchecked"},{"start_ns",previous->end_ns},{"end_ns",start},
-            {"previous_frame",prior.name},{"current_frame",call.name},{"explanations",Array{}}};
-        const auto publish=[&]() {analyses.emplace_back(Object{{"row",row},
-            {"source_id",member(source.descriptor,"source_id")},{"analysis",analysis}});};
-        if(!prior.closed||prior.asynchronous) {
-            analysis["reason"]="前序帧标记未完整闭合，未调查帧间区间";publish();continue;
-        }
-        const auto parent=value_text(member(original->observation,"observation_id"));
-        if(parent.empty())throw std::runtime_error("pre-frame parent observation identity missing");
-        ScopeDescriptor gap;gap.source_index=index;gap.tid=tid;gap.start_ns=previous->end_ns;gap.end_ns=start;
-        gap.purpose="pre_frame";gap.observation=original->observation;
-        gap.frame_decision_identity=original->frame_decision_identity;
-        gap.observation["id"]=parent+":pre_frame";gap.observation["observation_id"]=parent+":pre_frame";
-        gap.observation["parent_observation_id"]=parent;gap.observation["purpose"]="pre_frame";
-        ScopeRequest request;request.source_index=index;request.tid=tid;request.profile="all";
-        request.identity=scope_observation_identity(gap);request.ranges={{tid,gap.start_ns,gap.end_ns}};
-        type_stage="query_gap";
-        auto measured=query.query(request);
-        if(!measured){analysis["status"]="insufficient";analysis["reason"]="帧前线程事实不可用";publish();continue;}
-        ScopePlan local;local.scopes.push_back(gap);EvidenceSet evidence;evidence.scopes.push_back(measured);
-        ComparisonPlan comparison;
-        type_stage="investigate_gap";
-        auto investigated=investigate_scopes_impl(sources,local,evidence,comparison,query,policy,budget,control,{});
-        analysis["status"]="analyzed";analysis["query_coverage"]=member(measured->metadata,"coverage");
-        analysis["states_ns"]=Array{measured->states_ns[0],measured->states_ns[1],measured->states_ns[2],
-            measured->states_ns[3],measured->states_ns[4]};
-        Array explanations{Object{{"id","pre_frame_observation"},{"title","帧前线程活动（因果待核实）"},
-            {"status","observed"},{"context","pre_frame"},{"thread_id",tid},
-            {"start_ns",gap.start_ns},{"end_ns",gap.end_ns},{"causal_claim",false}}};
-        Array hypotheses;
-        for(const auto& finding:investigated.findings.items()) {
-            for(const auto& hypothesis:value_array(member(finding,"hypotheses"))) {
-                if(value_text(member(hypothesis,"status"))!="supported"||
-                        value_bool(member(hypothesis,"excluded_by_constraint"),false))continue;
-                hypotheses.push_back(hypothesis);
-                std::string title;
-                for(const auto* key:{"summary","title","conclusion","function","mechanism"})
-                    if(title.empty())title=value_text(member(hypothesis,key));
-                explanations.emplace_back(Object{{"id","pre_frame:"+value_text(member(hypothesis,"mechanism"))},
-                    {"title","帧前工作："+title},{"status","supported"},{"context","pre_frame"},
-                    {"thread_id",tid},{"hypothesis",hypothesis},{"causal_claim",false}});
-            }
-        }
-        analysis["hypotheses"]=std::move(hypotheses);analysis["explanations"]=std::move(explanations);
-        // The chart has the original mature context [previous end,current end),
-        // while causal investigation remains confined to the uncovered gap.
-        auto expanded=gap;expanded.end_ns=end;request.ranges={{tid,gap.start_ns,end}};
-        expanded.observation["id"]=parent+":pre_frame_context";
-        expanded.observation["observation_id"]=parent+":pre_frame_context";
-        request.identity=scope_observation_identity(expanded);
-        type_stage="query_context";
-        auto context=query.query(request);
-        if(context) {
-            type_stage="context_tracks";
-            const auto* name=source.store->thread_name(tid);
-            Array tracks{Object{{"thread_id",tid},{"thread_role","main"},
-                {"thread_name",name?Value(*name):Value()},
-                {"scope_ranges",member(context->metadata,"ranges")},
-                {"states",exact_state_timeline(*source.store,expanded,exact_ranges(*context,expanded),control)},
-                {"functions",compact_function_groups(*context)},{"coverage",member(context->metadata,"coverage")}}};
-            type_stage="frame_preview";
-            Array saved_edges;
-            if(!investigated.findings.items().empty())for(const auto& relation:value_array(member(
-                    member(investigated.findings.items().front(),"frame_trace_window"),"relations"))) {
-                saved_edges.emplace_back(Object{{"wakee_tid",I(std::stoll(value_text(member(relation,"target_thread"),"-1")))},
-                    {"waker_tid",I(std::stoll(value_text(member(relation,"source_thread"),"-1")))},
-                    {"source_lines",member(relation,"source_lines")},{"depth",I(0)}});
-            }
-            const Value graph=Object{{"edges",std::move(saved_edges)}};
-            auto chart=frame_preview(*source.store,expanded,tracks,{{expanded,context}},graph,control,
-                std::numeric_limits<std::size_t>::max(),nullptr,value_text(source.descriptor.at("source_id")));
-            analysis["trace_evidence"]=Object{{"title","帧前线程活动"},{"frame_trace_window",std::move(chart)}};
-        }
-        publish();
-        } catch(const std::bad_variant_access& error) {
-            scope_type_error("window_pre_frame_analysis",type_stage,original,error,row);
-        }
-    }
-    if(!analyses.empty())output.analysis_fields["window_pre_frame_analyses"]=std::move(analyses);
 }
 
 InvestigationResults investigate_requested_scopes(const SourceSet& sources,const ScopePlan& original_plan,

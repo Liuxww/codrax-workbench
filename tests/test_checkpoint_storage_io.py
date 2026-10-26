@@ -2,6 +2,7 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -94,6 +95,27 @@ def test_first_and_replayed_callbacks_receive_the_same_durable_fields(tmp_path,m
             nullcontext,lambda:False,resume=resume,on_unit=lambda job,outcome:callbacks.append(outcome))
     assert len(calls)==1 and len(callbacks)==2 and callbacks[0]==callbacks[1]
     assert 'diagnostics' not in callbacks[0]
+
+
+def test_committed_reference_callback_avoids_readback_and_replays_after_callback_failure(tmp_path,monkeypatch):
+    monkeypatch.setattr(execution,'prepare_sources',lambda *a,**k:([dict(source_id='s',path='prepared')],[]))
+    monkeypatch.setattr(execution,'release_sources',lambda *a:None)
+    monkeypatch.setattr(execution,'_source_snapshot_error',lambda source:None)
+    calls=[];references=[]
+    def compute(request,**kwargs):calls.append(True);return _outcome(request)
+    monkeypatch.setattr(native_unit,'execute',compute)
+    monkeypatch.setattr(execution,'_load_outcome',lambda *a,**k:pytest.fail('reference callback must not reread the complete outcome'))
+    def committed(job,reference):
+        assert Path(reference['path']).is_file()
+        references.append(reference)
+        if len(references)==1:raise RuntimeError('owner lost after native commit')
+    config=dict(budgets=dict(max_trace_bytes=1024))
+    with pytest.raises(RuntimeError,match='owner lost'):
+        execution._execute_jobs(tmp_path,[_job()],config,1,nullcontext,lambda:False,
+            resume=False,on_checkpoint=committed)
+    result=execution._execute_jobs(tmp_path,[_job()],config,1,nullcontext,lambda:False,
+        resume=True,on_checkpoint=committed)
+    assert len(calls)==1 and references[0]==references[1]==result[0]
 
 
 @pytest.mark.parametrize('failures',[2,6])

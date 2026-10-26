@@ -5,6 +5,22 @@ from perfsage.vnext import window_tasks as tasks
 from perfsage.vnext.engine import _configuration
 
 
+@pytest.mark.parametrize('kind,result,expected',[
+    ('startup',dict(status='PARTIAL',execution_status='succeeded',errors=[]),'completed'),
+    ('startup',dict(status='PARTIAL',execution_status='partial',errors=[]),'partial'),
+    ('startup',dict(status='PARTIAL',execution_status='succeeded',errors=[{'error':'scope_unavailable'}]),'partial'),
+    ('startup',dict(status='PARTIAL',errors=[]),'partial'),
+    ('startup',dict(status='FAIL',execution_status='succeeded',errors=[]),'failed'),
+    ('startup',dict(status='CANCELLED',execution_status='succeeded',errors=[]),'cancelled'),
+    ('trace',dict(status='partial',execution_status='succeeded'),'partial'),
+    ('fence-gap',dict(status='partial',execution_status='succeeded'),'partial'),
+])
+def test_execution_completion_does_not_promote_explanation_quality(kind,result,expected):
+    before=json.dumps(result,sort_keys=True)
+    assert tasks._terminal_status(result,kind)==expected
+    assert json.dumps(result,sort_keys=True)==before
+
+
 def request(tmp_path):
     trace=tmp_path/'synthetic.ftrace'
     trace.write_text('# synthetic input',encoding='utf-8')

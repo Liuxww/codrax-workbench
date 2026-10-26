@@ -9,10 +9,13 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <map>
 #include <numeric>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 extern "C" int perfsage_select_states(const std::int64_t*,std::int64_t,std::int64_t*,std::int64_t*);
@@ -148,9 +151,11 @@ std::string reason_for(I state,I code,I amount,I impact,bool supported) {
     else if(state==4&&code==4)reason+="IO等待";
     else reason+="根因待确认";
     reason+=supported?"有内核证据支持":"现有事实不足以确认根因";
-    reason+="；状态时长 "+std::to_string(amount)+" ns";
-    if(impact>0)reason+="，候选影响 "+std::to_string(impact)+" ns";
-    return reason;
+    std::ostringstream durations;
+    durations.imbue(std::locale::classic());
+    durations<<std::fixed<<std::setprecision(2)<<"；状态时长 "<<double(amount)/1e6<<" ms";
+    if(impact>0)durations<<"，候选影响 "<<double(impact)/1e6<<" ms";
+    return reason+durations.str();
 }
 Value io_detail(const Value& evidence,const ScopeDescriptor& scope) {
     const auto& rows=value_array(evidence.at("io_files"));
@@ -311,7 +316,11 @@ Value supply_detail(const PerfsageRunningResult* running,const PerfsageRunningSc
         {"frequency_total_saved_ns",value_field(frequency_supply,"saved_ns")},
         {"limit_saved_ns",value_field(frequency_supply,"limit_saved_ns")},
         {"ramp_saved_ns",value_field(frequency_supply,"ramp_saved_ns")},
-        {"reference_policy","per_domain_no_cross_domain_migration"}};
+        {"compute_saved_ns",value_field(frequency_supply,"compute_saved_ns")},
+        {"cluster_saved_ns",value_field(frequency_supply,"cluster_saved_ns")},
+        {"compute_clusters",value_field(frequency_supply,"compute_clusters")},
+        {"compute_scale_basis",value_field(frequency_supply,"compute_scale_basis")},
+        {"reference_policy",value_field(frequency_supply,"compute_policy")}};
 }
 Value running_clue(const ScopeEvidence& evidence,const PerfsageFrameOutput& output,
         const PerfsageRunningResult* running,const PerfsageFrameNode& node,const Value& policy) {
@@ -451,6 +460,9 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         if(role=="render"||role=="renderthread"||role=="render_thread")render_tid=link.tid;
     }
     const auto required=impact_minimum>=0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
+    const int supply_rule=running&&node.running&&!node.paired&&!node.guard&&allowed_thread&&
+        coverage_complete&&!mechanism_excluded(policy,"cpu_supply")?
+        perfsage::running_supply_output_rule(*node.running,*running):0;
     evidence_value["public_mechanisms"]=packet.public_explanations(scope.start_ns,scope.end_ns,
         I(required),scope.tid,frame_identity,scope.tid,render_tid);
     const bool running_function_unconfirmed=!no_positive_pair&&primary_state==0&&
@@ -546,7 +558,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     primary["scheduler_state"]=kStates[std::size_t(primary_state)];
     primary["impact_threshold_ns"]=required;
     primary["conclusion_impact_policy"]=perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope));
-    if(primary_supported&&primary_impact<required) {
+    if(primary_supported&&primary_impact<required&&!(primary_code==1&&supply_rule==2)) {
         primary["status"]="insufficient";
         primary["reason"]=perfsage::unit::startup_impact(scope)?"measured_impact_below_startup_threshold":"measured_impact_below_frame_threshold";
         primary["impact_admission"]="below_threshold";
@@ -640,7 +652,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         row["scheduler_state"]=kStates[std::size_t(state)];
         row["impact_threshold_ns"]=required;
         row["conclusion_impact_policy"]=perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope));
-        if(state_supported&&impact<required) {
+        if(state_supported&&impact<required&&!(state==0&&code==1&&supply_rule==2)) {
             row["status"]="insufficient";
             row["reason"]=perfsage::unit::startup_impact(scope)?"measured_impact_below_startup_threshold":"measured_impact_below_frame_threshold";
             row["impact_admission"]="below_threshold";
@@ -680,7 +692,8 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto identity=state_no_positive?std::string("unknown"):mechanism(code,state);
         const bool excluded=!state_no_positive&&mechanism_excluded(policy,identity);
         const auto status=state_no_positive?std::string("insufficient"):
-            receipt_status_for(amount>0,supported!=0&&verdict[1]>=required,known!=0,coverage_complete);
+            receipt_status_for(amount>0,supported!=0&&(verdict[1]>=required||
+                (state==0&&code==1&&supply_rule==2)),known!=0,coverage_complete);
         Array checked_families{"scheduler_states"};
         if(state==0)checked_families.insert(checked_families.end(),{"function_calls","running_intervals"});
         if(state==3||state==4)checked_families.emplace_back(state==3?"blocked_reason_markers":"file_io_markers");
@@ -786,6 +799,68 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         if(!signature.null())receipt["signature_key"]=signature;
         receipts.emplace_back(std::move(receipt));
     }
+    if(supply_rule) {
+        const auto supply=supply_detail(running,node.running,evidence.metadata.at("frequency_supply"));
+        const auto rule=supply_rule==2?"threshold_crossing":"impact_ranking";
+        Object candidate{{"mechanism","cpu_supply"},{"root_cause_id","cpu_supply"},
+            {"state","running"},{"scheduler_state","running"},{"status","supported"},
+            {"observed_ns",evidence.states_ns[0]},{"unknown_ns",evidence.unknown_ns},
+            {"impact_duration_ns",running->integers[4]},{"candidate_impact_ns",I(0)},
+            {"supply_counterfactual",supply},{"supply_output_rule",rule},
+            {"impact_threshold_ns",I(0)},{"impact_admission","supply_impact_ranking"},
+            {"impact_group","cpu_frequency_supply"},{"impact_is_additive",false},
+            {"signature_key",Array{"cpu_supply"}},
+            {"reason",supply_rule==2?"供给给满后的整帧估算低于丢帧判断阈值；同时参与影响时长排序":
+                "供给差距具有正向估算影响，参与统一影响时长排序；不要求单独消除丢帧"}};
+        bool replaced=false;
+        for(auto& decision:decisions)if(value_text(decision.at("mechanism"))=="cpu_supply") {
+            decision=candidate;replaced=true;break;
+        }
+        if(!replaced)decisions.emplace_back(candidate);
+        // The old deadline branch short-circuited workload selection. Its
+        // independently measured function now remains a separate candidate.
+        if(running->integers[0]==1&&!mechanism_excluded(policy,"function_load")&&
+                running->functions&&running->functions->selection&&running->functions->selection[1]) {
+            const auto detail=selected_function_detail(evidence,running,true,
+                perfsage::unit::startup_impact(scope)?required:-1);
+            const auto amount=value_integer(value_field(detail,"exclusive_running_ns"));
+            if(!detail.null()&&amount>=required) {
+                decisions.emplace_back(Object{
+                {"mechanism","function_load"},{"root_cause_id","function_load"},
+                {"state","running"},{"scheduler_state","running"},{"status","supported"},
+                {"function",detail.at("name")},{"function_detail",detail},
+                {"other_function_details",detail.at("other_function_details")},
+                {"observed_ns",evidence.states_ns[0]},{"impact_duration_ns",amount},
+                {"impact_threshold_ns",required},{"supply_counterfactual",supply},
+                {"signature_key",Array{"function_load",detail.at("name")}},
+                {"reason",reason_for(0,0,evidence.states_ns[0],amount,true)}});
+                receipts.emplace_back(Object{{"id","function_load"},{"mechanism","function_load"},{"status","supported"},
+                    {"scope",scope_identity(scope)},{"signature_key",Array{"function_load",detail.at("name")}},
+                    {"checked_fact_families",Array{"function_calls","running_intervals"}},
+                    {"coverage",coverage_detail()},{"impact_ns",amount},
+                    {"budget",Object{{"status","not_applicable"},{"reason","shared_running_work_measurement"}}},
+                    {"gaps",Array{}}});
+            }
+        }
+        std::stable_sort(decisions.begin(),decisions.end(),[](const Value& a,const Value& b){
+            const bool left=value_text(a.at("status"))=="supported",right=value_text(b.at("status"))=="supported";
+            if(left!=right)return left;
+            return value_number(a.at("impact_duration_ns"),-1)>value_number(b.at("impact_duration_ns"),-1);
+        });
+        if(!decisions.empty())primary=std::get<Object>(decisions.front().data);
+        Value supply_receipt=Object{{"id","cpu_supply"},{"mechanism","cpu_supply"},{"status","supported"},
+            {"scope",scope_identity(scope)},{"signature_key",Array{"cpu_supply"}},
+            {"checked_fact_families",Array{"scheduler_states","cpu_frequencies"}},
+            {"coverage",coverage_detail()},{"impact_ns",running->integers[4]},
+            {"supply_output_rule",rule},{"selected_for_explanation",true},
+            {"budget",Object{{"status","not_applicable"},{"reason","shared_running_supply_estimate"}}},
+            {"gaps",Array{}}};
+        bool receipt_replaced=false;
+        for(auto& receipt:receipts)if(value_text(receipt.at("mechanism"))=="cpu_supply") {
+            receipt=supply_receipt;receipt_replaced=true;break;
+        }
+        if(!receipt_replaced)receipts.emplace_back(std::move(supply_receipt));
+    }
     Array selected_states;Object shares;
     for(const auto state:order)selected_states.emplace_back(kStates[std::size_t(state)]);
     for(std::size_t state=0;state<5;++state)if(evidence.states_ns[state]>0)
@@ -853,6 +928,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"primary_conclusion",primary},{"hypotheses",decisions},
         {"evidence",evidence_value},{"query_coverage",query_coverage},
         {"analysis_policy",saved_policy(policy)},{"native_scheduler_selection",selection}};
+    if(supply_rule)result.finding["conclusion_order"]="impact_descending";
     if(!blocker_observation.null())result.finding["blocker_state_observation"]=std::move(blocker_observation);
     result.decisions=std::move(decisions);result.receipts=std::move(receipts);
     return result;

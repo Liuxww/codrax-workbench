@@ -111,6 +111,7 @@ struct CommitWindowIndex {
 }
 struct ContentPathIndex::Data {
     const facts::Store* store;
+    I application_pid=-1;
     Value proof(const Function& f) const {return content_proof(f,*store);}
     std::map<I,FunctionIndex> producers,draws,callbacks,egl_swaps,compositions,commits,rs_renders,rs_mains;
     std::map<std::pair<I,std::string>,std::vector<const Function*>> node_draws;
@@ -331,21 +332,25 @@ struct ContentPathIndex::Data {
     }
 };
 
-ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control) {
-    auto data=std::make_shared<Data>();data->store=&store;std::size_t visited=0;
+ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid) {
+    auto data=std::make_shared<Data>();data->store=&store;data->application_pid=application_pid;std::size_t visited=0;
     for(const auto& thread:store.function_threads()) {
+        if(application_pid>0) {
+            const auto* pid=store.process_id(thread.first);
+            if(!pid||*pid!=application_pid)continue;
+        }
         I last_queue=-1,last_cycle=-1;const Function* last_acquire=nullptr;
         for(const auto& f:thread.second) {
             if((visited++&1023u)==0)check(control);
             if(!f.closed||f.end<f.start)continue;
-            if(has(f,"PresentFence_")) {
+            if(application_pid<=0&&has(f,"PresentFence_")) {
                 if(has(f,"Waiting for PresentFence_"))data->waits.push_back(&f);
                 else data->fences.push_back(&f);
             }
             if(!usable(f))continue;
             const auto semantic=perfsage::hitrace_name(f.name);
             static const std::regex request(R"((^|::|#|\s)RequestNextVSync(?:\b|\())",std::regex::icase);
-            if(std::regex_search(semantic.begin(),semantic.end(),request))data->vsync_requests.push_back(&f);
+            if(application_pid<=0&&std::regex_search(semantic.begin(),semantic.end(),request))data->vsync_requests.push_back(&f);
             if(has(f,"ProducerSurfaceDelegator::QueueBuffer")||semantic.rfind("queueBuffer",0)==0||
                 has(f,"::queueBuffer")||named(f,"NativeWindowFlushBuffer"))data->producers[thread.first].push_back(&f);
             if(named(f,"eglSwapBuffers")||named(f,"eglSwapBuffersWithDamageKHR"))
@@ -361,6 +366,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 const auto package=callback_package(f);
                 if(!package.empty())data->application_packages[data->pid(thread.first)].insert(package);
             }
+            if(application_pid>0)continue;
             if(has(f,"ProcessComposerFrame"))data->compositions[thread.first].push_back(&f);
             if(semantic.rfind("ReceiveVsync name:rs ",0)==0)data->rs_mains[thread.first].push_back(&f);
             if(semantic.rfind("Render vsyncId:",0)==0)data->rs_renders[thread.first].push_back(&f);
@@ -1185,7 +1191,7 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
     // endpoints. Reuse the Fence-window chain per wait, then attach a batch
     // only to the submission whose QueueBuffer function it actually reached.
     // This adds batch evidence; per-buffer timely presentation stays unclaimed.
-    if(pid>0&&start>=0&&end>start&&!paths.empty()) {
+    if(d.application_pid<=0&&pid>0&&start>=0&&end>start&&!paths.empty()) {
         // A submission can sit in a callback that started just before the
         // scope; bound the chain by the earliest enclosing task, not by the
         // scope start, so an in-scope QueueBuffer is not rejected.
@@ -1238,11 +1244,13 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
         }
     }
     const auto summaries=summarize_content_submissions(Value(paths),start,end,control);
-    return Object{{"schema","content-path-validation/1"},{"classification_id",content_presented_id},
+    Value result=Object{{"schema","content-path-validation/1"},{"classification_id",content_presented_id},
         {"submission_summaries",summaries},
         {"status",paths.empty()?"not_observed":"independent_submission_observed"},
         {"paths",std::move(paths)},{"visual_jank_disposition","unresolved"},{"presentation_claim",false},
         {"gaps",Array{"operation_target_set_unresolved","visible_timely_presentation_unresolved"}}};
+    if(d.application_pid>0)result["pipeline_association"]="not_requested_application_frame";
+    return result;
 }
 
 Value summarize_content_submissions(const Value& paths,I start,I end,const ControlView& control) {

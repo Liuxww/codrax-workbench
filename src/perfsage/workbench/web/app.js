@@ -361,7 +361,7 @@ async function request(path, options = {}) {
   }
   return content;
 }
-function serviceError(code,message) {const error=new Error(message);error.code=code;return error;}
+function serviceError(code,message) {const error=new Error(message && message!==code ? message : errors[code] || message || '请求失败。');error.code=code;return error;}
 function uploadResponse(url,headers,body,onProgress) {
   return new Promise((resolve,reject)=>{
     const xhr=new XMLHttpRequest();xhr.open('POST',url);xhr.withCredentials=true;
@@ -387,7 +387,7 @@ async function busy(form, action) {
   try {return await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
-  state.assistantProvider='task';
+  state.assistantProvider='langchain';
   if(analysisDialogContext) closeAnalysisDialog();
   for(const item of assistantConversations) {clearTimeout(item.saveTimer);if(item.provider==='langchain') item.controller?.abort();}
   clearTimeout(state.conversationSearchTimer);state.conversationListing=[];
@@ -1443,80 +1443,35 @@ async function fillAssistantDirectory(parameters) {
 }
 async function sendAssistant(message, shortcut) {
   if(!state.user || $('assistant-form').dataset.busy || state.assistantMutationBusy) return;
-  if(state.assistantProvider==='langchain') {
-    if(shortcut) {notice('请切换到平台助手执行平台操作。');return;}
-    return sendInquiry(message);
-  }
-  if(!state.assistantConversation) {
-    const selectedJob=state.selectedJob;
-    newAssistantConversation();
-    // Implicit first conversation inherits an explicit task selection;
-    // the separate New conversation action still starts without an anchor.
-    if(selectedJob && state.assistantConversation) {
-      state.selectedJob=selectedJob;
-      assistantConversations.find(item=>item.id===state.assistantConversation).selectedJob=selectedJob;
-    }
-  }
-  const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
+  if(!shortcut) return sendInquiry(message);
+  if(!state.assistantConversation) newAssistantConversation();
+  const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
   if(!conversation) return;
-  conversation.lastUser=message;
-  if(conversation && conversation.title==='新对话') {conversation.title=message.slice(0,24);selectAssistantConversation(conversation.id);}
-  openAssistant(true); assistantMessage(message,true);
-  const generation = state.generation;
-  conversation.busy=true;conversation.cancelled=false;conversation.controller=typeof AbortController!=='undefined'?new AbortController():null;
-  const activity=assistantActivity(conversation);saveAssistantConversation();updateAssistantComposer();
-  const profile=$('profile-select').value,selectedJob=state.selectedJob;
-  let preview=null,previewText='',previewFrame=null;
-  const flushPreview=()=>{previewFrame=null;if(preview && !preview.hidden && state.assistantConversation===conversation.id) {
-    const log=$('assistant-messages'),follow=log.scrollHeight-log.scrollTop-log.clientHeight<100;
-    renderChatText(preview.children[0],previewText);if(follow) log.scrollTop=log.scrollHeight;
-  }};
-    try {
-      if(shortcut) {state.assistantExecuting=true;await applyAssistantPlan(shortcut,generation);return;}
-      await uploadAssistantAttachments(generation,conversation.attachments,activity.update,()=>conversation.cancelled);
-      if(conversation.cancelled) throw new Error('已停止等待；附件保留在数据接入中。');
-      activity.update('正在定位数据…',undefined,undefined,'locating_data');
-      const attachment_ids=conversation.attachments.map(x=>x.id).filter(Boolean);
-      const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
-      const result = await request(streaming?'/assistant/stream':'/assistant/plan',{method:'POST',signal:conversation.controller?.signal,timeout_ms:125000,
-        ...(streaming?{onEvent:event=>{
-          if(generation!==state.generation || conversation.cancelled || state.assistantConversation!==conversation.id) return;
-          if(event.type==='status') activity.update(event.message,undefined,undefined,event.phase);
-          if(event.type==='text') {
-            activity.update('正在生成回答（待校验）…',undefined,undefined,'generating_answer');
-            if(!preview) {preview=conversationMessage('');preview.setAttribute('aria-busy','true');$('assistant-messages').append(preview);}
-            previewText=event.text;
-            if(previewFrame===null) previewFrame=requestAnimationFrame(flushPreview);
-          }
-        }}:{}),body:{message,history:conversation.history || [],attachment_ids,profile_id:profile,...(selectedJob ? {selected_job_id:selectedJob} : {})}});
-      if(preview) preview.hidden=true;
-      if(generation !== state.generation || conversation.cancelled || conversation.deleted) return;
-      // The verified report belongs to this conversation, including when its
-      // response arrives while another conversation is visible.
-      if(result.reply && !result.plan) result.plan={action:'chat',reply:result.reply};
-      if(result.plan?.action==='chat' && result.plan.report_job_id) {
-        conversation.selectedJob=result.plan.report_job_id;
-        if(state.assistantConversation===conversation.id) state.selectedJob=conversation.selectedJob;
-      }
-      conversation.history=[...(conversation.history || []),{role:'user',content:message},
-        {role:'assistant',content:result.plan?.action==='chat'?result.plan.reply.slice(0,4096):`已返回操作建议：${result.plan?.action || 'help'}`}].slice(-6);
-      if(state.assistantConversation!==conversation.id) {conversation.pendingResult=result;activity.update('请求已处理，返回此对话查看操作建议。');return;}
-      state.assistantHistory=conversation.history;state.assistantExecuting=true;
-      if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);
-      if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},generation);
-    } catch(error) {activity.update(error.message);}
-    finally {if(previewFrame!==null) cancelAnimationFrame(previewFrame);if(preview) preview.hidden=true;state.assistantExecuting=false;conversation.busy=false;activity.finish();if(state.assistantConversation===conversation.id) {saveAssistantConversation();updateAssistantComposer();}else guarded(()=>persistConversation(conversation));}
+  const generation=state.generation;
+  openAssistant(true);assistantMessage(message,true);
+  conversation.busy=true;conversation.cancelled=false;
+  const activity=assistantActivity(conversation);updateAssistantComposer();
+  try {state.assistantExecuting=true;await applyAssistantPlan(shortcut,generation);}
+  catch(error) {activity.update(error.message);}
+  finally {state.assistantExecuting=false;conversation.busy=false;activity.finish();
+    if(state.assistantConversation===conversation.id) {saveAssistantConversation();updateAssistantComposer();}
+    else guarded(()=>persistConversation(conversation));}
 }
 $('assistant-toggle').addEventListener('click',() => openAssistant(true));
 async function sendInquiry(message) {
   const provider='langchain';
-  if(!state.assistantConversation) newAssistantConversation(provider);
+  if(!state.assistantConversation) {
+    const selectedJob=state.selectedJob;newAssistantConversation(provider);
+    const created=assistantConversations.find(item=>item.id===state.assistantConversation);
+    if(created && selectedJob) {created.selectedJob=selectedJob;state.selectedJob=selectedJob;}
+  }
   const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
-  if(!conversation || conversation.busy || (conversation.provider || 'task')!==provider) return;
+  if(!conversation || conversation.busy) return;
+  conversation.provider=provider;
   const generation=state.generation;
   conversation.lastUser=message;
   if(conversation.title==='新对话') {conversation.title=message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
-  assistantMessage(message,true);
+  openAssistant(true);assistantMessage(message,true);
   conversation.busy=true;conversation.cancelled=false;
   conversation.controller=new AbortController();
   const activity=assistantActivity(conversation);
@@ -1533,9 +1488,9 @@ async function sendInquiry(message) {
     await uploadAssistantAttachments(generation,conversation.attachments,activity.update,()=>conversation.cancelled);
     if(conversation.cancelled) throw new Error('已停止等待；源文件附件保留在数据接入中。');
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
-    const result=await request('/agent/chat'+(streaming?'':'?stream=false'),{
+    const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:605000,
-      body:{message,history:conversation.history || [],mode:'inquiry',attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext?{inquiry_context:conversation.inquiryContext}:{})},
+      body:{message,history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
         if(event.type==='tool_call') toolCalls.set(event.call.id,event.call);
@@ -1553,27 +1508,40 @@ async function sendInquiry(message) {
       }}:{})
     });
     if(generation!==state.generation || conversation.cancelled || conversation.deleted) return;
-    if(result.provider!==provider || result.plan || typeof result.reply!=='string') throw new Error('追问回答内容无效。');
+    if(result.plan ? typeof result.plan.action!=='string' : result.provider!==provider || typeof result.reply!=='string') throw new Error('对话回答内容无效。');
     result.tool_calls=result.tool_calls || [...toolCalls.values()];
     if(result.inquiry_context) {
       conversation.inquiryContext=result.inquiry_context;
       conversation.selectedJob=result.report_job_id || null;
       if(state.assistantConversation===conversation.id) state.selectedJob=conversation.selectedJob;
     }
-    conversation.history=[...(conversation.history || []),{role:'user',content:message},{role:'assistant',content:result.reply}].slice(-40);
+    if(result.plan?.action==='chat' && result.plan.report_job_id) {
+      conversation.selectedJob=result.plan.report_job_id;
+      if(current()) state.selectedJob=conversation.selectedJob;
+    }
+    const reply=result.plan?(result.plan.action==='chat'?result.plan.reply:`已返回操作建议：${result.plan.action}`):result.reply;
+    conversation.history=[...(conversation.history || []),{role:'user',content:message},{role:'assistant',content:reply}].slice(-40);
     while(conversation.history.length>2 && new TextEncoder().encode(JSON.stringify(conversation.history)).length>120000) conversation.history.splice(0,2);
     if(state.assistantConversation!==conversation.id) {if(preview) preview.hidden=true;conversation.pendingResult=result;return;}
     state.assistantHistory=conversation.history;
-    const answer=assistantMessage(result.reply);
-    appendInquirySources(answer,result.sources || []);
-    appendInquiryToolCalls(answer,result.tool_calls);
+    if(result.plan) {
+      state.assistantExecuting=true;
+      try {
+        if(result.message && result.plan.action!=='submit_analysis') assistantMessage(result.message);
+        await applyAssistantPlan({...result.plan,execution:result.execution},generation);
+      } finally {state.assistantExecuting=false;}
+    } else {
+      const answer=assistantMessage(result.reply);
+      appendInquirySources(answer,result.sources || []);
+      appendInquiryToolCalls(answer,result.tool_calls);
+    }
     if(preview) preview.hidden=true;
   } catch(error) {
     activity.update(error.message);
     if(generation===state.generation && !conversation.deleted) {
       for(const call of toolCalls.values()) if(call.status==='running') call.status='interrupted';
       if(preview) {preview.setAttribute('aria-busy','false');previewLabel.textContent='本轮未完成，以下内容未通过最终校验';}
-      const text=(conversation.cancelled?'本轮追问已停止等待。':error.message)+' 已生成内容未作为正式答案保存。';
+      const text=(conversation.cancelled?'已停止本轮等待；已提交的分析任务不受影响。':error.message)+' 已生成内容未作为正式答案保存。';
       const answer=current()?assistantMessage(text):conversationMessage(text);
       appendInquiryToolCalls(answer,[...toolCalls.values()]);
       if(!current()) {conversation.transcript=[...(conversation.transcript || []),answer].slice(-100);conversation.messages=[...(conversation.messages || []),answer].slice(-30);}
@@ -1586,26 +1554,6 @@ async function sendInquiry(message) {
     else guarded(()=>persistConversation(conversation));
   }
 }
-$('assistant-provider').addEventListener('change',async event=>{
-  const provider=event.target.value;
-  const selectedJob=state.selectedJob;
-  const current=assistantConversations.find(item=>item.id===state.assistantConversation);
-  if(current?.busy || state.assistantMutationBusy) {updateAssistantComposer();return;}
-  saveAssistantConversation();
-  state.assistantProvider=provider;
-  const existing=assistantConversations.find(item=>!item.archived && !item.unloaded && (item.provider || 'task')===provider);
-  if(existing) selectAssistantConversation(existing.id);else newAssistantConversation(provider);
-  if(!existing && provider==='langchain' && selectedJob) {
-    state.selectedJob=selectedJob;
-    assistantConversations.find(item=>item.id===state.assistantConversation).selectedJob=selectedJob;
-  }
-  if(provider==='langchain') {
-    try {
-      const status=await request('/agent/status');
-      if(state.assistantProvider===provider && (!status.enabled || !status.installed)) $('assistant-status').textContent='追问模式尚未启用或未安装';
-    } catch(error) {notice(error.message);}
-  }
-});
 $('assistant-close').addEventListener('click',() => openAssistant(false));
 $('assistant-panel').addEventListener('keydown',event => {if(event.key === 'Escape') openAssistant(false);});
 $('assistant-form').addEventListener('submit',event => {event.preventDefault();if($('assistant-form').dataset.busy || state.assistantMutationBusy) return;const message = $('assistant-input').value.trim();if(message) {$('assistant-input').value = '';sendAssistant(message);}});
@@ -1841,7 +1789,7 @@ async function openSavedConversation(id) {
       }
       return message;
     });
-    Object.assign(item,{...data,title:value.title,transcript,provider:value.provider || 'task',inquiryContext:value.inquiry_context,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || [...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id || null,unloaded:false,conflict:false});
+    Object.assign(item,{...data,title:value.title,transcript,provider:'langchain',inquiryContext:value.inquiry_context,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || [...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id || null,unloaded:false,conflict:false});
   if(item.selectedJob) {const link=node('div',undefined,'assistant-answer');link.append(node('p','此会话关联的分析任务'),button('查看任务',()=>openAssistantJob(item.selectedJob)));item.messages.push(link);}
   }
   selectAssistantConversation(id);
@@ -1861,16 +1809,13 @@ function renderConversationList() {
 function updateAssistantComposer() {
   const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
   const busy=!!conversation?.busy;
-  const provider=conversation?.provider || state.assistantProvider || 'task';
-  const inquiry=provider==='langchain';
-  if($('assistant-provider')) {$('assistant-provider').value=provider;$('assistant-provider').disabled=busy || !!state.assistantMutationBusy;}
-  $('assistant-panel').dataset.provider=provider;
-  $('assistant-input').placeholder=inquiry?'追问报告，或把 Trace 源文件交给 MCP 分析':'描述问题，或添加 Trace 开始分析';
+  $('assistant-panel').dataset.provider='auto';
+  $('assistant-input').placeholder='询问报告、深入调查，或添加 Trace 开始分析';
   $('assistant-attach').disabled=busy;
-  if($('assistant-help')) $('assistant-help').textContent=inquiry?'可将源文件交给已配置 MCP；不会提交 codrax 分析任务。':'原始 Trace 不发送给对话模型 · 提交分析前需确认';
+  if($('assistant-help')) $('assistant-help').textContent='原始 Trace 不发送给对话模型 · 任务操作保留原确认流程';
   if(busy) $('assistant-form').dataset.busy='true';else delete $('assistant-form').dataset.busy;
   for(const control of $('assistant-form').querySelectorAll('button[type=submit]')) control.disabled=busy;
-  $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':inquiry?'追问模式 · 报告与 MCP 调查':'平台助手';
+  $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'报告问答 · 深入调查 · 分析操作';
 }
 function assistantActivity(conversation) {
   let timer,finished=false,stopped=false,phase='received',phaseStarted=Date.now(),transient=true;
@@ -1878,7 +1823,7 @@ function assistantActivity(conversation) {
   const cancel=button('停止等待',()=>{
     stopped=true;transient=false;clearTimeout(timer);
     conversation.cancelled=true;conversation.controller?.abort();
-    label.textContent=conversation.provider==='langchain'?'已停止本轮追问。':'已停止等待；已提交的分析任务不受影响。';
+    label.textContent='已停止等待；已提交的分析任务不受影响。';
     cancel.disabled=true;
   });
   answer.className='assistant-answer chat-activity';answer.append(label,bar,elapsed,cancel);
@@ -1928,7 +1873,7 @@ async function openAssistantJob(id) {
 function updateAssistantJobs() {
   for(const item of state.assistantJobNodes || []) {const job=state.jobs.find(x=>x.id===item.id);if(job) renderAssistantJobProgress(item.box,job);}
 }
-function newAssistantConversation(provider=state.assistantProvider || 'task') {
+function newAssistantConversation(provider='langchain') {
   if(state.assistantMutationBusy) return;
   if(assistantConversations.length>=200) {notice('最多保存 200 个会话，请删除不再需要的对话。');return;}
   saveAssistantConversation();
@@ -1943,14 +1888,18 @@ function selectAssistantConversation(id) {
   if(state.assistantMutationBusy) return;
   saveAssistantConversation();const conversation=assistantConversations.find(x=>x.id===id);if(!conversation) return;
   state.assistantConversation=id;state.assistantHistory=conversation.history;state.assistantAttachments=conversation.attachments;
-  state.assistantProvider=conversation.provider || 'task';
+  state.assistantProvider='langchain';
   state.selectedJob=conversation.selectedJob;
   $('assistant-input').value=conversation.input;$('assistant-messages').replaceChildren(...conversation.messages);
-  if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');const inquiry=state.assistantProvider==='langchain';welcome.append(node('h2',inquiry?'想追问哪个分析结果？':'今天需要分析什么？'),node('p',inquiry?'打开已分析任务后提问，或指定任务 ID；这里不会提交分析任务。':'上传 Trace，告诉我你想查找、分析或对比的问题。'));$('assistant-messages').append(welcome);}
+  if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');welcome.append(node('h2','今天需要分析什么？'),node('p','询问已有报告、指定根因或帧深入调查，也可以添加 Trace 开始分析。'));$('assistant-messages').append(welcome);}
   $('assistant-title').textContent=conversation.title;
   updateConversationPresentation();
   renderConversationList();
   renderAssistantAttachments();openAssistant(true);updateAssistantComposer();
+  requestAnimationFrame(()=>{
+    if(state.assistantConversation!==id) return;
+    const log=$('assistant-messages');log.scrollTop=log.scrollHeight;updateAssistantScrollButton();
+  });
   if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(result.provider==='langchain' && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
 }
 function renderAssistantAttachments() {

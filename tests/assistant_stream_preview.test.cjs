@@ -1,11 +1,11 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
+const source=fs.readFileSync(process.argv[2] || path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
 class Element {constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.dataset={};this.hidden=false;this.scrollTop=0;this.scrollHeight=0;this.clientHeight=0;}append(...items){this.children.push(...items);}setAttribute(){}removeAttribute(key){delete this[key];}}
 let now=0,serial=0;const timers=new Map(),log=new Element('log'),answers=[],seen=[];
 const state={user:{id:'u'},generation:1,assistantConversation:'one',selectedJob:null};
 const conversation={id:'one',title:'existing',attachments:[],history:[]};
 function advance(ms){const until=now+ms;while(true){const task=[...timers].sort((a,b)=>a[1].due-b[1].due)[0];if(!task || task[1].due>until)break;now=task[1].due;timers.delete(task[0]);task[1].fn();}now=until;}
-const context={state,assistantConversations:[conversation],Date:{now:()=>now},Number,Math,console,AbortController:undefined,ReadableStream:function(){},TextDecoder,
+const context={state,assistantConversations:[conversation],Date:{now:()=>now},Number,Math,console,AbortController,TextEncoder,ReadableStream:function(){},TextDecoder,
  setTimeout:(fn,delay)=>{const id=++serial;timers.set(id,{fn,due:now+delay});return id;},clearTimeout:id=>timers.delete(id),
  requestAnimationFrame:fn=>context.setTimeout(fn,0),cancelAnimationFrame:id=>context.clearTimeout(id),
  $:id=>id==='assistant-messages'?log:{dataset:{},value:'profile'},
@@ -14,6 +14,7 @@ const context={state,assistantConversations:[conversation],Date:{now:()=>now},Nu
  conversationMessage:()=>{const x=new Element('message');x.append(new Element('body'));return x;},
  renderChatText:(body,text)=>{body.textContent=text;seen.push(text);},
  openAssistant:()=>{},saveAssistantConversation:()=>{},updateAssistantComposer:()=>{},uploadAssistantAttachments:async()=>{},
+ appendInquirySources:()=>{},appendInquiryToolCalls:()=>{},
  applyAssistantPlan:async()=>{},guarded:fn=>fn(),persistConversation:async()=>{},
  request:async(url,options)=>{
    options.onEvent({type:'status',phase:'waiting_model',message:'正在等待模型响应…'});advance(16000);
@@ -27,6 +28,7 @@ const context={state,assistantConversations:[conversation],Date:{now:()=>now},Nu
    return {plan:{action:'chat',reply:'RV CreateView高负载'}};
  }};
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('async function sendInquiry('),source.indexOf("$('assistant-close').addEventListener",source.indexOf('async function sendInquiry('))),context);
 vm.runInContext(source.slice(source.indexOf('function assistantActivity(conversation) {'),source.indexOf('function assistantJobProgress(job)')),context);
 vm.runInContext(source.slice(source.indexOf('async function sendAssistant(message, shortcut) {'),source.indexOf("$('assistant-toggle').addEventListener")),context);
 context.sendAssistant('这个报告的原因是什么').then(()=>{

@@ -444,6 +444,7 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
     from .dialogue_disclosure import PUBLIC_REPLY, public_history, require_public,public_answer
     def protected_reply():
         return dict(source='builtin',plan=dict(action='chat',reply=PUBLIC_REPLY),execution='auto',confidence='high')
+    # Public identity/overview answers must finish before planning or streaming.
     public=public_answer(message,conversation)
     if public:
         return dict(source='builtin',plan=dict(action='chat',reply=public),execution='auto',confidence='high')

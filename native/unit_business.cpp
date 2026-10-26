@@ -144,11 +144,11 @@ V application_resource_lenses(const FindingRowReader& findings){
             if(!name.empty()&&running>0){available.insert("frame_func_info");values["frame_func_info"][name]+=running;}
         }
         const auto& threads=rows(f(f(result,"resource_context"),"top_running_threads"));
-        if(!threads.empty())available.insert("high_load_threads");
         for(const auto& thread:threads){auto name=grouping::canonical_thread(f(thread,"thread_name").text());
             if(name.empty())name="线程"+std::to_string(f(thread,"thread_id").integer());
-            const auto& value=f(thread,"equivalent_running_ns").null()?f(thread,"running_ns"):f(thread,"equivalent_running_ns");
-            values["high_load_threads"][name]+=number(value).value_or(0)/1e6;
+            const auto value=number(f(thread,"equivalent_running_ns"));
+            if(!value)continue;
+            available.insert("high_load_threads");values["high_load_threads"][name]+=*value/1e6;
         }
         for(const auto& original:rows(f(finding,"hypotheses"))){
             const auto& nested=f(f(original,"sleep_detail"),"root_cause");

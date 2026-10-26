@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
+const source=fs.readFileSync(process.argv[2] || path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
 const start=source.indexOf('async function sendAssistant(message, shortcut) {');
 const finish=source.indexOf("$('assistant-toggle').addEventListener",start);
 const c1={id:'one',title:'existing',attachments:[],history:[],selectedJob:null};
@@ -14,9 +14,12 @@ const context={state,assistantConversations:[c1,c2],console,
   saveAssistantConversation:()=>{},updateAssistantComposer:()=>{},uploadAssistantAttachments:async()=>{},
   assistantActivity:()=>({update:x=>errors.push(x),finish:()=>{}}),
   request:async(url,request)=>{calls.push(request.body);return await answers.shift();},
-  applyAssistantPlan:async()=>{},guarded:fn=>fn(),persistConversation:async()=>{},
-  cancelAnimationFrame:()=>{},AbortController:undefined,ReadableStream:undefined};
-vm.createContext(context);vm.runInContext(source.slice(start,finish),context);
+  appendInquirySources:()=>{},appendInquiryToolCalls:()=>{},
+  appendInquirySources:()=>{},appendInquiryToolCalls:()=>{},
+ applyAssistantPlan:async()=>{},guarded:fn=>fn(),persistConversation:async()=>{},
+  cancelAnimationFrame:()=>{},AbortController,TextEncoder,ReadableStream:undefined};
+vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('async function sendInquiry('),source.indexOf("$('assistant-close').addEventListener",source.indexOf('async function sendInquiry('))),context);vm.runInContext(source.slice(start,finish),context);
 const job='job-'+'a'.repeat(32),other='job-'+'b'.repeat(32);
 const answer=(id)=>({plan:{action:'chat',reply:'RV CreateView高负载23.34ms',report_job_id:id}});
 (async()=>{

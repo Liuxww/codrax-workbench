@@ -1,6 +1,7 @@
 """Multi-turn report follow-ups through real retrieval and the LangChain graph."""
 import hashlib
 import json
+import asyncio
 
 import pytest
 
@@ -252,3 +253,79 @@ def test_actual_graph_multiple_report_queries_keep_provenance(fake_model):
     result=asyncio.run(run())[-1]['result']
     assert [source['job_id'] for source in result['sources']]==[a,b]
     assert result['inquiry_context']['job_ids']==[a,b] and 'report_job_id' not in result
+
+
+@pytest.mark.parametrize('marker',['[n=1]','[ref:1]','[reference=1]'])
+def test_explicit_citation_syntax_normalizes_without_guessing_identity(marker):
+    refs=ReportReferences();job='job-'+'a'*32;sha='b'*64
+    refs.register(dict(status='ready',job_id=job,sha256=sha,excerpts=[dict(text='布局23ms',excerpt_id=sha+':2')]),'布局')
+    result=refs.finish('布局23ms'+marker)
+    assert result['reply']=='布局23ms[1]' and result['sources'][0]['excerpt_id']==sha+':2'
+    with pytest.raises(WorkbenchError):refs.finish('未经核实的断言[n=999]')
+
+
+@pytest.mark.parametrize('question',[
+    '用 perf MCP 进一步取证','进一步分析','继续取证','深入取证',
+])
+def test_generic_investigation_keeps_prior_report_topic(question):
+    from perfsage.workbench.report_answers import report_followup_query
+    topic='脏节点刷新及布局涉及哪些帧和线程'
+    assert report_followup_query(question,[dict(role='user',content=topic)])==topic+'\n'+question
+    explicit='不对，改看 job-'+'c'*32+' '+question
+    assert report_followup_query(explicit,[dict(role='user',content=topic)])==explicit
+
+
+def test_citation_correction_reuses_verified_facts_and_drops_prior_drafts(fake_model):
+    from perfsage.workbench import agent_chat
+    install,AI=fake_model;job='job-'+'a'*32;sha='b'*64;calls=[]
+    install([AI(content='先核对历史说明[13]。',tool_calls=[dict(name='read_report',args=dict(job_id=job,question='布局'),id='read')]),
+             AI(content='布局23ms[13]'),AI(content='布局23ms[1]')])
+    async def report(**kwargs):
+        calls.append(1)
+        return dict(status='ready',job_id=job,sha256=sha,excerpts=[dict(text='布局23ms',excerpt_id=sha+':2')])
+    async def run():
+        return [event async for event in agent_chat.reply(dict(enabled=True,mcp_servers={}),MODEL,'布局',[],'inquiry',dict(read_report=report),lambda:None)]
+    events=asyncio.run(run());result=events[-1]['result']
+    assert calls==[1] and result['reply']=='布局23ms[1]'
+    assert result['sources'][0]['excerpt_id']==sha+':2'
+    assert sum(event.get('phase')=='waiting_model' for event in events)==3
+    assert any(event.get('message')=='正在核对并纠正本轮引用…' for event in events)
+
+
+def test_empty_final_answer_does_not_publish_planning_text_or_retry_citations(fake_model):
+    from perfsage.workbench import agent_chat
+    install,AI=fake_model;job='job-'+'a'*32;sha='b'*64;events=[];reads=[]
+    install([AI(content='先查询报告。',tool_calls=[dict(name='read_report',args=dict(job_id=job,question='布局'),id='read')]),AI(content='')])
+    async def report(**kwargs):
+        reads.append(1)
+        return dict(status='ready',job_id=job,sha256=sha,excerpts=[dict(text='布局23ms',excerpt_id=sha+':2')])
+    async def run():
+        async for event in agent_chat.reply(dict(enabled=True,mcp_servers={}),MODEL,'布局',[],'inquiry',dict(read_report=report),lambda:None):events.append(event)
+    with pytest.raises(WorkbenchError) as error:asyncio.run(run())
+    assert error.value.code=='agent_incomplete' and reads==[1]
+    assert sum(event.get('phase')=='waiting_model' for event in events)==2
+
+
+@pytest.mark.parametrize('drafts',[
+    ['bad','bad'],
+    ['resources','resources','read','bad'],
+])
+def test_citation_correction_is_single_and_never_exceeds_model_budget(fake_model,drafts):
+    from perfsage.workbench import agent_chat
+    install,AI=fake_model;job='job-'+'a'*32;sha='b'*64;events=[];calls=[]
+    def response(kind,index):
+        if kind=='resources':return AI(content='',tool_calls=[dict(name='list_resources',args={},id='r'+str(index))])
+        if kind=='read':return AI(content='',tool_calls=[dict(name='read_report',args=dict(job_id=job,question='布局'),id='read')])
+        return AI(content='错误引用[999]')
+    if drafts[0]=='bad':drafts=['read',*drafts]
+    install([response(kind,index) for index,kind in enumerate(drafts)])
+    async def report(**kwargs):
+        calls.append('read')
+        return dict(status='ready',job_id=job,sha256=sha,excerpts=[dict(text='布局23ms',excerpt_id=sha+':2')])
+    async def resources():calls.append('resources');return dict(jobs=[dict(id=job)])
+    async def run():
+        async for event in agent_chat.reply(dict(enabled=True,mcp_servers={}),MODEL,'布局',[],'inquiry',dict(read_report=report,list_resources=resources),lambda:None):events.append(event)
+    with pytest.raises(WorkbenchError) as error:asyncio.run(run())
+    assert error.value.code=='invalid_report_citation'
+    assert sum(event.get('phase')=='waiting_model' for event in events)==len(drafts)<=4
+    assert calls.count('read')==1

@@ -16,7 +16,9 @@ struct ContentProducer {
 };
 class ContentPathIndex {
 public:
-    explicit ContentPathIndex(const facts::Store&,const ControlView&);
+    // A positive application_pid collects application submission facts only;
+    // RS/Fence indices and downstream batch association are not constructed.
+    explicit ContentPathIndex(const facts::Store&,const ControlView&,I application_pid=-1);
     // Optional bounded receipt of failed association gates, never an absence
     // or presentation verdict. Missing evidence remains unresolved.
     std::vector<ContentProducer> reverse_fence(I start_ns,I end_ns,I lookback_ns,

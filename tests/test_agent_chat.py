@@ -157,6 +157,40 @@ def test_actual_loop_stops_repeated_model_calls(fake_model):
     assert len(count) <= 4
 
 
+@pytest.mark.parametrize('batch,expected_calls,expected_rounds',[(7,6,2),(1,3,4)])
+def test_budget_reserves_final_answer_and_blocks_excess_parallel_calls(monkeypatch,batch,expected_calls,expected_rounds):
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatResult,ChatGeneration
+    requests=[];calls=[]
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self,tools,**kwargs):return self.bind(tools=tools)
+        async def _agenerate(self,messages,**kwargs):
+            active=bool(kwargs.get('tools'));requests.append(active)
+            if active:
+                answer=AIMessage(content='',tool_calls=[dict(name='list_resources',args={},id=f'{len(requests)}-{i}') for i in range(batch)])
+            else:answer=AIMessage(content='已完成可用范围内的查询，尚未取得的证据保持未知。')
+            return ChatResult(generations=[ChatGeneration(message=answer)])
+    model=Model(responses=[])
+    monkeypatch.setattr('langchain_openai.ChatOpenAI',lambda **kwargs:model)
+    async def resources():calls.append(1);return dict(jobs=[])
+    result=collect(dict(list_resources=resources))[-1]['result']
+    assert len(calls)==expected_calls and len(requests)==expected_rounds
+    assert requests[-1] is False and '未知' in result['reply']
+
+
+def test_error_diagnostics_keep_causes_without_exception_text(caplog):
+    secret='https://private.example.invalid/?api_key=never-log-this'
+    try:
+        try:raise ValueError(secret)
+        except ValueError as cause:raise RuntimeError(secret) from cause
+    except RuntimeError as error:
+        async def run():return agent_chat._unavailable(error,'模型调用',asyncio.get_running_loop().time())
+        failure=asyncio.run(run())
+    assert 'error_chain=' in caplog.text and 'ValueError' in caplog.text
+    assert secret not in caplog.text and 'never-log-this' not in failure.message
+
+
 def test_cancelled_query_cancels_tool_and_does_not_complete(fake_model):
     install, AI = fake_model
     install([AI(content='', tool_calls=[dict(name='list_resources',args={},id='call1')])])

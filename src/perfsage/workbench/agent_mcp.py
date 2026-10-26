@@ -5,9 +5,11 @@ from datetime import timedelta
 import os
 import re
 import tempfile
+import logging
 from urllib.parse import urlsplit
 
 from .contracts import WorkbenchError, fields
+from .agent_diagnostics import exception_summary
 
 
 def transport(server):
@@ -117,15 +119,26 @@ async def tools_for_turn(servers,trace_paths=(),prepare_cache=False):
     if any(transport(server)!='stdio' for server in servers.values()):
         raise WorkbenchError('agent_mcp_source_isolation_required',403,
             message='聊天目前仅接入 stdio MCP；远程 MCP 未开放。')
-    async with AsyncExitStack() as stack:
-        selected = []
-        for name, server in servers.items():
-            remote = await stack.enter_async_context(_stdio_tools(server,trace_paths,prepare_cache))
-            names = server.get('allowed_tools')
-            allowed = remote if names is None else [tool for tool in remote if tool.name in names]
-            if len(allowed) > 128:
-                raise WorkbenchError('agent_mcp_unavailable', 503, message='MCP 工具超过128个，请使用 allowed_tools 缩小范围。')
-            if names is not None and {tool.name for tool in allowed} != set(names):
-                raise WorkbenchError('agent_mcp_unavailable', 503, message='MCP 白名单工具未完整提供。')
-            selected.extend((name, tool, timeouts(server)[1]) for tool in allowed)
-        yield selected
+    primary=None
+    try:
+        async with AsyncExitStack() as stack:
+            selected = []
+            for name, server in servers.items():
+                remote = await stack.enter_async_context(_stdio_tools(server,trace_paths,prepare_cache))
+                names = server.get('allowed_tools')
+                allowed = remote if names is None else [tool for tool in remote if tool.name in names]
+                if len(allowed) > 128:
+                    raise WorkbenchError('agent_mcp_unavailable', 503, message='MCP 工具超过128个，请使用 allowed_tools 缩小范围。')
+                if names is not None and {tool.name for tool in allowed} != set(names):
+                    raise WorkbenchError('agent_mcp_unavailable', 503, message='MCP 白名单工具未完整提供。')
+                selected.extend((name, tool, timeouts(server)[1]) for tool in allowed)
+            try:yield selected
+            except Exception as error:
+                primary=error
+                raise
+    except Exception as error:
+        if primary is not None and error is not primary:
+            logging.getLogger(__name__).error('agent_mcp_error_preserved primary_error_type=%s propagated_error_type=%s error_chain=%s',
+                                             type(primary).__name__,type(error).__name__,exception_summary(error))
+            raise primary from error
+        raise

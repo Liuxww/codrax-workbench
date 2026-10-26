@@ -58,6 +58,10 @@ def test_android_desktop_owner_is_not_the_input_dispatcher(tmp_path,ambiguous,di
 @pytest.mark.parametrize('selected',[True,False])
 @pytest.mark.parametrize('platform',['openharmony','guest'])
 def test_harmony_response_requires_first_desktop_transaction_consumption_cycle(tmp_path,selected,platform):
+    _harmony_response_case(tmp_path,selected,platform)
+
+
+def _harmony_response_case(tmp_path,selected,platform,base_override=None):
     extra=[]
     extra+=span(1,1,'com.ohos.sceneboard',3.004,3.012,'H:ReceiveVsync name:WM now:1 vsyncId:10')
     extra+=span(1,1,'com.ohos.sceneboard',3.006,3.007,'H:MarshRSTransactionData transactionFlag:[1,10] timestamp:1')
@@ -67,7 +71,7 @@ def test_harmony_response_requires_first_desktop_transaction_consumption_cycle(t
     extra+=span(302,300,'HardwareThread',3.024,3.028,'H:CommitLayers vsyncId:20')
     extra+=span(302,300,'HardwareThread',3.025,3.026,'H:PresentFence_0 9')
     extra+=span(303,300,'FenceTracker',3.03,3.035,'H:Waiting for PresentFence_0 9')
-    base=HARMONY_STARTUP_TRACE
+    base=base_override or HARMONY_STARTUP_TRACE
     if platform=='guest':
         base=tmp_path/'guest-base.ftrace'
         aosp=re.sub(r'(\d+\.\d+):',lambda m:'%.9f:'%(float(m[1])+1.03),STARTUP_TRACE.read_text(encoding='utf-8'))
@@ -84,3 +88,14 @@ def test_harmony_response_requires_first_desktop_transaction_consumption_cycle(t
         assert row['report_measurements']['response']==35_000_000
         assert row['response_endpoint']['rs_command']['thread_id']==300
     else:assert row['observation'].get('response_ns') is None
+    return result
+
+
+def test_shared_lifecycle_transaction_keeps_one_launch_and_response(tmp_path):
+    extra=span(200,200,'com.example.harmony',3.09,3.16,
+        'H:UIAbilityThread::HandleAbilityTransaction##com.example.harmony.MainAbility')
+    extra+=span(200,200,'com.example.harmony',3.12,3.13,'H:JsUIAbility::OnForeground')
+    base=trace(tmp_path,HARMONY_STARTUP_TRACE,extra)
+    result=_harmony_response_case(tmp_path,True,'openharmony',base)
+    assert len(result['startups'])==1
+    assert result['startups'][0]['report_measurements']['response']==35000000

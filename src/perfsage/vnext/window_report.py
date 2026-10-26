@@ -18,6 +18,10 @@ def _selected_frame_detail(details, frame, reverse_chain):
     if not frame:return None
     for item in details:
         saved_frame=item.get('frame')
+        if saved_frame is None and item.get('thread_id')==frame.get('thread_id'):
+            parent=((item.get('scope_identity') or {}).get('observation') or {}).get('pipeline_parent_frame')
+            if parent and all(parent.get(key)==frame.get(key) for key in ('thread_id','start_ns','end_ns')):
+                return item
         if saved_frame is not None:
             # Keep the established stage-envelope compatibility path.
             if (saved_frame is frame or
@@ -177,7 +181,7 @@ def _window_finding(row):
         scope=dict(application=window['application_name'],
                    test_case=window.get('test_case_name') or '',
                    operation=window.get('operation_name') or '',
-                   platform=identity_frame.get('platform'),
+                   platform=identity_frame.get('platform') or decision.get('frame_platform'),
                    do_frame_vsync_id=identity_frame.get('do_frame_vsync_id',identity_frame.get('frame_identity')),
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
@@ -209,6 +213,7 @@ def _window_finding(row):
             matching_note=decision.get('matching_note'),fallback_reason=decision.get('fallback_reason'),
             frame_location_source=decision.get('frame_location_source'),associated_chains=decision.get('associated_chains'),
             explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
+            pre_frame_scope=decision.get('pre_frame_scope'),pre_frame_scopes=decision.get('pre_frame_scopes') or [],
             composition_inventory=decision.get('composition_inventory'),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or list(dict.fromkeys(
                 f.get('frame_identity',f.get('do_frame_vsync_id')) for f in decision.get('candidate_frames') or []
@@ -222,8 +227,7 @@ def _window_finding(row):
             analysis_interval=decision.get('analysis_interval'),
             delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
-            pre_frame_analysis=row.get('pre_frame_analysis'),
-            explanations=list(row.get('explanations') or [])+frame_explanations+
+            explanations=[cause for cause in row.get('explanations') or [] if cause.get('context')!='pre_frame']+frame_explanations+
                 _application_frame_conclusions(details,decision,(row.get('interval_trace_evidence') or {}).get('target')),
             conclusion_order=('native_window_conclusion_before_frame_details' if window_primary
                               else 'impact_descending'),
@@ -406,6 +410,37 @@ def _report_windows(windows):
         else:yield row
 
 
+def _window_resource_previews(rows):
+    """Bind only the selected frame's saved measurement, without operation admission."""
+    from collections import defaultdict
+    from .application_trace_projection import resource_previews
+    applications=defaultdict(list)
+    for row in rows:
+        if row.get('skipped_invalid'):continue
+        app=(row.get('window') or {}).get('application_name')
+        if not app:continue
+        samples=applications[app]
+        decision=row.get('frame_decision') or {}
+        if row.get('status')!='analyzed' or decision.get('kind')!='long_frame':continue
+        frame=decision.get('representative')
+        detail=_selected_frame_detail(row.get('details') or [],frame,bool(decision.get('reverse_chains')))
+        if not detail:continue
+        resource=(detail.get('resource_context') or
+                  (detail.get('result') or {}).get('resource_context') or {}).get('resource_measurements')
+        if not isinstance(resource,dict) or resource.get('schema')!='native-resource-measurements/1':continue
+        source=detail.get('source_id');identity=detail.get('observation_id')
+        if not source or not identity:continue
+        samples.append(dict(target=dict(source_id=source,observation_id=identity,
+            resource_measurements=resource),baselines=[]))
+    previews=resource_previews({app:samples for app,samples in applications.items() if samples})
+    for app in applications:
+        if app in previews:
+            previews[app]=previews[app].replace('多帧样本中位数','已选帧保存测量区间的样本中位数')
+        else:
+            previews[app]='<h4>应用帧样本资源对比</h4><p class="muted">当前窗口未保存可用于此表的已选帧资源汇总；线程状态与窗口回退测量不能替代帧资源样本。</p>'
+    return previews
+
+
 def build_fence_window_payload(result):
     """Project interval findings onto the established report data contract."""
     findings=[];groups=[];metrics=[];window_keys={};seen_display_ids=set()
@@ -461,6 +496,7 @@ def build_fence_window_payload(result):
     frames=payload.get('frame',{}).get('items',[])
     attach_saved(payload,native,frame_items=frames)
     attach_roots(payload,native,frame_items=frames)
+    payload['application_resource_previews'].update(_window_resource_previews(_report_windows(result['windows'])))
     # coverage.analyzed in this window envelope counts windows, while the
     # shared card explicitly counts Trace sources. Keep the former untouched.
     from .root_category_projection import attach_window_categories

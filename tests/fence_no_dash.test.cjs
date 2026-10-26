@@ -48,12 +48,18 @@ for(const mode of [
   else assert.equal((html.match(/marker-end=/g)||[]).length,1);
   assert.equal(JSON.stringify(window),before);
 }
-// Legacy normal frame and startup render paths retain their existing styles.
+// Normal frame and startup retain relation styles and numbered event evidence;
+// phase context does not add a second outline around the same event.
 for(const source_kind of ['vnext_frame_facts','startup_trace_facts']){
   const window={...chart,source_kind},before=JSON.stringify(window),html=render(window);
   assert(html.includes('stroke="#7a8797" stroke-dasharray="5 4"'));
   assert(html.includes('stroke-dasharray="5 3"'));
-  assert(html.includes('data-startup-phase-cause'));
+  assert(!html.includes('data-startup-phase-cause'));
+  assert(html.includes('data-frame-trace-cause-rank="1"'));
+  assert(!html.includes('data-frame-trace-unlocated-cause-rank'));
+  assert(!html.includes('stroke-dasharray="3 2"'));
+  assert(!html.includes('data-frame-trace-range-cause="2"'));
+  assert(html.includes('data-frame-trace-cause-scope-range="3"'));
   assert.equal(JSON.stringify(window),before);
 }
 console.log('Fence raw/legacy no-dash SVG and ordinary/startup regressions passed');

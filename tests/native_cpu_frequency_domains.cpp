@@ -148,6 +148,92 @@ void assert_partitioned_supply_accounting() {
     require(gap.at("total_running_ns").integer()==50000000,"scope gaps cannot become Running contribution");
     require(gap.at("ramp_saved_ns").integer()==0,"scope gap cannot supply missing rise evidence");
 }
+void assert_perf_mcp_compute_coefficients() {
+    for(I count:{1,2,3,4,7}) {
+        Store s;
+        for(I i=0;i<count;++i) {
+            // Matching observed ranges form a compute cluster even without
+            // synchronized clocks. They must not merge policy identities.
+            for(I cpu:{i*10+1,i*10+3})s.timelines["cpu_frequencies"][cpu]=
+                {{0,1000+i*100,0,1,0},{20000000+cpu,2000+i*100,0,2,0}};
+        }
+        running(s,1);const CpuFrequencyDomains index(s);
+        const auto supply=index.supply(100,{{0,100000000}});
+        const auto& clusters=supply.at("compute_clusters").items();
+        require(clusters.size()==std::size_t(count),"compute cluster count follows observed ranges");
+        require(index.describe().items().size()==std::size_t(2*count),"compute clusters do not invent frequency policy membership");
+        for(std::size_t i=0;i<clusters.size();++i) {
+            const double expected=std::round(std::pow(2./3.,double(clusters.size()-1-i))*10000.)/10000.;
+            require(std::abs(std::get<double>(clusters[i].at("compute_scale").data)-expected)<1e-10,"perf MCP rounded coefficient");
+        }
+        const double scale=std::get<double>(clusters.front().at("compute_scale").data);
+        require(supply.at("compute_saved_ns").integer()==I(std::nearbyint(100000000.-90000000.*scale)),"frequency and cluster scale combine once");
+        require(supply.at("saved_ns").integer()==10000000,"frequency-only attribution remains separate");
+        const auto equivalent=index.equivalent_running(100,{{0,100000000}});
+        require(equivalent.at("equivalent_running_ns").integer()+supply.at("compute_saved_ns").integer()==100000000,
+            "equivalent big-core time and supply savings conserve original Running");
+        require(equivalent.at("equivalent_unknown_running_ns").integer()==0,"full frequency coverage");
+        require(equivalent.at("intervals").null(),"compact normalization emits no interval receipts");
+        require(supply.at("cluster_saved_ns").integer()+supply.at("saved_ns").integer()==supply.at("compute_saved_ns").integer(),"compute contributions conserve total");
+        const auto split=index.supply(100,{{0,30000000},{30000000,100000000}});
+        require(split.at("compute_saved_ns").integer()==supply.at("compute_saved_ns").integer(),"scope partition keeps compute savings");
+        require(supply.at("compute_scale_basis").text()=="heuristic_not_measured","coefficient provenance is explicit");
+    }
+    Store missing;running(missing,9);
+    missing.timelines["cpu_frequencies"][0]={{0,1000,0,1,0}};
+    const auto unknown=CpuFrequencyDomains(missing).supply(100,{{0,100000000}});
+    require(unknown.at("compute_saved_ns").integer()==0&&unknown.at("covered_running_ns").integer()==0,"no frequency evidence cannot manufacture compute savings");
+}
+void assert_equivalent_running_coverage() {
+    Store partial;running(partial,1);
+    partial.timelines["cpu_frequencies"][1]={{50000000,2000,0,1,0},{150000000,4000,0,2,0}};
+    CpuFrequencyDomains index(partial);
+    const auto equivalent=index.equivalent_running(100,{{0,100000000}});
+    require(equivalent.at("equivalent_running_ns").integer()==75000000,"unknown Running is not shortened");
+    require(equivalent.at("equivalent_known_running_ns").integer()==25000000,"known half-frequency Running");
+    require(equivalent.at("equivalent_unknown_running_ns").integer()==50000000,"unknown coverage remains explicit");
+    require(equivalent.at("equivalent_running_status").text()=="partial","partial normalization label");
+    Store unknown;running(unknown,1);
+    require(CpuFrequencyDomains(unknown).equivalent_running(100,{{0,100000000}}).at("equivalent_running_ns").null(),"missing frequency is not raw Running");
+    Store migration;
+    migration.timelines["cpu_frequencies"][1]={{0,1000,0,1,0},{150000000,2000,0,2,0}};
+    migration.timelines["cpu_frequencies"][3]={{0,20000,0,1,0}};
+    migration.states[100]={{0,50000000,1,2,1,1},{50000000,100000000,3,4,3,1}};
+    const auto moved=CpuFrequencyDomains(migration).equivalent_running(100,{{0,100000000}});
+    require(std::abs(moved.at("equivalent_running_ns").integer()-66667500)<=1,"migration weights each CPU and frequency segment");
+}
+
+void assert_supply_output_rules() {
+    PerfsageFunctionScope functions{};functions.abi_version=1;
+    PerfsageRunningScope scope{};scope.abi_version=1;scope.functions=&functions;
+    scope.observed_duration=128000000;scope.reference_frequency=1.;scope.threshold_known=1;
+    std::array<I,8> values{{3,-1,108174000,108139000,25259937,102740063,100000000,0}};
+    std::array<double,2> ratios{{.9996764472,.7664879}};
+    PerfsageRunningResult result{nullptr,values.data(),ratios.data()};
+    require(perfsage::running_supply_output_rule(scope,result)==1,"positive supply impact ranks even when deadline cannot be met");
+    values[4]=1;values[5]=127999999;
+    require(perfsage::running_supply_output_rule(scope,result)==1,"no impact-duration admission floor");
+    values[4]=500000;values[5]=127500000;values[6]=127600000;
+    require(perfsage::running_supply_output_rule(scope,result)==2,"deadline-crossing supply has an additional output rule");
+    ratios[0]=.79;
+    require(perfsage::running_supply_output_rule(scope,result)==0,"missing frequency evidence cannot become a ranked cause");
+    ratios[0]=1.;values[4]=0;
+    require(perfsage::running_supply_output_rule(scope,result)==0,"zero modeled difference is not a supply cause");
+    values[4]=500000;functions.paired=1;
+    require(perfsage::running_supply_output_rule(scope,result)==0,"absolute impact must not bypass paired delta admission");
+    // Existing supply-only ABI callers did not have to provide function
+    // output columns. Optional workload measurement must preserve that use.
+    const std::array<I,2> runs{{0,100000000}},frequencies{{0,100000000}};
+    const std::array<I,1> cpus{{0}};const std::array<double,1> frequency_values{{.5}};
+    functions.paired=0;functions.duration=100000000;
+    scope.runs=runs.data();scope.run_cpus=cpus.data();scope.run_count=1;
+    scope.frequencies=frequencies.data();scope.frequency_cpus=cpus.data();
+    scope.frequency_values=frequency_values.data();scope.frequency_count=1;
+    scope.observed_duration=scope.observed_running=100000000;scope.threshold_ms=60;
+    PerfsageFunctionResult absent{};result.functions=&absent;
+    require(perfsage_analyze_running_scope(&scope,&result)==0&&values[0]==1,
+        "legacy supply-only callers may omit unused function output buffers");
+}
 void assert_captured_metadata_and_integrity() {
     using namespace perfsage::facts;
     Store s;running(s,0);
@@ -212,7 +298,7 @@ void real_trace(const char* path) {
 int main(int argc,char** argv)try {
     assert_dynamic_domains();assert_caps_and_half_open();assert_full_frame_and_references();
     assert_disjoint_cap_ramp_and_unknown();assert_validation_and_cancel();assert_captured_metadata_and_integrity();
-    assert_partitioned_supply_accounting();
+    assert_partitioned_supply_accounting();assert_perf_mcp_compute_coefficients();assert_equivalent_running_coverage();assert_supply_output_rules();
     std::cout<<"native CPU frequency domain behavior PASS\n";
     for(int i=1;i<argc;++i)real_trace(argv[i]);
     return 0;

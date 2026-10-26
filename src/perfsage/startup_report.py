@@ -101,7 +101,14 @@ def association_label(row):
 
 def analysis_diagnostic_html(row):
     diagnostic=row.get('analysis_diagnostics') or {}
-    if not diagnostic or diagnostic.get('status')=='supported':return ''
+    if not diagnostic:return ''
+    if diagnostic.get('status')=='supported':
+        unresolved=diagnostic.get('unresolved') or []
+        if not unresolved:return ''
+        return '<section class="startup-analysis-diagnostic"><h4>尚未定位的线索</h4><p>以下记录不是已确认根因，不参与根因选择或统计。</p>'+table(
+            ['线索','内核候选值（非已确认影响）','未确认原因'],[
+                [e(c['title']),'未量化' if c.get('impact_duration_ns') is None else fmt(c['impact_duration_ns']/1e6,' ms'),e(c['reason'])]
+                for c in unresolved])+'</section>'
     reasons={'measured_impact_below_frame_threshold':'实测影响未达到当前准入阈值',
         'measured_impact_below_startup_threshold':'实测影响未达到启动分析的贡献门槛',
         'scheduler_scope_coverage_incomplete':'调度状态覆盖不完整',
@@ -275,6 +282,31 @@ def timeline(row, scale, affected, side, single=False):
         '启动过程' if single else '目标' if side=='target' else '基线参考',e(row['startup_id']),KINDS[row['startup_type']],offset+25,offset+25,e(row['startup_id']),''.join(pieces))
 
 
+def _harmony_process_html(row):
+    """Format saved C++ process evidence; no marker queries or phase decisions."""
+    value=(row.get('startup_evidence') or {}).get('harmony_process') or {}
+    if value.get('schema')!='harmony-startup-process/1':return ''
+    names={'launch_dispatch':'拉起前置区间','process_initialization':'进程准备与初始化',
+        'application_ability_load':'Application／Ability 加载','business_initialization':'应用业务初始化',
+        'page_load_first_draw':'页面加载与首轮绘帧','before_first_frame_report':'首帧上报前后续区间',
+        'unassigned':'未归属区间'}
+    first=value.get('first_frame_report') or {}
+    report=('自上述起点 '+fmt(first.get('elapsed_from_process_start_ns',0)/1e6,' ms') if first.get('status')=='observed'
+            else '存在歧义' if first.get('status')=='ambiguous' else '未观测')
+    if first.get('status')=='observed' and not first.get('inside_selected_window',True):report+='（在指定窗口外）'
+    origin={'matched_click':'已关联点击抬手','application_work':'应用侧工作','explicit_window':'指定分析窗口'}.get(value.get('time_origin'),'未知')
+    rows=[[e(names.get(p['id'],p['id'])),fmt(p['duration_ns']/1e6,' ms'),
+           '未确认阶段归属' if p['status']=='boundary_not_observed' else '已观测边界']
+          for p in value.get('phases',[])]
+    early=value.get('early_initialization') or {}
+    reasons={'process_incarnation_not_proven':'缺少本次进程生命周期证据','early_marker_not_observed':'未采集到对应点位'}
+    return ('<h3>鸿蒙启动过程</h3><p class="sub">时间起点：'+e(origin)+'；首帧上报：'+e(report)+
+        '。首帧上报独立于既有提交／Fence 指标，不表示内容全部就绪。</p>'+
+        ('<p class="sub">早期初始化未确认：'+e(reasons.get(early.get('reason'),'证据不足'))+'</p>' if early.get('status')!='observed' else '')+
+        ('<p class="sub">阶段证据未完整覆盖，保留已观测区间。</p>' if not value.get('complete') else '')+
+        table(['过程阶段','耗时','证据状态'],rows))
+
+
 def _stage_metrics(row):
     flow=row.get('flow_analysis',{})
     return [['响应',fmt(row['durations_ms'].get('response'),' ms') if response_observed(row) else '未观测'],
@@ -340,6 +372,9 @@ def _cause_panels(row):
     from .analysis.results import wait_evidence_text
     panels=[];seen=set()
     stages=[p for p in row.get('flow_analysis',{}).get('stages',[]) if p['group']!='首帧后观察']
+    if 'startup_display_causes' in row:
+        stages=stages+[dict(stage='整段已支持的补充结论（不与首因累加）',causes=[c for c in row['startup_display_causes'] if c.get('supplementary')],
+                           start_us=row['start_us'],end_us=row['evidence_end_us'])]
     for part in stages:
         for cost in part['causes']:
             identity=cost.get('cause_id',id(cost))
@@ -349,8 +384,10 @@ def _cause_panels(row):
             evidence=list(dict.fromkeys(wait_evidence_text(h) for h in cost.get('wait_root_causes',[])))
             involved=list(dict.fromkeys(p['stage'] for p in stages if any(
                 b>p['start_us'] and a<p['end_us'] for a,b in cost['intervals_us'])))
-            panels.append('<details data-startup-cause-title="'+e(cost['title'])+'" data-startup-cause-thread="'+e(cost['thread_name'])+'" data-startup-cause-impact="'+str(cost.get('impact_ms',cost['duration_ms']))+'" data-startup-problem-start="'+str((lo-row['start_us'])/1000)+'" data-startup-problem-end="'+str((hi-row['start_us'])/1000)+'"><summary>'+e('／'.join(involved))+' · '+e(cost['title'])+'</summary>'+
-                table(['线程','具体工作','状态','耗时','调用次数'],[[e(cost['thread_name']),e(cost['title']),e(cost['state']),fmt(cost['duration_ms'],' ms'),cost['count']]])+
+            origin=(row.get('trace_view') or {}).get('start_ns',row['start_us']*1000)/1000
+            display_ranges=[dict(start_ms=(a-origin)/1000,end_ms=(b-origin)/1000) for a,b in cost['intervals_us']]
+            panels.append('<details data-startup-cause-title="'+e(cost['title'])+'" data-startup-cause-rank="'+str(cost.get('rank',1))+'" data-startup-cause-binding="'+e(cost.get('evidence_binding','recorded_events'))+'" data-startup-cause-thread="'+e(cost['thread_name'])+'" data-startup-cause-impact="'+str(cost.get('impact_ms',cost['duration_ms']))+'" data-startup-problem-ranges="'+e(json.dumps(display_ranges))+'" data-startup-problem-start="'+str((lo-origin)/1000)+'" data-startup-problem-end="'+str((hi-origin)/1000)+'"><summary>'+e('／'.join(involved))+' · '+e(cost['title'])+'</summary>'+
+                table(['线程','具体工作','状态','整段估算影响' if cost.get('evidence_binding')=='scope_only' else '耗时','调用次数'],[[e(cost['thread_name']),e(cost['title']),e(cost['state']),fmt(cost['duration_ms'],' ms'),cost['count']]])+
                 ('<h4>根因证据</h4>'+''.join('<p>'+e(t)+'</p>' for t in evidence) if evidence else '')+
                 ''.join(_causal_detail_markup(h) for h in cost.get('wait_root_causes',[]))+'</details>')
     return ''.join(panels)
@@ -370,12 +407,16 @@ def _single_report(result):
         core=[(part,cost) for part in stages if part['group']!='首帧后观察' for cost in part['causes']]
         core=list({cost.get('cause_id',id(cost)):(part,cost) for part,cost in core}.values())
         core.sort(key=lambda item:-item[1]['duration_ms'])
+        secondary=[c for c in row.get('startup_display_causes',[]) if c.get('supplementary')]
+        secondary_html=('<h3>整段补充结论（不与首因累加）</h3>'+table(['结论','整段影响'],[
+            [e(c['title']),('估算 ' if c.get('evidence_binding')=='scope_only' else '')+fmt(c['duration_ms'],' ms')]
+            for c in secondary])) if secondary else ''
         diagnostic=analysis_diagnostic_html(row)
         overview.append('<article><h2>'+e(row['application_name'])+'</h2>'+table(['启动指标','耗时'],metrics)+association_label(row)+
             ('<h3>分析结论</h3>'+diagnostic if diagnostic else '')+
             '<h3>主要耗时</h3>'+table(['流程','具体工作','状态','耗时'],[
                 [e(p['stage']),e(c['title']),e(c['state']),'<b class="bad">'+fmt(c['duration_ms'],' ms')+'</b>']
-                for p,c in core[:5]])+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
+                for p,c in core[:5]])+secondary_html+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
         affected=[]
         if not core and diagnostic:
             findings.append('<article><h2>'+e(row['application_name'])+' · 根因尚未确认</h2>'+diagnostic+
@@ -390,6 +431,10 @@ def _single_report(result):
                 ['线程','具体函数','状态','耗时','调用次数'],[[e(cost['thread_name']),e(cost['function_name']),
                 e(cost['state']),'<b class="bad">'+fmt(cost['duration_ms'],' ms')+'</b>',cost['count']]])+
                 '<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
+        for cost in secondary:
+            findings.append('<article><h2>'+e(cost['title'])+'</h2><p class="sub">整段补充结论；可能与首因重叠，不累加影响。</p>'+table(
+                ['线程','整段影响'],[[e(cost['thread_name']),('估算 ' if cost.get('evidence_binding')=='scope_only' else '')+fmt(cost['duration_ms'],' ms')]])+
+                '<div class="links"><a href="#'+anchor+'">查看启动过程与证据</a></div></article>')
         stage_rows=[]
         costs_html=[]
         for part in stages:
@@ -406,7 +451,7 @@ def _single_report(result):
         details.append('<article id="'+anchor+'" data-startup-instance="'+e(row['application_name'])+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+'</h2>'+trace_link+
             association_label(row)+
             '<h3>启动阶段统计</h3>'+table(['启动指标','耗时'],metrics)+
-            '<h3>启动流程统计</h3>'+table(['阶段','流程','启动后时间','耗时','主要耗时原因'],stage_rows)+
+            '<h3>启动流程统计</h3>'+table(['阶段','流程','启动后时间','耗时','主要耗时原因'],stage_rows)+_harmony_process_html(row)+
             timeline(chart_row,max(1,chart_end-row['start_us']),affected,'target',single=True)+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">主要耗时工作</span><span style="--c:#2f6fed">执行过程</span>'+
             '<span style="--c:#9a6518">关键依赖线程／同步等待</span><span class="milestone-key">响应／'+first_label+'／完成</span></div>'+
@@ -428,14 +473,15 @@ def render_startup_report(result):
         flow=row.get('flow_analysis')
         view=row.get('trace_view')
         stages=(flow['stages'] if native else official_flow_stages(flow['stages'],row.get('platform','aosp'))) if flow else []
-        stop=startup_display_end(row)
+        process_axis=bool(view and view.get('process_phase_model'))
+        stop=view['end_ns']/1000 if process_axis else startup_display_end(row)
         stages=[dict(p,end_us=min(p['end_us'],stop),
             duration_ms=(min(p['end_us'],stop)-p['start_us'])/1000)
             for p in stages if p['start_us']<stop]
         stages=[dict(p,stage=flow_range_label(p,row['start_us'])) for p in stages]
         launches.append(dict(row,**({'flow_analysis':dict(flow,stages=stages)} if flow else {}),
-            **({'trace_view':dict(view,overview_stages=[dict(label=flow_range_label(p,row['start_us']),start_ms=(p['start_us']-row['start_us'])/1000,
-                end_ms=(p['end_us']-row['start_us'])/1000) for p in stages])} if view and flow else {})))
+            **({'trace_view':view if process_axis else dict(view,overview_stages=[dict(label=flow_range_label(p,row['start_us']),start_ms=(p['start_us']-row['start_us'])/1000,
+                end_ms=(p['end_us']-row['start_us'])/1000) for p in stages if not p.get('evidence_only')])} if view and flow else {})))
     result=dict(result,startups=launches)
     targets = [r for r in result['startups'] if r['side']=='target']
     baselines = [r for r in result['startups'] if r['side']=='baseline']
@@ -567,7 +613,7 @@ def render_startup_report(result):
              else ' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
             '<h3>'+first_label+('暂无可比基线统计' if delta is None else '比基线组均值'+('增加 '+fmt(delta,' ms') if delta>0 else '减少 '+fmt(-delta,' ms') if delta<0 else '持平'))+'</h3>'+
             '<h3>启动阶段统计</h3>'+table(['启动指标','耗时'],_stage_metrics(row))+
-            _paired_startup_html(row)+conclusions+flow_table+''.join(budgets)+'<h3>本次目标时序</h3>'+timeline(row,scale,fs,'target')+reference_html+(timeline(ref,scale,[],'baseline') if ref else '')+
+            _paired_startup_html(row)+conclusions+flow_table+_harmony_process_html(row)+''.join(budgets)+'<h3>本次目标时序</h3>'+timeline(row,scale,fs,'target')+reference_html+(timeline(ref,scale,[],'baseline') if ref else '')+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+
             '<span class="milestone-key">响应／首帧／内容加载完成</span></div>'+
@@ -684,9 +730,13 @@ def _render_page_content(result,overview,findings,details,single=False):
         causes=((row.get('startup_comparison') or {}).get('causes') or [] if row['side']=='target' else
                 paired_baselines.get((row['trace_id'],row['startup_id']),[]))
         view=startup_pair_evidence(row,view,causes,baseline=row['side']=='baseline')
+        phase_data=startup_phase_data(row,view.get('end_ns',row['start_us']*1000+view['duration_ms']*1e6)/1000)
+        offset=(row['start_us']*1000-view.get('start_ns',row['start_us']*1000))/1e6
+        phase_data['overview_phases']=[dict(p,start_ms=p['start_ms']+offset,end_ms=p['end_ms']+offset)
+                                       for p in phase_data['overview_phases']]
         views[str(row['trace_id'])+':'+str(row['startup_id'])]=dict(trace_evidence=dict(
             title='启动关键线程时序',description='',single_group=single,startup=True,
-            target=dict(view,comparison_side=row['side'],**startup_phase_data(row,row['start_us']+view['duration_ms']*1000))))
+            target=dict(view,comparison_side=row['side'],**phase_data)))
     navigation=(assets/'startup_navigation.js').read_text(encoding='utf-8')
     trace_script='<script>'+viewer+'\nconst startupViews='+json.dumps(views,ensure_ascii=False).replace('<','\\u003c')+';document.querySelectorAll("[data-startup-trace]").forEach(node=>{node.innerHTML=PerfSageFrameTraceEvidence.render(startupViews[node.dataset.startupTrace]);});\n'+navigation+'</script>'
     startup_css = """
@@ -710,8 +760,8 @@ def _render_page_content(result,overview,findings,details,single=False):
 .startup-focus-options{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
 .startup-focus-button{font:inherit;color:var(--text-strong);background:var(--panel-bg);border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;text-align:left}
 .startup-focus-button[aria-pressed="true"]{border-color:var(--primary);color:var(--primary)}
-.startup-stage-picker{display:flex;align-items:center;gap:10px;font-size:13px;margin:8px 0}
-.startup-stage-picker select{font:inherit;max-width:100%;padding:4px 8px;color:var(--text-strong);background:var(--panel-bg);border:1px solid var(--border);border-radius:4px}
+.startup-stage-picker{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:10px;font-size:13px;margin:8px 0;white-space:nowrap;min-width:0}
+.startup-stage-picker select{font:inherit;min-width:0;width:100%;box-sizing:border-box;padding:4px 8px;color:var(--text-strong);background:var(--panel-bg);border:1px solid var(--border);border-radius:4px}
 .startup-stage-detail{font-size:13px;color:var(--text-strong);margin:8px 0;overflow-wrap:anywhere}
 .startup-phase-status{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
 .startup-phase-status>div{border:1px solid var(--border);border-radius:6px;padding:10px 12px;display:flex;justify-content:space-between;gap:8px;font-size:13px}

@@ -378,6 +378,32 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         await run_in_threadpool(conversations.delete,actor['id'],conversation_id,value['revision'])
         return {'deleted':True}
 
+    @app.post(API+'/chat')
+    async def unified_chat(request:Request,stream:bool=True):
+        user(request,True)
+        value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
+        message,history=agent_runtime.validate_message(value)
+        attachments=value.get('attachment_ids',[])
+        if (not isinstance(attachments,list) or len(attachments)>10 or
+                any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachments)):
+            raise WorkbenchError('invalid_assistant_attachments')
+        from .assistant_actions import resource_context
+        from .chat_router import route
+        context=await run_in_threadpool(resource_context,store,value.get('selected_job_id'),attachments,message)
+        try:target=route(message,history,value.get('selected_job_id'),attachments,context,
+                         inquiry_available=agent_config['enabled'] and agent_runtime.available())
+        except ValueError:
+            raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
+        if target=='inquiry':
+            request.state.agent_value=dict(value,message=message,history=history,mode='inquiry')
+            if not agent_runtime.needs_investigation(message,(),value.get('selected_job_id')):
+                request.state.agent_value['attachment_ids']=[]
+            return await agent_chat_reply(request,stream=stream)
+        request.state.assistant_context=context
+        request.state.assistant_value={key:value[key] for key in ('profile_id','selected_job_id','attachment_ids') if key in value}
+        request.state.assistant_value.update(message=message,history=[dict(row,content=row['content'][:4096]) for row in history[-6:]])
+        return await assistant_stream(request) if stream else await assistant_plan(request)
+
     @app.post(API+'/assistant/plan')
     async def assistant_plan(request:Request):
         user(request,True)
@@ -400,7 +426,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .assistant import plan
             from .assistant_actions import resource_context
             if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',phase='locating_data',message='正在定位数据…'))
-            context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
+            context=getattr(request.state,'assistant_context',None)
+            if context is None:context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
             from .assistant import is_source_operation
             try:new_source=is_source_operation(value['message'],context)
             except ValueError:
@@ -460,7 +487,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def assistant_stream(request:Request):
         user(request,True)
         # Validate and cache the body before headers are sent; reuse the same admission path.
-        request.state.assistant_value=await body(request,('message','profile_id','selected_job_id','history','attachment_ids'),('message',))
+        if getattr(request.state,'assistant_value',None) is None:
+            request.state.assistant_value=await body(request,('message','profile_id','selected_job_id','history','attachment_ids'),('message',))
         loop=asyncio.get_running_loop();events=asyncio.Queue();stopped=Event()
         def emit(event):
             if stopped.is_set():raise asyncio.CancelledError()
@@ -506,16 +534,20 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/agent/chat')
     async def agent_chat_reply(request:Request, stream:bool=True):
         user(request,True)
-        value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
+        value=getattr(request.state,'agent_value',None)
+        if value is None:value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
         message,history=agent_runtime.validate_message(value)
         mode=value.get('mode','inquiry')
+        from .agent_frame_scope import without_vsync_ids
+        identity_message=without_vsync_ids(message) if mode=='inquiry' else message
         attachment_ids=value.get('attachment_ids',[])
         if (not isinstance(attachment_ids,list) or len(attachment_ids)>8
                 or any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachment_ids)):
             raise WorkbenchError('invalid_assistant_attachments')
         for identity in attachment_ids:resource(request,'datasets',identity,'raw_trace.read')
+        lightweight=mode=='inquiry' and not agent_runtime.needs_investigation(message,attachment_ids,value.get('selected_job_id'))
         if not agent_config['enabled'] or not agent_runtime.available():
-            raise WorkbenchError('agent_unavailable',503,message='追问模式尚未启用或未安装，请使用平台助手。')
+            raise WorkbenchError('agent_unavailable',503,message='深入调查服务尚未启用或未安装；本轮未启动MCP或提交分析任务。')
         if not agent_capacity.acquire(blocking=False):
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
         def check_session():return user(request,True)
@@ -525,7 +557,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         inquiry_context=value.get('inquiry_context')
         report_queries=None
         async def list_resources():
-            context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),message,attachment_ids,bool(trace_handlers))
+            context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),identity_message,attachment_ids,bool(trace_handlers))
+            if granted_sources:
+                for dataset_id in {source['dataset_id'] for source in granted_sources.values()}:
+                    resource(request,'datasets',dataset_id,'raw_trace.read')
+                # These exact sources already passed manifest, digest and session checks
+                # before starting the isolated turn; do not make the model re-fetch them.
+                context['authorized_trace_sources']=[{key:item for key,item in source.items() if key!='fingerprint'}
+                                                     for source in granted_sources.values()]
             if inquiry_context:
                 for job_id in inquiry_context['job_ids']:resource(request,'jobs',job_id,'report.read')
                 context['inquiry_context']=inquiry_context
@@ -535,10 +574,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             context=await list_resources()
             from .assistant_actions import resolve_job
             # History and model arguments cannot silently choose a different task.
-            explicit=bool(re.search(r'job-[a-f0-9]{32}|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',message))
+            explicit=bool(re.search(r'job-[a-f0-9]{32}|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',identity_message))
             try:
-                requested=resolve_job('',message,context)
-                resolved=resolve_job(job_id,message,context)
+                requested=resolve_job('',identity_message,context)
+                resolved=resolve_job(job_id,identity_message,context)
             except ValueError:resolved=''
             cited={int(number) for number in re.findall(r'\[(\d+)\]',message)}
             reference_mismatch=False
@@ -566,7 +605,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .agent_mcp import transport as mcp_transport
         trace_handlers={}
         granted_sources={}
-        if mode=='inquiry' and any(mcp_transport(server)=='stdio' for server in agent_config['mcp_servers'].values()):
+        if mode=='inquiry' and not lightweight and any(mcp_transport(server)=='stdio' for server in agent_config['mcp_servers'].values()):
             from .agent_trace_sources import list_trace_files as trace_files,get_trace_source as trace_source
             async def list_trace_files(dataset_id,after=''):
                 return await run_in_threadpool(trace_files,store,authorize,dataset_id,after)
@@ -583,7 +622,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     cancelled.set()
                     with anyio.CancelScope(shield=True):await asyncio.gather(worker,return_exceptions=True)
             trace_handlers=dict(list_trace_files=list_trace_files,get_trace_source=get_trace_source)
-        if mode=='inquiry' and attachment_ids and not trace_handlers:
+        if mode=='inquiry' and not lightweight and attachment_ids and not trace_handlers:
             agent_capacity.release()
             raise WorkbenchError('agent_mcp_unavailable',503,message='Trace 附件分析需要配置可读取源文件的同机 stdio MCP；不会提交 codrax 分析任务。')
         def release():
@@ -594,13 +633,36 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 import asyncio,time,anyio
                 from .agent_limits import TURN_SECONDS
                 turn_deadline=time.monotonic()+TURN_SECONDS
-                yield dict(type='status',phase='processing',message='正在调查…')
+                yield dict(type='status',phase='processing',message='正在查询已发布报告…' if lightweight else '正在调查…')
                 from .dialogue_disclosure import public_answer
-                if trace_handlers and not public_answer(message,history) and (attachment_ids or re.search(r'trace|MCP|源文件',message,re.I)):
+                if trace_handlers and not public_answer(message,history):
                     from .agent_trace_sources import trace_grants
+                    from .agent_frame_scope import requested_vsync,requested_cause,selection_notice,select_report,query_frame,resolve_frame,clarification,scope_error
+                    vsync=requested_vsync(message)
+                    cause=requested_cause(message)
+                    grant_job=value.get('selected_job_id')
+                    grant_identity=None
+                    if vsync is not None or cause is not None:
+                        context=await list_resources()
+                        selection=select_report(identity_message,context)
+                        prepared=await query_frame(read_report,selection['job_id'],message,vsync) if selection['status']=='selected' else selection
+                        frame=resolve_frame(prepared,context)
+                        error=scope_error(frame) if frame['status']=='unique' else clarification(frame,prepared)
+                        if error:
+                            from .report_references import ReportReferences
+                            references=ReportReferences()
+                            prepared=references.register(prepared,message)
+                            if frame['status']!='unique':error=clarification(resolve_frame(prepared,context),prepared)
+                            yield dict(type='result',result=references.finish(error))
+                            return
+                        grant_job=selection['job_id']
+                        grant_identity=frame['frame'].get('source_identity') or dict(kind='content_sha256',key=frame['frame']['source_sha256'])
+                        notice=selection_notice(prepared,context)
+                        if notice:yield dict(type='status',phase='selecting_frame',message=notice)
                     from threading import Event
                     cancelled=Event()
-                    grant_task=asyncio.create_task(asyncio.to_thread(trace_grants,store,authorize,attachment_ids,value.get('selected_job_id'),cancelled.is_set))
+                    grant_task=asyncio.create_task(asyncio.to_thread(trace_grants,store,authorize,attachment_ids,grant_job,cancelled.is_set,
+                        **({'source_identity':grant_identity} if grant_identity else {})))
                     try:
                         granted_sources.update(await asyncio.wait_for(asyncio.shield(grant_task),max(.001,turn_deadline-time.monotonic())))
                     except asyncio.TimeoutError:
@@ -608,12 +670,26 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     finally:
                         cancelled.set()
                         with anyio.CancelScope(shield=True):await asyncio.gather(grant_task,return_exceptions=True)
-                from .agent_process import reply as isolated_agent_reply
-                source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,
-                    dict(list_resources=list_resources,read_report=read_report,**trace_handlers,**({'prepare_task':prepare_task} if mode=='task' else {})),check_session,
-                    trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline)
+                handlers=dict(list_resources=list_resources,read_report=read_report,**trace_handlers,**({'prepare_task':prepare_task} if mode=='task' else {}))
+                if lightweight:
+                    # Local report tools have the same authorization/read/citation budgets;
+                    # no external tool or task executor can reach this in-process graph.
+                    source=agent_runtime.reply(dict(agent_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session)
+                else:
+                    from .agent_process import reply as isolated_agent_reply
+                    source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,handlers,check_session,
+                        trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline)
+                calls={}
                 try:
-                    async for event in source:yield event
+                    async for event in source:
+                        if lightweight:
+                            from .agent_tool_calls import validate_tool_calls
+                            if event['type']=='tool_call':
+                                call=validate_tool_calls([event['call']])[0]
+                                calls[call['id']]=call
+                            elif event['type']=='result' and calls:
+                                event['result']['tool_calls']=validate_tool_calls(list(calls.values()))
+                        yield event
                 finally:await source.aclose()
             except WorkbenchError as exc:
                 yield dict(type='error',error_code=exc.code,message=exc.message)

@@ -253,7 +253,7 @@ void ReductionFindings::transform(const std::function<void(Value&)>& edit){
 struct ReductionInputStore::Impl {
     struct Document {
         std::uint64_t base=0;std::size_t bytes=0,identity_root=0;Fields fields,analysis,receipt,payload;
-        std::vector<std::string> shared;bool budget_shared=false,payload_object=false,captured=false;
+        std::vector<std::string> shared;Value nested=facts::Array{};bool budget_shared=false,payload_object=false,captured=false;
     };
     ControlView control;std::filesystem::path workspace;mutable std::mutex mutex;std::FILE* file=nullptr;std::vector<Document> documents;
     std::map<std::string,std::vector<std::size_t>> byte_candidates;
@@ -285,7 +285,8 @@ ReductionInputStore::ReductionInputStore(std::size_t count,const ControlView& co
 ReductionInputStore::~ReductionInputStore()=default;
 void ReductionInputStore::capture(std::size_t position,std::string_view raw,std::string_view verified_digest){
     auto& state=*impl_;Indexer index(raw,state.control);
-    auto fields=index.object(0);Fields analysis,receipt,payload;std::vector<std::string> shared;bool budget_shared=false,payload_object=false;
+    auto fields=index.object(0);Fields analysis,receipt,payload;std::vector<std::string> shared;
+    Value nested=facts::Array{};bool budget_shared=false,payload_object=false;
     if(const auto found=fields.find("analysis");found!=fields.end())analysis=index.object(std::size_t(found->second.offset));
     if(const auto found=fields.find("receipt");found!=fields.end())receipt=index.object(std::size_t(found->second.offset));
     if(const auto found=receipt.find("payload");found!=receipt.end()) {
@@ -295,7 +296,9 @@ void ReductionInputStore::capture(std::size_t position,std::string_view raw,std:
     if(const auto found=fields.find("checkpoint_codec");found!=fields.end()) {
         const auto codec=parse_verified_json(raw.substr(std::size_t(found->second.offset),found->second.size),state.control);
         for(const auto& key:std::get<facts::Array>(codec.at("receipt_payload_from_analysis").data))shared.push_back(key.text());
-        budget_shared=codec.at("schema").text()=="native-checkpoint-shared-fields/2";
+        budget_shared=codec.at("schema").text()=="native-checkpoint-shared-fields/2"||
+            (codec.at("schema").text()=="native-checkpoint-shared-fields/3"&&!codec.at("continuation_budget_from_receipt").null());
+        if(codec.at("schema").text()=="native-checkpoint-shared-fields/3")nested=codec.at("nested_fields");
     }
     std::lock_guard<std::mutex> guard(state.mutex);
     auto& doc=state.documents.at(position);
@@ -334,7 +337,7 @@ void ReductionInputStore::capture(std::size_t position,std::string_view raw,std:
     doc.base=base;doc.bytes=raw.size();doc.identity_root=identity_root;
     doc.fields=std::move(fields);doc.analysis=std::move(analysis);
     doc.receipt=std::move(receipt);doc.payload=std::move(payload);doc.shared=std::move(shared);
-    doc.budget_shared=budget_shared;
+    doc.budget_shared=budget_shared;doc.nested=std::move(nested);
     doc.payload_object=payload_object;doc.captured=true;
     if(identity_root==position)state.byte_candidates[digest].push_back(position);
 }
@@ -356,7 +359,9 @@ Value ReductionInputStore::analysis(std::size_t position,const std::vector<std::
     auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);const auto& doc=state.document(position);
     if(fields.empty()) {
         const auto found=doc.fields.find("analysis");
-        return found==doc.fields.end()?Value():parse_verified_json(state.bytes(doc,found->second),state.control);
+        if(found==doc.fields.end())return Value();
+        auto value=parse_verified_json(state.bytes(doc,found->second),state.control);
+        restore_checkpoint_subtrees(value,doc.nested,state.control,{"analysis"},true);return value;
     }
     std::string raw="{";bool first=true;
     for(const auto& name:fields) {
@@ -364,7 +369,8 @@ Value ReductionInputStore::analysis(std::size_t position,const std::vector<std::
         if(!first)raw+=',';first=false;
         raw+=Value(name).json();raw+=':';raw+=state.bytes(doc,found->second);
     }
-    raw+='}';return parse_verified_json(raw,state.control);
+    raw+='}';auto value=parse_verified_json(raw,state.control);
+    restore_checkpoint_subtrees(value,doc.nested,state.control,{"analysis"},true);return value;
 }
 Value ReductionInputStore::reduction_input(std::size_t position)const {
     auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);const auto& doc=state.document(position);
@@ -388,7 +394,19 @@ Value ReductionInputStore::reduction_input(std::size_t position)const {
             raw+='}';
         }
     }
-    raw+="}}";return parse_verified_json(raw,state.control);
+    raw+="}}";auto value=parse_verified_json(raw,state.control);
+    auto& business=value["receipt"]["payload"];
+    if(std::holds_alternative<facts::Object>(business.data))
+        restore_checkpoint_subtrees(business,doc.nested,state.control,{"receipt","payload"},true);
+    facts::Array aliases;
+    for(const auto& pair:doc.nested.items()) {
+        const auto& path=pair.items()[0].items();
+        if(path.size()>1&&path[0].text()=="analysis"&&
+                std::find(doc.shared.begin(),doc.shared.end(),path[1].text())!=doc.shared.end())aliases.push_back(pair);
+    }
+    if(std::holds_alternative<facts::Object>(business.data))
+        restore_checkpoint_subtrees(business,Value(std::move(aliases)),state.control,{"analysis"},true);
+    return value;
 }
 bool ReductionInputStore::identical_bytes(std::size_t first,std::size_t second)const {
     auto& state=*impl_;std::lock_guard<std::mutex> guard(state.mutex);

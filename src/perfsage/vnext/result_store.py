@@ -264,13 +264,50 @@ class ResultReader:
                     raise ValueError('invalid result evidence record')
                 target[location[-1]]=rows
         return result
-    def _read_span(self,stream,span):
+    def _field_bounds(self,span):
         start,length=span
         if (type(start) is not int or type(length) is not int or start<0 or length<1
                 or start+length>self.index_start):
             raise ValueError('invalid result field bounds')
+        return start,length
+
+    def _read_span(self,stream,span):
+        start,length=self._field_bounds(span)
         stream.seek(start)
         return json.loads(stream.read(length))
+
+    def iter_source_headers(self):
+        """Stream saved source identity, without retaining source inventories/evidence."""
+        import ijson
+        index=self._record_index() if self.index_start is not None else None
+        if index is not None and 'fields' in index and 'sources' not in index['fields']:return
+        fields=('source_id','sha256','path','archive_member','side','file_identity')
+        with self._open() as stream:
+            span=index.get('fields',{}).get('sources') if index is not None else None
+            if span is not None:
+                source=_ResultSpan(stream,*self._field_bounds(span))
+                prefix='item'
+            else:
+                source=stream
+                prefix='sources.item'
+            try:
+                selected={prefix+'.'+key:key for key in fields}
+                row=None
+                for location,event,value in ijson.parse(source):
+                    if location==prefix:
+                        if event=='start_map':row={}
+                        elif event=='end_map':
+                            yield row;row=None
+                        elif event=='map_key':pass
+                        else:raise ValueError('invalid saved source identity')
+                    elif row is not None and location in selected:
+                        key=selected[location]
+                        if event in ('null','string','number','boolean'):row[key]=value
+                        elif key=='file_identity' and event=='start_map':row[key]={}
+                    elif row is not None and location==prefix+'.file_identity.kind' and event in ('null','string','number','boolean'):
+                        row['file_identity']['kind']=value
+            except ijson.JSONError as error:raise ValueError('invalid saved source JSON') from error
+        with self._open():pass
 
     def iter_scope_descriptors(self):
         """Saved range fields in expanded logical DFS order, without full load.

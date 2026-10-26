@@ -1244,7 +1244,7 @@ button,input,select{font:inherit}
 .frame-actionable-advice p{margin:6px 0;overflow-wrap:anywhere}.frame-actionable-advice small{color:#64748b}
 
 /* Native cause categories: independent, cause-bound facts; saved rows remain paged. */
-.root-category-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.root-category-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
 .root-category-grid>section{min-width:0;padding:12px;border:1px solid #e5eaf0;border-radius:6px}
 .root-category-grid h3{font-size:14px;margin:0 0 10px}
 .root-category-grid .data-table{width:100%;min-width:0}

@@ -60,22 +60,28 @@ struct WindowSubmissionIndex::Data {
     std::map<std::pair<I,I>,std::vector<Event>> thread_markers;
     std::map<I,std::set<I>> render_threads;
     std::map<I,std::vector<Event>> application_frames;
+    std::map<I,MarkerIndex> blocking_calls;
+    std::map<I,std::vector<Event>> unclosed_frames;
 };
 
 WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const ControlView& control) {
     auto data=std::make_shared<Data>();data->store=&store;
     static const std::regex swap(R"((?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (]))",std::regex::icase);
     static const std::regex render_name(R"(renderthread)",std::regex::icase);
+    static const std::regex blocking(R"(lock contention|monitor contention|binder transaction|transact\[|wait for completion)",std::regex::icase);
     std::size_t visited=0;
     for(const auto& thread:store.function_threads()) {
         const auto* owner=store.process_id(thread.first);const auto* name=store.thread_name(thread.first);
         if(owner&&name&&std::regex_search(*name,render_name))data->render_threads[*owner].insert(thread.first);
         for(const auto& call:thread.second) {
             if((visited++&4095u)==0)check(control);
+            if(!call.closed&&!call.asynchronous&&analysis::application_frame_identity(call.name)>=0)
+                data->unclosed_frames[thread.first].push_back({thread.first,call.pid,-1,&call});
             if(!call.closed||call.end<=call.start||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
             const I pid=call.pid>0?call.pid:owner?*owner:-1;if(pid<=0)continue;
             const I main_id=analysis::application_frame_identity(call.name);
             if(main_id>=0)data->application_frames[thread.first].push_back({thread.first,pid,main_id,&call});
+            if(std::regex_search(call.name,blocking))data->blocking_calls[thread.first].rows.push_back({thread.first,pid,-1,&call});
             if(name&&std::regex_search(*name,render_name))data->render_threads[pid].insert(thread.first);
             const I id=identity(call.name);Event event{thread.first,pid,id,&call};
             if(id>=0){data->frames[{pid,id}].push_back(event);data->render_threads[pid].insert(thread.first);}
@@ -91,6 +97,8 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
         for(const auto& row:group.second){maximum=std::max(maximum,row.call->end);prefix.push_back(maximum);}
     }
     for(auto& group:data->application_frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
+    for(auto& group:data->unclosed_frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
+    for(auto& group:data->blocking_calls)group.second.finish();
     for(auto& group:data->thread_markers)std::stable_sort(group.second.begin(),group.second.end(),event_order);
     for(auto& group:data->markers) {
         const auto owners=data->render_threads.find(group.first);
@@ -215,6 +223,81 @@ std::vector<Value> WindowSubmissionIndex::neighbours(const Value& frame,const Co
             {"process_id",row.pid},{"start_ns",call.start},{"end_ns",call.end}});
     }
     return out;
+}
+
+Value WindowSubmissionIndex::pre_frame_scope(const Value& frame,const ControlView& control) const {
+    check(control);
+    const I tid=number(frame,"thread_id"),a=number(frame,"start_ns"),b=number(frame,"end_ns"),pid=number(frame,"process_id");
+    const I lower=std::max<I>(data_->store->first,std::max<I>(0,a-1000000000LL));
+    Value previous,nearest;
+    for(const auto& candidate:neighbours(frame,control)) {
+        if(number(candidate,"end_ns")<=a&&number(candidate,"end_ns")>=lower&&
+                (nearest.null()||number(candidate,"end_ns")>number(nearest,"end_ns")))nearest=candidate;
+        if(number(candidate,"process_id")==pid&&number(candidate,"end_ns")<=a&&
+                number(candidate,"end_ns")>=lower&&
+                (previous.null()||number(candidate,"end_ns")>number(previous,"end_ns")))previous=candidate;
+    }
+    const bool process_mismatch=!nearest.null()&&number(nearest,"process_id")!=pid;
+    if(process_mismatch)previous=Value();
+    const I start=process_mismatch?a:previous.null()?lower:number(previous,"end_ns");
+    bool complete=!previous.null();std::string reason=complete?"observed_previous_complete_frame":"previous_frame_not_observed_within_bound";
+    if(process_mismatch)reason="previous_frame_process_mismatch";
+    Array gaps;if(!complete)gaps.emplace_back(reason);
+    const auto unfinished=data_->unclosed_frames.find(tid);
+    if(unfinished!=data_->unclosed_frames.end()) {
+        auto it=std::lower_bound(unfinished->second.begin(),unfinished->second.end(),lower,
+            [](const Event& row,I stamp){return row.call->start<stamp;});
+        if(it!=unfinished->second.end()&&it->call->start<a&&it->pid==pid){complete=false;reason="previous_frame_unclosed";gaps.emplace_back(reason);}
+    }
+    std::vector<std::pair<I,I>> blocked;
+    const auto blocking=data_->blocking_calls.find(tid);
+    if(blocking!=data_->blocking_calls.end())for(const auto& call:blocking->second.overlap(start,a))
+        if(number(call,"process_id")==pid)blocked.emplace_back(std::max(start,number(call,"start_ns")),std::min(a,number(call,"end_ns")));
+    std::sort(blocked.begin(),blocked.end());
+    std::vector<std::pair<I,I>> merged;
+    for(const auto& span:blocked) {
+        if(!merged.empty()&&span.first<=merged.back().second)merged.back().second=std::max(merged.back().second,span.second);
+        else merged.push_back(span);
+    }
+    const auto& states=data_->store->state_rows(tid);
+    auto state=std::lower_bound(states.begin(),states.end(),start,[](const facts::State& row,I stamp){return row.end<=stamp;});
+    I cursor=start,first_work=a,first_unknown=a,active=0,sleep=0,blocking_ns=0,unknown=0;std::size_t visited=0;
+    for(;state!=states.end()&&state->start<a;++state) {
+        if((visited++&1023u)==0)check(control);
+        const I left=std::max(cursor,state->start),right=std::min(a,state->end);
+        if(right<=left)continue;
+        if(left>cursor){unknown+=left-cursor;first_unknown=std::min(first_unknown,cursor);}
+        if(state->kind==1||state->kind==2||state->kind==4||state->kind==5) {
+            active+=right-left;first_work=std::min(first_work,left);
+        }
+        else if(state->kind==3) {
+            // Unattributed Sleep is not counted as work. It must not discard
+            // observed work earlier in the same frame, including lock waits.
+            I at=left;
+            auto first=std::upper_bound(merged.begin(),merged.end(),left,
+                [](I stamp,const std::pair<I,I>& span){return stamp<span.second;});
+            for(;first!=merged.end()&&first->first<right;++first) {
+                const auto& span=*first;
+                if(span.first>at)sleep+=span.first-at;
+                const I begin=std::max(at,span.first),end=std::min(right,span.second);
+                blocking_ns+=end-begin;first_work=std::min(first_work,begin);at=end;
+            }
+            if(at<right)sleep+=right-at;
+        } else {unknown+=right-left;first_unknown=std::min(first_unknown,left);}
+        cursor=right;
+    }
+    if(cursor<a){unknown+=a-cursor;first_unknown=std::min(first_unknown,cursor);}
+    if(unknown){complete=false;reason="scheduler_coverage_incomplete";gaps.emplace_back(reason);}
+    // Query the real incomplete frame context together with its known work.
+    // Unknown time never contributes to accounted_duration_ns or admission.
+    if(!previous.null()&&active+blocking_ns>0)first_work=std::min(first_work,first_unknown);
+    return Object{{"schema","window-pre-frame-scope/1"},{"status",complete?"complete":"incomplete"},
+        {"reason",reason},{"coverage_gaps",std::move(gaps)},{"complete",complete},{"thread_id",tid},{"previous_frame",previous},
+        {"lookback_limit_ns",I(1000000000)},{"start_ns",start},{"end_ns",a},
+        {"active_ns",active},{"unattributed_sleep_ns",sleep},{"blocking_ns",blocking_ns},{"unknown_ns",unknown},
+        {"included_start_ns",first_work},{"included_end_ns",b},{"pre_frame_included_ns",active+blocking_ns},
+        {"accounted_duration_ns",active+blocking_ns+b-a},
+        {"combined_duration_ns",b-first_work},{"basis","observed_frame_work"},{"causal_claim",false}};
 }
 
 Value WindowSubmissionIndex::project(const Value& input,I start,I end,const ControlView& control) const {

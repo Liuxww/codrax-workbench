@@ -12,6 +12,7 @@ class AnalysisApplication <<service>> {
   +cancel(task, actor): CancelReceipt
   +resume(task, actor): TaskRef
   +window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write
+  +startup terminal status: completed when execution_status succeeds without input/window errors; explanation coverage remains separate native evidence quality
   +TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish
   +run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative
   +job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel
@@ -174,10 +175,10 @@ class UploadSessions <<service>> {
   +cancel(): session gate / remove owned unpublished part / release quota
 }
 class ConsoleChatGateway <<module>> {
-  +public modes: platform assistant (task) | inquiry (langchain); no framework branding in UI
-  +platform assistant -> existing intent / action executor; inquiry -> bounded report/MCP process without codrax job submission
+  +single chat UI; POST /chat chooses platform plans, lightweight reports or bounded MCP internally; no user mode selector
+  +current request + existing resource/intent rules decide route; old endpoints retained; MCP unavailability never submits a job instead
   +actor authentication + CSRF; per-tool session validation and independent capacity
-  +retired conversations project to current modes without deleting transcripts
+  +legacy conversations retain transcripts, report anchors and bounded history; planner receives only last six capped messages
   +retired deployment key ignored; no LibreChat routes, launcher or service dependency
   +NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history
   +private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results
@@ -185,7 +186,7 @@ class ConsoleChatGateway <<module>> {
   +approved product-document allowlist; public mechanisms only; redact old engineering answers on read without destructive migration
 }
 class AgentProcessBoundary <<module>> {
-  +one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft
+  +explicit deep inquiry / compatible task only: one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft
   +8GiB Linux virtual address space/process (stdio children inherit), Windows Job total; one allowed logical CPU; normal scheduling priority; 30 CPU seconds; shared 600 wall seconds
   +Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied
   +parent owns per-turn temporary root; reap all owned processes before removing cache/analysis scratch; grant verification shares turn deadline
@@ -196,10 +197,16 @@ class AgentProcessBoundary <<module>> {
 }
 class LangChainRuntime <<module>> {
   +reply(config, model, message, history, mode, authorized_handlers): async events
+  +needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; report explanations/negative MCP instructions stay local, history never enables external tools
   +inquiry: authorized read/reference tools and configured MCP Trace analysis; task: existing planner draft, confirmation required
   +inquiry prompt: one Trace + verified frame/time scope + published conclusion/citations; MCP supplements evidence, no new root conclusions; clarify missing scope; schema unchanged
+  +selected deep inquiry preloads report/resources; reuse authorized_trace_sources; metadata-only OS tid identification may compare candidates, multiple matches remain ambiguous
   +2 concurrent at gateway; 600s; 4 model calls; 6 tools; LangSmith tracing disabled
+  +standard ToolCallLimitMiddleware deducts prefetch and blocks excess parallel calls; final model round/tool exhaustion removes tools and summarizes acquired evidence only; graph step allowance 36 includes citation hooks, actual budgets unchanged
+  +citation after_model hook runs after model charging; at most one tool-free correction within four calls; final stream replaces earlier model drafts rather than concatenating them
+  +tool-free final/citation calls bind tool_choice=none into model_settings for the actual HTTP request; native tool rounds and split DSML control text never become public prose; protocol-only final rejects
   +operator MCP read-only allowlist; no task credentials forwarded
+  +HiTrace synchronous-event investigations prefer cold_launch_hitrace_calltree; inline paths and existing self values explain published causes only, wall time not CPU, incomplete coverage explicit
   +parallel prepare_task: one delegated draft per run; every call counts toward tool budget
   +MCP aliases: bounded dedicated namespace + identity digest; reject duplicate names
   +cold dependency loading off event loop; loading status; skip unused MCP adapter only for empty config; shared 600s deadline
@@ -210,20 +217,28 @@ class LangChainRuntime <<module>> {
   +product-intro shortcut matches complete product questions only; terse refusal without policy details; short follow-up tracks nearest user topic
   +shared disclosure checks before model/tool access, on tool data and before text publication; scrub private history; official sources separate from report citations
   +invoke emits bounded tool_call metadata before and after operation, including failure; pending terminal events drain before errors
+  +frame deepening uses AgentEvidenceGate: original first cause unless named cause selected; insufficient bindings stop before MCP; structured answers rendered server-side
 }
 class AgentQueryTools <<module>> {
   +resources(store, authorize, selection, message): bounded existing metadata
+  +deep resource context adds authorized_trace_sources from current verified grants only; reauthorize raw_trace.read, omit fingerprints; ordinary inquiry exposes no source paths
   +read_report(store, authorize, job, question): published artifact identity and hash
   +up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse
   +report_context bounded raw-text buffer; stable hash/ordinal source references; exact excerpt_id requery across turns
+  +generic further/deep MCP follow-ups retain prior report topic; explicit task/application corrections win; explicit citation syntax normalization preserves registered excerpt identity and strict unknown-number rejection
   +publication builds report-query.sqlite3 with shared ReportExcerpts and ResultReader; registered internal artifact, full hash verification before sealing file identities
-  +read_report filters: observation_id/source_id/thread_id/side/half-open ns window/after; stored frame and thread measurements only, no causal recomputation
+  +read_report filters: vsync_id/application/observation_id/source_id/thread_id/side/half-open ns window/after; bounded typed observations plus original excerpts; no causal recomputation
+  +additive trace-vsync/1 capability, compatible legacy queries; explicit offline upgrade only; side-aware saved source identity, conflicting identities stay unknown
+  +saved-cause-impact/1: report_cause_index stores primary/native explanation identities and measured impacts with separate stable excerpts; SQLite global max selection, no frame-duration fallback or causal recomputation
   +existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup
   +list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input
   +get_trace_source(asset_id): request-selected grant only; validate_manifest_entry and raw_trace.read; reject source before reading; at most 32 exact files; no codrax jobs
   +parent validates request-selected Trace identities and source denial; no model-defined host path grant or OS mount enforcement
 }
 class AgentMCPTransport <<module>> {
+  +perf conversion optional lookup_thread_id: Node SQLite read-only thread/process metadata, OS tid not row id, exact ns strings; no arbitrary SQL or root-cause rules
+  +HiTrace query: upstream span-tree operator, per-query assigned output; no caller output location or iteration; read only own txt <=256KiB, inline <=8KiB and six upstream self-value paths, byte limits and partial coverage explicit
+  +body exceptions preserved across SDK teardown wrapping; cancellation/background failures remain distinct; shared bounded causal diagnostics
   +configuration preserved; configured stdio executes under service-account host permissions; remote HTTP remains disabled
   +tools_for_turn: auto-discover up to 128 tools per server; optional strict allowlist; persistent stdio session
   +static command/argv only; explicit env expansion; no full service environment forwarded
@@ -234,10 +249,36 @@ class AgentMCPTransport <<module>> {
   +no sandbox capability/kernel probe; configured MCP stderr/argv remain private
   +startup/tool timeout caps; close sessions before final result; no task executors or Store
 }
+class AgentDiagnostics <<module>> {
+  +exception_summary(error): at most 16 causal/group entries, depth 6, six basename/function/line frames each
+  +no exception text, local variables, provider bodies, credentials, URLs or tool arguments
+}
+class AgentFrameScope <<module>> {
+  +requested_vsync/without_vsync_ids: explicit scalar identity, never job suffix or first of range
+  +select_report/query_frame: shared resolver, bounded exact SQL refinements; no raw Trace reads
+  +named deep cause: indexed saved maximum cause impact across all matching frames; explicit VSYNC wins, ties stable, unknowns remain unknown
+  +selection_notice: preflight hint plus mandatory final VSYNC/Trace/source/side/impact identification; one representative frame only
+  +resolve_frame/scope_error: single saved record, original ns window, source kind/key; ambiguity remains explicit
+  +bind_hitrace_query: query_metrics indicators bound to selected OS tid and original frame ns window projected to ms; model window cannot broaden scope
+  +parent resolves before source grants; only one matching admitted source reaches isolated MCP; ordinary report path remains local
+  +indexed cause_scope: saved event roots and incomplete flag; query binds roots, cause/source/observation identity as server-owned evidence scope
+}
 class UploadSessionStorage <<module>> {
   +initialize(db): transactional streaming legacy backfill and scoped SQL index
   +compact/expand: complete-chunks/1 preserves public completed receipt lists
   +restore_legacy(db): offline transactional schema 6 to 5 rollback
+}
+class AgentEvidenceGate <<module>> {
+  +saved cause markers: typed native work ref checked before exact source/thread/ns bridge; no name fallback, no SQLite/index identity confusion
+  +SQLite recursive CTE: selected synchronous subtree IDs and parent IDs only; 32 roots/48 events; missing/ambiguous/partial explicit
+  +Pydantic status/event_ids/notes; no model prose, numbers or new root; validate source/window/ancestry then server renders original cause and tool times
+  +per-turn converted database identity; no other metric or cross-thread expansion; one existing-budget correction; raw JSON never published
+}
+class ChatIntentRouter <<module>> {
+  +route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry
+  +reuse existing source operations, report/statistics and console intents; filenames are handles, no classification LLM or task execution
+  +explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in
+  +gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation
 }
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
@@ -274,5 +315,11 @@ ConsoleChatGateway ..> AgentProcessBoundary : owned bounded dialogue process
 AgentProcessBoundary ..> LangChainRuntime : spawn; bounded events and authorized tool RPC
 ConsoleChatGateway ..> AgentQueryTools : authorized read handlers
 LangChainRuntime ..> AgentMCPTransport : bounded HTTP or owned stdio tools
+LangChainRuntime ..> AgentDiagnostics : safe model/tool error chains
+LangChainRuntime ..> AgentFrameScope : exact saved frame and source binding
+ConsoleChatGateway ..> AgentFrameScope : resolve before one-source admission
+AgentMCPTransport ..> AgentDiagnostics : preserved body and teardown causes
 UploadSessions ..> UploadSessionStorage : schema 6 scoped SQL index; compact terminal receipts; offline rollback
+LangChainRuntime ..> AgentEvidenceGate : validate cause-bound evidence and render
+ConsoleChatGateway ..> ChatIntentRouter : automatic current-request routing
 @enduml

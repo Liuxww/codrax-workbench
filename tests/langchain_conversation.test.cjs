@@ -1,13 +1,14 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
+const source=fs.readFileSync(process.argv[2] || path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
 const start=source.indexOf('async function sendInquiry(');
-const end=source.indexOf("$('assistant-provider').addEventListener",start);
+const end=source.indexOf("$('assistant-close').addEventListener",start);
 const conversation={id:'chat',provider:'langchain',title:'新对话',history:[],attachments:[{dataset_id:'private'}],selectedJob:'job-'+ 'a'.repeat(32)};
 const calls=[],messages=[],errors=[];
 const state={generation:1,assistantProvider:'langchain',assistantConversation:'chat'};
 const context={state,assistantConversations:[conversation],AbortController,TextEncoder,ReadableStream:undefined,
-  $:()=>({textContent:''}),renderConversationList:()=>{},
+  $:()=>({textContent:'',value:'profile'}),renderConversationList:()=>{},
+  openAssistant:()=>{},
   assistantMessage:text=>messages.push(text),assistantActivity:()=>({update:text=>errors.push(text),finish:()=>{}}),
   updateAssistantComposer:()=>{},saveAssistantConversation:()=>{},persistConversation:()=>{},guarded:fn=>fn(),
   uploadAssistantAttachments:async()=>{},
@@ -16,14 +17,17 @@ const context={state,assistantConversations:[conversation],AbortController,TextE
 vm.createContext(context);vm.runInContext(source.slice(start,end),context);
 (async()=>{
  await context.sendInquiry('remember 42','langchain');await context.sendInquiry('what number?','langchain');
- assert.equal(calls[0].url,'/agent/chat?stream=false');
- assert.deepEqual(Object.keys(calls[0].body).sort(),['attachment_ids','history','message','mode','selected_job_id']);
+ assert.equal(calls[0].url,'/chat?stream=false');
+ assert.deepEqual(Object.keys(calls[0].body).sort(),['attachment_ids','history','message','profile_id','selected_job_id']);
  assert.equal(calls[1].body.history[0].content,'remember 42');
- assert.equal(calls[0].body.mode,'inquiry');
+ assert.equal(calls[0].body.mode,undefined);
  assert.equal(messages[1],'{"action":"submit_analysis"}');
  assert.equal(conversation.selectedJob,'job-'+ 'a'.repeat(32));
  assert.equal(conversation.busy,false);assert.deepEqual(errors,[]);
- conversation.provider='task';await context.sendInquiry('do not send','langchain');assert.equal(calls.length,2);
+ conversation.provider='task';await context.sendInquiry('legacy conversation continues');assert.equal(calls.length,3);assert.equal(conversation.provider,'langchain');
+ let applied=0;context.applyAssistantPlan=async plan=>{assert.equal(plan.action,'analysis');assert.equal(plan.execution,'confirm');applied++;};
+ context.request=async()=>({plan:{action:'analysis'},execution:'confirm'});
+ await context.sendInquiry('new analysis');assert.equal(applied,1);
  const newStart=source.indexOf('function newAssistantConversation(');
  const newEnd=source.indexOf('function saveAssistantConversation(',newStart);
  context.randomId=()=>'new-chat';context.selectAssistantConversation=()=>{};
@@ -32,5 +36,5 @@ vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  vm.runInContext(source.split('\n').find(line=>line.startsWith("$('assistant-new').addEventListener")),context);
  newClick({type:'click'});
  assert.equal(context.assistantConversations[0].provider,'langchain','click event must not replace provider');
- console.log('PASS: LangChain inquiry two-turn history, text-only replies, no task/data dispatch, provider isolation');
+ console.log('PASS: unified chat history, legacy sessions, text-only JSON and confirmed operation plans');
 })().catch(error=>{console.error(error);process.exitCode=1;});

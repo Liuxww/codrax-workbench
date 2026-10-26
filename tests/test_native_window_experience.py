@@ -76,7 +76,7 @@ def test_no_frame_has_unavailable_scope_instead_of_incomplete_identity(tmp_path)
     assert row['explanation_coverage']['status']=='insufficient'
 
 
-def test_bounded_fence_adds_uncovered_pre_frame_analysis_without_replacing_long_frame(tmp_path):
+def test_bounded_fence_uses_one_frame_scope_including_observed_pre_doframe_work(tmp_path):
     from test_native_fence_window_boundaries import trace
     from test_native_parallel_1_sources_scopes import _execute,_source
     from perfsage.vnext.native_preview_projection import project_previews
@@ -95,21 +95,20 @@ def test_bounded_fence_adds_uncovered_pre_frame_analysis_without_replacing_long_
     outcome=_execute(tmp_path,[source],kind='fence-gap',rows=[row])
     saved=outcome['analysis']['window_calculations'][0]
     assert saved['frame_decision']['kind']=='long_frame'
-    supplement=saved['pre_frame_analysis']
-    assert supplement['status']=='analyzed'
-    assert (supplement['start_ns'],supplement['end_ns'])==(1_035_000_000,1_055_000_000)
-    assert supplement['explanations'][0]['id']=='pre_frame_observation'
-    assert supplement['trace_evidence']['frame_trace_window']['end_ns']==1_105_000_000
+    assert not saved.get('pre_frame_analysis')
+    main=next(item for item in saved['details'] if item['thread_id']==100)
+    assert (main['start_ns'],main['end_ns'])==(1_035_000_000,1_105_000_000)
     primary=saved['native_window_conclusion']
     assert primary['mechanism']=='function_load'
     assert not any(item.get('analysis_purpose')=='pre_frame' for item in saved['details'])
     projected=next(_report_windows(project_previews([saved])))
-    assert any(item['id']=='pre_frame_observation' for item in projected['explanations'])
+    assert not any(item.get('context')=='pre_frame' for item in projected.get('explanations') or [])
     assert projected['interval_trace_evidence']['target']['start_ns']<=1_035_000_000
     report,_=_window_finding(projected)
     assert report['hypotheses'][0]==primary
-    assert report['window_evidence']['pre_frame_analysis']['start_ns']==1_035_000_000
+    assert report['window_evidence']['analysis_interval']['start_ns']==1_035_000_000
+    assert 'pre_frame_analysis' not in report['window_evidence']
     recovered=_execute(tmp_path,[source],kind='fence-gap',rows=[row],input_assets=outcome['continuation']['assets'])
     again=recovered['analysis']['window_calculations'][0]
-    assert again['pre_frame_analysis']==supplement
+    assert again['frame_decision']==saved['frame_decision']
     assert again['native_window_conclusion']==primary and again['frame_count']==saved['frame_count']

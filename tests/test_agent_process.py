@@ -165,13 +165,16 @@ def test_spawned_inquiry_uses_only_parent_authorized_source_reference(model_serv
         called.append(asset_id)
         return dict(asset_id=asset_id,path='/authorized/source.trace',size=31)
     async def files(dataset_id,after=''):return dict(files=[])
+    # Isolated inquiries prefetch bounded resource metadata before the model.
+    # Keep that parent-authorized callback available without selecting a report.
+    async def resources():return dict(jobs=[])
     async def run():
         return [event async for event in agent_process.reply({'enabled':True,'mcp_servers':{}},model,
-            'trace-source',[],'inquiry',dict(list_trace_files=files,get_trace_source=source),lambda:None)]
+            'trace-source',[],'inquiry',dict(list_resources=resources,list_trace_files=files,get_trace_source=source),lambda:None)]
     result=asyncio.run(run())[-1]['result']
     assert called==['asset-synthetic']
-    assert result['tool_calls'][0]['tool']=='get_trace_source'
-    assert result['tool_calls'][0]['status']=='succeeded'
+    source_calls=[row for row in result['tool_calls'] if row['tool']=='get_trace_source']
+    assert len(source_calls)==1 and source_calls[0]['status']=='succeeded'
     assert '/authorized/source.trace' not in json.dumps(result['tool_calls'])
     assert all(tool['function']['name']!='prepare_task' for tool in requests[0]['tools'])
 

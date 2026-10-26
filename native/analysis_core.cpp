@@ -624,6 +624,18 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     out[1]=interrupt_index;out[2]=total;out[3]=covered;out[4]=impact;out[5]=estimate;
     out[6]=input->threshold_known?rounded(threshold):0;out[7]=insufficient?1:0;
     result->ratios[0]=coverage;result->ratios[1]=ratio;
-    if (out[0]==3) return perfsage_analyze_function_scope(input->functions,result->functions);
+    // A deadline-crossing supply estimate must not erase independently
+    // measured workload. Both can participate in the saved impact ranking.
+    if (out[0]==3 || (out[0]==1&&result->functions->groups&&
+            result->functions->order&&result->functions->selection))
+        return perfsage_analyze_function_scope(input->functions,result->functions);
     return 0;
 } catch (...) {return 4;}
+
+int perfsage::running_supply_output_rule(const PerfsageRunningScope& scope,const PerfsageRunningResult& result) {
+    if(!scope.functions||scope.functions->paired||!result.integers||!result.ratios||
+            scope.reference_frequency<=0||result.integers[2]<=0||result.integers[4]<=0||
+            !std::isfinite(result.ratios[0])||result.ratios[0]<.8)return 0;
+    return !scope.blocker_scope&&scope.threshold_known&&result.integers[6]>0&&
+        scope.observed_duration>=result.integers[6]&&result.integers[5]<result.integers[6]?2:1;
+}

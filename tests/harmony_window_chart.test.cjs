@@ -9,10 +9,12 @@ const view={source_kind:'fence_window_cohort',start_ns:0,end_ns:100000000,durati
   evidence_events:[{id:'1',rank:1,label:'计算负载'}],selection_events:[{id:'1',label:'命中应用帧'},{id:'4',label:'命中PresentFence'}]};
 const before=JSON.stringify(view);
 const html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{title:'Trace缩略图',target:view}});
-assert.equal((html.match(/data-frame-trace-selection=/g)||[]).length,2);
-assert(html.includes('stroke="#087f8c"')&&html.includes('stroke-dasharray="5 3"'));
+assert.equal((html.match(/data-frame-trace-selection=/g)||[]).length,0);
+assert(!html.includes('stroke="#087f8c"'));
+assert(html.includes('流水线上下文（非根因）不画框'));
+assert(html.includes('data-frame-trace-cause-badge="1"'));
 assert(html.includes('stroke="#c92539"'));
-assert(html.includes('编号彩色实线：结论证据'));
+assert(html.includes('编号彩色实线框：根因证据。'));
 const names=['MainThread(tid:1)','RenderThread(tid:2)','CompThread_0(tid:3)','PresentFence_0(tid:4)','Worker(tid:5)'];
 for(let i=1;i<names.length;i++)assert(html.indexOf('>'+names[i-1]+'</tspan>')<html.indexOf('>'+names[i]+'</tspan>'));
 assert.equal(JSON.stringify(view),before);

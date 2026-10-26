@@ -7,6 +7,7 @@ from .startup_milestones import startup_display_end
 def startup_report_view(row):
     """Trim previously saved chart tails without reparsing or mutating results."""
     view=row['trace_view']
+    if view.get('process_phase_model'):return view
     duration=min(view['duration_ms'],(startup_display_end(row)-row['start_us'])/1000)
     if duration>=view['duration_ms']:return view
     result=dict(view,duration_ms=duration)
@@ -25,7 +26,8 @@ def startup_report_view(row):
 
 def startup_cost_evidence_targets(row,cost):
     """Use the shared decision's concrete function, including a sleep blocker."""
-    tid=row.get('thread_id') if cost['thread_name']=='主线程' else next(
+    tid=cost.get('thread_id')
+    if tid is None:tid=row.get('thread_id') if cost['thread_name']=='主线程' else next(
         (t['thread_id'] for t in row.get('execution_tracks',[]) if t['thread_name']==cost['thread_name']),None)
     targets={(str(tid),cost['function_name'])}
     for hypothesis in cost.get('wait_root_causes',[]):
@@ -42,24 +44,30 @@ def startup_cost_evidence_targets(row,cost):
 
 def startup_focus_evidence(row,view):
     """Bind each local cost to already-selected chart facts, never invent spans."""
-    costs=[c for p in row.get('flow_analysis',{}).get('stages',[]) for c in p.get('causes',[])]
+    costs=row.get('startup_display_causes',[c for p in row.get('flow_analysis',{}).get('stages',[]) for c in p.get('causes',[])])
+    origin_us=view.get('start_ns',row['start_us']*1000)/1000
     regions=[]
     for region in view.get('focus_regions',[]):
+        if view.get('preview_profile')=='startup_support_evidence/1':
+            regions.append(dict(region,evidence_events=[m for m in view.get('evidence_events',[]) if m.get('label')==region['label']]))
+            continue
         matched=[c for c in costs if c['title']==region['label'] and any(
-            b>row['start_us']+region['start_ms']*1000 and a<row['start_us']+region['end_ms']*1000
+            b>origin_us+region['start_ms']*1000 and a<origin_us+region['end_ms']*1000
             for a,b in c.get('intervals_us',[]))]
         evidence=[]
         for track in view.get('tracks',[]):
             for cost in matched:
+                if cost.get('evidence_binding')=='scope_only':continue
                 main=cost['thread_name']=='主线程'
-                own=(str(track['thread_key'])==str(view.get('main_thread_key')) if main else
+                own=(str(track['thread_key'])==str(cost['thread_id']) if cost.get('thread_id') is not None else
+                     str(track['thread_key'])==str(view.get('main_thread_key')) if main else
                         track['thread_name'].split(' · TID ')[0]==cost['thread_name'])
                 targets=startup_cost_evidence_targets(row,cost)
                 for event in track.get('events',[]):
                     if event['end_ms']<=region['start_ms'] or event['start_ms']>=region['end_ms']:continue
                     if (str(track['thread_key']),event['name']) in targets or (own and
                         (event['name']==cost['function_name'] or (track['kind']=='state' and event['name']==cost['state']))):
-                        evidence.append(dict(id=str(event['id']),rank=1,label=cost['title']))
+                        evidence.append(dict(id=str(event['id']),rank=cost.get('rank',1),label=cost['title']))
         regions.append(dict(region,evidence_events=list({e['id']:e for e in evidence}.values())))
     return dict(view,focus_regions=regions)
 
@@ -76,7 +84,7 @@ def startup_pair_evidence(row, view, causes, *, baseline=False):
     """Add comparison witnesses using each side's own clock and saved facts."""
     from .trace_marker_projection import marker_events
     field='baseline_trace_markers' if baseline else 'trace_markers'
-    origin_ns=row['start_us']*1000
+    origin_ns=view.get('start_ns',row['start_us']*1000)
     regions=list(view.get('focus_regions') or [])
     for cause in causes:
         markers=cause.get(field) or []

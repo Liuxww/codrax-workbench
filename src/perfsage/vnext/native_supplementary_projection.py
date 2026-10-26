@@ -58,10 +58,11 @@ def append_native_supplementary(existing,finding):
             trace_markers=markers,high_load_threads=[],priority_competitors=[])
         if isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0:
             row['impact_duration_ns']=impact
-            row['evidence']+='；实测贡献 %.2f ms'%(impact/1e6)
+            row['evidence']+=('；估算影响 %.2f ms' if mechanism=='cpu_supply' else '；实测贡献 %.2f ms')%(impact/1e6)
         for field in ('signature_key','thread_role','root_cause_scope','function_detail',
                       'io_detail','wait_detail','network_detail','priority_detail','sleep_detail','scheduler_state',
-                      'impact_threshold_ns','impact_ratio','impact_admission'):
+                      'impact_threshold_ns','impact_ratio','impact_admission','supply_output_rule',
+                      'supply_counterfactual','impact_group','impact_is_additive'):
             if verdict.get(field) is not None:row[field]=verdict[field]
         identity=key(row)
         if identity in seen:continue

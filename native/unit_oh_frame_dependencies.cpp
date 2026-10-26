@@ -93,12 +93,15 @@ void append_oh_frame_dependencies(const facts::Store& store,const std::string& s
     static const std::regex consume(R"(^DrawUIFirstCacheWithStarting hasCache:([01]), nodeId:([0-9]+)$)");
     for(const auto& thread:store.function_threads())for(std::size_t i=0;i<thread.second.size();++i) {
         if((i&1023u)==0)poll(control);
-        const auto& fn=thread.second[i];if(!complete(fn))continue;
+        const auto& fn=thread.second[i];
         const auto view=perfsage::hitrace_name(fn.name);
         const auto prefix=[&](std::string_view p){return view.substr(0,p.size())==p;};
         if(!prefix("RSMainThread::ProcessCommand")&&!prefix("MarshRSTransactionData")&&
             !prefix("RSSubThread::DrawableCache")&&!prefix("RsSubThreadCache::SubDraw")&&
             !prefix("HandleSubThreadNode wait")&&!prefix("DrawUIFirstCache"))continue;
+        // Most calls cannot contribute. Preserve the complete-marker check,
+        // but run its regular expressions only for a candidate semantic name.
+        if(!complete(fn))continue;
         const auto n=std::string(view);
         const auto* pid=store.process_id(thread.first);
         Ref r{thread.first,I(i),pid?*pid:-1,&fn,-1};

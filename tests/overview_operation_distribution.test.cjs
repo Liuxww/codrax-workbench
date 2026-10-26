@@ -27,4 +27,12 @@ for(const empty of [[row('normal',0,0)],[],undefined]){
   assert(!host.innerHTML.includes('<table'));
   assert(host.innerHTML.includes('暂无目标或基线存在丢帧的操作统计'));
 }
-console.log('Overview operation distribution keeps either-side jank only before sorting and pagination: passed');
+context.REPORT_DATA.overview.operation_distribution=[{
+  ...row('未匹配到操作',3,null),operation_alignment:'unmatched',operation_ordinal:null
+}];
+context.renderOverviewOperations();
+assert(host.innerHTML.includes('未匹配到操作'));
+assert(host.innerHTML.includes('<td>3</td>'));
+assert(host.innerHTML.includes('未记录'));
+assert(!host.innerHTML.includes('第null步'));
+console.log('Overview operation distribution keeps either-side jank and unmatched rows before sorting and pagination: passed');

@@ -24,10 +24,11 @@ const alerts=[];
 let route=async path=>path==='/bootstrap' ? {body:{user:null,csrf:''}} : {body:{items:[]}};
 let healthResult={body:{status:'ok'}}, serverRelease=null;
 let uuid=0;
-const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,Event:class {constructor(type){this.type=type;}},
+const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,AbortController,TextEncoder,Event:class {constructor(type){this.type=type;}},
   location:{origin:'http://testserver',href:'http://testserver/'},
   Worker:class {postMessage(){queueMicrotask(()=>this.onmessage({data:{sha256:'a'.repeat(64)}}));}terminate(){}},
   crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},setInterval:()=>{},clearInterval:()=>{},
+  requestAnimationFrame:callback=>queueMicrotask(callback),
   document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value}),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
   window:{addEventListener:()=>{},alert:message=>alerts.push(message)},
   fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
@@ -368,9 +369,9 @@ async function main() {
   assert.match(run('speedLabel(0)'),/0.0 次\/分钟/);assert.doesNotMatch(run('speedLabel(0)'),/默认参考/);
   for(const rate of [null,undefined,-1,NaN,Infinity]) {context.testRate=rate;assert.match(run('speedLabel(testRate)'),/暂无实测/);}
   await run('loadCodraxSlots()');assert.equal(get('codrax-slots').children.length,3);for(const card of get('codrax-slots').children)assert.equal(card.children[1].children.length,1);
-  route=async path=>({body:path==='/assistant/plan'?{plan:{action:'jobs',status:'failed'}}:{items:[]}});
+  route=async path=>({body:path==='/chat?stream=false'?{plan:{action:'jobs',status:'failed'}}:{items:[]}});
   await run("sendAssistant('show failed tasks')");assert.equal(get('job-status-filter').value,'failed');
-  assert(calls.some(x=>x.path==='/jobs?limit=20&status=failed'));assert(calls.some(x=>x.path==='/assistant/plan' && x.headers['X-CSRF-Token']==='csrf'));
+  assert(calls.some(x=>x.path==='/jobs?limit=20&status=failed'));assert(calls.some(x=>x.path==='/chat?stream=false' && x.headers['X-CSRF-Token']==='csrf'));
   await run("applyAssistantPlan({action:'jobs',period:'today_morning',kind:'analysis',time_basis:'started'},state.generation)");
   assert(calls.some(x=>x.path==='/jobs?limit=20&period=today_morning&kind=analysis&time_basis=started'));
   assert.match(text(get('assistant-messages')),/北京时间 00:00–12:00/);
@@ -646,9 +647,9 @@ async function main() {
   assert.equal(calls.filter(x=>x.path.endsWith('/disable')).length,beforeDisable+1);
   await run("applyAssistantPlan({action:'reset_account',parameters:{account_id:'usr-other'}},state.generation)");
   const resetAnswer=get('assistant-messages').children.at(-1), password=resetAnswer.children.find(x=>x.tag==='label').children[0];password.value='synthetic-new-password';
-  const modelRequests=calls.filter(x=>x.path==='/assistant/plan').length;
+  const modelRequests=calls.filter(x=>x.path==='/chat?stream=false').length;
   await resetAnswer.children.find(x=>x.tag==='button').listeners.click();
-  assert.equal(password.value,'');assert.equal(calls.filter(x=>x.path==='/assistant/plan').length,modelRequests);
+  assert.equal(password.value,'');assert.equal(calls.filter(x=>x.path==='/chat?stream=false').length,modelRequests);
   assert.equal(JSON.parse(calls.findLast(x=>x.path.endsWith('/reset')).body).password,'synthetic-new-password');
   // Type mismatch rejects the entire batch before any upload.
   run("state.project={id:'p'};state.inputLimits={max_upload_bytes:10000}");
@@ -717,7 +718,7 @@ async function main() {
   assert.match(text(get('version-registered')),/尚无版本数据/);
   // Model 503 retains diagnostic text, and dialogue is rendered as text only.
   route=async()=>({status:503,body:{error_code:'assistant_unavailable',message:'模型鉴权失败'}});
-  await assert.rejects(run("request('/assistant/plan',{method:'POST',body:{message:'你好'}})"),
+  await assert.rejects(run("request('/chat?stream=false',{method:'POST',body:{message:'你好'}})"),
     error=>error.code==='assistant_unavailable' && /鉴权/.test(error.message));
   run("state.user={id:'u'}");let beforeChat=calls.length;
   await run("applyAssistantPlan({action:'chat',reply:'<script>plain text</script>'},state.generation)");
@@ -743,7 +744,7 @@ async function main() {
   // Selecting a visible detail is an explicit report choice, unlike a poll refresh.
   const manualJob='job-'+'f'.repeat(32);let manualBody;
   route=async(path,options)=>{
-    if(path==='/assistant/plan'){manualBody=JSON.parse(options.body);return {body:{plan:{action:'chat',reply:'所选任务解释'}}};}
+    if(path==='/chat?stream=false'){manualBody=JSON.parse(options.body);return {body:{plan:{action:'chat',reply:'所选任务解释'}}};}
     return {body:path===`/jobs/${manualJob}`?{id:manualJob,project_id:'p',status:'completed'}:{items:[]}};
   };
   run("state.assistantConversation=null;state.selectedJob=null;tab('jobs',true)");
@@ -764,7 +765,7 @@ async function main() {
     const reportConversation=run('state.assistantConversation'),reportBodies=[];
     let turn=0;
     route=async(path,options)=>{
-      if(path==='/assistant/plan'||path==='/assistant/stream') {
+      if(path==='/chat?stream=false'||path==='/chat') {
         const body=JSON.parse(options.body);reportBodies.push(body);turn++;
         const result={plan:{action:'chat',reply:['RV OnBindView高负载','RV OnBindView解释','按已保存热点优化'][turn-1],...(turn===1?{report_job_id:reportJob}:{})}};
         return streamedSend?{stream:[Buffer.from(JSON.stringify({type:'result',result})+'\n')]}:{body:result};
@@ -809,7 +810,7 @@ async function main() {
   context.ReadableStream=undefined;
   // A late report binding stays with its originating chat and never the newly visible chat.
   let releaseAnchor;
-  route=async(path)=>path==='/assistant/plan'?await new Promise(resolve=>releaseAnchor=resolve):{body:{items:[]}};
+  route=async(path)=>path==='/chat?stream=false'?await new Promise(resolve=>releaseAnchor=resolve):{body:{items:[]}};
   const originChat=run('state.assistantConversation'),lateAnchor=run("sendAssistant('继续解释这个报告')");await new Promise(setImmediate);
   run('newAssistantConversation()');const newChat=run('state.assistantConversation');assert.notEqual(originChat,newChat);
   assert.equal(run('state.selectedJob'),null);
@@ -821,7 +822,7 @@ async function main() {
 
   // Requests do not lock navigation, new conversations or destroy the next draft.
   let finishPlan;
-  route=async path=>path==='/assistant/plan' ? await new Promise(resolve=>{finishPlan=resolve;}) : {body:{items:[]}};
+  route=async path=>path==='/chat?stream=false' ? await new Promise(resolve=>{finishPlan=resolve;}) : {body:{items:[]}};
   const slowRequest=run("sendAssistant('请检查服务状态')");await new Promise(resolve=>setImmediate(resolve));
   const waitingConversation=run('state.assistantConversation');assert.equal(get('assistant-form').dataset.busy,'true');
   get('assistant-input').value='还没发出的第二条消息';get('assistant-form').listeners.submit({preventDefault(){}});
@@ -835,9 +836,13 @@ async function main() {
   assert.match(text(get('assistant-messages')),/原会话的回复/);
   // Persisted chats restore only text/references, not executable confirmations.
   const beforeHistory=calls.length;
-  route=async path=>path.startsWith('/conversations?') ? {body:{items:[{id:'restored-chat',title:'历史分析',revision:4}]}} : path==='/conversations/restored-chat' ? {body:{id:'restored-chat',revision:4,snapshot:{title:'历史分析',messages:[{role:'user',content:'分析 trace'},{role:'assistant',content:'请确认提交分析'}],history:[],attachments:[{dataset_id:'attachment-1',name:'one.ftrace',side:'target',kind:'trace'}],selected_job_id:'restored-job',draft:'继续追问'}}} : path==='/jobs/restored-job' ? {body:{id:'restored-job',status:'running',allowed_actions:[]}} : path.endsWith('/artifacts') ? {body:{items:[]}} : {body:{revision:5}};
+  const hiddenReportSource={reference:1,job_id:'job-'+'a'.repeat(32),excerpt_id:'a'.repeat(64)+':0',sha256:'a'.repeat(64),text:'不应在回答末尾展开的报告原文',anchor:'evidence'};
+  route=async path=>path.startsWith('/conversations?') ? {body:{items:[{id:'restored-chat',title:'历史分析',revision:4}]}} : path==='/conversations/restored-chat' ? {body:{id:'restored-chat',revision:4,snapshot:{title:'历史分析',messages:[{role:'user',content:'分析 trace'},{role:'assistant',content:'请确认提交分析 [1]',sources:[hiddenReportSource]}],history:[],attachments:[{dataset_id:'attachment-1',name:'one.ftrace',side:'target',kind:'trace'}],selected_job_id:'restored-job',draft:'继续追问'}}} : path==='/jobs/restored-job' ? {body:{id:'restored-job',status:'running',allowed_actions:[]}} : path.endsWith('/artifacts') ? {body:{items:[]}} : {body:{revision:5}};
   await run('loadSavedConversations();');await run("openSavedConversation('restored-chat')");
   assert.equal(get('assistant-input').value,'继续追问');assert.match(text(get('assistant-messages')),/请确认提交分析/);
+  assert.match(text(get('assistant-messages')),/\[1\]/);
+  assert.doesNotMatch(text(get('assistant-messages')),/报告摘录|查看来源报告|不应在回答末尾展开的报告原文/);
+  assert(!text(get('assistant-messages')).includes(hiddenReportSource.job_id));
   assert(!descendants(get('assistant-messages')).some(x=>x.tag==='button' && x.textContent==='确认提交分析'));
   assert.equal(calls.slice(beforeHistory).filter(x=>x.method!=='GET').length,0);
   assert.equal(run('state.assistantAttachments[0].id'),'attachment-1');assert.match(text(get('assistant-attachments')),/已上传/);
@@ -852,6 +857,8 @@ async function main() {
   run('saveAssistantConversation(false)');await run("persistConversation(assistantConversations.find(x=>x.id==='restored-chat'))");
   const stored=JSON.parse(calls.findLast(x=>x.path==='/conversations/restored-chat' && x.method==='PUT').body);
   assert.equal(stored.revision,4);assert.equal(stored.snapshot.attachments[0].dataset_id,'attachment-1');assert(!JSON.stringify(stored).includes('listeners'));
+  assert.deepEqual(stored.snapshot.messages[1].sources,[hiddenReportSource]);
+  assert.equal(stored.snapshot.messages[1].content,'请确认提交分析 [1]');
   const beforeOtherAccount=calls.length;run("state.user={id:'other-user'}");
   await run("persistConversation(assistantConversations.find(x=>x.id==='restored-chat'))");assert.equal(calls.length,beforeOtherAccount);
   // Task deletion confirms irreversible cleanup, refreshes only current data,

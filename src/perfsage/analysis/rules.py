@@ -2,7 +2,7 @@
 
 import re
 
-INVESTIGATION_VERSION='deterministic-investigation/46-scheduler-observations-presentation-integrity'
+INVESTIGATION_VERSION='deterministic-investigation/48-supply-impact-ranking'
 
 
 

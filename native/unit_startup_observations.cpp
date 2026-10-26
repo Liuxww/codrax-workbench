@@ -34,11 +34,11 @@ Value copied(std::string_view s) {return small(s)?Value(std::string(s)):Value();
 struct Meter {
     EvidenceMemoryReservation used;
     std::size_t byte_limit=0,string_limit=0;bool limited=false;
-    explicit Meter(const EvidenceMemoryReservation& prior) {
+    explicit Meter(const EvidenceMemoryReservation& prior,std::size_t bytes=kBytes,std::size_t strings=kStrings) {
         constexpr std::size_t common_bytes=8*1024*1024,common_strings=256*1024;
         if(prior.derived_bytes>common_bytes||prior.string_bytes>common_strings){limited=true;return;}
-        byte_limit=std::min(kBytes,common_bytes-prior.derived_bytes);
-        string_limit=std::min(kStrings,common_strings-prior.string_bytes);
+        byte_limit=std::min(bytes,common_bytes-prior.derived_bytes);
+        string_limit=std::min(strings,common_strings-prior.string_bytes);
     }
     bool admit(std::size_t nodes,std::size_t strings) {
         constexpr auto node=3*(sizeof(Value)+96);
@@ -359,17 +359,18 @@ Value legacy_startup_receipt(const Value& input) {
 namespace {
 // Inspect an already-loaded, registered optional document without projection,
 // serialization or allocation. Unknown schema/deep/wide payloads grant nothing.
-bool cost(const Value& value,std::size_t& nodes,std::size_t& strings,std::size_t depth=0) {
-    if(depth>8||++nodes>95)return false;
+bool cost(const Value& value,std::size_t& nodes,std::size_t& strings,std::size_t depth=0,
+        std::size_t node_limit=95,std::size_t string_limit=2048) {
+    if(depth>8||++nodes>node_limit)return false;
     if(const auto* s=std::get_if<std::string>(&value.data)) {
-        if(s->size()>kText||s->size()>2048-strings)return false;strings+=s->size();
+        if(s->size()>kText||s->size()>string_limit-strings)return false;strings+=s->size();
     } else if(const auto* object=std::get_if<Object>(&value.data)) {
         for(const auto& field:*object) {
-            if(field.first.size()>kText||field.first.size()>2048-strings)return false;strings+=field.first.size();
-            if(!cost(field.second,nodes,strings,depth+1))return false;
+            if(field.first.size()>kText||field.first.size()>string_limit-strings)return false;strings+=field.first.size();
+            if(!cost(field.second,nodes,strings,depth+1,node_limit,string_limit))return false;
         }
     } else if(const auto* a=std::get_if<Array>(&value.data)) {
-        for(const auto& member:*a)if(!cost(member,nodes,strings,depth+1))return false;
+        for(const auto& member:*a)if(!cost(member,nodes,strings,depth+1,node_limit,string_limit))return false;
     }
     return true;
 }
@@ -479,7 +480,15 @@ StartupEvidenceOutput merge_startup_observations(const StartupEvidenceUnits& uni
     // Complete scans of legacy data retain exact old fields. A clipped probe
     // cannot prove legacy absence, so expose an incomplete optional summary.
     if(!recorded&&discovery_complete)return result;
-    Meter meter(completed);if(!meter.admit(16,384))return result;
+    // New process trees need a bounded merge allowance within the SAME shared
+    // 8MiB/256KiB envelope. Legacy-only receipts retain their original subcap.
+    bool harmony_process=false;
+    scan_startups(units,control,[&](std::string_view,const Value&,const Value* row,const std::shared_ptr<const Value>&) {
+        if(row&&text(get(get(get(*row,"startup_evidence"),"harmony_process"),"schema"))=="harmony-startup-process/1")harmony_process=true;
+        return !harmony_process;
+    });
+    Meter meter(completed,harmony_process?2*1024*1024:kBytes,harmony_process?160*1024:kStrings);
+    if(!meter.admit(16,384))return result;
     I retained=0,conflicts=0;bool incomplete=!discovery_complete||!units.complete,evidence_partial=false;
     for(auto& row:*target) {
         check(control);
@@ -501,7 +510,8 @@ StartupEvidenceOutput merge_startup_observations(const StartupEvidenceUnits& uni
         if(conflict){++conflicts;continue;}
         if(!evidence||!complete)continue;
         std::size_t nodes=0,strings=0;
-        if(!cost(*evidence,nodes,strings)){incomplete=true;continue;}
+        const bool has_process=text(get(get(*evidence,"harmony_process"),"schema"))=="harmony-startup-process/1";
+        if(!cost(*evidence,nodes,strings,0,has_process?3072:95,has_process?32*1024:2048)){incomplete=true;continue;}
         if(!meter.admit(nodes,strings))break;
         evidence_partial=evidence_partial||!flag(get(*evidence,"complete"));
         row["startup_evidence"]=*evidence;++retained;
