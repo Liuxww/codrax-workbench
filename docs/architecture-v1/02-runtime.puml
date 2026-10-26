@@ -260,6 +260,14 @@ class UploadSessions <<service>> {
   +complete(): verify full hash / delegate UploadSink / replay asset receipt
   +cancel(): session gate / remove owned unpublished part / release quota
 }
+class ComputationGuard <<service>> {
+  +check(): cancel / deadline / completed USS observation
+  +prime: synchronous USS before admitting native units
+  +periodic: one ThreadPoolExecutor observer; completion + 0.5s
+  +same 90% configured USS threshold and host available bytes
+  +finish(): settle last observation before order/reduction
+  +close(): join observer on every exit; no detached worker
+}
 ClusterMonitor ..> TaskRepository : read-only node/grant projection
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
@@ -292,4 +300,6 @@ AnalysisWorker ..> ParseExecution : case slot bounded submissions
 AnalysisWorker ..> RootCalculations : prepare pure roots; ordered external decisions
 ResourceScheduler ..> OutputSizeSampler : optional scan outside dispatcher
 UploadSessions ..> UploadSink : reserved byte admission and atomic publication
+AnalysisWorkflow *-- ComputationGuard : run-scoped resource observation
+ComputationGuard ..> ParserAdmission : existing authoritative USS sampler
 @enduml

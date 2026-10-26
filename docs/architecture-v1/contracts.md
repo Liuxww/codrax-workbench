@@ -6476,3 +6476,28 @@ _execute_jobs 新增仅接收已提交引用的 on_checkpoint 窄回调；计算
 reverse_fence 已按指定应用核验包名／进程及完整生产链时，允许原独立内容生产者准入。
 显式线程、已有候选冲突及外应用仍受原门禁限制。未增加跨语言字段或根因规则；
 14 项失败的分类与验证见 ../regression14-review-20261026.md。
+
+
+### 2026-10-26 计算预算 USS 观察器生命周期
+
+`delivery_control.computation_check` 仍返回可调用的计算检查器，并提供 `finish`、`close`
+和上下文管理。职责是 Python 运行调度／OS 观测，继续委托既有
+`parse_admission.memory_sample`，不在 Python 实现 Trace 计算，不引入 RSS 替代口径。
+
+首次 USS 检查在准入原生 unit 前同步完成。后续采样由一个惰性创建的标准库
+ThreadPoolExecutor 观察线程执行：最多一个样本在途，无后台轮询定时器；相邻采样仍
+从上次完成起至少间隔 0.5 秒。工具／检查点／原生取消回调立即检查取消与截止时间，
+仅消费已完成的样本或发起下一次观察，不等待在途 USS 读取。
+
+停止条件保持 `available_bytes <= 0` 或 `uss_bytes >= memory_bytes * 9 // 10`。
+周期样本异常保留原始异常，在下一次回调或 `finish` 中传播，不解释为零；已确认超限
+成为本次执行的停止状态。查询、委托、Trace、worker 租约和内存预算数值均不改变。
+
+`native_execution.run_trace` 在原生 unit 阶段成功结束后、发布 unit-order 和进入归约
+之前调用 `finish`，收敛最后一个样本。每条正常／截止／取消／异常退出路径均调用
+`close` 回收观察线程；无预算时不创建线程。OS 的 USS 读取不可安全中断，最后收敛
+或取消后的清理可能仍等待一次在途扫描；这部分须计入整次性能，不把它作为节省时间。
+提交到观察线程的函数只持有采样函数、根 PID 和预算标量，不持有 Trace／结果或发布回调。
+
+最后样本等待记录 `delivery_memory_settle`，慢关闭记录 `delivery_memory_close`；两者
+不触发额外内存采样。采样持续时间会与计算／写入重叠，不与任务墙钟直接相加。
