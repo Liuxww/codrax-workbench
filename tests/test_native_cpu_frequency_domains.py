@@ -167,16 +167,23 @@ def test_uninstrumented_work_keeps_ranked_supply_and_candidate_cap_distinct(tmp_
     assert any(row.get('status') == 'candidate' for row in finding['native_frame_explanations'])
 
 
-@pytest.mark.parametrize('threshold,rule',[(100,'impact_ranking'),(149.8,'threshold_crossing')])
-def test_submillisecond_supply_survives_without_impact_admission_floor(tmp_path,monkeypatch,threshold,rule):
+@pytest.mark.parametrize('threshold,supported',[(100,False),(149.8,True)])
+def test_submillisecond_supply_requires_deadline_crossing(tmp_path,monkeypatch,threshold,supported):
     from perfsage.vnext.legacy_report_adapter import _saved_frame_conclusions
     finding=_source_explanation_finding(tmp_path,monkeypatch,near_max=True,threshold=threshold)
-    cause=next(h for h in finding['hypotheses'] if h['mechanism']=='cpu_supply')
-    assert cause['status']=='supported' and cause['supply_output_rule']==rule
-    assert cause['impact_duration_ns']==pytest.approx(333333,abs=2)
-    assert cause['impact_threshold_ns']==0
-    assert finding['primary_conclusion']['mechanism']=='function_load'
+    causes=[h for h in finding['hypotheses'] if h['mechanism']=='cpu_supply' and h['status']=='supported']
     rows=_saved_frame_conclusions(finding)
+    if not supported:
+        assert not causes
+        assert not any(row.get('root_cause_id')=='cpu_supply' for row in rows)
+        assert finding['primary_conclusion']['mechanism']=='function_load'
+        return
+    cause,=causes
+    assert cause['supply_output_rule']=='threshold_crossing'
+    assert cause['impact_duration_ns']==pytest.approx(333333,abs=2)
+    assert cause['impact_threshold_ns']==15_000_000
+    assert cause['impact_admission']=='threshold_crossing'
+    assert finding['primary_conclusion']['mechanism']=='function_load'
     displayed=next(row for row in rows if row.get('root_cause_id')=='cpu_supply')
     assert displayed['impact_duration_ns']==cause['impact_duration_ns']
     assert '实测贡献' not in displayed['evidence'] and '估算' in displayed['evidence']

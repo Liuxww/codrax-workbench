@@ -462,7 +462,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     const auto required=impact_minimum>=0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
     const int supply_rule=running&&node.running&&!node.paired&&!node.guard&&allowed_thread&&
         coverage_complete&&!mechanism_excluded(policy,"cpu_supply")?
-        perfsage::running_supply_output_rule(*node.running,*running):0;
+        perfsage::running_supply_output_rule(*node.running,*running,required):0;
     evidence_value["public_mechanisms"]=packet.public_explanations(scope.start_ns,scope.end_ns,
         I(required),scope.tid,frame_identity,scope.tid,render_tid);
     const bool running_function_unconfirmed=!no_positive_pair&&primary_state==0&&
@@ -807,11 +807,11 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             {"observed_ns",evidence.states_ns[0]},{"unknown_ns",evidence.unknown_ns},
             {"impact_duration_ns",running->integers[4]},{"candidate_impact_ns",I(0)},
             {"supply_counterfactual",supply},{"supply_output_rule",rule},
-            {"impact_threshold_ns",I(0)},{"impact_admission","supply_impact_ranking"},
+            {"impact_threshold_ns",required},{"impact_admission",supply_rule==2?"threshold_crossing":"scope_impact_threshold"},
             {"impact_group","cpu_frequency_supply"},{"impact_is_additive",false},
             {"signature_key",Array{"cpu_supply"}},
             {"reason",supply_rule==2?"供给给满后的整帧估算低于丢帧判断阈值；同时参与影响时长排序":
-                "供给差距具有正向估算影响，参与统一影响时长排序；不要求单独消除丢帧"}};
+                "供给差距估算影响达到当前范围的影响阈值，参与统一影响时长排序"}};
         bool replaced=false;
         for(auto& decision:decisions)if(value_text(decision.at("mechanism"))=="cpu_supply") {
             decision=candidate;replaced=true;break;

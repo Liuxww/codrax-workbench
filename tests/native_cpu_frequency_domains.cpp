@@ -210,17 +210,28 @@ void assert_supply_output_rules() {
     std::array<I,8> values{{3,-1,108174000,108139000,25259937,102740063,100000000,0}};
     std::array<double,2> ratios{{.9996764472,.7664879}};
     PerfsageRunningResult result{nullptr,values.data(),ratios.data()};
-    require(perfsage::running_supply_output_rule(scope,result)==1,"positive supply impact ranks even when deadline cannot be met");
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==1,"positive supply impact ranks even when deadline cannot be met");
     values[4]=1;values[5]=127999999;
-    require(perfsage::running_supply_output_rule(scope,result)==1,"no impact-duration admission floor");
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"tiny supply impact cannot become a root without crossing deadline");
+    values[4]=12799999;
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"below 10 percent is rejected");
+    values[4]=12800000;
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==1,"10 percent boundary is admitted");
+    scope.observed_duration=288000000;values[4]=292304;values[5]=287707696;
+    require(perfsage::running_supply_output_rule(scope,result,28800000)==0,"5bb006b5 saved 99.8 percent supply is not a root");
+    scope.observed_duration=128000000;
+    values[4]=7395435;values[5]=120604565;
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"5bb006b5 second frame also misses both admission rules");
+    values[4]=500000;values[5]=127500000;values[6]=127500000;
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"equal deadline does not eliminate jank");
     values[4]=500000;values[5]=127500000;values[6]=127600000;
-    require(perfsage::running_supply_output_rule(scope,result)==2,"deadline-crossing supply has an additional output rule");
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==2,"deadline-crossing supply has an additional output rule");
     ratios[0]=.79;
-    require(perfsage::running_supply_output_rule(scope,result)==0,"missing frequency evidence cannot become a ranked cause");
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"missing frequency evidence cannot become a ranked cause");
     ratios[0]=1.;values[4]=0;
-    require(perfsage::running_supply_output_rule(scope,result)==0,"zero modeled difference is not a supply cause");
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"zero modeled difference is not a supply cause");
     values[4]=500000;functions.paired=1;
-    require(perfsage::running_supply_output_rule(scope,result)==0,"absolute impact must not bypass paired delta admission");
+    require(perfsage::running_supply_output_rule(scope,result,12800000)==0,"absolute impact must not bypass paired delta admission");
     // Existing supply-only ABI callers did not have to provide function
     // output columns. Optional workload measurement must preserve that use.
     const std::array<I,2> runs{{0,100000000}},frequencies{{0,100000000}};

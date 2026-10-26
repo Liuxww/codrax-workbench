@@ -632,10 +632,11 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     return 0;
 } catch (...) {return 4;}
 
-int perfsage::running_supply_output_rule(const PerfsageRunningScope& scope,const PerfsageRunningResult& result) {
+int perfsage::running_supply_output_rule(const PerfsageRunningScope& scope,const PerfsageRunningResult& result,int64_t impact_minimum) {
     if(!scope.functions||scope.functions->paired||!result.integers||!result.ratios||
-            scope.reference_frequency<=0||result.integers[2]<=0||result.integers[4]<=0||
+            impact_minimum<0||scope.reference_frequency<=0||result.integers[2]<=0||result.integers[4]<=0||
             !std::isfinite(result.ratios[0])||result.ratios[0]<.8)return 0;
-    return !scope.blocker_scope&&scope.threshold_known&&result.integers[6]>0&&
-        scope.observed_duration>=result.integers[6]&&result.integers[5]<result.integers[6]?2:1;
+    if(!scope.blocker_scope&&scope.threshold_known&&result.integers[6]>0&&
+        scope.observed_duration>=result.integers[6]&&result.integers[5]<result.integers[6])return 2;
+    return result.integers[4]>=impact_minimum?1:0;
 }

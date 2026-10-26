@@ -120,25 +120,25 @@
 <!-- SupplementaryDecision -->
 <g id="node20" class="node">
 <title>SupplementaryDecision</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="3277.23,-963.2 3277.23,-963.2 4331.06,-963.2 4331.06,-963.2 3277.23,-963.2"/>
-<polygon fill="none" stroke="#9ca3af" points="3277.23,-719 3277.23,-1005.2 4331.06,-1005.2 4331.06,-719 3277.23,-719"/>
-<polygon fill="#f3f4f6" stroke="none" points="3278.23,-963.2 3278.23,-1004.2 4330.06,-1004.2 4330.06,-963.2 3278.23,-963.2"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="3155.17,-963.2 3155.17,-963.2 4453.12,-963.2 4453.12,-963.2 3155.17,-963.2"/>
+<polygon fill="none" stroke="#9ca3af" points="3155.17,-719 3155.17,-1005.2 4453.12,-1005.2 4453.12,-719 3155.17,-719"/>
+<polygon fill="#f3f4f6" stroke="none" points="3156.17,-963.2 3156.17,-1004.2 4452.12,-1004.2 4452.12,-963.2 3156.17,-963.2"/>
 <text xml:space="preserve" text-anchor="start" x="3781.86" y="-987.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="3732.97" y="-973.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">SupplementaryDecision</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-943.2" font-family="Consolas" font-size="12.00">+sparse_running_clue(exclusive loads, observed Running, threshold, marker): non&#45;causal lead</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-912.8" font-family="Consolas" font-size="12.00">+running_supply_output_rule: positive estimated impact joins stable ranking without duration admission floor; deadline crossing additionally requires display</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-882.4" font-family="Consolas" font-size="12.00">+Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-852" font-family="Consolas" font-size="12.00">+running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-821.6" font-family="Consolas" font-size="12.00">+file_descriptor_paths(process, fd, open/close lifetime): path source index</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-791.2" font-family="Consolas" font-size="12.00">+running_fallback_states(state amounts, duration): core states, maximum three</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-760.8" font-family="Consolas" font-size="12.00">+select_sparse_blocker_work(rows, scheduler facts): promote / point index</text>
-<text xml:space="preserve" text-anchor="start" x="3286.23" y="-730.4" font-family="Consolas" font-size="12.00">+select_phase_work(rows, reference frames, minimum): index</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-943.2" font-family="Consolas" font-size="12.00">+sparse_running_clue(exclusive loads, observed Running, threshold, marker): non&#45;causal lead</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-912.8" font-family="Consolas" font-size="12.00">+running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-882.4" font-family="Consolas" font-size="12.00">+Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-852" font-family="Consolas" font-size="12.00">+running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-821.6" font-family="Consolas" font-size="12.00">+file_descriptor_paths(process, fd, open/close lifetime): path source index</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-791.2" font-family="Consolas" font-size="12.00">+running_fallback_states(state amounts, duration): core states, maximum three</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-760.8" font-family="Consolas" font-size="12.00">+select_sparse_blocker_work(rows, scheduler facts): promote / point index</text>
+<text xml:space="preserve" text-anchor="start" x="3164.17" y="-730.4" font-family="Consolas" font-size="12.00">+select_phase_work(rows, reference frames, minimum): index</text>
 </g>
 <!-- LocalKernelClient&#45;&gt;SupplementaryDecision -->
 <g id="edge29" class="edge">
 <title>LocalKernelClient&#45;&gt;SupplementaryDecision</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2161.94,-1025.56C2542.06,-987.7 2952.74,-946.8 3268.21,-915.38"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3268.32,-918.18 3276.01,-914.6 3267.77,-912.61 3268.32,-918.18"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2161.94,-1025.56C2494.7,-992.41 2850.89,-956.94 3146.11,-927.54"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3146.08,-930.35 3153.76,-926.78 3145.52,-924.78 3146.08,-930.35"/>
 <text xml:space="preserve" text-anchor="middle" x="2342.02" y="-1025.17" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">numeric supplementary selection</text>
 </g>
 <!-- NativeUnitRequest -->

@@ -66,19 +66,39 @@ def special_jank(result, *, by_operation=False):
     return dict(output)
 
 
-def resource_previews(applications):
+def resource_previews(applications, *, show_partial=False):
     """Render already bound samples through the shared native statistics table."""
     from .operation_resource_summary import summary_table
-    return {app:summary_table(samples).replace('系统资源对比','应用帧样本资源对比').replace('本操作','本应用')
+    return {app:summary_table(samples,show_partial=show_partial).replace('系统资源对比','应用帧样本资源对比').replace('本操作','本应用')
             for app,samples in applications.items()}
 
 
 def attach(report,result):
-    from .operation_report import _resource_groups
-    findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
+    findings={(row.get('side'),row.get('source_id'),row['observation_id']):row
+              for row in result.get('findings',[]) if row.get('observation_id')}
+    measurements={(row.get('side'),row.get('source_id'),row.get('observation_id')):row
+                  for row in result.get('native_scope_measurements',[])}
+    def application(row):
+        scope=row.get('scope') or {}
+        return scope.get('application_name') or scope.get('application')
+    comparisons={row.get('target_observation_id'):row.get('comparison') or {}
+                 for row in result.get('operation_comparisons',[])}
+    baseline_keys=defaultdict(list)
+    for key,row in findings.items():
+        if key[0]=='baseline':baseline_keys[(key[2],application(row))].append(key)
     applications=defaultdict(list)
-    for (app,_,_,_),samples in _resource_groups(result,findings).items():applications[app].extend(samples)
-    report['application_resource_previews']=resource_previews(applications)
+    for identity,finding in findings.items():
+        app=application(finding)
+        target=measurements.get(identity)
+        if identity[0]!='target' or not app or not target:continue
+        baselines=[]
+        for reference in comparisons.get(identity[2],{}).get('baseline_observation_ids',[]):
+            candidates=baseline_keys.get((reference,app),[])
+            if len(candidates)!=1 or candidates[0] not in measurements:
+                baselines=[];break
+            baselines.append(measurements[candidates[0]])
+        applications[app].append(dict(target=target,baselines=baselines))
+    report['application_resource_previews']=resource_previews(applications,show_partial=True)
     report['application_special_jank']=special_jank(result)
     from .application_function_projection import project as function_projection
     report['application_function_distribution']=function_projection(report,result)

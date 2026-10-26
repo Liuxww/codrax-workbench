@@ -93,9 +93,9 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
 
 namespace perfsage {
 // Independent of function/interrupt precedence: 0 unavailable, 1 rank by
-// positive estimated impact, 2 additionally crosses the frame deadline.
-// Evidence/coverage guards remain; there is no impact-duration admission floor.
-int running_supply_output_rule(const PerfsageRunningScope&,const PerfsageRunningResult&);
+// admitted estimated impact, 2 additionally crosses the frame deadline.
+// The caller supplies the shared scope impact threshold (frame 10%, startup 10ms).
+int running_supply_output_rule(const PerfsageRunningScope&,const PerfsageRunningResult&,int64_t impact_minimum);
 }
 
 // Each bounded raw-pair decision is synchronous and independent. Candidate
