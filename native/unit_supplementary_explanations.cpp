@@ -2285,6 +2285,9 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                             "state_hypothesis", "explanation_of_primary"})
       if (truth(f(cause, key)))
         coarse = false;
+    // Frequency sources belong to a particular thread and Running interval.
+    // A coarse merge can otherwise copy a worker parent onto the main source.
+    if(perfsage::analysis::frequency_source_explanation(cause))coarse=false;
     const auto scope = text(cause, "root_cause_scope");
     packed.insert(packed.end(),
                   {qualifier.empty() ? -1 : code(V(qualifier)),
@@ -3582,11 +3585,56 @@ A investigated_causes(const V &finding, const V &policy,
   return out;
 }
 } // namespace
-void project_blocking_evidence(Value& causes,const Value& finding,const ControlView& control) {
+void project_blocking_evidence(Value& causes,Value& finding,const ControlView& control) {
   for(auto& cause:causes.items()) {
     operation_analysis::check_cancelled(control);
     blocking_evidence(cause,finding);
   }
+  // Dependency frequency sources explain the existing wait, not a second root.
+  A sources, retained;
+  for(auto cause:causes.items()) {
+    auto id=text(cause,"root_cause_id");
+    while(id.rfind("blocker_",0)==0)id=id.substr(8);
+    if((id=="resource_frequency_cap"||id=="frequency_ramp_delay")&&
+        !f(cause,"investigation_parent").null()&&
+        integer(cause,"thread_id",-1)==integer(f(cause,"investigation_parent"),"worker_tid",-2)) {
+      cause["root_cause_id"]=id;
+      cause["root_cause"]=id=="resource_frequency_cap"?"限频":"提频慢";
+      sources.push_back(std::move(cause));
+    } else retained.push_back(std::move(cause));
+  }
+  causes=std::move(retained);
+  const auto bind=[&](V& cause,I rank) {
+    A linked;
+    const auto& hypothesis=f(cause,"state_hypothesis").null()?cause:f(cause,"state_hypothesis");
+    for(auto& source:sources) {
+      const I tid=integer(source,"thread_id",-1);
+      bool matches=false;
+      const V* nested=&hypothesis;
+      for(I depth=0;depth<8&&!f(*nested,"sleep_detail").null();++depth) {
+        const auto& detail=f(*nested,"sleep_detail");
+        matches=matches||integer(detail,"blocker_thread_id",-2)==tid;
+        nested=&f(detail,"root_cause");
+      }
+      for(const auto& worker:rows(f(cause,"blocking_chain")))
+        matches=matches||integer(worker,"thread_id",-2)==tid;
+      if(!matches)continue;
+      if(f(source,"parent_rank").null())source["parent_rank"]=rank;
+      source["rank"]=f(source,"parent_rank");
+      linked.push_back(source);
+    }
+    if(!linked.empty()) {
+      cause["dependency_supply_evidence"]=linked;
+      for(const auto& source:linked)
+        cause["evidence"]=text(cause,"evidence")+"；阻塞线程 TID "+
+            std::to_string(integer(source,"thread_id"))+"："+text(source,"evidence");
+    }
+  };
+  if(!f(finding,"primary_conclusion").null())bind(finding["primary_conclusion"],1);
+  if(!f(finding,"hypotheses").null())
+    for(auto& hypothesis:finding["hypotheses"].items())bind(hypothesis,1);
+  for(std::size_t i=0;i<causes.items().size();++i)bind(causes.items()[i],I(i+2));
+  finding["dependency_supply_evidence"]=std::move(sources);
 }
 bool frame_explanation_target(const Value &finding) {
   if(text(finding,"analysis_depth")=="window")return false;

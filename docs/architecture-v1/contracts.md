@@ -17,6 +17,16 @@ HTML 报告输出可将 `target`／`baseline.evidence_events` 中连续且同来
 报告生成复用流式磁盘行逐行编码，不整体载入磁盘行；输入结果、原生 ABI、
 分析检查点及缓存身份保持原样。此为发布层编码调整，不改变类图中的职责和依赖。
 
+## 2026-10-26 依赖线程供给证据归属
+
+共享 C++ `project_blocking_evidence(merged causes, finding, control)` 将递归产生的
+依赖线程限频／提频慢归入 `dependency_supply_evidence`，不再发布独立根因。
+按已保存的 `sleep_detail.blocker_thread_id` 或 `blocking_chain.thread_id` 绑定
+所属阻塞结论，追加说明，保留原首因、顺序、影响量和非加和语义；不新增 Trace 查询。
+证据保留原线程、范围与原生频率区间，Python 仅投影对应线程供给条，JS 在供给条
+上标记限频／提频慢的实际问题区间。调查身份升级为 50，旧结果须重新分析。
+部署需配对源码、静态资源和 DLL；回退使用原配对 release。
+
 ## 2026-10-26 Trace 补充解释与重复证据
 
 `native-analysis-unit-request/1` 增加可选布尔字段 `defer_frame_explanations`，仅允许

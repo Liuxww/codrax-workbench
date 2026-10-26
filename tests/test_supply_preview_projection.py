@@ -35,6 +35,19 @@ def test_short_frequency_changes_merge_without_crossing_cpu_or_wait():
     assert project_supply_bands(result,finding,causes)==result
 
 
+def test_blocker_supply_uses_owning_wait_rank():
+    chart,finding,_=sample()
+    resource=deepcopy(finding['native_frame_work_facts']['resource_context'])
+    root=dict(mechanism='cpu_supply',status='supported',impact_duration_ns=250_000)
+    worker=dict(thread_id=20,start_ns=0,end_ns=5_000_000,primary_conclusion=root,resource_context=resource)
+    finding['sleep_investigation']=dict(top_blocker=dict(thread_id=20,result=worker),
+        blocker_ranking=[dict(thread_id=20,contribution_ns=4_000_000)])
+    causes=[dict(rank=3,state_hypothesis=dict(mechanism='sleep_dependency',
+        sleep_detail=dict(blocker_thread_id=20,root_cause=root)))]
+    band=project_supply_bands(chart,finding,causes)['supply_bands'][0]
+    assert band['thread_id']==20 and band['rank']==3
+
+
 @pytest.mark.parametrize('change',['source','no_cause','candidate','legacy','overlap'])
 def test_no_unproved_or_ambiguous_band(change):
     chart,finding,causes=sample()
@@ -119,3 +132,26 @@ def test_saved_frequency_cap_is_marked_separately_from_render_supply():
     assert cap['label']=='限频' and cap['thread_id']==10 and cap['total_impact_ms']==.25
     assert cap['segments'][0]['estimated_impact_ms']==pytest.approx(.25)
     assert cap['unknown']==[]
+
+
+@pytest.mark.parametrize('kind,label',[('resource_frequency_cap','限频'),('frequency_ramp_delay','提频慢')])
+def test_dependency_frequency_marks_only_saved_worker_interval(kind,label):
+    chart,finding,_=sample()
+    supply=deepcopy(finding['native_frame_work_facts']['resource_context'])
+    finding['native_frame_work_facts']['sleep_investigation']=dict(blocker_ranking=[
+        dict(thread_id=20,contribution_ns=2_000_000,result=dict(thread_id=20,resource_context=supply))])
+    row=dict(start_ns=200_000,end_ns=1_000_000,cpu=0,frequency=400_000,
+             reference_frequency=2_000_000,compute_scale=1,saved_ns=640_000)
+    finding['dependency_supply_evidence']=[dict(root_cause_id=kind,status='supported',thread_id=20,
+        start_ns=0,end_ns=2_000_000,rank=2,investigation_parent=dict(worker_tid=20),
+        investigation_detail=dict(saved_ns=640_000,intervals=[row]))]
+    before=deepcopy(finding)
+    bands=project_supply_bands(chart,finding,[])['supply_bands']
+    assert all(band['thread_id']==20 for band in bands)
+    mark=next(band for band in bands if band.get('label')==label)
+    assert mark['rank']==2
+    assert [(s['start_ms'],s['end_ms']) for s in mark['segments']]==[(.2,1)]
+    assert mark['total_impact_ms']==.64
+    assert finding==before
+    chart['preview_selection']=dict(authoritative=True,fixed_thread_ids=[10],causal_thread_ids=[])
+    assert project_supply_bands(chart,finding,[]) is chart

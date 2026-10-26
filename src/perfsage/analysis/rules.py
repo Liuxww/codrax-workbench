@@ -2,7 +2,7 @@
 
 import re
 
-INVESTIGATION_VERSION='deterministic-investigation/48-supply-impact-ranking'
+INVESTIGATION_VERSION='deterministic-investigation/50-dependency-supply-evidence'
 
 
 

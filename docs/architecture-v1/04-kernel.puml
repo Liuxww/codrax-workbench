@@ -392,7 +392,7 @@ class NativeFrameSupplementary <<C++>> {
   +participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged
   +AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims
   +merge_frame_explanations(existing, causes, context): shared numeric merger
-  +project_blocking_evidence(merged causes, finding): existing scoped worker results; no new query
+  +project_blocking_evidence(merged causes, mutable finding): dependency frequency sources become dependency_supply_evidence on matching wait conclusions; saved thread intervals only, no independent root or new query
   +admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration
 }
 class NativeFrameWorkExplanation <<C++>> {

@@ -625,10 +625,13 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
     if hypothesis.get('mechanism')=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {}
         nested=detail.get('root_cause') or {}
-        return '%s：累计阻塞贡献 %.2f ms，覆盖 %d 段 Sleep；%s' % (
+        text = '%s：累计阻塞贡献 %.2f ms，覆盖 %d 段 Sleep；%s' % (
             detail.get('blocker_thread_name') or '未知线程',
             _number(detail.get('contribution_ns'))/1e6,
             int(_number(detail.get('sleep_segment_count'))),_hypothesis_detail(nested))
+        for row in hypothesis.get('dependency_supply_evidence') or []:
+            text += '；TID %s：%s' % (row.get('thread_id'), row.get('evidence') or row.get('root_cause'))
+        return text
     if hypothesis.get('mechanism')=='lock_contention':
         detail=hypothesis.get('wait_detail') or {}
         from ..analysis.result_formatting import impact_text

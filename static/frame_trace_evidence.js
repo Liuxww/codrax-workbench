@@ -513,9 +513,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           String(band.thread_id)===String(key)&&String(band.source_id)===String(w.source_id));
         if(track.kind==='state'&&!supplyDrawn&&bands.length){
           supplyDrawn=true;
-          for(const band of bands){
+          for(const band of bands.filter(band=>!['限频','提频慢'].includes(band.label))){
             const rank=Number(band.rank||1),color=tone(rank),barY=y+14;
-            pieces.push(`<g data-frame-trace-supply-band="${esc(key)}"><text x="180" y="${y+10}" font-size="11" font-weight="600" fill="${color}">${band.label?esc(band.label):esc(rank)+'. 算力供给'} · ${band.impact_scope==='whole_startup'?'整段影响估算':'影响估算'} ${fmt(band.total_impact_ms)} ms</text><text x="1100" y="${y+10}" text-anchor="end" font-size="10" fill="#64748b">颜色越深，供给差距越大 · ${esc(band.aggregation_ms)} ms 聚合</text><rect x="180" y="${barY}" width="920" height="8" rx="2" fill="#f1f4f8"/>`);
+            pieces.push(`<g data-frame-trace-supply-band="${esc(key)}"><text x="180" y="${y+10}" font-size="11" font-weight="600" fill="${color}">${band.label?esc(band.label):esc(rank)+'. 算力供给'} · ${band.observation_only?'已保存频率证据':(band.impact_scope==='whole_startup'?'整段影响估算':'影响估算')+' '+fmt(band.total_impact_ms)+' ms'}</text><text x="1100" y="${y+10}" text-anchor="end" font-size="10" fill="#64748b">颜色越深，供给差距越大 · ${esc(band.aggregation_ms)} ms 聚合</text><rect x="180" y="${barY}" width="920" height="8" rx="2" fill="#f1f4f8"/>`);
             for(const segment of band.segments||[]){
               const ratio=Number(segment.compute_ratio),left=Math.max(0,segment.start_ms),right=Math.min(duration,segment.end_ms);
               if(!Number.isFinite(ratio)||ratio<0||ratio>1||!(right>left))continue;
@@ -530,6 +530,44 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
               if(!(right>left))continue;
               const detail='Running 区间缺少频率证据，供给未知；未估算影响';
               pieces.push(`<rect data-frame-trace-supply-unknown="true" data-frame-trace-detail="${detail}" x="${x(left)}" y="${barY}" width="${x(right)-x(left)}" height="8" fill="url(#${id}-supply-unknown)" tabindex="0" role="button"><title>${detail}</title></rect>`);
+            }
+            if(!band.observation_only){
+              const problems=[];
+              for(const segment of band.segments||[]){
+                if(!(Number(segment.compute_ratio)<1))continue;
+                const left=Math.max(0,segment.start_ms),right=Math.min(duration,segment.end_ms);
+                if(!(right>left))continue;
+                const previous=problems[problems.length-1];
+                if(previous&&left<=previous.right)previous.right=Math.max(previous.right,right);
+                else problems.push({left,right});
+              }
+              for(const {left,right} of problems){
+                const detail=`${rank}. 供给不足 · ${fmt(left+(w.axis_origin_ms||0))}～${fmt(right+(w.axis_origin_ms||0))} ms`;
+                pieces.push(`<g data-frame-trace-supply-problem="${rank}" pointer-events="none"><title>${esc(detail)}</title><rect x="${x(left)}" y="${barY}" width="${Math.max(.6,x(right)-x(left))}" height="8" rx="2" fill="none" stroke="${color}" stroke-width="2"/><text x="${x(left)+2}" y="${barY+8}" font-size="9" font-weight="700" fill="${color}">${rank}</text></g>`);
+              }
+            }
+            for(const cap of bands.filter(item=>['限频','提频慢'].includes(item.label))){
+              const capRank=Number(cap.rank||1),stroke=tone(capRank);
+              for(const segment of cap.segments||[]){
+                // Mark only saved cap evidence that overlaps this supply bar.
+                // Keep the two impact estimates separate.
+                const overlaps=[];
+                for(const supply of band.segments||[]){
+                  const left=Math.max(0,segment.start_ms,supply.start_ms),right=Math.min(duration,segment.end_ms,supply.end_ms);
+                  if(right>left)overlaps.push({left,right});
+                }
+                const ranges=[];
+                for(const range of overlaps.sort((a,b)=>a.left-b.left)){
+                  const previous=ranges[ranges.length-1];
+                  if(previous&&range.left<=previous.right)previous.right=Math.max(previous.right,range.right);
+                  else ranges.push({...range});
+                }
+                for(const {left,right} of ranges){
+                  const detail=`${capRank}. ${cap.label} · ${fmt(left+(w.axis_origin_ms||0))}～${fmt(right+(w.axis_origin_ms||0))} ms；${segment.clipped||left!==segment.start_ms||right!==segment.end_ms?'原片段影响估算（已裁切显示）':'片段影响估算'} ${fmt(segment.estimated_impact_ms)} ms；${cap.label}总影响估算 ${fmt(cap.total_impact_ms)} ms；与供给不足估算不可相加`;
+                  const badgeX=x(left)+1;
+                  pieces.push(`<g data-frame-trace-supply-cap="${capRank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${capRank}" x="${x(left)}" y="${barY}" width="${Math.max(.6,x(right)-x(left))}" height="8" rx="2" fill="none" stroke="${stroke}" stroke-width="3"/><g data-frame-trace-cause-badge="${capRank}" pointer-events="none"><rect x="${badgeX}" y="${barY-2}" width="${String(capRank).length*6+5}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${barY+8}" font-size="10" font-weight="700" fill="white">${capRank}</text></g></g>`);
+                }
+              }
             }
             pieces.push('</g>');y+=30;
           }
