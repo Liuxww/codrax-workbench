@@ -352,7 +352,7 @@ struct Rule {
   bool render, wait;
 };
 const Rule rules[] = {
-    {"shader_compile", "Shader 编译拖长绘帧",
+    {"shader_compile", "Shader 编译",
      "(?:^|[.#: "
      "])(?:glCompileShader|compileShader|shader_compile|Shader\\."
      "CreateGPUProgram|CompileShader|compileProgram|createGraphicsPipeline|"
@@ -880,16 +880,22 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         name = "阻塞线程";
       for (auto row : candidates(child, false)) {
         row.impact = std::min(row.impact, contribution);
+        // UI and RenderThread shader work belongs to the same mechanism.
+        // Keep the causal thread and wakeup contribution in evidence only.
+        const bool shader = row.id == "shader_compile";
         const auto label = blocker_labels.find(row.id);
-        row.title =
+        if (!shader) row.title =
             name + " 线程的" +
             (label == blocker_labels.end() ? row.title : label->second) +
             "延迟主线程唤醒";
         row.detail += (row.detail.empty() ? "" : "；") +
-                      std::string("唤醒链阻塞贡献 ") +
+                      (shader ? name + " 线程；" : std::string()) +
+                      "唤醒链阻塞贡献 " +
                       fixed(double(contribution) / 1e6) + " ms";
-        row.family = "blocker_" + row.family;
-        row.id = "blocker_" + row.id;
+        if (!shader) {
+          row.family = "blocker_" + row.family;
+          row.id = "blocker_" + row.id;
+        }
         out.push_back(std::move(row));
       }
     }
@@ -3523,10 +3529,11 @@ A investigated_causes(const V &finding, const V &policy,
       for (auto cause :
            investigated_causes(child, policy, control, depth + 1)) {
         auto id = text(cause, "root_cause_id");
-        if (id.compare(0, 8, "blocker_") != 0)
+        const bool shader = id == "shader_compile";
+        if (!shader && id.compare(0, 8, "blocker_") != 0)
           cause["root_cause_id"] = "blocker_" + id;
         auto title = text(cause, "root_cause");
-        if (title.compare(0, 12, "依赖线程") != 0)
+        if (!shader && title.compare(0, 12, "依赖线程") != 0)
           cause["root_cause"] = "依赖线程" + title;
         cause["impact_duration_ms"] =
             std::min(impact_ms(cause), double(contribution) / 1e6);
