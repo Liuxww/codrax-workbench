@@ -4786,11 +4786,19 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
             const auto last=std::lower_bound(first,states.end(),end,
                 [](const facts::State& state,I stamp){return state.start<stamp;});
             std::set<std::size_t> selected;Array state_rows;I known=0;
-            // Pin observed wait endpoints before filling the same 180-state cap.
-            for(const auto& edge:edges)if(value_int(edge.at("wakee_tid"),-1)==tid) {
+            // Pin both recorded wake endpoints before filling the same 180-state cap.
+            // Otherwise a late waker Running interval can disappear while its
+            // selected relation and the wakee wait endpoint remain visible.
+            for(const auto& edge:edges) {
                 const I stamp=value_int(edge.at("stamp_ns"),-1);
                 auto found=std::lower_bound(first,last,stamp,[](const facts::State& state,I value){return state.end<value;});
-                if(found!=last&&found->start<stamp&&found->end==stamp)selected.insert(std::size_t(found-states.begin()));
+                if(value_int(edge.at("wakee_tid"),-1)==tid&&found!=last&&found->start<stamp&&found->end==stamp)
+                    selected.insert(std::size_t(found-states.begin()));
+                if(value_int(edge.at("waker_tid"),-1)==tid)
+                    for(;found!=last&&found->start<stamp;++found)
+                        if(found->kind==1&&found->end>=stamp) {
+                            selected.insert(std::size_t(found-states.begin()));break;
+                        }
             }
             for(auto it=first;it!=last&&selected.size()<180;++it)selected.insert(std::size_t(it-states.begin()));
             states_truncated|=std::size_t(last-first)>selected.size();
