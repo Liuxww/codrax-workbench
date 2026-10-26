@@ -93,3 +93,41 @@ def test_deferred_projection_contract_rejects_wrong_modes_and_types(tmp_path, ki
     data.update(kind=kind, defer_frame_explanations=value)
     with pytest.raises(native_unit.NativeUnitRejected, match='deferred frame explanation'):
         native_unit.execute(data)
+
+
+def test_trace_pipeline_categories_match_complete_local_causes(tmp_path, monkeypatch):
+    from perfsage.vnext import tasks, native_execution
+    from test_native_unit_sources_production import TRACE
+    from test_native_window_direct import config
+    trace = tmp_path / 'shader.ftrace'
+    trace.write_text(TRACE.replace('ShaderCompile', 'glCompileShader'), encoding='utf-8')
+    original = native_execution._execute_jobs
+    references = []
+    force_complete = False
+    def execute_jobs(run, jobs, *args, **kwargs):
+        if force_complete:
+            for job in jobs:
+                job['request']['defer_frame_explanations'] = False
+        return original(run, jobs, *args, **kwargs)
+    monkeypatch.setattr(native_execution, '_execute_jobs', execute_jobs)
+    monkeypatch.delenv('CODRAX_DELIVERY_POLICY', raising=False)
+    for variant in ('production', 'complete-local-control'):
+        force_complete = variant == 'complete-local-control'
+        monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / (variant+'.sqlite')))
+        workspace = tmp_path / variant
+        task = tasks.submit_trace_task(workspace, 'category-regression', [str(trace)], configuration=config())
+        tasks.execute_task(workspace, task['run_id'], execution_workers=1)
+        status = tasks.task_status(workspace, task['run_id'])
+        assert status['status'] == 'completed'
+        reader = ResultReader(status['artifacts']['analysis.json'])
+        directory = reader.read(['root_cause_categories'])['root_cause_categories']
+        assert directory['categories']
+        assert any(row.get('native_frame_explanations') for row in reader.iter_findings())
+        def normalize(value):
+            if isinstance(value, dict):
+                return {key:normalize(child) for key,child in value.items()
+                        if key not in ('problem_id','problem_revision_id')}
+            if isinstance(value, list):return [normalize(child) for child in value]
+            return value
+        references.append(normalize(directory))
+    assert references[0] == references[1]

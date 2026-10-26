@@ -675,6 +675,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
+    const bool ordinary_rs_population=trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence"&&
+        has_oh_rs_frame_sources(sources,config);
     const auto finding_scope_key=[](const Value& identity){
         return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
             identity.at("end_ns"),identity.at("observation").at("observation_id")}).json();
@@ -822,7 +824,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         calculated_windows=&startup_calculation.at("windows");
     work_identities.population_coverage=work_population_coverage(plan,request.at("rows"),
         *calculated_windows,analysis.at("sources"),request.at("kind").text(),control);
-    const auto work_view=collect_work_evidence(plan,evidence,investigation,work_identities,control);
+    auto work_view=collect_work_evidence(plan,evidence,investigation,work_identities,control);
     EvidenceMemoryReservation work_projection_reservation;
     auto work_projection=project_work_evidence(work_view,control,&work_projection_reservation);
     EvidenceMemoryReservation o04_live;
@@ -873,6 +875,15 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
         work_projection_reservation.derived_bytes?&completed_optional_reservation:nullptr,
         analysis,population.receipt,control);
+    if(trace_mode&&!ordinary_rs_population) {
+        // End every borrowed work view before releasing its query-column owners.
+        // Request identities/diagnostics survive for final receipt counters.
+        work_view=WorkEvidenceView{};
+        queries.reset();
+        for(auto& measured:evidence.scopes)measured.reset();
+        for(auto& additional:evidence.additional)additional.evidence.reset();
+        memory.mark("trace_queries_released");
+    }
     if(trace_mode) {
         // U02/O04/R13 have completed every synchronous use of the original
         // findings. Their borrowed pointers are not read after this transfer.
@@ -881,16 +892,17 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         analysis["validation_findings"]=std::move(validation_findings);
         memory.mark("trace_findings_transferred");
         project_business_result(analysis,manifest);
+        memory.mark("trace_business_projected");
         if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
             project_native_frame_explanations(analysis,manifest,control);
+        memory.mark(request.at("defer_frame_explanations").null()?"trace_explanations_projected":"trace_explanations_request_checked");
         require_trace_fields(analysis);
         // The final explanation projection owns the optimization portfolio.
     }
     // Independent ordinary OH RS population. Run after all original UI work so
     // existing root decisions, query priority and UI statistics stay frozen.
     Value rs_continuation=Value::object();
-    if(trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence"&&
-       has_oh_rs_frame_sources(sources,config)) {
+    if(ordinary_rs_population) {
         enter("oh_rs_frame_planning");
         auto rs=plan_oh_rs_frames(sources,config,control);
         if(!rs.inventory.at("source_counts").items().empty()) {

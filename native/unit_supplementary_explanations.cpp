@@ -3623,9 +3623,10 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
     else memory_cache[id]=std::move(selected);
   }
   for (const auto &original : findings) {
-    auto finding = original;
-    if (f(finding, "constraints").null() && !f(policy, "_constraints").null())
-      finding["constraints"] = f(policy, "_constraints");
+    const bool add_constraints=f(original, "constraints").null() && !f(policy, "_constraints").null();
+    V decorated;
+    if(add_constraints) {decorated=original;decorated["constraints"]=f(policy, "_constraints");}
+    const V& finding=add_constraints?decorated:original;
     operation_analysis::check_cancelled(control);
     if (!frame_explanation_target(finding))
       continue;
