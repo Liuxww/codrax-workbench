@@ -6,7 +6,7 @@ const data={root_cause_evidence:{cases,frame_roots:{frame:cases.map(row=>row.id)
 const context={REPORT_DATA:data,esc:String,causeTitle:String,mergedConclusionDetails:()=>'',
   sourceCodeGuidance:()=>'',compactCauseEvidence:()=>''};
 vm.createContext(context);
-for(const name of ['analysisResultList','reportFrameRoots','targetFrameAnalysis','getFrameRootCauses','applicationRootSummaries','applicationRootSummary']){
+for(const name of ['analysisResultList','reportFrameRoots','targetFrameAnalysis','getFrameRootCauses','applicationRootSummaries','applicationRootSummary','coreIssueCard']){
   const start=source.indexOf(`  function ${name}(`),end=source.indexOf('\n  function ',start+1);
   vm.runInContext(source.slice(start,end<0?undefined:end),context);
 }
@@ -20,9 +20,13 @@ assert(html.includes('原始阻塞首因')&&html.includes('本帧证据'));
 assert(!html.includes('根因7')&&!html.includes('<details'));
 assert(!source.includes('查看原始帧结论与调查证据'));
 assert.equal(JSON.stringify(item),before);
-assert(context.applicationRootSummary('app').includes('根因7'));
+assert(!context.applicationRootSummary('app').includes('根因7'));
+assert(context.applicationRootSummary('app').includes('其他已保存问题可在根因详情中查看'));
 assert.equal(context.targetFrameAnalysis(item.target,'单帧分析',[],'empty'),html);
 assert.equal(context.reportFrameRoots('unbound'),null);
+const locationHtml=context.coreIssueCard({root_cause:'原问题',affected_frames:1,
+  main_atom_operations:[{app_name:'app',test_scene_name:'未提供用例',atom_scene_operation:'scroll',affected_frames:1}]},0);
+for(const text of ['主要集中','app','未提供用例','scroll'])assert(locationHtml.includes(text));
 const legacy=Array.from({length:9},(_,index)=>({root_cause:`legacy-${index}`}));
 assert(context.analysisResultList(legacy,'旧结果',[],false).includes('legacy-8'));
 // Two objects share a label, but drilling by category must retain its count.

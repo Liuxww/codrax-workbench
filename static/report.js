@@ -298,8 +298,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   }
   function frameCauseUnresolved(item){
     const placeholders=new Set(['原因未明确','原因未明','根因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认']);
-    const roots=reportFrameRoots(item.frame_key);
-    if(roots!==null)return roots.length===0;
     const results=item.conclusion_mode==='difference' && item.difference_results?.length
       ? item.difference_results : item.target?.analysis_results || [];
     const titles=results.map(row=>row.root_cause).filter(Boolean);
@@ -1696,11 +1694,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function applicationRootSummary(appName){
     const rows=applicationRootSummaries().get(appName)||[];
     if(!rows.length)return '';
-    return `<p class="application-root-summary">已保存结果中，${rows.map(row=>{
+    return `<p class="application-root-summary">已保存结果中，${rows.slice(0,3).map(row=>{
       const places=[...row.locations].sort((a,b)=>b.count-a.count||a.locationIndex-b.locationIndex).slice(0,2)
         .filter(p=>p.caseName||p.operation).map(p=>`${[p.caseName,p.operation].filter(Boolean).join(' / ')}（${p.count} 帧）`);
       return `${esc(row.title)}涉及 ${row.partial?'至少 ':''}${esc(row.count)} 帧${places.length?`，见 ${places.map(esc).join('、')}`:''}`;
-    }).join('；')}。</p>`;
+    }).join('；')}。${rows.length>3?'其他已保存问题可在根因详情中查看。':''}</p>`;
   }
   function applicationFunctionRunning(appName){
     const data=REPORT_DATA.application_function_distribution?.[appName],rows=data?.rows||[];

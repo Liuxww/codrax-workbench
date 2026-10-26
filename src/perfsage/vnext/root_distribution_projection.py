@@ -2,7 +2,7 @@
 from ..analysis.decision_kernel import project_counts
 
 
-def distributions(members):
+def distributions(members, *, include_partial_operations=False):
     groups={};identities={};records=[]
     for member in members:
         scope=member.get('scope') or {}
@@ -14,8 +14,8 @@ def distributions(members):
         ordinal=take('operation_index','operation_ordinal')
         operation=take('operation_name','operation','atom_scene_operation')
         locations=[('application',app,None,None,None)]
-        if case and operation and ordinal is not None:
-            locations.append(('operation',app,case,str(ordinal),operation))
+        if include_partial_operations or (case and operation and ordinal is not None):
+            locations.append(('operation',app,case,str(ordinal) if ordinal is not None else None,operation))
         for group in locations:
             code=groups.setdefault(group,len(groups))
             for identity,counts in ((('observation',source,observation),(1,0,0)),(('source',source),(0,1,0))):

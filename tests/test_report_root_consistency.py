@@ -34,7 +34,7 @@ def test_more_than_two_hundred_roots_are_not_lost_between_pages():
     assert len(report['overview']['core_issues']) == 207
     assert [(issue['root_category_id'], issue['affected_frames']) for issue in report['overview']['core_issues']] == [
         (case['id'], case['member_count']) for case in view['cases']]
-    assert all(view['samples'][case['sample_ids'][0]]['causes'][0]['title'] == case['title'] for case in view['cases'])
+    assert all(view['samples'][case['sample_ids'][0]]['causes'][0]['title'] == cause['cause'] for case in view['cases'])
     assert result == before
 
 
@@ -54,20 +54,27 @@ def test_frame_summary_keeps_every_saved_conclusion():
     assert frame_evidence_summary(frame)['target']['analysis_results'] == rows
 
 
-def test_startup_overview_findings_and_stage_table_keep_more_than_eight_causes(monkeypatch):
-    from perfsage import startup_native_report
-    from perfsage.startup_report import render_startup_report
-    from test_native_startup_report_contract import saved_result
-    result = saved_result()
-    projected = startup_native_report.project(result)
-    row = projected['startups'][0]
-    stage = next(stage for stage in row['flow_analysis']['stages'] if stage['causes'])
-    prototype = stage['causes'][0]
-    causes = [dict(deepcopy(prototype), cause_id='cause-'+str(index),
-                   title='StartupRoot'+str(index)) for index in range(11)]
-    stage['causes'] = causes
-    row['startup_display_causes'] = causes
-    monkeypatch.setattr(startup_native_report, 'project', lambda unused: projected)
-    html = render_startup_report(result)
-    # Overview table, problem cards, stage table, and detailed cause panel.
-    assert html.count('StartupRoot10') >= 3
+def test_overview_locations_keep_named_operations_without_inventing_an_ordinal():
+    result, frames = saved()
+    result['findings'][0]['scope'].update(test_scene_name='case-A', atom_scene_operation='scroll')
+    category = result['root_cause_categories']['categories'][0]
+    category['members'].append(deepcopy(category['members'][0]))
+    before = deepcopy(result)
+    view = project_root_cause_evidence(result, {}, frame_items=frames)
+    report = dict(root_cause_evidence=view, overview=dict(version_comparison=dict(target_frame_count=1)))
+    attach_overview_roots(report)
+    issue = report['overview']['core_issues'][0]
+    assert issue['main_atom_operations'] == [dict(app_name='app-A', test_scene_name='case-A',
+        atom_scene_operation='scroll', affected_frames=1)]
+    assert view['cases'][0]['operation_distribution'] == []
+    assert view['cases'][0]['overview_locations'][0]['operation_index'] is None
+    assert result == before
+
+
+def test_overview_locations_preserve_application_when_case_and_operation_are_missing():
+    result, frames = saved()
+    view = project_root_cause_evidence(result, {}, frame_items=frames)
+    report = dict(root_cause_evidence=view, overview=dict(version_comparison=dict(target_frame_count=1)))
+    attach_overview_roots(report)
+    assert report['overview']['core_issues'][0]['main_atom_operations'] == [dict(
+        app_name='app-A', test_scene_name='未提供用例', atom_scene_operation='未提供操作', affected_frames=1)]

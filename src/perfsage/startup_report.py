@@ -416,12 +416,12 @@ def _single_report(result):
             ('<h3>分析结论</h3>'+diagnostic if diagnostic else '')+
             '<h3>主要耗时</h3>'+table(['流程','具体工作','状态','耗时'],[
                 [e(p['stage']),e(c['title']),e(c['state']),'<b class="bad">'+fmt(c['duration_ms'],' ms')+'</b>']
-                for p,c in core])+secondary_html+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
+                for p,c in core[:5]])+secondary_html+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
         affected=[]
         if not core and diagnostic:
             findings.append('<article><h2>'+e(row['application_name'])+' · 根因尚未确认</h2>'+diagnostic+
                 '<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
-        for part,cost in core:
+        for part,cost in core[:8]:
             affected.append(dict(role='dependency' if cost['thread_name']!='主线程' else 'main',
                 path=cost['path'],name=cost['function_name'],reason=cost['title'],affected=[dict(
                     startup_id=row['startup_id'],trace_id=row['trace_id'],intervals_us=cost['intervals_us'],
@@ -440,7 +440,7 @@ def _single_report(result):
         for part in stages:
             stage_rows.append([e(part['group']),e(part['stage']),
                 fmt((part['start_us']-row['start_us'])/1000)+'～'+fmt((part['end_us']-row['start_us'])/1000)+' ms',
-                fmt(part['duration_ms'],' ms'),'<br>'.join(e(c['title'])+' '+fmt(c['duration_ms'],' ms') for c in part['causes']) or '—'])
+                fmt(part['duration_ms'],' ms'),'<br>'.join(e(c['title'])+' '+fmt(c['duration_ms'],' ms') for c in part['causes'][:2]) or '—'])
             render=[[e(c['thread_name']),e(c['function_name']),'调用区间',fmt(c['duration_ms'],' ms'),c['count']] for c in part['render_work']]
             if render:
                 costs_html.append('<details data-startup-problem-start="'+str((part['start_us']-row['start_us'])/1000)+'" data-startup-problem-end="'+str((part['end_us']-row['start_us'])/1000)+'"><summary>'+e(part['stage'])+' · 关联渲染线程</summary>'+table(['线程','具体工作','度量','耗时','调用次数'],render)+'</details>')

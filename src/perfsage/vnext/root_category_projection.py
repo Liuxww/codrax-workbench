@@ -123,10 +123,8 @@ def _sample(finding, member, category, resolved, frame, unique_observation, *, d
     detail = _detail(root)
     if detail:
         evidence.append(detail)
-    if title != category['title']:
-        evidence.insert(0, title)
-    target = dict(_obj(frame.get('target')), analysis_results=[dict(root_cause=category['title'],
-        root_cause_id=category['mechanism'], status=outer.get('status') or 'supported',
+    target = dict(_obj(frame.get('target')), analysis_results=[dict(root_cause=title,
+        root_cause_id=_mechanism(outer), status=outer.get('status') or 'supported',
         evidence='；'.join(evidence), impact_duration_ns=_number(member.get('impact_duration_ns')))])
     local_frame = dict(frame, frame_key=display_identity if display_identity is not None else finding['observation_id'] if unique_observation else None, target=target)
     view = saved_sample(scoped, local_frame, [], {})
@@ -285,6 +283,9 @@ def project_categories(result, frames, *, max_cases=None, max_samples=6, window_
             if frame_key in frame_roots and category['id'] not in frame_roots[frame_key]:
                 frame_roots[frame_key].append(category['id'])
         distribution=distributions(bound_members)
+        # Overview locations are display labels, not exact operation identities.
+        # Keep partial saved locations visible using the same native counting.
+        locations=distributions(bound_members, include_partial_operations=True)
         cases.append(dict(id=_text(category.get('id')), native_category=True, category_index=category_index,
             title=_text(category.get('title')), mechanism=_text(category.get('mechanism')),
             observation_unit='window' if window_domain else 'target_observation',
@@ -292,6 +293,7 @@ def project_categories(result, frames, *, max_cases=None, max_samples=6, window_
             member_count=_number(category.get('observation_count')), source_count=_number(category.get('source_count')),
             sample_ids=ids, samples_omitted=max(0, len(members)-len(ids)),
             application_distribution=applications, operation_distribution=distribution['operation_distribution'],
+            overview_locations=locations['operation_distribution'],
             distribution_status=distribution.get('distribution_status'),count_basis=category.get('count_basis'),
             contribution_union_ns=_number(category.get('contribution_union_ns')),
             contribution_union_status=category.get('contribution_union_status'),
@@ -321,8 +323,9 @@ def attach_overview_roots(report):
         issues.append(dict(root_category_id=case['id'], root_cause=case['title'],
             affected_frames=count, total_frame_ratio=round(count/total*100, 1) if total else 0,
             main_atom_operations=[dict(app_name=row['app_name'],
-                test_scene_name=row.get('test_case_name'), atom_scene_operation=row.get('operation_name'),
-                affected_frames=row['observation_count']) for row in case.get('operation_distribution', [])]))
+                test_scene_name=row.get('test_case_name') or '未提供用例',
+                atom_scene_operation=row.get('operation_name') or '未提供操作',
+                affected_frames=row['observation_count']) for row in case.get('overview_locations', case.get('operation_distribution', []))]))
     overview['core_issues'] = issues
     overview['root_cause_distribution'] = [dict(root_cause=row['root_cause'],
         affected_frames=row['affected_frames'], total_frame_ratio=row['total_frame_ratio'],
