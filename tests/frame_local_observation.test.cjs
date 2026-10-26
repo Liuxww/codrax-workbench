@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
-const context={analysisResultList:(rows,title)=>`${title}: ${rows.map(r=>r.root_cause).join(',')}`};
+const context={reportFrameRoots:()=>null,analysisResultList:(rows,title)=>`${title}: ${rows.map(r=>r.root_cause).join(',')}`};
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function frameCard(')),context);
 const target={analysis_results:[{root_cause:'原因待确认'}]};

@@ -107,7 +107,7 @@ def test_nested_terminal_reference_keeps_only_its_chain_without_paused_advice():
     finding['native_optimization_proposals'][0].update(diagnosis_refs=['hypotheses/0/sleep_detail/root_cause'],diagnosis_thread_id=9)
     view=project_categories(result,{'obs':frames[0]})
     sample=view['samples'][view['cases'][0]['sample_ids'][0]]
-    assert sample['causes'][0]['title']=='SavedCaller被Worker阻塞'
+    assert sample['causes'][0]['title']==category['title']
     assert 'SavedCaller被Worker阻塞' in sample['causes'][0]['evidence']
     assert sample['root_thread_id']==9 and len(sample['causes'])==1
     assert 'proposals' not in sample
@@ -172,6 +172,12 @@ def test_actual_native_execute_receipt_reduce_saved_reader_report_and_javascript
         assert len(case['sample_ids'])==2 and not case['binding_incomplete']
         assert all(len(projected['samples'][key]['causes'])==1 for key in case['sample_ids'])
     html=''.join(render_saved_chunks(path))
+    import re
+    embedded=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
+    view=embedded['root_cause_evidence']
+    assert sum(case['id'] in roots for roots in view['frame_roots'].values())==2
+    assert embedded['overview']['core_issues'][0]['affected_frames']==case['member_count']==2
+    assert embedded['overview']['core_issues'][0]['root_category_id']==case['id']
     (tmp_path/'report.html').write_text(html,encoding='utf-8')
     assert 'native-root-cause-categories/1' in html
     assert ('H:aboutToAppear高负载' in html or json.dumps('H:aboutToAppear高负载')[1:-1] in html)

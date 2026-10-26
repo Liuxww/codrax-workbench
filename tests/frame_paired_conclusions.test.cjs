@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const ctx={esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
+const ctx={reportFrameRoots:()=>null,esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
   frameDisplayName:()=> 'frame',crossFrameInsightList:()=>''};
 vm.createContext(ctx);
@@ -39,6 +39,10 @@ for(const match of [{matched:false},{not_applicable:true}]){
   assert(!single.includes('frame-analysis-columns')&&!single.includes('baseline cause'));
 }
 const css=fs.readFileSync('static/report.css','utf8');
+ctx.REPORT_DATA={root_cause_evidence:{cases:[{id:'root',title:'统一下游根因',mechanism:'function_load'}],frame_roots:{paired:['root']}}};
+vm.runInContext(source.slice(source.indexOf('  function reportFrameRoots('),source.indexOf('  function targetFrameAnalysis(')),ctx);
+const unified=ctx.frameCard({...item,frame_key:'paired',conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]},0);
+for(const text of ['统一下游根因','目标帧根因 · 1 项','difference cause','target cause','baseline cause'])assert(unified.includes(text));
 assert(/\.frame-analysis-columns\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/.test(css));
 assert(/@media\(max-width:900px\)\{\.frame-analysis-columns\{grid-template-columns:1fr\}/.test(css));
 console.log('Paired fallback conclusions: equal columns, independent evidence, unavailable, difference and unmatched cases passed');

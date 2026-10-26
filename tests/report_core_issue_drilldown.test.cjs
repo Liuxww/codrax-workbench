@@ -20,6 +20,7 @@ function exercise(items,label,expected){
   const names=['fra','frc','fro','frr','frm','frb','frs','frsort'];
   const context=Object.fromEntries(names.map(name=>[name,select()]));
   Object.assign(context,{
+    reportFrameRoots:()=>null,
     items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
     frEvidence:{checked:false},REPORT_DATA:{overview:{core_issues:[{root_cause:label}]}},
     esc:String,uniq:values=>[...new Set(values.filter(value=>value!=null&&String(value).trim()))],

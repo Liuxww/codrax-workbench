@@ -123,8 +123,10 @@ def _sample(finding, member, category, resolved, frame, unique_observation, *, d
     detail = _detail(root)
     if detail:
         evidence.append(detail)
-    target = dict(_obj(frame.get('target')), analysis_results=[dict(root_cause=title,
-        root_cause_id=_mechanism(outer), status=outer.get('status') or 'supported',
+    if title != category['title']:
+        evidence.insert(0, title)
+    target = dict(_obj(frame.get('target')), analysis_results=[dict(root_cause=category['title'],
+        root_cause_id=category['mechanism'], status=outer.get('status') or 'supported',
         evidence='；'.join(evidence), impact_duration_ns=_number(member.get('impact_duration_ns')))])
     local_frame = dict(frame, frame_key=display_identity if display_identity is not None else finding['observation_id'] if unique_observation else None, target=target)
     view = saved_sample(scoped, local_frame, [], {})
@@ -191,7 +193,7 @@ def _window_member(member, index):
     return (finding, window), None
 
 
-def project_categories(result, frames, *, max_cases=200, max_samples=6, window_frames=None):
+def project_categories(result, frames, *, max_cases=None, max_samples=6, window_frames=None):
     """Use the native directory; absent/unknown schemas keep the old report."""
     directory = _obj(result.get('root_cause_categories'))
     if directory.get('schema') != SCHEMA:
@@ -207,6 +209,11 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
         index[(finding.get('source_id'), finding.get('observation_id'))].append(finding)
         observations[finding.get('observation_id')] += 1
     cases, samples, diagnostics = [], {}, Counter()
+    # Compact references, not another copy of each frame's evidence. The viewer
+    # resolves these IDs against the very same cases used on the root page.
+    frame_roots = ({frame['frame_key']: [] for frame in (window_frames or {}).values()
+                    if frame.get('frame_key') is not None} if window_domain else
+                   {identity: [] for identity, count in observations.items() if count == 1})
     category_ids = Counter(row.get('id') for row in _rows(directory.get('categories'))
                            if isinstance(row, dict) and isinstance(row.get('id'), str))
     for category_index, category in enumerate(_rows(directory.get('categories'))[:max_cases]):
@@ -273,6 +280,10 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
             if member.get('application'):scope['application']=member['application']
             identity=_obj(member.get('window_ref')).get('window_id') if window_domain else member.get('observation_id')
             bound_members.append(dict(source_id=member.get('source_id'),observation_id=identity,scope=scope))
+            frame_key = (_obj(window_frames.get((member.get('source_id'), identity))).get('frame_key')
+                         if window_domain else member.get('observation_id'))
+            if frame_key in frame_roots and category['id'] not in frame_roots[frame_key]:
+                frame_roots[frame_key].append(category['id'])
         distribution=distributions(bound_members)
         cases.append(dict(id=_text(category.get('id')), native_category=True, category_index=category_index,
             title=_text(category.get('title')), mechanism=_text(category.get('mechanism')),
@@ -288,12 +299,38 @@ def project_categories(result, frames, *, max_cases=200, max_samples=6, window_f
             evidence=_detail(resolved[chosen[0]][2]) if chosen else ''))
     if diagnostics:
         LOG.info('stage=root_category_projection diagnostics=%s', dict(diagnostics))
-    return dict(cases=cases, samples=samples, schema=SCHEMA,
-        cases_omitted=max(0, len(_rows(directory.get('categories')))-max_cases),
+    return dict(cases=cases, samples=samples, schema=SCHEMA, frame_roots=frame_roots,
+        cases_omitted=0 if max_cases is None else max(0, len(_rows(directory.get('categories')))-max_cases),
         unresolved_refs=sum(diagnostics.values()))
 
 
-def attach_window_categories(report, result, window_frames, *, max_cases=200):
+def attach_overview_roots(report):
+    """Reuse saved category counts and locations, without regrouping frames."""
+    view = _obj(report.get('root_cause_evidence'))
+    if view.get('category_schema') != SCHEMA:
+        return
+    overview = report.get('overview')
+    if not isinstance(overview, dict):
+        return
+    total = _obj(overview.get('version_comparison')).get('target_frame_count')
+    issues = []
+    for case in view['cases']:
+        if case.get('comparison_only') or not case.get('member_count'):
+            continue
+        count = case['member_count']
+        issues.append(dict(root_category_id=case['id'], root_cause=case['title'],
+            affected_frames=count, total_frame_ratio=round(count/total*100, 1) if total else 0,
+            main_atom_operations=[dict(app_name=row['app_name'],
+                test_scene_name=row.get('test_case_name'), atom_scene_operation=row.get('operation_name'),
+                affected_frames=row['observation_count']) for row in case.get('operation_distribution', [])]))
+    overview['core_issues'] = issues
+    overview['root_cause_distribution'] = [dict(root_cause=row['root_cause'],
+        affected_frames=row['affected_frames'], total_frame_ratio=row['total_frame_ratio'],
+        aggregation_basis='native_root_categories') for row in issues]
+    overview['problem_aggregation_basis'] = 'native_root_categories'
+
+
+def attach_window_categories(report, result, window_frames, *, max_cases=None):
     """Reuse category rendering over explicitly native-bound window facts."""
     directory = _obj(result.get('root_cause_categories'))
     if directory.get('schema') != SCHEMA or directory.get('observation_domain') != 'fence_window':
@@ -344,8 +381,12 @@ def attach_window_categories(report, result, window_frames, *, max_cases=200):
             status=causes[0].get('status') if causes else 'not_recorded',
             observation_unit='window', member_count=1, source_count=1 if source else None,
             sample_ids=[key], causal_claim=saved.get('causal_claim') if direct else entry.get('causal_claim')))
+        if frame.get('frame_key') in projected['frame_roots']:
+            projected['frame_roots'][frame['frame_key']].append('window-result-'+identity)
     view['cases'] = cases[:max_cases]
-    view['cases_omitted'] = projected['cases_omitted'] + max(0, len(cases)-max_cases) + max(0, len(_rows(directory.get('unclassified_window_refs')))-max_cases)
+    view['cases_omitted'] = (projected['cases_omitted'] + max(0, len(cases)-max_cases) + max(0, len(_rows(directory.get('unclassified_window_refs')))-max_cases)) if max_cases is not None else 0
+    view['frame_roots'] = projected['frame_roots']
     view['samples'].update(samples)
     view['category_schema'] = SCHEMA
     view['category_domain'] = 'fence_window'
+    attach_overview_roots(report)

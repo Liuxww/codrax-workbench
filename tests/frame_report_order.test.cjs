@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const source=fs.readFileSync('static/report.js','utf8'),context={};vm.createContext(context);
+const source=fs.readFileSync('static/report.js','utf8'),context={reportFrameRoots:()=>null};vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('  function durationDiff('),source.indexOf('  function kv(')),context);
 const frame=(id,cause,duration,score)=>({id,target:{root_cause:cause,frame_duration_ms:duration},baseline:{frame_duration_ms:1},baseline_match:{matched:true,score}});
 const rows=[frame('unknown','原因未明确',500,1),frame('small','layout高负载',40,.3),frame('large','GC高负载',100,.8),frame('pending','原因待确认',400,.9)];

@@ -155,7 +155,7 @@ def test_short_frame_work_cannot_outrank_saved_window_phenomenon(tmp_path, monke
     assert len(core) == 1 and core[0]['root_cause'] == expected
     assert core[0]['affected_frames'] == 1
     assert distribution == [dict(root_cause=expected, affected_frames=1,
-        total_frame_ratio=100.0, aggregation_basis='displayed_first_conclusion')]
+        total_frame_ratio=100.0, aggregation_basis='native_root_categories')]
     html, rendered = _html_payload(payload)
     assert rendered['frame']['items'][0]['target']['analysis_results'][0]['root_cause'] == expected
     assert [case['title'] for case in rendered['root_cause_evidence']['cases']] == [expected]

@@ -8,7 +8,7 @@ assert.equal(key('task id[123]高负载'),key('task id[456]高负载'));
 assert.equal(key('DrawFrames 123高负载'),key('DrawFrames 456高负载'));
 assert.notEqual(key('GLES2高负载'),key('GLES3高负载'));
 assert(source.includes('getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value))'));
-const roots=vm.runInNewContext(`(${source.match(/function getFrameRootCauses\(item\)\{[\s\S]*?\n  \}/)[0]})`);
+const roots=vm.runInNewContext(`(${source.match(/function getFrameRootCauses\(item\)\{[\s\S]*?\n  \}/)[0]})`,{reportFrameRoots:()=>null});
 assert(Array.from(roots({target:{analysis_results:[{root_cause:'SmallWork高负载'}],
   problem_causes:[{label:'Shader 编译'}]}})).includes('Shader 编译'));
 assert(Array.from(roots({baseline_match:{matched:true},difference_results:[{root_cause:'Difference'}],

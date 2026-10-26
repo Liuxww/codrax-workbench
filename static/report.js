@@ -289,7 +289,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
     setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
     rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.flatMap(x=>[x.target?.root_cause,x.target?.displayed_primary_problem?.label,...getFrameRootCauses(x)])),r);
+    setOptions(frr,uniq(rows.flatMap(x=>reportFrameRoots(x.frame_key)!==null?getFrameRootCauses(x):[x.target?.root_cause,x.target?.displayed_primary_problem?.label,...getFrameRootCauses(x)])),r);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
@@ -298,6 +298,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   }
   function frameCauseUnresolved(item){
     const placeholders=new Set(['原因未明确','原因未明','根因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认']);
+    const roots=reportFrameRoots(item.frame_key);
+    if(roots!==null)return roots.length===0;
     const results=item.conclusion_mode==='difference' && item.difference_results?.length
       ? item.difference_results : item.target?.analysis_results || [];
     const titles=results.map(row=>row.root_cause).filter(Boolean);
@@ -543,10 +545,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const seen=new Set();
     // Compare conclusion text only; retain the first row and its original evidence rank.
     const rows=Array.isArray(results)?results.filter(r=>{
-      if(seen.has(r.root_cause))return false;
-      seen.add(r.root_cause);
+      const key=r.root_category_id||r.root_cause;
+      if(seen.has(key))return false;
+      seen.add(key);
       return true;
-    }).slice(0,5):[];
+    }):[];
     if(!rows.length)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     return `<div class="analysis-result-group">
@@ -758,15 +761,34 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
-  function targetFrameAnalysis(target, title, evidence){
+  function reportFrameRoots(frameKey){
+    const view=REPORT_DATA.root_cause_evidence;
+    if(!view?.frame_roots||!Object.prototype.hasOwnProperty.call(view.frame_roots,frameKey))return null;
+    if(reportFrameRoots.input!==view){
+      reportFrameRoots.input=view;
+      reportFrameRoots.cases=new Map((view.cases||[]).map(row=>[row.id,row]));
+    }
+    return view.frame_roots[frameKey].flatMap(id=>{
+      const row=reportFrameRoots.cases.get(id);
+      return row?[{root_category_id:id,root_cause:row.title,root_cause_id:row.mechanism,status:row.status}]:[];
+    });
+  }
+  function targetFrameAnalysis(target, title, evidence, frameKey){
     const local=target?.frame_local_observation;
+    const roots=reportFrameRoots(frameKey);
+    if(roots!==null){
+      const saved=analysisResultList(target?.analysis_results||[],"原始帧结论与调查证据",evidence||[],false);
+      const observation=local?.domain==='frame_local_absolute'?analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false):'';
+      return (analysisResultList(roots,`${title} · ${roots.length} 项`,[],false)||'<p class="muted">尚无已确认的具体根因。</p>')
+        +((saved||observation)?`<details class="frame-key-evidence"><summary>查看原始帧结论与调查证据</summary>${saved}${observation}</details>`:'');
+    }
     return local?.domain==='frame_local_absolute'
       ? analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false)
       : analysisResultList(target?.analysis_results||[],title,evidence||[],false);
   }
   function pairedFrameAnalysis(item){
     return `<div class="frame-analysis-columns">
-      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence)}</section>
+      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence,item.frame_key)}</section>
       <section class="frame-analysis-column" aria-label="基线帧分析">${analysisResultList(item.baseline?.analysis_results||[],"基线帧根因",[],false)||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
     </div>`;
   }
@@ -816,6 +838,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
+              +(reportFrameRoots(i.frame_key)!==null?pairedFrameAnalysis(i):'')
             : '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
                 ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'
                 : i.difference_investigation?.status==='no_material_regression'
@@ -826,7 +849,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                       ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下分别展示两帧自身的分析结论。'
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'+pairedFrameAnalysis(i))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
-          : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
+          : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence,i.frame_key)}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
@@ -851,7 +874,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
-      if(frr.value&&frr.overviewFirstConclusionRoot===frr.value){
+      if(frr.rootCategoryId){
+        if(!(REPORT_DATA.root_cause_evidence?.frame_roots?.[i.frame_key]||[]).includes(frr.rootCategoryId))return false;
+      }else if(frr.value&&frr.overviewFirstConclusionRoot===frr.value){
         const first=i.target?.analysis_results?.[0]?.root_cause||i.target?.displayed_primary_problem?.label;
         if(!first||causeClusterKey(first)!==causeClusterKey(frr.value))return false;
       }else if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
@@ -878,7 +903,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     bindTraceOpenButtons(document);
 
   }
-  [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr)delete frr.overviewFirstConclusionRoot;cascadeFrame();renderFrames()}));
+  [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr){delete frr.overviewFirstConclusionRoot;delete frr.rootCategoryId;}cascadeFrame();renderFrames()}));
   if(frm)frm.addEventListener("change",renderFrames);
   if(frb)frb.addEventListener("change",renderFrames);
   if(frs)frs.addEventListener("input",renderFrames);
@@ -1068,11 +1093,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function getFrameRootCauses(item){
+    const roots=reportFrameRoots(item?.frame_key);
+    if(roots!==null)return roots.map(row=>row.root_cause);
     const problems=(item?.target?.problem_causes||[]).map(x=>x.label).filter(Boolean);
     if(item?.baseline_match?.matched){
-      return [...new Set([...(item.difference_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
+      return [...new Set([...(item.difference_results||[]).map(x=>x.root_cause).filter(Boolean),...problems])];
     }
-    return [...new Set([...(item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
+    return [...new Set([...(item?.target?.analysis_results||[]).map(x=>x.root_cause).filter(Boolean),...problems])];
   }
 
 
@@ -1120,7 +1147,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         // Overview issues describe the whole report, independent of the last
         // frame-page selection. Rebuild all cause choices before drilling down.
         [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
-        if(frr)delete frr.overviewFirstConclusionRoot;
+        if(frr){delete frr.overviewFirstConclusionRoot;delete frr.rootCategoryId;}
         if(frEvidence)frEvidence.checked=false;
         cascadeFrame();
         const frameTab=document.querySelector('[data-page-target="frame"]');
@@ -1131,7 +1158,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           const exists=[...rootSelect.options].some(o=>o.value===root);
           if(exists){
             rootSelect.value=root;
-            if(firstConclusion){rootSelect.overviewFirstConclusionRoot=root;renderFrames();}
+            if(btn.dataset.rootCategoryId){rootSelect.rootCategoryId=btn.dataset.rootCategoryId;renderFrames();}
+            else if(firstConclusion){rootSelect.overviewFirstConclusionRoot=root;renderFrames();}
             else rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
           }else{
             const search=document.getElementById("frSearch");
@@ -1165,6 +1193,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       item?.atom_scene_operation,
       item?.baseline_match?.reason,
       ...(item?.target?.problem_causes||[]).map(x=>x.label),
+      ...getFrameRootCauses(item),
       ...results.flatMap(x=>[x?.root_cause,x?.evidence]),
       ...schedulerNames
     ].filter(Boolean).join(" ").toLowerCase();
@@ -1197,7 +1226,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                 <button type="button" class="core-action-btn core-copy-btn" data-core-index="${globalIndex}">
                   复制问题
                 </button>
-                <button type="button" class="core-action-btn core-drill-btn" data-root-cause="${esc(issue.root_cause || "")}">
+                <button type="button" class="core-action-btn core-drill-btn" data-root-cause="${esc(issue.root_cause || "")}" data-root-category-id="${esc(issue.root_category_id||'')}">
                   查看详细帧
                 </button>
               </div>
@@ -1675,11 +1704,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function applicationRootSummary(appName){
     const rows=applicationRootSummaries().get(appName)||[];
     if(!rows.length)return '';
-    return `<p class="application-root-summary">已保存结果中，${rows.slice(0,3).map(row=>{
+    return `<p class="application-root-summary">已保存结果中，${rows.map(row=>{
       const places=[...row.locations].sort((a,b)=>b.count-a.count||a.locationIndex-b.locationIndex).slice(0,2)
         .filter(p=>p.caseName||p.operation).map(p=>`${[p.caseName,p.operation].filter(Boolean).join(' / ')}（${p.count} 帧）`);
       return `${esc(row.title)}涉及 ${row.partial?'至少 ':''}${esc(row.count)} 帧${places.length?`，见 ${places.map(esc).join('、')}`:''}`;
-    }).join('；')}。${rows.length>3?'其他已保存问题可在根因详情中查看。':''}</p>`;
+    }).join('；')}。</p>`;
   }
   function applicationFunctionRunning(appName){
     const data=REPORT_DATA.application_function_distribution?.[appName],rows=data?.rows||[];

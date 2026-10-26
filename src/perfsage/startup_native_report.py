@@ -23,7 +23,8 @@ def _boundary(name):
 
 def _analysis_diagnostics(findings):
     """Expose saved admission outcomes; never promote an insufficient root."""
-    from .vnext.report_conclusions import MAX_FRAME_CONCLUSIONS
+    # Diagnostic candidates are not confirmed roots or part of root counts.
+    max_candidates=5
     candidates=[];unresolved=[];seen=set();supported=False
     for finding in findings:
         for hypothesis in [finding.get('primary_conclusion') or {}]+(finding.get('hypotheses') or []):
@@ -38,7 +39,7 @@ def _analysis_diagnostics(findings):
             key=(finding.get('observation_id'),hypothesis.get('mechanism'),hypothesis.get('function'))
             if key in seen:continue
             seen.add(key)
-            if len(candidates)>=MAX_FRAME_CONCLUSIONS:continue
+            if len(candidates)>=max_candidates:continue
             audit=hypothesis.get('decision_audit') or {}
             candidates.append(dict(title=_hypothesis_title(hypothesis),status='insufficient',
                 reason=hypothesis.get('reason') or audit.get('reason'),

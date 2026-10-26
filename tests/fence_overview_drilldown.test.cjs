@@ -12,7 +12,7 @@ function exercise(kind,basis,expected){
       root_cause:'old stale root',displayed_primary_problem:{label:'main work'}}}];
   const before=JSON.stringify(items),button={dataset:{rootCause:label},addEventListener(type,callback){this[type]=callback;}};
   const context=Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs','frsort'].map(name=>[name,select()]));
-  Object.assign(context,{items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
+  Object.assign(context,{reportFrameRoots:()=>null,items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
     frEvidence:{checked:false},REPORT_DATA:{report_layout:{report_kind:kind},overview:{problem_aggregation_basis:basis}},
     esc:String,uniq:values=>[...new Set(values.filter(Boolean))],compareReportFrames:()=>0,
     frameCard:item=>item.frame_key+';',bindTraceOpenButtons:()=>{},Event:class{constructor(type){this.type=type;}}});

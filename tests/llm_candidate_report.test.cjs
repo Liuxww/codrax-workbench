@@ -8,6 +8,7 @@ const start = script.indexOf('  function frameCard(');
 const frameCard = script.slice(start, script.indexOf('\n  }', start) + 4);
 const received = [];
 const context = {
+  reportFrameRoots: () => null,
   frameDisplayName: () => 'synthetic', versionPanel: () => '', unmatchedPanel: () => '',
   frameSolutionList: () => '', crossFrameInsightList: () => '',
   analysisResultList: rows => { received.push(rows); return '原始根因'; },
