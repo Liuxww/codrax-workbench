@@ -5,7 +5,8 @@
 namespace perfsage::unit {
 // Run completion and causal explanation coverage have different meanings.
 // This is the pre-migration _assess_run_status contract; an unexplained frame
-// does not itself mean IO preparation or execution failed.
+// does not itself mean execution failed. Optional IO names keep their own
+// conversion quality summary without downgrading task completion.
 inline void assess_run_completion(facts::Value& analysis) {
     using facts::Value;using facts::Array;using facts::Object;
     static const Array empty;
@@ -13,11 +14,6 @@ inline void assess_run_completion(facts::Value& analysis) {
         const auto* values=std::get_if<Array>(&analysis.at(key).data);return values?*values:empty;
     };
     const auto truth=[](const Value& value){const auto* flag=std::get_if<bool>(&value.data);return flag&&*flag;};
-    const auto field=[](const Value& value,const char* key)->const Value& {
-        static const Value absent;
-        if(!std::holds_alternative<Object>(value.data))return absent;
-        return value.at(key);
-    };
     std::size_t observed=0,active=0;bool input_gap=false;
     for(const auto& source:rows("sources")) {
         const bool measured=source.at("status").text()=="observed";observed+=measured;
@@ -35,10 +31,7 @@ inline void assess_run_completion(facts::Value& analysis) {
     for(const auto& row:rows("metric_associations"))
         unresolved_metrics+=localized.count(row.at("status").text())==0;
     for(const auto& row:rows("present_fence_quality"))unresolved_fences+=row.at("status").text()!="observed";
-    const auto& conversion=analysis.at("io_conversion");
-    const bool io_gap=truth(field(conversion,"enabled"))&&field(conversion,"requested").integer()>0&&
-        field(conversion,"status").text()!="succeeded";
-    analysis["status"]=active&&observed==0?"failed":input_gap||unresolved_metrics||unresolved_fences||io_gap?"partial":"succeeded";
+    analysis["status"]=active&&observed==0?"failed":input_gap||unresolved_metrics||unresolved_fences?"partial":"succeeded";
     const auto& contract=analysis.at("comparison_contract");
     const std::set<std::string> comparable{"single_dataset","paired","stratified_normalized","raw_counts_only"};
     bool compatible=comparable.count(contract.at("method").text())>0;

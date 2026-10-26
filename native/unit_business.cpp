@@ -570,7 +570,8 @@ static void project_external_tool_summary_rows(Value& analysis,const Value& conf
             if(status!="mapped"&&status!="ambiguous"&&status!="failed")status="unresolved";
             io[status]=io.at(status).integer()+1;}
         io["status"]=conversions.empty()?"not_applicable":io.at("mapped").integer()==I(conversions.size())?"succeeded":"partial";
-        if(io.at("status").text()=="partial"&&f(analysis,"status").text()=="succeeded")analysis["status"]="partial";
+        // Optional file-name enrichment does not change analysis completion.
+        // Keep incomplete conversion counts/status in the IO summary below.
     } else if(conversions.empty())io["status"]="not_applicable";
     analysis["io_conversion"]=std::move(io);
 }

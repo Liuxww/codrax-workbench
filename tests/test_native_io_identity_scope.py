@@ -7,6 +7,7 @@ import pytest
 from perfsage import native_unit
 from perfsage.vnext.io_converter import _directory_map_records
 from perfsage.vnext.report_io_projection import project_io_files
+from perfsage.vnext.window_tasks import _terminal_status
 from test_native_unit_sources_production import execute
 
 
@@ -74,14 +75,27 @@ def test_filemap_before_or_during_wait_reaches_conversion_and_report(tmp_path, e
     assert resolved['primary_conclusion'] == finding['primary_conclusion']
     assert resolved['states_ns'] == finding['states_ns']
     assert '/data/catalog.db' in json.dumps(project_io_files(resolved, resolved))
-    for status in ('unresolved', 'failed'):
+    for status in ('unresolved', 'ambiguous', 'failed'):
         replies = [dict(conversion_id=request['records'][0]['conversion_id'],
                         status=status, reason='controlled_missing_map')]
         incomplete = tools('apply', outcome, plan=plan, replies=dict(
             plan_identity=plan['plan_identity'], codrax=[], io=replies))['analysis']
         assert incomplete['io_conversion'][status] == 1
         assert incomplete['io_conversion']['status'] == 'partial'
+        assert incomplete['status'] == outcome['analysis']['status'] == 'succeeded'
+        assert _terminal_status(incomplete, 'trace') == 'completed'
+        assert _terminal_status(incomplete, 'fence-gap') == 'completed'
         assert incomplete['findings'][0]['primary_conclusion'] == finding['primary_conclusion']
+        for prior_status in ('partial', 'failed'):
+            prior = deepcopy(outcome)
+            if prior_status == 'partial':
+                prior['analysis']['sources'].append(dict(source_id='missing', status='failed'))
+            else:
+                for source in prior['analysis']['sources']:
+                    source['status'] = 'failed'
+            retained = tools('apply', prior, plan=plan, replies=dict(
+                plan_identity=plan['plan_identity'], codrax=[], io=replies))['analysis']
+            assert retained['status'] == prior_status
 
 
 def test_repeated_identity_generates_one_conversion_with_all_occurrences(tmp_path):
