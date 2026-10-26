@@ -773,22 +773,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return row?[{root_category_id:id,root_cause:row.title,root_cause_id:row.mechanism,status:row.status}]:[];
     });
   }
-  function targetFrameAnalysis(target, title, evidence, frameKey){
+  function targetFrameAnalysis(target, title, evidence){
     const local=target?.frame_local_observation;
-    const roots=reportFrameRoots(frameKey);
-    if(roots!==null){
-      const saved=analysisResultList(target?.analysis_results||[],"原始帧结论与调查证据",evidence||[],false);
-      const observation=local?.domain==='frame_local_absolute'?analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false):'';
-      return (analysisResultList(roots,`${title} · ${roots.length} 项`,[],false)||'<p class="muted">尚无已确认的具体根因。</p>')
-        +((saved||observation)?`<details class="frame-key-evidence"><summary>查看原始帧结论与调查证据</summary>${saved}${observation}</details>`:'');
-    }
     return local?.domain==='frame_local_absolute'
       ? analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false)
       : analysisResultList(target?.analysis_results||[],title,evidence||[],false);
   }
   function pairedFrameAnalysis(item){
     return `<div class="frame-analysis-columns">
-      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence,item.frame_key)}</section>
+      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence)}</section>
       <section class="frame-analysis-column" aria-label="基线帧分析">${analysisResultList(item.baseline?.analysis_results||[],"基线帧根因",[],false)||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
     </div>`;
   }
@@ -838,7 +831,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
-              +(reportFrameRoots(i.frame_key)!==null?pairedFrameAnalysis(i):'')
             : '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
                 ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'
                 : i.difference_investigation?.status==='no_material_regression'
@@ -849,7 +841,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                       ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下分别展示两帧自身的分析结论。'
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'+pairedFrameAnalysis(i))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
-          : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence,i.frame_key)}
+          : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
