@@ -1,5 +1,12 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-26 单份 HTML 报告发布
+
+默认 HTML 物理文件只生成 `codrax-report.html`，不再生成 `report.html` 硬链接或副本。
+内部产物键与数据库逻辑名称仍为 `report.html`，其路径指向实际文件；公开下载名保持
+`codrax-report.html`，显式自定义文件名保持原样。状态、恢复和结果交付优先查找新名，
+兼容历史旧名文件，不批量改写或删除历史产物。职责和类图依赖不变。
+
 ## 2026-10-26 缩略图重复标记的报告编码
 
 HTML 报告输出可将 `target`／`baseline.evidence_events` 中连续且同来源、线程、

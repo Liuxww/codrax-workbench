@@ -225,12 +225,13 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
         lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
     run=Path(workspace).resolve()/run_id
     execution=Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run
-    artifacts={name:str(execution/name)
-        for name in ('result.json','analysis.json','report.html') if (execution/name).is_file()}
+    from ..output_branding import report_path
+    artifacts={name:str(path) for name in ('result.json','analysis.json','report.html')
+        if (path := report_path(execution) if name=='report.html' else execution/name).is_file()}
     if artifact_base_url:
         from urllib.parse import urlsplit
         if urlsplit(artifact_base_url).scheme not in ('https','http'):raise ValueError('artifact base must be http(s)')
-        artifacts={name:artifact_base_url.rstrip('/')+'/'+run_id+'/'+name for name in artifacts}
+        artifacts={name:artifact_base_url.rstrip('/')+'/'+run_id+'/'+Path(path).name for name,path in artifacts.items()}
     notice={}
     try:notice=json.loads((execution/'input-notice.json').read_text(encoding='utf-8'))
     except (OSError,ValueError):pass

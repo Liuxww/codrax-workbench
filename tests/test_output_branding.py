@@ -19,32 +19,46 @@ def test_offline_report_watermark_is_idempotent_and_preserves_content():
     assert 'rel="icon"' in marked and 'data:image/svg+xml;base64,' in marked
 
 
-def test_branded_filename_republishes_legacy_alias_without_stale_content(tmp_path):
+def test_branded_filename_publishes_only_one_report(tmp_path):
     from perfsage.output_branding import write_report,report_path,public_output_name
     from perfsage.report_recovery import atomic_text
     legacy=tmp_path/'report.html'
     output=write_report(legacy,'first',atomic_text)
     assert output.name=='codrax-report.html' and output.read_text()=='first'
-    assert legacy.read_text()=='first' and legacy.samefile(output)
+    assert not legacy.exists()
     write_report(legacy,'second',atomic_text)
-    assert legacy.read_text()=='second' and legacy.samefile(output)
+    assert output.read_text()=='second' and not legacy.exists()
     assert report_path(tmp_path)==output
     assert public_output_name('report.html')=='codrax-report.html'
     assert public_output_name('result.json')=='result.json'
 
 
-def test_custom_filename_and_unsupported_link_storage(tmp_path,monkeypatch):
-    import os
-    from perfsage.output_branding import write_report
+def test_custom_filename_and_historical_report_lookup(tmp_path):
+    from perfsage.output_branding import write_report,report_path
     from perfsage.report_recovery import atomic_text
-    def unsupported(*args):raise OSError('no hardlinks')
-    monkeypatch.setattr(os,'link',unsupported)
+    legacy=tmp_path/'report.html'
+    legacy.write_text('historical')
+    assert report_path(tmp_path)==legacy
     output=write_report(tmp_path/'report.html','content',atomic_text)
     assert output.name=='codrax-report.html'
-    assert (tmp_path/'report.html').read_text()=='content'
-    assert not list(tmp_path.glob('.report-link-*'))
+    assert legacy.read_text()=='historical'
+    assert report_path(tmp_path)==output
     custom=tmp_path/'review.html'
     assert write_report(custom,'custom',atomic_text)==custom
+
+
+@pytest.mark.parametrize('report_name',['report.html','codrax-report.html'])
+def test_engine_status_resolves_actual_report_file(tmp_path,monkeypatch,report_name):
+    from perfsage.vnext import engine
+    (tmp_path/'import.json').write_text('{"run_id":"test"}',encoding='utf8')
+    (tmp_path/report_name).write_text('report',encoding='utf8')
+    class Catalog:
+        def __init__(self,path):pass
+        def stages(self,run_id):return []
+    monkeypatch.setattr(engine,'Catalog',Catalog)
+    status=engine.run_status(tmp_path)
+    assert status['artifacts']['report.html']==str(tmp_path/report_name)
+    assert len(status['artifacts'])==2
 
 
 def test_svg_watermark_has_its_own_space_and_skips_icons():

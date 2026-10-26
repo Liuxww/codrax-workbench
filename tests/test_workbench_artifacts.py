@@ -101,6 +101,22 @@ def test_direct_online_sandbox_and_download_is_attachment(service):
     assert client.get(url+'/download').status_code==409
 
 
+def test_single_branded_report_publishes_and_downloads(service):
+    from pathlib import Path
+    store,result=registered(service)
+    legacy=Path(result['artifacts']['report.html'])
+    branded=legacy.with_name('codrax-report.html')
+    legacy.rename(branded)
+    result['artifacts']['report.html']=str(branded)
+    publish_job(store,'job',result,attempt=1,outcome_status='completed')
+    _,client,_,_,_=service
+    items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+    reports=[row for row in items if row['media_type']=='text/html']
+    assert len(reports)==1 and reports[0]['name']=='codrax-report.html'
+    assert client.get('/api/workbench/v1/artifacts/'+reports[0]['id']+'/download').status_code==200
+    assert not legacy.exists()
+
+
 def test_saved_scope_requires_matching_registered_observation():
     entry={'path':'one.ftrace'}
     row={'evidence_refs':['one.ftrace'],'source_id':'source','thread_id':42,'start_ns':100,'end_ns':200}

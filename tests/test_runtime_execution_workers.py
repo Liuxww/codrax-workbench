@@ -8,7 +8,8 @@ from perfsage.vnext import window_tasks
 
 
 @pytest.mark.parametrize('kind',['trace','fence-gap','startup-rows','startup-whole'])
-def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkeypatch,kind):
+@pytest.mark.parametrize('report_name',['report.html','codrax-report.html'])
+def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkeypatch,kind,report_name):
     trace=tmp_path/'sample.ftrace';trace.write_text('# synthetic',encoding='utf8')
     from perfsage.vnext.configuration import load_configuration
     workspace=tmp_path/'engine';config=load_configuration();config['workers']=12
@@ -18,7 +19,7 @@ def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkey
     def write(run):
         run.mkdir(parents=True,exist_ok=True)
         for name in ('analysis.json','result.json'):(run/name).write_text('{"status":"completed"}',encoding='utf8')
-        (run/'report.html').write_text('report',encoding='utf8')
+        (run/report_name).write_text('report',encoding='utf8')
     if kind=='trace':
         from perfsage.vnext import engine
         def create(inputs,root,**options):
@@ -28,17 +29,21 @@ def test_all_task_families_use_execution_grant_and_keep_snapshot(tmp_path,monkey
         monkeypatch.setattr(engine,'create_run',create);monkeypatch.setattr(engine,'analyze_run',analyze)
         frozen=tasks.submit_trace_task(workspace,'request',[str(trace)],configuration=config)
     elif kind=='startup-whole':
-        from perfsage.vnext import native_execution as startup
+        from perfsage.vnext import mode_execution as startup
         def execute(inputs,run,**options):seen.append(('startup',options));write(run);return dict(status='completed')
         monkeypatch.setattr(startup,'run_startup_inputs',execute)
         frozen=tasks.submit_startup_task(workspace,'request',[str(trace)],configuration=config)
     else:
-        from perfsage.vnext import native_execution as entry
+        from perfsage.vnext import mode_execution as entry
         def execute(rows,run,**options):seen.append(('windows',options));write(run);return dict(status='completed')
         monkeypatch.setattr(entry,'run_rows',execute)
         frozen=tasks.submit_window_task(workspace,'request',rows,kind='fence-gap' if kind=='fence-gap' else 'startup',configuration=config)
     result=tasks.execute_task(workspace,frozen['run_id'],execution_workers=2,defer_retention=True)
     assert result['status']=='completed'
+    from pathlib import Path
+    assert Path(result['artifacts']['report.html']).name==report_name
+    public=tasks.task_status(workspace,frozen['run_id'],artifact_base_url='https://example.test/reports')
+    assert public['artifacts']['report.html'].endswith('/'+report_name)
     if kind=='trace':
         assert seen[0][1]['runtime_workers']==2 and seen[1][1]['workers']==2
         assert seen[0][1]['analysis_config']==config

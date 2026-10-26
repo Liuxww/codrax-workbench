@@ -1,8 +1,6 @@
 """Shared, offline presentation watermark; never changes analysis payloads."""
 from pathlib import Path
-import os
 import re
-import uuid
 import base64
 
 MARKER = '<meta name="codrax-watermark" content="1">'
@@ -20,10 +18,10 @@ def public_output_name(name):
 
 
 def write_report(path,html,writer):
-    """Publish branded output with a storage-sharing legacy entry.
+    """Publish one branded report; preserve explicit custom filenames.
 
-    Caller supplies its atomic writer/publication guard; explicit custom names
-    are preserved. Compatibility links never point outside the run.
+    Caller supplies its atomic writer/publication guard. Historical reports
+    remain readable through report_path, without generating a legacy alias.
     """
     path=Path(path)
     if path.name!='report.html':
@@ -31,16 +29,6 @@ def write_report(path,html,writer):
         return path
     branded=path.with_name(REPORT_NAME)
     writer(branded,html)
-    temporary=path.with_name('.report-link-'+uuid.uuid4().hex)
-    try:
-        os.link(branded,temporary)
-        os.replace(temporary,path)
-    except OSError:
-        # Mounted storage may not support links. Old readers parse the full
-        # legacy HTML, so a redirect cannot replace this compatibility entry.
-        writer(path,html)
-    finally:
-        if temporary.exists():temporary.unlink()
     return branded
 
 

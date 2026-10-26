@@ -5,6 +5,7 @@ from time import perf_counter
 import logging
 
 from perfsage.result_retention import clean_completed_run
+from perfsage.output_branding import report_path
 from .catalog import Catalog
 from .run_pipeline import AnalysisContext
 from .phase_progress import PhaseProgress
@@ -57,7 +58,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
             append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
             with publication_guard():
-                if not (run/'report.html').is_file():render_run(run)
+                if not report_path(run).is_file():render_run(run)
             return existing
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
     started=perf_counter()
@@ -208,7 +209,8 @@ def run_status(run_dir):
                    analysis_fingerprint=analysis.get('analysis_fingerprint'),
                    reuse_rule=('same source/config/kernel identity reuses native units on explicit resume; completed working facts are reclaimed; failed stages never count as success'
                        if native_mode else 'same content/parser version reuses parse, shallow and deep facts; same observation/constraints/rule digest reuses investigation; failed stages never count as success')),
-        artifacts={name:str(run/name) for name in ('import.json','analysis.json','analysis-frame-explanations.json','reconciliation.json','report.html','events.jsonl') if (run/name).is_file()})
+        artifacts={name:str(path) for name in ('import.json','analysis.json','analysis-frame-explanations.json','reconciliation.json','report.html','events.jsonl')
+                   if (path := report_path(run) if name=='report.html' else run/name).is_file()})
 
 
 def publish_case_receipts(context,receipts,batch_count,*,excluded=()):

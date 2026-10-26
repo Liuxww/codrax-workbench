@@ -39,7 +39,7 @@ def test_large_offline_report_sidecars_materialize_identical_complete_evidence()
     assert html.index('id="codrax-frame-evidence-0"')<html.index('/* Frame-key-bound evidence')
 
 
-def test_atomic_streamed_report_replays_on_storage_without_links(tmp_path,monkeypatch):
+def test_atomic_streamed_report_writes_once_without_legacy_copy(tmp_path):
     from perfsage import output_branding
     from perfsage.vnext.artifact_io import write_text_chunks
     calls=[]
@@ -47,11 +47,10 @@ def test_atomic_streamed_report_replays_on_storage_without_links(tmp_path,monkey
         calls.append(1)
         yield '中文'
         yield '<html>offline</html>'
-    def unavailable(*args): raise OSError('no hardlinks')
-    monkeypatch.setattr(output_branding.os,'link',unavailable)
     path=output_branding.write_report(tmp_path/'report.html',chunks,write_text_chunks)
-    assert path.read_bytes()==(tmp_path/'report.html').read_bytes()
-    assert calls==[1,1]
+    assert path.name=='codrax-report.html' and path.read_text(encoding='utf8')=='中文<html>offline</html>'
+    assert not (tmp_path/'report.html').exists()
+    assert calls==[1]
     before=path.read_bytes()
     def broken():
         yield 'partial'
@@ -126,3 +125,5 @@ def test_render_uses_published_index_without_full_analysis_read(tmp_path,monkeyp
     monkeypatch.setattr(engine,'read_json',read)
     engine.render_run(run)
     assert seen[0]==seen[1]
+    assert not (run/'report.html').exists()
+    assert (run/'codrax-report.html').read_text(encoding='utf8')=='<html>report</html>'

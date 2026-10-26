@@ -4,6 +4,7 @@ from pathlib import Path
 from time import perf_counter
 import hashlib
 from perfsage import native_unit
+from perfsage.output_branding import report_path
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
@@ -119,7 +120,7 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
             if int(metadata.get('analysis_generation',1))==journal['generation']:
                 if not journal.get('receipts'):raise ValueError('native continuation commit journal is incomplete')
                 atomic_json(order_path,dict(order,receipts=journal['receipts']),ensure_ascii=False)
-                if not (run/'report.html').is_file():render_run(run)
+                if not report_path(run).is_file():render_run(run)
                 journal_path.unlink()
                 return read_result(run/'analysis.json')
             if int(metadata.get('analysis_generation',1))!=journal['generation']-1:

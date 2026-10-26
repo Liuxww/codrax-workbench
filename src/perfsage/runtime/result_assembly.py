@@ -81,5 +81,6 @@ def assemble(unit,objects,engine_root,namespace,parents_ref,workers,descriptor_d
     status='completed' if result['status']=='succeeded' else result['status']
     if status not in ('completed','partial'):raise ValueError('unified report did not complete')
     from .analysis_child import deliver_assets
+    from ..output_branding import report_path
     return deliver_assets(objects,request_ref,workspace,run_id,status,
-        {'analysis.json':str(run/'analysis.json'),'report.html':str(run/'report.html')},workers)
+        {'analysis.json':str(run/'analysis.json'),'report.html':str(report_path(run))},workers)
