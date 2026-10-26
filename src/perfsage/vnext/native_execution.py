@@ -413,6 +413,10 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                           selected_history=history,**marker_history)
                 if fragment_plan is not None:part['fragment_plan']=fragment_plan
                 request=_request(part, unit_id, fingerprint, implementation)
+                # Only this pipeline guarantees the final population reduction.
+                # Tools consume complete local verdicts, so retain their path.
+                if not any(context.config.get(key,{}).get('enabled') for key in ('codrax','io_conversion')):
+                    request['defer_frame_explanations']=True
                 assets=[planning_assets[source['source_id']] for source in batch['sources']
                         if source['source_id'] in planning_assets]
                 if len(assets)==len(batch['sources']):request['continuation']=dict(previous=dict(assets=assets))

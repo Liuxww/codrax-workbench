@@ -95,6 +95,9 @@ def append_native_investigation_evidence(existing,finding):
                 except OverflowError:continue
                 if math.isfinite(measured) and measured>=0:return measured
         return None
+    # Frame-level rejected evidence is not evidence for an unrelated root.
+    # Keep it in the finding for inquiry; unresolved rows retain the explanation.
+    if output[0].get('status')=='supported':return output
     primary=dict(output[0]);notes=[]
     for row in evidence:
         note='未准入根因的调查证据：'+row['evidence']

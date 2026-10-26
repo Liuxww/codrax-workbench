@@ -121,6 +121,9 @@ void validate_request(const Value& request){
     text(field(request,"attempt"),"attempt");
     const auto kind=text(field(request,"kind"),"kind");
     if(kind!="trace"&&kind!="fence-gap"&&kind!="startup")throw std::invalid_argument("unsupported native unit kind");
+    const auto& deferred=field(request,"defer_frame_explanations");
+    if(!deferred.null()&&(!std::holds_alternative<bool>(deferred.data)||kind!="trace"))
+        throw std::invalid_argument("invalid deferred frame explanation request");
     const auto& manifest=field(request,"manifest");object(manifest,"manifest");
     object(field(manifest,"config"),"manifest.config");object(field(request,"budget_receipt"),"budget_receipt");
     object(field(request,"continuation"),"continuation");array(field(request,"input_assets"),"input_assets");
@@ -878,9 +881,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         analysis["validation_findings"]=std::move(validation_findings);
         memory.mark("trace_findings_transferred");
         project_business_result(analysis,manifest);
-        project_native_frame_explanations(analysis,manifest,control);
+        if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
+            project_native_frame_explanations(analysis,manifest,control);
         require_trace_fields(analysis);
-        analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
+        // The final explanation projection owns the optimization portfolio.
     }
     // Independent ordinary OH RS population. Run after all original UI work so
     // existing root decisions, query priority and UI statistics stay frozen.

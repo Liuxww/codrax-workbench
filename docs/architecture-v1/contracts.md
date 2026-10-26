@@ -1,5 +1,19 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-26 Trace 补充解释与重复证据
+
+`native-analysis-unit-request/1` 增加可选布尔字段 `defer_frame_explanations`，仅允许
+Trace。缺省／false 保持直接调用的完整单元结果；true 仅由保证最终原生归并、且没有
+Codrax／IO 工具后处理的 Trace 编排使用。它延后单元末尾的补充解释与优化投影，
+不延后事实查询、依赖线程调查、原始根因或预算记录；最终归并仍执行同一 C++ 生产者。
+该字段参与既有请求身份验证，不更改缓存版本、分析指纹或默认回退约定。
+
+最终结果复用 `codrax-result-evidence/1` 的显式列表路径和磁盘证据池，允许池化
+`blocker_ranking`、`segments`，完整读取仍恢复独立可变对象，选择读取和范围遍历保持
+原顺序。原生归并不以删除依赖调查节省开销。已支持首因的详情不拼入未准入的整帧
+等待证据；证据保留在 finding 中供调查，未确认首因仍保留不足证据说明。
+
+
 ## 2026-10-26 启动结论与原始轨道绑定
 
 启动补充调查完成后，`refresh_startup_previews(SourceSet, findings, control)` 复用丢帧的

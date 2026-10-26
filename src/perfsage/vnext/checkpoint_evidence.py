@@ -9,7 +9,8 @@ import hashlib
 import json
 
 VERSION='checkpoint-evidence/1'
-FIELDS=frozenset(('functions','nodes','edges','states','events','records','slices'))
+FIELDS=frozenset(('functions','nodes','edges','states','events','records','slices',
+                  'blocker_ranking','segments'))
 
 
 def _lists(value,path=()):
