@@ -547,29 +547,6 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
                 pieces.push(`<g data-frame-trace-supply-problem="${rank}" pointer-events="none"><title>${esc(detail)}</title><rect x="${x(left)}" y="${barY}" width="${Math.max(.6,x(right)-x(left))}" height="8" rx="2" fill="none" stroke="${color}" stroke-width="2"/><text x="${x(left)+2}" y="${barY+8}" font-size="9" font-weight="700" fill="${color}">${rank}</text></g>`);
               }
             }
-            for(const cap of bands.filter(item=>['限频','提频慢'].includes(item.label))){
-              const capRank=Number(cap.rank||1),stroke=tone(capRank);
-              for(const segment of cap.segments||[]){
-                // Mark only saved cap evidence that overlaps this supply bar.
-                // Keep the two impact estimates separate.
-                const overlaps=[];
-                for(const supply of band.segments||[]){
-                  const left=Math.max(0,segment.start_ms,supply.start_ms),right=Math.min(duration,segment.end_ms,supply.end_ms);
-                  if(right>left)overlaps.push({left,right});
-                }
-                const ranges=[];
-                for(const range of overlaps.sort((a,b)=>a.left-b.left)){
-                  const previous=ranges[ranges.length-1];
-                  if(previous&&range.left<=previous.right)previous.right=Math.max(previous.right,range.right);
-                  else ranges.push({...range});
-                }
-                for(const {left,right} of ranges){
-                  const detail=`${capRank}. ${cap.label} · ${fmt(left+(w.axis_origin_ms||0))}～${fmt(right+(w.axis_origin_ms||0))} ms；${segment.clipped||left!==segment.start_ms||right!==segment.end_ms?'原片段影响估算（已裁切显示）':'片段影响估算'} ${fmt(segment.estimated_impact_ms)} ms；${cap.label}总影响估算 ${fmt(cap.total_impact_ms)} ms；与供给不足估算不可相加`;
-                  const badgeX=x(left)+1;
-                  pieces.push(`<g data-frame-trace-supply-cap="${capRank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${capRank}" x="${x(left)}" y="${barY}" width="${Math.max(.6,x(right)-x(left))}" height="8" rx="2" fill="none" stroke="${stroke}" stroke-width="3"/><g data-frame-trace-cause-badge="${capRank}" pointer-events="none"><rect x="${badgeX}" y="${barY-2}" width="${String(capRank).length*6+5}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${barY+8}" font-size="10" font-weight="700" fill="white">${capRank}</text></g></g>`);
-                }
-              }
-            }
             pieces.push('</g>');y+=30;
           }
         }

@@ -24,18 +24,19 @@ assert.equal((html.match(/data-frame-trace-event=/g)||[]).length,3);
 assert.equal(JSON.stringify(frame),before);
 const foreign=PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...chart,source_id:'B'}}});
 assert(!foreign.includes('data-frame-trace-supply-band='));
-// Saved cap witnesses decorate the supply bar, with the usual cause badge.
+// Saved frequency witnesses stay in the data but do not decorate the thumbnail.
 const capped=structuredClone(chart);
 capped.supply_bands.push({...structuredClone(chart.supply_bands[0]),label:'限频',rank:3,total_impact_ms:.25,
   segments:[{...chart.supply_bands[0].segments[0],start_ms:-1,end_ms:2,estimated_impact_ms:.25}],unknown:[]});
 const capBefore=JSON.stringify(capped);
 const capHtml=PerfSageFrameTraceEvidence.render({trace_evidence:{target:capped}});
 assert.equal((capHtml.match(/data-frame-trace-supply-band=/g)||[]).length,1);
-assert.equal((capHtml.match(/data-frame-trace-supply-cap="3"/g)||[]).length,1);
-assert(capHtml.includes('data-frame-trace-cause-badge="3"'));
-assert(capHtml.includes('3. 限频 · 0.00～1.00 ms'));
-assert(capHtml.includes('原片段影响估算（已裁切显示） 0.25 ms'));
-assert(capHtml.includes('与供给不足估算不可相加'));
+assert(!capHtml.includes('data-frame-trace-supply-cap='));
+assert(!capHtml.includes('data-frame-trace-cause-badge="3"'));
+assert(!capHtml.includes('限频'));
+const stableIds=value=>value.replace(/frame-evidence-\d+/g,'frame-evidence');
+assert.equal(stableIds(capHtml),stableIds(html));
+
 assert.equal(JSON.stringify(capped),capBefore);
 const otherThread=structuredClone(capped);
 otherThread.supply_bands[1].thread_id=20;
@@ -51,8 +52,8 @@ console.log('saved supply bands: millisecond aggregation, scoped identity, toolt
 const ramped=structuredClone(capped);
 ramped.supply_bands[1].label='提频慢';
 const rampHtml=PerfSageFrameTraceEvidence.render({trace_evidence:{target:ramped}});
-assert(rampHtml.includes('3. 提频慢 · 0.00～1.00 ms'));
-assert(rampHtml.includes('data-frame-trace-cause-badge="3"'));
+assert(!rampHtml.includes('提频慢'));
+assert(!rampHtml.includes('data-frame-trace-cause-badge="3"'));
 assert.equal((rampHtml.match(/data-frame-trace-supply-band=/g)||[]).length,1);
 assert(rampHtml.includes('data-frame-trace-supply-problem="1"'));
 assert(rampHtml.includes('1. 供给不足 · 0.00～1.00 ms'));
@@ -61,4 +62,4 @@ observation.supply_bands[0].observation_only=true;
 const observationHtml=PerfSageFrameTraceEvidence.render({trace_evidence:{target:observation}});
 assert(!observationHtml.includes('data-frame-trace-supply-problem='));
 assert(observationHtml.includes('已保存频率证据'));
-assert(observationHtml.includes('data-frame-trace-supply-cap="3"'));
+assert(!observationHtml.includes('data-frame-trace-supply-cap='));
