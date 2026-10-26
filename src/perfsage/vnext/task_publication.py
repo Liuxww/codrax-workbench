@@ -33,8 +33,12 @@ class PublicationGate:
                             import fcntl
                             fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
                         break
-                    except OSError:
-                        if monotonic()>=deadline:raise TimeoutError('task publication lock timed out')
+                    except OSError as exc:
+                        if monotonic()>=deadline:
+                            raise TimeoutError(
+                                f'task publication lock timed out: path={self.path} '
+                                f'timeout_seconds={timeout_seconds}'
+                            ) from exc
                         sleep(.02)
                 self.state.active=True
                 try:yield

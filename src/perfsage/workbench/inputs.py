@@ -74,6 +74,9 @@ def _selection(side, kind):
 
 
 def _disk_error(exc):
+    if isinstance(exc,TimeoutError):
+        return WorkbenchError('input_lock_timeout',503,
+                              message='输入发布锁等待超时，请检查服务日志中的锁路径和原始异常。',retryable=True)
     return WorkbenchError('capacity_exceeded', 507) if exc.errno in (errno.ENOSPC, errno.EDQUOT) else WorkbenchError('input_io_failed')
 
 
@@ -208,11 +211,12 @@ class UploadSink:
             # Downloads have case residency admission and must not queue a
             # service write transaction for every response block. Read checks
             # bound temporary bytes; publication rechecks under the write fence.
-            # Project byte admission is independent of the service SQL writer.
+            # Only direct uploads serialize each block with publication.
+            # Unreserved downloads use read checks and the final locked recheck.
             if self.reserved_size is not None and self.size+len(block)>self.reserved_size:
                 raise WorkbenchError('version_content_changed',409)
             from contextlib import nullcontext
-            with (self._capacity_guard() if self.reserved_size is None else nullcontext()):
+            with (self._capacity_guard() if self.serialize_stream_writes and self.reserved_size is None else nullcontext()):
                 if self.reserved_size is None:
                     with self.store.db() as db:self._check_capacity(db,len(block))
                 self.stream.write(block)
@@ -295,7 +299,8 @@ class UploadSink:
         if self.reserved_size is not None:
             if info.st_size>self.reserved_size:raise WorkbenchError('version_content_changed',409)
             return
-        with self._capacity_guard():
+        from contextlib import nullcontext
+        with (self._capacity_guard() if self.serialize_stream_writes else nullcontext()):
             with self.store.db() as db:self._check_capacity(db)
 
     def accept_external(self,cancelled):

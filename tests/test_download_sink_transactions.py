@@ -11,6 +11,30 @@ from perfsage.workbench.inputs import UploadSink
 from perfsage.workbench.contracts import WorkbenchError
 
 
+@pytest.mark.parametrize('external',[False,True])
+def test_download_transfer_does_not_wait_for_project_publication(environment,monkeypatch,external):
+    from perfsage.vnext.task_publication import PublicationGate
+    store,_=environment
+    sink=UploadSink(store,'project','user','download.sys',serialize_stream_writes=False)
+    workspace=store.root/'upload-capacity'
+    monkeypatch.setattr(sink,'_capacity_guard',
+                        lambda:PublicationGate(workspace,'project').hold(timeout_seconds=0))
+    try:
+        with PublicationGate(workspace,'project').hold():
+            if external:
+                sink.temporary.write_bytes(b'123456')
+                sink.accept_external(lambda:False)
+            else:sink.write(b'123456')
+            assert sink.size==6
+            # Publication still requires the project gate and aborts cleanly.
+            with pytest.raises(WorkbenchError) as raised:sink.finish()
+            assert raised.value.code=='input_lock_timeout'
+        assert not sink.temporary.exists() and not sink.destination.exists()
+        with store.db() as db:
+            assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==0
+    finally:sink.abort()
+
+
 def test_two_200_mib_download_streams_progress_with_service_writer_held(environment,monkeypatch):
     store,_=environment
     original=store.db;writes=[];lock=Lock()

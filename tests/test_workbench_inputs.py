@@ -18,6 +18,34 @@ from perfsage.workbench.inputs import UploadSink, decode_windows, prepare_datase
 TRACE = b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
 
 
+@pytest.mark.parametrize('step',['write','finish'])
+def test_upload_lock_timeout_preserves_cause_and_cleans_unpublished_bytes(environment,monkeypatch,step):
+    from perfsage.vnext.task_publication import PublicationGate
+    store,_=environment
+    sink=UploadSink(store,'project','user','locked.ftrace')
+    if step=='finish':sink.write(TRACE)
+    workspace=store.root/'upload-capacity'
+    holder=PublicationGate(workspace,'project')
+    monkeypatch.setattr(sink,'_capacity_guard',
+                        lambda:PublicationGate(workspace,'project').hold(timeout_seconds=0))
+    with holder.hold():
+        with pytest.raises(WorkbenchError) as raised:
+            sink.write(TRACE) if step=='write' else sink.finish()
+    error=raised.value
+    assert error.code=='input_lock_timeout' and error.status==503 and error.retryable
+    assert isinstance(error.__cause__,TimeoutError)
+    assert str(holder.path) in str(error.__cause__)
+    assert 'timeout_seconds=0' in str(error.__cause__)
+    assert isinstance(error.__cause__.__cause__,OSError)
+    assert not sink.temporary.exists() and not sink.destination.exists()
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==0
+    # Releasing the OS lock allows the next upload to complete.
+    retry=UploadSink(store,'project','user','retry.ftrace')
+    retry.write(TRACE)
+    assert retry.finish()['status']=='accepted'
+
+
 def test_shared_path_references_charge_once_during_upload_and_preparation(environment,tmp_path):
     store,_=environment
     old=UploadSink(store,'project','user','shared.ftrace')
