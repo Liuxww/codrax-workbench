@@ -26,7 +26,7 @@ def test_unresolved_moves_to_visible_details_without_changing_roots_or_impact(im
                for i in range(7)]
     before = deepcopy(causes)
     rows, rank, omitted = finalize_conclusions(causes, impact_order=impact_order, primary_first=primary_first)
-    assert len(rows) == 7 and rank == 0 and omitted == 0
+    assert len(rows) == 5 and rank == 0 and omitted == 2
     assert all(row['root_cause_id'] == 'function_load' for row in rows)
     details = '\n'.join(row.get('evidence_details', '') for row in rows)
     for note in ('Missing scheduler evidence', 'Saved investigation details', 'Other missing evidence'):

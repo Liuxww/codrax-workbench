@@ -13,6 +13,7 @@ import re
 LOG = logging.getLogger(__name__)
 
 SCHEMA = 'root-cause-evidence/1'
+MAX_CASES = 200
 MAX_SAMPLES = 6
 MAX_CHECKS = 12
 MAX_CAUSES = 6
@@ -197,7 +198,7 @@ def frame_evidence_summary(frame):
     row['target'] = {key: target[key] for key in ('frame_display_name', 'vsync_id', 'frame_duration_ms') if key in target}
     row['target']['analysis_results'] = [{key: cause[key] for key in
         ('root_cause', 'root_cause_id', 'evidence', 'status', 'impact_duration_ns') if key in cause}
-        for cause in _rows(target.get('analysis_results'))]
+        for cause in _rows(target.get('analysis_results'))[:MAX_CAUSES]]
     return row
 
 
@@ -240,7 +241,7 @@ def _sample(finding, frame, checks, catalogue):
     display_scope = _scope(finding)
     metric_scope = _dict(_dict(finding.get('metric')).get('scope'))
     causes = []
-    for cause in _rows(target.get('analysis_results')):
+    for cause in _rows(target.get('analysis_results'))[:MAX_CAUSES]:
         cause = _dict(cause)
         causes.append(dict(title=_text(cause.get('root_cause')), evidence=duration_text_ms(_text(cause.get('evidence'))),
             status=_text(cause.get('status')) or 'not_recorded',
@@ -248,7 +249,7 @@ def _sample(finding, frame, checks, catalogue):
             impact_duration_ns=_number(cause.get('impact_duration_ns'))))
     # A sample absent from the frame page still has its saved native hypotheses.
     if not causes:
-        for hypothesis in _rows(finding.get('hypotheses')):
+        for hypothesis in _rows(finding.get('hypotheses'))[:MAX_CAUSES]:
             hypothesis = _dict(hypothesis)
             causes.append(dict(title=_text(hypothesis.get('cause') or hypothesis.get('mechanism')),
                 evidence=duration_text_ms(_text(hypothesis.get('reason'))), mechanism=_text(hypothesis.get('mechanism')),
@@ -272,7 +273,7 @@ def _sample(finding, frame, checks, catalogue):
         operation=_text(frame.get('atom_scene_operation') or display_scope.get('atom_scene_operation')),
         source_id=_text(finding.get('source_id')), execution_id=_text(scope.get('test_case_execution_id')),
         objects=_objects(finding), causes=causes, dependencies=_dependency_contexts(finding),
-        causes_omitted=0,
+        causes_omitted=max(0, len(_rows(target.get('analysis_results')))-MAX_CAUSES),
         checks=checked, checks_omitted=max(0, len(checks)-MAX_CHECKS),
         baseline_matched=_dict(frame.get('baseline_match')).get('matched'),
         comparison_mode=_text(frame.get('conclusion_mode')),
@@ -294,10 +295,10 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
     # Restrict the additional frame index to samples actually shown on this page.
     wanted = set()
     grouped = set()
-    for group in groups:
+    for index, group in enumerate(groups):
         members = list(dict.fromkeys(identity for identity in _rows(_dict(group).get('members')) if identity in findings))
         grouped.update(identity for identity in members if identity in findings)
-        if len(wanted) < MAX_SAMPLE_DETAILS:
+        if index < MAX_CASES:
             wanted.update(identity for identity in members[:MAX_SAMPLES] if identity in findings)
     ungrouped = [identity for identity in findings if identity not in grouped]
     wanted.update(ungrouped[:MAX_SAMPLES])
@@ -305,7 +306,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
     # Keep only these additional frame summaries; no new grouping or selection.
     directory = _dict(result.get('root_cause_categories'))
     if directory.get('schema') == 'native-root-cause-categories/1':
-        for category in _rows(directory.get('categories')):
+        for category in _rows(directory.get('categories'))[:MAX_CASES]:
             members = _rows(_dict(category).get('members'))
             for app in _rows(_dict(category).get('application_distribution')):
                 for position in _rows(_dict(app).get('representative_member_indices'))[:MAX_SAMPLES]:
@@ -384,7 +385,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
 
     from .root_distribution_projection import distributions
     cases = []
-    for group in groups:
+    for group in groups[:MAX_CASES]:
         group = _dict(group)
         members = list(dict.fromkeys(identity for identity in _rows(group.get('members')) if identity in findings))
         description = descriptions.get(group.get('id'), {})
@@ -398,7 +399,7 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
             **distributions(findings[identity] for identity in members)))
     coverage = _dict(result.get('coverage'))
     attribution = _dict(result.get('impact_attribution'))
-    view = dict(schema=SCHEMA, cases=cases, cases_omitted=0,
+    view = dict(schema=SCHEMA, cases=cases, cases_omitted=max(0, len(groups)-MAX_CASES),
         samples={identity: sample(identity) for identity in findings if identity in wanted},
         scope_views={level: list(views.values()) for level, views in scope_views.items()},
         scope_omitted_observations=scope_omitted,
@@ -413,13 +414,12 @@ def project_root_cause_evidence(result, report, *, frame_items=()):
         ungrouped=dict(count=len(ungrouped), sample_ids=ungrouped[:MAX_SAMPLES],
             samples_omitted=max(0, len(ungrouped)-MAX_SAMPLES)))
     from .root_category_projection import project_categories
-    categories = project_categories(result, frames, max_samples=MAX_SAMPLES)
+    categories = project_categories(result, frames, max_cases=MAX_CASES, max_samples=MAX_SAMPLES)
     if categories is not None:
         view['cases'] = categories['cases']
         view['cases_omitted'] = categories['cases_omitted']
         view['samples'].update(categories['samples'])
         view['category_schema'] = categories['schema']
-        view['frame_roots'] = categories['frame_roots']
     return view
 
 
@@ -431,8 +431,6 @@ def attach_to_report(report, result, *, frame_items=()):
     report['root_cause_evidence'] = project_root_cause_evidence(root_result, report, frame_items=frame_items)
     from .report_version_comparison import attach_cases
     report['root_version_comparison']=attach_cases(report['root_cause_evidence'],comparison)
-    from .root_category_projection import attach_overview_roots
-    attach_overview_roots(report)
     from .application_trace_projection import attach as attach_application_trace
     attach_application_trace(report,result)
     from .root_distribution_projection import distributions

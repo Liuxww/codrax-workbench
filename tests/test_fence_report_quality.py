@@ -12,17 +12,18 @@ from perfsage.vnext.native_result_projection import trace_result
 from test_native_parallel_1_sources_scopes import _source,_execute,_config
 
 
-def test_all_conclusions_survive_sort_and_unknowns_merge_without_false_rank():
+def test_final_cap_applies_after_sort_and_unknowns_merge_without_false_rank():
     rows=[dict(root_cause='原因未明确',root_cause_id='unknown',rank=i+1,
                evidence='stage '+str(i)) for i in range(3)]
     rows+=[dict(root_cause='work '+str(i),root_cause_id='function_load',rank=i+4,
                impact_duration_ms=i+1) for i in range(8)]
     before=deepcopy(rows)
     selected,rank,omitted=finalize_conclusions(rows,impact_order=True)
-    assert len(selected)==8 and omitted==0 and rank==0
+    # Unresolved rows are details, so only the three hidden concrete rows count.
+    assert len(selected)==5 and omitted==3 and rank==0
     assert all('stage '+str(i) in selected[0]['evidence_details'] for i in range(3))
-    assert [r['impact_duration_ms'] for r in selected]==list(range(8,0,-1))
-    assert [r['rank'] for r in selected]==list(range(1,9))
+    assert [r['impact_duration_ms'] for r in selected]==[8,7,6,5,4]
+    assert [r['rank'] for r in selected]==[1,2,3,4,5]
     unknown,rank,_=finalize_conclusions(rows[:3])
     assert len(unknown)==1 and rank==1
     assert unknown[0]['unresolved_details']==['stage 0','stage 1','stage 2']
@@ -103,7 +104,7 @@ def test_real_native_wait_evidence_reaches_report(tmp_path,kind):
         assert any(any('dev 8:0 ino ' in obj['file'] for obj in row.get('io_objects') or []) for row in rows)
 
 
-def test_saved_multi_stage_unknowns_and_many_causes_use_one_complete_list(tmp_path,monkeypatch):
+def test_saved_multi_stage_unknowns_and_many_causes_use_one_bounded_list(tmp_path,monkeypatch):
     from test_native_fence_rs_pipeline import harmony_trace,execute
     from perfsage import native_unit
     from perfsage.vnext.window_report import build_fence_window_payload
@@ -125,7 +126,7 @@ def test_saved_multi_stage_unknowns_and_many_causes_use_one_complete_list(tmp_pa
         status='supported',impact_duration_ms=i+1,evidence='saved evidence') for i,identity in enumerate(identities)])
     payload=build_fence_window_payload(dict(analysis,windows=[many],trace_count=1))
     target=payload['frame']['items'][0]['target']
-    assert len(target['analysis_results'])==9
-    assert [r['impact_duration_ms'] for r in target['analysis_results']]==list(range(9,0,-1))
+    assert len(target['analysis_results'])==5
+    assert [r['impact_duration_ms'] for r in target['analysis_results']]==[9,8,7,6,5]
     assert payload['frame']['overview']['target_frame_count']==1
     assert window==before

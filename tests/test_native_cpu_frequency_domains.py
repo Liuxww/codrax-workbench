@@ -196,7 +196,7 @@ def test_deadline_supply_is_retained_in_capped_impact_ranking():
     causes.append(dict(root_cause='supply',root_cause_id='cpu_supply',rank=7,
         impact_duration_ns=1,status='supported',supply_output_rule='threshold_crossing'))
     rows,primary,omitted=finalize_conclusions(causes,impact_order=True)
-    assert len(rows)==7 and omitted==0 and primary==1
+    assert len(rows)==5 and omitted==2 and primary==1
     assert rows[-1]['root_cause_id']=='cpu_supply'
     assert [r['impact_duration_ns'] for r in rows]==sorted([r['impact_duration_ns'] for r in rows],reverse=True)
 

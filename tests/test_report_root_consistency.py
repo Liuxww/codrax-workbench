@@ -1,80 +1,44 @@
-"""Every root view references the same saved native categories and counts."""
+"""Rollback keeps frame-local conclusions separate from native root categories."""
 from copy import deepcopy
 
-from perfsage.vnext.root_category_projection import project_categories, attach_overview_roots
-from perfsage.vnext.root_cause_report import frame_evidence_summary, project_root_cause_evidence
+from perfsage.vnext.report_conclusions import finalize_conclusions
+from perfsage.vnext.root_cause_report import attach_to_report, frame_evidence_summary
 from test_root_category_projection import saved
-from test_window_root_categories import packet
 
 
-def test_more_than_two_hundred_roots_are_not_lost_between_pages():
-    result, frames = saved()
-    finding = result['findings'][0]
-    prototype = result['root_cause_categories']['categories'][0]
-    cause = finding['hypotheses'][0]
-    finding['hypotheses'] = []
-    categories = []
-    for position in range(207):
-        current = deepcopy(cause)
-        current.update(id='cause-'+str(position), signature_key=['function_load', str(position)])
-        finding['hypotheses'].append(current)
-        category = deepcopy(prototype)
-        # Equal titles must not collapse distinct native identities.
-        category.update(id='root-'+str(position), title='Same visible title')
-        category['members'][0]['cause_ref'].update(index=position, id=current['id'],
-            signature_key=current['signature_key'])
-        categories.append(category)
-    result['root_cause_categories']['categories'] = categories
-    before = deepcopy(result)
-    view = project_root_cause_evidence(result, {}, frame_items=frames)
-    assert len(view['cases']) == 207 and view['cases_omitted'] == 0
-    assert view['frame_roots']['obs'] == [case['id'] for case in view['cases']]
-    report = dict(root_cause_evidence=view, overview=dict(version_comparison=dict(target_frame_count=1)))
-    attach_overview_roots(report)
-    assert len(report['overview']['core_issues']) == 207
-    assert [(issue['root_category_id'], issue['affected_frames']) for issue in report['overview']['core_issues']] == [
-        (case['id'], case['member_count']) for case in view['cases']]
-    assert all(view['samples'][case['sample_ids'][0]]['causes'][0]['title'] == cause['cause'] for case in view['cases'])
-    assert result == before
-
-
-def test_window_card_uses_native_window_membership_not_detail_observation_id():
-    result, frames = packet()
-    view = project_categories(result, {}, window_frames=frames)
-    assert view['frame_roots'] == {'window-2': ['native-load', 'native-lock']}
-    result['root_cause_categories']['categories'][0]['members'][0]['cause_ref']['id'] = 'stale'
-    partial = project_categories(result, {}, window_frames=frames)
-    assert partial['frame_roots'] == {'window-2': ['native-lock']}
-    assert partial['cases'][0]['binding_incomplete']
-
-
-def test_frame_summary_keeps_every_saved_conclusion():
+def test_frame_summary_restores_six_cause_sample_limit():
     rows = [dict(root_cause='cause-'+str(index)) for index in range(12)]
     frame = dict(target=dict(analysis_results=rows))
-    assert frame_evidence_summary(frame)['target']['analysis_results'] == rows
+    assert frame_evidence_summary(frame)['target']['analysis_results'] == rows[:6]
+    assert len(frame['target']['analysis_results']) == 12
 
 
-def test_overview_locations_keep_named_operations_without_inventing_an_ordinal():
+def test_frame_conclusions_restore_five_row_limit_and_omitted_count():
+    rows = [dict(root_cause='cause-'+str(index), evidence='saved', status='supported') for index in range(9)]
+    result, _, omitted = finalize_conclusions(rows)
+    assert len(result) == 5 and omitted == 4
+
+
+def test_native_categories_do_not_replace_saved_overview_or_frame_roots():
     result, frames = saved()
-    result['findings'][0]['scope'].update(test_scene_name='case-A', atom_scene_operation='scroll')
-    category = result['root_cause_categories']['categories'][0]
-    category['members'].append(deepcopy(category['members'][0]))
+    overview = dict(version_comparison=dict(target_frame_count=1),
+                    core_issues=[dict(root_cause='OriginalFirst', affected_frames=1)],
+                    root_cause_distribution=[dict(root_cause='OriginalFirst', affected_frames=1)])
+    report = dict(overview=deepcopy(overview))
     before = deepcopy(result)
-    view = project_root_cause_evidence(result, {}, frame_items=frames)
-    report = dict(root_cause_evidence=view, overview=dict(version_comparison=dict(target_frame_count=1)))
-    attach_overview_roots(report)
-    issue = report['overview']['core_issues'][0]
-    assert issue['main_atom_operations'] == [dict(app_name='app-A', test_scene_name='case-A',
-        atom_scene_operation='scroll', affected_frames=1)]
-    assert view['cases'][0]['operation_distribution'] == []
-    assert view['cases'][0]['overview_locations'][0]['operation_index'] is None
+    attach_to_report(report, result, frame_items=frames)
+    assert report['overview'] == overview
+    assert 'frame_roots' not in report['root_cause_evidence']
+    assert [row['title'] for row in report['root_cause_evidence']['cases']] == ['SavedFunction高负载', 'SavedLock等待']
     assert result == before
 
 
-def test_overview_locations_preserve_application_when_case_and_operation_are_missing():
+def test_category_limit_does_not_change_saved_frame_total():
     result, frames = saved()
-    view = project_root_cause_evidence(result, {}, frame_items=frames)
-    report = dict(root_cause_evidence=view, overview=dict(version_comparison=dict(target_frame_count=1)))
-    attach_overview_roots(report)
-    assert report['overview']['core_issues'][0]['main_atom_operations'] == [dict(
-        app_name='app-A', test_scene_name='未提供用例', atom_scene_operation='未提供操作', affected_frames=1)]
+    prototype = result['root_cause_categories']['categories'][0]
+    result['root_cause_categories']['categories'] = [dict(prototype, id='root-'+str(i)) for i in range(207)]
+    report = dict(overview=dict(version_comparison=dict(target_frame_count=1)))
+    attach_to_report(report, result, frame_items=frames)
+    assert len(report['root_cause_evidence']['cases']) == 200
+    assert report['root_cause_evidence']['cases_omitted'] == 7
+    assert report['overview']['version_comparison']['target_frame_count'] == 1

@@ -289,7 +289,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
     setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
     rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.flatMap(x=>reportFrameRoots(x.frame_key)!==null?getFrameRootCauses(x):[x.target?.root_cause,x.target?.displayed_primary_problem?.label,...getFrameRootCauses(x)])),r);
+    setOptions(frr,uniq(rows.flatMap(x=>[x.target?.root_cause,x.target?.displayed_primary_problem?.label,...getFrameRootCauses(x)])),r);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
@@ -543,11 +543,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const seen=new Set();
     // Compare conclusion text only; retain the first row and its original evidence rank.
     const rows=Array.isArray(results)?results.filter(r=>{
-      const key=r.root_category_id||r.root_cause;
-      if(seen.has(key))return false;
-      seen.add(key);
+      if(seen.has(r.root_cause))return false;
+      seen.add(r.root_cause);
       return true;
-    }):[];
+    }).slice(0,5):[];
     if(!rows.length)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     return `<div class="analysis-result-group">
@@ -759,18 +758,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
-  function reportFrameRoots(frameKey){
-    const view=REPORT_DATA.root_cause_evidence;
-    if(!view?.frame_roots||!Object.prototype.hasOwnProperty.call(view.frame_roots,frameKey))return null;
-    if(reportFrameRoots.input!==view){
-      reportFrameRoots.input=view;
-      reportFrameRoots.cases=new Map((view.cases||[]).map(row=>[row.id,row]));
-    }
-    return view.frame_roots[frameKey].flatMap(id=>{
-      const row=reportFrameRoots.cases.get(id);
-      return row?[{root_category_id:id,root_cause:row.title,root_cause_id:row.mechanism,status:row.status}]:[];
-    });
-  }
   function targetFrameAnalysis(target, title, evidence){
     const local=target?.frame_local_observation;
     return local?.domain==='frame_local_absolute'
@@ -864,9 +851,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
-      if(frr.rootCategoryId){
-        if(!(REPORT_DATA.root_cause_evidence?.frame_roots?.[i.frame_key]||[]).includes(frr.rootCategoryId))return false;
-      }else if(frr.value&&frr.overviewFirstConclusionRoot===frr.value){
+      if(frr.value&&frr.overviewFirstConclusionRoot===frr.value){
         const first=i.target?.analysis_results?.[0]?.root_cause||i.target?.displayed_primary_problem?.label;
         if(!first||causeClusterKey(first)!==causeClusterKey(frr.value))return false;
       }else if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
@@ -893,7 +878,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     bindTraceOpenButtons(document);
 
   }
-  [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr){delete frr.overviewFirstConclusionRoot;delete frr.rootCategoryId;}cascadeFrame();renderFrames()}));
+  [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr)delete frr.overviewFirstConclusionRoot;cascadeFrame();renderFrames()}));
   if(frm)frm.addEventListener("change",renderFrames);
   if(frb)frb.addEventListener("change",renderFrames);
   if(frs)frs.addEventListener("input",renderFrames);
@@ -1083,13 +1068,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function getFrameRootCauses(item){
-    const roots=reportFrameRoots(item?.frame_key);
-    if(roots!==null)return roots.map(row=>row.root_cause);
     const problems=(item?.target?.problem_causes||[]).map(x=>x.label).filter(Boolean);
     if(item?.baseline_match?.matched){
-      return [...new Set([...(item.difference_results||[]).map(x=>x.root_cause).filter(Boolean),...problems])];
+      return [...new Set([...(item.difference_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
     }
-    return [...new Set([...(item?.target?.analysis_results||[]).map(x=>x.root_cause).filter(Boolean),...problems])];
+    return [...new Set([...(item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
   }
 
 
@@ -1137,7 +1120,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         // Overview issues describe the whole report, independent of the last
         // frame-page selection. Rebuild all cause choices before drilling down.
         [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
-        if(frr){delete frr.overviewFirstConclusionRoot;delete frr.rootCategoryId;}
+        if(frr)delete frr.overviewFirstConclusionRoot;
         if(frEvidence)frEvidence.checked=false;
         cascadeFrame();
         const frameTab=document.querySelector('[data-page-target="frame"]');
@@ -1148,8 +1131,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           const exists=[...rootSelect.options].some(o=>o.value===root);
           if(exists){
             rootSelect.value=root;
-            if(btn.dataset.rootCategoryId){rootSelect.rootCategoryId=btn.dataset.rootCategoryId;renderFrames();}
-            else if(firstConclusion){rootSelect.overviewFirstConclusionRoot=root;renderFrames();}
+            if(firstConclusion){rootSelect.overviewFirstConclusionRoot=root;renderFrames();}
             else rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
           }else{
             const search=document.getElementById("frSearch");
@@ -1183,7 +1165,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       item?.atom_scene_operation,
       item?.baseline_match?.reason,
       ...(item?.target?.problem_causes||[]).map(x=>x.label),
-      ...getFrameRootCauses(item),
       ...results.flatMap(x=>[x?.root_cause,x?.evidence]),
       ...schedulerNames
     ].filter(Boolean).join(" ").toLowerCase();
@@ -1216,7 +1197,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                 <button type="button" class="core-action-btn core-copy-btn" data-core-index="${globalIndex}">
                   复制问题
                 </button>
-                <button type="button" class="core-action-btn core-drill-btn" data-root-cause="${esc(issue.root_cause || "")}" data-root-category-id="${esc(issue.root_category_id||'')}">
+                <button type="button" class="core-action-btn core-drill-btn" data-root-cause="${esc(issue.root_cause || "")}">
                   查看详细帧
                 </button>
               </div>

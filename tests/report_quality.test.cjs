@@ -8,10 +8,10 @@ vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;'+source.slice(
 const rows=Array.from({length:9},(_,i)=>({root_cause:'cause '+i,evidence:'summary'}));
 rows[0].evidence_details='<script>full investigation</script>';
 const markup=context.analysisResultList(rows,'分析结论',[],false);
-assert.equal((markup.match(/class="analysis-result-item"/g)||[]).length,9);
+assert.equal((markup.match(/class="analysis-result-item"/g)||[]).length,5);
 assert(markup.includes('<summary>完整调查记录</summary>'));
 assert(markup.includes('&lt;script&gt;')&&!markup.includes('<script>'));
-assert(markup.includes('cause 8'));
+assert(!markup.includes('cause 5'));
 const io={io_detail:{file:null},state_hypothesis:{sleep_detail:{root_cause:{io_detail:{
   dev:'8:0',ino_text:'0xffffffffffffffff',count:2,impact_duration_ns:8e6}}}},
   merged_explanations:[{io_detail:{file:'/data/config.db',count:1}}]};
