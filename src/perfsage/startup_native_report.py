@@ -57,7 +57,10 @@ def _cause_cost(finding,verdict,*,title=None,supplementary=False):
     return dict(cause_id=verdict.get('id') or finding['observation_id']+(':'+str(verdict.get('mechanism')) if supplementary else ''),
         title=title or _hypothesis_title(verdict),function_name=name,path=[name],
         thread_id=tid,thread_name='主线程' if tid==observation.get('main_thread_id',observation.get('thread_id'))
-                    else verdict.get('thread_name') or (finding.get('thread_name') if tid==finding.get('thread_id') else None) or str(tid),
+                    else verdict.get('thread_name') or next((t.get('thread_name') for t in
+                        (finding.get('frame_trace_window') or {}).get('tracks',[]) if
+                        str(t.get('thread_id',t.get('thread_key')))==str(tid) and t.get('thread_name')),None)
+                    or (finding.get('thread_name') if tid==finding.get('thread_id') else None) or str(tid),
         state=verdict.get('scheduler_state') or verdict.get('state') or '未确认',
         duration_ms=verdict['impact_duration_ns']/1e6,impact_ms=verdict['impact_duration_ns']/1e6,
         count=detail.get('calls','—'),intervals_us=[[finding['start_ns']/1000,finding['end_ns']/1000]],
@@ -167,18 +170,21 @@ def project(result):
             from .vnext.supply_preview_projection import project_supply_bands
             marked=project_supply_bands(marked,finding,causes)
             if marked.get('supply_bands'):
-                marked=dict(marked,supply_bands=[dict(b,impact_scope='whole_startup') for b in marked['supply_bands']])
+                marked=dict(marked,supply_bands=[dict(b,impact_scope=b.get('impact_scope','whole_startup')) for b in marked['supply_bands']])
             views.append(marked or dict(raw,evidence_events=[],evidence_relations=[]))
         if len(views)>1:raise ValueError('startup report requires a composed native preview')
         view=_response_preview(views[0],observation.get('response_endpoint')) if views else None
         if view is not None:
             # Display profile only: keep native source provenance and select
             # saved conclusion witnesses rather than the whole wake graph.
-            view=dict(view,preview_profile='startup_support_evidence/1',overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
+            fixed=[str(observation.get('main_thread_id',observation.get('thread_id',owned[0].get('thread_id') if owned else '')))]
+            fixed.extend(str(t.get('thread_id',t.get('thread_key'))) for t in view.get('tracks',[]) if
+                t.get('thread_role') in ('render','render_thread') and str(t.get('thread_id',t.get('thread_key'))) not in fixed)
+            view=dict(view,thread_order=list(dict.fromkeys(fixed)),preview_profile='startup_support_evidence/1',overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
                 end_ms=(p['end_us']-start/1000)/1000) for p in stages if not p['causes']],
                 focus_regions=[dict(label=cost['title'],start_ms=(min(a for a,b in cost['intervals_us'])*1000-start)/1e6,
                     end_ms=(max(b for a,b in cost['intervals_us'])*1000-start)/1e6,
-                    duration_ms=cost['duration_ms'],impact_ms=cost['impact_ms'],
+                    duration_ms=cost['duration_ms'],impact_ms=cost['impact_ms'],thread_name=cost['thread_name'],
                     rank=cost['rank'],evidence_binding=cost['evidence_binding'],
                     ranges=[dict(start_ms=(a*1000-start)/1e6,end_ms=(b*1000-start)/1e6) for a,b in cost['intervals_us']],
                     evidence_events=[m for m in view.get('evidence_events',[]) if m.get('label')==cost['title']],

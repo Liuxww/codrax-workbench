@@ -74,7 +74,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       `<text x="180" y="35" font-size="12" fill="#65758b">0.00ms～${fmt(w.duration_ms)}ms</text>`;
     const overview=`<svg style="width:100%;min-width:650px" viewBox="0 0 1140 105" role="img" aria-label="启动全程概览">${phaseRow}<text x="5" y="68" font-size="13">执行流程</text>${bands(w.overview_stages||[],53)}<text x="180" y="98" font-size="11">0 ms</text><text x="1100" y="98" text-anchor="end" font-size="11">${fmt(w.duration_ms)} ms</text></svg>`;
     const initial={start_ms:0,end_ms:w.duration_ms};
-    const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="false" title="${esc(r.label)}${r.evidence_binding==='scope_only'?'；整段估算，未保存逐事件定位，图中仅展示上下文':w.process_phase_model?'；保留原根因整段度量，阶段内仅关联实际调用区间':''}">${esc(causeTitle(r.label))} · ${r.evidence_binding==='scope_only'?'整段估算 ':w.process_phase_model?'整段 ':''}${fmt(r.duration_ms)} ms</button>`).join('');
+    const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="false" title="${esc(r.label)}${r.evidence_binding==='scope_only'?'；整段估算，未保存逐事件定位，图中仅展示上下文':w.process_phase_model?'；保留原根因整段度量，阶段内仅关联实际调用区间':''}">${r.thread_name?esc(r.thread_name)+' · ':''}${esc(causeTitle(r.label))} · ${r.evidence_binding==='scope_only'?'整段估算 ':w.process_phase_model?'整段 ':''}${fmt(r.duration_ms)} ms</button>`).join('');
     const picker=observed.length||(w.overview_stages||[]).length?`<label class="startup-stage-picker">阶段／流程 <select data-startup-stage-picker="${key}" aria-label="选择启动阶段或执行流程"><option value="">查看全部</option>${observed.map((s,i)=>`<option value="phase:${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}${(w.overview_stages||[]).map((s,i)=>`<option value="${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}</select></label><div class="startup-stage-detail" aria-live="polite">点击阶段或流程块查看对应问题；过小的块可通过上方列表选择。</div>`:'';
     return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div>${picker}<div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(startupPhaseView(w,initial,null),'完整启动过程 · 0.00 ～ '+fmt(w.duration_ms)+' ms',true)}</div>${windowView(w,w.preview_profile==='startup_support_evidence/1'?'支撑证据时序（按需展开）':'完整时序（按需展开）',false)}</div>`;
   }
@@ -274,6 +274,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const context=new Set((w.selection_relations||[]).map(String));
     const main=String(w.main_thread_key??'');
     const keepThreads=new Set(main?[main]:[]),needed=new Set(marks);
+    for(const band of w.supply_bands||[])if(band.schema==='saved-supply-band/1'&&
+      String(band.source_id)===String(w.source_id)&&band.segments?.length)keepThreads.add(String(band.thread_id));
     for(const track of w.tracks||[]){
       const name=String(track.raw_thread_name||track.thread_name||'').replace(/ · TID \d+$/,'');
       const scoped=(w.phase_cause_regions||[]).some(region=>region.thread_name&&region.thread_name!=='主线程'&&region.thread_name===name);
@@ -456,14 +458,14 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           supplyDrawn=true;
           for(const band of bands){
             const rank=Number(band.rank||1),color=tone(rank),barY=y+14;
-            pieces.push(`<g data-frame-trace-supply-band="${esc(key)}"><text x="180" y="${y+10}" font-size="11" font-weight="600" fill="${color}">${esc(rank)}. 算力供给 · ${band.impact_scope==='whole_startup'?'整段影响估算':'影响估算'} ${fmt(band.total_impact_ms)} ms</text><text x="1100" y="${y+10}" text-anchor="end" font-size="10" fill="#64748b">颜色越深，供给差距越大 · ${esc(band.aggregation_ms)} ms 聚合</text><rect x="180" y="${barY}" width="920" height="8" rx="2" fill="#f1f4f8"/>`);
+            pieces.push(`<g data-frame-trace-supply-band="${esc(key)}"><text x="180" y="${y+10}" font-size="11" font-weight="600" fill="${color}">${band.label?esc(band.label):esc(rank)+'. 算力供给'} · ${band.impact_scope==='whole_startup'?'整段影响估算':'影响估算'} ${fmt(band.total_impact_ms)} ms</text><text x="1100" y="${y+10}" text-anchor="end" font-size="10" fill="#64748b">颜色越深，供给差距越大 · ${esc(band.aggregation_ms)} ms 聚合</text><rect x="180" y="${barY}" width="920" height="8" rx="2" fill="#f1f4f8"/>`);
             for(const segment of band.segments||[]){
               const ratio=Number(segment.compute_ratio),left=Math.max(0,segment.start_ms),right=Math.min(duration,segment.end_ms);
               if(!Number.isFinite(ratio)||ratio<0||ratio>1||!(right>left))continue;
               const strength=.12+.78*(1-ratio),rgb=[1,3,5].map(i=>Math.round(255+(parseInt(color.slice(i,i+2),16)-255)*strength));
               const frequency=value=>(Number(value)/1e6).toFixed(2)+' GHz';
               const range=segment.min_frequency!==segment.max_frequency?`（范围 ${frequency(segment.min_frequency)}～${frequency(segment.max_frequency)}）`:'';
-              const detail=`${rank}. 供给不足（模型估算） · CPU ${segment.cpu} · ${fmt(left+(w.axis_origin_ms||0))}～${fmt(right+(w.axis_origin_ms||0))} ms；平均频率 ${frequency(segment.frequency)}${range}；参考频率 ${frequency(segment.reference_frequency)}；核簇系数 ${Number(segment.compute_scale).toFixed(4)}；估算供给 ${(ratio*100).toFixed(1)}%；${segment.clipped?'原片段影响估算（已裁切显示）':'片段影响估算'} ${fmt(segment.estimated_impact_ms)} ms；合并 ${segment.samples} 段频点记录`;
+              const detail=`${band.label||rank+'. 供给不足'}（模型估算） · CPU ${segment.cpu} · ${fmt(left+(w.axis_origin_ms||0))}～${fmt(right+(w.axis_origin_ms||0))} ms；平均频率 ${frequency(segment.frequency)}${range}；参考频率 ${frequency(segment.reference_frequency)}；核簇系数 ${Number(segment.compute_scale).toFixed(4)}；估算供给 ${(ratio*100).toFixed(1)}%；${segment.clipped?'原片段影响估算（已裁切显示）':'片段影响估算'} ${fmt(segment.estimated_impact_ms)} ms；合并 ${segment.samples} 段频点记录`;
               pieces.push(`<rect data-frame-trace-supply-segment="${esc(segment.cpu)}" data-frame-trace-detail="${esc(detail)}" x="${x(left)}" y="${barY}" width="${x(right)-x(left)}" height="8" rx="1" fill="rgb(${rgb.join(',')})" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title></rect>`);
             }
             for(const gap of band.unknown||[]){
@@ -540,7 +542,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const focus=actualRange&&(!wakeupChain||fenceContext)?`<rect data-frame-trace-analysis-range="true" x="${x(actualRange.start_ms)}" y="28" width="${(actualRange.end_ms-actualRange.start_ms)/duration*920}" height="${y-28}" fill="#fff1d6" opacity=".6"/>`:'';
     const unavailable=Object.values(w.relation_extraction||{}).includes('unavailable');
     const causes=w.evidence_causes||[];
-    const supplyRanks=new Set((w.supply_bands||[]).filter(band=>band.schema==='saved-supply-band/1'&&
+    const supplyRanks=new Set((w.supply_bands||[]).filter(band=>band.schema==='saved-supply-band/1'&&!band.label&&
       String(band.source_id)===String(w.source_id)&&displayTracks.some(track=>track.kind==='state'&&
         String(track.thread_key)===String(band.thread_id))).map(band=>Number(band.rank)));
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}${supplyRanks.has(Number(item.rank))?' · 模型估算细条':item.range_only?' · \u89c2\u6d4b\u533a\u95f4':item.unlocated?' · \u672a\u5b9a\u4f4d\u539f\u59cb\u4e8b\u4ef6':''}</strong></span>`).join('')

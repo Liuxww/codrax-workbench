@@ -9,6 +9,7 @@ from perfsage.workbench.app import create_app
 from perfsage.workbench.inputs import decode_windows, prepare_dataset
 from perfsage.workbench import worker
 from perfsage.workbench.contracts import WorkbenchError
+from test_workbench_execution import service, create_job, explicit_configuration
 
 
 TEMPLATE = Path(worker.__file__).parent / 'web' / 'codrax-windows-template.xlsx'
@@ -185,6 +186,31 @@ def test_excel_platform_filter_precedes_trace_acquisition(tmp_path,monkeypatch,p
     worker.submit_analysis(Store(),job,request)
     assert [row['test_case_name'] for row in acquired]==[expected]
     assert [row['test_case_name'] for row in submitted]==[expected]
+
+
+@pytest.mark.parametrize('kind', ['fence-gap', 'startup'])
+@pytest.mark.parametrize('platform,case', [('guest', 'music'), ('harmony', 'music_DH')])
+def test_all_excel_windows_filtered_is_failed_with_actionable_error(service, tmp_path, monkeypatch, kind, platform, case):
+    from perfsage.workbench.inputs import UploadSink
+    from perfsage.vnext import window_inputs
+    path = tmp_path / 'excluded.xlsx'
+    filled_template(path, [['https://example.invalid/capture.ftrace', 'demo', 1, 20, case, 'play']])
+    upload = UploadSink(service, 'p', 'u', 'excluded.xlsx', kind='windows')
+    upload.write(path.read_bytes())
+    accepted = upload.finish()
+    prepare_dataset(service, accepted['id'])
+    request = dict(dataset_ids=[accepted['id']], configuration=explicit_configuration(),
+                   kind=kind, frame_platform=platform)
+    job = create_job(service, 'excluded-windows', request)
+    monkeypatch.setattr(window_inputs, 'acquire_traces', lambda *a, **k: pytest.fail('excluded Trace acquired'))
+    monkeypatch.setattr(worker.tasks, 'submit_window_task', lambda *a, **k: pytest.fail('empty task submitted'))
+    worker.execute_job(service, job['id'], 1)
+    with service.db() as db:
+        finished = db.execute('SELECT status,error_code,engine_run_id FROM jobs WHERE id=?', (job['id'],)).fetchone()
+        artifacts = db.execute('SELECT COUNT(*) FROM artifacts WHERE job_id=?', (job['id'],)).fetchone()[0]
+    assert tuple(finished) == ('failed', 'window_selection_empty', None)
+    assert artifacts == 0
+    assert 'window_selection_empty:' in (Path(worker.__file__).parent / 'web' / 'app.js').read_text(encoding='utf-8')
 
 
 @pytest.mark.parametrize('values', [

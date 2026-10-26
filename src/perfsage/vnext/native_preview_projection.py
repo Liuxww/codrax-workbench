@@ -279,11 +279,13 @@ def _saved_cause_calls(source,finding,cause,by_index):
 
 def _saved_wait_events(view,finding,native,source,by_index):
     """Bind a saved wait verdict to its recorded calls/states, never rerun a rule."""
+    if native.get('source_id',source)!=source:return []
     mechanism=native.get('mechanism')
-    tid=(native.get('scope_identity') or {}).get('thread_id',finding.get('thread_id'))
+    scope=native.get('scope_identity') or {}
+    tid=native.get('thread_id',scope.get('thread_id',finding.get('thread_id')))
     if tid is None:return []
-    if mechanism in ('cpu_scheduling_delay','priority_insufficiency'):
-        left=finding.get('start_ns');right=finding.get('end_ns')
+    if mechanism in ('cpu_scheduling_delay','priority_insufficiency','io_blocking'):
+        left=scope.get('start_ns',finding.get('start_ns'));right=scope.get('end_ns',finding.get('end_ns'))
         if type(left) is not int or type(right) is not int or right<=left:return []
         matches=[];counts={}
         for track in view.get('tracks') or []:
@@ -291,7 +293,8 @@ def _saved_wait_events(view,finding,native,source,by_index):
             for event in track.get('events') or []:
                 sid=str(event.get('source_id') or track.get('source_id') or source)
                 if sid!=source or str(event.get('thread_id',tid))!=str(tid):continue
-                if str(event.get('name') or '').lower()!='runnable':continue
+                state='io' if mechanism=='io_blocking' else 'runnable'
+                if str(event.get('name') or '').lower()!=state:continue
                 a=max(event['start_ms'],(left-view['start_ns'])/1e6)
                 b=min(event['end_ms'],(right-view['start_ns'])/1e6)
                 if b<=a:continue

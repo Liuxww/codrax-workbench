@@ -159,3 +159,51 @@ def test_startup_supply_reuses_saved_frame_bands_and_rebases_the_process_axis():
     assert result==before
     finding['native_frame_work_facts']={}
     assert not project(result)['startups'][0]['trace_view'].get('supply_bands')
+
+
+def test_guest_startup_keeps_main_and_render_first_with_native_blocker_membership():
+    result=saved_result();finding=result['findings'][0]
+    result['startups'][0]['startup_platform']='guest'
+    facts=finding['frame_trace_window'];facts['source_id']='s'
+    facts['preview_selection']=dict(schema='native-preview-selection/1',authoritative=True,source_id='s',
+        fixed_thread_ids=[7,20],causal_thread_ids=[30],relation_ids=[])
+    facts['tracks']=[dict(thread_key=str(tid),thread_id=tid,thread_name=name,thread_role=role,kind='state',
+        events=[dict(id=f'state:{tid}',name='running',start_ns=1_000_000_000,end_ns=1_200_000_000,duration_ns=200_000_000)])
+        for tid,name,role in [(30,'blocker','dependency'),(20,'RenderThread','render'),(7,'main','main')]]
+    view=project(result)['startups'][0]['trace_view']
+    assert view['thread_order']==['7','20']
+    assert view['preview_selection']['causal_thread_ids']==[30]
+    assert {t['thread_id'] for t in view['tracks']}=={7,20,30}
+
+
+
+def test_startup_io_verdict_pins_original_wait_before_context_sampling(tmp_path):
+    import hashlib,re
+    text=STARTUP_TRACE.read_text(encoding='utf8')
+    rows=text.splitlines()
+    def emit(stamp,body):
+        rows.append(f'com.example.app-100 ( 100) [000] .... {stamp:.9f}: '+body)
+    emit(1.96,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120')
+    for i in range(400):
+        a=1.972+i*.00004
+        emit(a,'sched_switch: prev_pid=100 prev_prio=120 prev_state=R ==> next_pid=0 next_prio=120')
+        emit(a+.00002,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120')
+    for i in range(200):
+        a=1.9901+i*.00014
+        emit(a,'sched_switch: prev_pid=100 prev_prio=120 prev_state=D ==> next_pid=0 next_prio=120')
+        emit(a+.000001,'sched_blocked_reason: pid=100 io_wait=1 caller=io_schedule')
+        rows.append(f'worker-200 ( 200) [001] .... {a+.00012:.9f}: sched_wakeup: pid=100 prio=120 success=1 target_cpu=0')
+        emit(a+.00013,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120')
+    emit(2.045,'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
+    rows.sort(key=lambda s:float(re.search(r' (\d+\.\d+): ',s).group(1)))
+    path=tmp_path/'startup-io.ftrace';path.write_text('\n'.join(rows)+'\n',encoding='utf8')
+    outcome=_execute(tmp_path,[_source('s',path,sha256=hashlib.sha256(path.read_bytes()).hexdigest())],kind='startup')
+    finding=next(f for f in outcome['analysis']['startup_calculations']['findings'] if f['thread_id']==100)
+    assert any(h.get('mechanism')=='io_blocking' and h.get('status')=='supported' for h in finding['hypotheses']), (
+        finding['states_ns'],[(h.get('mechanism'),h.get('status')) for h in finding['hypotheses']])
+    chart=finding['frame_trace_window']
+    track=next(t for t in chart['tracks'] if t['thread_id']==100 and t['kind']=='state')
+    assert len(track['events'])<=380
+    spans=[e for e in track['events'] if e['name'].lower()=='io']
+    assert len(spans)==200
+    assert sum(e['end_ns']-e['start_ns'] for e in spans)/1e6==pytest.approx(24)

@@ -150,3 +150,20 @@ def test_submission_identity_scope_and_half_open_range(change):
     if change=='row_id':producer['source_row_id']=8
     marked=mark_raw_preview(chart,finding,{},[cause])
     assert not marked.get('evidence_events') and marked['evidence_causes'][0]['unlocated']
+def test_io_verdict_marks_only_recorded_io_states_in_its_own_scope():
+    chart=dict(schema='native-frame-trace-window/1',source_id='A',start_ns=0,end_ns=100_000_000,
+        duration_ms=100,tracks=[])
+    for tid,source in [(10,'A'),(20,'A'),(10,'B')]:
+        chart['tracks'].append(dict(kind='state',thread_key=str(tid),thread_id=tid,source_id=source,
+            events=[dict(id=f'{source}:{tid}:{i}',name=name,start_ms=a,end_ms=b)
+                    for i,(name,a,b) in enumerate([('Io',5,25),('D',25,35),('Running',35,50),('Io',90,110)])]))
+    finding=dict(source_id='A',thread_id=20,start_ns=0,end_ns=100_000_000)
+    verdict=dict(mechanism='io_blocking',scheduler_state='io',thread_id=10,
+        scope_identity=dict(thread_id=10,start_ns=10_000_000,end_ns=95_000_000))
+    marked=mark_raw_preview(chart,finding,{},[dict(rank=2,root_cause='IO',state_hypothesis=verdict)])
+    assert [(m['id'],m['ranges']) for m in marked['evidence_events']]==[
+        ('A:10:0',[dict(start_ms=10,end_ms=25)]),('A:10:3',[dict(start_ms=90,end_ms=95)])]
+    assert not marked['evidence_causes'][0].get('unlocated')
+    foreign=mark_raw_preview(chart,finding,{},[dict(rank=2,root_cause='IO',
+        state_hypothesis=dict(verdict,source_id='B'))])
+    assert not foreign.get('evidence_events')

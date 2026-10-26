@@ -616,6 +616,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         if(request.at("kind").text()=="trace")return;
         Value scoped=Value::object();scoped["findings"]=std::move(investigation.findings);
         project_native_frame_explanations(scoped,manifest,control);
+        if(request.at("kind").text()=="startup")
+            refresh_startup_previews(sources,scoped["findings"],control);
         investigation.findings=std::move(scoped["findings"]);
     };
     PopulationOutput population;

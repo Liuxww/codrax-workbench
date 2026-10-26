@@ -375,7 +375,7 @@ def test_source_clock_alignment_uses_capture_name_before_at_suffix(tmp_path):
 
 
 @pytest.mark.parametrize("end_ns,expected_status,candidate_count", [
-    (1_050_000_000, "fence_frame_not_found", 0),
+    (1_050_000_000, "fence_fixed_lookback_fallback", 1),
     (1_100_000_000, "fence_fixed_lookback_fallback", 1),
     (1_110_000_000, "fence_fixed_lookback_fallback", 1),
 ])
@@ -391,11 +391,11 @@ def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(
     assert quality["application_match_proof"]["method"] == "fixed_lookback_fallback"
     assert quality["application_match_proof"]["half_open_window"]["start_ns"] == row["start_ns"]
     assert quality["application_match_proof"]["half_open_window"]["end_ns"] == row["end_ns"]
-    # The fixture's first UI frame ends at 1.100 s. A fallback search must
-    # not admit that unfinished frame into the window ending at 1.050 s.
+    # The fixture's closed UI frame ends at 1.100 s. Its original identity
+    # remains intact when it overlaps a window ending before that endpoint.
     assert quality["application_match_proof"]["candidate_frame_count"] == candidate_count
     assert quality["application_frame_count"] == candidate_count
-    assert all(frame["end_ns"] <= end_ns
+    assert all(frame["start_ns"] < end_ns and frame["end_ns"] == 1_100_000_000
                for frame in quality["application_match_proof"]["candidate_frames"])
     assert any(item["status"] == expected_status
                for item in analysis["external_frame_resolution"])

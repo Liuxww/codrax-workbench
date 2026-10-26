@@ -57,6 +57,17 @@ assert(html.includes('data-frame-trace-cause-rank="2"'));
 assert(html.includes('data-frame-trace-cause-badge="2"'));
 assert(html.includes('data-frame-trace-evidence-range="call"'));
 assert(!html.includes('data-startup-phase-cause='));
+const related={...w,source_id:'A',thread_order:['7','20'],
+  tracks:[state('30','blocking-worker'),state('20','RenderThread'),state('7','main-thread')],
+  evidence_events:[],selection_events:[],relations:[],evidence_relations:[],
+  supply_bands:[{schema:'saved-supply-band/1',source_id:'A',thread_id:30,label:'阻塞链供给不足',
+    segments:[{start_ms:0,end_ms:1}]}]};
+assert.deepEqual(api.conclusionFocus(related).tracks.map(t=>t.thread_key),['30','7']);
+related.preview_selection={schema:'native-preview-selection/1',authoritative:true,source_id:'A',
+  fixed_thread_ids:[7,20],causal_thread_ids:[30],relation_ids:[]};
+html=api.render({trace_evidence:{startup:true,target:related}});
+assert(html.indexOf('main-thread')<html.indexOf('RenderThread'));
+assert(html.indexOf('RenderThread')<html.indexOf('blocking-worker'));
 const legacyStyle={...eventStyle,preview_profile:undefined,evidence_events:[]};
 html=api.render({trace_evidence:{startup:true,target:legacyStyle}});
 assert(html.includes('data-frame-trace-evidence-range="call"'));

@@ -69,3 +69,53 @@ def test_clipped_chart_does_not_shift_supply_to_wrong_time():
     assert len(band['segments'])==1
     assert band['segments'][0]['start_ms']==0 and band['segments'][0]['end_ms']==.5
     assert band['segments'][0]['frequency']==400000
+
+
+def test_other_thread_cause_cannot_label_main_thread_supply():
+    chart,finding,causes=sample()
+    causes[0]['state_hypothesis']=dict(thread_id=20)
+    assert project_supply_bands(chart,finding,causes) is chart
+
+
+def test_joint_verdict_thread_overrides_owning_main_scope_identity():
+    chart,finding,causes=sample()
+    causes[0]['state_hypothesis']=dict(thread_id=20,scope_identity=dict(thread_id=10))
+    assert project_supply_bands(chart,finding,causes) is chart
+
+
+def test_foreign_saved_supply_cause_cannot_bind_same_numbered_thread():
+    chart,finding,causes=sample()
+    causes[0]['state_hypothesis']=dict(thread_id=10,source_id='B')
+    assert project_supply_bands(chart,finding,causes) is chart
+
+
+def test_main_render_and_confirmed_blocker_use_their_saved_frequency_witnesses():
+    chart,finding,causes=sample()
+    component=deepcopy(finding);component['thread_id']=20
+    finding['frame_components']=[dict(thread_id=20,finding=component)]
+    causes.append(dict(causes[0],thread_id=20,rank=2,impact_duration_ns=500_000))
+    root=dict(mechanism='cpu_supply',status='supported',impact_duration_ns=250_000)
+    blocker=dict(thread_id=30,start_ns=0,end_ns=5_000_000,primary_conclusion=root,
+        resource_context=deepcopy(finding['native_frame_work_facts']['resource_context']))
+    finding['sleep_investigation']=dict(blocker_ranking=[dict(thread_id=30,contribution_ns=4_000_000,result=blocker),
+        dict(thread_id=40,contribution_ns=0,result=dict(blocker,thread_id=40)),
+        dict(thread_id=50,contribution_ns=4_000_000,result=dict(blocker,thread_id=50,primary_conclusion=dict(root,status='insufficient')))])
+    before=deepcopy((chart,finding,causes))
+    bands=project_supply_bands(chart,finding,causes)['supply_bands']
+    assert [(b['thread_id'],b['total_impact_ms']) for b in bands]==[(10,1.24),(20,.5),(30,.25)]
+    assert bands[-1]['impact_scope']=='dependency'
+    assert (chart,finding,causes)==before
+
+
+def test_saved_frequency_cap_is_marked_separately_from_render_supply():
+    chart,finding,causes=sample()
+    row=dict(start_ns=0,end_ns=1_000_000,cpu=0,frequency=1_000_000,reference_frequency=2_000_000,
+        compute_scale=.5,compute_ratio=.25,saved_ns=250_000)
+    finding['native_frame_explanations']=[dict(root_cause_id='resource_frequency_cap',status='supported',
+        thread_id=10,rank=3,investigation_detail=dict(saved_ns=250_000,intervals=[row]))]
+    bands=project_supply_bands(chart,finding,causes)['supply_bands']
+    assert len(bands)==2
+    cap=bands[-1]
+    assert cap['label']=='限频' and cap['thread_id']==10 and cap['total_impact_ms']==.25
+    assert cap['segments'][0]['estimated_impact_ms']==pytest.approx(.25)
+    assert cap['unknown']==[]

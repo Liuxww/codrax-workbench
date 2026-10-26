@@ -393,7 +393,9 @@ def submit_analysis(store,job,request,*,planned_sources=None):
                 raise WorkbenchError('window_trace_not_found') from None
             for index,row in zip(unresolved,acquired):
                 rows[index]=dict({key:value for key,value in row.items() if key not in ('download_cache_hit','local_trace')},trace=row['local_trace'])
-    if not rows and has_platform_case_filter(request):return dict(status='completed',run_id=None)
+    if not rows and has_platform_case_filter(request):
+        raise WorkbenchError('window_selection_empty',409,
+            message='时间窗经平台和用例筛选后为空，请检查所选平台与 Excel 用例名；安卓普通应用仅保留名称含 _DH 的用例，鸿蒙应用排除这些用例。')
     return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
 
 

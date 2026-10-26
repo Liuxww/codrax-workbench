@@ -6,15 +6,20 @@ def _finite(value):
     return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
 
 
-def project_supply_bands(chart,finding,causes):
+def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,dependency=False):
     if not isinstance(chart,dict):return chart
+    def same_thread(row):
+        native=row.get('state_hypothesis') or row
+        scope=native.get('scope_identity') or {}
+        if native.get('source_id',row.get('source_id',finding.get('source_id')))!=finding.get('source_id'):return False
+        return native.get('thread_id',scope.get('thread_id',row.get('thread_id',finding.get('thread_id'))))==finding.get('thread_id')
     cause=next((row for row in causes if row.get('root_cause_id')=='cpu_supply' and
-        row.get('status','supported')=='supported'),None)
+        row.get('status','supported')=='supported' and same_thread(row)),None)
     if cause is None:return chart
     source=finding.get('source_id');tid=finding.get('thread_id')
     if not source or chart.get('source_id')!=source or type(tid) is not int:return chart
     facts=finding.get('native_frame_work_facts') or {}
-    supply=(facts.get('resource_context') or {}).get('frequency_supply') or {}
+    supply=supply if supply is not None else (facts.get('resource_context') or {}).get('frequency_supply') or {}
     if supply.get('schema')!='cpu-frequency-supply/1':return chart
     start=chart.get('start_ns');duration=chart.get('duration_ms')
     if type(start) is not int or not _finite(duration) or duration<=0:return chart
@@ -83,6 +88,62 @@ def project_supply_bands(chart,finding,causes):
     band=dict(schema='saved-supply-band/1',source_id=source,thread_id=tid,rank=cause.get('rank',1),
         total_impact_ms=impact/1e6,aggregation_ms=quantum/1e6,original_segments=len(intervals),
         segments=segments,unknown=[dict(start_ms=(a-start)/1e6,end_ms=(b-start)/1e6) for a,b in unknown])
+    if label:band['label']=label
+    if label=='限频':band['unknown']=[]
+    if dependency:band['impact_scope']='dependency'
     previous_bands=[row for row in chart.get('supply_bands') or []
-        if (row.get('source_id'),row.get('thread_id'))!=(source,tid)]
+        if (row.get('source_id'),row.get('thread_id'),row.get('label'))!=(source,tid,label)]
     return dict(chart,supply_bands=previous_bands+[band])
+
+
+def project_supply_bands(chart,finding,causes):
+    """Keep saved main/render/blocker estimates on their own original tracks.
+
+    This only adapts saved verdicts and frequency witnesses for display. It
+    neither admits a new root nor adds estimates across dependency threads.
+    """
+    # Bind legacy unscoped causes before visiting component threads, so a
+    # render track cannot inherit the main thread's saved impact estimate.
+    if isinstance(chart,dict):
+        causes=[dict(row,thread_id=row.get('thread_id',finding.get('thread_id'))) for row in causes]
+    result=_project_thread_supply_band(chart,finding,causes)
+    if not isinstance(chart,dict) or not finding.get('source_id'):return result
+    source=finding['source_id']
+    for component in finding.get('frame_components') or []:
+        saved=component.get('finding') or {}
+        if saved.get('source_id')==source:
+            result=project_supply_bands(result,saved,causes)
+    for explanation in finding.get('native_frame_explanations') or []:
+        if (explanation.get('root_cause_id')!='resource_frequency_cap' or
+                explanation.get('status')!='supported' or
+                explanation.get('thread_id')!=finding.get('thread_id')):continue
+        detail=explanation.get('investigation_detail') or {}
+        intervals=[]
+        for row in detail.get('intervals') or []:
+            a=row.get('start_ns');b=row.get('end_ns');saved=row.get('saved_ns')
+            if type(a) is not int or type(b) is not int or b<=a or not _finite(saved) or not 0<=saved<=b-a:continue
+            # A display ratio of the native saved contribution, not a new
+            # counterfactual model or a re-evaluation of the frequency limit.
+            intervals.append(dict(row,compute_ratio=1-saved/(b-a)))
+        amount=detail.get('saved_ns')
+        if not _finite(amount):continue
+        cause=dict(root_cause_id='cpu_supply',thread_id=finding['thread_id'],
+            impact_duration_ns=amount,rank=explanation.get('rank',1))
+        result=_project_thread_supply_band(result,finding,[cause],
+            supply=dict(schema='cpu-frequency-supply/1',intervals=intervals),label='限频')
+    for blocker in (finding.get('sleep_investigation') or {}).get('blocker_ranking') or []:
+        saved=blocker.get('result') or {}
+        root=next((h for h in [saved.get('primary_conclusion') or {}]+list(saved.get('hypotheses') or [])
+            if h.get('mechanism')=='cpu_supply' and h.get('status')=='supported'),{})
+        tid=blocker.get('thread_id')
+        selection=chart.get('preview_selection') or {}
+        if selection.get('authoritative') is True and tid not in (
+                (selection.get('fixed_thread_ids') or [])+(selection.get('causal_thread_ids') or [])):continue
+        if (root.get('mechanism')!='cpu_supply' or root.get('status')!='supported' or
+                not blocker.get('contribution_ns',0)>0 or type(tid) is not int or
+                saved.get('thread_id',tid)!=tid or saved.get('source_id',source)!=source):continue
+        scoped=dict(saved,source_id=source,thread_id=tid,
+            native_frame_work_facts=dict(resource_context=saved.get('resource_context') or {}))
+        cause=dict(root,root_cause_id='cpu_supply',thread_id=tid)
+        result=_project_thread_supply_band(result,scoped,[cause],label='阻塞链供给不足',dependency=True)
+    return result

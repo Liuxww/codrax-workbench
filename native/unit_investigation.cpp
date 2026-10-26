@@ -1419,7 +1419,7 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
         const std::set<PreviewCauseBinding>* component_bindings=nullptr) {
     Array selected;std::set<std::tuple<I,I,I,I>> seen_edges;
     bool truncated=false;std::set<std::tuple<const Value*,I,I>> missing_paths;
-    struct Selection {const Value *conclusion,*investigation;I tid;};
+    struct Selection {const Value *conclusion,*investigation;I tid;I blocker=-1,start=-1,end=-1;};
     std::vector<Selection> work;
     const auto publish=[&](const Value& owner,I fallback,bool component=false) {
         const I tid=value_int(member(owner,"thread_id"),fallback);
@@ -1434,6 +1434,20 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
         for(const auto& row:value_array(member(owner,"hypotheses")))
             if(value_int(member(row,"thread_id"),tid)==tid&&value_text(member(row,"status"))=="supported"&&
                     !value_bool(member(row,"excluded_by_constraint"))&&admitted(row))work.push_back({&row,&record,tid});
+        // Startup's saved supplementary chain is already published evidence.
+        // Reuse the same original wake-path selector as frame conclusions;
+        // do not expand the preview to every investigated candidate blocker.
+        if(value_text(member(finding,"analysis_purpose"))=="startup")
+            for(const auto* field:{"native_frame_explanations","native_frame_explanation_evidence"})
+                for(const auto& explanation:value_array(member(owner,field)))
+                    for(const auto& chain:value_array(member(explanation,"blocking_chain"))) {
+                        const auto& root=member(chain,"root_cause");
+                        const I blocker=value_int(member(chain,"thread_id"),-1);
+                        const I start=value_int(member(chain,"wait_start_ns"),-1),end=value_int(member(chain,"wait_end_ns"),-1);
+                        if(blocker>0&&blocker!=tid&&start>=0&&end>start&&
+                                value_text(member(chain,"relation"))=="scoped_wakeup_dependency_contribution")
+                            work.push_back({&root,&record,tid,blocker,start,end});
+                    }
     };
     publish(finding,root_tid);
     // Only exact cause bindings admitted into the outer final decision set
@@ -1441,14 +1455,14 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
     for(const auto* field:{"frame_components","aosp_frame_context_components"})
         for(const auto& component:value_array(member(finding,field)))
             publish(member(component,"finding"),value_int(member(component,"thread_id"),root_tid),true);
-    std::set<std::tuple<const Value*,const Value*,I>> visited;
+    std::set<std::tuple<const Value*,const Value*,I,I,I,I>> visited;
     for(std::size_t cursor=0;cursor<work.size();++cursor) {
         check_cancel(control);const auto item=work[cursor];
-        if(!visited.emplace(item.conclusion,item.investigation,item.tid).second)continue;
+        if(!visited.emplace(item.conclusion,item.investigation,item.tid,item.blocker,item.start,item.end).second)continue;
         const auto mechanism=value_text(member(*item.conclusion,"mechanism"));
-        if(mechanism!="sleep_dependency"&&mechanism!="synchronous_wait")continue;
+        if(item.blocker<0&&mechanism!="sleep_dependency"&&mechanism!="synchronous_wait")continue;
         const auto& detail=member(*item.conclusion,"sleep_detail");
-        const I blocker=value_int(member(detail,"blocker_thread_id"),-1);
+        const I blocker=item.blocker>0?item.blocker:value_int(member(detail,"blocker_thread_id"),-1);
         if(item.tid<=0||blocker<=0||blocker==item.tid)continue;
         const Value* contribution=&member(*item.investigation,"top_blocker");
         if(value_int(member(*contribution,"thread_id"),-1)!=blocker) {
@@ -1463,6 +1477,7 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
         for(const auto& segment:value_array(member(*item.investigation,"segments"))) {
             check_cancel(control);
             const I start=value_int(member(segment,"start_ns"),-1),end=value_int(member(segment,"end_ns"),-1);
+            if(item.start>=0&&(start>=item.end||end<=item.start))continue;
             if(!std::any_of(spans.begin(),spans.end(),[&](const Value& span){
                 return value_int(member(span,"start_ns"),-2)==start&&value_int(member(span,"end_ns"),-2)==end&&
                     value_int(member(span,"contribution_ns"),0)>0;
@@ -1620,7 +1635,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& participants,
         const Value& dependency_graph,const ControlView& control,
         std::size_t visible_thread_limit=std::numeric_limits<std::size_t>::max(),
-        const WindowPreviewSeeds* content_seeds=nullptr,const std::string& source_id={}) {
+        const WindowPreviewSeeds* content_seeds=nullptr,const std::string& source_id={},
+        const Value* conclusions=nullptr) {
     Array tracks,relations,content_marks;I observed=0,emitted=0,relation_count=0,unavailable_relations=0;
     bool truncated=false,coverage_complete=true;std::set<I> visible,base_threads;
     std::set<std::string> seen_relations;
@@ -1719,8 +1735,22 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 }
             }
         }
-        const auto count=std::min<std::size_t>(180,all_states.size());
-        for(std::size_t index=0;index<count&&selected.size()<180;++index)
+        // A supported IO verdict must retain its original IO intervals before
+        // sampling ordinary context. Otherwise a long wait can disappear from
+        // the thumbnail while its full measured contribution remains visible.
+        bool pin_io=false;
+        if(conclusions)for(const auto& cause:value_array(member(*conclusions,"hypotheses")))
+            pin_io|=value_text(member(cause,"mechanism"))=="io_blocking"&&
+                value_text(member(cause,"status"))=="supported"&&
+                value_int(member(cause,"thread_id"),scope.tid)==tid;
+        std::size_t io_pinned=0;
+        if(pin_io)for(std::size_t index=0;index<all_states.size();++index) {
+            if((index&4095u)==0u)check_cancel(control);
+            if(value_text(member(all_states[index],"state"))!="io")continue;
+            if(selected.size()<1024){if(selected.insert(index).second)++io_pinned;}else truncated=true;
+        }
+        const auto count=std::min<std::size_t>(std::min<std::size_t>(1024,180+io_pinned),all_states.size());
+        for(std::size_t index=0;index<std::min<std::size_t>(180,all_states.size())&&selected.size()<count;++index)
             selected.insert(all_states.size()<=180?index:index*(all_states.size()-1)/179);
         for(std::size_t index=0;index<all_states.size()&&selected.size()<count;++index)selected.insert(index);
         Array states;
@@ -2492,6 +2522,78 @@ Value fence_contribution_receipts(const ScopePlan& plan,const InvestigationResul
             {"reason",complete?"all_scope_checks_covered":"missing_gap_or_incomplete_scope_checks"}});
     }
     return output;
+}
+
+void refresh_startup_previews(const SourceSet& sources,Value& findings,const ControlView& control) {
+    for(auto& finding:findings.items()) {
+        check_cancel(control);
+        if(value_text(member(finding,"analysis_purpose"))!="startup")continue;
+        const auto source_id=value_text(member(finding,"source_id"));
+        const auto source=std::find_if(sources.entries.begin(),sources.entries.end(),[&](const SourceEntry& row){
+            return value_text(member(row.descriptor,"source_id"))==source_id;
+        });
+        if(source==sources.entries.end()||!source->store)continue;
+        auto& preview=finding["frame_trace_window"];
+        if(value_text(member(preview,"schema"))!="native-frame-preview-facts/1")continue;
+        ScopeDescriptor scope;scope.tid=value_int(member(finding,"thread_id"),-1);
+        scope.start_ns=value_int(member(preview,"start_ns"),-1);scope.end_ns=value_int(member(preview,"end_ns"),-1);
+        if(scope.tid<=0||scope.start_ns<0||scope.end_ns<=scope.start_ns)continue;
+        const auto graph=conclusion_preview_graph(finding,scope.tid,control);
+        if(value_array(member(graph,"edges")).empty())continue;
+        const auto extra=frame_preview(*source->store,scope,Array{}, {},graph,control,
+            std::numeric_limits<std::size_t>::max(),nullptr,source_id);
+        std::set<I> existing_threads;
+        for(const auto& track:value_array(member(preview,"tracks")))
+            existing_threads.insert(value_int(member(track,"thread_id"),-1));
+        for(const auto& track:value_array(member(extra,"tracks")))
+            if(!existing_threads.count(value_int(member(track,"thread_id"),-1)))
+                preview["tracks"].items().push_back(track);
+        std::set<std::string> relations;
+        for(const auto& edge:value_array(member(preview,"relations")))relations.insert(value_text(member(edge,"id")));
+        for(const auto& original:value_array(member(extra,"relations"))) {
+            if(!relations.insert(value_text(member(original,"id"))).second)continue;
+            auto edge=original;
+            for(const auto* side:{"source","target"}) {
+                const std::string id_key=std::string(side)+"_event_id",status_key=std::string(side)+"_anchor_status";
+                const auto tid=value_text(member(edge,(std::string(side)+"_thread").c_str()));
+                const auto original_id=value_text(member(edge,id_key.c_str()));
+                const Value* anchor=nullptr;
+                for(const auto& track:value_array(member(extra,"tracks")))if(value_text(member(track,"thread_key"))==tid)
+                    for(const auto& event:value_array(member(track,"events")))
+                        if(value_text(member(event,"id"))==original_id)anchor=&event;
+                bool matched=false;
+                if(anchor)for(const auto& track:value_array(member(preview,"tracks")))
+                    if(value_text(member(track,"thread_key"))==tid&&value_text(member(track,"kind"))=="state")
+                        for(const auto& event:value_array(member(track,"events")))
+                            if(member(event,"start_ns").json()==member(*anchor,"start_ns").json()&&
+                                    member(event,"end_ns").json()==member(*anchor,"end_ns").json()&&
+                                    member(event,"name").json()==member(*anchor,"name").json()) {
+                                edge[id_key]=member(event,"id");matched=true;break;
+                            }
+                if(!matched){edge[id_key]=Value();edge[status_key]="unavailable";}
+            }
+            preview["relations"].items().push_back(std::move(edge));
+        }
+        auto& selection=preview["preview_selection"];
+        std::set<I> fixed,causal;
+        for(const auto& tid:value_array(member(selection,"fixed_thread_ids")))fixed.insert(value_int(tid,-1));
+        for(const auto& tid:value_array(member(selection,"causal_thread_ids")))causal.insert(value_int(tid,-1));
+        for(const auto& tid:value_array(member(member(extra,"preview_selection"),"causal_thread_ids")))
+            if(!fixed.count(value_int(tid,-1)))causal.insert(value_int(tid,-1));
+        Array causal_ids,relation_ids;
+        for(const I tid:causal)causal_ids.emplace_back(tid);
+        for(const auto& id:relations)relation_ids.emplace_back(id);
+        selection["causal_thread_ids"]=std::move(causal_ids);selection["relation_ids"]=std::move(relation_ids);
+        preview["truncated"]=value_bool(member(preview,"truncated"))||value_bool(member(extra,"truncated"));
+        preview["relations_truncated"]=value_bool(member(preview,"relations_truncated"))||value_bool(member(extra,"relations_truncated"));
+        preview["coverage_complete"]=value_bool(member(preview,"coverage_complete"))&&value_bool(member(extra,"coverage_complete"));
+        for(const auto& edge:value_array(member(preview,"relations")))
+            if(value_text(member(edge,"source_anchor_status"))!="observed"||value_text(member(edge,"target_anchor_status"))!="observed")
+                preview["coverage_complete"]=false;
+        if(!value_bool(member(preview,"coverage_complete")))preview["status"]="partial";
+        I count=0;for(const auto& track:value_array(member(preview,"tracks")))count+=I(value_array(member(track,"events")).size());
+        preview["event_count"]=count;
+    }
 }
 
 void refresh_fence_window_contributions(InvestigationResults& investigation,const ScopePlan& plan) {
@@ -3788,7 +3890,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         type_stage="frame_preview";
         projected.finding["frame_trace_window"]=frame_preview(*source.store,scope,tracks,preview_participants,
             conclusion_preview_graph(projected.finding,scope.tid,control,&preview_component_bindings),control,content_preview_audit.null()?std::numeric_limits<std::size_t>::max():8,
-            content_preview_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")));
+            content_preview_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")),&projected.finding);
         if(!content_preview_audit.null()) {
             auto& preview=projected.finding["frame_trace_window"];qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
             preview["content_preview_audit"]=content_preview_audit;preview["threads_truncated"]=content_seeds.threads_truncated;

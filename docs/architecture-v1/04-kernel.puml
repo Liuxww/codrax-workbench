@@ -239,6 +239,7 @@ class DependencyInvestigator <<C++>> {
   +bind parent kernel priority_relation witness; preserve child local verdict and per-waiter context
   +bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128
   +preview_display_findings(canonical): selected relations and bounded headers; keep recovery evidence internal
+  +refresh_startup_previews(SourceSet, findings, control): after supplementary conclusions, reuse recorded frame wake paths and bounded state tracks; preserve roots, impacts and preview source identity
   +blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate
 }
 class DifferenceInvestigator <<C++>> {
