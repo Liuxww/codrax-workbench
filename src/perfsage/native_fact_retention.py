@@ -6,7 +6,10 @@ import json
 def cleanup_sources(order,manifest):
     """Return source IDs safe to discard, or None if proof is incomplete.
 
-    Every source of a continuable unit is retained, including baseline sources.
+    Completed reports do not retain full event stores for follow-up questions.
+    MCP reopens the original Trace; an explicit native continuation already
+    validates/reprepares that frozen input when its temporary asset is absent.
+    Active executions and pending continuation commits are guarded by the caller.
     No graph/rule decisions or observation-to-source inference belong here.
     """
     if not isinstance(order,dict) or order.get('schema')!='native-analysis-unit-order/1':return None
@@ -21,7 +24,7 @@ def cleanup_sources(order,manifest):
                 Path(identity).name!=identity or Path(identity).is_reserved() or Path(identity) in paths):return None
         known[identity]=source
         paths.add(Path(identity))
-    retained=set();covered=set()
+    covered=set()
     for ref in refs:
         if not isinstance(ref,dict) or ref.get('schema')!='native-analysis-unit-reference/1':return None
         eligible=ref.get('continuation_observation_ids');identities=ref.get('source_identities')
@@ -38,6 +41,5 @@ def cleanup_sources(order,manifest):
                 if json.dumps(frozen,sort_keys=True,allow_nan=False)!=json.dumps(identity,sort_keys=True,allow_nan=False):return None
             except (TypeError,ValueError):return None
             covered.add(identity['source_id'])
-            if eligible:retained.add(identity['source_id'])
     # Uncovered/unknown sources may still belong to an old or partial layout.
-    return covered-retained
+    return covered

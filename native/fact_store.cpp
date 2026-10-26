@@ -1102,6 +1102,7 @@ class FactInput {
 public:
     FactInput(std::istream& input,std::uint64_t length):stream(input),bytes_left(length){}
     std::uint64_t remaining()const noexcept{return bytes_left;}
+    int peek(){if(!bytes_left)throw std::runtime_error("truncated fact store");return stream.peek();}
     void read(char* data,std::streamsize size) {
         if(size<0||std::uint64_t(size)>bytes_left)throw std::runtime_error("truncated fact store");
         stream.read(data,size);if(!stream)throw std::runtime_error("truncated fact store");
@@ -1117,6 +1118,7 @@ static std::uint64_t count(FactInput& in){const auto n=get<std::uint64_t>(in);
     if(n>in.remaining()||n>std::uint64_t((std::numeric_limits<std::size_t>::max)()))throw std::runtime_error("invalid fact store length");return n;}
 static constexpr std::uint64_t kFactStoreMagic=0x33544341465350;
 static constexpr std::uint64_t kFactStoreV4Magic=0x34544341465350;
+static constexpr std::uint64_t kFactStoreV5Magic=0x35544341465350;
 static constexpr std::uint64_t kLegacyFactStoreMagic=0x32544341465350;
 static constexpr std::uint64_t kFnvOffset=14695981039346656037ull;
 static constexpr std::uint64_t kFnvPrime=1099511628211ull;
@@ -1142,7 +1144,7 @@ static std::string get_string(FactInput& in){
 static void save_poll(const std::uint32_t* cancelled,std::uint64_t& polls){
     if((++polls&4095u)==0u&&cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
 }
-static void put_value(std::ostream& out,const Value& value,const std::uint32_t* cancelled,std::uint64_t& polls){
+[[maybe_unused]] static void put_value(std::ostream& out,const Value& value,const std::uint32_t* cancelled,std::uint64_t& polls){
     if(std::holds_alternative<IdentityInteger>(value.data))throw std::runtime_error("boundary identity integer is not a durable fact scalar");
     save_poll(cancelled,polls);
     put(out,std::uint8_t(value.data.index()));
@@ -1283,6 +1285,153 @@ static void validate_store(const Store& store){
             }
         }
 }
+// Storage-only codec. Shared strings/schemas retain exact Values; CompactRows
+// is serialized from its existing columns without projecting per-event maps.
+struct FactWireWriter {
+    std::ostream& out;
+    const std::uint32_t* cancelled;
+    std::uint64_t polls=0;
+    std::map<std::string,std::uint32_t> strings;
+    std::map<std::vector<std::string>,std::uint32_t> schemas;
+    FactWireWriter(std::ostream& stream,const std::uint32_t* stop):out(stream),cancelled(stop){}
+    void poll(){save_poll(cancelled,polls);}
+    void string(const std::string& text){
+        auto found=strings.find(text);
+        if(found!=strings.end()){put(out,found->second);return;}
+        if(strings.size()>=std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("fact string dictionary exceeds limit");
+        const auto id=static_cast<std::uint32_t>(strings.size());strings.emplace(text,id);
+        put(out,id);put_string(out,text);
+    }
+    void schema(const std::vector<std::string>& keys){
+        auto found=schemas.find(keys);
+        if(found!=schemas.end()){put(out,found->second);return;}
+        if(schemas.size()>=std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("fact schema dictionary exceeds limit");
+        const auto id=static_cast<std::uint32_t>(schemas.size());schemas.emplace(keys,id);
+        put(out,id);put(out,std::uint64_t(keys.size()));for(const auto& key:keys)string(key);
+    }
+    void scalar(std::uint8_t type,std::uint64_t bits){
+        put(out,type);
+        if(type==1)put(out,std::uint8_t(bits));
+        else if(type==2||type==6)put(out,bits);
+        else if(type!=0)throw std::runtime_error("invalid compact fact scalar");
+    }
+    void compact(const CompactRows& rows){
+        if(rows.strings_.size()>=std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("compact string limit exceeded");
+        put(out,std::uint8_t(7));
+        put(out,std::uint64_t(rows.schemas_.size()));
+        for(const auto& keys:rows.schemas_){poll();put(out,std::uint64_t(keys.size()));for(const auto& key:keys)string(key);}
+        put(out,std::uint64_t(rows.strings_.size()));for(const auto& text:rows.strings_){poll();string(text);}
+        put(out,std::uint64_t(rows.rows_.size()));
+        for(const auto& row:rows.rows_){
+            poll();put(out,row.schema);
+            if(row.schema==std::numeric_limits<std::uint32_t>::max()){value(rows.fallback_[row.offset]);continue;}
+            for(std::size_t i=0;i<rows.schemas_[row.schema].size();++i){
+                const auto at=row.offset+i;const auto type=rows.types_[at];const auto bits=rows.cells_[at];
+                if(type==3){put(out,type);put(out,static_cast<std::uint32_t>(bits));}
+                else scalar(type,bits);
+            }
+        }
+    }
+    void value(const Value& v,const Store* store=nullptr){
+        poll();const auto type=static_cast<std::uint8_t>(v.data.index());put(out,type);
+        if(type==0)return;
+        if(const auto* x=std::get_if<bool>(&v.data))put(out,std::uint8_t(*x));
+        else if(const auto* x=std::get_if<std::int64_t>(&v.data))put(out,*x);
+        else if(const auto* x=std::get_if<double>(&v.data))put(out,*x);
+        else if(const auto* x=std::get_if<std::string>(&v.data))string(*x);
+        else if(const auto* x=std::get_if<Array>(&v.data)){
+            put(out,std::uint64_t(x->size()));for(const auto& row:*x)value(row);
+        }else if(const auto* x=std::get_if<Object>(&v.data)){
+            std::vector<std::string> keys;keys.reserve(x->size());for(const auto& item:*x)keys.push_back(item.first);schema(keys);
+            for(const auto& item:*x){
+                if(store&&store->compact_events(item.first))compact(store->compact_metadata_.at(item.first));
+                else value(item.second);
+            }
+        }else throw std::runtime_error("boundary identity integer is not a durable fact scalar");
+    }
+};
+struct FactWireReader {
+    FactInput& in;
+    const std::uint32_t* cancelled;
+    std::uint64_t polls=0;
+    std::vector<std::string> strings;
+    std::vector<std::vector<std::string>> schemas;
+    FactWireReader(FactInput& stream,const std::uint32_t* stop):in(stream),cancelled(stop){}
+    void poll(){load_poll(cancelled,polls);}
+    std::string string(){
+        poll();const auto id=get<std::uint32_t>(in);
+        if(id>strings.size())throw std::runtime_error("invalid fact string dictionary reference");
+        if(id==strings.size())strings.push_back(get_string(in));
+        return strings[id];
+    }
+    std::uint32_t schema(){
+        const auto id=get<std::uint32_t>(in);
+        if(id>schemas.size())throw std::runtime_error("invalid fact schema dictionary reference");
+        if(id==schemas.size()){
+            const auto n=count(in);std::vector<std::string> keys;
+            for(std::uint64_t i=0;i<n;++i){auto key=string();if(!keys.empty()&&key<=keys.back())throw std::runtime_error("unordered fact schema keys");keys.push_back(std::move(key));}
+            schemas.push_back(std::move(keys));
+        }
+        return id;
+    }
+    CompactRows compact(){
+        CompactRows rows;const auto schemas_count=count(in);
+        if(schemas_count>=std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("compact schema limit exceeded");
+        for(std::uint64_t i=0;i<schemas_count;++i){
+            const auto n=count(in);std::vector<std::string> keys;
+            for(std::uint64_t j=0;j<n;++j){auto key=string();if(!keys.empty()&&key<=keys.back())throw std::runtime_error("unordered compact fact schema");keys.push_back(std::move(key));}
+            if(!rows.schema_ids_.emplace(keys,static_cast<std::uint32_t>(i)).second)throw std::runtime_error("duplicate compact schema");
+            rows.schemas_.push_back(std::move(keys));
+        }
+        const auto string_count=count(in);
+        if(string_count>=std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("compact string limit exceeded");
+        for(std::uint64_t i=0;i<string_count;++i){auto text=string();if(!rows.string_ids_.emplace(text,rows.strings_.size()).second)throw std::runtime_error("duplicate compact fact string");rows.strings_.push_back(std::move(text));}
+        const auto n=count(in);
+        for(std::uint64_t i=0;i<n;++i){
+            poll();const auto id=get<std::uint32_t>(in);
+            if(id==std::numeric_limits<std::uint32_t>::max()){
+                rows.rows_.push_back({rows.fallback_.size(),id});rows.fallback_.push_back(value(2));continue;
+            }
+            if(id>=rows.schemas_.size())throw std::runtime_error("invalid compact fact schema reference");
+            rows.rows_.push_back({rows.cells_.size(),id});
+            for(std::size_t j=0;j<rows.schemas_[id].size();++j){
+                const auto type=get<std::uint8_t>(in);std::uint64_t bits=0;
+                if(type==1){bits=get<std::uint8_t>(in);if(bits>1)throw std::runtime_error("invalid compact fact boolean");}
+                else if(type==2||type==6){bits=get<std::uint64_t>(in);if(type==6){double x;std::memcpy(&x,&bits,8);if(!std::isfinite(x))throw std::runtime_error("non-finite compact fact scalar");}}
+                else if(type==3){bits=get<std::uint32_t>(in);if(bits>=rows.strings_.size())throw std::runtime_error("invalid compact fact string reference");}
+                else if(type!=0)throw std::runtime_error("invalid compact fact scalar type");
+                rows.types_.push_back(type);rows.cells_.push_back(bits);
+            }
+        }
+        return rows;
+    }
+    Value value(int depth=0,Store* store=nullptr){
+        poll();if(depth>128)throw std::runtime_error("fact store nesting exceeds budget");
+        const auto type=get<std::uint8_t>(in);
+        switch(type){
+            case 0:return {};
+            case 1:{const auto x=get<std::uint8_t>(in);if(x>1)throw std::runtime_error("invalid fact boolean");return bool(x);}
+            case 2:return get<std::int64_t>(in);
+            case 3:return string();
+            case 6:{const auto x=get<double>(in);if(!std::isfinite(x))throw std::runtime_error("non-finite fact scalar");return x;}
+            case 4:{const auto n=count(in);Array a;for(std::uint64_t i=0;i<n;++i)a.push_back(value(depth+1));return a;}
+            case 5:{
+                const auto id=schema();Object o;const auto n=schemas[id].size();
+                for(std::size_t i=0;i<n;++i){
+                    // Recursive schema definitions can reallocate schemas.
+                    auto key=schemas[id][i];
+                    if(depth==0&&store&&Store::compact_family(key)){
+                        if(in.peek()==7){get<std::uint8_t>(in);store->compact_metadata_.emplace(key,compact());o.emplace(std::move(key),Array{});continue;}
+                    }
+                    o.emplace(std::move(key),value(depth+1));
+                }
+                return o;
+            }
+            default:throw std::runtime_error("invalid compact fact value type");
+        }
+    }
+};
+
 void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     if(cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
     validate_store(*this);
@@ -1290,24 +1439,18 @@ void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     auto poll=[&](){save_poll(cancelled,polls);};
     std::ofstream out(perfsage::native_io_path(path),std::ios::binary|std::ios::trunc);
     if(!out)throw std::runtime_error("cannot create fact store");
-    // New stores always use v4 so the recovery asset has one precise format
-    // generation regardless of whether this input happened to contain the
-    // optional typed resource families. Older v3 stores remain readable.
-    put(out,kFactStoreV4Magic);
+    // Physical encoding only: logical facts, parser/cache identities and the
+    // native-fact-asset generation remain unchanged. Read v2/v3/v4 explicitly.
+    put(out,kFactStoreV5Magic);
     put(out,event_count);put(out,line_count);put(out,quality_count);put(out,open_markers);put(out,first);put(out,last);
-    // Preserve the exact v4 metadata wire format while streaming compact rows.
-    save_poll(cancelled,polls);put(out,std::uint8_t(5));const auto& fields=std::get<Object>(metadata.data);put(out,std::uint64_t(fields.size()));
-    for(const auto& item:fields){put_string(out,item.first);
-        if(compact_events(item.first)){
-            save_poll(cancelled,polls);const auto selected=event_rows(item.first);put(out,std::uint8_t(4));put(out,std::uint64_t(selected.size()));
-            for(const auto row:selected)put_value(out,row.project(),cancelled,polls);
-        }else put_value(out,item.second,cancelled,polls);
-    }
+    FactWireWriter codec(out,cancelled);codec.value(metadata,this);
     put(out,std::uint64_t(states.size()));for(const auto& t:states){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();put(out,r.start);put(out,r.end);put(out,r.line);put(out,r.end_line);put(out,r.cpu);put(out,std::int32_t(r.kind));}}
     put(out,std::uint64_t(functions.size()));for(const auto& t:functions){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();
-        for(auto v:{r.start,r.end,r.line,r.end_line,r.tid,r.finish,r.pid,r.parent})put(out,v);put_string(out,r.name);put_string(out,r.cookie);put(out,std::uint8_t(r.asynchronous));}}
+        for(auto v:{r.start,r.end,r.line,r.end_line,r.finish,r.pid,r.parent})put(out,v);
+        codec.string(r.name);put(out,std::uint8_t((r.asynchronous?1:0)|(r.cookie.empty()?0:2)));
+        if(!r.cookie.empty())codec.string(r.cookie);}}
     put(out,std::uint64_t(wakes.size()));for(const auto& t:wakes){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& w:t.second){poll();
-        for(auto v:{w.stamp,w.waker,w.wakee,w.wait_start,w.wait_line,w.line})put(out,v);put(out,std::int32_t(w.state));put(out,std::int32_t(w.kind));put(out,std::uint8_t(w.io));}}
+        for(auto v:{w.stamp,w.waker,w.wait_start,w.wait_line,w.line})put(out,v);put(out,std::int32_t(w.state));put(out,std::int32_t(w.kind));put(out,std::uint8_t(w.io));}}
     put(out,std::uint64_t(timelines.size()));for(const auto& family:timelines){poll();put_string(out,family.first);put(out,std::uint64_t(family.second.size()));
         for(const auto& thread:family.second){poll();put(out,thread.first);put(out,std::uint64_t(thread.second.size()));for(const auto& p:thread.second){poll();
             put(out,p.stamp);put(out,p.a);put(out,p.b);put(out,p.line);put(out,std::int32_t(p.kind));}}}
@@ -1338,7 +1481,8 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
     if(file_size<sizeof(std::uint64_t))throw std::runtime_error("truncated fact store");
     std::ifstream stream(file_path,std::ios::binary);if(!stream)throw std::runtime_error("cannot open fact store");
     const auto magic=get<std::uint64_t>(stream);std::uint64_t payload_size=file_size;
-    const bool has_resource_sections=magic==kFactStoreV4Magic;
+    const bool compact_wire=magic==kFactStoreV5Magic;
+    const bool has_resource_sections=magic==kFactStoreV4Magic||compact_wire;
     if(magic==kFactStoreMagic||has_resource_sections){
         if(file_size<sizeof(std::uint64_t)*2)throw std::runtime_error("truncated checksummed fact store");
         payload_size=file_size-sizeof(std::uint64_t);stream.seekg(std::streamoff(payload_size));const auto expected=get<std::uint64_t>(stream);
@@ -1350,15 +1494,21 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
         stream.clear();stream.seekg(sizeof(std::uint64_t));
     }else throw std::runtime_error("unsupported fact store version");
     FactInput in(stream,payload_size-sizeof(std::uint64_t));
+    FactWireReader codec(in,cancelled);
     Store s;s.event_count=get<std::uint64_t>(in);s.line_count=get<std::uint64_t>(in);s.quality_count=get<std::uint64_t>(in);s.open_markers=get<std::uint64_t>(in);
-    s.first=get<std::int64_t>(in);s.last=get<std::int64_t>(in);s.metadata=get_value(in,0,cancelled,&cancellation_polls,&s);
+    s.first=get<std::int64_t>(in);s.last=get<std::int64_t>(in);
+    s.metadata=compact_wire?codec.value(0,&s):get_value(in,0,cancelled,&cancellation_polls,&s);
     auto n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.states.count(tid))throw std::runtime_error("duplicate thread in fact store states");auto m=count(in);auto& rows=s.states[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
         State r;r.start=get<std::int64_t>(in);r.end=get<std::int64_t>(in);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.cpu=get<std::int64_t>(in);r.kind=get<std::int32_t>(in);rows.push_back(r);}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.functions.count(tid))throw std::runtime_error("duplicate thread in fact store functions");auto m=count(in);auto& rows=s.functions[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
-        Function r;r.start=get<std::int64_t>(in);r.end=get<std::int64_t>(in);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.tid=get<std::int64_t>(in);r.finish=get<std::int64_t>(in);r.pid=get<std::int64_t>(in);r.parent=get<std::int64_t>(in);
-        r.name=get_string(in);r.cookie=get_string(in);r.asynchronous=get_bool(in);r.closed=true;rows.push_back(std::move(r));}}
+        Function r;r.start=get<std::int64_t>(in);r.end=get<std::int64_t>(in);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.tid=compact_wire?tid:get<std::int64_t>(in);r.finish=get<std::int64_t>(in);r.pid=get<std::int64_t>(in);r.parent=get<std::int64_t>(in);
+        if(compact_wire){r.name=codec.string();const auto flags=get<std::uint8_t>(in);
+            if(flags>3)throw std::runtime_error("invalid compact function flags");
+            r.asynchronous=(flags&1)!=0;if(flags&2)r.cookie=codec.string();
+        }else{r.name=get_string(in);r.cookie=get_string(in);r.asynchronous=get_bool(in);}
+        r.closed=true;rows.push_back(std::move(r));}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.wakes.count(tid))throw std::runtime_error("duplicate thread in fact store wakes");auto m=count(in);auto& rows=s.wakes[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
-        Wake w{};w.stamp=get<std::int64_t>(in);w.waker=get<std::int64_t>(in);w.wakee=get<std::int64_t>(in);w.wait_start=get<std::int64_t>(in);w.wait_line=get<std::int64_t>(in);w.line=get<std::int64_t>(in);
+        Wake w{};w.stamp=get<std::int64_t>(in);w.waker=get<std::int64_t>(in);w.wakee=compact_wire?tid:get<std::int64_t>(in);w.wait_start=get<std::int64_t>(in);w.wait_line=get<std::int64_t>(in);w.line=get<std::int64_t>(in);
         w.state=get<std::int32_t>(in);w.kind=get<std::int32_t>(in);w.io=get_bool(in);rows.push_back(w);}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto name=get_string(in);if(s.timelines.count(name))throw std::runtime_error("duplicate family in fact store timelines");auto m=count(in);auto& family=s.timelines[name];for(std::uint64_t j=0;j<m;++j){poll();
         auto tid=get<std::int64_t>(in);if(family.count(tid))throw std::runtime_error("duplicate thread in fact store timeline");auto len=count(in);auto& rows=family[tid];rows.reserve(std::size_t(len));for(std::uint64_t k=0;k<len;++k){poll();Point p{};

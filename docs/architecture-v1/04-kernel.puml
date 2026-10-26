@@ -324,7 +324,7 @@ class NativeFactStore <<C++>> {
   +event_decode_registry.h: shared payload whitelist; validated headers for unused events
   +decode_statistics: runtime-only; never persisted as fact or fabricated on recovery
   +metadata_family / point_families: read-only native views
-  +save / load: generation 4 integrity; explicit legacy generation 2/3 read
+  +save / load: compact physical wire v5; shared schemas / strings; explicit v2/v3/v4 read; logical generation 4 unchanged
   +recovery: bounded sequential payload reads; no per-length EOF seeks
   +function finalization: in-place stable preorder; original parents / incomplete-subtree semantics
   +SYS fields: text body only for registered body consumers; unchanged decoded-byte budgets

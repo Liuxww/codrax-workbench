@@ -50,9 +50,11 @@ using Object=Value::Object;
 using Array=Value::Array;
 using Fields=std::map<std::string,std::string>;
 
-// Flat evidence rows share field schemas and string dictionaries. Durable
-// Value encoding is unchanged; expansion happens only at explicit boundaries.
+// Flat evidence rows share field schemas and string dictionaries in memory
+// and on disk. Expansion happens only at explicit projection boundaries.
 class CompactRows {
+    friend struct FactWireWriter;
+    friend struct FactWireReader;
     struct Cell {std::uint64_t bits=0;std::uint8_t type=0;};
     struct Row {std::size_t offset;std::uint32_t schema;};
     std::vector<std::uint64_t> cells_;
@@ -125,6 +127,8 @@ struct BioLatencyEvent {
     int path_resolution=2; // 0 direct, 2 unknown; BIO samples have no fd history link.
 };
 class Store {
+    friend struct FactWireWriter;
+    friend struct FactWireReader;
     std::map<std::string,CompactRows> compact_metadata_;
     mutable std::map<std::string,Value> projected_metadata_;
 public:

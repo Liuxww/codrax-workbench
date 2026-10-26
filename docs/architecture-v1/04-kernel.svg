@@ -614,7 +614,7 @@
 <text xml:space="preserve" text-anchor="start" x="19655" y="-2445" font-family="Consolas" font-size="12.00">+event_decode_registry.h: shared payload whitelist; validated headers for unused events</text>
 <text xml:space="preserve" text-anchor="start" x="19655" y="-2414.6" font-family="Consolas" font-size="12.00">+decode_statistics: runtime&#45;only; never persisted as fact or fabricated on recovery</text>
 <text xml:space="preserve" text-anchor="start" x="19655" y="-2384.2" font-family="Consolas" font-size="12.00">+metadata_family / point_families: read&#45;only native views</text>
-<text xml:space="preserve" text-anchor="start" x="19655" y="-2353.8" font-family="Consolas" font-size="12.00">+save / load: generation 4 integrity; explicit legacy generation 2/3 read</text>
+<text xml:space="preserve" text-anchor="start" x="19655" y="-2353.8" font-family="Consolas" font-size="12.00">+save / load: compact physical wire v5; shared schemas / strings; explicit v2/v3/v4 read; logical generation 4 unchanged</text>
 <text xml:space="preserve" text-anchor="start" x="19655" y="-2323.4" font-family="Consolas" font-size="12.00">+recovery: bounded sequential payload reads; no per&#45;length EOF seeks</text>
 <text xml:space="preserve" text-anchor="start" x="19655" y="-2293" font-family="Consolas" font-size="12.00">+function finalization: in&#45;place stable preorder; original parents / incomplete&#45;subtree semantics</text>
 <text xml:space="preserve" text-anchor="start" x="19655" y="-2262.6" font-family="Consolas" font-size="12.00">+SYS fields: text body only for registered body consumers; unchanged decoded&#45;byte budgets</text>

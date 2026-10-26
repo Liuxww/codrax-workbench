@@ -20,16 +20,17 @@ def completed(tmp_path):
     return root,order
 
 
-def test_only_noncontinuable_covered_sources_are_released_and_report_is_untouched(tmp_path):
+def test_all_completed_covered_sources_are_released_and_report_is_untouched(tmp_path):
     root,order=completed(tmp_path)
     protected={name:(root/name).read_bytes() for name in ('result.json','report.html','native-unit-order.json','import.json')}
     receipt=clean_completed_run(root,'completed')
-    assert receipt['removed_bytes']==500 and receipt['removed']==['native-facts/done']
-    assert not (root/'native-facts/done').exists()
-    assert all((root/'native-facts'/key/'facts.psfacts').is_file() for key in ('target','baseline','uncovered','unknown'))
+    assert receipt['removed_bytes']==1500
+    assert set(receipt['removed'])=={'native-facts/target','native-facts/baseline','native-facts/done'}
+    assert all(not (root/'native-facts'/key).exists() for key in ('target','baseline','done'))
+    assert all((root/'native-facts'/key/'facts.psfacts').is_file() for key in ('uncovered','unknown'))
     assert all((root/name).read_bytes()==value for name,value in protected.items())
     assert clean_completed_run(root,'completed')==receipt
-    # Once the last frontier is resolved, a later sweep releases its source set.
+    # Frontier metadata does not justify retaining full events after publication.
     order['receipts'][0]['continuation_observation_ids']=[]
     (root/'native-unit-order.json').write_text(json.dumps(order))
     assert clean_completed_run(root,'completed')['removed_bytes']==1500
@@ -87,7 +88,7 @@ def test_active_execution_skips_cleanup_without_waiting_on_reversed_gate_order(t
     with task_publication.PublicationGate(root.parent,root.name,filename='native-execution.lock').hold():
         assert clean_completed_run(root,'completed') is None
     assert (root/'native-facts/done/facts.psfacts').is_file()
-    assert clean_completed_run(root,'completed')['removed_bytes']==500
+    assert clean_completed_run(root,'completed')['removed_bytes']==1500
 
 
 @pytest.mark.parametrize('identity',['target.','target ','../outside','CON'])

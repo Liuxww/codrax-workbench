@@ -37,6 +37,18 @@ def request(directory, count=8, *, workers=2, planning=None):
 def business_result(value):
     result = deepcopy(value)
     result.pop('diagnostics', None)
+    def remove_query_stopwatch(node, path=()):
+        if isinstance(node, dict):
+            if path[-2:] == ('resource_measurements', 'runnable_contention') and 'elapsed_ns' in node:
+                # Runtime spent executing the query, not measured Trace time.
+                elapsed = node.pop('elapsed_ns')
+                assert isinstance(elapsed, int) and elapsed >= 0
+            for key, child in node.items():
+                remove_query_stopwatch(child, (*path, key))
+        elif isinstance(node, list):
+            for child in node:
+                remove_query_stopwatch(child, path)
+    remove_query_stopwatch(result)
     # Only these established runtime provenance paths differ on recovery.
     # Preserve every business field, its ordering and its original type.
     for section in (result['analysis'], result['receipt']['payload']):
@@ -64,6 +76,17 @@ def test_many_source_case_and_verified_recovery_preserve_the_complete_result(tmp
     recovered = dict(value, input_assets=deepcopy(original['continuation']['assets']))
     replay = native_unit.execute(recovered)
     assert business_result(original) == business_result(replay)
+
+
+def test_released_completed_fact_assets_allow_explicit_reparse_of_frozen_sources(tmp_path):
+    value = request(tmp_path, count=2, workers=1)
+    original = native_unit.execute(value)
+    for asset in original['continuation']['assets']:
+        Path(asset['path']).unlink()
+    # This is the explicit preparation path used by native_execution after
+    # completion cleanup, not recovery from a corrupt/mismatched fact file.
+    replay = native_unit.execute(value)
+    assert business_result(replay) == business_result(original)
 
 
 @pytest.mark.parametrize('planning', ['source_probe', 'fragment_inventory'])
@@ -131,6 +154,4 @@ def test_parallel_residency_preserves_serial_business_output(tmp_path):
     value = request(tmp_path, workers=1)
     serial = native_unit.execute(value)
     parallel = native_unit.execute(dict(value, execution_slots=4))
-    serial.pop('diagnostics', None)
-    parallel.pop('diagnostics', None)
-    assert serial == parallel
+    assert business_result(serial) == business_result(parallel)
