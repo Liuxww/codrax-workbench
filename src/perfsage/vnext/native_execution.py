@@ -372,7 +372,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
     root=run/'native-unit-checkpoints'; jobs=[]; references=[]
     history=None
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
-    with gate.hold():
+    with gate.hold(),check_compute:
         history=load_history()
         history_input=history_reduction_input(run,context.config.get('history_runs') or [],
             _document(run/'native-unit-order.json') if (run/'native-unit-order.json').is_file() else None)
@@ -425,6 +425,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
                 lambda: (check_compute() or False),resume=resume,lifecycle=context.source_lifecycle,
                 parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True)
+            check_compute.finish()
         except DeliveryCutoffReached as stop:
             check()
             stop_reason=stop.reason
@@ -432,6 +433,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             excluded=list(excluded)+delivery_excluded
             LOG.warning('run_id=%s stage=delivery_cutoff completed_units=%d unprocessed_sources=%d',
                 run.name,len(references),len(delivery_excluded))
+        finally:
+            check_compute.close()
         check()
         with context.publication_guard():
             check()

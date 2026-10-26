@@ -59,6 +59,7 @@ def test_resource_guard_preserves_batch_results_statistics_and_budget(tmp_path,m
     for name,cancelled in [('reference',lambda:False),('guarded',lambda:(check() or False))]:
         start=time.perf_counter()
         refs=_execute_jobs(root,deepcopy(jobs),config,31,nullcontext,cancelled,resume=False,checkpoint_stream=True)
+        if name=='guarded':check.finish();check.close()
         record_property(name+'_seconds',time.perf_counter()-start)
         values=[_load_outcome(ref) for ref in refs]
         assert len(values)==8 and all(len(value['analysis']['sources'])==7 for value in values)

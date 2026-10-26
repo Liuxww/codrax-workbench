@@ -2204,6 +2204,18 @@
         "explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in",
         "gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation"
       ]
+    },
+    "ComputationGuard": {
+      "kind": "service",
+      "implementation": "vnext.delivery_control._ComputationCheck; Python runtime only",
+      "members": [
+        "check(): cancel / deadline / completed USS observation",
+        "prime: synchronous USS before admitting native units",
+        "periodic: one ThreadPoolExecutor observer; completion + 0.5s",
+        "same 90% configured USS threshold and host available bytes",
+        "finish(): settle last observation before order/reduction",
+        "close(): join observer on every exit; no detached worker"
+      ]
     }
   },
   "views": [
@@ -2633,7 +2645,8 @@
         "ParseExecution",
         "RootCalculations",
         "OutputSizeSampler",
-        "UploadSessions"
+        "UploadSessions",
+        "ComputationGuard"
       ],
       "edges": [
         [
@@ -2827,6 +2840,18 @@
           "UploadSink",
           "dependency",
           "reserved byte admission and atomic publication"
+        ],
+        [
+          "AnalysisWorkflow",
+          "ComputationGuard",
+          "composition",
+          "run-scoped resource observation"
+        ],
+        [
+          "ComputationGuard",
+          "ParserAdmission",
+          "dependency",
+          "existing authoritative USS sampler"
         ]
       ]
     },
