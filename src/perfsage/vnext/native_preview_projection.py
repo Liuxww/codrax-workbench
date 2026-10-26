@@ -109,8 +109,10 @@ def _recorded_relation_matches(view,references):
 
 
 def _saved_root_relations(view,finding,hypothesis):
-    if native_preview_selection(view) is not None:return []
     if hypothesis.get('status')!='supported' or hypothesis.get('mechanism')!='sleep_dependency':return []
+    # Native membership limits which saved edges may be annotated; it does
+    # not replace the saved blocker path's ownership by a particular cause.
+    view=enforce_preview_selection(view)
     from .legacy_report_adapter import _marked_sleep_wakeup_chain
     # The established projector locates the saved root graph. Never copy its
     # annotation tracks into the original timeline or create a new relation.

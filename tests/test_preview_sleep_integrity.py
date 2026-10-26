@@ -109,3 +109,65 @@ def test_widened_window_offsets_saved_evidence_subranges():
     expanded = project_window_preview(row, window)
     assert expanded['evidence_events'][0]['ranges'] == [dict(start_ms=20, end_ms=25)]
     assert window == original
+
+
+def selected_blocking_preview():
+    window, finding, hypothesis = sample()
+    window.update(source_id='A', context_kind='requested_window_raw_facts',
+        main_thread_key='10', preview_selection=dict(schema='native-preview-selection/1',
+            source_id='A', authoritative=True, fixed_thread_ids=[10],
+            causal_thread_ids=[20], relation_ids=['wake']))
+    window['relations'][0].update(id='wake', source_id='A')
+    finding['source_id']='A'
+    hypothesis['sleep_detail']['root_cause']['mechanism']='priority_inversion'
+    return window, finding, hypothesis
+
+
+def test_selected_blocking_cause_marks_its_saved_wakeup_relation():
+    from perfsage.vnext.native_preview_projection import mark_raw_preview, bind_raw_cause_refs
+    window, finding, hypothesis = selected_blocking_preview()
+    before=deepcopy((window,finding,hypothesis))
+    cause=dict(rank=1, root_cause='com.baidu.tieba被CookieMonsterCl阻塞，优先级反转',
+               state_hypothesis=hypothesis)
+    bound=bind_raw_cause_refs(window,finding,cause)
+    assert [ref['id'] for ref in bound['trace_relation_refs']]==['wake']
+    marked=mark_raw_preview(window,finding,hypothesis,[dict(bound,rank=2)])
+    assert marked['evidence_causes']==[dict(rank=2,title=cause['root_cause'])]
+    assert [(mark['id'],mark['rank']) for mark in marked['evidence_relation_marks']]==[('wake',2)]
+    assert marked['tracks']==window['tracks'] and marked['relations']==window['relations']
+    assert (window,finding,hypothesis)==before
+
+
+def test_blocking_cause_cannot_mark_unselected_or_foreign_wakeup():
+    from perfsage.vnext.native_preview_projection import mark_raw_preview
+    for invalid in ('unselected','foreign','missing_graph','unsupported'):
+        window,finding,hypothesis=selected_blocking_preview()
+        if invalid=='unselected':window['preview_selection']['relation_ids']=[]
+        if invalid=='foreign':window['relations'][0]['source_id']='B'
+        if invalid=='missing_graph':finding['result']={}
+        if invalid=='unsupported':hypothesis['status']='unknown'
+        marked=mark_raw_preview(window,finding,hypothesis,[dict(rank=1,
+            root_cause='阻塞',state_hypothesis=hypothesis)])
+        assert not marked.get('evidence_relation_marks'),invalid
+        assert marked['evidence_causes'][0]['unlocated'],invalid
+
+
+def test_blocking_cause_marks_each_recorded_hop_in_its_wakeup_chain():
+    from perfsage.vnext.native_preview_projection import mark_raw_preview
+    window,finding,hypothesis=selected_blocking_preview()
+    window['preview_selection'].update(causal_thread_ids=[20,30],relation_ids=['wake','upstream'])
+    window['tracks'].append(dict(thread_key='30',thread_name='relay',kind='state',events=[
+        dict(id='relay-wait',name='Sleep',start_ms=10,end_ms=20),
+        dict(id='relay-work',name='Running',start_ms=20,end_ms=40)]))
+    window['relations'][0]['source_thread']='30'
+    window['relations'].append(dict(id='upstream',source_id='A',kind='wakeup',
+        source_thread='20',target_thread='30',source_ms=20,target_ms=20,source_lines=[3,4]))
+    graph=finding['result']['sleep_investigation']['segments'][0]['wakeup_source_graph']
+    graph['edges'][0]['waker_tid']=30
+    graph['edges'].append(dict(wakee_tid=30,waker_tid=20,wait_state='sleep',
+        start_ns=110_000_000,end_ns=120_000_000,source_lines=[3,4]))
+    marked=mark_raw_preview(window,finding,hypothesis,[dict(rank=1,
+        root_cause='阻塞',state_hypothesis=hypothesis)])
+    assert {mark['id'] for mark in marked['evidence_relation_marks']}=={'wake','upstream'}
+    assert not marked['evidence_causes'][0].get('unlocated')
+    assert marked['tracks']==window['tracks']
