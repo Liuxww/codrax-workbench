@@ -72,7 +72,11 @@ def test_committed_dom_fixture_uses_the_actual_window_projection():
     import json
     from pathlib import Path
     fixture=json.loads((Path(__file__).parent/'fixtures/fence_cause_mark_correspondence.json').read_text(encoding='utf8'))
-    assert fixture['single']['trace_evidence']==sample_payload()['frame']['items'][0]['trace_evidence']
+    projected=deepcopy(sample_payload()['frame']['items'][0]['trace_evidence'])
+    # The additive platform label controls guest-only context display. Keep the
+    # frozen event/rank/range fixture unchanged and verify the new field explicitly.
+    assert projected['target'].pop('frame_platform')=='aosp'
+    assert fixture['single']['trace_evidence']==projected
 
 
 def test_saved_prefix_origin_does_not_change_root_rank_or_relation_identity():
@@ -110,16 +114,12 @@ def short_cohort_payload():
 
 def test_finalized_window_observation_and_two_short_frames_keep_exact_references():
     frame=short_cohort_payload()['frame']['items'][0];chart=frame['trace_evidence']['target']
-    rows=frame['target']['analysis_results'];assert len(rows)==2
+    rows=frame['target']['analysis_results'];assert len(rows)==1
+    assert rows[0]['root_cause']=='saved whole-window observation'
     assert [(c['rank'],c['title']) for c in chart['evidence_causes']]==[(c['rank'],c['root_cause']) for c in rows]
-    marked=chart['evidence_events'];assert len(marked)==2
-    expected={10:'measure',20:'measure'}
-    for mark in marked:
-        cause=next(c for c in rows if c['rank']==mark['rank'])
-        assert cause['state_hypothesis']['function']==expected[mark['thread_id']]
-        assert mark['id']=='function:7' and mark['source_id']=='A'
-        assert dict(id='function:7',source_id='A',thread_id=mark['thread_id'],refkind='thread_function_index') in cause['trace_event_refs']
-        assert 'result' not in cause['trace_event_refs'][0] and 'wakeup_source_graph' not in cause
+    # Saved short-frame local roots remain context, never new window conclusions.
+    assert not chart.get('evidence_events')
+    assert not rows[0].get('trace_event_refs')
     assert sum(len(t['events']) for t in chart['tracks'])==2
     observation=next(c for c in chart['evidence_causes'] if c.get('range_only'))
     assert observation['ranges']==[dict(start_ms=5,end_ms=8,thread_id='10',source_id='A')]
@@ -142,7 +142,7 @@ def test_window_detail_causes_share_one_identity_index(monkeypatch):
         calls.append(chart['source_id']);return original(chart)
     monkeypatch.setattr(projection,'raw_preview_index',observed)
     short_cohort_payload()
-    assert calls==['A','A'] # one detail binding stage + one final numbered view, not one per cause.
+    assert calls==['A'] # Short-frame roots are not rebound; only the window view is indexed.
 
 
 def test_explicit_refs_keep_merged_spans_and_cannot_rebind_another_source():

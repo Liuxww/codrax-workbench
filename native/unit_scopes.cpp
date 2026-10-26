@@ -263,8 +263,10 @@ FenceTemporalCandidates relevant_fence_frames(const std::vector<FrameRef>& frame
     std::size_t observed=0,prior_count=0;bool truncated=false;
     for(std::size_t i=std::size_t(first-index.frame_prefix_end.begin());i<frames.size()&&frames[i].start<end;++i) {
         if((i&1023)==0)check_cancelled(control);const auto& frame=frames[i];
-        if(frame.end<=lower||frame.end>end||(explicit_tid&&frame.tid!=*explicit_tid)||
+        if(frame.end<=lower||(explicit_tid&&frame.tid!=*explicit_tid)||
            !((frame.platform=="aosp"&&aosp_platform(platform))||(frame.platform=="harmony"&&harmony_platform(platform))))continue;
+        // FrameDirectory contains closed, complete calls. Crossing the user's
+        // right boundary does not make an overlapping call incomplete.
         // The historical discovery pass is chronological and bounded to 1M.
         if(observed++>=1000000){truncated=true;break;}
         if(frame.end<=start) {
@@ -1391,7 +1393,8 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
             }
             const auto append=[&](const FrameRef& frame) {
                 check_cancelled(control);
-                if(frame.end>end)return;
+                // The bounded candidate directory already admits complete
+                // overlapping frames, including those ending after the window.
                 fallback_frames.emplace_back(frame_proof(frame));
                 Value observation=Object{{"window",row},{"frame_scope",range_record(fallback_start,end,"fallback","fixed_lookback")},
                     {"frame_index",std::int64_t(frame.row)},{"frame_identity",frame.identity}};
@@ -1468,7 +1471,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         std::vector<std::int64_t> frame_columns;
         std::vector<std::size_t> source_frames;
         const auto append_column=[&](const FrameRef& frame) {
-            if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end<=end&&frame.end>search_start&&
+            if((!has_tid||frame.tid==tid)&&frame.start<end&&frame.end>search_start&&
                ((harmony&&frame.platform=="harmony")||(!harmony&&frame.platform=="aosp"))) {
                 frame_columns.insert(frame_columns.end(),{frame.tid,frame.start,frame.end,1});
                 source_frames.push_back(frame.row);
@@ -1921,7 +1924,12 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         const I lookback=3*round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
         const auto application_filter=default_application?text(row.at("application_name")):std::string();
         for(const auto& producer:index->reverse_fence(start,end,lookback,application_filter,control,&content_link_diagnostics,confirmed_application_pids)) {
-            if(!application_selection.null()&&
+            // No frame candidate is not a conflicting application selection.
+            // reverse_fence has already verified the requested recorded package
+            // and the producer's Binder/queue/sequence/cycle ownership chain.
+            const bool content_only_selection=application_tid<=0&&!application_filter.empty()&&
+                text(application_selection.at("reason"))=="no_frame_candidate";
+            if(!application_selection.null()&&!content_only_selection&&
                (application_tid<=0||!confirmed_application_pids.count(producer.pid)))continue;
             content_paths.push_back(producer.evidence);
             const bool main=producer.application_tid>0;

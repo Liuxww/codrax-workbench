@@ -6376,10 +6376,13 @@ receipt_payload_from_analysis 与可选 continuation_budget_from_receipt；neste
 ReductionInputStore 的完整、按字段和 receipt 归并视图都在消费前恢复相应子树；
 receipt 共享分析字段的重定位受原字段索引约束，不因压缩绕过重复冲突比较。
 
-Fence 归并的内部流传输可显式请求 result_subtree_codec=native-result-shared-subtrees/1。
-C++ 仅接受带受控 writer 的 Fence reduce，响应 native-stream-result/1 的校验头携带
-subtree_codec／subtree_aliases；Python 必须验证协议并在返回结果之前完整还原，旧库
-缺少该能力显式报错要求配套构建。Trace 的外部 findings 行流和其他模式不启用该传输。
+Fence 归并的内部流传输显式请求 result_subtree_codec=native-result-shared-subtrees/2。
+C++ 仅接受带受控 writer 的 Fence reduce；native-stream-result/1 校验头只携带
+subtree_codec 与 subtree_aliases_field=_native_subtree_aliases，别名表随正文分块传输，
+不随窗口数增长而挤占头部复制上限。Python 验证并移除该私有字段，在公开返回前完整
+还原；缺失或非法别名表拒绝，不放宽原结果复制／流字节上限。原生继续接受旧 v1
+显式请求的头部别名格式；新绑定不静默回退。旧库需配套重建。Trace 的外部 findings
+行流和其他模式不启用该传输。
 公开业务结果、最终 result.json／报告、根因名称和排序、统计和事实缓存版本不变。
 
 _execute_jobs 新增仅接收已提交引用的 on_checkpoint 窄回调；计算成功与可重用恢复均在
@@ -6388,3 +6391,10 @@ _execute_jobs 新增仅接收已提交引用的 on_checkpoint 窄回调；计算
 和旧窗口列表检查点仍显式可读，需完整批次的外部调用者仍取得完整数据。引用回调失败
 不抹掉已提交检查点，恢复复验原身份后重放回调，不重新解析 Trace；取消、owner／lease
 门禁、慢操作不占全局 SQLite 写事务及失败清理合同保持。
+
+2026-10-26 回归核对：Fence 内部范围装配必须保留已通过有界候选门禁的完整重叠帧，
+不能另加 frame.end <= window.end 排除跨窗口右边界的帧；frame.start == window.end
+仍按半开语义排除。没有应用帧候选不等于应用身份冲突：仅 no_frame_candidate 且原
+reverse_fence 已按指定应用核验包名／进程及完整生产链时，允许原独立内容生产者准入。
+显式线程、已有候选冲突及外应用仍受原门禁限制。未增加跨语言字段或根因规则；
+14 项失败的分类与验证见 ../regression14-review-20261026.md。

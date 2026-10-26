@@ -99,14 +99,15 @@ def test_fence_stream_transport_restores_full_logical_result(tmp_path,monkeypatc
     for pair in aliases:
         for path in pair:path[1]='scope_findings'
     def invoke(request,operation,cancelled,progress,*,stream):
-        assert request['result_subtree_codec']=='native-result-shared-subtrees/1'
-        stream(json.dumps(document).encode())
-        return dict(schema='native-stream-result/1',subtree_codec=request['result_subtree_codec'],subtree_aliases=aliases)
+        assert request['result_subtree_codec']=='native-result-shared-subtrees/2'
+        stream(json.dumps(dict(document,_native_subtree_aliases=aliases)).encode())
+        return dict(schema='native-stream-result/1',subtree_codec=request['result_subtree_codec'],subtree_aliases_field='_native_subtree_aliases')
     monkeypatch.setattr(native_unit,'_invoke',invoke)
     request=dict(frozen_input=dict(kind='fence-gap'));before=deepcopy(request)
     value=native_unit.reduce_streamed(request,workspace=tmp_path)
     row=value['scope_findings'][0]
     assert row['result']['functions']==row['functions']
+    assert '_native_subtree_aliases' not in value
     row['result']['functions'][0]['name']='changed'
     assert row['functions'][0]['name']=='work' and request==before
 
@@ -117,3 +118,34 @@ def test_fence_stream_rejects_unpaired_codec_without_returning_partial_result(tm
     monkeypatch.setattr(native_unit,'_invoke',invoke)
     with pytest.raises(native_unit.NativeUnitRejected,match='rebuild'):
         native_unit.reduce_streamed(dict(frozen_input=dict(kind='fence-gap')),workspace=tmp_path)
+
+
+@pytest.mark.parametrize('aliases',[None,{},'invalid'])
+def test_fence_stream_rejects_invalid_streamed_alias_table(tmp_path,monkeypatch,aliases):
+    def invoke(request,*args,stream,**kwargs):
+        stream(json.dumps(dict(scope_findings=[],_native_subtree_aliases=aliases)).encode())
+        return dict(schema='native-stream-result/1',subtree_codec=request['result_subtree_codec'],
+                    subtree_aliases_field='_native_subtree_aliases')
+    monkeypatch.setattr(native_unit,'_invoke',invoke)
+    with pytest.raises(native_unit.NativeUnitRejected,match='streamed subtree aliases'):
+        native_unit.reduce_streamed(dict(frozen_input=dict(kind='fence-gap')),workspace=tmp_path)
+
+
+def test_real_fence_stream_v2_and_explicit_v1_preserve_full_result(tmp_path):
+    from io import BytesIO
+    from test_native_window_direct import saved_unit,reduce_request
+    from perfsage.vnext.checkpoint_codec import _restore_subtrees
+    data,_,reference=saved_unit(tmp_path/'input')
+    request=reduce_request(data,[reference])
+    original=native_unit.reduce(request)
+    streamed=native_unit.reduce_streamed(request,workspace=tmp_path)
+    assert streamed==original
+    with BytesIO() as stream:
+        header=native_unit._invoke(dict(request,result_subtree_codec='native-result-shared-subtrees/1'),
+            'perfsage_reduce_analysis_units',lambda:False,stream=stream.write)
+        old=json.loads(stream.getvalue())
+    assert header['subtree_codec']=='native-result-shared-subtrees/1'
+    aliases=header['subtree_aliases']
+    if aliases:old=_restore_subtrees({'analysis':old},aliases,lambda:False)['analysis']
+    assert old==original
+    assert '_native_subtree_aliases' not in streamed

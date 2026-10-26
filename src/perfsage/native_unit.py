@@ -364,21 +364,24 @@ def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None,f
     from tempfile import TemporaryFile
     from .json_stream import read_json_chunks
     frozen=request.get('frozen_input')
-    subtree_codec='native-result-shared-subtrees/1' if isinstance(frozen,dict) and frozen.get('kind')=='fence-gap' and findings is None else None
+    subtree_codec='native-result-shared-subtrees/2' if isinstance(frozen,dict) and frozen.get('kind')=='fence-gap' and findings is None else None
     if subtree_codec:request=dict(request,result_subtree_codec=subtree_codec)
     with TemporaryFile(mode='w+b',dir=workspace) as stream:
         metadata=_invoke(request,'perfsage_reduce_analysis_units',cancelled,progress,stream=stream.write)
         if metadata.get('schema')!='native-stream-result/1':raise NativeUnitRejected('invalid native stream receipt')
-        if subtree_codec and (metadata.get('subtree_codec')!=subtree_codec or not isinstance(metadata.get('subtree_aliases'),list)):
+        if subtree_codec and (metadata.get('subtree_codec')!=subtree_codec or metadata.get('subtree_aliases_field')!='_native_subtree_aliases'):
             raise NativeUnitRejected('native subtree transport codec unavailable; rebuild the paired native library')
         stream.seek(0)
         try:value=read_json_chunks(stream,cancelled,findings=findings)
         except (ValueError,UnicodeError) as exc:
             raise NativeUnitRejected('native stream returned invalid UTF-8/JSON') from exc
         if not isinstance(value,dict):raise NativeUnitRejected('native stream returned a non-object calculation')
-        if subtree_codec and metadata['subtree_aliases']:
-            from .vnext.checkpoint_codec import _restore_subtrees
-            value=_restore_subtrees({'analysis':value},metadata['subtree_aliases'],cancelled)['analysis']
+        if subtree_codec:
+            aliases=value.pop('_native_subtree_aliases',None)
+            if not isinstance(aliases,list):raise NativeUnitRejected('invalid native streamed subtree aliases')
+            if aliases:
+                from .vnext.checkpoint_codec import _restore_subtrees
+                value=_restore_subtrees({'analysis':value},aliases,cancelled)['analysis']
         return value
 
 

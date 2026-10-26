@@ -111,8 +111,8 @@ def test_fence_native_planner_investigates_real_independent_producer(tmp_path):
     row=dict(row=2,source_id='content',kind='fence-gap',start_ms=1180,end_ms=1251,
              platform='guest',application_name='com.example.app',refresh_hz=15)
     analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
-    # Independent producers remain investigated in a short-frame window. Once
-    # a long frame is selected, only its linked pipeline owns root queries.
+    # Short-frame windows retain producer facts without executing single-frame
+    # root rules. Long frames still investigate only their linked pipeline.
     assert analysis['window_calculations'][0]['frame_decision']['kind']=='short_frames'
     findings=analysis['scope_findings']
     assert any(f['thread_id']==100 and f.get('content_paths') for f in findings)
@@ -120,14 +120,21 @@ def test_fence_native_planner_investigates_real_independent_producer(tmp_path):
     assert len(independent)==1
     assert independent[0]['content_paths'][0]['queue_id']==124
     assert independent[0]['content_paths'][0]['buffer_sequence']==8
-    assert independent[0]['hypotheses'], 'the existing native root engine must investigate this producer'
+    assert independent[0]['hypotheses']==[]
+    assert independent[0]['primary_conclusion']=={}
+    assert independent[0]['analysis_depth']=='window'
     assert independent[0]['analysis_purpose']=='fence_content_producer'
     assert independent[0]['result']['frame_trace_window']['frame_links']==[], 'no fabricated doFrame'
-    assert analysis['window_calculations'][0]['native_window_conclusion']['summary'] != '应用未送显'
+    # This is the saved window progress label, not a denial of the producer
+    # facts above or a claim about actual per-Buffer hardware presentation.
+    progress=analysis['window_calculations'][0]['native_window_conclusion']
+    assert progress['summary']=='应用未送显'
+    assert progress['mechanism']=='window_presentation' and progress['causal_claim'] is False
 
 
 @pytest.mark.parametrize('platform', ['harmony', 'openharmony'])
-def test_native_window_fence_uses_real_client_and_shared_root_engine(tmp_path, platform):
+@pytest.mark.parametrize('selection',['recorded_application','foreign_application','explicit_foreign_thread'])
+def test_native_window_fence_uses_real_client_and_shared_root_engine(tmp_path, platform,selection):
     path=guest_fence_trace(tmp_path/'native-window.ftrace')
     text=path.read_text(encoding='utf8')
     for original in ('ProducerSurfaceDelegator::QueueBuffer mWindowId: 1',
@@ -139,8 +146,13 @@ def test_native_window_fence_uses_real_client_and_shared_root_engine(tmp_path, p
     source=_source('content',path,platform=platform,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     row=dict(row=2,source_id='content',kind='fence-gap',start_ms=1180,end_ms=1251,
              platform=platform,application_name='com.example.app',refresh_hz=30)
+    if selection=='foreign_application':row['application_name']='com.foreign.app'
+    if selection=='explicit_foreign_thread':row['thread_id']=301
     analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
     producers=[f for f in analysis['scope_findings'] if f.get('content_paths')]
+    if selection!='recorded_application':
+        assert producers==[]
+        return
     assert {f['thread_id'] for f in producers}=={101,102}
     for finding in producers:
         evidence=finding['content_paths'][0]

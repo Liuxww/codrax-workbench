@@ -3185,3 +3185,12 @@ G:/codrax_test/outputs/checkpoint-subtrees-proof/final-release/。这是两份�
 部署与回退记录位于 G:/codrax_test/tmp/checkpoint-subtrees-deploy-state.json；无活动任务
 时恢复其 backup 下 service-environment.json，再经 G:/codrax_test/start-service.py
 启动、复核健康和配套运行时；不能只替换 DLL。旧任务已保存结果不自动重写。
+
+## 2026-10-26：14 项回归核对
+
+Fence 内部流传输显式 codec/2 将子树别名表放入正文，头部保持有界；旧 v1 显式入口
+保留，绑定与 DLL 必须配对。ScopePlanner 修复窗口右边界二次排除完整重叠帧，以及
+无应用帧候选时错误丢弃已验证独立内容生产者的问题。仅恢复原有准入合同，来源、线程、
+半开边界、应用冲突及原共享根因规则不放宽。
+短帧分流、统一帧前工作范围和跨次计算秒表的过时断言另行修正，冻结输出文件不改。
+逐项分类、配套验证、部署限制与回退见 ../regression14-review-20261026.md。

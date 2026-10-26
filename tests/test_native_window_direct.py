@@ -20,6 +20,14 @@ POPULATION_FIELDS=('operation_frame_inventory','operation_frame_observations','o
     'cross_frame_opportunities')
 
 
+def _comparable_windows(value):
+    from test_native_window_oracle_parity import _semantic_result
+    from test_checkpoint_subtrees import without_computation_stopwatch
+    # Reuse acquisition normalization and exclude only the schema-tagged
+    # computation stopwatch when comparing separate executions.
+    return without_computation_stopwatch(_semantic_result(value))
+
+
 def config():
     value=load_configuration()
     value['jank_detection']['mode']='frame_duration'
@@ -125,6 +133,21 @@ def test_window_skips_comparison_policy_but_trace_still_validates_it(tmp_path):
         native_unit.execute(ordinary)
 
 
+@pytest.mark.parametrize('end,expected_count',[(1100,1),(1001,0)])
+def test_closed_frame_crossing_window_end_keeps_identity_with_half_open_admission(tmp_path,end,expected_count):
+    row=window(start=1000,end=end,thread_id=10)
+    calculation=native_unit.execute(request(tmp_path,rows=[row]))['analysis']['window_calculations'][0]
+    assert calculation['window']==row
+    assert calculation['frame_count']==expected_count
+    if expected_count:
+        frame=calculation['frame_decision']['representative']
+        assert (frame['thread_id'],frame['start_ns'],frame['end_ns'])==(10,1_001_000_000,1_121_000_000)
+        assert frame['end_ns']>end*1_000_000
+        assert calculation['details']
+    else:
+        assert calculation['frame_decision']['candidate_frames']==[]
+
+
 @pytest.mark.parametrize('labels',[{},dict(operation_name='',test_case_name='')])
 def test_missing_or_empty_labels_are_not_inferred_from_catalog_or_source(tmp_path,labels):
     row=window();row.pop('operation_name');row.pop('test_case_name');row.update(labels)
@@ -183,8 +206,7 @@ def test_recovery_reuses_facts_with_each_window_label_and_input_identity(tmp_pat
     cold=native_unit.execute(data)
     recovered=dict(data,input_assets=cold['continuation']['assets'])
     warm=native_unit.execute(recovered)
-    from test_native_window_oracle_parity import _semantic_result
-    assert _semantic_result(warm['analysis']['window_calculations'])==_semantic_result(cold['analysis']['window_calculations'])
+    assert _comparable_windows(warm['analysis']['window_calculations'])==_comparable_windows(cold['analysis']['window_calculations'])
     changed=copy.deepcopy(recovered);changed['manifest']['sources'][0]['sha256']='foreign-source'
     failed=native_unit.execute(changed)
     assert all(not item['details'] for item in failed['analysis']['window_calculations'])
@@ -229,8 +251,7 @@ def test_production_run_rows_preserves_excel_labels_and_resume(tmp_path):
     checkpoint=next((directory/'native-unit-checkpoints').glob('window-source-*.json'))
     first_size=checkpoint.stat().st_size
     resumed=run_rows(rows,directory,kind='fence-gap',configuration=config(),workers=2)
-    from test_native_window_oracle_parity import _semantic_result
-    assert _semantic_result(resumed['windows'])==_semantic_result(result['windows'])
+    assert _comparable_windows(resumed['windows'])==_comparable_windows(result['windows'])
     assert resumed['frame_inventory']==result['frame_inventory']
     assert resumed['trace_count']==result['trace_count']
     assert_independent(resumed)
@@ -241,7 +262,7 @@ def test_production_run_rows_preserves_excel_labels_and_resume(tmp_path):
             for field in ('analysis_policy','supplementary_policy'):
                 assert detail[field]['_native_execution']['continuation']=={}
     third=run_rows(rows,directory,kind='fence-gap',configuration=config(),workers=2)
-    assert _semantic_result(third['windows'])==_semantic_result(result['windows'])
+    assert _comparable_windows(third['windows'])==_comparable_windows(result['windows'])
     assert checkpoint.stat().st_size < first_size*2
 
 
@@ -276,7 +297,13 @@ def test_trace_clock_evidence_is_preserved_without_shifting_excel_window(tmp_pat
     calculation=result['analysis']['window_calculations'][0]
     assert calculation['window']['start_ms']==1050
     assert calculation['window']['end_ms']==1125
-    assert calculation['details'][0]['start_ns']==1_001_000_000
+    # The observed 1 ms before doFrame belongs to the unified work scope;
+    # the original frame identity and the user's Excel window do not move.
+    frame=calculation['frame_decision']['representative']
+    pre=calculation['frame_decision']['pre_frame_scope']
+    assert frame['start_ns']==1_001_000_000
+    assert pre['pre_frame_included_ns']==1_000_000
+    assert calculation['details'][0]['start_ns']==pre['included_start_ns']==1_000_000_000
     assert calculation['details'][0]['end_ns']==1_121_000_000
 
 

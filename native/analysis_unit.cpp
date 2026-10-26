@@ -1080,7 +1080,14 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             } else if(shared_transport)compact_transport(value,stop);
             if(!result_subtree_codec.empty()) {
                 header["subtree_codec"]=result_subtree_codec;
-                header["subtree_aliases"]=compact_checkpoint_subtrees(value,ControlView{stop},{"analysis"});
+                const bool streamed_aliases=result_subtree_codec=="native-result-shared-subtrees/2";
+                if(streamed_aliases&&std::get<Object>(value.data).count("_native_subtree_aliases"))
+                    throw std::invalid_argument("reserved native subtree aliases field");
+                auto aliases=compact_checkpoint_subtrees(value,ControlView{stop},{"analysis"});
+                if(streamed_aliases) {
+                    header["subtree_aliases_field"]="_native_subtree_aliases";
+                    value["_native_subtree_aliases"]=std::move(aliases);
+                } else header["subtree_aliases"]=std::move(aliases);
             }
             const facts::ResultArrayView rows{finding_rows?finding_rows->size():0,
                 [&](std::size_t at){return finding_rows->read(at);}};
@@ -1108,7 +1115,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         shared_transport=!codec.empty();
         result_subtree_codec=field(request,"result_subtree_codec").text();
         if(!field(request,"result_subtree_codec").null()&&
-                (result_subtree_codec!="native-result-shared-subtrees/1"||!reduce||!writer||
+                ((result_subtree_codec!="native-result-shared-subtrees/1"&&
+                  result_subtree_codec!="native-result-shared-subtrees/2")||!reduce||!writer||
                  field(field(request,"frozen_input"),"kind").text()!="fence-gap"))
             throw std::invalid_argument("invalid native result subtree transport codec");
         const auto storage=field(request,"result_storage").text();
