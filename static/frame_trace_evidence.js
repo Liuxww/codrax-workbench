@@ -15,15 +15,30 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   const startupWindows=new Map();
   const startupSupport=w=>w?.source_kind==='startup_trace_facts'||w?.preview_profile==='startup_support_evidence/1';
   const lazyEvidence=new Map();
+  function unpackEvidence(evidence){
+    if(!evidence)return evidence;
+    let result=evidence;
+    for(const side of ['target','baseline']){
+      const window=evidence[side];
+      if(!window?.evidence_events?.some(mark=>Array.isArray(mark.events)))continue;
+      if(result===evidence)result={...evidence};
+      result[side]={...window,evidence_events:window.evidence_events.flatMap(mark=>{
+        if(!Array.isArray(mark.events))return [mark];
+        const {events,...common}=mark;
+        return events.map(event=>({...common,...event}));
+      })};
+    }
+    return result;
+  }
   function resolveEvidence(frame){
     const value=frame.trace_evidence,key=value?._codrax_lazy_evidence;
-    if(!key)return value;
+    if(!key)return unpackEvidence(value);
     if(lazyEvidence.has(key)){
       const cached=lazyEvidence.get(key);lazyEvidence.delete(key);lazyEvidence.set(key,cached);return cached;
     }
     const node=typeof document!=='undefined'?document.getElementById(key):null;
     if(!node)throw new Error('报告证据数据缺失');
-    const evidence=JSON.parse(node.textContent);
+    const evidence=unpackEvidence(JSON.parse(node.textContent));
     lazyEvidence.set(key,evidence);
     while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
     return evidence;
@@ -428,6 +443,38 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       tracks.sort((a,b)=>a.kind==='state'?-1:b.kind==='state'?1:0).forEach(track=>{
         const layout=track.kind==='slice'?sliceLanes(track.events||[]):null;
         const height=track.kind==='state'||track.kind==='wakeup'?24:layout?layout.height:Math.max(1,...track.events.map(e=>e.depth+1))*22;
+        // Aggregate only display outlines. Saved states, evidence ranges and
+        // relation endpoints remain exact, including states inside the gaps.
+        const denseGroups=new Map(),mergedMarks=new Map(),mergedHighlights=[];
+        if(track.kind==='state')for(const event of track.events){
+          for(const mark of evidenceFor(event,track)?.marks||[]){
+            if(!/(?:IO阻塞|I\/O阻塞|CPU调度延迟)/i.test(String(mark.label)))continue;
+            const groupKey=JSON.stringify([...scopeOf(event,track),Number(mark.rank||1),mark.label]);
+            if(!denseGroups.has(groupKey))denseGroups.set(groupKey,[]);
+            for(const range of mark.ranges||[event]){
+              const left=Math.max(event.start_ms,range.start_ms),right=Math.min(event.end_ms,range.end_ms);
+              if(right>left)denseGroups.get(groupKey).push({event,mark,left,right});
+            }
+          }
+        }
+        for(const spans of denseGroups.values()){
+          const groups=[];
+          for(const span of spans.sort((a,b)=>a.left-b.left||a.right-b.right)){
+            const previous=groups[groups.length-1];
+            // A badge is about 11px wide; leave 3px between distinct badges.
+            if(previous&&(span.left-previous.right)/duration*920<=14){
+              previous.right=Math.max(previous.right,span.right);previous.members.push(span);
+            }else groups.push({left:span.left,right:span.right,members:[span]});
+          }
+          for(const group of groups)if(group.members.length>1){
+            mergedHighlights.push(group);
+            for(const span of group.members){
+              if(!mergedMarks.has(span.event))mergedMarks.set(span.event,new Map());
+              if(!mergedMarks.get(span.event).has(span.mark))mergedMarks.get(span.event).set(span.mark,new Set());
+              mergedMarks.get(span.event).get(span.mark).add(span.left+':'+span.right);
+            }
+          }
+        }
         track.events.forEach(e=>{
           const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';
           const key=evidenceFor(e,track);
@@ -444,6 +491,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
             for(const range of ranges){
               const left=Math.max(e.start_ms,range.start_ms),right=Math.min(e.end_ms,range.end_ms);
               if(!(right>left)&&!point)continue;
+              if(mergedMarks.get(e)?.get(mark)?.has(left+':'+right))continue;
               const stroke=tone(rank),badgeX=x(left)+1+(mark.ranges?0:markIndex*16),badgeY=yy+1;
               const detail=`${rank}. ${mark.label} · ${fmt(left+origin)}～${fmt(right+origin)} ms`;
               highlights.push(`<rect data-frame-trace-cause-rank="${rank}" data-frame-trace-evidence-range="${esc(e.id)}" x="${x(left)}" y="${yy+markIndex%3}" width="${Math.max(.6,x(right)-x(left))}" height="${18-markIndex%3*2}" rx="2" fill="none" stroke="${stroke}" stroke-width="3" pointer-events="none"><title>${esc(detail)}</title></rect><g data-frame-trace-cause-badge="${rank}" pointer-events="none"><rect x="${badgeX}" y="${badgeY}" width="${String(rank).length*6+5}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${badgeY+10}" font-size="10" font-weight="700" fill="white">${rank}</text><title>${esc(detail)}</title></g>`);
@@ -451,7 +499,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           }
           const labelOffset=key?Math.max(16,key.marks.length*16):0;
           pieces.push(`<g data-frame-trace-event="${esc(e.id??'')}" data-frame-trace-source="${esc(scopeOf(e,track)[0])}" data-frame-trace-thread="${esc(scopeOf(e,track)[1])}" data-frame-trace-refkind="${esc(scopeOf(e,track)[2])}" data-frame-trace-depth="${esc(e.depth??0)}" data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${evidence.size && !key && !selection ? 0.48 : 1}">${point?(wakeupChain?`<path d="M ${x(e.start_ms)} ${yy+2} L ${x(e.start_ms)} ${yy+16}" stroke="${color}" stroke-width="2"/>`:`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`):`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}"/>`}<title>${esc(text)}</title>${highlights.join('')}${!point&&width>70+labelOffset?`<text x="${x(e.start_ms)+3+labelOffset}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(e.name.slice(0,Math.floor((width-labelOffset)/7)-1))}</text>`:''}</g>`);
-        });y+=height+4;
+        });
+        for(const group of mergedHighlights){
+          const mark=group.members[0].mark,rank=Number(mark.rank||1),stroke=tone(rank),origin=w.axis_origin_ms||0;
+          let measured=0,end=-Infinity;
+          for(const span of group.members){measured+=Math.max(0,span.right-Math.max(end,span.left));end=Math.max(end,span.right);}
+          const detail=`${rank}. ${mark.label} · 合并 ${group.members.length} 处标记 · ${fmt(group.left+origin)}～${fmt(group.right+origin)} ms；证据区间合计 ${fmt(measured)} ms；中间其他调度状态保留`;
+          const badgeX=x(group.left)+1,badgeWidth=String(rank).length*6+5;
+          pieces.push(`<g data-frame-trace-merged-mark="${rank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${rank}" x="${x(group.left)}" y="${y}" width="${Math.max(.6,x(group.right)-x(group.left))}" height="18" rx="2" fill="none" stroke="${stroke}" stroke-width="3"/><g data-frame-trace-cause-badge="${rank}" pointer-events="none"><rect x="${badgeX}" y="${y+1}" width="${badgeWidth}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${y+11}" font-size="10" font-weight="700" fill="white">${rank}</text></g></g>`);
+        }
+        y+=height+4;
         const bands=(w.supply_bands||[]).filter(band=>band.schema==='saved-supply-band/1'&&
           String(band.thread_id)===String(key)&&String(band.source_id)===String(w.source_id));
         if(track.kind==='state'&&!supplyDrawn&&bands.length){

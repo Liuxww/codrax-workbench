@@ -14,6 +14,40 @@ class ReportRenderError(RuntimeError):
     pass
 
 
+def _compact_trace_marks(evidence):
+    """Share repeated display fields; retain ordered exact event references."""
+    from itertools import groupby
+    if not isinstance(evidence,dict):return evidence
+    def shared_fields(mark):
+        label=mark.get('label') if isinstance(mark,dict) else None
+        if (not isinstance(label,str) or 'id' not in mark or 'events' in mark or
+                not any(name in label.upper() for name in ('IO阻塞','I/O阻塞','CPU调度延迟'))):return None
+        return {key:mark[key] for key in ('source_id','thread_id','refkind','rank','label') if key in mark}
+    result=evidence
+    for side in ('target','baseline'):
+        window=evidence.get(side)
+        if not isinstance(window,dict):continue
+        marks=window.get('evidence_events') or []
+        packed=[];changed=False
+        for common,group in groupby(marks,key=shared_fields):
+            run=list(group)
+            if common is not None and len(run)>1:
+                packed.append(dict(common,events=[{key:value for key,value in mark.items()
+                    if key not in common} for mark in run]))
+                changed=True
+            else:packed.extend(run)
+        if changed:
+            if result is evidence:result=dict(evidence)
+            result[side]=dict(window,evidence_events=packed)
+    return result
+
+
+def _compact_frame_item(item):
+    if not isinstance(item,dict) or not item.get('trace_evidence'):return item
+    evidence=_compact_trace_marks(item['trace_evidence'])
+    return dict(item,trace_evidence=evidence) if evidence is not item['trace_evidence'] else item
+
+
 def scope_comparison_style(static_dir=None):
     if static_dir is None:
         source=Path(__file__).resolve().parents[2]/'static'
@@ -79,8 +113,8 @@ class ReportRenderer:
         """Stream the data script without allocating a full JSON/HTML copy.
 
         The shell is still rendered by the same template. Its other tojson
-        filters, HTML escaping and branding stay unchanged. The payload uses
-        Jinja's default JSON policy and HTML-safe substitutions byte-for-byte.
+        filters, HTML escaping and branding stay unchanged. Repeated trace
+        marks share display fields; JSON escaping follows Jinja's policy.
         """
         from itertools import islice
         from markupsafe import Markup
@@ -93,7 +127,7 @@ class ReportRenderer:
             projected=resources.enter_context(JsonRows(directory=scratch_dir))
             sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
             for position,item in enumerate(items):
-                evidence=item.get('trace_evidence')
+                evidence=_compact_trace_marks(item.get('trace_evidence'))
                 if evidence:
                     identity='codrax-frame-evidence-'+str(position)
                     sidecars.append_row((identity,evidence))
@@ -102,6 +136,11 @@ class ReportRenderer:
             # Only presentation containers are copied. The complete original
             # evidence stays in analysis.json and these offline JSON sidecars.
             report_data=dict(report_data,frame=dict(report_data['frame'],items=projected))
+        elif items:
+            from .vnext.external_rows import JsonRows
+            if not isinstance(items,JsonRows):
+                report_data=dict(report_data,frame=dict(report_data['frame'],
+                    items=[_compact_frame_item(item) for item in items]))
         environment, template, context = self._template(report_data, report_title)
         marker = '__CODRAX_STREAMED_REPORT_PAYLOAD_72dc93__'
         original = environment.filters['tojson']
@@ -123,7 +162,7 @@ class ReportRenderer:
         encoder = json.JSONEncoder(**environment.policies['json.dumps_kwargs'])
         def encode(value):
             from .vnext.external_rows import encode_rows
-            tokens=encode_rows(value,encoder)
+            tokens=encode_rows(value,encoder,row_transform=_compact_frame_item)
             while True:
                 batch=tuple(islice(tokens,128))
                 if not batch: break

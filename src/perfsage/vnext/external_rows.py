@@ -8,12 +8,13 @@ import json
 import tempfile
 
 
-def encode_rows(value,encoder):
+def encode_rows(value,encoder,*,row_transform=None):
     """Use the C encoder inside each bounded disk row, never on its list facade.
 
     Report mappings can contain disk rows; their ordinary lists contain only
     JSON values. Preserve the encoder's key order, separators and escaping.
     Indented/unsupported mappings retain the standard iterator contract.
+    Optional presentation transforms run on one disk row at a time.
     """
     if encoder.indent is not None:
         yield from encoder.iterencode(value);return
@@ -21,7 +22,7 @@ def encode_rows(value,encoder):
         yield '['
         for index,row in enumerate(value):
             if index:yield encoder.item_separator
-            yield encoder.encode(row)
+            yield encoder.encode(row_transform(row) if row_transform else row)
         yield ']'
     elif isinstance(value,dict) and all(isinstance(key,str) for key in value):
         yield '{'
@@ -29,7 +30,7 @@ def encode_rows(value,encoder):
         for index,key in enumerate(keys):
             if index:yield encoder.item_separator
             yield encoder.encode(key);yield encoder.key_separator
-            yield from encode_rows(value[key],encoder)
+            yield from encode_rows(value[key],encoder,row_transform=row_transform)
         yield '}'
     else:
         yield encoder.encode(value)
