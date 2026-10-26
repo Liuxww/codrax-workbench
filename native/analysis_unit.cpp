@@ -905,7 +905,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(ordinary_rs_population) {
         enter("oh_rs_frame_planning");
         auto rs=plan_oh_rs_frames(sources,config,control);
-        if(!rs.inventory.at("source_counts").items().empty()) {
+        if(!rs.work.scopes.empty()) {
             bind_observation_identities(rs.work,sources);
             enter("oh_rs_frame_measurement");
             auto rs_evidence=measure_scopes(rs.work,*queries,control);
@@ -933,6 +933,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                     eligible.push_back(id);
             }
             analysis["oh_rs_analysis"]=complete_oh_rs_frames(std::move(rs),std::move(rs_results),control);
+            population.receipt["oh_rs_analysis"]=analysis.at("oh_rs_analysis");
+        } else if(!rs.inventory.at("source_counts").items().empty()) {
+            // Detection receipts remain available, but normal/unknown cycles do
+            // not enter measurement, dependency scanning or root investigation.
+            analysis["oh_rs_analysis"]=complete_oh_rs_frames(std::move(rs),InvestigationResults{},control);
             population.receipt["oh_rs_analysis"]=analysis.at("oh_rs_analysis");
         }
     }

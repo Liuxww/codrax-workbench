@@ -109,11 +109,17 @@ def test_application_membership_requires_ordered_selection_and_recorded_identity
     assert association['coverage']=='partial'
 
 
-def test_main_and_render_short_are_not_summed_or_made_long_by_pipeline_gap(tmp_path):
+def test_main_and_render_short_are_not_summed_or_made_long_by_pipeline_gap(tmp_path,capfd):
     result,_=execute(tmp_path,main_duration=.004,render_duration=.004)
     rs=result['analysis']['oh_rs_analysis']
     assert rs['inventory']['frame_count']==rs['inventory']['normal_frame_count']==1
     assert rs['inventory']['anomaly_frame_count']==0 and rs['frames']==[]
+    output=capfd.readouterr().err
+    assert 'phase=oh_rs_frame_planning ' in output
+    assert 'phase=oh_rs_frame_measurement ' not in output
+    assert 'phase=oh_rs_frame_investigation ' not in output
+    from perfsage.vnext.legacy_report_adapter import adapt
+    assert 'oh_rs_analysis' not in adapt(result['analysis'])
 
 
 @pytest.mark.parametrize('options',[dict(render_cycle=100),dict(render_pid=400),dict(main=False)])
@@ -147,7 +153,7 @@ def test_native_fact_cache_recovery_preserves_rs_identity_and_membership(tmp_pat
     restored=native_unit.execute(data)
     left=copy.deepcopy(result['analysis']['oh_rs_analysis'])
     right=copy.deepcopy(restored['analysis']['oh_rs_analysis'])
-    # Only the established recovery telemetry changes; every business/evidence
+    # Recovery and per-call query timing are telemetry; every business/evidence
     # field, frame identity, application set and original root stays equal.
     for rs in (left,right):
         for frame in rs['frames']:
@@ -155,6 +161,10 @@ def test_native_fact_cache_recovery_preserves_rs_identity_and_membership(tmp_pat
                 for row in (finding,finding['result']):
                     status=row['source_status']['diagnostics'].pop('recovery_status')
                     assert status in ('saved','reused')
+                    contention=(((row.get('resource_context') or {}).get('resource_measurements') or {})
+                                .get('runnable_contention') or {})
+                    if 'elapsed_ns' in contention:
+                        assert contention.pop('elapsed_ns')>=0
     assert left==right
 
 
@@ -185,10 +195,52 @@ def test_report_displays_rs_separately_without_adding_ui_rows(tmp_path):
     result,_=execute(tmp_path)
     report=adapt(result['analysis'])
     assert len(report['frame']['items'])==0
-    assert len(report['oh_rs_analysis']['frames'])==1
+    assert len(report['oh_rs_analysis']['cards'])==1
     html=''.join(ReportRenderer().chunks(report,scratch_dir=tmp_path))
-    assert 'OH RS 帧（独立分析）' in html
-    assert 'com.first.app' in html and 'com.second.app' in html
+    card,=report['oh_rs_analysis']['cards']
+    assert card['frame_domain']=='rs' and card['target']['frame_display_name']=='RS 帧 99'
+    assert len(card['rs_stages'])==2
+    assert {s['stage_label'] for s in card['rs_stages']}=={'RS 主线程','RS 渲染'}
+    assert all(s['target']['analysis_results'] for s in card['rs_stages'])
+    assert all(s['target']['scheduler_states'] for s in card['rs_stages'])
+    assert {s['target']['scheduler_threads'][0]['role'] for s in card['rs_stages']}=={'rs_main','rs_render'}
+    assert all(s['target']['frame_display_name']=='RS 帧 99' for s in card['rs_stages'])
+    assert card['baseline_match']==dict(not_applicable=True)
+    assert 'OH RS 帧（独立分析）' not in html
+    assert 'rs_stages' in html
+
+
+def test_baseline_rs_card_is_independent_and_does_not_change_ui_totals(tmp_path):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    result,_=execute(tmp_path,side='baseline')
+    analysis=result['analysis']
+    before=copy.deepcopy(analysis)
+    with_rs=adapt(analysis)
+    without_rs=adapt({k:v for k,v in analysis.items() if k!='oh_rs_analysis'})
+    card,=with_rs.pop('oh_rs_analysis')['cards']
+    assert card['side']=='baseline' and card['version_label']=='基线版本'
+    assert card['baseline_match']==dict(not_applicable=True)
+    assert with_rs==without_rs and analysis==before
+
+
+def test_ui_anomaly_with_normal_rs_has_no_rs_section_or_investigation(tmp_path,capfd):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    result,_=execute(tmp_path,ui_duration=.08,main_duration=.004,render_duration=.004)
+    assert len(result['analysis']['findings'])==2
+    assert 'oh_rs_analysis' not in adapt(result['analysis'])
+    assert 'phase=oh_rs_frame_investigation ' not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize('completed_stages',[0,1])
+def test_rs_frame_with_pending_investigation_keeps_one_card(tmp_path,completed_stages):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    result,_=execute(tmp_path)
+    frame,=result['analysis']['oh_rs_analysis']['frames']
+    frame['findings']=frame['findings'][:completed_stages]
+    card,=adapt(result['analysis'])['oh_rs_analysis']['cards']
+    assert len(card['rs_stages'])==2
+    assert card['target']['frame_duration_ms']==54
+    assert sum(s['target']['analysis_results'][0]['root_cause']=='取证未完成' for s in card['rs_stages'])==2-completed_stages
 
 
 @pytest.mark.parametrize('platform,side_platform',[

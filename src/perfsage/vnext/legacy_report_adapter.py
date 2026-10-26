@@ -1313,6 +1313,61 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
     return frames
 
 
+def _project_rs_frame_cards(rs):
+    """Reuse saved single-frame projections; RS frames never join UI accounting."""
+    # The shared projector selects target rows. These shallow display copies
+    # leave saved version sides intact and never establish a comparison.
+    rows=[dict(finding,side='target') for frame in rs.get('frames') or []
+          for finding in frame.get('findings') or []]
+    by_id={row['observation_id']:row for row in rows}
+    audit={}
+    explanations=_saved_frame_explanations(rows,eligible_ids=set(by_id),audit_out=audit)
+    projected_by_id={card['frame_key']:card for card in _project_frames(
+        rows,by_id,set(by_id),dict(has_baseline=False),{},explanations,audit)} if rows else {}
+    cards=[]
+    for frame in rs.get('frames') or []:
+        stages=[]
+        for finding in frame.get('findings') or []:
+            projected=projected_by_id[finding['observation_id']]
+            role=finding.get('frame_role') or (finding.get('scope') or {}).get('frame_role')
+            projected['stage_label']='RS 主线程' if role=='rs_main' else 'RS 渲染'
+            projected['target']['duration_label']='阶段耗时'
+            cycle=frame.get('vsync_id')
+            projected['target']['frame_display_name']='RS 帧 '+(str(cycle) if cycle is not None else '身份未知')
+            projected['target']['scheduler_threads']=[dict(role=role,thread_id=finding.get('thread_id'),
+                available=bool(projected['target'].get('metrics')),metrics=projected['target'].get('metrics') or [])]
+            trace_window=(projected.get('trace_evidence') or {}).get('target')
+            if isinstance(trace_window,dict):
+                projected['trace_evidence']=dict(projected['trace_evidence'],target=dict(trace_window,
+                    main_thread_label='RS 主线程' if role=='rs_main' else 'RS 渲染线程'))
+            stages.append(projected)
+        investigated={(f.get('thread_id'),f.get('start_ns'),f.get('end_ns')) for f in frame.get('findings') or []}
+        # Preserve every observed abnormal stage, including a partly investigated frame.
+        stages.extend(dict(stage_label='RS 主线程' if stage.get('role')=='rs_main' else 'RS 渲染',
+                target=dict(function_name=stage.get('stage_name'),
+                    frame_duration_ms=(stage.get('duration_ns') or 0)/1e6,duration_label='阶段耗时',
+                    analysis_results=[dict(root_cause='取证未完成',evidence='保留已检测到的 RS 丢帧。')]))
+                for stage in frame.get('stages') or [] if stage.get('anomaly') and
+                (stage.get('thread_id'),stage.get('start_ns'),stage.get('end_ns')) not in investigated)
+        if not stages:
+            stages=[dict(stage_label='RS 帧',target=dict(analysis_results=[dict(root_cause='取证未完成')]))]
+        longest=max(stages,key=lambda s:s['target'].get('frame_duration_ms',0))
+        target=dict(longest['target'])
+        target['analysis_results']=[cause for stage in stages for cause in stage['target'].get('analysis_results',[])]
+        cycle=frame.get('vsync_id')
+        target['frame_display_name']='RS 帧 '+(str(cycle) if cycle is not None else '身份未知')
+        cards.append(dict(frame_key=frame.get('frame_id'),frame_domain='rs',
+            source_id=frame.get('source_id'),side=frame.get('side'),app_name='RenderService',
+            test_scene_name=longest.get('test_scene_name',''),
+            atom_scene_operation=longest.get('atom_scene_operation',''),target=target,rs_stages=stages,
+            version_label='基线版本' if frame.get('side')=='baseline' else '目标版本',
+            baseline_match=dict(not_applicable=True),
+            # Outer card only needs a presence flag for filtering and its badge;
+            # each stage owns its bounded evidence instead of serializing it twice.
+            trace_evidence=any(s.get('trace_evidence') for s in stages)))
+    return cards
+
+
 def _project_group_cases(groups, by_id, formal_ids, ledgers, impact_total, comparison_summary):
     """Project saved validation groups without the paused advice payload."""
     issues = []
@@ -1797,19 +1852,8 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     checks=application_checks(result)
     if checks:report['overview']['application_checks']=checks
     rs=result.get('oh_rs_analysis')
-    if isinstance(rs,dict):
+    if isinstance(rs,dict) and rs.get('frames'):
         # Project saved native results only; keep the original UI population.
-        report['oh_rs_analysis']=dict(inventory=rs.get('inventory') or {},frames=[dict(
-            source_id=frame.get('source_id'),side=frame.get('side'),vsync_id=frame.get('vsync_id'),
-            applications=(frame.get('application_association') or {}).get('applications') or [],
-            unresolved_sources=(frame.get('application_association') or {}).get('unresolved_transaction_sources',0),
-            findings=[dict(frame_role=finding.get('frame_role'),thread_id=finding.get('thread_id'),
-                           duration_ms=(finding.get('duration_ns') or 0)/1e6,
-                           diagnosis=finding.get('oh_frame_diagnosis'),
-                           explanations=[dict(title=cause.get('root_cause'),
-                                              evidence=cause.get('evidence'),status=cause.get('status'),
-                                              impact_ms=cause.get('impact_duration_ms'))
-                                         for cause in finding.get('native_frame_explanations') or []],
-                           conclusion=_hypothesis_title(finding.get('primary_conclusion') or {}))
-                      for finding in frame.get('findings') or []]) for frame in rs.get('frames') or []])
+        report['oh_rs_analysis']=dict(inventory=rs.get('inventory') or {},
+            cards=_project_rs_frame_cards(rs))
     return report

@@ -176,9 +176,10 @@ def test_report_keeps_rs_stage_explanations_and_measured_contributions(tmp_path)
     from perfsage.vnext.legacy_report_adapter import adapt
     from perfsage.reporting import ReportRenderer
     report=adapt(execute(tmp_path)['analysis'])
-    findings=report['oh_rs_analysis']['frames'][0]['findings']
-    assert all(f['diagnosis'] for f in findings)
-    assert any(f['explanations'] for f in findings)
+    stages=report['oh_rs_analysis']['cards'][0]['rs_stages']
+    assert all(stage['oh_frame_diagnosis'] for stage in stages)
+    assert any(stage['oh_frame_diagnosis']['application_contributions'] for stage in stages)
+    assert any(len(stage['target']['analysis_results'])>1 for stage in stages)
     html=''.join(ReportRenderer().chunks(report,scratch_dir=tmp_path))
     assert '排他阶段计量' in html and '事务处理贡献' in html
 

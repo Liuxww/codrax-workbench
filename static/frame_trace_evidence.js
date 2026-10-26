@@ -387,6 +387,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     for(const track of displayTracks){if(!byThread.has(track.thread_key))byThread.set(track.thread_key,[]);byThread.get(track.thread_key).push(track);}
     // Explain the retained evidence tracks; their scheduler context is intact.
     const roles=new Map(),mainKey=String(w.main_thread_key??'');
+    const mainRole=String(w.main_thread_label||'应用主线程');
     const pipelineLabels={render:'RenderThread 绘制',render_thread:'RenderThread 绘制',
       producer:'Buffer 生产',flush:'Buffer 提交',acquire:'Buffer 消费',acquire_queue:'Buffer 消费',
       composition:'合成处理',commit:'合成提交',present_fence:'Present Fence 等待'};
@@ -434,9 +435,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const notes=[...(relationNotes.get(key)||[])];
       const rawLimited=w.context_kind==='requested_window_raw_facts'&&tracks.some(track=>track.kind==='slice'&&track.calls_truncated);
       const rawAncestorGap=w.context_kind==='requested_window_raw_facts'&&tracks.some(track=>track.kind==='slice'&&track.ancestor_gap);
-      const role=[key===mainKey?'应用主线程':roles.get(key)||(!notes.length?'同期上下文':''),...notes,
+      const role=[key===mainKey?mainRole:roles.get(key)||(!notes.length?'同期上下文':''),...notes,
         rawLimited?'调用已限量；未展示不代表不存在':'',rawAncestorGap?'部分真实祖先超出预算，层级有缺口':''].filter(Boolean).join('；');
-      const roleLines=((key===mainKey?'应用主线程':roles.get(key)||(notes.length?'主要唤醒链':'同期上下文')).match(/.{1,17}/gu)||[]).slice(0,2);
+      const roleLines=((key===mainKey?mainRole:roles.get(key)||(notes.length?'主要唤醒链':'同期上下文')).match(/.{1,17}/gu)||[]).slice(0,2);
       if(rawLimited)roleLines.push('调用已限量');
       if(rawAncestorGap)roleLines.push('祖先有缺口');
       if(role)pieces.push(`<text x="5" y="${y+13+nameLines.length*16}" font-size="10" fill="#64748b" data-frame-trace-detail="${esc(role)}" tabindex="0" role="button"><title>${esc(role)}</title>${roleLines.map((line,i)=>`<tspan x="5" dy="${i?14:0}">${esc(line)}</tspan>`).join('')}</text>`);

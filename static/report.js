@@ -267,7 +267,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   renderApplicationDonutChart();
 
   // Frame page
-  const frame=(REPORT_DATA.frame||{}),items=frame.items||[];
+  const frame=(REPORT_DATA.frame||{}),items=[...(frame.items||[]),...(REPORT_DATA.oh_rs_analysis?.cards||[])];
   const fra=document.getElementById("frFilterApplication"),frc=document.getElementById("frFilterTestCase"),
         fro=document.getElementById("frFilterAtomicOperation"),frr=document.getElementById("frFilterRootCause"),
         frm=document.getElementById("frFilterMatchStatus"),frb=document.getElementById("frFilterBaselineStatus"),frs=document.getElementById("frSearch"),
@@ -347,7 +347,7 @@ function schedulerMetrics(data){
       {role:'render',available:false,metrics:[]}]).filter(thread=>!harmony||thread.role!=='render');
     return `<div class="thread-scheduler-grid">${columns.map(thread=>{
       const rows=thread.metrics || [];
-      const label=thread.role==='render'?'渲染线程':thread.role==='composition'?'CompThread':'主线程';
+      const label=thread.role==='rs_render'?'RS 渲染线程':thread.role==='rs_main'?'RS 主线程':thread.role==='render'?'渲染线程':thread.role==='composition'?'CompThread':'主线程';
       return `<div class="side-metrics"><div class="side-metrics-heading">${label}${thread.thread_id!=null?` · TID ${esc(thread.thread_id)}`:''}</div>
         ${!thread.available || !rows.length?'<div class="side-metric-row">暂无调度数据</div>':rows.map(m=>`<div class="side-metric-row ${m.degraded?'side-metric-degraded':''}">
           <span>${esc(m.name)}</span><div class="side-metric-value-wrap"><strong>${esc(m.value)}${esc(m.unit||'')}</strong>
@@ -742,8 +742,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const ms=value=>esc(((Number(value)||0)/1e6).toFixed(3));
     const stages=d.stages.map(p=>{const s=p.exclusive_states_ns||{};return `<tr><td>${esc(p.title)}</td><td>${ms(s.running)}</td><td>${ms(s.runnable)}</td><td>${ms((s.sleep||0)+(s.d||0)+(s.io||0))}</td><td>${ms(s.unknown)}</td></tr>`;}).join('');
     const nodes=(d.node_observations||[]).map(n=>`<tr><td>${esc(n.container_instance_id??'未知')}</td><td>${esc(n.node_id)}</td><td>${esc(n.kind)}</td><td>${esc(n.visits)}</td></tr>`).join('');
+    const contributors=(d.application_contributions||[]).map(app=>`<tr><td>${esc(app.application_name||('PID '+app.process_id))}</td><td>${ms(app.states_ns?.running)}</td></tr>`).join('');
+    const contributions=d.domain==='rs'?`<details><summary>事务处理贡献</summary><p class="muted">仅计有实际处理区间及发送方证据的 CPU 工作，不将整帧耗时分摊给参与应用。</p><div class="table-wrap"><table><thead><tr><th>应用</th><th>CPU运行（ms）</th></tr></thead><tbody>${contributors}</tbody></table></div><p>共享 CPU：${ms(d.shared_states_ns?.running)} ms；未归属 CPU：${ms(d.unattributed_states_ns?.running)} ms。</p></details>`:'';
     const dependencies=ohFrameDependencies(d.dependency_chains);
-    return `<details class="analysis-result-group"><summary>OH 排他阶段计量</summary><p class="muted">仅计当前线程已观测区间；单位 ms。未知时间保留，阶段 CPU 不等于 GPU 时间或应用延迟责任。</p><div class="table-wrap"><table><thead><tr><th>阶段</th><th>CPU运行</th><th>等待CPU</th><th>阻塞</th><th>未知</th></tr></thead><tbody>${stages}</tbody></table></div>${nodes?`<details><summary>节点访问记录</summary><p class="muted">任务根、节点访问和队列大小分别记录；重复访问不直接认定无效工作。</p><table><thead><tr><th>容器</th><th>节点</th><th>工作</th><th>访问次数</th></tr></thead><tbody>${nodes}</tbody></table></details>`:''}${dependencies}</details>`;
+    return `<details class="analysis-result-group"><summary>OH 排他阶段计量</summary><p class="muted">仅计当前线程已观测区间；单位 ms。未知时间保留，阶段 CPU 不等于 GPU 时间或应用延迟责任。</p><div class="table-wrap"><table><thead><tr><th>阶段</th><th>CPU运行</th><th>等待CPU</th><th>阻塞</th><th>未知</th></tr></thead><tbody>${stages}</tbody></table></div>${nodes?`<details><summary>节点访问记录</summary><p class="muted">任务根、节点访问和队列大小分别记录；重复访问不直接认定无效工作。</p><table><thead><tr><th>容器</th><th>节点</th><th>工作</th><th>访问次数</th></tr></thead><tbody>${nodes}</tbody></table></details>`:''}${contributions}${dependencies}</details>`;
   }
 
   function frameKeyEvidence(i){
@@ -769,6 +771,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     </div>`;
   }
   function frameCard(i,idx){
+    const rs=i.frame_domain==='rs';
     const singleDataset=Boolean(i?.baseline_match?.not_applicable);
     const matched=Boolean(i?.baseline_match?.matched);
     const score=i?.baseline_match?.score;
@@ -788,12 +791,20 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
           </div>
           <div class="context-line">
-            ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
+            ${rs?esc(`${i.version_label} · RenderService · ${i.source_id||''} · 独立检测和统计`):`${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}`}
           </div>
         </div>
       </div>
 
       <div class="frame-body">
+        ${rs?(i.rs_stages||[]).map(stage=>`<section class="rs-frame-stage" aria-label="${esc(stage.stage_label)}">
+          <h3>${esc(stage.stage_label)}</h3>
+          <div class="compare-grid">${versionPanel("target",stage.target||{},i.version_label,true)}</div>
+          ${targetFrameAnalysis(stage.target,"单帧分析",stage.key_evidence)}
+          ${stage.target?.optimization_proposals?.length?optimizationProposalList(stage.target.optimization_proposals):''}
+          ${ohFrameDiagnosis(stage.oh_frame_diagnosis)}
+          ${globalThis.PerfSageFrameTraceEvidence?.render(stage)||""}
+        </section>`).join(''):`
         <div class="compare-grid">
           ${versionPanel("target",i.target||{},"目标版本",!matched)}
           ${singleDataset?"":matched && i.baseline
@@ -822,6 +833,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${ohFrameDiagnosis(i.oh_frame_diagnosis)}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
         ${crossFrameInsightList(i)}
+        `}
       </div>
     </article>`;
   }
@@ -844,7 +856,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(!first||causeClusterKey(first)!==causeClusterKey(frr.value))return false;
       }else if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
       if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
-      if(frm?.value==="unmatched"&&i.baseline_match?.matched)return false;
+      if(frm?.value==="unmatched"&&(i.baseline_match?.matched||i.baseline_match?.not_applicable))return false;
       if(frb?.value){
         if(!i.baseline_match?.matched || !i.baseline) return false;
         if(i.baseline.frame_status !== frb.value) return false;
