@@ -18,6 +18,50 @@ from test_agent_chat import fake_model,MODEL
 
 
 @pytest.fixture
+def view_frames(cause_frames):
+    app,_,_,job,path=cause_frames
+    value=ResultReader(path).read()
+    row=value['findings'][0]
+    row['scope']['do_frame_vsync_id']=641508
+    row['native_frame_explanations'].append(dict(root_cause='视图创建/布局膨胀占用关键帧',
+        root_cause_id='android_rv_create',impact_duration_ns=13,
+        trace_markers=[dict(thread_id=row['thread_id'],start_ns=20,end_ns=40,name='RV CreateView')]))
+    write_result(path,value)
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE artifacts SET sha256=? WHERE job_id=? AND name=?',
+            (hashlib.sha256(path.read_bytes()).hexdigest(),job,'analysis.json'))
+    backfill(app.state.store,job)
+    return cause_frames
+
+
+def test_natural_frame_and_component_name_select_saved_view_cause(view_frames):
+    from perfsage.workbench.agent_frame_scope import requested_vsync
+    app,_,_,job,_=view_frames
+    message='用perf mcp深入分析一下641508这一帧的视图创建的原因'
+    q=ReportQuerySession(app.state.store,lambda *a:None)
+    async def read(*args,**kwargs):return q.read(*args,**kwargs)
+    try:
+        result=asyncio.run(query_frame(read,job,message,requested_vsync(message)))
+        assert result['status']=='ready'
+        assert result['observations'][0]['vsync_id']==641508
+        assert result['observations'][0]['cause_scope']['cause_key']=='mechanism:android_rv_create'
+        assert result['frame_selection']['method']=='explicit_frame'
+    finally:q.close()
+
+
+def test_component_alias_ambiguity_requires_clarification():
+    import sqlite3
+    from perfsage.workbench.report_cause_index import initialize,select
+    with sqlite3.connect(':memory:') as db:
+        initialize(db)
+        db.executemany('INSERT INTO cause_aliases VALUES(?,?)',[
+            ('视图创建/布局膨胀','mechanism:android_rv_create'),
+            ('视图创建/另一机制','mechanism:other')])
+        result,frames=select(db,'深入分析视图创建的原因','深入分析视图创建的原因',[],[],automatic=True)
+        assert result['status']=='clarification_required' and frames is None
+
+
+@pytest.fixture
 def cause_frames(frames):
     app,_,_,job,path=frames
     value=ResultReader(path).read()
@@ -110,14 +154,17 @@ def test_final_answer_always_identifies_automatic_frame(cause_frames,fake_model,
 
 
 @pytest.mark.parametrize('repair',[False,True])
-def test_model_hitrace_query_reuses_selected_frame_and_inline_evidence(cause_frames,fake_model,monkeypatch,repair):
+@pytest.mark.parametrize('natural',[False,True])
+def test_model_hitrace_query_reuses_selected_frame_and_inline_evidence(view_frames,fake_model,monkeypatch,repair,natural):
     from langchain_core.tools import StructuredTool
-    app,_,_,job,_=cause_frames;q=ReportQuerySession(app.state.store,lambda *a:None)
+    app,_,_,job,_=view_frames;q=ReportQuerySession(app.state.store,lambda *a:None)
+    message='用perf mcp深入分析一下641508这一帧的视图创建的原因' if natural else '进一步分析脏节点刷新及布局 的问题'
+    filters={'vsync_id':641508,'cause':'视图创建/布局膨胀'} if natural else {'cause':'脏节点刷新及布局'}
     async def resources():return dict(selected_job_id=job,jobs=[dict(id=job)],authorized_trace_sources=[
-        dict(asset_id='asset-b',path='G:/codrax_test/synthetic.sys',name='selected.sys',sha256='b'*64)])
+        dict(asset_id='asset-b',path='G:/codrax_test/synthetic.sys',name='selected.sys',sha256=('a' if natural else 'b')*64)])
     async def read(*args,**kwargs):return q.read(*args,**kwargs)
     received=[]
-    selected=q.read(job,'定位',filters={'cause':'脏节点刷新及布局'})['observations'][0]
+    selected=q.read(job,'定位',filters=filters)['observations'][0]
     async def convert_hitrace_to_sqlite(trace_path:str):
         """Convert the authorized Trace."""
         return dict(sqlite_path='G:/codrax_test/source.db')
@@ -144,16 +191,20 @@ def test_model_hitrace_query_reuses_selected_frame_and_inline_evidence(cause_fra
     install(responses)
     config=agent_chat.validate_config(dict(enabled=True,mcp_servers={'perf':dict(type='stdio',command='synthetic',
         args=[],read_only=True,allowed_tools=['query_metrics','convert_hitrace_to_sqlite'])}))
-    async def run():return [event async for event in agent_chat.reply(config,MODEL,'进一步分析脏节点刷新及布局 的问题',[],
+    async def run():return [event async for event in agent_chat.reply(config,MODEL,message,[],
         'inquiry',dict(list_resources=resources,read_report=read,get_trace_source=lambda **k:None),lambda:None)]
     try:
-        selected=q.read(job,'定位',filters={'cause':'脏节点刷新及布局'})['observations'][0]
+        selected=q.read(job,'定位',filters=filters)['observations'][0]
         events=asyncio.run(run())
     finally:q.close()
     assert len(received)==1
     assert received[0]['start_ms']==selected['start_ns']/1e6 and received[0]['end_ms']==selected['end_ns']/1e6
     assert received[0]['indicator_params'][indicator]['thread_id']==selected['thread_id']
-    assert events[-1]['type']=='result' and 'vsync ID 999' in events[-1]['result']['reply']
+    assert events[-1]['type']=='result'
+    if not natural:assert 'vsync ID 999' in events[-1]['result']['reply']
+    else:
+        assert '视图创建/布局膨胀' in events[-1]['result']['reply']
+        assert [e['call']['tool'] for e in events if e['type']=='tool_call' and e['call']['kind']=='mcp' and e['call']['status']=='succeeded']==['convert_hitrace_to_sqlite','query_metrics']
     assert 'FlushLayoutTask > Measure' in events[-1]['result']['reply']
     assert not any(event['type']=='text' for event in events)
     assert sum(event.get('phase')=='waiting_model' for event in events)==(4 if repair else 3)
@@ -187,14 +238,16 @@ def test_global_maximum_beyond_first_page_ties_and_unknowns(frames):
 
 
 @pytest.mark.parametrize('endpoint',['/agent/chat','/chat'])
-def test_http_default_scope_is_resolved_before_raw_trace_grants(cause_frames,monkeypatch,endpoint):
+@pytest.mark.parametrize('natural',[False,True])
+def test_http_default_scope_is_resolved_before_raw_trace_grants(view_frames,monkeypatch,endpoint,natural):
     from test_vsync_inquiry import inquiry_client
-    app,_,_,job,_=cause_frames;browser,headers=inquiry_client(app);observed=[]
+    app,_,_,job,_=view_frames;browser,headers=inquiry_client(app);observed=[]
+    sha=('a' if natural else 'b')*64
     def grants(store,authorize,attachments,job_id,cancelled,*,source_identity):
-        assert source_identity=={'kind':'content_sha256','key':'b'*64}
+        assert source_identity=={'kind':'content_sha256','key':sha}
         observed.append(source_identity)
         return {'asset-b':dict(asset_id='asset-b',dataset_id='dataset-synthetic',path='G:/codrax_test/synthetic.sys',
-            sha256='b'*64,source_identity=source_identity,fingerprint=[0,0,0,0],name='selected.sys')}
+            sha256=sha,source_identity=source_identity,fingerprint=[0,0,0,0],name='selected.sys')}
     # No model/MCP is started: this probe checks the actual HTTP preflight and
     # exact source grant arguments, then returns a synthetic dispatch receipt.
     async def isolated(config,model,message,history,mode,handlers,check,**kwargs):
@@ -202,12 +255,13 @@ def test_http_default_scope_is_resolved_before_raw_trace_grants(cause_frames,mon
         yield dict(type='result',result=dict(provider='langchain',reply='synthetic dispatch'))
     monkeypatch.setattr('perfsage.workbench.agent_trace_sources.trace_grants',grants)
     monkeypatch.setattr('perfsage.workbench.agent_process.reply',isolated)
-    value=dict(message='深度分析脏节点刷新及布局',selected_job_id=job)
+    value=dict(message='用perf mcp深入分析一下641508这一帧的视图创建的原因' if natural else '深度分析脏节点刷新及布局',selected_job_id=job)
     if endpoint=='/agent/chat':value['mode']='inquiry'
     response=browser.post('/api/workbench/v1'+endpoint+'?stream=true',headers=headers,json=value)
     assert response.status_code==200,response.text
     events=[json.loads(line) for line in response.text.splitlines()]
-    assert observed and any('vsync ID 999' in e.get('message','') for e in events)
+    assert observed
+    if not natural:assert any('vsync ID 999' in e.get('message','') for e in events)
     assert events[-1]['type']=='result'
 
 

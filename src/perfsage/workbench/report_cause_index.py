@@ -89,7 +89,16 @@ def select(db,selector,question,clauses,arguments,*,automatic):
         text=cause_cluster_key(text)
         exact=db.execute('SELECT DISTINCT cause_key FROM cause_aliases WHERE name=? LIMIT 3',(text,)).fetchall()
         if exact:return exact
-        return db.execute('SELECT DISTINCT cause_key FROM cause_aliases WHERE length(name)>1 AND instr(?,name)>0 LIMIT 3',(text,)).fetchall()
+        contained=db.execute('SELECT DISTINCT cause_key FROM cause_aliases WHERE length(name)>1 AND instr(?,name)>0 LIMIT 3',(text,)).fetchall()
+        if contained:return contained
+        # A slash-separated saved label names equivalent components. Resolve
+        # against existing aliases so historical indexes need no rebuilding.
+        keys=set()
+        for name,key in db.execute("SELECT name,cause_key FROM cause_aliases WHERE instr(name,'/')>0 OR instr(name,'／')>0"):
+            if any(len(part.strip())>1 and part.strip() in text for part in re.split(r'[/／]',name)):
+                keys.add(key)
+                if len(keys)>=3:break
+        return [(key,) for key in sorted(keys)]
     keys=matches(selector)
     referring=bool(re.search(r'(?:这(?:个|条)|该|上述).{0,3}(?:根因|原因)',selector))
     correction=bool(re.search(r'改|换|不是|不对|[“"]',selector))

@@ -47,6 +47,9 @@ def frames(reports):
     ('用 perf MCP 深度分析 vsync ID 2649',2649),('vsync ID 为 2651 的帧',2651),('ReceiveVsync 2651',2651),('VSYNC_ID=0',0),('doFrame 42',42),
     ('vsync ID 77 与 vsync ID 88',None),('vsync 77、88',None),('vsync 77 到 88',None),
     ('frame_vsync_id_2651.sys',None),('第2651帧',None),('vsync ID是什么',None),
+    ('用perf mcp深入分析一下641508这一帧的视图创建的原因',641508),
+    ('分析641508这一帧和641509这一帧',None),
+    ('分析641508、641509这一帧',None),
 ])
 def test_request_uses_explicit_identity_and_never_selects_first_of_a_range(text,value):
     assert requested_vsync(text)==value

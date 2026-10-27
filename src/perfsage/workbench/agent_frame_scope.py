@@ -5,6 +5,7 @@ import re
 from .contracts import WorkbenchError
 
 VSYNC_REQUEST=re.compile(r'(?<![A-Za-z0-9_])(?:v(?:sync|ysnc)(?:[\s_-]*id)?|ReceiveVsync|doFrame)[\s:：=#]*(?:(?:是|为)\s*)?(-?[0-9]+)(?![A-Za-z0-9_./\\])',re.I)
+POINTED_FRAME_REQUEST=re.compile(r'(?<![A-Za-z0-9_./\\第])([0-9]+)\s*(?:这一|这|该)帧')
 
 
 def requested_cause(message):
@@ -19,7 +20,7 @@ def requested_cause(message):
 
 def without_vsync_ids(message):
     """Numeric frame identities must not masquerade as eight-digit job suffixes."""
-    return VSYNC_REQUEST.sub(' ',message)
+    return POINTED_FRAME_REQUEST.sub(' ',VSYNC_REQUEST.sub(' ',message))
 
 
 def select_report(identity_message,context):
@@ -115,7 +116,9 @@ def bind_hitrace_query(arguments,selection):
 
 
 def requested_vsync(message):
-    matches=list(VSYNC_REQUEST.finditer(message))
+    matches=sorted([*VSYNC_REQUEST.finditer(message),*POINTED_FRAME_REQUEST.finditer(message)],key=lambda m:m.start())
+    # A pointed frame can follow a list whose earlier numbers have no suffix.
+    if any(re.search(r'[0-9]\s*(?:[,，、/~-]|至|到|和|与|及|and)\s*$',message[:m.start()],re.I) for m in matches):return None
     if any(len(m.group(1))>19 for m in matches):raise WorkbenchError('invalid_agent_query',message='vsync ID超出支持的整数范围。')
     # A list/range is not a request to silently select its first frame.
     if any(re.match(r'\s*(?:[,，、/~-]|至|到|和|与|及|and\b)\s*[0-9]',message[m.end():],re.I) for m in matches):return None
