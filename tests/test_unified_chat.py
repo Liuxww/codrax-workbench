@@ -114,7 +114,7 @@ def test_unified_deep_request_does_not_fall_back_when_inquiry_unavailable(servic
 
 def test_old_attachments_do_not_start_mcp_for_report_question(service,monkeypatch):
     app,browser,headers,_=client(service);seen=[]
-    def context(store,selected=None,attachments=None,message=''):
+    def context(store,selected=None,attachments=None,message='',**kwargs):
         seen.append(attachments)
         return dict(jobs=[],datasets=[],attachments=[],roots=[],selected_job_id=None)
     monkeypatch.setattr('perfsage.workbench.assistant_actions.resource_context',context)

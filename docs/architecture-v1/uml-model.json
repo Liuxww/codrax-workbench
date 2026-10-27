@@ -2101,7 +2101,8 @@
       "kind": "module",
       "implementation": "workbench/agent_queries.py + agent_trace_sources.py + report_answers.py + report_query_session.py + report_index.py + report_references.py",
       "members": [
-        "resources(store, authorize, selection, message): bounded existing metadata",
+        "resources(store, authorize, selection, message, report_only=False): bounded existing metadata; ordinary report reads task handles only, no unrelated dataset/profile/root inventory; deduplicate authorization by project/capability within each call",
+        "ordinary report gateway reuses turn-local identity metadata for read_report; report access and sealed artifact identity rechecked on every read; deep investigation keeps full context",
         "deep resource context adds authorized_trace_sources from current verified grants only; reauthorize raw_trace.read, omit fingerprints; ordinary inquiry exposes no source paths",
         "read_report(store, authorize, job, question): published artifact identity and hash",
         "up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse",
@@ -2193,7 +2194,8 @@
         "saved cause markers: typed native work ref checked before exact source/thread/ns bridge; no name fallback, no SQLite/index identity confusion",
         "SQLite recursive CTE: selected synchronous subtree IDs and parent IDs only; 32 roots/48 events; missing/ambiguous/partial explicit",
         "Pydantic status/event_ids/notes; no model prose, numbers or new root; validate source/window/ancestry then server renders original cause and tool times",
-        "per-turn converted database identity; no other metric or cross-thread expansion; one existing-budget correction; raw JSON never published"
+        "per-turn converted database identity; no other metric or cross-thread expansion; one existing-budget correction; raw JSON never published",
+        "verified_summary: explicit model-rejection notice and at most six validated event facts after correction exhaustion; no unvalidated model prose or extra calls"
       ]
     },
     "ChatIntentRouter": {

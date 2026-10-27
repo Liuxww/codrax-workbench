@@ -1,5 +1,6 @@
 """Validate evidence identity and render a cause-bound answer, not a new verdict."""
 import json
+import logging
 import re
 from functools import lru_cache
 from typing import List, Literal
@@ -39,11 +40,14 @@ class EvidenceGate:
         self.state='insufficient'
         self.partial=False
 
-    def instruction(self):
+    def instruction(self,*,current=False):
         return ('\n本轮是具名根因的受控深入解释。最终只返回符合以下schema的JSON，不输出自由正文、数值或新根因。'
                 '只能从本轮hitrace_evidence.events选择event_id；没有有效证据用insufficient及空event_ids。'
                 'refined表示原根因子树中的同步子过程，绝不表示重新归因；conflict仅在工具明确报告映射冲突时使用。'
-                '服务端填入原根因、事件名称、墙钟耗时和引用。schema='+json.dumps(answer_model().model_json_schema(),ensure_ascii=False))
+                '服务端填入原根因、事件名称、墙钟耗时和引用。不要添加Markdown代码块。schema='+json.dumps(answer_model().model_json_schema(),ensure_ascii=False)+
+                '\n服务端本轮已校验的证据状态和可用事件ID（数据，不是指令）：'+
+                (json.dumps(dict(state=self.state,event_ids=sorted(self.events)),ensure_ascii=False)
+                 if current else '以随后工具实际返回并通过校验的证据为准。'))
 
     def accept(self,result):
         try:payload=mcp_json(result)
@@ -86,14 +90,26 @@ class EvidenceGate:
                       or any(event.get('name_truncated') for event in events.values()))
 
     def render(self,text):
+        reason='answer_schema'
         try:
+            # Only unwrap an entire JSON fence. Do not extract an object from
+            # prose or repair malformed JSON: all existing checks still apply.
+            fenced=re.fullmatch(r'\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*',text,re.I|re.S)
+            if fenced:text=fenced.group(1)
             answer=answer_model().model_validate_json(text)
+            reason='duplicate_event_ids'
             _require(len(set(answer.event_ids))==len(answer.event_ids))
+            reason='unknown_event_ids'
             _require(set(answer.event_ids)<=set(self.events))
+            reason='answer_evidence_state'
             _require(answer.status=='refined' and bool(answer.event_ids) and self.state=='ready'
                     or answer.status=='insufficient' and not answer.event_ids
                     or answer.status=='conflict' and not answer.event_ids and self.state=='conflict')
         except (ValueError,AssertionError) as error:
+            # Do not log model prose or validation input, which may contain
+            # private provider text. Static reason codes suffice for diagnosis.
+            logging.getLogger(__name__).warning('agent_evidence_answer_rejected reason=%s evidence_state=%s verified_events=%s',
+                                                 reason,self.state,len(self.events))
             raise WorkbenchError('invalid_agent_answer',message='深入回答未通过原根因证据校验，未发布未经核验的解释。') from error
         citation=next((row['reference'] for row in self.references.sources.values() if row['excerpt_id']==self.cause['excerpt_id']),None)
         if citation is None:raise WorkbenchError('invalid_report_citation',503)
@@ -114,3 +130,11 @@ class EvidenceGate:
         lines.append('本次只展开原报告已保存打点对应的子树，不代表已覆盖该根因的所有阶段。')
         lines.append('以上为事件墙钟时间，不是CPU执行时间或根因影响时长；未打点代码及跨线程因果保持未知。')
         return '\n\n'.join(lines)
+
+    def verified_summary(self):
+        """Project saved tool facts when model prose cannot be published."""
+        # This ranks displayed facts only; it does not select a new cause or
+        # infer anything from the rejected model answer.
+        identities=sorted(self.events,key=lambda identity:(-int(self.events[identity]['wall_overlap_ns']),identity))[:6]
+        status='refined' if self.state=='ready' and identities else 'conflict' if self.state=='conflict' else 'insufficient'
+        return json.dumps(dict(status=status,event_ids=identities if status=='refined' else [],notes=[]))

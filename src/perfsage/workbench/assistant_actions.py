@@ -49,7 +49,7 @@ def _job_trace_names(db,job):
     return [row['name'][:128] for row in names]
 
 
-def resource_context(store, selected_job_id=None, attachment_ids=None, message=''):
+def resource_context(store, selected_job_id=None, attachment_ids=None, message='', *, report_only=False):
     """Bounded metadata only: no Trace, model configuration, credentials or paths."""
     if selected_job_id is not None and (not isinstance(selected_job_id, str) or not re.fullmatch(r'job-[a-f0-9]{32}', selected_job_id)):
         raise WorkbenchError('invalid_assistant_context')
@@ -71,6 +71,10 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
             job.pop('dataset_id',None);job.pop('request',None)
         if selected_job_id and not db.execute('SELECT 1 FROM jobs WHERE id=?', (selected_job_id,)).fetchone():
             raise WorkbenchError('not_found', 404)
+        if report_only:
+            return dict(jobs=jobs,datasets=[],attachments=[],profiles=[],roots=[],accounts=[],
+                selected_job_id=selected_job_id,scope='report_metadata_only',
+                limits=dict(jobs=20,datasets=0,files_per_dataset=0,profiles=0,roots=0,accounts=0))
         datasets = [dict(row) for row in db.execute('SELECT id,status,request FROM datasets ORDER BY created DESC,id DESC LIMIT 30')]
         # The 8-hex handle the console shows for a dataset must resolve as well,
         # and across history, not only the recent page (mirrors the job lookup above).

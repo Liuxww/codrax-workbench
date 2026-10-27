@@ -213,6 +213,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     from .report_references import ReportReferences
     references = ReportReferences()
     citation_repair=False
+    verified_answer=None
     async def invoke(name, operation, arguments, *, server='', remote_tool=''):
         nonlocal tool_count, trusted_plan
         check_session()
@@ -439,31 +440,41 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         request=request.override(tools=[],tool_choice='none',
                             model_settings={**request.model_settings,'tool_choice':'none'},system_message=SystemMessage(
                             content=request.system_message.text+'\n本轮已进入预算收尾，仅依据已返回的报告和MCP事实给出最终答复，不再调用工具。'
-                            '明确区分已完成步骤、失败或尚未查询的步骤；未取得的证据保留未知，不声称全部取证完成，不重算统计或另立根因。'))
+                            '明确区分已完成步骤、失败或尚未查询的步骤；未取得的证据保留未知，不声称全部取证完成，不重算统计或另立根因。'+
+                            (evidence_gate.instruction(current=True) if evidence_gate else '')))
                     return await handler(request)
             class CitationCheck(AgentMiddleware):
                 @hook_config(can_jump_to=['model'])
                 async def aafter_model(self,state,runtime):
-                    nonlocal citation_repair
+                    nonlocal citation_repair,verified_answer
                     answer=next((message for message in reversed(state['messages']) if isinstance(message,AIMessage)),None)
-                    if answer is None or not answer.text.strip():return None
+                    if answer is None:return None
                     if citation_repair and getattr(answer,'tool_calls',None):
                         raise WorkbenchError('invalid_report_citation',503,message='引用纠正未返回可核验答复；没有重新执行取证。')
                     if getattr(answer,'tool_calls',None):
                         # Keep the provider's native calls/IDs and reasoning metadata,
                         # but do not feed tool-turn preambles back as public prose.
                         return dict(messages=[answer.model_copy(update={'content':''})])
+                    if not answer.text.strip() and not evidence_gate:return None
                     if mode=='task' and trusted_plan is not None:return None
                     try:references.finish(evidence_gate.render(answer.text) if evidence_gate else answer.text)
                     except WorkbenchError as error:
                         calls=state.get('run_model_call_count',0)
-                        if error.code not in ('invalid_report_citation','invalid_agent_answer') or citation_repair or calls>=MODEL_CALL_LIMIT:raise
+                        if citation_repair or calls>=MODEL_CALL_LIMIT:
+                            if error.code=='invalid_agent_answer' and evidence_gate and evidence_gate.state in ('ready','conflict'):
+                                verified_answer=evidence_gate.verified_summary()
+                                references.finish(evidence_gate.render(verified_answer))
+                                logging.getLogger(__name__).warning('agent_evidence_verified_summary model_calls=%s evidence_state=%s verified_events=%s',
+                                    calls,evidence_gate.state,len(evidence_gate.events))
+                                return None
+                            raise
+                        if error.code not in ('invalid_report_citation','invalid_agent_answer'):raise
                         citation_repair=True
                         logging.getLogger(__name__).warning('agent_citation_correction model_calls=%s registered_sources=%s',calls,len(references.sources))
                         await events.put(dict(type='status',phase='validating',message='正在核对并纠正本轮引用…'))
                         allowed=sorted(source['reference'] for source in references.sources.values())
                         if evidence_gate:
-                            return dict(jump_to='model',messages=[HumanMessage(content=evidence_gate.instruction()+
+                            return dict(jump_to='model',messages=[HumanMessage(content=evidence_gate.instruction(current=True)+
                                 '\n刚才结构或证据校验失败。仅用本轮实际事件ID，无法确认时返回insufficient和空event_ids；不要调用工具或输出自由正文。')])
                         return dict(jump_to='model',messages=[HumanMessage(content=
                             '刚才答复的报告引用未通过核验。本轮已核验可用编号只有'+json.dumps(allowed)+'。'
@@ -513,6 +524,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             continue
                         if preview:await events.put(dict(type='text', text=preview, provisional=True))
             check_session()
+            if verified_answer is not None:content=verified_answer
             if _tool_protocol_text(content):
                 raise WorkbenchError('agent_incomplete',503,message='模型返回工具协议而非分析正文；没有发布未核验答复。')
             require_public(content)
@@ -523,6 +535,9 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 if not content.strip():
                     raise WorkbenchError('agent_incomplete', 503)
                 result = references.finish(evidence_gate.render(content) if evidence_gate else content)
+                if verified_answer is not None:
+                    result['reply']=('模型解释未通过校验，未采纳其内容；以下仅展示本轮已核验的MCP事件事实。'
+                        '最多列出窗口内包含墙钟耗时最长的6个事件，嵌套事件耗时不可相加。\n\n'+result['reply'])
                 from .agent_frame_scope import selection_notice
                 notice=selection_notice(initial_report,initial_resources)
                 if notice:result['reply']=notice+'\n\n'+result['reply']

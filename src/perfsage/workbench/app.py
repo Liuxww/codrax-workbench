@@ -556,8 +556,16 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .report_query_session import ReportQuerySession
         inquiry_context=value.get('inquiry_context')
         report_queries=None
+        resource_snapshot=None
         async def list_resources():
-            context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),identity_message,attachment_ids,bool(trace_handlers))
+            nonlocal resource_snapshot
+            started=time.monotonic()
+            try:
+                context=await run_in_threadpool(query_resources,store,authorize,value.get('selected_job_id'),identity_message,attachment_ids,bool(trace_handlers),report_only=lightweight)
+            finally:
+                elapsed=time.monotonic()-started
+                logging.getLogger(__name__).log(logging.WARNING if elapsed>=1 else logging.INFO,
+                    'agent_builtin_stage stage=resource_query report_only=%s elapsed_seconds=%.3f',lightweight,elapsed)
             if granted_sources:
                 for dataset_id in {source['dataset_id'] for source in granted_sources.values()}:
                     resource(request,'datasets',dataset_id,'raw_trace.read')
@@ -568,10 +576,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if inquiry_context:
                 for job_id in inquiry_context['job_ids']:resource(request,'jobs',job_id,'report.read')
                 context['inquiry_context']=inquiry_context
+            if lightweight:resource_snapshot=context
             return context
         async def read_report(job_id,question,excerpt_id='',filters=None):
             nonlocal report_queries
-            context=await list_resources()
+            # Identity metadata is a turn-local snapshot. The selected report
+            # still rechecks current authorization and artifact identity below.
+            context=resource_snapshot if lightweight and resource_snapshot is not None else await list_resources()
             from .assistant_actions import resolve_job
             # History and model arguments cannot silently choose a different task.
             explicit=bool(re.search(r'job-[a-f0-9]{32}|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',identity_message))
@@ -594,7 +605,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if report_queries is None:
                 previous=inquiry_context['question'] if inquiry_context and job_id in inquiry_context['job_ids'] else ''
                 report_queries=ReportQuerySession(store,authorize,selected,previous)
-            return await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters)
+            started=time.monotonic()
+            try:
+                return await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters)
+            finally:
+                elapsed=time.monotonic()-started
+                logging.getLogger(__name__).log(logging.WARNING if elapsed>=1 else logging.INFO,
+                    'agent_builtin_stage stage=report_query job_id=%s elapsed_seconds=%.3f',job_id,elapsed)
         async def prepare_task():
             if mode!='task':raise WorkbenchError('agent_read_only',403)
             request.state.assistant_value={k:value[k] for k in ('message','profile_id','selected_job_id','attachment_ids') if k in value}

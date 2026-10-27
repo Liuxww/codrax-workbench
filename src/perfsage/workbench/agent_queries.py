@@ -5,19 +5,26 @@ from .contracts import WorkbenchError
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 
 
-def resources(store, authorize, selected_job_id, message, attachment_ids=(), include_trace_files=False):
+def resources(store, authorize, selected_job_id, message, attachment_ids=(), include_trace_files=False, *, report_only=False):
     from .assistant_actions import resource_context
-    context = resource_context(store, selected_job_id, list(attachment_ids), message)
+    context = resource_context(store, selected_job_id, list(attachment_ids), message,
+                               **({'report_only':True} if report_only else {}))
     context.pop('accounts', None)
+    checked=set()
+    def authorized(project,capability):
+        scope=(project,capability)
+        if scope not in checked:
+            authorize(project,capability)
+            checked.add(scope)
     with store.db() as db:
         for item in context['jobs']:
             row = db.execute('SELECT project_id FROM jobs WHERE id=?', (item['id'],)).fetchone()
-            authorize(row['project_id'], 'report.read')
+            authorized(row['project_id'], 'report.read')
         for item in context['datasets']:
             row = db.execute('SELECT project_id FROM datasets WHERE id=?', (item['id'],)).fetchone()
-            authorize(row['project_id'], 'read')
+            authorized(row['project_id'], 'read')
             if include_trace_files:
-                authorize(row['project_id'], 'raw_trace.read')
+                authorized(row['project_id'], 'raw_trace.read')
                 files=db.execute("SELECT id,name,size FROM assets WHERE dataset_id=? AND available=1 AND kind='trace' ORDER BY id LIMIT 6",(item['id'],)).fetchall()
                 item['trace_files']=[dict(asset_id=file['id'],name=file['name'],size=file['size']) for file in files[:5]]
                 item['trace_files_truncated']=len(files)>5
