@@ -532,21 +532,6 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
               const detail='Running 区间缺少频率证据，供给未知；未估算影响';
               pieces.push(`<rect data-frame-trace-supply-unknown="true" data-frame-trace-detail="${detail}" x="${x(left)}" y="${barY}" width="${x(right)-x(left)}" height="8" fill="url(#${id}-supply-unknown)" tabindex="0" role="button"><title>${detail}</title></rect>`);
             }
-            if(!band.observation_only){
-              const problems=[];
-              for(const segment of band.segments||[]){
-                if(!(Number(segment.compute_ratio)<1))continue;
-                const left=Math.max(0,segment.start_ms),right=Math.min(duration,segment.end_ms);
-                if(!(right>left))continue;
-                const previous=problems[problems.length-1];
-                if(previous&&left<=previous.right)previous.right=Math.max(previous.right,right);
-                else problems.push({left,right});
-              }
-              for(const {left,right} of problems){
-                const detail=`${rank}. 供给不足 · ${fmt(left+(w.axis_origin_ms||0))}～${fmt(right+(w.axis_origin_ms||0))} ms`;
-                pieces.push(`<g data-frame-trace-supply-problem="${rank}" pointer-events="none"><title>${esc(detail)}</title><rect x="${x(left)}" y="${barY}" width="${Math.max(.6,x(right)-x(left))}" height="8" rx="2" fill="none" stroke="${color}" stroke-width="2"/><text x="${x(left)+2}" y="${barY+8}" font-size="9" font-weight="700" fill="${color}">${rank}</text></g>`);
-              }
-            }
             pieces.push('</g>');y+=30;
           }
         }

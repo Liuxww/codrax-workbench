@@ -55,8 +55,8 @@ const rampHtml=PerfSageFrameTraceEvidence.render({trace_evidence:{target:ramped}
 assert(!rampHtml.includes('提频慢'));
 assert(!rampHtml.includes('data-frame-trace-cause-badge="3"'));
 assert.equal((rampHtml.match(/data-frame-trace-supply-band=/g)||[]).length,1);
-assert(rampHtml.includes('data-frame-trace-supply-problem="1"'));
-assert(rampHtml.includes('1. 供给不足 · 0.00～1.00 ms'));
+assert(!rampHtml.includes('data-frame-trace-supply-problem='));
+assert(rampHtml.includes('data-frame-trace-supply-segment="0"'));
 const observation=structuredClone(capped);
 observation.supply_bands[0].observation_only=true;
 const observationHtml=PerfSageFrameTraceEvidence.render({trace_evidence:{target:observation}});
