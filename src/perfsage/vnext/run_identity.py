@@ -29,6 +29,8 @@ def _analysis_fingerprint(manifest,backend):
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-population/4',
             operation_detail_demand='target-operation-demand/1',
+            **({'single_operation_population':'bindings-only/2'}
+               if not any(row.get('side')=='baseline' for row in manifest['sources']) else {}),
             oh_frame_events='arkui-touch-ability/1',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,

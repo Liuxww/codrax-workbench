@@ -28,7 +28,13 @@ def special_frame_table(rows, *, summary_out=None):
 
 def special_jank(result, *, by_operation=False):
     groups={};identities={};records=[];sides=defaultdict(set)
-    for row in (result.get('operation_frame_observations') or {}).get('rows',[]):
+    rows=(result.get('operation_frame_observations') or {}).get('rows',[])
+    if result.get('operation_page_enabled') is False:
+        # Saved qualified observations replace the operation-page transport;
+        # report projection does not run a detector or query Trace facts.
+        rows=[dict(row,is_jank=True) for row in result.get('findings',[])
+              if row.get('metric_kind')=='jank' and type(row.get('count')) in (int,float) and row['count']>0]
+    for row in rows:
         scope=row.get('scope') or {}
         kinds=[scope['startup_type']] if scope.get('startup_type') in ('cold','warm','hot') else []
         tags=scope.get('frame_types',[])

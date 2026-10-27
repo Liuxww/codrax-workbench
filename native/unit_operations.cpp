@@ -152,6 +152,15 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     check_cancelled(control);
     OperationInventory result;
     const V* manifest=get(comparison_input,"manifest");
+    const auto population=first_string(comparison_input,{"operation_frame_population"});
+    const auto frozen_population=population.empty()&&manifest?
+        first_string(*manifest,{"operation_frame_population"}):population;
+    if(!frozen_population.empty()&&frozen_population!="all"&&frozen_population!="jank_only")
+        throw std::invalid_argument("invalid operation frame population");
+    const bool jank_only=frozen_population=="jank_only"&&str(comparison_input,"kind")=="trace";
+    if(jank_only&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source){
+        return first_string(source.descriptor,{"side","role"})=="baseline";}))
+        throw std::invalid_argument("jank-only operation population cannot contain baseline sources");
     const V* raw_scopes=get(comparison_input,"local_scopes");
     if(!array(raw_scopes)&&manifest)raw_scopes=get(*manifest,"local_scopes");
     if(!array(raw_scopes))raw_scopes=get(comparison_input,"operations");
@@ -328,8 +337,11 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     result.frame_operation_keys.assign(frame_count,{});
     std::vector<std::vector<std::size_t>> members(result.operations.size());
     std::size_t assigned_count=0,normal_count=0,anomaly_count=0,unmeasured_count=0;
-    std::vector<std::size_t> frame_order(frame_count);
-    for(std::size_t i=0;i<frame_count;++i)frame_order[i]=i;
+    std::vector<std::size_t> frame_order;
+    frame_order.reserve(frame_count);
+    for(std::size_t i=0;i<frame_count;++i)
+        if(!jank_only||plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
+    const auto selected_frame_count=frame_order.size();
     std::stable_sort(frame_order.begin(),frame_order.end(),[&](auto left,auto right) {
         const auto& a=plan.frames->rows[left];const auto& b=plan.frames->rows[right];
         return std::tie(a.source_index,a.start_ns,a.end_ns,a.tid,a.frame_identity)<
@@ -353,7 +365,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     std::vector<std::size_t> active;
     std::vector<std::string> frame_reasons(frame_count,"no_unique_operation_scope");
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
-    for(std::size_t order_index=0;order_index<frame_count;++order_index) {
+    for(std::size_t order_index=0;order_index<selected_frame_count;++order_index) {
         // Batch scalar updates on this hot loop; no Trace data is copied.
         if((order_index&511u)==0)progress.advance(order_index);
         if((order_index&511u)==0)check_cancelled(control);
@@ -400,6 +412,22 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
 
     progress.advance(frame_count);
     if(bindings_only)return result;
+    if(jank_only) {
+        // Only the comparison planner borrows these compact bindings. They
+        // never become an operation-page inventory or a checkpoint product.
+        A bindings;
+        for(const auto index:frame_order) {
+            const auto& frame=plan.frames->rows[index];
+            const auto& key=result.frame_operation_keys[index];
+            bindings.emplace_back(O{{"source_index",I(frame.source_index)},
+                {"thread_id",frame.tid},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
+                {"operation_alignment",O{
+                    {"status",key.empty()?"unmatched":"matched"},{"reason",frame_reasons[index]}}}});
+        }
+        result.document=O{{"operation_page_enabled",false},
+            {"operation_frame_observations",O{{"rows",V(std::move(bindings))}}}};
+        return result;
+    }
     progress.reset("operation_projection","operations",result.operations.size());
     std::map<std::tuple<std::size_t,I,I>,std::string> frame_names;
     for(std::size_t index=0;index<plan.scopes.size()&&index<evidence.scopes.size();++index) {
@@ -423,7 +451,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         std::vector<std::uint8_t> required(frame_count,0);
         for(std::size_t op=0;op<members.size();++op)for(const auto index:members[op])
             required[index]=result.operations[op].side!="baseline"||plan.comparison_detail_required(index);
-        for(std::size_t i=0;i<frame_count;++i)if(result.frame_operation_keys[i].empty())
+        for(const auto i:frame_order)if(result.frame_operation_keys[i].empty())
             required[i]=source_side(sources,plan.frames->rows[i].source_index)!="baseline"||plan.comparison_detail_required(i);
         std::optional<SourceLease> lease;
         std::size_t source_index=sources.entries.size();
@@ -514,7 +542,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
             {"omitted",0},{"normal_frames",op_normal},{"anomaly_frames",op_anomaly},
             {"unmeasured_frames",op_unknown},{"status",operation.status}});
     }
-    for(std::size_t index=0;index<frame_count;++index)if(result.frame_operation_keys[index].empty()) {
+    for(const auto index:frame_order)if(result.frame_operation_keys[index].empty()) {
         const auto& frame=plan.frames->rows[index];
         if(source_side(sources,frame.source_index)=="baseline"&&!plan.comparison_detail_required(index)) {
             ++frame_counts_by_source[frame.source_index].first;continue;
@@ -562,7 +590,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     });
     A alignment;
     std::vector<O> reason_counts(sources.entries.size());
-    for(std::size_t i=0;i<frame_count;++i)if(plan.frames->rows[i].source_index<reason_counts.size()) {
+    for(const auto i:frame_order)if(plan.frames->rows[i].source_index<reason_counts.size()) {
         auto& count=reason_counts[plan.frames->rows[i].source_index][frame_reasons[i]];
         count=V(count.integer()+1);
     }
@@ -589,18 +617,18 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         {"events",project_operation_timeline_events(sources,plan,result,comparison_input,control)},
         {"rows",V(std::move(operation_frame_rows))},{"coverage",V(std::move(operation_coverage))},
         {"alignment",V(std::move(alignment))},{"behavior_findings",V::array()},
-        {"omitted",0},{"unscoped",static_cast<std::int64_t>(frame_count-assigned_count)},
+        {"omitted",0},{"unscoped",static_cast<std::int64_t>(selected_frame_count-assigned_count)},
         {"display_sampling",count_only_baseline?"all_assigned_and_detailed_unassigned":"none_all_observations"},
         {"count_only_baseline_frames",count_only_baseline},{"basis","native_frame_directory"},
         {"mode",mode.empty()?V("native"):V(mode)}});
     result.document=V(O{{"schema","operation-frame-inventory/1"},
+        {"operation_count",static_cast<std::int64_t>(operation_rows.size())},
         {"operations",V(std::move(operation_rows))},
         {"unassigned_frame_observations",V(std::move(unassigned_frame_rows))},
         {"operation_frame_observations",std::move(observations)},
-        {"operation_count",static_cast<std::int64_t>(result.operations.size())},
-        {"frame_count",static_cast<std::int64_t>(frame_count)},
+        {"frame_count",static_cast<std::int64_t>(selected_frame_count)},
         {"assigned_frames",static_cast<std::int64_t>(assigned_count)},
-        {"unassigned_frames",static_cast<std::int64_t>(frame_count-assigned_count)},
+        {"unassigned_frames",static_cast<std::int64_t>(selected_frame_count-assigned_count)},
         {"normal_frames",static_cast<std::int64_t>(normal_count)},
         {"anomaly_frames",static_cast<std::int64_t>(anomaly_count)},
         {"unknown_frames",static_cast<std::int64_t>(unmeasured_count)},

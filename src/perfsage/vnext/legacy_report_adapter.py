@@ -1659,7 +1659,7 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         application=[row for row in pattern_cases if row['scope'].get('app_name')
                      and row.get('pattern_kind') != 'repeated_root_cause'],
         test_case=[row for row in progressive if row['scope'].get('test_scene_name')],
-        operation=[row for row in progressive if row['scope'].get('atom_scene_operation')])
+        operation=[row for row in progressive if row['scope'].get('atom_scene_operation')] if has_baseline else [])
     validation = result.get('hypothesis_validation') or {}
     coverage = dict(
         result.get('coverage') or {}, fragment_inventory=result.get('fragment_inventory') or {},
@@ -1856,4 +1856,8 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         # Project saved native results only; keep the original UI population.
         report['oh_rs_analysis']=dict(inventory=rs.get('inventory') or {},
             cards=_project_rs_frame_cards(rs))
+    if result.get('analysis_mode')=='single_dataset' or result.get('operation_page_enabled') is False:
+        report['operation_page_enabled']=False
+        report['report_layout']['pages']=[page for page in report['report_layout']['pages'] if page!='operation']
+        report['report_layout']['show_operation_distribution']=False
     return report

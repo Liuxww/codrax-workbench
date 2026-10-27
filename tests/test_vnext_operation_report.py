@@ -132,7 +132,7 @@ def test_distribution_summary_ties_zero_and_single_side():
     assert '基线' not in single and '增至' not in single and '降至' not in single
 
 
-def test_engine_preserves_operation_frames_through_report(tmp_path):
+def test_engine_keeps_jank_operation_binding_without_operation_page(tmp_path):
     from perfsage.vnext.engine import create_run, analyze_run
     from report_oracle import render
     trace=tmp_path/'a.ftrace'
@@ -147,5 +147,11 @@ def test_engine_preserves_operation_frames_through_report(tmp_path):
         'json.dump([dict(test_case_name="case",execution_id="1",operation_name="open",start_us=1000000,end_us=1200000)],open(a.result_json,"w"))\n',encoding='utf-8')
     run=create_run([trace],tmp_path/'workspace',jank_mode='frame_duration',tool_dir=tools,workers=1)
     result=analyze_run(run,workers=1)
-    assert result['operation_frame_observations']['rows'][0]['is_jank'] is True
-    assert 'timeline-overview' in render(result)
+    assert result['operation_page_enabled'] is False
+    assert 'operation_frame_observations' not in result
+    assert result['findings'][0]['scope']['operation_name']=='open'
+    html=render(result)
+    assert 'id="page-operation"' not in html
+    assert 'id="unifiedOperationDashboard"' not in html
+    assert 'globalThis.PerfSageOperationEvidence =' not in html
+    assert 'id="page-frame"' in html

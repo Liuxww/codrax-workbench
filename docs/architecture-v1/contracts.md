@@ -1,5 +1,26 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-28 单版本操作页停产，仅保留丢帧操作归属
+
+Trace 编排在完整来源集合上冻结 manifest.operation_frame_population：存在基线来源
+（包括不可用来源）使用 all，否则使用 jank_only；先冻结再拆单元，目标侧分片不改变
+版本对比的处理策略。原生 build_operation_inventory 在排序、区间归属和详情构造前
+筛除 detection_state<=0 的帧，仅向比较规划器提供短生命周期的紧凑关联，随后只把
+操作身份及明确未关联状态写入finding。跳过完整帧名称补齐、操作图事件、统计及明细。
+单元analysis/receipt与全局结果不含operation_frame_inventory、operation_frame_observations、
+operation_comparisons、operation_execution_comparisons；operation_page_enabled=false声明停产。
+只供操作页展示的cross_frame_opportunities在单元和归并阶段均不生产；共用工作证据及
+跨帧根因模式保留。共用检测和分析范围不裁剪，
+首因规则及版本对比不变。jank_only 与基线来源并存时拒绝执行。
+
+报告停止操作统计、previews、正常帧恢复、应用页操作分布、操作页兜底和专用脚本加载。
+旧单版本保存结果重新发布时同样不恢复操作页，历史HTML不原地改写。应用资源和特殊
+丢帧类型直接投影已有finding/测量，不依赖操作页数据。单版本分析指纹
+增加 single_operation_population=bindings-only/2；版本对比指纹构成不变。直接原生旧请求
+未声明策略时保持既有行为，Python正式入口显式装配；C ABI 无变化。已有历史报告不改写。
+本次是用户要求的范围变化，不更新冻结输出基线。部署必须配对更新Python和原生库，
+回退使用切换前配对版本；不得将新策略检查点用于旧版本任务。
+
 ## 2026-10-27 撤销默认时限和内存软截止
 
 控制台默认 `task_timeout_seconds=None`，8 小时仅为吞吐优化目标，不作为任务强制

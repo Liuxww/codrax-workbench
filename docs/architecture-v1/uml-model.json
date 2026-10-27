@@ -717,6 +717,7 @@
         "match(target, baseline, model): MatchBatch",
         "qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)",
         "assign_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and diagnostics",
+        "operation_frame_population frozen before unit split: single-version jank_only uses ephemeral compact bindings, stores operation scope/alignment on findings only; no operation page inventory/checkpoint/reduction/opportunities; comparisons all and startup unchanged",
         "perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk",
         "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
         "candidate scope: application + case + execution + operation; source is provenance",

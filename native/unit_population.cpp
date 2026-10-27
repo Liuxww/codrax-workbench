@@ -3517,7 +3517,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"stop_reason",output.next_requests.empty()?V("no_unqueried_residual_representatives"):V()}}});
 
     A comparison_rows;
-    for(const auto& item:comparisons.items)if(item.target_scope<ids.size())
+    for(const auto& item:comparisons.items)if(comparisons.operation_inventory.at("operation_page_enabled").null()&&item.target_scope<ids.size())
         comparison_rows.emplace_back(O{{"target_observation_id",ids[item.target_scope]},
             {"comparison",item.comparison}});
     std::map<std::string,std::set<std::string>> target_membership;
@@ -4153,6 +4153,13 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"complete",terminal}});
     if(startup_mode)output.receipt["startup_calculations"]=copy(get(output.analysis_fields,"startup_calculations"));
     if(fence_mode)output.receipt["window_calculations"]=copy(get(output.analysis_fields,"window_calculations"));
+    if(!comparisons.operation_inventory.at("operation_page_enabled").null()) {
+        for(auto* document:{&output.analysis_fields,&output.receipt}) {
+            auto& fields=std::get<O>(document->data);
+            for(const auto* key:{"operation_frame_inventory","operation_frame_observations","operation_comparisons"})fields.erase(key);
+            (*document)["operation_page_enabled"]=false;
+        }
+    }
     return output;
 }
 
@@ -6300,6 +6307,12 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"baseline_observation_count",static_cast<std::int64_t>(all_baselines.size())},
 
         {"frozen_input_identity",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
+    if(global_manifest&&first_string(*global_manifest,{"operation_frame_population"})=="jank_only") {
+        auto& fields=std::get<O>(reduction.data);
+        for(const auto* key:{"operation_frame_inventory","operation_frame_observations",
+                "operation_comparisons","operation_execution_comparisons"})fields.erase(key);
+        reduction["operation_page_enabled"]=false;
+    }
     if(startup_seen_advance.attempted) {
         std::size_t completed_key_bytes=0;
         for(const auto& entry:seen) {
@@ -6333,7 +6346,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         work_summary_binding(),control,combined_reservation,&work_reservation);
     auto completed_optional_reservation=combine_evidence_reservations(combined_reservation,work_reservation);
     EvidenceMemoryReservation o04_reduction_live;
-    if(work_reservation.derived_bytes) {
+    if(work_reservation.derived_bytes&&
+            (!global_manifest||first_string(*global_manifest,{"operation_frame_population"})!="jank_only")) {
         auto opportunities=reduce_cross_frame_opportunities(resolved_value,
             work_summaries.at("analysis_depth_summary").at("population_ref"),control,
             completed_optional_reservation,&o04_reduction_live);
@@ -6388,6 +6402,12 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     if(!matching_summary.null()&&object(get(result,"comparison_contract")))
         result["comparison_contract"]["frame_matching"]["matching_audit"]=std::move(matching_summary);
     publish_unit_metadata(result,reduction);
+    if(!reduction.at("operation_page_enabled").null()) {
+        auto& fields=std::get<O>(result.data);
+        for(const auto* key:{"operation_frame_inventory","operation_frame_observations",
+                "operation_comparisons","operation_execution_comparisons"})fields.erase(key);
+        result["operation_page_enabled"]=false;
+    }
     for(const auto* field:{"analysis_depth_summary","work_evidence_summary","cross_frame_opportunities"}) {
         if(const auto* summary=get(reduction,field))result[field]=*summary;
         else std::get<O>(result.data).erase(field); // Never inherit first-unit audit as global coverage.

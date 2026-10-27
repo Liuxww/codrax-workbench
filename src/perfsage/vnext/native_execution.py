@@ -27,6 +27,9 @@ LOG=logging.getLogger('perfsage.vnext')
 
 
 def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', rows=(), continuation=None, output_profile=None):
+    if kind=='trace' and 'operation_frame_population' not in manifest:
+        manifest=dict(manifest,operation_frame_population=(
+            'all' if any(row.get('side')=='baseline' for row in manifest['sources']) else 'jank_only'))
     preparation={}
     if any(row.get('format')=='openharmony_sys' for row in manifest['sources']):
         from perfsage.trace_streamer import identity
@@ -340,6 +343,10 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
     native_unit.available_library()
     implementation=native_unit.implementation_identity()
     run=context.run; manifest=context.manifest; fingerprint=context.analysis_fingerprint
+    # Freeze the run-wide population before splitting sources into units. A
+    # target-only shard of a comparison must keep normal frame associations.
+    manifest=dict(manifest,operation_frame_population=(
+        'all' if any(row.get('side')=='baseline' for row in manifest['sources']) else 'jank_only'))
     admitted, excluded=partition_parse_sources(manifest['sources'], context.config.get('trace_conversion'))
     batches=source_batches(admitted, manifest.get('local_scopes') or [], context.config.get('trace_conversion'))
     # One immutable metric-location index per run: every per-source and per-batch

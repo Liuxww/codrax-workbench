@@ -841,7 +841,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         const auto& rows=loaded.lease->store->function_rows(tid);
         return std::size_t(identity)<rows.size()?&rows[std::size_t(identity)]:nullptr;
     }};
-    if(!independent_windows&&work_projection_reservation.derived_bytes) {
+    if(!independent_windows&&work_projection_reservation.derived_bytes&&
+            manifest.at("operation_frame_population").text()!="jank_only") {
         auto opportunities=discover_cross_frame_opportunities(work_view,
             combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),
             manifest.at("sources"),raw_calls,control,&o04_live);

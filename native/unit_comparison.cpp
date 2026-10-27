@@ -793,7 +793,8 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     // Normal-control planning consumes the matched reference identity. Make
     // admitted shallow requests available before it derives deeper requests;
     // do not discover a reference first and attach its identity afterwards.
-    result.operation_inventory=std::move(operations.document);
+    result.operation_inventory=operations.document.at("operation_page_enabled").null()?
+        std::move(operations.document):V(O{{"operation_page_enabled",false}});
     auto population=build_population_plans(sources,scopes,evidence,result,comparison_input,comparison_policy,control);
     result.population_discovery=std::move(population.discovery);
     result.representative_plan=std::move(population.representatives);

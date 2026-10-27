@@ -54,15 +54,14 @@ def test_unmatched_operation_is_explained_and_does_not_erase_known_case(tmp_path
     elif mutation=='boundary':row['end_us']=stamp+50_000
     elif mutation=='ambiguous':operations.append(dict(row,operation_name='另一个操作'))
     analysis=execute(tmp_path,[desc],operations)['analysis']
-    observations=analysis['operation_frame_observations']
-    assert observations['unscoped']==1
+    assert analysis['operation_page_enabled'] is False
+    assert 'operation_frame_observations' not in analysis
     finding=analysis['findings'][0]
     assert finding['scope']['test_case_name']=='播放'
     assert not finding['scope'].get('operation_name')
     expected='clock_anchor_unavailable' if mutation=='clock' else 'frame_crosses_operation_boundary' if mutation=='boundary' else \
              'ambiguous_operation' if mutation=='ambiguous' else 'operation_source_mismatch'
     assert finding['operation_alignment']['reason']==expected
-    assert observations['alignment'][0]['reasons']=={expected:1}
 
 
 def test_operation_tie_uses_latest_start_like_python_and_deduplicates_records(tmp_path):
@@ -70,9 +69,9 @@ def test_operation_tie_uses_latest_start_like_python_and_deduplicates_records(tm
     old=operation(desc,stamp,source_id='a')
     newer=dict(old,start_us=old['start_us']+1000,end_us=old['end_us']+1000,operation_name='更近的操作')
     analysis=execute(tmp_path,[desc],[old,newer,deepcopy(newer)])['analysis']
-    assert analysis['operation_frame_observations']['unscoped']==0
+    assert analysis['findings'][0]['operation_alignment']['status']=='matched'
     assert analysis['findings'][0]['scope']['operation_name']=='更近的操作'
-    assert analysis['operation_frame_inventory']['operation_count']==2
+    assert 'operation_frame_inventory' not in analysis
 
 
 def test_opaque_acquired_path_reuses_existing_python_directory_identity(tmp_path):
@@ -97,16 +96,14 @@ def test_operation_type_conflicts_preserve_ambiguity_without_changing_business_i
     second=dict(first,operation_type='swipe' if conflicting else 'tap')
     records=[first,second]
     analysis=execute(tmp_path,[desc],records)['analysis']
-    rows=analysis['operation_frame_observations']['rows']
+    rows=analysis['findings']
     expected_reason='ambiguous_operation' if conflicting else 'matched'
     assert all(row['operation_alignment']['reason']==expected_reason for row in rows)
-    assert analysis['operation_frame_inventory']['operation_count']==(2 if conflicting else 1)
+    assert 'operation_frame_inventory' not in analysis
     if conflicting:
-        assert analysis['operation_frame_observations']['unscoped']==1
         assert all(not row['scope'].get('operation_name') for row in rows)
         assert all(row['scope']['test_case_name']=='播放' for row in rows)
     else:
-        assert analysis['operation_frame_observations']['unscoped']==0
         assert rows[0]['scope']['operation_type']=='tap'
 
 

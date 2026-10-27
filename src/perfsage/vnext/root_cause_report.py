@@ -434,4 +434,5 @@ def attach_to_report(report, result, *, frame_items=()):
     from .application_trace_projection import attach as attach_application_trace
     attach_application_trace(report,result)
     from .root_distribution_projection import distributions
-    report['application_operation_distribution']=distributions(row for row in _rows(result.get('findings')) if row.get('side')=='target' and row.get('metric_kind')=='jank')['operation_distribution']
+    if report.get('operation_page_enabled') is not False:
+        report['application_operation_distribution']=distributions(row for row in _rows(result.get('findings')) if row.get('side')=='target' and row.get('metric_kind')=='jank')['operation_distribution']

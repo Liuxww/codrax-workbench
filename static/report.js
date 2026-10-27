@@ -1384,6 +1384,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(target)target.innerHTML=priorityTable(evidenceData().version_priority_frontier||[]);
   }
   function renderOperationPages(){
+    if(REPORT_DATA.operation_page_enabled===false)return;
     const mining=operationMiningData(), insights=mining.canonical_insights||[], pairs=mining.operation_pair_summaries||[], solutions=mining.canonical_solutions||[];
     const root=document.getElementById("rootCauseAnalysisList"), app=document.getElementById("applicationAnalysisList"), test=document.getElementById("testCaseAnalysisList"), op=document.getElementById("operationAnalysisList");
     if(!root||!app||!test||!op) return;
@@ -1705,7 +1706,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return (versionRoots.length?panel('根因分布',['根因','目标','基线','差值'],versionRoots.map(row=>[
       row.root_title,observed(row,'target'),observed(row,'baseline'),Number.isFinite(row.delta)?row.delta:'不可比较'])):
       panel('根因分布',['根因','关联目标帧观测','Trace来源'],roots.map(row=>[row.root_title,row.observation_count,row.source_count])))+
-      (compared.length?panel('目标丢帧操作分布',['用例','步骤','操作','目标丢帧','基线丢帧'],compared.map(row=>[
+      (REPORT_DATA.operation_page_enabled===false?'':compared.length?panel('目标丢帧操作分布',['用例','步骤','操作','目标丢帧','基线丢帧'],compared.map(row=>[
         row.business_identity.test_case_name,row.business_identity.operation_index,row.business_identity.operation_name,
         row.target_execution_count?row.target_anomaly_frames:'未测量',row.baseline_execution_count?row.baseline_anomaly_frames:'未测量'])):
         panel('操作分布',['用例','步骤','操作','关联目标帧观测','Trace来源'],operations.map(row=>[row.test_case_name,row.operation_index,row.operation_name,row.observation_count,row.source_count])));
@@ -2007,7 +2008,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const fullPages=REPORT_DATA.unified_scope_previews?.pages||{};
     if(!fullPages.application)show('progressiveApplicationPanel','progressiveApplication',views.application||rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','汇总同一应用内共同出现的特征，并列出涉及用例。','application');
     if(!fullPages['test-case'])show('progressiveTestCasePanel','progressiveTestCase',views.test_case||rows.filter(row=>row.scope?.test_scene_name),'用例级跨帧问题','展示该用例内已取证的特征和逐帧验证范围。','test_case');
-    if(!fullPages.operation)show('progressiveOperationPanel','progressiveOperation',views.operation||rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','仅展示属于该操作的特征命中、证据和处理方向。','operation');
+    if(REPORT_DATA.operation_page_enabled!==false&&!fullPages.operation)show('progressiveOperationPanel','progressiveOperation',views.operation||rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','仅展示属于该操作的特征命中、证据和处理方向。','operation');
   }
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",renderProgressiveDiagnosis);else renderProgressiveDiagnosis();
 
