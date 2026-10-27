@@ -268,7 +268,7 @@ def test_normal_target_keeps_baseline_anomaly_inventory_without_false_full_check
     assert inventory(document)['baseline']['anomaly_frames'] == 1
     assert all(row['mechanism_examined'] is None and row['capture_complete'] is None
                for row in audit['population']['sources'])
-    assert analysis['operation_frame_inventory']['normal_frames'] >= 1
+    assert 'operation_frame_inventory' not in analysis
 
 
 def test_same_operation_across_sources_is_a_single_ordered_population(tmp_path):

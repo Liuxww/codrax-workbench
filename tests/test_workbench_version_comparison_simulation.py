@@ -186,14 +186,12 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             assert group['dataset_id']==dataset_ids[source['side']=='baseline']
             assert group['selection_id'] in ('target-1','target-2')
         frames_per_trace=3 if bulk else 1
-        operation_rows=result['operation_frame_observations']['rows']
-        assert result['operation_frame_inventory']['assigned_frames']==units_per_group*4*frames_per_trace
-        assert result['operation_frame_inventory']['unassigned_frames']==0
-        assert len(operation_rows)==units_per_group*4*frames_per_trace
-        assert sorted(row['side'] for row in operation_rows)==['baseline']*(units_per_group*2*frames_per_trace)+['target']*(units_per_group*2*frames_per_trace)
+        assert 'operation_frame_inventory' not in result and 'operation_frame_observations' not in result
+        operation_rows=[row for row in result['findings'] if row.get('metric_kind')=='jank' and row.get('count',0)>0]
+        assert operation_rows and all(row['operation_alignment']['status']=='matched' for row in operation_rows)
         expected_executions={(row['case'],row['execution_id']) for row in inventory}
-        assert {(row['scope']['test_case_name'],row['scope']['test_case_execution_id']) for row in operation_rows}==expected_executions
-        if bulk:assert {row['scope']['operation_name'] for row in operation_rows}=={'open','scroll','back'}
+        assert {(row['scope']['test_case_name'],row['scope']['test_case_execution_id']) for row in operation_rows}<=expected_executions
+        if bulk:assert {row['scope']['operation_name'] for row in operation_rows}<={'open','scroll','back'}
         source_info={row['source_id']:row for row in result['sources']}
         for row in operation_rows:
             source=source_info[row['source_id']]

@@ -1,12 +1,10 @@
 #include "unit_scope_identity.h"
 #include "unit_oh_rs_frames.h"
 #include <cstddef>
-#include "unit_cross_frame_opportunities.h"
 #include "unit_startup_observations.h"
 #include "unit_work_evidence_budget.h"
 #include "unit_history_differences.h"
 #include "unit_operations_detail.h"
-#include "operation_target_fault.h"
 #include "marker_semantics.h"
 #include "unit_json.h"
 #include "unit_reduction_inputs.h"
@@ -924,88 +922,6 @@ std::string history_review_source_observation(const ScopeRequest& request,
 
 // Reconstruct the public pairing catalogue from already resolved operation
 // records. Matching remains owned by the frame matcher; this is its input audit.
-void project_frame_pairing_catalogue(V& result,const V& manifest) {
-    const auto* sources=array(get(result,"sources"));
-    bool has_baseline=false;std::map<std::string,std::string> source_sides;std::set<std::string> observed_sources;
-    if(sources)for(const auto& source:*sources) {
-        const auto id=first_string(source,{"source_id","id"});const auto side=str(source,"side");
-        source_sides[id]=side;has_baseline=has_baseline||side=="baseline";
-        if(str(source,"status")=="observed")observed_sources.insert(id);
-    }
-    if(const auto* metrics=array(get(manifest,"metrics")))for(const auto& metric:*metrics)
-        has_baseline=has_baseline||str(metric,"side")=="baseline";
-    if(!has_baseline)return;
-    A populations,pairs;std::set<std::string> seen;
-    const auto key_for=[](const V& scope)->V {
-        const auto key=operation_identity(scope,"");if(key.empty())return V();
-        const auto canonical=parse_json(key);A fields;
-        for(const auto* name:{"test_case_name","test_case_execution_id","operation_index","operation_name"}) {
-            const auto value=scalar_key(get(canonical,name));if(value.empty())return V();fields.emplace_back(value);
-        }
-        return V(std::move(fields));
-    };
-    const auto* inventory=get(result,"operation_frame_inventory");
-    const auto* operations=inventory?array(get(*inventory,"operations")):nullptr;
-    if(operations)for(const auto& row:*operations) {
-        const auto* scope=get(row,"scope");if(!scope||!object(scope))continue;
-        const auto source=str(row,"source_id");const auto side=source_sides.find(source);
-        const auto start=int_at(row,"start_ns"),end=int_at(row,"end_ns");
-        if(side==source_sides.end()||!observed_sources.count(source)||!start||!end||*end<=*start)continue;
-        const auto key=key_for(*scope);if(key.null())continue;
-        const auto canonical=parse_json(operation_identity(*scope,""));
-        V resolved=O{};
-        for(const auto* name:{"test_case_name","test_case_execution_id","operation_index","operation_name"})
-            resolved[name]=copy(get(canonical,name));
-        if(const auto app=str(canonical,"application");!app.empty())resolved["application"]=app;
-        resolved["operation_start_us"]=static_cast<double>(*start)/1000.;
-        resolved["operation_end_us"]=static_cast<double>(*end)/1000.;
-        const auto identity=V(A{source,key,V(*start),V(*end)}).json();
-        if(seen.insert(identity).second)populations.emplace_back(O{{"source_id",source},{"side",side->second},
-            {"operation_identity",key},{"scope",std::move(resolved)}});
-    }
-    bool business_scoped=false;
-    const auto inspect=[&](const V& scope) {
-        for(const auto* key:{"test_case","test_case_name","test_scene_name","operation","operation_name",
-                "atom_scene_operation","execution_id","test_case_execution_id","test_scene_trial_id"})
-            if(!scalar_key(get(scope,key)).empty())business_scoped=true;
-    };
-    if(const auto* metrics=array(get(manifest,"metrics")))for(const auto& metric:*metrics)
-        if(const auto* scope=get(metric,"scope"))inspect(*scope);
-    if(const auto* scopes=array(get(manifest,"local_scopes")))for(const auto& scope:*scopes)inspect(scope);
-    std::vector<std::string> targets,baselines;
-    if(sources)for(const auto& source:*sources) {
-        const auto side=str(source,"side");const auto id=first_string(source,{"source_id","id"});
-        if(side=="target")targets.push_back(id);else if(side=="baseline")baselines.push_back(id);
-    }
-    if(!business_scoped&&targets.size()==1&&baselines.size()==1)
-        pairs.emplace_back(O{{"target_source_id",targets.front()},{"baseline_source_id",baselines.front()},
-            {"basis","explicit_target_baseline_sources"},{"scope","frame_only"}});
-    std::map<std::pair<std::string,std::string>,V> target_operations;
-    if(const auto* findings=array(get(result,"findings")))for(const auto& finding:*findings)
-        if(str(finding,"side")=="target"&&str(finding,"metric_kind")=="jank")
-            if(const auto* scope=get(finding,"scope")) {
-                const auto key=key_for(*scope);if(!key.null())
-                    target_operations.emplace(std::make_pair(str(finding,"source_id"),key.json()),key);
-            }
-    std::map<std::string,std::vector<const V*>> baseline_populations;
-    for(const auto& population:populations)if(str(population,"side")=="baseline")
-        baseline_populations[copy(get(population,"operation_identity")).json()].push_back(&population);
-    for(const auto& target:target_operations) {
-        const auto found=baseline_populations.find(target.second.json());if(found==baseline_populations.end())continue;
-        for(const auto* population:found->second)
-            pairs.emplace_back(O{{"target_source_id",target.first.first},
-                {"baseline_source_id",copy(get(*population,"source_id"))},
-                {"basis","exact_case_execution_operation"},{"operation_identity",target.second},
-                {"baseline_scope",copy(get(*population,"scope"))}});
-    }
-    if(!has(result,"comparison_contract"))result["comparison_contract"]=V::object();
-    result["comparison_contract"]["frame_operation_populations"]=V(std::move(populations));
-    result["comparison_contract"]["frame_source_pairs"]=V(std::move(pairs));
-}
-
-// Historical review decisions are computed during population validation. This
-// projection associates those immutable decisions with the final adaptive groups;
-// it never infers resolution from an absent match or an unobserved mechanism.
 void project_group_history(V& result,const V& manifest,bool projected=false) {
     auto* groups=get(result,"groups");auto* values=groups?std::get_if<A>(&groups->data):nullptr;
     if(!values)return;
@@ -1225,9 +1141,9 @@ V matching_legacy_contract(const V& value) {
 bool composed_elsewhere_field(std::string_view field) {
     for(const auto* name:{"population_discovery","representative_plan","deep_investigation_plan",
             "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",
-            "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
-            "operation_comparisons","cross_frame_patterns","operation_frame_observations",
-            "operation_execution_comparisons","history_reviews","ledgers","comparison_contract",
+            "formal_groups","scope_views","coverage","grouping_coverage",
+            "frame_comparisons","cross_frame_patterns",
+            "history_reviews","ledgers","comparison_contract",
             "task_graph","frame_inventory","codrax","llm","io_conversion","status","run_id",
             "analysis_fingerprint","analysis_generation","oh_rs_analysis"})if(field==name)return true;
     return false;
@@ -1240,7 +1156,7 @@ V matching_legacy_analysis(const V& value,bool merge_only=false) {
         out.emplace(field.first,field.first=="comparison_contract"?matching_legacy_contract(field.second):
             field.first=="startup_calculations"?legacy_startup_calculations(field.second):
             (field.first=="findings"||field.first=="scope_findings"||field.first=="scope_views"||
-             field.first=="operation_comparisons")?measurement_legacy_business_rows(field.second):copy_without_unit_render_metadata(field.second));
+             field.first=="frame_comparisons")?measurement_legacy_business_rows(field.second):copy_without_unit_render_metadata(field.second));
     }
     return V(std::move(out));
 }
@@ -2370,19 +2286,6 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
     V coverage=O{{"target_jank_frames",target_count},{"explained_target_frames",0},
         {"unexplained_target_frames",target_count},{"known_scope_frames",0},
         {"query_gaps",true},{"comparison_gaps",false},{"ratio",0.0},{"status","partial"}};
-    auto old_frames=copy(get(decoded,"operation_frames"));
-    if(!object(&old_frames)) {
-        A rows;
-        if(const auto* saved_rows=array(&old_frames))rows=*saved_rows;
-        old_frames=V(O{{"schema","operation-frame-observations/1"},{"rows",V(std::move(rows))},
-            {"coverage",A{}},{"alignment",A{}},{"behavior_findings",A{}},{"omitted",0},
-            {"unscoped",0},{"display_sampling","none_all_observations"}});
-    }
-    const auto* old_frame_rows=array(get(old_frames,"rows"));
-    V inventory=O{{"schema","operation-frame-inventory/1"},{"operations",A{}},
-        {"unassigned_frame_observations",A{}},{"operation_frame_observations",old_frames},
-        {"operation_count",0},{"frame_count",static_cast<std::int64_t>(old_frame_rows?old_frame_rows->size():0)},
-        {"assigned_frames",0},{"unassigned_frames",0},{"normal_frames",0},{"anomaly_frames",0},{"unknown_frames",0}};
     V payload=O{{"schema","native-analysis-unit-population-receipt/1"},
         {"population_discovery",std::move(population)},{"representative_plan",std::move(representative)},
         {"deep_investigation_plan",std::move(deep)},{"hypothesis_validation",std::move(validation)},
@@ -2395,8 +2298,6 @@ V legacy_case_checkpoint_unit(const V& reference,const V& frozen_input,
         {"grouping_coverage",O{{"target_jank_frames",target_count},{"grouped_frames",0},
             {"unexplained_frames",target_count},{"unexplained_observation_ids",V(target_ids)},
             {"accounting_complete",true}}},
-        {"operation_frame_inventory",std::move(inventory)},{"operation_comparisons",A{}},
-        {"operation_frame_observations",std::move(old_frames)},
         {"cross_frame_patterns",copy(get(decoded,"cross_frame_patterns"))},
         {"history_reviews",copy(get(decoded,"history_reviews"))},
         {"target_observation_ids",V(std::move(target_ids))},{"target_observation_durations",A{}},
@@ -2445,9 +2346,9 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
         result["failure_reason"]="no_valid_analysis_units";
         for(const auto* field:{"population_discovery","representative_plan","deep_investigation_plan",
                 "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",
-                "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
-                "operation_comparisons","cross_frame_patterns","operation_frame_observations",
-                "operation_execution_comparisons","history_reviews"})
+                "formal_groups","scope_views","coverage","grouping_coverage",
+                "frame_comparisons","cross_frame_patterns",
+                "history_reviews"})
             if(auto* value=get(reduction,field))result[field]=std::move(*value);
         if(!has(result,"groups"))result["groups"]=V::array();
         if(!has(result,"formal_groups"))result["formal_groups"]=V::array();
@@ -2605,9 +2506,9 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
     }
     for(const auto* field:{"population_discovery","representative_plan","deep_investigation_plan",
             "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",
-            "formal_groups","scope_views","coverage","grouping_coverage","operation_frame_inventory",
-            "operation_comparisons","cross_frame_patterns","operation_frame_observations",
-            "operation_execution_comparisons","history_reviews"})
+            "formal_groups","scope_views","coverage","grouping_coverage",
+            "frame_comparisons","cross_frame_patterns",
+            "history_reviews"})
         if(auto* value=get(reduction,field))result[field]=std::move(*value);
     if(const auto* status=get(reduction,"status")) {
         const auto value=string(status);
@@ -2661,8 +2562,6 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
         phase("business_statistics");
         if(finding_rows)project_business_result(result,*manifest,*finding_rows);
         else project_business_result(result,*manifest);
-        phase("business_pairing");
-        project_frame_pairing_catalogue(result,*manifest);
         phase("business_grouping");
         if(finding_rows)grouping::project_business_groups_projected(result,manifest->at("config"),*finding_rows);
         else grouping::project_business_groups(result,manifest->at("config"));
@@ -3517,7 +3416,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"stop_reason",output.next_requests.empty()?V("no_unqueried_residual_representatives"):V()}}});
 
     A comparison_rows;
-    for(const auto& item:comparisons.items)if(comparisons.operation_inventory.at("operation_page_enabled").null()&&item.target_scope<ids.size())
+    for(const auto& item:comparisons.items)if(item.target_scope<ids.size())
         comparison_rows.emplace_back(O{{"target_observation_id",ids[item.target_scope]},
             {"comparison",item.comparison}});
     std::map<std::string,std::set<std::string>> target_membership;
@@ -4104,9 +4003,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"groups",V(std::move(groups))},{"formal_groups",V(std::move(formal_groups))},
         {"scope_views",V(std::move(scope_views))},{"coverage",coverage},
         {"grouping_coverage",grouping_coverage},
-        {"operation_frame_inventory",comparisons.operation_inventory},
-        {"operation_frame_observations",copy(get(comparisons.operation_inventory,"operation_frame_observations"))},
-        {"operation_comparisons",V(comparison_rows)}});
+        {"frame_comparisons",V(comparison_rows)}});
     const auto requested_kind=execution?str(*execution,"kind"):std::string();
     const bool startup_mode=requested_kind=="startup"||std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[](const auto& scope) {
         return scope.purpose=="startup"||observation_metric_kind(scope.observation,scope.purpose)=="startup";
@@ -4130,7 +4027,6 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"requested_observation_ids",V(requested_value)},
         {"unexplained_target_observation_ids",copy(get(validation,"unexplained_target_observation_ids"))}});
     output.receipt=V(O{{"schema","native-analysis-unit-population-receipt/1"},
-        {"operation_frame_inventory",comparisons.operation_inventory},
         {"population_discovery",comparisons.population_discovery},
         {"representative_plan",comparisons.representative_plan},
         {"deep_investigation_plan",deep_plan_for_analysis},
@@ -4144,8 +4040,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"scope_views",copy(get(output.analysis_fields,"scope_views"))},
         {"coverage",copy(get(output.analysis_fields,"coverage"))},
         {"grouping_coverage",copy(get(output.analysis_fields,"grouping_coverage"))},
-        {"operation_comparisons",V(std::move(comparison_rows))},
-        {"operation_frame_observations",copy(get(comparisons.operation_inventory,"operation_frame_observations"))},
+        {"frame_comparisons",V(std::move(comparison_rows))},
         {"target_observation_ids",V(std::move(target_ids_value))},
         {"target_observation_durations",V(std::move(target_durations))},
         {"query_request_ledger",V(std::move(request_ledger))},
@@ -4153,178 +4048,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"complete",terminal}});
     if(startup_mode)output.receipt["startup_calculations"]=copy(get(output.analysis_fields,"startup_calculations"));
     if(fence_mode)output.receipt["window_calculations"]=copy(get(output.analysis_fields,"window_calculations"));
-    if(!comparisons.operation_inventory.at("operation_page_enabled").null()) {
-        for(auto* document:{&output.analysis_fields,&output.receipt}) {
-            auto& fields=std::get<O>(document->data);
-            for(const auto* key:{"operation_frame_inventory","operation_frame_observations","operation_comparisons"})fields.erase(key);
-            (*document)["operation_page_enabled"]=false;
-        }
-    }
     return output;
-}
-
-// Operation alignment diagnostics: the producer already saves per-source
-// directory counts, clock alignment scalars and frame reason counts in
-// operation-frame-observations/1.alignment[]. The reducer carries those saved
-// values into the global row instead of rebuilding it from three counters.
-//
-// Authority and composition:
-//   * source/side/source_index keep their existing derivation from the verified
-//     source identity table and the frozen manifest order. A row never grants
-//     itself a side, an index or source membership.
-//   * the eight diagnostics are reported for a source bound to a declared
-//     identity. An unbound source keeps the legacy counters and reports every
-//     diagnostic as unknown (null).
-//   * every alignment row contributes to the legacy observed/matched/unmatched
-//     counters exactly as before. Duplicate rows inside one unit are neither
-//     skipped nor resolved by preferring one row.
-//   * a diagnostic is reported only when every contributing row carries the
-//     same valid value. Missing, invalid and conflicting values are unknown
-//     (null): nothing is filled by arrival order and no row wins.
-//   * retained state is bounded by construction: scalar text is at most
-//     kAlignmentScalarText, reason keys are limited in count and length before
-//     allocation, and no per-unit identity table or copied container is kept.
-constexpr std::size_t kAlignmentScalarText=128;
-constexpr std::size_t kAlignmentReasonKeys=16;
-constexpr std::size_t kAlignmentReasonText=64;
-
-// Exact value identity for validated diagnostic scalars (text, integer, null).
-bool alignment_identical(const V& left,const V& right) {
-    if(left.data.index()!=right.data.index())return false;
-    if(const auto* text=std::get_if<std::string>(&left.data))
-        return *text==std::get<std::string>(right.data);
-    if(const auto* number=std::get_if<std::int64_t>(&left.data))
-        return *number==std::get<std::int64_t>(right.data);
-    return true;
-}
-
-enum class AlignmentScalarForm {text,integer,count};
-
-// One saved diagnostic scalar. A producer-typed value is either text, a signed
-// nanosecond integer or a nonnegative count; every other form is invalid and
-// therefore unknown. Missing and conflicting contributions are unknown too.
-struct AlignmentScalar {
-    explicit AlignmentScalar(AlignmentScalarForm shape):form(shape) {}
-    AlignmentScalarForm form;
-    bool seen=false,absent=false,conflict=false;
-    V value;
-    bool valid(const V& incoming)const {
-        if(incoming.null())return true;
-        if(form==AlignmentScalarForm::text) {
-            const auto* text=std::get_if<std::string>(&incoming.data);
-            return text&&text->size()<=kAlignmentScalarText;
-        }
-        const auto* number=std::get_if<std::int64_t>(&incoming.data);
-        return number&&(form==AlignmentScalarForm::integer||*number>=0);
-    }
-    void observe(const V* incoming) {
-        if(!incoming||!valid(*incoming)){absent=true;return;}
-        if(!seen){seen=true;value=*incoming;return;}
-        if(!alignment_identical(value,*incoming))conflict=true;
-    }
-    bool authoritative()const{return seen&&!absent&&!conflict;}
-};
-
-bool alignment_add(std::int64_t left,std::int64_t right,std::int64_t& result) {
-    if((right>0&&left>(std::numeric_limits<std::int64_t>::max)()-right)||
-       (right<0&&left<(std::numeric_limits<std::int64_t>::min)()-right))return false;
-    result=left+right;return true;
-}
-
-// A nonnegative directory count. Missing, negative, non-integer and overflowing
-// contributions are unknown; a count is never assumed to be zero.
-struct AlignmentCount {
-    std::int64_t total=0;
-    bool reported=false,invalid=false,overflow=false;
-    void observe(const V* incoming) {
-        const auto* number=incoming?std::get_if<std::int64_t>(&incoming->data):nullptr;
-        if(!number||*number<0){invalid=true;return;}
-        std::int64_t next=0;
-        if(!alignment_add(total,*number,next)){overflow=true;return;}
-        total=next;reported=true;
-    }
-    bool authoritative()const{return reported&&!invalid&&!overflow;}
-};
-
-// Per-source frame reason counts. Keys are bounded in count and length before
-// insertion, so an inconsistent payload cannot retain an unbounded map.
-struct AlignmentReasons {
-    std::map<std::string,std::int64_t> counts;
-    bool reported=false,invalid=false,overflow=false;
-    void observe(const V* incoming) {
-        const auto* entries=object(incoming);
-        if(!entries){invalid=true;return;}
-        for(const auto& entry:*entries) {
-            const auto* number=std::get_if<std::int64_t>(&entry.second.data);
-            if(!number||*number<0||entry.first.empty()||entry.first.size()>kAlignmentReasonText) {
-                invalid=true;return;
-            }
-            const auto known=counts.find(entry.first);
-            if(known==counts.end()&&counts.size()>=kAlignmentReasonKeys){invalid=true;return;}
-            std::int64_t next=0;
-            if(!alignment_add(known==counts.end()?0:known->second,*number,next)){overflow=true;return;}
-            counts[entry.first]=next;
-        }
-        reported=true;
-    }
-    bool authoritative()const{return reported&&!invalid&&!overflow;}
-};
-
-struct OperationAlignmentAggregate {
-    std::int64_t observed=0,matched=0,unmatched=0;
-    AlignmentCount catalog_records,bound_records,eligible_records;
-    AlignmentReasons reasons;
-    AlignmentScalar clock_status{AlignmentScalarForm::text};
-    AlignmentScalar clock_origin{AlignmentScalarForm::text};
-    AlignmentScalar offset_ns{AlignmentScalarForm::integer};
-    AlignmentScalar uncertainty_ns{AlignmentScalarForm::count};
-};
-
-void merge_operation_alignment(OperationAlignmentAggregate& aggregate,const V& row) {
-    aggregate.observed+=int_at(row,"observed").value_or(0);
-    aggregate.matched+=int_at(row,"matched").value_or(0);
-    aggregate.unmatched+=int_at(row,"unmatched").value_or(0);
-    aggregate.catalog_records.observe(get(row,"catalog_records"));
-    aggregate.bound_records.observe(get(row,"bound_records"));
-    aggregate.eligible_records.observe(get(row,"eligible_records"));
-    aggregate.reasons.observe(get(row,"reasons"));
-    aggregate.clock_status.observe(get(row,"clock_status"));
-    aggregate.clock_origin.observe(get(row,"clock_origin"));
-    aggregate.offset_ns.observe(get(row,"offset_ns"));
-    aggregate.uncertainty_ns.observe(get(row,"uncertainty_ns"));
-}
-
-// Rebuild the global row from the saved unit diagnostics. The seven legacy
-// fields keep their original producers and values; the eight restored fields
-// appear only for a source bound to a declared identity.
-V project_operation_alignment(const OperationAlignmentAggregate& aggregate,
-        const std::string& source_id,bool bound,const std::string& identity_side,
-        const V& source_index) {
-    const auto saved=[&](const AlignmentScalar& field) {
-        return bound&&field.authoritative()?field.value:V();
-    };
-    const auto count=[&](const AlignmentCount& field) {
-        return bound&&field.authoritative()?V(field.total):V();
-    };
-    V reasons;
-    if(bound&&aggregate.reasons.authoritative()) {
-        O saved_reasons;
-        for(const auto& entry:aggregate.reasons.counts)
-            saved_reasons.emplace(entry.first,V(entry.second));
-        reasons=V(std::move(saved_reasons));
-    }
-    return V(O{{"source_id",source_id},{"source_index",source_index},
-        {"side",identity_side.empty()?V():V(identity_side)},
-        {"observed",aggregate.observed},{"matched",aggregate.matched},
-        {"unmatched",aggregate.unmatched},{"raw_available",aggregate.observed>0},
-        {"catalog_records",count(aggregate.catalog_records)},
-        {"bound_records",count(aggregate.bound_records)},
-        {"eligible_records",count(aggregate.eligible_records)},
-        {"clock_status",saved(aggregate.clock_status)},
-        {"clock_origin",saved(aggregate.clock_origin)},
-        {"offset_ns",saved(aggregate.offset_ns)},
-        {"uncertainty_ns",saved(aggregate.uncertainty_ns)},
-        {"reasons",std::move(reasons)}});
 }
 
 V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const ControlView& control,
@@ -4375,7 +4099,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         O retained_receipt,retained_payload,retained_analysis;
         if(const auto* unit=receipt?get(*receipt,"unit_identity"):nullptr)retained_receipt.emplace("unit_identity",*unit);
         const auto* payload=receipt?get(*receipt,"payload"):nullptr;
-        for(const auto* key:{"analysis_depth_summary","work_evidence_summary","cross_frame_opportunities"})
+        for(const auto* key:{"analysis_depth_summary","work_evidence_summary"})
             if(const auto* field=payload?get(*payload,key):nullptr)retained_payload.emplace(key,*field);
         retained_receipt.emplace("payload",std::move(retained_payload));
         const auto* contract=analysis?get(*analysis,"comparison_contract"):nullptr;
@@ -4620,16 +4344,9 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     std::set<std::string> conflicting_target_durations;
     struct CandidateAggregate {V row;std::map<std::string,V> members;std::set<std::string> reasons;};
     std::map<std::string,CandidateAggregate> candidates;
-    std::map<std::string,V> operations;
-    std::map<std::string,std::map<std::string,V>> operation_frames;
-    std::map<std::string,V> unassigned_frames;
-    std::map<std::string,V> operation_observation_rows,operation_timeline_events;
-    std::map<std::string,V> operation_observation_coverage;
-    std::map<std::string,OperationAlignmentAggregate> operation_observation_alignment;
     ReductionRowMap base_measurement_scopes(control,workspace,bounded_inputs);
     ReductionRowMap deep_initial_requests(control,workspace,bounded_inputs);
     std::map<std::string,V> selected_history_rows;
-    std::string operation_observation_mode;
     std::map<std::string,V> saved_legacy_patterns;
     std::vector<V> history_review_shards;
     A case_comparison_contracts;
@@ -4777,25 +4494,15 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             get(*summary_payload,"analysis_depth_summary"),get(*summary_payload,"work_evidence_summary")});
         else work_summary_refs_limited=true;
         const auto* source_rows=array(get(*receipt,"source_identities"));
-        std::set<std::string> unit_source_ids;
         if(source_rows)for(const auto& source:*source_rows) {
             const auto source_id=first_string(source,{"source_id"});
             if(!source_id.empty()) {
-                unit_source_ids.insert(source_id);
                 const auto [owner,inserted]=source_unit_owner.emplace(source_id,unit);
                 if(!inserted&&owner->second!=unit)
                     throw std::runtime_error("source identity occurs in multiple analysis units: "+source_id);
             }
             if(unique_sources.insert(source.json()).second)source_identities.push_back(source);
         }
-        // Unit inputs may carry the frozen operation catalogue for the whole
-        // version. An unresolved placeholder for another registered source is
-        // not this unit's observation. Retain genuinely unknown/missing sources.
-        const auto belongs_to_unit=[&](const V& row) {
-            const auto source=first_string(row,{"source_id"});
-            return !manifest_sources.count(source)||unit_source_ids.count(source)>0;
-        };
-
         if(str(*payload,"schema")!="native-analysis-unit-population-receipt/1")
             throw std::invalid_argument("population receipt payload has an unsupported schema");
         if(str(*payload,"analysis_status")=="partial"||!truthy(get(*payload,"complete")))partial_analysis=true;
@@ -4960,40 +4667,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                     throw std::runtime_error("selected historical revision differs between unit receipts: "+revision);
             }
         }
-        const auto* operation_inventory=get(*payload,"operation_frame_inventory");
-        const auto* operation_observations=get(*payload,"operation_frame_observations");
-        if(!operation_observations&&operation_inventory)
-            operation_observations=get(*operation_inventory,"operation_frame_observations");
-        if(operation_observations&&object(operation_observations)) {
-            if(const auto* events=array(get(*operation_observations,"events")))for(const auto& event:*events) {
-                if(belongs_to_unit(event))operation_timeline_events.emplace(event.json(),event);
-            }
-            if(operation_observation_mode.empty())operation_observation_mode=str(*operation_observations,"mode");
-            if(const auto* rows=array(get(*operation_observations,"rows")))for(const auto& source_row:*rows) {
-                auto row=source_row;const auto source=first_string(row,{"source_id"});
-                rebase_source_index(row,source,manifest_source_order);
-                const auto key=source+"|"+string(get(row,"thread_id"))+"|"+
-                    string(get(row,"frame_identity"))+"|"+string(get(row,"start_ns"))+"|"+
-                    string(get(row,"end_ns"))+"|"+string(get(row,"source_call"));
-                const auto [found,inserted]=operation_observation_rows.emplace(key,row);
-                if(!inserted&&found->second.json()!=row.json()) {
-                    found->second["detection_state"]=-1;found->second["is_jank"]=V();
-                    found->second["merge_status"]="conflicting_duplicate_frame";
-                }
-            }
-            if(const auto* rows=array(get(*operation_observations,"coverage")))for(const auto& row:*rows) {
-                if(!belongs_to_unit(row))continue;
-                const auto key=first_string(row,{"source_id"})+"|"+first_string(row,{"operation_id"});
-                if(!key.empty()) {
-                    auto rebased=row;rebase_source_index(rebased,first_string(row,{"source_id"}),manifest_source_order);
-                    operation_observation_coverage.emplace(key,std::move(rebased));
-                }
-            }
-            if(const auto* rows=array(get(*operation_observations,"alignment")))for(const auto& row:*rows) {
-                const auto source=first_string(row,{"source_id"});if(source.empty())continue;
-                merge_operation_alignment(operation_observation_alignment[source],row);
-            }
-        }
         if(truthy(get(*payload,"legacy_checkpoint")))
         if(const auto* patterns=array(get(*payload,"cross_frame_patterns")))for(const auto& source_row:*patterns) {
             const auto id=first_string(source_row,{"id"});if(id.empty())continue;
@@ -5010,43 +4683,10 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         }
         if(const auto* history=get(*payload,"history_reviews");history&&!history->null())
             history_review_shards.push_back(*history);
-        if(const auto* ops=array(operation_inventory?get(*operation_inventory,"operations"):nullptr))for(const auto& op:*ops) {
-            if(!belongs_to_unit(op))continue;
-            const auto op_id=first_string(op,{"operation_id"});const auto source=first_string(op,{"source_id"});
-            const auto side=first_string(op,{"side"});
-            const auto start=string(get(op,"start_ns")),end=string(get(op,"end_ns"));
-            const auto key=op_id+"|"+source+"|"+side+"|"+start+"|"+end;
-            auto rebased_operation=op;rebase_source_index(rebased_operation,source,manifest_source_order);
-            if(!operations.count(key))operations.emplace(key,rebased_operation);
-            if(const auto* frames=array(get(op,"frames")))for(const auto& frame:*frames) {
-                const auto frame_key=source+"|"+string(get(frame,"thread_id"))+"|"+
-                    string(get(frame,"frame_identity"))+"|"+string(get(frame,"start_ns"))+"|"+
-                    string(get(frame,"end_ns"))+"|"+string(get(frame,"source_call"));
-                auto rebased_frame=frame;rebase_source_index(rebased_frame,source,manifest_source_order);
-                const auto [found,inserted]=operation_frames[key].emplace(frame_key,rebased_frame);
-                if(!inserted&&found->second.json()!=rebased_frame.json()) {
-                    found->second["detection_state"]=-1;
-                    found->second["merge_status"]="conflicting_duplicate_frame";
-                }
-            }
-        }
         if(const auto* rows=array(get(*payload,"query_request_ledger")))for(const auto& row:*rows) {
             auto joined=row;joined["unit_identity"]=unit;query_request_ledger.push_back(std::move(joined));
         }
-        if(const auto* rows=array(operation_inventory?get(*operation_inventory,"unassigned_frame_observations"):nullptr))
-            for(const auto& frame:*rows) {
-                const auto source=first_string(frame,{"source_id"});
-                const auto key=source+"|"+string(get(frame,"thread_id"))+"|"+
-                    string(get(frame,"frame_identity"))+"|"+string(get(frame,"start_ns"))+"|"+
-                    string(get(frame,"end_ns"))+"|"+string(get(frame,"source_call"));
-                auto rebased_frame=frame;rebase_source_index(rebased_frame,source,manifest_source_order);
-                const auto [found,inserted]=unassigned_frames.emplace(key,rebased_frame);
-                if(!inserted&&found->second.json()!=rebased_frame.json()) {
-                    found->second["detection_state"]=-1;
-                    found->second["merge_status"]="conflicting_duplicate_frame";
-                }
-            }
-        if(const auto* rows=array(get(*payload,"operation_comparisons")))for(const auto& row:*rows) {
+        if(const auto* rows=array(get(*payload,"frame_comparisons")))for(const auto& row:*rows) {
             const auto id=first_string(row,{"target_observation_id"});if(id.empty())continue;
             const auto* comparison=get(row,"comparison");if(!comparison)continue;
             for(const auto& baseline_id:unique_strings(get(*comparison,"baseline_observation_ids")))all_baselines.insert(baseline_id);
@@ -5327,81 +4967,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"history_dataset_id",manifest?copy(get(*manifest,"run_id")):V()},
         {"history_evidence_snapshot",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
 
-    // Decide after merging all shards: a baseline-only shard may belong to a
-    // target fault in another source of this exact case/execution/operation.
-    std::map<std::string,std::set<std::string>> operation_source_apps;
-    for(const auto* analysis:business_analyses.select({"sources"}))
-        if(const auto* sources=array(get(*analysis,"sources")))for(const auto& source:*sources)
-            if(const auto* apps=array(get(source,"frame_applications")))for(const auto& app:*apps)
-                if(!string(&app).empty())operation_source_apps[str(source,"source_id")].insert(string(&app));
-    const auto operation_scope=[&](const V& row) {
-        auto scope=copy(get(row,"scope"));if(!object(&scope))scope=V::object();
-        if(first_string(scope,{"application","application_name","app_name"}).empty()) {
-            const auto found=operation_source_apps.find(str(row,"source_id"));
-            if(found!=operation_source_apps.end()&&found->second.size()==1)scope["application"]=*found->second.begin();
-        }
-        return scope;
-    };
-    std::map<std::pair<std::string,std::string>,std::string> operation_cohort_cache;
-    const auto operation_cohort=[&](const V& row)->const std::string& {
-        const auto key=std::make_pair(str(row,"source_id"),str(row,"operation_id"));
-        const auto found=operation_cohort_cache.find(key);
-        if(found!=operation_cohort_cache.end())return found->second;
-        const auto scope=operation_scope(row);const auto identity=operation_identity(scope,"");
-        // Unknown/ambiguous applications may keep their own source context,
-        // but do not authorize borrowing another source/application's baseline.
-        const auto cohort=first_string(scope,{"application","application_name","app_name"}).empty()?
-            str(row,"source_id")+"|"+identity:identity;
-        return operation_cohort_cache.emplace(key,cohort).first->second;
-    };
-    std::set<std::string> target_fault_operations;
-    for(const auto& [key,op]:operations) {
-        if(str(op,"side")!="target")continue;
-        const auto found=operation_frames.find(key);if(found==operation_frames.end())continue;
-        for(const auto& frame:found->second)
-            if(operation_projection::target_fault(0,int_at(frame.second,"detection_state").value_or(-1))) {
-                const auto id=operation_cohort(op);if(!id.empty())target_fault_operations.insert(id);
-                break;
-            }
-    }
-    A operation_rows,unassigned_rows;std::int64_t operation_frame_count=0,normal_frames=0,anomaly_frames=0,unknown_frames=0,assigned_frames=0;
-    for(auto& [key,op]:operations) {
-        if(!target_fault_operations.count(operation_cohort(op)))continue;
-        op["selected_as_problem_operation"]=true;
-        const auto frames=operation_frames.find(key);A rows;std::int64_t normal=0,anomaly=0,unknown=0;
-        if(frames!=operation_frames.end())for(const auto& [frame_key,frame]:frames->second) {
-            (void)frame_key;rows.push_back(frame);
-            const auto state=int_at(frame,"detection_state").value_or(-1);
-            if(state<0)++unknown;else if(state==0)++normal;else ++anomaly;
-        }
-        op["frames"]=V(std::move(rows));op["frame_count"]=static_cast<std::int64_t>(normal+anomaly+unknown);
-        op["normal_frames"]=normal;op["anomaly_frames"]=anomaly;op["unmeasured_frames"]=unknown;
-        operation_frame_count+=normal+anomaly+unknown;assigned_frames+=normal+anomaly+unknown;
-        normal_frames+=normal;anomaly_frames+=anomaly;unknown_frames+=unknown;operation_rows.push_back(op);
-    }
-    for(const auto& [key,frame]:unassigned_frames) {
-        (void)key;unassigned_rows.push_back(frame);++operation_frame_count;
-        const auto state=int_at(frame,"detection_state").value_or(-1);
-        if(state<0)++unknown_frames;else if(state==0)++normal_frames;else ++anomaly_frames;
-    }
-    std::stable_sort(unassigned_rows.begin(),unassigned_rows.end(),[](const V& left,const V& right) {
-        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        if(li!=ri)return li<ri;
-        return std::make_tuple(int_at(left,"start_ns").value_or(0),int_at(left,"end_ns").value_or(0),
-                   int_at(left,"thread_id").value_or(0),int_at(left,"frame_identity").value_or(0))<
-               std::make_tuple(int_at(right,"start_ns").value_or(0),int_at(right,"end_ns").value_or(0),
-                   int_at(right,"thread_id").value_or(0),int_at(right,"frame_identity").value_or(0));
-    });
-    std::stable_sort(operation_rows.begin(),operation_rows.end(),[](const V& left,const V& right) {
-        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        if(li!=ri)return li<ri;
-        return std::make_tuple(int_at(left,"start_ns").value_or(0),int_at(left,"end_ns").value_or(0),
-                   first_string(left,{"operation_id"}))<
-               std::make_tuple(int_at(right,"start_ns").value_or(0),int_at(right,"end_ns").value_or(0),
-                   first_string(right,{"operation_id"}));
-    });
     A comparison_rows;
     std::map<std::string,std::int64_t> comparison_status_counts;
     std::vector<std::int64_t> metric_deltas;
@@ -5999,158 +5564,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"unexplained_frames",static_cast<std::int64_t>(unexplained_group_ids.size())},
         {"unexplained_observation_ids",V(std::move(unexplained_group_ids))},
         {"accounting_complete",true}});
-    struct ExecutionViewAggregate {
-        V identity;
-        std::map<std::string,V> members;
-        std::set<std::string> target_executions,baseline_executions;
-        std::vector<std::int64_t> target_durations,baseline_durations;
-        std::int64_t target_frames=0,baseline_frames=0;
-        std::int64_t target_normal=0,baseline_normal=0;
-        std::int64_t target_anomaly=0,baseline_anomaly=0;
-        std::int64_t target_unmeasured=0,baseline_unmeasured=0;
-    };
-    std::map<std::string,ExecutionViewAggregate> execution_views;
-    for(const auto& operation:operation_rows) {
-        const auto scope=operation_scope(operation);
-        const auto canonical_key=operation_identity(scope,"");
-        if(canonical_key.empty())continue;
-        auto canonical=parse_json(canonical_key);
-        const auto execution=str(canonical,"test_case_execution_id");
-        const auto side=first_string(operation,{"side"});
-        const auto source=first_string(operation,{"source_id"});
-        if(source.empty()||(side!="target"&&side!="baseline"))continue;
-        // Use the same canonical aliases as per-execution matching, then fold
-        // only the execution dimension for the cross-execution operation view.
-        auto identity=std::get<O>(canonical.data);
-        identity.erase("test_case_execution_id");
-        const auto business_identity=identity_fields(V(std::move(identity)));
-        if(std::get<O>(business_identity.data).empty())continue;
-        const auto identity_key=business_identity.json();
-        auto& aggregate=execution_views[identity_key];
-        if(aggregate.identity.null())aggregate.identity=business_identity;
-        const auto member_key=side+"|"+source+"|"+execution+"|"+
-            string(get(operation,"start_ns"))+"|"+string(get(operation,"end_ns"));
-        V member=O{{"operation_id",copy(get(operation,"operation_id"))},{"source_id",source},
-            {"source_index",copy(get(operation,"source_index"))},{"side",side},
-            {"test_case_execution_id",execution},{"status",copy(get(operation,"status"))},
-            {"start_ns",copy(get(operation,"start_ns"))},{"end_ns",copy(get(operation,"end_ns"))},
-            {"frame_count",copy(get(operation,"frame_count"))},{"normal_frames",copy(get(operation,"normal_frames"))},
-            {"anomaly_frames",copy(get(operation,"anomaly_frames"))},
-            {"unmeasured_frames",copy(get(operation,"unmeasured_frames"))}};
-        if(!aggregate.members.emplace(member_key,std::move(member)).second)continue;
-        const auto descriptor=manifest_source_descriptors.find(source);
-        const V fallback_descriptor=O{{"source_id",source}};
-        const auto& execution_source=descriptor==manifest_source_descriptors.end()?fallback_descriptor:*descriptor->second;
-        const auto execution_key=physical_execution_identity(execution_source,scope);
-        const auto frame_count=int_at(operation,"frame_count").value_or(0);
-        const auto normal=int_at(operation,"normal_frames").value_or(0);
-        const auto anomaly=int_at(operation,"anomaly_frames").value_or(0);
-        const auto unknown=int_at(operation,"unmeasured_frames").value_or(0);
-        if(side=="target") {
-            aggregate.target_executions.insert(execution_key);aggregate.target_frames+=frame_count;
-            aggregate.target_normal+=normal;aggregate.target_anomaly+=anomaly;aggregate.target_unmeasured+=unknown;
-            const auto start=int_at(operation,"start_ns"),end=int_at(operation,"end_ns");
-            if(start&&end&&*end>=*start)aggregate.target_durations.push_back(*end-*start);
-        } else {
-            aggregate.baseline_executions.insert(execution_key);aggregate.baseline_frames+=frame_count;
-            aggregate.baseline_normal+=normal;aggregate.baseline_anomaly+=anomaly;aggregate.baseline_unmeasured+=unknown;
-            const auto start=int_at(operation,"start_ns"),end=int_at(operation,"end_ns");
-            if(start&&end&&*end>=*start)aggregate.baseline_durations.push_back(*end-*start);
-        }
-    }
-    A cross_execution_views;
-    for(const auto& [identity,aggregate]:execution_views) {
-        (void)identity;A members;
-        std::vector<V> ordered_members;
-        for(const auto& [key,member]:aggregate.members){(void)key;ordered_members.push_back(member);}
-        std::stable_sort(ordered_members.begin(),ordered_members.end(),[](const V& left,const V& right) {
-            const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-            const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-            if(li!=ri)return li<ri;
-            return std::make_tuple(first_string(left,{"test_case_execution_id"}),first_string(left,{"side"}))<
-                std::make_tuple(first_string(right,{"test_case_execution_id"}),first_string(right,{"side"}));
-        });
-        for(const auto& member:ordered_members)members.push_back(member);
-        const auto target_measured=aggregate.target_normal+aggregate.target_anomaly;
-        const auto baseline_measured=aggregate.baseline_normal+aggregate.baseline_anomaly;
-        const auto target_rate=target_measured?V(static_cast<double>(aggregate.target_anomaly)/target_measured):V();
-        const auto baseline_rate=baseline_measured?V(static_cast<double>(aggregate.baseline_anomaly)/baseline_measured):V();
-        const auto target_duration=aggregate.target_durations.empty()?V():V(median(aggregate.target_durations));
-        const auto baseline_duration=aggregate.baseline_durations.empty()?V():V(median(aggregate.baseline_durations));
-        cross_execution_views.emplace_back(O{{"business_identity",aggregate.identity},
-            {"target_execution_count",static_cast<std::int64_t>(aggregate.target_executions.size())},
-            {"baseline_execution_count",static_cast<std::int64_t>(aggregate.baseline_executions.size())},
-            {"target_frame_count",aggregate.target_frames},{"baseline_frame_count",aggregate.baseline_frames},
-            {"target_normal_frames",aggregate.target_normal},{"baseline_normal_frames",aggregate.baseline_normal},
-            {"target_anomaly_frames",aggregate.target_anomaly},{"baseline_anomaly_frames",aggregate.baseline_anomaly},
-            {"target_unmeasured_frames",aggregate.target_unmeasured},
-            {"baseline_unmeasured_frames",aggregate.baseline_unmeasured},{"executions",V(std::move(members))}});
-        cross_execution_views.back()["target_median_duration_ns"]=target_duration;
-        cross_execution_views.back()["baseline_median_duration_ns"]=baseline_duration;
-        cross_execution_views.back()["median_duration_delta_ns"]=target_duration.null()||baseline_duration.null()?
-            V():V(int_at(cross_execution_views.back(),"target_median_duration_ns").value_or(0)-
-                int_at(cross_execution_views.back(),"baseline_median_duration_ns").value_or(0));
-        cross_execution_views.back()["target_anomaly_rate"]=target_rate;
-        cross_execution_views.back()["baseline_anomaly_rate"]=baseline_rate;
-        cross_execution_views.back()["anomaly_rate_delta"]=target_rate.null()||baseline_rate.null()?V():
-            V(num_at(cross_execution_views.back(),"target_anomaly_rate").value_or(0)-
-              num_at(cross_execution_views.back(),"baseline_anomaly_rate").value_or(0));
-    }
-    V cross_execution_result(std::move(cross_execution_views));
-    std::vector<V> ordered_operation_observations;
-    for(const auto& [key,row]:operation_observation_rows){(void)key;ordered_operation_observations.push_back(row);}
-    std::stable_sort(ordered_operation_observations.begin(),ordered_operation_observations.end(),
-        [](const V& left,const V& right) {
-            const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-            const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-            if(li!=ri)return li<ri;
-            return std::make_tuple(int_at(left,"start_ns").value_or(0),int_at(left,"end_ns").value_or(0),
-                       int_at(left,"thread_id").value_or(0),int_at(left,"frame_identity").value_or(0))<
-                   std::make_tuple(int_at(right,"start_ns").value_or(0),int_at(right,"end_ns").value_or(0),
-                       int_at(right,"thread_id").value_or(0),int_at(right,"frame_identity").value_or(0));
-        });
-    A global_operation_observation_rows,global_operation_alignment,global_operation_coverage;
-    std::int64_t operation_observation_unscoped=0;
-    for(const auto& row:ordered_operation_observations) {
-        const auto operation=str(row,"operation_id");
-        if(!operation.empty()&&!target_fault_operations.count(operation_cohort(row)))continue;
-        global_operation_observation_rows.push_back(row);
-        if(first_string(row,{"operation_id"}).empty())++operation_observation_unscoped;
-    }
-    for(const auto& [key,row]:operation_observation_coverage){
-        (void)key;if(target_fault_operations.count(operation_cohort(row)))global_operation_coverage.push_back(row);
-    }
-    for(const auto& [source,aggregate]:operation_observation_alignment) {
-        std::string side;bool bound=false;
-        for(const auto& identity:source_identities)if(first_string(identity,{"source_id"})==source) {
-            side=first_string(identity,{"side"});bound=true;break;
-        }
-        const auto order=manifest_source_order.find(source);
-        const auto global_source_index=order==manifest_source_order.end()?V():
-            V(static_cast<std::int64_t>(order->second));
-        global_operation_alignment.emplace_back(project_operation_alignment(aggregate,source,bound,side,
-            global_source_index));
-    }
-    std::stable_sort(global_operation_coverage.begin(),global_operation_coverage.end(),[](const V& left,const V& right) {
-        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        return li==ri?first_string(left,{"operation_id"})<first_string(right,{"operation_id"}):li<ri;
-    });
-    std::stable_sort(global_operation_alignment.begin(),global_operation_alignment.end(),[](const V& left,const V& right) {
-        const auto li=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        const auto ri=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        return li==ri?first_string(left,{"source_id"})<first_string(right,{"source_id"}):li<ri;
-    });
-    V operation_observations=O{{"schema","operation-frame-observations/1"},
-        {"events",[&](){A events;for(const auto& row:operation_timeline_events)
-            if(target_fault_operations.count(operation_cohort(row.second)))events.push_back(row.second);
-            return V(std::move(events));}()},
-        {"retention","target_fault_operations"},
-        {"rows",V(std::move(global_operation_observation_rows))},
-        {"coverage",V(std::move(global_operation_coverage))},{"alignment",V(std::move(global_operation_alignment))},
-        {"behavior_findings",A{}},{"omitted",0},{"unscoped",operation_observation_unscoped},
-        {"display_sampling","none_all_observations"},{"basis","native_frame_directory"},
-        {"mode",operation_observation_mode.empty()?V("native"):V(operation_observation_mode)}};
     struct HistoryAggregate {
         V first_review=V(),context=V::object();
         std::string request_id,dataset_id;
@@ -6269,16 +5682,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         global_history_reviews_value["status_scope"]="catalog_coverage_and_review_attempts";
         global_history_reviews_value["absence_is_not_resolution"]=true;
     }
-    const auto retained_operation_count=operation_rows.size();
-    V operation_inventory_result=O{{"schema","operation-frame-inventory/1"},
-        {"retention","target_fault_operations"},
-        {"operations",V(std::move(operation_rows))},{"unassigned_frame_observations",V(std::move(unassigned_rows))},
-        {"operation_frame_observations",operation_observations},
-        {"cross_execution_views",cross_execution_result},
-        {"operation_count",static_cast<std::int64_t>(retained_operation_count)},
-        {"frame_count",operation_frame_count},{"assigned_frames",assigned_frames},
-        {"unassigned_frames",static_cast<std::int64_t>(unassigned_frames.size())},
-        {"normal_frames",normal_frames},{"anomaly_frames",anomaly_frames},{"unknown_frames",unknown_frames}};
     // Delay output receipt copies until every M03/U02/R13/O04 borrower is
     // done. Final output preserves the same projection and accepted order.
     V reduction=V(O{{"schema","native-analysis-unit-reduction/1"},
@@ -6294,10 +5697,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"scope_views",V(std::move(global_scope_views))},{"coverage",coverage},
         {"grouping_coverage",grouping_coverage},
         {"query_request_ledger",V(std::move(query_request_ledger))},
-        {"operation_frame_inventory",std::move(operation_inventory_result)},
-        {"operation_frame_observations",std::move(operation_observations)},
-        {"operation_execution_comparisons",std::move(cross_execution_result)},
-        {"operation_comparisons",V(std::move(comparison_rows))},
+        {"frame_comparisons",V(std::move(comparison_rows))},
         {"case_comparison_contracts",V(std::move(case_comparison_contracts))},
         {"comparison_status_counts",[&] {O o;for(const auto& [k,v]:status_counts)o[k]=v;return V(std::move(o));}()},
         {"metric_delta_median",metric_deltas.empty()?V():V(median(std::move(metric_deltas)))},
@@ -6307,12 +5707,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"baseline_observation_count",static_cast<std::int64_t>(all_baselines.size())},
 
         {"frozen_input_identity",first_string(frozen_input,{"analysis_fingerprint","fingerprint"})}});
-    if(global_manifest&&first_string(*global_manifest,{"operation_frame_population"})=="jank_only") {
-        auto& fields=std::get<O>(reduction.data);
-        for(const auto* key:{"operation_frame_inventory","operation_frame_observations",
-                "operation_comparisons","operation_execution_comparisons"})fields.erase(key);
-        reduction["operation_page_enabled"]=false;
-    }
     if(startup_seen_advance.attempted) {
         std::size_t completed_key_bytes=0;
         for(const auto& entry:seen) {
@@ -6345,18 +5739,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     auto work_summaries=reduce_work_evidence(work_summary_refs,
         work_summary_binding(),control,combined_reservation,&work_reservation);
     auto completed_optional_reservation=combine_evidence_reservations(combined_reservation,work_reservation);
-    EvidenceMemoryReservation o04_reduction_live;
-    if(work_reservation.derived_bytes&&
-            (!global_manifest||first_string(*global_manifest,{"operation_frame_population"})!="jank_only")) {
-        auto opportunities=reduce_cross_frame_opportunities(resolved_value,
-            work_summaries.at("analysis_depth_summary").at("population_ref"),control,
-            completed_optional_reservation,&o04_reduction_live);
-        if(!opportunities.null())reduction["cross_frame_opportunities"]=std::move(opportunities);
-    }
-    // O04 borrowed the unchanged original U02 output. Transfer rather than add
-    // a third live U02 tree: its real own meter prepays two persistent copies.
     for(auto& field:std::get<O>(work_summaries.data))reduction[field.first]=std::move(field.second);
-    completed_optional_reservation=combine_evidence_reservations(completed_optional_reservation,o04_reduction_live);
     if(completed_reservation)*completed_reservation=completed_optional_reservation;
     if(!object(get(frozen_input,"manifest"))) {
         reduction["receipt_index"]=project_receipt_index();return reduction;
@@ -6366,8 +5749,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     // no longer consumers; release them before constructing complete output.
     scope_view_rows.clear();candidates.clear();representative_groups.clear();
     comparison_by_target.clear();validation_matrix.clear();hypotheses.clear();unkeyed_receipts.clear();
-    operations.clear();operation_frames.clear();unassigned_frames.clear();
-    operation_observation_rows.clear();operation_timeline_events.clear();operation_observation_coverage.clear();
     grouped_rows.clear();deep_observations.clear();deep_reference_rows.clear();representative_population.clear();
     saved_legacy_patterns.clear();history_review_shards.clear();
     auto result=compose_business_result(business_analyses,reduction,frozen_input,control,finding_rows);
@@ -6402,13 +5783,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     if(!matching_summary.null()&&object(get(result,"comparison_contract")))
         result["comparison_contract"]["frame_matching"]["matching_audit"]=std::move(matching_summary);
     publish_unit_metadata(result,reduction);
-    if(!reduction.at("operation_page_enabled").null()) {
-        auto& fields=std::get<O>(result.data);
-        for(const auto* key:{"operation_frame_inventory","operation_frame_observations",
-                "operation_comparisons","operation_execution_comparisons"})fields.erase(key);
-        result["operation_page_enabled"]=false;
-    }
-    for(const auto* field:{"analysis_depth_summary","work_evidence_summary","cross_frame_opportunities"}) {
+    for(const auto* field:{"analysis_depth_summary","work_evidence_summary"}) {
         if(const auto* summary=get(reduction,field))result[field]=*summary;
         else std::get<O>(result.data).erase(field); // Never inherit first-unit audit as global coverage.
     }

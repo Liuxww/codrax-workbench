@@ -93,12 +93,3 @@ def test_startup_window_matching_does_not_require_fence_conclusion():
     result=mode_result(native,manifest([row]),'startup')
     assert result['windows'][0]['startup_id']=='launch'
     assert 'conclusion' not in result['windows'][0]
-
-
-def test_unscoped_native_observations_are_retained_without_inventing_an_operation():
-    from perfsage.vnext.operation_report import previews
-    result={'sources':[], 'findings':[{'scope':None}],
-        'operation_frame_observations':{'rows':[{'source_id':'s','scope':None}], 'coverage':[], 'unscoped':1}}
-    assert previews(result) is None
-    assert result['operation_frame_observations']['unscoped']==1
-    assert result['operation_frame_observations']['rows'][0]['scope'] is None

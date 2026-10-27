@@ -147,7 +147,6 @@ struct ScopePlan {
     // Host-derived demand only; counts remain in the immutable FrameDirectory.
     std::vector<std::uint8_t> comparison_count_only_frames;
     std::vector<std::uint8_t> comparison_count_only_sources;
-    std::vector<std::string> comparison_count_only_operations; // Sorted exact identities.
     std::map<std::pair<std::size_t,I>,std::vector<std::pair<I,I>>> comparison_count_only_ranges;
     bool comparison_detail_required(std::size_t index) const {
         return comparison_count_only_frames.empty()||!comparison_count_only_frames.at(index);
@@ -257,7 +256,6 @@ struct ComparisonPlan {
     std::vector<ComparisonItem> items;
     Value contract=Value::object();
     Value operation_bindings=Value::array();
-    Value operation_inventory=Value::object();
     Value population_discovery=Value::object();
     Value representative_plan=Value::object();
     Value deep_investigation_plan=Value::object();

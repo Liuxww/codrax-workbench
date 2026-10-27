@@ -164,7 +164,7 @@ void resource_measurement_comparison_keeps_incomplete_fields_unknown(const char*
     assert(complete&&!*complete);
 }
 
-void operation_inventory_keeps_normal_anomalous_and_unmeasured_frames() {
+void operation_bindings_skip_normal_and_unknown_frames() {
     SourceSet sources;add_source(sources,"target-a","target","exec-a");
     add_source(sources,"target-b","target","exec-b");
     ScopePlan scopes;auto frames=std::make_shared<FrameDirectory>();
@@ -190,22 +190,12 @@ void operation_inventory_keeps_normal_anomalous_and_unmeasured_frames() {
                     {"test_case_name","checkout"},{"test_case_execution_id","exec-b"},
                     {"operation_name","Purchase"},{"operation_index",0}}}})})operations.push_back(row);
     const Value input=Object{{"operations",std::move(operations)}};
-    const auto inventory=build_operation_inventory(sources,scopes,EvidenceSet{},input,ControlView{});
-    const auto& document=inventory.document;
-    assert(document.at("operation_count").integer()==2);
-    assert(document.at("frame_count").integer()==5);
-    assert(document.at("normal_frames").integer()==2);
-    assert(document.at("anomaly_frames").integer()==2);
-    assert(document.at("unknown_frames").integer()==1);
-    const auto& operation_rows=document.at("operations").items();
-    assert(operation_rows.size()==2);
-    assert(operation_rows[0].at("source_id").text()=="target-a");
-    assert(operation_rows[0].at("unmeasured_frames").integer()==1);
-    const auto& observations=document.at("operation_frame_observations").at("rows").items();
-    assert(observations.size()==5);
-    assert(observations[0].at("source_id").text()=="target-a");
-    assert(observations[2].at("detection_state").integer()==-1);
-    assert(observations[3].at("source_id").text()=="target-b");
+    const auto inventory=bind_jank_operations(sources,scopes,input,ControlView{});
+    assert(inventory.operations.size()==2);
+    assert(inventory.frame_reasons.size()==2);
+    assert(inventory.frame_operation_keys.size()==2);
+    assert(!inventory.operation_key(1).empty()&&!inventory.operation_key(4).empty());
+    assert(inventory.operation_key(0).empty()&&inventory.operation_key(2).empty()&&inventory.operation_key(3).empty());
 }
 
 void startup_phase_statistics_preserve_target_baseline_coverage() {
@@ -356,7 +346,7 @@ void application_lenses_keep_availability_and_leaf_running_facts() {
 int main(int argc,char** argv) {
     assert(argc==2);
     resource_measurement_comparison_keeps_incomplete_fields_unknown(argv[1]);
-    operation_inventory_keeps_normal_anomalous_and_unmeasured_frames();
+    operation_bindings_skip_normal_and_unknown_frames();
     startup_phase_statistics_preserve_target_baseline_coverage();
     fence_window_projection_keeps_scoped_coverage_unknown();
     fence_coverage_is_recomputed_from_raw_rows_after_unit_merge();

@@ -156,15 +156,12 @@ int main() {
         Object{{"source_id","target-a"},{"side","target"},{"test_case_name","checkout"},
             {"test_case_execution_id","exec-a"},{"operation_name","Purchase"},{"operation_index",0},
             {"start_us",10.0},{"end_us",30.0},{"time_domain","trace"}}};
-    auto inventory=perfsage::unit::operation_analysis::build_operation_inventory(
+    auto inventory=perfsage::unit::operation_analysis::bind_jank_operations(
         sources,operation_plan,Object{{"local_scopes",local_operations}},control);
-    assert(inventory.document.at("frame_count").integer()==3);
-    assert(inventory.document.at("assigned_frames").integer()==2);
-    assert(inventory.document.at("unassigned_frames").integer()==1);
-    const auto& operation=inventory.document.at("operations").items().front();
-    assert(operation.at("normal_frames").integer()==1);
-    assert(operation.at("unmeasured_frames").integer()==1);
-    assert(inventory.document.at("unassigned_frame_observations").items().front().at("start_ns").integer()==30000);
+    assert(inventory.frame_reasons.size()==1);
+    assert(inventory.frame_operation_keys.empty());
+    assert(!inventory.alignment_reason(2).empty());
+    assert(inventory.operation_key(0).empty()&&inventory.operation_key(1).empty());
 
     ScopePlan plan;
     plan.scopes.push_back(descriptor(0,metric_observation("metric-a","target-a","target","exec-a",2)));
@@ -374,64 +371,21 @@ int main() {
     assert(conflict);
 
     Value source_b_payload=shard_candidate("unit-b",{{"frame-b",20}});
-    Value operation_row=Object{{"operation_id","operation-b"},{"source_id","source-b"},
-        {"source_index",0},{"side","target"},{"scope",Object{{"application","demo"},
-            {"test_case_name","checkout"},{"test_case_execution_id","exec-b"},
-            {"operation_name","Purchase"},{"operation_index",0}}},{"start_ns",0},{"end_ns",100},
-        {"frames",Array{Object{{"thread_id",17},{"frame_identity",8},{"source_call",2},
-            {"start_ns",10},{"end_ns",20},{"detection_state",0},{"source_index",0}}}}};
-    source_b_payload["operation_frame_inventory"]=Object{
-        {"schema","operation-frame-inventory/1"},{"operations",Array{operation_row}},
-        {"unassigned_frame_observations",Array{Object{{"source_id","source-b"},
-            {"source_index",0},{"thread_id",17},{"frame_identity",9},{"source_call",3},
-            {"start_ns",20},{"end_ns",30},{"detection_state",-1}}}}};
     source_b_payload["scope_views"]=Array{Object{{"source_id","source-b"},
         {"observation_id","observation-b"},{"scope_index",0},{"source_index",0}}};
     auto source_b_receipt=unit_receipt("unit-b","fingerprint-b",source_b_payload);
     source_b_receipt["source_identities"]=Array{Object{{"source_id","source-b"},{"side","target"}}};
-    Value operation_a=Object{{"operation_id","operation-a"},{"source_id","source-a"},
-        {"source_index",0},{"side","target"},{"scope",Object{{"application","demo"},
-            {"test_case_name","checkout"},{"test_case_execution_id","exec-a"},
-            {"operation_name","Purchase"},{"operation_index",0}}},{"start_ns",0},{"end_ns",100},
-        {"frame_count",1},{"normal_frames",1},{"anomaly_frames",0},{"unmeasured_frames",0},
-        {"frames",Array{Object{{"thread_id",17},{"frame_identity",7},{"source_call",1},
-            {"start_ns",10},{"end_ns",20},{"detection_state",0},{"source_index",0}}}}};
     Value source_a_payload=shard_candidate("unit-a",{{"frame-a",10}});
-    source_a_payload["operation_frame_inventory"]=Object{{"schema","operation-frame-inventory/1"},
-        {"operations",Array{operation_a}},{"unassigned_frame_observations",Array{}}};
     auto source_a_receipt=unit_receipt("unit-a","fingerprint-a",source_a_payload);
     source_a_receipt["source_identities"]=Array{Object{{"source_id","source-a"},{"side","target"}}};
     const Value two_source_manifest=Object{{"sources",Array{
         Object{{"source_id","source-a"},{"side","target"}},
         Object{{"source_id","source-b"},{"side","target"}}}}};
-    // Normal operations are intentionally omitted under target_fault_operations.
-    // Verify that contract separately before testing indices of retained rows.
-    const auto normal_only=reduce_receipts(Array{source_a_receipt,source_b_receipt},
-        Object{{"manifest",two_source_manifest}},control);
-    assert(normal_only.at("operation_frame_inventory").at("operations").items().empty());
-    assert(normal_only.at("operation_frame_inventory").at("retention").text()=="target_fault_operations");
-    for(auto* receipt:{&source_a_receipt,&source_b_receipt}) {
-        auto& operation=(*receipt)["payload"]["operation_frame_inventory"]["operations"].items().front();
-        operation["frames"].items().front()["detection_state"]=1;
-        operation["normal_frames"]=0;operation["anomaly_frames"]=1;
-    }
     const auto rebased=reduce_receipts(Array{source_a_receipt,source_b_receipt},
         Object{{"manifest",two_source_manifest}},control);
-    const auto& rebased_inventory=rebased.at("operation_frame_inventory");
-    bool source_b_rebased=false;
-    for(const auto& row:rebased_inventory.at("operations").items())if(row.at("source_id").text()=="source-b") {
-        source_b_rebased=row.at("source_index").integer()==1&&
-            row.at("frames").items().front().at("source_index").integer()==1;
-    }
-    assert(source_b_rebased);
-    assert(rebased_inventory.at("unassigned_frame_observations").items().front()
-        .at("source_index").integer()==1);
     assert(rebased.at("scope_views").items().front().at("source_index").integer()==1);
-    assert(rebased_inventory.at("cross_execution_views").items().size()==1);
-    assert(rebased_inventory.at("cross_execution_views").items().front()
-        .at("target_execution_count").integer()==2);
-    assert(rebased_inventory.at("cross_execution_views").items().front()
-        .at("target_frame_count").integer()==2);
+    for(const auto* key:{"operation_frame_inventory","operation_frame_observations",
+            "operation_execution_comparisons","operation_comparisons"})assert(rebased.at(key).null());
     // Actual ABI reduce publication, cancellation at output_encoding, then recovery.
     const auto abi_request=Value(Object{{"schema","native-analysis-unit-reduce/1"},
         {"receipts",Array{first,second}},{"frozen_input",Object{}}}).json();

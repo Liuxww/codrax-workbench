@@ -54,7 +54,7 @@ def test_unmatched_operation_is_explained_and_does_not_erase_known_case(tmp_path
     elif mutation=='boundary':row['end_us']=stamp+50_000
     elif mutation=='ambiguous':operations.append(dict(row,operation_name='另一个操作'))
     analysis=execute(tmp_path,[desc],operations)['analysis']
-    assert analysis['operation_page_enabled'] is False
+    assert 'operation_page_enabled' not in analysis
     assert 'operation_frame_observations' not in analysis
     finding=analysis['findings'][0]
     assert finding['scope']['test_case_name']=='播放'
@@ -115,13 +115,12 @@ def test_capture_local_operation_ids_do_not_split_complete_cross_version_busines
     from perfsage.vnext.target_admission import operation_key
     assert operation_key(records[0])==operation_key(records[1])
     analysis=execute(tmp_path,[target,baseline],records)['analysis']
-    assert analysis['operation_frame_observations']['unscoped']==0
+    assert all(row['operation_alignment']['status']=='matched' for row in analysis['findings'])
     matching=analysis['comparison_contract']['frame_matching']
     assert matching['counts']==dict(baseline_jank=1,baseline_normal=0,unmatched=0)
     references=matching['baseline_references']
     assert len(references)==1 and references[0]['source_id']==baseline['source_id']
-    keys={row['operation_id'] for row in analysis['operation_frame_inventory']['operations']}
-    assert len(keys)==1
+    assert 'operation_frame_inventory' not in analysis
 
 
 def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_keeps_all_sources(tmp_path,monkeypatch):
@@ -129,15 +128,12 @@ def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_keeps_a
            source(tmp_path,'d',30,side='baseline'),source(tmp_path,'e',40,side='baseline')]
     sources=[desc for desc,_ in pairs];operations=[operation(desc,stamp) for desc,stamp in pairs]
     result=execute(tmp_path,sources,operations);analysis=result['analysis']
-    observations=analysis['operation_frame_observations']
-    assert observations['unscoped']==0
-    assert {row['source_id'] for row in observations['rows']}=={row['source_id'] for row in sources}
-    assert all(row['scope']['operation_name']==operations[0]['operation_name'] for row in observations['rows'])
+    observations=analysis['findings']
+    assert {row['source_id'] for row in observations}=={row['source_id'] for row in sources}
+    assert all(row['scope']['operation_name']==operations[0]['operation_name'] for row in observations)
     assert all(row['scope']['test_case_name']=='播放' for row in analysis['findings'])
     assert all(row['scope']['operation_name']=='点击播放' for row in analysis['findings'])
     assert all(row['operation_alignment']['status']=='matched' for row in analysis['findings'])
-    assert analysis['operation_frame_inventory']['problem_operation_count']==2
-    assert all(row['matched']==1 and row['bound_records']>=1 for row in observations['alignment'])
     targets=[row for row in analysis['findings'] if row['side']=='target' and
              row['scope']['test_case_execution_id']=='run1']
     assert targets
@@ -153,13 +149,9 @@ def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_keeps_a
         assert reference['source_id'] in {'d','e'}
         assert reference['scope']['test_case_execution_id']=='run1'
         assert target['comparison']['frame_match']['baseline_observation_id']==reference_ids[0]
-    baseline_rows=[row for row in observations['rows'] if row['side']=='baseline']
+    baseline_rows=[row for row in observations if row['side']=='baseline']
     assert {row['source_id'] for row in baseline_rows}=={'d','e'}
-    assert len(baseline_rows)==2
-    baseline_operations=[row for row in analysis['operation_frame_inventory']['operations']
-                         if row['side']=='baseline']
-    assert {row['source_id'] for row in baseline_operations}=={'d','e'}
-    assert sum(row['frame_count'] for row in baseline_operations)==2
+    assert len({tuple(row.get(k) for k in ('source_id','thread_id','start_ns','end_ns')) for row in baseline_rows})==2
     from perfsage.vnext.native_result_projection import trace_result
     from perfsage.vnext.legacy_report_adapter import adapt
     projected=trace_result(analysis,dict(run_id='operation-binding',sources=sources,config=_config(),
@@ -174,4 +166,8 @@ def test_directory_catalog_applies_to_all_captures_and_execution_ids_and_keeps_a
     assert all(row['test_scene_name']=='播放' and row['atom_scene_operation']=='点击播放'
                for row in report['frame']['items'])
     restored=execute(tmp_path,sources,operations)
-    assert restored['analysis']['operation_frame_observations']==observations
+    def binding_snapshot(rows):
+        fields=('source_id','observation_id','side','thread_id','start_ns','end_ns','metric_kind','scope','operation_alignment')
+        return [(tuple(row.get(key) for key in fields),
+                 [(h.get('mechanism'),h.get('status')) for h in row.get('hypotheses',[])]) for row in rows]
+    assert binding_snapshot(restored['analysis']['findings'])==binding_snapshot(observations)

@@ -4,17 +4,12 @@ from math import isfinite
 from ..analysis.resource_sample_statistics import medians
 
 
-def project(report,result, *, by_operation=False,operation_executions=None):
+def project(report,result):
     exact=defaultdict(list);local=defaultdict(list);physical={}
     for finding in result.get('findings',[]):
         scope=finding.get('scope') or {}
         app=scope.get('application') or scope.get('application_name')
         if not app:continue
-        if by_operation:
-            from .operation_report import _finding_operation
-            app=_finding_operation(finding)
-            if any(value in (None,'') for value in app):continue
-            if operation_executions is not None and str(scope.get('test_case_execution_id')) not in operation_executions.get(app,()):continue
         side=finding.get('side');obs=finding.get('observation_id');source=finding.get('source_id')
         if side not in ('target','baseline') or not obs or not source:continue
         exact[(side,source,obs)].append(app);local[(side,obs)].append((source,app))
@@ -49,11 +44,6 @@ def project(report,result, *, by_operation=False,operation_executions=None):
                 and all(binding.get(field)==ref.get(field) for field in ('source_id','thread_id','start_ns','end_ns'))):
             bound_scope=binding.get('scope') or {}
             app=bound_scope.get('application') or bound_scope.get('application_name')
-            if by_operation:
-                from .operation_report import _finding_operation
-                app=_finding_operation(dict(scope=bound_scope))
-                if any(value in (None,'') for value in app):continue
-                if operation_executions is not None and str(bound_scope.get('test_case_execution_id')) not in operation_executions.get(app,()):continue
             if not app:continue
             obs=('physical',ref.get('thread_id'),ref.get('start_ns'),ref.get('end_ns'))
         else:

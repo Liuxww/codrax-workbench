@@ -10,7 +10,7 @@ from .native_checkpoints import _document
 
 # Saved result metadata only. Never hydrate findings, call trees or raw Trace.
 HISTORY_SUMMARY_FIELDS=('schema','run_id','status','metrics','sources','jank_detection',
-    'constraint_revision','coverage','ledgers','operation_frame_inventory',
+    'constraint_revision','coverage','ledgers','frame_inventory',
     'comparison_contract','implementation','versions')
 
 
@@ -98,12 +98,6 @@ def _saved_summaries(run, selected, result_refs=None):
                         value['by_metric_kind']={key:contract_metadata(child) for key,child in children.items() if isinstance(child,dict)}
                     return value
                 summary['comparison_contract']=contract_metadata(summary['comparison_contract'])
-            # Keep saved population counts, not the nested frame directories.
-            # Detailed matching/work differences belong to M03/H02.
-            if isinstance(summary.get('operation_frame_inventory'),dict):
-                inventory=summary['operation_frame_inventory']
-                summary['operation_frame_inventory']={key:value for key,value in inventory.items()
-                    if key not in ('operation_frame_observations','unassigned_frame_observations','operations')}
             # The native JSON boundary requires standard JSON; one malformed
             # archived document must not poison otherwise readable selections.
             json.dumps(summary,allow_nan=False)

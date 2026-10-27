@@ -22,7 +22,8 @@ from perfsage.workbench.version_units import plan_execution_units
 def _configuration():
     config=load_configuration()
     config['jank_detection']['mode']='frame_duration'
-    config['frame_platform']='aosp';config['workers']=2
+    config['frame_platform']='all';config['workers']=2
+    config['thresholds']['frame_duration_ms']=33.3  # Explicit witness categories below, independent of user defaults.
     for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):
         config[key]['enabled']=False
     return config
@@ -94,12 +95,9 @@ def test_multiple_traces_in_one_physical_execution_do_not_inflate_execution_coun
     completed=tasks.execute_task(tmp_path/'engine',submitted['run_id'],execution_workers=2,defer_retention=True)
     assert completed['status']=='completed',completed
     analysis=json.loads(Path(completed['artifacts']['analysis.json']).read_text(encoding='utf8'))
-    assert analysis['operation_frame_inventory']['assigned_frames']==24
-    for operation in analysis['operation_execution_comparisons']:
-        assert operation['target_frame_count']==operation['baseline_frame_count']==4
-        assert operation['target_execution_count']==operation['baseline_execution_count']==2
-
-
+    assert 'operation_frame_inventory' not in analysis
+    assert 'operation_execution_comparisons' not in analysis
+    assert all(row['operation_alignment']['status']=='matched' for row in analysis['findings'] if row.get('metric_kind')=='jank')
 
 
 def test_metadata_plan_exposes_unpaired_executions_and_preserves_duplicate_item_ids_across_groups(tmp_path):
@@ -119,7 +117,7 @@ def test_metadata_plan_exposes_unpaired_executions_and_preserves_duplicate_item_
     assert all(row['evidence_comparability']=='unchecked' for row in plan['units'])
 
 
-def test_reducer_keeps_genuinely_unknown_operation_source_explicit():
+def test_legacy_receipt_cannot_revive_unknown_operation_inventory():
     from test_native_parallel_4_population_history import _receipt,_reduce
     operation=dict(operation_id='unknown-operation',source_id='not-in-manifest',side='target',
         scope=dict(test_case_name='launch',test_case_execution_id='001',operation_name='open',operation_index=1),
@@ -127,34 +125,7 @@ def test_reducer_keeps_genuinely_unknown_operation_source_explicit():
         unmeasured_frames=0,status='source_unresolved')
     receipt=_receipt('known-unit','known-source',[],operations=[operation])
     result=_reduce([receipt],sources=[dict(source_id='known-source',side='target')])
-    operations=result['operation_frame_inventory']['operations']
-    assert len(operations)==1
-    assert operations[0]['source_id']=='not-in-manifest'
-    assert operations[0]['status']=='source_unresolved'
-    assert operations[0]['frame_count']==operations[0]['normal_frames']==0
-
-
-def test_version_acquisition_group_counts_execution_not_planned_capture_path():
-    from test_native_parallel_4_population_history import _receipt,_reduce
-    receipts=[];sources=[]
-    for group,captures in (('target-1',2),('target-2',1)):
-        for capture in range(captures):
-            source=group+'-capture-'+str(capture)
-            operation=dict(operation_id='tap',source_id=source,side='target',
-                scope=dict(test_case_name='music',test_case_execution_id='001',operation_name='tap',operation_index=1),
-                start_ns=100,end_ns=200,frames=[],frame_count=0,normal_frames=0,
-                anomaly_frames=0,unmeasured_frames=0,status='observed')
-            receipts.append(_receipt('unit-'+source,source,[],operations=[operation]))
-            # The original provider reference is deliberately opaque. Physical
-            # staging paths are unique per capture, as in VersionSourceLifecycle.
-            sources.append(dict(source_id=source,side='target',
-                case_directory='/planned-version/'+source+'/music_001',
-                acquisition_ref=json.dumps(['dataset',json.dumps([group,'item-'+str(capture)])]),
-                acquisition_group=dict(dataset_id='dataset',selection_id=group)))
-    operations=_reduce(receipts,sources=sources)['operation_execution_comparisons']
-    assert len(operations)==1
-    assert operations[0]['target_execution_count']==2
-    assert len(operations[0]['executions'])==3
+    assert 'operation_frame_inventory' not in result
 
 
 def test_owned_trace_copy_supports_long_paths_without_changing_identity(tmp_path):
@@ -182,7 +153,7 @@ def test_native_source_open_supports_long_logical_paths(tmp_path):
     from perfsage.stage_cache_vnext import _native_path
     from perfsage.vnext.native_execution import _request
     from test_native_parallel_1_sources_scopes import FACT_TRACE,_source
-    path=tmp_path/('long-capture-'+'a'*80)/('case-'+'b'*80)/'one.ftrace'
+    path=tmp_path/('long-capture-'+'a'*100)/('case-'+'b'*80)/'one.ftrace'
     physical=Path(_native_path(path));physical.parent.mkdir(parents=True)
     payload=FACT_TRACE.read_bytes();physical.write_bytes(payload)
     assert len(str(path))>260
@@ -205,30 +176,30 @@ def test_cancelled_multicase_task_resumes_committed_case_without_reanalysis(tmp_
     submitted=tasks.submit_trace_task(workspace,'cancel-after-first-version-case',population['targets'],
         baseline=population['baselines'],configuration=_configuration(),acquisition_metadata=dict(
             source_contexts=population['contexts'],prepared_local_tools=dict(scopes=population['scopes'],coverage=population['coverage'])))
-    save=native_execution._save_outcome;committed=[]
-    def cancel_after_publication(root,request,outcome,guard,cancelled):
-        reference=save(root,request,outcome,guard,cancelled)
+    save=native_execution._save_native_checkpoint;committed=[]
+    def cancel_after_publication(root,request,*args,**kwargs):
+        reference=save(root,request,*args,**kwargs)
         committed.append(request['unit_identity'])
         if len(committed)==1:tasks.cancel_task(workspace,submitted['run_id'])
         return reference
-    monkeypatch.setattr(native_execution,'_save_outcome',cancel_after_publication)
+    monkeypatch.setattr(native_execution,'_save_native_checkpoint',cancel_after_publication)
     stopped=tasks.execute_task(workspace,submitted['run_id'],execution_workers=1,defer_retention=True)
     assert stopped['status']=='cancelled',stopped
     assert len(committed)==1
     assert all(Path(row['path']).is_file() for row in population['expected'].values())
-    monkeypatch.setattr(native_execution,'_save_outcome',save)
-    execute=native_unit.execute;executed=[]
-    def record(request,**kwargs):
+    monkeypatch.setattr(native_execution,'_save_native_checkpoint',save)
+    execute=native_unit.execute_checkpoint;executed=[]
+    def record(request,*args,**kwargs):
         executed.append(request['unit_identity'])
-        return execute(request,**kwargs)
-    monkeypatch.setattr(native_unit,'execute',record)
+        return execute(request,*args,**kwargs)
+    monkeypatch.setattr(native_unit,'execute_checkpoint',record)
     restored=tasks.execute_task(workspace,submitted['run_id'],resume=True,execution_workers=1,defer_retention=True)
     assert restored['status']=='completed',restored
     assert len(executed)==1 and committed[0] not in executed
     analysis=json.loads(Path(restored['artifacts']['analysis.json']).read_text(encoding='utf8'))
-    assert analysis['operation_frame_inventory']['assigned_frames']==24
-    observations=analysis['operation_frame_observations']['rows']
-    assert len(observations)==len({(row['source_id'],row['thread_id'],row['start_ns'],row['end_ns']) for row in observations})==24
+    assert 'operation_frame_inventory' not in analysis
+    observations=[row for row in analysis['findings'] if row.get('metric_kind')=='jank' and row.get('count',0)>0]
+    assert observations and all(row['operation_alignment']['status']=='matched' for row in observations)
     assert {row['scope']['test_case_name'] for row in observations}=={'launch','music'}
 
 
@@ -259,7 +230,7 @@ def test_late_native_case_result_cannot_publish_after_cancel_or_replace_another_
 def test_missing_later_execution_catalog_never_borrows_first_execution_operations(tmp_path):
     population=_population(tmp_path/'inputs',cases=('music',))
     missing={source for source,row in population['expected'].items()
-             if row['side']=='target' and row['execution']=='002'}
+             if row['side']=='target' and row['execution']=='003'}
     population['scopes']=[row for row in population['scopes'] if row['source_id'] not in missing]
     submitted=tasks.submit_trace_task(tmp_path/'engine','missing-operation-catalog',population['targets'],
         baseline=population['baselines'],configuration=_configuration(),acquisition_metadata=dict(
@@ -268,16 +239,14 @@ def test_missing_later_execution_catalog_never_borrows_first_execution_operation
     completed=tasks.execute_task(tmp_path/'engine',submitted['run_id'],execution_workers=2,defer_retention=True)
     assert completed['status']=='completed',completed
     analysis=json.loads(Path(completed['artifacts']['analysis.json']).read_text(encoding='utf8'))
-    inventory=analysis['operation_frame_inventory']
-    assert inventory['frame_count']==36
-    assert inventory['assigned_frames']==30 and inventory['unassigned_frames']==6
-    rows=analysis['operation_frame_observations']['rows']
-    assert len(rows)==36
+    assert 'operation_frame_inventory' not in analysis
+    rows=[row for row in analysis['findings'] if row.get('metric_kind')=='jank' and row.get('count',0)>0]
     unassigned=[row for row in rows if row['source_id'] in missing]
-    assert len(unassigned)==6
-    assert all(row['scope']['test_case_execution_id']=='002' for row in unassigned)
+    assert unassigned
+    missing_jank_sources={row['source_id'] for row in unassigned}
+    assert all(row['scope']['test_case_execution_id']=='003' for row in unassigned)
     assert all(row['scope']['test_case_name']=='music' for row in unassigned)
     assert all(not row['scope'].get('operation_name') for row in unassigned)
     assert all(row['operation_alignment']['status']=='unmatched' for row in unassigned)
-    assert {row['source_id'] for row in rows if row['operation_alignment']['status']=='unmatched'}==missing
+    assert {row['source_id'] for row in rows if row['operation_alignment']['status']=='unmatched'}==missing_jank_sources
     assert {row['scope']['test_case_execution_id'] for row in rows if row['source_id'] not in missing}=={'001','002','003'}

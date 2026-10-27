@@ -10,20 +10,23 @@ struct OperationRecord {
     std::optional<std::int64_t> start_ns,end_ns;
     std::string status;
 };
-struct OperationInventory {
-    V document=V::object();
+struct OperationBindings {
+    std::map<std::size_t,std::string> frame_reasons;
+    std::string operation_key(std::size_t frame) const {
+        const auto found=frame_operation_keys.find(frame);
+        return found==frame_operation_keys.end()?std::string{}:found->second;
+    }
+    std::string alignment_reason(std::size_t frame) const {
+        const auto found=frame_reasons.find(frame);
+        return found==frame_reasons.end()?std::string{}:found->second;
+    }
     std::vector<OperationRecord> operations;
-    std::vector<std::string> frame_operation_keys;
+    std::map<std::size_t,std::string> frame_operation_keys;
 };
 
-OperationInventory build_operation_inventory(const SourceSet&,const ScopePlan&,const EvidenceSet&,
-    const V& comparison_input,const ControlView&,bool bindings_only=false);
-void apply_operation_detail_demand(ScopePlan&,const SourceSet&,const V& comparison_input,const ControlView&);
-inline OperationInventory build_operation_inventory(const SourceSet& sources,const ScopePlan& plan,
-        const V& comparison_input,const ControlView& control) {
-    const EvidenceSet empty_evidence;
-    return build_operation_inventory(sources,plan,empty_evidence,comparison_input,control);
-}
+OperationBindings bind_jank_operations(const SourceSet&,const ScopePlan&,
+    const V& comparison_input,const ControlView&);
+void apply_frame_detail_demand(ScopePlan&,const SourceSet&,const V& comparison_input,const ControlView&);
 
 struct PopulationPlans {
     V discovery=V::object();

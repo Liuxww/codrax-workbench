@@ -168,7 +168,7 @@ int main(int argc,char** argv){
         budget_sources=load_sources(V(descriptors),V(assets),budget_policy,ControlView{});
         assert(!budget_sources.entries[0].store);
         auto plan=plan_scopes(sources,O{{"kind","trace"}},policy,ControlView{});
-        auto inventory=operation_analysis::build_operation_inventory(sources,plan,
+        auto inventory=operation_analysis::bind_jank_operations(sources,plan,
             V(O{{"local_scopes",operations}}),ControlView{});
         assert(inventory.operations.size()==3);
         for(const auto& operation:inventory.operations){
@@ -176,9 +176,9 @@ int main(int argc,char** argv){
             assert(operation.end_ns&&*operation.end_ns==1060000101);
         }
         assert(inventory.frame_operation_keys.size()==3);
-        for(const auto& key:inventory.frame_operation_keys)assert(!key.empty());
+        for(const auto& key:inventory.frame_operation_keys)assert(!key.second.empty());
         auto foreign=operations;foreign[0]["source_id"]="foreign";
-        const auto rejected=operation_analysis::build_operation_inventory(sources,plan,
+        const auto rejected=operation_analysis::bind_jank_operations(sources,plan,
             V(O{{"local_scopes",foreign}}),ControlView{});
         bool foreign_unresolved=false;
         for(const auto& operation:rejected.operations)
@@ -186,7 +186,7 @@ int main(int argc,char** argv){
         assert(foreign_unresolved);
         // Missing/conflicting clocks cannot be silently mapped into a normal operation.
         sources.entries[1].descriptor["clock_alignment"]=O{{"status","conflicting_sync_points"}};
-        inventory=operation_analysis::build_operation_inventory(sources,plan,V(O{{"local_scopes",operations}}),ControlView{});
+        inventory=operation_analysis::bind_jank_operations(sources,plan,V(O{{"local_scopes",operations}}),ControlView{});
         assert(!inventory.operations[1].start_ns&&!inventory.operations[1].end_ns);
     }catch(...){std::filesystem::remove_all(root);throw;}
     std::filesystem::remove_all(root);

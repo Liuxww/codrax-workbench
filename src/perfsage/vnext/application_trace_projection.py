@@ -26,14 +26,10 @@ def special_frame_table(rows, *, summary_out=None):
     return html+'</tbody></table></div><div class="core-issue-pager"><button type="button" class="pager-btn" data-resource-page="previous">上一页</button><span data-resource-page-status></span><button type="button" class="pager-btn" data-resource-page="next">下一页</button></div></div><p>帧类型可重叠。</p></section>'
 
 
-def special_jank(result, *, by_operation=False):
+def special_jank(result):
     groups={};identities={};records=[];sides=defaultdict(set)
-    rows=(result.get('operation_frame_observations') or {}).get('rows',[])
-    if result.get('operation_page_enabled') is False:
-        # Saved qualified observations replace the operation-page transport;
-        # report projection does not run a detector or query Trace facts.
-        rows=[dict(row,is_jank=True) for row in result.get('findings',[])
-              if row.get('metric_kind')=='jank' and type(row.get('count')) in (int,float) and row['count']>0]
+    rows=(dict(row,is_jank=True) for row in result.get('findings',[])
+          if row.get('metric_kind')=='jank' and type(row.get('count')) in (int,float) and row['count']>0)
     for row in rows:
         scope=row.get('scope') or {}
         kinds=[scope['startup_type']] if scope.get('startup_type') in ('cold','warm','hot') else []
@@ -45,11 +41,6 @@ def special_jank(result, *, by_operation=False):
         side=row.get('side')
         if not kinds or not app or side not in ('target','baseline'):continue
         location=app
-        if by_operation:
-            from .operation_report import _display_ordinal
-            case=scope.get('test_case_name');ordinal=_display_ordinal(scope.get('operation_index'));name=scope.get('operation_name')
-            if any(value in (None,'') for value in (case,ordinal,name)):continue
-            location=(app,case,ordinal,name)
         # Only explicit native frame verdicts enter observed jank counts.
         if type(row.get('is_jank')) is not bool:continue
         identity=(row.get('source_id'),row.get('thread_id'),row.get('start_ns'),row.get('end_ns'))
@@ -88,7 +79,7 @@ def attach(report,result):
         scope=row.get('scope') or {}
         return scope.get('application_name') or scope.get('application')
     comparisons={row.get('target_observation_id'):row.get('comparison') or {}
-                 for row in result.get('operation_comparisons',[])}
+                 for row in result.get('frame_comparisons',[])}
     baseline_keys=defaultdict(list)
     for key,row in findings.items():
         if key[0]=='baseline':baseline_keys[(key[2],application(row))].append(key)

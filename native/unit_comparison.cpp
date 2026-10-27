@@ -38,7 +38,7 @@ V historical_population(const V& input,const ControlView& control) {
         // Preserve the authoritative saved full frame denominator separately
         // from metric records. Findings are a selected investigation subset.
         populations.emplace_back(O{{"run_id",run},{"result_revision",copy(get(result,"result_revision"))},
-            {"frame_population",copy(get(*summary,"operation_frame_inventory"))},
+            {"frame_population",copy(get(*summary,"frame_inventory"))},
             {"coverage",copy(get(*summary,"coverage"))}});
         const auto* metrics=array(get(*summary,"metrics"));
         if(!metrics)continue;
@@ -548,7 +548,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             for(const auto& child:*children)contracts.push_back(&child.second);
     }
     comparison_basis["_native_metric_matched_pairs"]=std::move(metric_pairs);
-    auto operations=build_operation_inventory(sources,scopes,evidence,comparison_input,control);
+    auto operations=bind_jank_operations(sources,scopes,comparison_input,control);
     auto frames=plan_frame_matches(sources,scopes,operations,comparison_basis,control);
     result.audit_reservation=frames.audit_reservation;
     result.contract["frame_matching"]=std::move(frames.document);
@@ -574,16 +574,13 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     using FrameOperationKey=std::tuple<std::size_t,std::int64_t,std::int64_t,std::int64_t>;
     std::map<FrameOperationKey,std::set<std::string>> frame_operations;
     std::map<FrameOperationKey,V> frame_alignment;
-    if(const auto* rows=array(get(operations.document.at("operation_frame_observations"),"rows")))
-        for(const auto& row:*rows)frame_alignment.emplace(FrameOperationKey{
-            std::size_t(int_at(row,"source_index").value_or(-1)),int_at(row,"thread_id").value_or(-1),
-            int_at(row,"start_ns").value_or(-1),int_at(row,"end_ns").value_or(-1)},
-            copy(get(row,"operation_alignment")));
     std::map<std::pair<std::size_t,std::string>,V> operation_scopes;
-    if(scopes.frames)for(std::size_t frame=0;frame<scopes.frames->rows.size();++frame) {
-        if(frame>=operations.frame_operation_keys.size()||operations.frame_operation_keys[frame].empty())continue;
-        const auto& row=scopes.frames->rows[frame];
-        frame_operations[{row.source_index,row.tid,row.start_ns,row.end_ns}].insert(operations.frame_operation_keys[frame]);
+    for(const auto& item:operations.frame_reasons) {
+        const auto& frame=scopes.frames->rows.at(item.first);
+        const auto operation=operations.operation_key(item.first);
+        const FrameOperationKey key{frame.source_index,frame.tid,frame.start_ns,frame.end_ns};
+        frame_alignment.emplace(key,O{{"status",operation.empty()?"unmatched":"matched"},{"reason",item.second}});
+        if(!operation.empty())frame_operations[key].insert(operation);
     }
     for(const auto& operation:operations.operations)
         operation_scopes.emplace(std::make_pair(operation.source_index,operation.identity),operation.scope);
@@ -607,11 +604,13 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         if(side!="target"&&side!="baseline")continue;
         const auto* selection=get(observation,"selection");
         O binding{{"scope_index",static_cast<std::int64_t>(index)},
+            {"source_index",I(descriptor.source_index)},{"thread_id",descriptor.tid},
+            {"start_ns",descriptor.start_ns},{"end_ns",descriptor.end_ns},
             {"observation_id",observation_id(observation)},
             {"source_id",observation_source_id(observation)},
             {"side",side},{"metric_kind",scope_kind(descriptor)},
             {"selected",selection?truthy(get(*selection,"selected")):observation_selected(observation)}};
-        // Reuse the full inventory's frame assignment. Do not implement a
+        // Reuse the selected jank frame's assignment. Do not implement a
         // second timestamp/overlap matcher for problem findings.
         std::set<std::string> assigned_operations;
         std::set<std::string> alignment_reasons;
@@ -793,8 +792,6 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     // Normal-control planning consumes the matched reference identity. Make
     // admitted shallow requests available before it derives deeper requests;
     // do not discover a reference first and attach its identity afterwards.
-    result.operation_inventory=operations.document.at("operation_page_enabled").null()?
-        std::move(operations.document):V(O{{"operation_page_enabled",false}});
     auto population=build_population_plans(sources,scopes,evidence,result,comparison_input,comparison_policy,control);
     result.population_discovery=std::move(population.discovery);
     result.representative_plan=std::move(population.representatives);
@@ -1091,12 +1088,10 @@ Measurement measure(const SourceEntry& source,const ScopeDescriptor& scope,Found
  collect_work(out,source,*main,"main",control);return out;
 }
 const V* operation_row(const ComparisonPlan& comparisons,const FrameDirectoryRow& f){
- const auto* observation=get(comparisons.operation_inventory,"operation_frame_observations");const auto* rows=observation?array(get(*observation,"rows")):nullptr;if(!rows)return nullptr;
- const auto k=std::make_tuple(I(f.source_index),f.start_ns,f.end_ns,f.tid,f.frame_identity);
- auto it=std::lower_bound(rows->begin(),rows->end(),k,[](const V& row,const auto& value){return std::make_tuple(i64(row,"source_index",-1),i64(row,"start_ns"),i64(row,"end_ns"),i64(row,"thread_id"),i64(row,"frame_identity",-1))<value;});
- for(;it!=rows->end()&&std::make_tuple(i64(*it,"source_index",-1),i64(*it,"start_ns"),i64(*it,"end_ns"),i64(*it,"thread_id"),i64(*it,"frame_identity",-1))==k;++it){
-  if(i64(*it,"source_call",-1)==f.source_call)return &*it;
- }
+ for(const auto& row:comparisons.operation_bindings.items())
+  if(int_at(row,"source_index").value_or(-1)==I(f.source_index)&&
+     int_at(row,"thread_id").value_or(-1)==f.tid&&
+     int_at(row,"start_ns").value_or(-1)==f.start_ns&&int_at(row,"end_ns").value_or(-1)==f.end_ns)return &row;
  return nullptr;
 }
 V states_value(const Measurement& m){if(!m.additive)return V();O states;for(std::size_t i=0;i<5;++i)states[kStates[i]]=m.states[i];return states;}

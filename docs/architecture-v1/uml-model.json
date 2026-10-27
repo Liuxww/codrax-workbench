@@ -551,7 +551,7 @@
         "plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population",
         "validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests",
         "reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference",
-        "operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation normal baseline count-only queries; keep assigned timeline facts through global retention; all baseline janks enter shared root rules independently of target pairing; defer normal source indexes; preserve unknowns and anomaly rules"
+        "frame_detail_demand(target-frame-demand/2): normal target query pruning; no operation catalogue binding or per-operation counters; preserve baseline fault investigation"
       ]
     },
     "FactIndex": {
@@ -716,8 +716,8 @@
       "members": [
         "match(target, baseline, model): MatchBatch",
         "qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)",
-        "assign_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and diagnostics",
-        "operation_frame_population frozen before unit split: single-version jank_only uses ephemeral compact bindings, stores operation scope/alignment on findings only; no operation page inventory/checkpoint/reduction/opportunities; comparisons all and startup unchanged",
+        "assign_jank_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and ambiguity diagnostics; normal/unknown frames skipped",
+        "bind_jank_operations(jank-bindings/3): both modes; sparse detection_state>0 bindings computed once; finding scope/alignment only; no operation page, full inventory, event, statistics or checkpoint/reduce producer",
         "perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk",
         "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
         "candidate scope: application + case + execution + operation; source is provenance",
@@ -1221,8 +1221,6 @@
       "implementation": "native/decision_projection.cpp",
       "members": [
         "perfsage_resource_sample_medians(rows, n, groups): target/base medians, delta, counts",
-        "perfsage_operation_target_fault_mask(rows, n, groups): saved target anomaly admission before operation statistics",
-        "perfsage_saved_operation_statistics(rows, n, groups): exact saved execution totals, duration medians, rates",
         "Consumes saved numeric samples only; no Trace query; no Python statistics fallback"
       ]
     },
@@ -1234,10 +1232,7 @@
         "saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
         "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
         "application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first",
-        "operation saved measurements: complete result.functions exclusive Running retained in compact report summaries; shared saved_io_objects for nested/merged/blocker IO; wait_detail.caller labels; opaque file identity survives redaction; no Trace queries or kernel recomputation",
-        "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
-        "operation timelines: project all saved assigned frame boundaries/states on both sides, including count-only baselines; historical compact inventory fills missing rows by exact source/thread/frame/call/interval identity; bind aggregate membership from full saved operation inventory",
-        "saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching",
+        "application saved measurements: complete result.functions exclusive Running retained in compact report summaries; shared saved_io_objects for nested/merged/blocker IO; wait_detail.caller labels; opaque file identity survives redaction; no Trace queries or kernel recomputation",
         "render(view): ArtifactRef",
         "overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged",
         "bind native calculations to frozen input rows; restore order including failed rows",
@@ -3982,7 +3977,7 @@
           "ReportProjector",
           "ResourceSampleStatistics",
           "dependency",
-          "native medians of saved operation frame resources"
+          "native medians of saved frame resources"
         ],
         [
           "ReportProjector",

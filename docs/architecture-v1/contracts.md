@@ -1,25 +1,56 @@
 # codrax 接口契约与验收 V1
 
-## 2026-10-28 单版本操作页停产，仅保留丢帧操作归属
+## 2026-10-28 操作分析链路删除：两种模式仅保留丢帧归属和启动
 
-Trace 编排在完整来源集合上冻结 manifest.operation_frame_population：存在基线来源
-（包括不可用来源）使用 all，否则使用 jank_only；先冻结再拆单元，目标侧分片不改变
-版本对比的处理策略。原生 build_operation_inventory 在排序、区间归属和详情构造前
-筛除 detection_state<=0 的帧，仅向比较规划器提供短生命周期的紧凑关联，随后只把
-操作身份及明确未关联状态写入finding。跳过完整帧名称补齐、操作图事件、统计及明细。
-单元analysis/receipt与全局结果不含operation_frame_inventory、operation_frame_observations、
-operation_comparisons、operation_execution_comparisons；operation_page_enabled=false声明停产。
-只供操作页展示的cross_frame_opportunities在单元和归并阶段均不生产；共用工作证据及
-跨帧根因模式保留。共用检测和分析范围不裁剪，
-首因规则及版本对比不变。jank_only 与基线来源并存时拒绝执行。
+本轮按用户确认的业务范围删除操作页，不保留隔离开关或全量模式。C++
+`bind_jank_operations` 仅对 `detection_state>0` 的帧建立稀疏关联，沿用来源校准、
+半开区间、去重与歧义规则；`plan_comparisons` 调用一次并复用该关联。
+`apply_frame_detail_demand` 只按已选帧处理查询需求，不再重复构建操作清单。
+正常与未知帧不分配操作身份、理由或逐操作计数；启动窗口和共用根因规则保留。
+单版本、版本对比和目标单侧分片执行同一规则，旧 all/jank_only 参数不恢复废弃能力。
 
-报告停止操作统计、previews、正常帧恢复、应用页操作分布、操作页兜底和专用脚本加载。
-旧单版本保存结果重新发布时同样不恢复操作页，历史HTML不原地改写。应用资源和特殊
-丢帧类型直接投影已有finding/测量，不依赖操作页数据。单版本分析指纹
-增加 single_operation_population=bindings-only/2；版本对比指纹构成不变。直接原生旧请求
-未声明策略时保持既有行为，Python正式入口显式装配；C ABI 无变化。已有历史报告不改写。
-本次是用户要求的范围变化，不更新冻结输出基线。部署必须配对更新Python和原生库，
-回退使用切换前配对版本；不得将新策略检查点用于旧版本任务。
+物理删除操作页时序图、完整帧清单、图事件、执行统计、正常帧恢复、专用跨帧机会分析、
+专用原生统计 ABI、报告模块、模板和脚本。单元结果、检查点收据和全局结果均不生产
+`operation_frame_inventory`、`operation_frame_observations`、`operation_comparisons`、
+`operation_execution_comparisons`、`cross_frame_opportunities`，也不生成空替代结构或
+`operation_page_enabled` 标志。丢帧 finding 保留 `scope` 和明确的 `operation_alignment`。
+共用帧对比、工作证据、跨帧根因模式及应用资源统计保留；共用帧对比记录名为
+`frame_comparisons`，不含操作执行清单。正常帧不再通过操作清单参与业务操作匹配；
+依赖该路径的旧对比结果不承诺等价，未来版本对比能力另行实现。
+
+报告重发布只消费保存的 finding/测量，旧结果里的操作页产物不再进入页面。
+两种模式指纹均增加 `operation_binding=jank-bindings/3`，详情需求版本为
+`frame_detail_demand=target-frame-demand/2`；不混用旧任务检查点。原始事实文件格式
+不变。本轮不宣称已完成按雷达点/帧耗时/帧间隔选择性读取 Trace，也不把删除量当作
+耗时收益。冻结根因基线不重生成，验证与剩余事项见交付记录。
+
+代码在 `codex/core-only-cleanup`，`master` 保留裁剪前 `3e230762`。部署需配对使用
+Python、C++ 库和前端资产；回退通过 Git 切换原分支/提交并配对构建，不手动恢复文件。
+
+### 本轮验证记录与剩余范围
+
+- Windows Clang C++17/O3、Wall/Wextra/Werror 构建通过；同一生产对象的 30 项原生
+  smoke 全部通过，包括取消、驻留、检查点、2 GiB 级流式输出、Harmony 启动。
+- 最终针对性 Python/原生回归 119 项通过：两种模式均不生成操作页字段；丢帧归属、
+  歧义/校准/边界、来源隔离、归并、窗口、启动、取消恢复和保存报告均覆盖。
+- 130,768,750 字节真实 SYS Trace：4 个丢帧均保留操作归属，finding 签名与前一
+  已验证版本一致，HTML 无操作页/专用脚本。该次与构建并行，耗时不作性能收益结论。
+- 固定 5000 帧、1 个丢帧夹具串行各运行三次：旧库默认全量操作路径耗时中位数
+  1.897 s、CPU 1.688 s；新路径 0.639 s、CPU 0.547 s。仅 inventory/observations
+  两字段序列化数据由 4,381,089 字节变为不生成，丢帧首因签名一致。
+  此为原生 API 夹具对照（含夹具接入和结果传输），不能外推为真实 Trace/4000 份
+  的总体收益。旧对照未传上一阶段的单版本隔离开关，确实进入全量操作路径。
+- 普通 Trace 事实构建、共享帧目录/检测和索引仍保留；正常帧不再进入操作绑定，
+  不代表整个系统已经不读正常帧。雷达点定向取帧、帧耗时/帧间隔的按需解析、其余
+  低频页面和新的版本对比能力尚待后续逐项精简/实现。4000 Trace 验收、部署、Linux
+  和实际环境验证均未完成；未宣称全功能回归全部通过。
+- 已在未裁剪 master 重现启动前端 `normalWork高负载` 断言失败；UML 接口实现成员
+  缺口也与 master 一致。UML 权威 JSON 已同步本轮契约，现有图形导出仍待修复这些
+  存量模型缺口后再生成。扩展验收中的 Fence 历史摘要缺字段也已在旧全量操作
+  原生库复现，尚未闭合；未扩大本次删除范围去实现该能力。冻结根因输出基线未重生成。
+
+原始验证日志和合成产物位于本机 `G:/codrax_test/logs/operation-page-*` 及
+`G:/codrax_test/outputs/operation-page-deletion-20261028/`，不提交真实 Trace 或运行产物。
 
 ## 2026-10-27 撤销默认时限和内存软截止
 

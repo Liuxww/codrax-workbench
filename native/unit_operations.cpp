@@ -147,20 +147,11 @@ std::string startup_identity(const V& observation) {
     return identity_fields(V(std::move(identity))).json();
 }
 
-OperationInventory build_operation_inventory(const SourceSet& sources,const ScopePlan& plan,
-        const EvidenceSet& evidence,const V& comparison_input,const ControlView& control,bool bindings_only) {
+OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan& plan,
+        const V& comparison_input,const ControlView& control) {
     check_cancelled(control);
-    OperationInventory result;
+    OperationBindings result;
     const V* manifest=get(comparison_input,"manifest");
-    const auto population=first_string(comparison_input,{"operation_frame_population"});
-    const auto frozen_population=population.empty()&&manifest?
-        first_string(*manifest,{"operation_frame_population"}):population;
-    if(!frozen_population.empty()&&frozen_population!="all"&&frozen_population!="jank_only")
-        throw std::invalid_argument("invalid operation frame population");
-    const bool jank_only=frozen_population=="jank_only"&&str(comparison_input,"kind")=="trace";
-    if(jank_only&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source){
-        return first_string(source.descriptor,{"side","role"})=="baseline";}))
-        throw std::invalid_argument("jank-only operation population cannot contain baseline sources");
     const V* raw_scopes=get(comparison_input,"local_scopes");
     if(!array(raw_scopes)&&manifest)raw_scopes=get(*manifest,"local_scopes");
     if(!array(raw_scopes))raw_scopes=get(comparison_input,"operations");
@@ -334,13 +325,9 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     progress.advance(result.operations.size());
     const auto frame_count=plan.frames?plan.frames->rows.size():0;
     progress.reset("frame_sort","frames",frame_count);
-    result.frame_operation_keys.assign(frame_count,{});
-    std::vector<std::vector<std::size_t>> members(result.operations.size());
-    std::size_t assigned_count=0,normal_count=0,anomaly_count=0,unmeasured_count=0;
     std::vector<std::size_t> frame_order;
-    frame_order.reserve(frame_count);
     for(std::size_t i=0;i<frame_count;++i)
-        if(!jank_only||plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
+        if(plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
     const auto selected_frame_count=frame_order.size();
     std::stable_sort(frame_order.begin(),frame_order.end(),[&](auto left,auto right) {
         const auto& a=plan.frames->rows[left];const auto& b=plan.frames->rows[right];
@@ -363,7 +350,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
     progress.advance(result.operations.size());
     progress.reset("frame_operation_binding","frames",frame_count);
     std::vector<std::size_t> active;
-    std::vector<std::string> frame_reasons(frame_count,"no_unique_operation_scope");
+    auto& frame_reasons=result.frame_reasons;
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
     for(std::size_t order_index=0;order_index<selected_frame_count;++order_index) {
         // Batch scalar updates on this hot loop; no Trace data is copied.
@@ -371,9 +358,7 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         if((order_index&511u)==0)check_cancelled(control);
         const auto frame_index=frame_order[order_index];
         const auto& frame=plan.frames->rows[frame_index];
-        if(frame.detection_state<0)++unmeasured_count;
-        else if(frame.detection_state==0)++normal_count;
-        else ++anomaly_count;
+        frame_reasons[frame_index]="no_unique_operation_scope";
         if(frame.source_index!=current_source) {
             current_source=frame.source_index;next_operation=0;active.clear();
         }
@@ -407,245 +392,17 @@ OperationInventory build_operation_inventory(const SourceSet& sources,const Scop
         reason="matched";
         const auto& best=result.operations[best_index];
         result.frame_operation_keys[frame_index]=best.identity;
-        members[best_index].push_back(frame_index);++assigned_count;
     }
 
     progress.advance(frame_count);
-    if(bindings_only)return result;
-    if(jank_only) {
-        // Only the comparison planner borrows these compact bindings. They
-        // never become an operation-page inventory or a checkpoint product.
-        A bindings;
-        for(const auto index:frame_order) {
-            const auto& frame=plan.frames->rows[index];
-            const auto& key=result.frame_operation_keys[index];
-            bindings.emplace_back(O{{"source_index",I(frame.source_index)},
-                {"thread_id",frame.tid},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
-                {"operation_alignment",O{
-                    {"status",key.empty()?"unmatched":"matched"},{"reason",frame_reasons[index]}}}});
-        }
-        result.document=O{{"operation_page_enabled",false},
-            {"operation_frame_observations",O{{"rows",V(std::move(bindings))}}}};
-        return result;
-    }
-    progress.reset("operation_projection","operations",result.operations.size());
-    std::map<std::tuple<std::size_t,I,I>,std::string> frame_names;
-    for(std::size_t index=0;index<plan.scopes.size()&&index<evidence.scopes.size();++index) {
-        const auto& scope=plan.scopes[index];const auto* measured=evidence.scopes[index].get();
-        if(!measured||!measured->source_calls.data||!measured->calls.data||!measured->names.data||
-           measured->source_calls.size%2||measured->calls.size%9||
-           measured->source_calls.size/2!=measured->calls.size/9)continue;
-        for(std::size_t call=0;call<measured->source_calls.size/2;++call) {
-            const auto source_call=measured->source_calls.data[call*2+1];
-            const auto name_index=measured->calls.data[call*9+6];
-            if(source_call<0||name_index<0||static_cast<std::size_t>(name_index)>=measured->names.size)continue;
-            frame_names.emplace(std::make_tuple(scope.source_index,scope.tid,source_call),
-                measured->names.data[static_cast<std::size_t>(name_index)]);
-        }
-    }
-    // Resolve missing names in the already sorted source order, before the
-    // separate assigned/unassigned projections. Keep one lease at a time and
-    // retain only names, never event rows or a Store across source groups.
-    std::vector<std::optional<std::string>> resolved_names(frame_count);
-    {
-        std::vector<std::uint8_t> required(frame_count,0);
-        for(std::size_t op=0;op<members.size();++op)for(const auto index:members[op])
-            required[index]=result.operations[op].side!="baseline"||plan.comparison_detail_required(index);
-        for(const auto i:frame_order)if(result.frame_operation_keys[i].empty())
-            required[i]=source_side(sources,plan.frames->rows[i].source_index)!="baseline"||plan.comparison_detail_required(i);
-        std::optional<SourceLease> lease;
-        std::size_t source_index=sources.entries.size();
-        for(const auto index:frame_order) {
-            check_cancelled(control);
-            const auto& frame=plan.frames->rows[index];
-            if(source_index!=frame.source_index) {
-                lease.reset();source_index=frame.source_index;
-            }
-            if(!required[index]||frame.source_index>=sources.entries.size()||frame.source_call<0)continue;
-            const auto key=std::make_tuple(frame.source_index,frame.tid,frame.source_call);
-            if(frame_names.count(key))continue;
-            if(!lease)lease.emplace(sources.acquire(frame.source_index));
-            if(!lease->store)continue;
-            const auto& calls=lease->store->function_rows(frame.tid);
-            if(std::size_t(frame.source_call)<calls.size())
-                resolved_names[index]=calls[std::size_t(frame.source_call)].name;
-        }
-    }
-    A operation_rows,unassigned_frame_rows,operation_frame_rows,operation_coverage;
-    std::map<std::size_t,std::pair<std::int64_t,std::int64_t>> frame_counts_by_source;
-    using FrameKey=std::tuple<std::size_t,I,I,I>;
-    std::map<FrameKey,std::string> assigned_frame_operations;
-    for(std::size_t i=0;i<frame_count;++i)if(!result.frame_operation_keys[i].empty()) {
-        const auto& frame=plan.frames->rows[i];
-        assigned_frame_operations.emplace(FrameKey{frame.source_index,frame.tid,frame.start_ns,frame.end_ns},
-            result.frame_operation_keys[i]);
-    }
-    std::set<std::string> focus;
-    for(const auto& selected:plan.scopes) {
-        const auto& observation=selected.observation;
-        const auto side=observation_side(observation).empty()?source_side(sources,selected.source_index):observation_side(observation);
-        if(side=="target")for(const auto& link:selected.frame_links) {
-            const auto found=assigned_frame_operations.find({selected.source_index,link.tid,link.start_ns,link.end_ns});
-            if(found!=assigned_frame_operations.end())focus.insert(found->second);
-        }
-        const auto* scope=observation_scope(observation);if(!scope||!object(scope))continue;
-        const auto id=operation_identity(enrich_operation_scope(*scope,&observation,
-            descriptor(sources,selected.source_index)),observation_side(observation));
-        if(!id.empty()&&side=="target")focus.insert(id);
-    }
-    for(std::size_t op=0;op<result.operations.size();++op) {
-        ProgressItems::Item completed(progress,op+1);
-        const auto& operation=result.operations[op];
-        A frame_ids;std::int64_t op_normal=0,op_anomaly=0,op_unknown=0;
-        for(const auto index:members[op]) {
-            const auto& frame=plan.frames->rows[index];
-            const auto source=frame.source_index<sources.entries.size()?source_id(sources,frame.source_index):std::string();
-            if(frame.detection_state<0)++op_unknown;
-            else if(frame.detection_state==0)++op_normal;
-            else ++op_anomaly;
-            ++frame_counts_by_source[frame.source_index].first;
-            ++frame_counts_by_source[frame.source_index].second;
-            O item{{"source_index",static_cast<std::int64_t>(frame.source_index)},
-                {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},
-                {"source_call",frame.source_call},{"start_ns",frame.start_ns},
-                {"end_ns",frame.end_ns},{"detection_state",frame.detection_state}};
-            O projected{{"source_id",source},{"source_index",static_cast<std::int64_t>(frame.source_index)},
-                {"side",operation.side},{"operation_id",operation.identity},{"thread_id",frame.tid},
-                {"frame_identity",frame.frame_identity},{"source_call",frame.source_call},
-                {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
-                {"duration_ns",std::max<std::int64_t>(0,frame.end_ns-frame.start_ns)},
-                {"detection_state",frame.detection_state},
-                {"is_jank",frame.detection_state<0?V():V(frame.detection_state>0)},
-                {"scope",operation.scope},{"operation_alignment",O{{"status","matched"},{"reason","matched"}}}};
-            const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
-            projected["name"]=name==frame_names.end()?V():V(name->second);
-            if(name==frame_names.end()&&resolved_names[index])projected["name"]=std::move(*resolved_names[index]);
-            // Timeline samples need only saved frame boundaries and detector
-            // state. Count-only baselines must remain visible without asking
-            // for function/state evidence or changing detail demand.
-            // Target faults in other shards are known only at global reduction.
-            operation_frame_rows.emplace_back(std::move(projected));
-            frame_ids.emplace_back(std::move(item));
-
-        }
-        operation_rows.emplace_back(O{{"operation_id",operation.identity},
-            {"source_id",operation.source_id},{"source_index",static_cast<std::int64_t>(operation.source_index)},
-            {"side",operation.side},{"scope",operation.scope},{"status",operation.status},
-            {"start_ns",operation.start_ns?V(*operation.start_ns):V()},
-            {"end_ns",operation.end_ns?V(*operation.end_ns):V()},
-            {"selected_as_problem_operation",focus.count(operation.identity)!=0},
-            {"frame_count",static_cast<std::int64_t>(members[op].size())},
-            {"normal_frames",op_normal},{"anomaly_frames",op_anomaly},{"unmeasured_frames",op_unknown},
-            {"frames",V(std::move(frame_ids))}});
-        operation_coverage.emplace_back(O{{"operation_id",operation.identity},{"source_id",operation.source_id},
-            {"side",operation.side},{"scope",operation.scope},{"matched",static_cast<std::int64_t>(members[op].size())},
-            {"omitted",0},{"normal_frames",op_normal},{"anomaly_frames",op_anomaly},
-            {"unmeasured_frames",op_unknown},{"status",operation.status}});
-    }
-    for(const auto index:frame_order)if(result.frame_operation_keys[index].empty()) {
-        const auto& frame=plan.frames->rows[index];
-        if(source_side(sources,frame.source_index)=="baseline"&&!plan.comparison_detail_required(index)) {
-            ++frame_counts_by_source[frame.source_index].first;continue;
-        }
-        const auto source=frame.source_index<sources.entries.size()?
-            source_id(sources,frame.source_index):std::string();
-        unassigned_frame_rows.emplace_back(O{{"source_id",source},
-            {"source_index",static_cast<std::int64_t>(frame.source_index)},
-            {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},
-            {"source_call",frame.source_call},{"start_ns",frame.start_ns},
-            {"end_ns",frame.end_ns},{"detection_state",frame.detection_state}});
-        // An unresolved operation does not invalidate the independently known
-        // source case/execution. Retain those coordinates like apply_scopes;
-        // never copy an operation label from a candidate or another capture.
-        O known_scope;
-        const auto source_scope=enrich_operation_scope(V::object(),nullptr,
-            descriptor(sources,frame.source_index));
-        for(const auto* field:{"application","test_case_name","test_case_execution_id"})
-            if(has(source_scope,field))known_scope[field]=copy(get(source_scope,field));
-        O projected{{"source_id",source},{"source_index",static_cast<std::int64_t>(frame.source_index)},
-            {"side",frame.source_index<sources.entries.size()?V(source_side(sources,frame.source_index)):V()},
-            {"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"source_call",frame.source_call},
-            {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
-            {"duration_ns",std::max<std::int64_t>(0,frame.end_ns-frame.start_ns)},
-            {"detection_state",frame.detection_state},{"is_jank",frame.detection_state<0?V():V(frame.detection_state>0)},
-            {"scope",known_scope.empty()?V():V(std::move(known_scope))},
-            {"operation_alignment",O{{"status","unmatched"},{"reason",frame_reasons[index]}}}};
-        const auto name=frame_names.find(std::make_tuple(frame.source_index,frame.tid,frame.source_call));
-        projected["name"]=name==frame_names.end()?V():V(name->second);
-        if(name==frame_names.end()&&resolved_names[index])projected["name"]=std::move(*resolved_names[index]);
-        operation_frame_rows.emplace_back(std::move(projected));
-        ++frame_counts_by_source[frame.source_index].first;
-    }
-    std::stable_sort(operation_frame_rows.begin(),operation_frame_rows.end(),[](const V& left,const V& right) {
-        const auto left_source=int_at(left,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        const auto right_source=int_at(right,"source_index").value_or((std::numeric_limits<std::int64_t>::max)());
-        if(left_source!=right_source)return left_source<right_source;
-        const auto left_key=std::make_tuple(int_at(left,"start_ns").value_or(0),
-            int_at(left,"end_ns").value_or(0),int_at(left,"thread_id").value_or(0),
-            int_at(left,"frame_identity").value_or(0));
-        const auto right_key=std::make_tuple(int_at(right,"start_ns").value_or(0),
-            int_at(right,"end_ns").value_or(0),int_at(right,"thread_id").value_or(0),
-            int_at(right,"frame_identity").value_or(0));
-        return left_key<right_key;
-    });
-    A alignment;
-    std::vector<O> reason_counts(sources.entries.size());
-    for(const auto i:frame_order)if(plan.frames->rows[i].source_index<reason_counts.size()) {
-        auto& count=reason_counts[plan.frames->rows[i].source_index][frame_reasons[i]];
-        count=V(count.integer()+1);
-    }
-    for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
-        const auto counts=frame_counts_by_source[source_index];
-        if(counts.first==0)continue;
-        const auto& clock=sources.entries.at(source_index).descriptor.at("clock_alignment");
-        I bound_records=0;for(const auto& entry:operation_statuses[source_index])bound_records+=entry.second;
-        alignment.emplace_back(O{{"source_id",source_id(sources,source_index)},
-            {"side",source_side(sources,source_index)},
-            {"observed",counts.first},{"matched",counts.second},
-            {"unmatched",counts.first-counts.second},{"raw_available",true},
-            {"catalog_records",operations?I(operations->size()):I(0)},{"bound_records",bound_records},
-            {"eligible_records",I(operations_by_source[source_index].size())},
-            {"clock_status",copy(get(clock,"status"))},{"clock_origin",copy(get(clock,"origin"))},
-            {"offset_ns",copy(get(clock,"offset_ns"))},{"uncertainty_ns",copy(get(clock,"uncertainty_ns"))},
-            {"reasons",std::move(reason_counts[source_index])}});
-    }
-    const V* config=manifest?get(*manifest,"config"):nullptr;
-    const auto mode=config?first_string(get(*config,"jank_detection")?*get(*config,"jank_detection"):V::object(),{"mode"}):std::string();
-    I count_only_baseline=0;
-    for(std::size_t i=0;i<frame_count;++i)if(source_side(sources,plan.frames->rows[i].source_index)=="baseline"&&!plan.comparison_detail_required(i))++count_only_baseline;
-    V observations=V(O{{"schema","operation-frame-observations/1"},
-        {"events",project_operation_timeline_events(sources,plan,result,comparison_input,control)},
-        {"rows",V(std::move(operation_frame_rows))},{"coverage",V(std::move(operation_coverage))},
-        {"alignment",V(std::move(alignment))},{"behavior_findings",V::array()},
-        {"omitted",0},{"unscoped",static_cast<std::int64_t>(selected_frame_count-assigned_count)},
-        {"display_sampling",count_only_baseline?"all_assigned_and_detailed_unassigned":"none_all_observations"},
-        {"count_only_baseline_frames",count_only_baseline},{"basis","native_frame_directory"},
-        {"mode",mode.empty()?V("native"):V(mode)}});
-    result.document=V(O{{"schema","operation-frame-inventory/1"},
-        {"operation_count",static_cast<std::int64_t>(operation_rows.size())},
-        {"operations",V(std::move(operation_rows))},
-        {"unassigned_frame_observations",V(std::move(unassigned_frame_rows))},
-        {"operation_frame_observations",std::move(observations)},
-        {"frame_count",static_cast<std::int64_t>(selected_frame_count)},
-        {"assigned_frames",static_cast<std::int64_t>(assigned_count)},
-        {"unassigned_frames",static_cast<std::int64_t>(selected_frame_count-assigned_count)},
-        {"normal_frames",static_cast<std::int64_t>(normal_count)},
-        {"anomaly_frames",static_cast<std::int64_t>(anomaly_count)},
-        {"unknown_frames",static_cast<std::int64_t>(unmeasured_count)},
-        {"problem_operation_count",static_cast<std::int64_t>(focus.size())},
-        {"matching_policy","same_source_half_open_interval/1"}});
     return result;
 }
 
-void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
+void apply_frame_detail_demand(ScopePlan& plan,const SourceSet& sources,
         const V& input,const ControlView& control) {
     const auto kind=str(input,"kind");
     if((!kind.empty()&&kind!="trace")||!plan.frames)return;
-    const EvidenceSet empty;
-    const auto bindings=build_operation_inventory(sources,plan,empty,input,control,true);
-    ProgressItems progress(control.execution_progress,"operation_demand","frames",plan.frames->rows.size());
-    struct Demand {I frames=0;bool uncertain=false,problem=false;};
-    std::map<std::string,Demand> demand;
+    ProgressItems progress(control.execution_progress,"frame_detail_demand","frames",plan.frames->rows.size());
     bool target_seen=false,global_uncertain=false,global_problem=false;
     I target_frames=0;
     std::set<std::tuple<std::size_t,I,I,I>> selected_target_frames,baseline_fault_frames;
@@ -658,21 +415,16 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
     for(const auto& source:sources.entries)if(first_string(source.descriptor,{"side","role"})=="target") {
         target_seen=true;global_uncertain|=!source.store;
     }
-    for(const auto& op:bindings.operations)if(op.side=="target") {
-        auto& item=demand[op.identity];
-        item.uncertain|=op.status!="observed"||op.source_index>=sources.entries.size()||!sources.entries[op.source_index].store;
-    }
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
         if((i&1023u)==0)progress.advance(i);
         if((i&1023u)==0)check_cancelled(control);
         const auto& frame=plan.frames->rows[i];
         if(source_side(sources,frame.source_index)!="target")continue;
         ++target_frames;global_uncertain|=frame.detection_state<0;global_problem|=frame.detection_state>0;
-        const auto& key=bindings.frame_operation_keys[i];if(key.empty())continue;
-        auto& item=demand[key];++item.frames;item.uncertain|=frame.detection_state<0;item.problem|=frame.detection_state>0;
+
     }
     progress.advance(plan.frames->rows.size());
-    progress.reset("operation_fault_scopes","scopes",plan.scopes.size());
+    progress.reset("frame_fault_scopes","scopes",plan.scopes.size());
     std::size_t examined=0;
     // External observations can be authoritative even without a located frame.
     for(const auto& scope:plan.scopes) {
@@ -683,32 +435,19 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
         selected_target_frames.emplace(scope.source_index,scope.tid,scope.start_ns,scope.end_ns);
         for(const auto& link:scope.frame_links)
             selected_target_frames.emplace(scope.source_index,link.tid,link.start_ns,link.end_ns);
-        if(const auto* fields=observation_scope(scope.observation)) {
-            const auto key=operation_identity(enrich_operation_scope(*fields,&scope.observation,
-                descriptor(sources,scope.source_index)),"target");
-            if(!key.empty())demand[key].problem=true;
-        }
-        for(const auto& op:bindings.operations)if(op.side=="target"&&op.source_index==scope.source_index&&
-                op.start_ns&&op.end_ns&&scope.start_ns<*op.end_ns&&scope.end_ns>*op.start_ns)
-            demand[op.identity].problem=true;
     }
-    for(const auto& entry:demand)if(entry.second.frames>0&&!entry.second.uncertain&&!entry.second.problem)
-        plan.comparison_count_only_operations.push_back(entry.first);
-    const bool whole_normal=bindings.operations.empty()&&target_seen&&target_frames>0&&!global_uncertain&&!global_problem;
+    const bool whole_normal=target_seen&&target_frames>0&&!global_uncertain&&!global_problem;
     plan.comparison_count_only_frames.assign(plan.frames->rows.size(),0);
     I count_only=0;
     progress.reset("frame_detail_selection","frames",plan.frames->rows.size());
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
         if((i&1023u)==0)progress.advance(i);
         const auto& frame=plan.frames->rows[i];const auto side=source_side(sources,frame.source_index);
-        const auto& key=bindings.frame_operation_keys[i];
-        const bool healthy_operation=!key.empty()&&std::binary_search(plan.comparison_count_only_operations.begin(),
-            plan.comparison_count_only_operations.end(),key);
         const bool baseline_fault=side=="baseline"&&(frame.detection_state>0||baseline_fault_frames.count(
             {frame.source_index,frame.tid,frame.start_ns,frame.end_ns}));
         const bool light=!baseline_fault&&((side=="target"&&frame.detection_state==0&&!selected_target_frames.count(
             {frame.source_index,frame.tid,frame.start_ns,frame.end_ns}))||
-            ((side=="target"||side=="baseline")&&(healthy_operation||whole_normal)));
+            ((side=="target"||side=="baseline")&&whole_normal));
         if(!light)continue;
         plan.comparison_count_only_frames[i]=1;++count_only;
         plan.comparison_count_only_ranges[{frame.source_index,frame.tid}].push_back({frame.start_ns,frame.end_ns});
@@ -756,15 +495,14 @@ void apply_operation_detail_demand(ScopePlan& plan,const SourceSet& sources,
             ++kept;
         }
         if(first>=0)row["scope_ordinal"]=first;
-        else {std::get<O>(row.data).erase("scope_ordinal");row["root_cause_analysis_skipped"]="target_operation_no_jank";}
+        else {std::get<O>(row.data).erase("scope_ordinal");row["root_cause_analysis_skipped"]="target_no_jank";}
         if(has(row,"thread_count"))row["thread_count"]=kept;
     };
     for(auto& row:plan.metric_associations.items())remap(row);
     for(auto& row:plan.external_frame_resolution.items())remap(row);
-    plan.diagnostics["operation_detail_demand"]=O{{"policy","target-operation-demand/1"},
+    plan.diagnostics["frame_detail_demand"]=O{{"policy","target-frame-demand/2"},
         {"count_only_frames",count_only},{"baseline_root_scopes_skipped",I(removed)},
-        {"deferred_query_sources",I(std::count(plan.comparison_count_only_sources.begin(),plan.comparison_count_only_sources.end(),std::uint8_t(1)))},
-        {"count_only_operations",I(plan.comparison_count_only_operations.size())}};
+        {"deferred_query_sources",I(std::count(plan.comparison_count_only_sources.begin(),plan.comparison_count_only_sources.end(),std::uint8_t(1)))}};
 }
 
 } // namespace perfsage::unit::operation_analysis

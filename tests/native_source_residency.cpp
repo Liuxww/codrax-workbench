@@ -117,15 +117,12 @@ int main() {
             operations.emplace_back(Object{{"source_id",id},{"side",side},
                 {"operation_name","assigned"},{"start_us",1},{"end_us",2},{"time_domain","trace"}});
         }
-        const auto inventory=operation_analysis::build_operation_inventory(sources,plan,
-            EvidenceSet{},Object{{"operations",operations}},ControlView{});
-        const auto& rows=inventory.document.at("operation_frame_observations").at("rows").items();
-        assert(rows.size()==16);
-        for(std::size_t i=0;i<rows.size();++i)
-            assert(rows[i].at("name").text()=="frame-"+std::to_string(i/2)+"-"+std::to_string(i%2));
-        assert(inventory.document.at("assigned_frames").integer()==8);
-        assert(inventory.document.at("unassigned_frames").integer()==8);
-        std::cout<<"operation_name_projection sources=8 frames=16 reopens="<<reopens<<std::endl;
+        const auto inventory=operation_analysis::bind_jank_operations(sources,plan,
+            Object{{"operations",operations}},ControlView{});
+        assert(inventory.frame_reasons.size()==16);
+        assert(inventory.frame_operation_keys.size()==8);
+        // Binding consumes only the directory/catalogue, never raw event names.
+        assert(reopens==0);
         assert(reopens<=8);
     }
     // Version operation binding only needs descriptors. It must not reopen
@@ -146,8 +143,8 @@ int main() {
         }
         const auto started=std::chrono::steady_clock::now();
         for(unsigned repeat=0;repeat<3;++repeat) {
-            const auto inventory=operation_analysis::build_operation_inventory(sources,ScopePlan{},
-                EvidenceSet{},perfsage::facts::Object{},ControlView{},true);
+            const auto inventory=operation_analysis::bind_jank_operations(sources,ScopePlan{},
+                perfsage::facts::Object{},ControlView{});
             assert(inventory.operations.empty());
         }
         std::cout<<"metadata_binding sources=64 passes=3 reopens="<<reopens<<" elapsed_us="
@@ -170,7 +167,7 @@ int main() {
         }
         assert(reopens==0);
         ScopePlan demand_plan;demand_plan.frames=std::make_shared<FrameDirectory>();
-        operation_analysis::apply_operation_detail_demand(demand_plan,sources,Object{},ControlView{});
+        operation_analysis::apply_frame_detail_demand(demand_plan,sources,Object{},ControlView{});
         assert(reopens==0);
         // Explicit event access still reopens and protects the requested Store.
         const auto lease=sources.acquire(0);

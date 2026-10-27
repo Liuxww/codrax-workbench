@@ -39,7 +39,7 @@ def test_zero_problem_run_keeps_saved_normal_population(tmp_path):
     assert envelope['selected_runs']==['normal']
     result=envelope['results'][0]
     assert result['summary']['metrics'][0]['count']==0
-    assert result['summary']['operation_frame_inventory']['frame_count']==10
+    assert 'operation_frame_inventory' not in result['summary']
     assert 'findings' not in result['summary']
     assert result['result_revision']==stable_id('history-result-summary',result['summary'])
 
@@ -237,7 +237,7 @@ def test_native_optional_summary_keeps_original_analysis_contract_and_decisions(
     after=native_analysis(tmp_path,empty)
     contract=after['comparison_contract'].copy();contract.pop('history_comparison_detail')
     assert contract==before['comparison_contract']
-    for field in ('metrics','ledgers','operation_frame_inventory','groups'):
+    for field in ('metrics','ledgers','frame_comparisons','groups'):
         assert after[field]==before[field]
     assert [row.get('primary_conclusion') for row in after['findings']]==[
         row.get('primary_conclusion') for row in before['findings']]
@@ -250,7 +250,7 @@ def test_native_normal_denominator_and_unavailable_history_are_independent(tmp_p
     assert cohort['sample_count']==cohort['measured_samples']==cohort['normal_samples']==1
     assert cohort['status']=='comparable' and cohort['unknown_samples']==0
     assert cohort['members'][0]['value']==0
-    assert result['populations'][0]['frame_population']['frame_count']==10
+    assert result['populations'][0]['frame_population'] is None  # Retired operation-page denominator is not restored.
     assert result['unavailable']==[dict(run_id='absent',reason='saved_result_missing')]
     assert result['causal_claim'] is False
 

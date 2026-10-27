@@ -47,7 +47,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pipeline-profile','test',json.dumps(profile)))
     roles={value:('target' if index==0 else 'baseline') for index,value in enumerate(datasets)}
     reply=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=datasets,dataset_roles=roles,profile_id='pipeline-profile',
-        kind='trace',mode='frame_duration',analysis_intensity='low',request_key='execute'))
+        kind='trace',mode='frame_duration',analysis_intensity='low',test_case_names=sorted({'music',second}),request_key='execute'))
     assert reply.status_code==202,reply.text
     identity=reply.json()['id']
     with app.state.store.db(write=True) as db:
@@ -100,7 +100,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
     assert analysis['coverage']['analyzed']==count,analysis['coverage']
     assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if paired else {'target'})
     assert all(source.get('io_map_prepared') for source in analysis['sources'])
-    assert analysis.get('operation_frame_observations')
+    assert 'operation_frame_observations' not in analysis
     assert {tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}==calls
     assert len(analysis['metrics'])>=2 and analysis['findings']
     assert len([path for path in state['calls'] if path.endswith('.ftrace')])==count

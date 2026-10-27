@@ -56,7 +56,7 @@ def test_failed_preparation_retries_operation_adapter_after_it_is_installed(envi
     assert any('catalog_status=not_installed' in row.getMessage() for row in caplog.records)
 
 
-def test_version_wall_clock_operations_reach_every_frame_in_real_pipeline(tmp_path,local_tool,download_server,monkeypatch,caplog):
+def test_version_wall_clock_operations_reach_jank_frames_in_real_pipeline(tmp_path,local_tool,download_server,monkeypatch,caplog):
     import test_workbench_version_paths
     from perfsage.workbench import worker
     from perfsage.vnext.configuration import load_configuration
@@ -109,5 +109,5 @@ def test_version_wall_clock_operations_reach_every_frame_in_real_pipeline(tmp_pa
     assert all('filename_and_first' in s['clock_alignment']['origin'] for s in result['sources'])
     assert all(frame['atom_scene_operation']=='scroll' for frame in adapt(result)['frame']['items'])
     messages=[row.getMessage() for row in caplog.records]
-    for stage in ('operation_download','operation_prepared','operation_catalog','operation_alignment','operation_report'):
+    for stage in ('operation_download','operation_prepared','operation_catalog','operation_alignment'):
         assert any('stage='+stage in text for text in messages)

@@ -19,11 +19,10 @@
     </div>
   </div>
   <nav class="tabs" aria-label="报告页面">
-    {% set pages = layout.pages | default(["overview", "root-cause", "application", "operation", "frame"]) %}
+    {% set pages = layout.pages | default(["overview", "root-cause", "application", "frame"]) %}
     {% if "overview" in pages %}<button class="tab active" type="button" data-page-target="overview">总览</button>{% endif %}
     {% if "root-cause" in pages %}<button class="tab" type="button" data-page-target="root-cause">根因分析</button>{% endif %}
     {% if "application" in pages %}<button class="tab" type="button" data-page-target="application">应用分析</button>{% endif %}
-    {% if "operation" in pages %}<button class="tab" type="button" data-page-target="operation">操作分析</button>{% endif %}
     {% if "frame" in pages %}<button class="tab" type="button" data-page-target="frame">帧分析</button>{% endif %}
   </nav>
 </header>
@@ -32,7 +31,6 @@
   {% if "overview" in pages %}{% include "pages/overview.html" %}{% endif %}
   {% if "root-cause" in pages %}{% include "pages/root_cause.html" %}{% endif %}
   {% if "application" in pages %}{% include "pages/application.html" %}{% endif %}
-  {% if "operation" in pages %}{% include "pages/operation.html" %}{% endif %}
   {% if "frame" in pages %}{% include "pages/frame.html" %}{% endif %}
 </main>
 </div>

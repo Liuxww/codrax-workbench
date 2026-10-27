@@ -456,88 +456,6 @@ def test_selected_history_rule_upgrade_keeps_reason_and_exact_persistence_reques
     assert set(request) == {"request_id", "revision_id", "dataset_id", "context", "status", "payload"}
 
 
-def test_operation_frames_and_execution_statistics_preserve_all_states_and_order():
-    fixture = _fixture()
-    receipts = []
-    source_rows = []
-    expected_states = {"target-a": [0, 1, -1], "target-b": [0, 1]}
-    for source_index, (source, execution, duration) in enumerate(
-        [("target-a", "exec-a", 100), ("target-b", "exec-b", 200)]
-    ):
-        identity = {
-            "application": "demo",
-            "test_case_name": "checkout",
-            "test_case_execution_id": execution,
-            "operation_name": "Purchase",
-            "operation_index": 0,
-        }
-        frames = [
-            {
-                "thread_id": 17,
-                "frame_identity": source_index * 10 + frame_index,
-                "source_call": frame_index,
-                "start_ns": frame_index * 20,
-                "end_ns": frame_index * 20 + 10,
-                "detection_state": state,
-            }
-            for frame_index, state in enumerate(expected_states[source])
-        ]
-        operation = {
-            "operation_id": "operation:purchase",
-            "source_id": source,
-            "source_index": source_index,
-            "side": "target",
-            "scope": identity,
-            "start_ns": 0,
-            "end_ns": duration,
-            "status": "observed",
-            "frame_count": len(frames),
-            "normal_frames": expected_states[source].count(0),
-            "anomaly_frames": expected_states[source].count(1),
-            "unmeasured_frames": expected_states[source].count(-1),
-            "frames": frames,
-        }
-        receipt = _receipt(
-            "unit-" + source,
-            source,
-            [{"observation_id": "metric-" + source, "duration_ns": duration}],
-            operations=[operation],
-        )
-        receipt["payload"]["operation_frame_observations"]["rows"] = [
-            {
-                "source_id": source,
-                "source_index": source_index,
-                "side": "target",
-                "operation_id": "operation:purchase",
-                **frame,
-                "scope": identity,
-            }
-            for frame in frames
-        ]
-        receipts.append(receipt)
-        source_rows.append(
-            {
-                "source_id": source,
-                "sha256": hashlib.sha256(source.encode()).hexdigest(),
-                "side": "target",
-            }
-        )
-    result = _reduce(receipts, sources=source_rows)
-    rows = result["operation_frame_observations"]["rows"]
-    assert [row["source_id"] for row in rows] == ["target-a"] * 3 + ["target-b"] * 2
-    comparison = result["operation_execution_comparisons"][0]
-    assert comparison["target_execution_count"] == 2
-    assert comparison["target_frame_count"] == 5
-    assert comparison["target_normal_frames"] == 2
-    assert comparison["target_anomaly_frames"] == 2
-    assert comparison["target_unmeasured_frames"] == 1
-    assert comparison["target_median_duration_ns"] == 150
-    assert comparison["target_anomaly_rate"] == pytest.approx(0.5)
-    assert len(result["operation_frame_inventory"]["operations"]) == 2
-    reversed_result = _reduce(list(reversed(receipts)), sources=source_rows)
-    assert reversed_result["operation_frame_observations"]["rows"] == rows
-
-
 def test_legacy_case_checkpoint_codec_is_verified_decoded_and_preserved(tmp_path):
     source = {"source_id": "source-a", "sha256": "a" * 64, "side": "target"}
     old_review = {"version": "selected-history-review/1", "status": "checked",
@@ -591,7 +509,7 @@ def test_legacy_case_checkpoint_codec_is_verified_decoded_and_preserved(tmp_path
     }
     result = _reduce([reference], sources=[source])
     assert result["status"] == "partial"
-    assert result["operation_frame_observations"]["rows"][0]["frame_identity"] == 9
+    assert "operation_frame_observations" not in result
     assert result["history_reviews"]["prior_persistence_receipts"] == old_review["persistence_receipts"]
     assert result["history_reviews"]["queries"] == 1
     assert result["hypothesis_validation"]["unexplained_target_observation_ids"] == ["legacy-frame"]

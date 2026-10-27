@@ -113,11 +113,9 @@ def _report_profile(result, findings):
     scopes.extend(_scope(dict(scope=row.get('scope') or {})) for row in result.get('metrics',[]))
     has_application=any(row['app_name'] for row in scopes)
     has_test_case=any(row['test_scene_name'] for row in scopes)
-    has_operation=any(row['atom_scene_operation'] for row in scopes)
     pages=['overview','root-cause']
     if has_application:pages.append('application')
     if has_test_case:pages.append('test-case')
-    if has_operation:pages.append('operation')
     if 'jank' in kinds:pages.append('frame')
     has_baseline=result.get('analysis_mode')!='single_dataset'
     if kinds=={'startup'}:
@@ -1303,13 +1301,6 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if baseline and baseline.get('operation_alignment'):
             frames[-1]['baseline_operation_alignment']=dict(baseline['operation_alignment'])
 
-    present=sum(bool(frame.get('atom_scene_operation')) for frame in frames)
-    reasons=defaultdict(int)
-    for frame in frames:
-        if not frame.get('atom_scene_operation'):
-            reasons[(frame.get('operation_alignment') or {}).get('reason','alignment_diagnostic_unavailable')]+=1
-    LOG.warning('stage=operation_report frames=%d operation_frames=%d missing_operations=%d reasons=%s',
-                len(frames),present,len(frames)-present,dict(reasons))
     return frames
 
 
@@ -1658,8 +1649,7 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         overview=[], root_cause=[row for row in progressive if row.get('result_type') != 'phenomenon'],
         application=[row for row in pattern_cases if row['scope'].get('app_name')
                      and row.get('pattern_kind') != 'repeated_root_cause'],
-        test_case=[row for row in progressive if row['scope'].get('test_scene_name')],
-        operation=[row for row in progressive if row['scope'].get('atom_scene_operation')] if has_baseline else [])
+        test_case=[row for row in progressive if row['scope'].get('test_scene_name')])
     validation = result.get('hypothesis_validation') or {}
     coverage = dict(
         result.get('coverage') or {}, fragment_inventory=result.get('fragment_inventory') or {},
@@ -1688,13 +1678,13 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
             quality_gate={}, insights=[], frame_insights={}, thresholds={},
             global_attribution=accounting.global_attribution,
             lenses_by_scope=dict(version=[], application=list(result.get('application_resource_lenses') or []),
-                                 test_case=[], operation=[])),
+                                 test_case=[])),
         overview=dict(version_comparison=version_comparison, core_issues=roots.core,
                       root_cause_distribution=roots.distribution,
                       application_distribution=accounting.application_distribution,
                       issue_list=group_cases.issues),
         frame=dict(overview=frame_overview, items=frames),
-        solutions=dict(overview=[], root_cause=[], application=[], test_case=[], operation=[], frame={}),
+        solutions=dict(overview=[], root_cause=[], application=[], test_case=[], frame={}),
         progressive_diagnosis=dict(
             schema_version='progressive_diagnosis/0.1', mode='unified',
             issue_cases=progressive + pending_compat, scope_views=views,
@@ -1856,8 +1846,4 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         # Project saved native results only; keep the original UI population.
         report['oh_rs_analysis']=dict(inventory=rs.get('inventory') or {},
             cards=_project_rs_frame_cards(rs))
-    if result.get('analysis_mode')=='single_dataset' or result.get('operation_page_enabled') is False:
-        report['operation_page_enabled']=False
-        report['report_layout']['pages']=[page for page in report['report_layout']['pages'] if page!='operation']
-        report['report_layout']['show_operation_distribution']=False
     return report

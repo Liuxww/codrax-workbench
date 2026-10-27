@@ -16,7 +16,6 @@ from perfsage.vnext.history_snapshots import freeze_history, frozen_history_summ
 from test_history_h01 import saved_result
 
 ROOT=Path(__file__).resolve().parents[1]
-DLL_SHA='9fee1662bf36f3ecfc8c3413ed1f2804fa601f8bd6150c4afcb820d893a530dd'
 FRAME='''h01.app-100 (100) [000] .... 5.000000000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=h01.app next_pid=100 next_prio=120
 h01.app-100 (100) [000] .... 5.001000000: print: B|100|Choreographer#doFrame 701
 h01.app-100 (100) [000] .... 5.001000000: print: B|100|H01.Work
@@ -34,12 +33,12 @@ def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def candidate():
     path=Path(os.environ['PERFSAGE_NATIVE_LIBRARY']).resolve()
     build=json.loads(path.with_suffix(path.suffix+'.build.json').read_text(encoding='utf8'))
-    assert sha(path)==DLL_SHA==build['artifact_sha256']
+    assert sha(path)==build['artifact_sha256']
     assert all(sha(name)==value for name,value in build['sources'].items())
-    assert native_unit.implementation_identity()==dict(abi=1,artifact_sha256=DLL_SHA)
+    assert native_unit.implementation_identity()==dict(abi=1,artifact_sha256=build['artifact_sha256'])
     yield
     assert all(sha(name)==value for name,value in build['sources'].items())
-    assert sha(path)==DLL_SHA
+    assert sha(path)==build['artifact_sha256']
 
 
 def config():
@@ -157,16 +156,16 @@ def test_trace_version_cases_global_only_once_save_readback_resume(tmp_path,monk
     cfg=history_config(tmp_path,'mode');workspace=tmp_path/'tasks'
     targets=[frame(tmp_path,i) for i in range(count)]
     baseline=tmp_path/'baseline.ftrace';baseline.write_text(FRAME.replace('5.044','5.009').replace('701','801'),encoding='utf8')
-    calls=[];reductions=[];native_execute=native_unit.execute;native_reduce=native_unit.reduce
-    def watch_execute(request,**kwargs):calls.append(copy.deepcopy(request));return native_execute(request,**kwargs)
+    calls=[];reductions=[];native_execute=native_unit.execute_checkpoint;native_reduce=native_unit.reduce_streamed
+    def watch_execute(request,*args,**kwargs):calls.append(copy.deepcopy(request));return native_execute(request,*args,**kwargs)
     def watch_reduce(request,**kwargs):reductions.append(copy.deepcopy(request));return native_reduce(request,**kwargs)
-    monkeypatch.setattr(native_unit,'execute',watch_execute);monkeypatch.setattr(native_unit,'reduce',watch_reduce)
+    monkeypatch.setattr(native_unit,'execute_checkpoint',watch_execute);monkeypatch.setattr(native_unit,'reduce_streamed',watch_reduce)
     task=tasks.submit_trace_task(workspace,'history-version',targets,configuration=cfg,baseline=[str(baseline)])
     state,result=execute(workspace,task)
     population=detail(result)
     assert population['selected_runs']==cfg['history_runs']
     assert len(population['populations'])==2
-    assert population['populations'][0]['frame_population']['frame_count']==10
+    assert population['populations'][0]['frame_population'] is None
     assert sum(row['unknown_samples'] for row in population['cohorts'])==1
     assert sum(row['normal_samples'] for row in population['cohorts'])==1
     assert [member['value'] for row in population['cohorts'] for member in row['members'] if member['run_id']=='unknown']==[None]
@@ -199,7 +198,7 @@ def test_modes_use_registered_trace_history_and_restore(tmp_path,kind):
     run=workspace/task['run_id'];saved=(run/'native-history-input.json').read_bytes()
     order=json.loads((run/'native-unit-order.json').read_text(encoding='utf8'))
     assert order['history_summary_identity']==original['snapshot_identity']
-    assert original['populations'][0]['frame_population']['frame_count']==10
+    assert original['populations'][0]['frame_population'] is None
     for reference in cfg['history_result_refs'].values():
         if reference:Path(reference['path']).unlink()
     _,again=execute(workspace,task,resume=True)
@@ -224,7 +223,7 @@ def test_no_history_keeps_old_input_fields_and_empty_target_global_history(tmp_p
     manifest=dict(run_id='empty',config=cfg,sources=[],metrics=[],local_scopes=[])
     result=_reduce(manifest,[],'empty',native_unit.implementation_identity(),cancelled=lambda:False,
         history_summary=frozen_history_summary(frozen))
-    assert detail(result)['populations'][0]['frame_population']['frame_count']==10
+    assert detail(result)['populations'][0]['frame_population'] is None
     assert result['findings']==[]
 
 
@@ -355,7 +354,7 @@ h01.app-100 (100) [000] .... 1.100000000: sched_switch: prev_comm=h01.app prev_p
     saved=json.loads((run/'analysis.json').read_text(encoding='utf8'))
     assert detail(saved)==population and saved['analysis_generation']==2
     assert len(saved['findings'])==len(first['findings'])
-    assert Path(run/'report.html').is_file()
+    assert Path(run/'codrax-report.html').is_file()
     assert continued['continuations'][-1]['observations']
     assert [(row['prior_nodes'],row['current_nodes'],row['remaining_frontier']) for row in continued['continuations'][-1]['observations']]==[(1,3,0)]
 
@@ -403,12 +402,12 @@ def test_real_version_ab_derived_publish_uses_one_frozen_population(tmp_path):
     result=publish_derived_run(manifest,tmp_path/'aggregate',refs,2,workers=2)
     run=tmp_path/'aggregate';saved=json.loads((run/'analysis.json').read_text(encoding='utf8'))
     assert saved['case_batch_execution']['completed']==2
-    assert saved['operation_frame_inventory']['frame_count']==4
+    assert 'operation_frame_inventory' not in saved
     population=detail(saved)
     assert sum(row['sample_count'] for row in population['cohorts'])==2
     assert sum(row['normal_samples'] for row in population['cohorts'])==1
     assert sum(row['unknown_samples'] for row in population['cohorts'])==1
     assert len(population['populations'])==2
-    assert all(row['frame_population']['frame_count']==10 for row in population['populations'])
+    assert all(row['frame_population'] is None for row in population['populations'])
     assert detail(result)==population
-    assert Path(run/'report.html').is_file()
+    assert Path(run/'codrax-report.html').is_file()

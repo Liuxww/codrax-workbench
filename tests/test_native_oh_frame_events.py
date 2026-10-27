@@ -15,7 +15,7 @@ def execute(tmp_path, markers, *, baseline_markers=None):
     sources=[]
     operations=[]
     for side,duration,events in [('target',.08,markers),
-                                 ('baseline',.01,markers if baseline_markers is None else baseline_markers)]:
+                                 ('baseline',.08,markers if baseline_markers is None else baseline_markers)]:
         path=tmp_path/(side+'.ftrace')
         _trace(path,[(41,1.,duration,('BusinessPaint',))])
         lines=path.read_text('utf8').replace('Choreographer#doFrame 41',
@@ -44,18 +44,17 @@ def execute(tmp_path, markers, *, baseline_markers=None):
     ('JsUIAbility::OnForeground','resume'),
     ('H:void OHOS::AbilityRuntime::JsUIAbility::OnBackground()','pause'),
     ('H:JsUIAbility::OnStop()','stop')])
-def test_oh_lifecycle_reaches_frame_matching_and_timeline(tmp_path,label,kind):
+def test_oh_lifecycle_reaches_jank_matching_without_page_events(tmp_path,label,kind):
     result,request=execute(tmp_path,[(.99,label)])
     analysis=result['analysis']
-    events=analysis['operation_frame_observations']['events']
-    assert {(r['side'],r['event_type']) for r in events}=={('target',kind),('baseline',kind)}
+    assert 'operation_frame_observations' not in analysis
     row,=analysis['comparison_contract']['frame_matching']['rows']
-    assert row['status']=='baseline_normal'
+    assert row['status']=='baseline_jank'
     assert row['similarity_components']['lifecycle']==1
     assert row['target_frame_ref']['thread_id']==100
     request['input_assets']=result['continuation']['assets']
     recovered=native_unit.execute(request)
-    assert recovered['analysis']['operation_frame_observations']['events']==events
+    assert 'operation_frame_observations' not in recovered['analysis']
     assert recovered['analysis']['comparison_contract']['frame_matching']['rows']==analysis['comparison_contract']['frame_matching']['rows']
 
 
@@ -72,10 +71,9 @@ def test_oh_lifecycle_reaches_frame_matching_and_timeline(tmp_path,label,kind):
 ])
 def test_oh_touch_sequence_is_used_by_correspondence(tmp_path,sequence,kind):
     result,_=execute(tmp_path,[(.98+i*.002,label) for i,label in enumerate(sequence)])
-    events=result['analysis']['operation_frame_observations']['events']
-    assert {e['event_type'] for e in events}==({kind} if kind else set())
+    assert 'operation_frame_observations' not in result['analysis']
     row,=result['analysis']['comparison_contract']['frame_matching']['rows']
-    assert row['status']=='baseline_normal'
+    assert row['status']=='baseline_jank'
     assert ('interaction' in row['similarity_components'])==bool(kind)
 
 
@@ -83,7 +81,7 @@ def test_oh_foreign_thread_and_lifecycle_lookalikes_do_not_anchor_frames(tmp_pat
     result,_=execute(tmp_path,[(.97,'H:JsUIAbility::OnForeground',200),
         (.98,'H:DispatchTouchEvent type=0',200),(.99,'H:DispatchTouchEvent type=1',200),
         (.995,'JsUIAbility::OnForegroundExtra')])
-    assert not result['analysis']['operation_frame_observations']['events']
+    assert 'operation_frame_observations' not in result['analysis']
     row,=result['analysis']['comparison_contract']['frame_matching']['rows']
     assert 'lifecycle' not in row['similarity_components']
     assert 'interaction' not in row['similarity_components']

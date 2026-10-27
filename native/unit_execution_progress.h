@@ -35,7 +35,7 @@ private:
         if(is("configuration"))return 2;
         if(is("load_sources"))return 3;
         if(is("plan_scopes")||is("bind_observation_identities")||is("source_probe")||is("fragment_catalogue"))return 4;
-        if(is("operation_detail_demand"))return 5;
+        if(is("frame_detail_demand"))return 5;
         if(is("make_scope_queries"))return 6;
         if(is("measure_scopes"))return 7;
         if(is("plan_comparisons")||is("comparison_contract")||is("comparison_evidence")||is("comparison_measurements"))return 8;

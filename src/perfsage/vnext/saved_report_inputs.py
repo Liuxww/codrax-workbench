@@ -23,17 +23,16 @@ def frame_scopes(result, measurements):
         key=tuple(ref.get(field) for field in ('source_id','thread_id','start_ns','end_ns'))
         if all(value is not None for value in key):wanted.add(key)
     apps=source_applications(result);output={}
-    for operation in (result.get('operation_frame_inventory') or {}).get('operations',[]):
-        source=operation.get('source_id');scope=dict(operation.get('scope') or {})
+    for finding in result.get('findings',[]):
+        source=finding.get('source_id');scope=dict(finding.get('scope') or {})
+        key=tuple(finding.get(field) for field in ('source_id','thread_id','start_ns','end_ns'))
+        if key not in wanted:continue
         app=scope.get('application') or scope.get('application_name') or apps.get(source)
         if not app:continue
         scope.update(application=app,application_name=app)
-        for frame in operation.get('frames',[]):
-            key=(source,frame.get('thread_id'),frame.get('start_ns'),frame.get('end_ns'))
-            if key not in wanted:continue
-            binding=dict(schema='saved-frame-scope-binding/1',side=operation.get('side'),
-                         source_id=source,thread_id=key[1],start_ns=key[2],end_ns=key[3],scope=scope)
-            output[key]=None if key in output and output[key]!=binding else binding
+        binding=dict(schema='saved-frame-scope-binding/1',side=finding.get('side'),
+                     source_id=source,thread_id=key[1],start_ns=key[2],end_ns=key[3],scope=scope)
+        output[key]=None if key in output and output[key]!=binding else binding
     return output
 
 

@@ -19,7 +19,7 @@ def test_normal_target_preserves_unmatched_baseline_jank_analysis(tmp_path, oper
         ('baseline', 'baseline', [(901, 1., .08, ('BaselineProblem',)),
                                   (902, 1.4, .01, ('OtherBaseline',))])], operations=operations)
     assert outcome['diagnostics']['scopes'] == 1
-    demand = outcome['diagnostics']['scope_plan']['operation_detail_demand']
+    demand = outcome['diagnostics']['scope_plan']['frame_detail_demand']
     assert demand['baseline_root_scopes_skipped'] == 0
     assert demand['count_only_frames'] == 3
     assert demand['deferred_query_sources'] == 1
@@ -35,8 +35,7 @@ def test_normal_target_preserves_unmatched_baseline_jank_analysis(tmp_path, oper
     assert measured['query_budget']['attempted_owner_queries'] == 0
     assert measured['query_budget']['granted_owner_queries'] > 0
     assert measured['index_cost']['peak_bytes'] > 0
-    observations = analysis['operation_frame_observations']
-    assert observations['count_only_baseline_frames'] == 1
+    assert 'operation_frame_observations' not in analysis
     baseline_janks = [row for row in analysis['findings']
                       if row.get('side') == 'baseline' and row.get('metric_kind') == 'jank']
     assert len(baseline_janks) == 1
@@ -62,7 +61,7 @@ def scoped_request(tmp_path):
 
 def test_mixed_batch_analyzes_baseline_janks_in_healthy_target_operations(tmp_path):
     outcome = native_unit.execute(scoped_request(tmp_path))
-    demand = outcome['diagnostics']['scope_plan']['operation_detail_demand']
+    demand = outcome['diagnostics']['scope_plan']['frame_detail_demand']
     assert demand['baseline_root_scopes_skipped'] == 0
     assert demand['count_only_frames'] == 2  # Target normal A and B stay light.
     ledger = outcome['receipt']['payload']['query_request_ledger']
@@ -75,9 +74,7 @@ def test_mixed_batch_analyzes_baseline_janks_in_healthy_target_operations(tmp_pa
     assert all(row['analysis_depth'] == 'deep' for row in base)
     measurements = analysis['comparison_contract']['comparison_measurements']['measurements']
     assert not any(row.get('source_id') == 'target' and row.get('start_ns') == 2_200_000_000 for row in measurements)
-    inventory = analysis['operation_frame_inventory']['operations']
-    healthy_base = next(row for row in inventory if row['side'] == 'baseline' and row['scope']['operation_name'] == 'open')
-    assert healthy_base['anomaly_frames'] == 1
+    assert any(row['scope'].get('operation_name')=='open' for row in base)
 
 
 def test_baseline_janks_are_deep_without_target_pair_or_representative(tmp_path):
@@ -101,7 +98,7 @@ def test_missing_target_is_not_proof_of_a_healthy_operation(tmp_path):
     request['manifest']['sources'][0]['status'] = 'unavailable'
     request['input_assets'] = [row for row in request['input_assets'] if row['side'] != 'target']
     outcome = native_unit.execute(request)
-    assert outcome['diagnostics']['scope_plan']['operation_detail_demand']['baseline_root_scopes_skipped'] == 0
+    assert outcome['diagnostics']['scope_plan']['frame_detail_demand']['baseline_root_scopes_skipped'] == 0
     assert any(row.get('side') == 'baseline' for row in outcome['analysis']['findings'])
 
 
@@ -109,7 +106,7 @@ def test_matched_normal_baseline_still_runs_full_analysis(tmp_path):
     outcome, analysis, matching = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .08, ('BusinessPaint',)),
                               (42, 1.4, .01, ('NormalWork',))]),
-        ('baseline', 'baseline', [(901, 1., .01, ('BusinessPaint',))])], operations=True)
+        ('baseline', 'baseline', [(901, 1., .01, ('BusinessPaint',))])], operations=False)
     assert matching['counts']['baseline_normal'] == 1
     reference, = matching['baseline_references']
     ledger = outcome['receipt']['payload']['query_request_ledger']
@@ -119,18 +116,14 @@ def test_matched_normal_baseline_still_runs_full_analysis(tmp_path):
     measured = analysis['comparison_contract']['comparison_measurements']
     assert measured['population']['baseline']['observed_frames'] == 1
     assert measured['population']['target']['observed_frames'] == 1
-    assert outcome['diagnostics']['scope_plan']['operation_detail_demand']['count_only_frames'] == 1
+    assert outcome['diagnostics']['scope_plan']['frame_detail_demand']['count_only_frames'] == 1
 
 
-def test_count_only_baselines_keep_timeline_frames_without_extra_deep_queries(tmp_path):
+def test_normal_baselines_do_not_create_page_rows_or_extra_deep_queries(tmp_path):
     outcome,analysis,_=run_raw(tmp_path,[
         ('target','target',[(41,1.,.01,('BusinessPaint',)),(42,1.4,.01,('NormalWork',))]),
         ('baseline','baseline',[(901,1.,.01,('BusinessPaint',)),
                                 (902,1.4,.01,('OtherNormal',)),(903,1.8,.01,('MoreNormal',))])],operations=True)
-    observations=analysis['operation_frame_observations']
-    baseline=[row for row in observations['rows'] if row['side']=='baseline']
-    assert len(baseline)==3
-    assert all(row['is_jank'] is False for row in baseline)
-    assert observations['count_only_baseline_frames']==3
+    assert 'operation_frame_observations' not in analysis
     ledger=outcome['receipt']['payload']['query_request_ledger']
     assert ledger==[]

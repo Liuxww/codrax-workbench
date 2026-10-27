@@ -8,21 +8,6 @@
 #include <unordered_set>
 #include <vector>
 #include <string>
-#include "operation_target_fault.h"
-
-// Ten-column saved operation inventory; return target-fault group admission
-// before callers allocate/compute medians for the retained operation groups.
-PERFSAGE_KERNEL int perfsage_operation_target_fault_mask(const int64_t* rows,size_t n,
-    size_t groups,std::uint8_t* output) try {
-    if((!rows&&n)||(!output&&groups))return 2;
-    if(groups)std::fill(output,output+groups,0);
-    for(size_t i=0;i<n;++i) {
-        const auto* row=rows+i*10;
-        if(row[0]<0||static_cast<size_t>(row[0])>=groups||(row[1]!=0&&row[1]!=1)||row[6]<0)return 2;
-        if(perfsage::operation_projection::target_fault(int(row[1]),row[6]))output[row[0]]=1;
-    }
-    return 0;
-} catch (...) {return 4;}
 
 // Compact saved-sample statistics. Rows: metric group, side (0/1), value.
 // Empty populations stay NaN; no missing sample is replaced with zero.
@@ -54,47 +39,6 @@ PERFSAGE_KERNEL int perfsage_resource_sample_medians(const double* rows, size_t 
     return 0;
 } catch (...) {return 4;}
 
-// Saved per-execution inventory: group, side, physical identity, interval identity,
-// total/normal/anomaly/unknown frame counts, operation start/end (or both -1).
-PERFSAGE_KERNEL int perfsage_saved_operation_statistics(const int64_t* rows,size_t n,
-    size_t groups,double* output) try {
-    if((!rows&&n)||(!output&&groups))return 2;
-    struct Side {std::set<int64_t> executions,intervals;std::array<int64_t,4> counts{};std::vector<double> durations;};
-    std::vector<std::array<Side,2>> values(groups);
-    for(size_t i=0;i<n;++i) {
-        const auto* row=rows+i*10;
-        if(row[0]<0||static_cast<size_t>(row[0])>=groups||(row[1]!=0&&row[1]!=1)||row[2]<0||row[3]<0)return 2;
-        for(size_t j=4;j<8;++j)if(row[j]<0||row[j]>9007199254740991LL)return 2;
-        if(row[5]>row[4]||row[6]>row[4]-row[5]||row[7]!=row[4]-row[5]-row[6])return 2;
-        if(!((row[8]==-1&&row[9]==-1)||(row[8]>=0&&row[9]>=row[8])))return 2;
-        auto& side=values[static_cast<size_t>(row[0])][static_cast<size_t>(row[1])];
-        if(!side.intervals.insert(row[3]).second)continue;
-        side.executions.insert(row[2]);
-        for(size_t j=0;j<4;++j) {
-            if(side.counts[j]>9007199254740991LL-row[4+j])return 2;
-            side.counts[j]+=row[4+j];
-        }
-        if(row[8]>=0)side.durations.push_back(static_cast<double>(row[9]-row[8]));
-    }
-    for(size_t group=0;group<groups;++group) {
-        auto* out=output+group*16;
-        std::fill(out,out+16,std::numeric_limits<double>::quiet_NaN());
-        for(size_t s=0;s<2;++s) {
-            auto& side=values[group][s];out[s]=static_cast<double>(side.executions.size());
-            for(size_t j=0;j<4;++j)out[2+j*2+s]=static_cast<double>(side.counts[j]);
-            if(!side.durations.empty()) {
-                auto middle=side.durations.begin()+static_cast<std::ptrdiff_t>(side.durations.size()/2);
-                std::nth_element(side.durations.begin(),middle,side.durations.end());
-                out[10+s]=*middle;
-                if(side.durations.size()%2==0)out[10+s]=*std::max_element(side.durations.begin(),middle)/2.0+*middle/2.0;
-            }
-            const auto measured=side.counts[1]+side.counts[2];
-            if(measured)out[13+s]=static_cast<double>(side.counts[2])/static_cast<double>(measured);
-        }
-        out[12]=out[10]-out[11];out[15]=out[13]-out[14];
-    }
-    return 0;
-} catch (...) {return 4;}
 
 namespace {
 bool unresolved_conclusion_title(const std::string& title) {

@@ -12,8 +12,6 @@ from perfsage.vnext.report import _render_projected
 @pytest.mark.parametrize('has_jank',[False,True])
 def test_generic_detection_notice_is_not_added(monkeypatch,unconfirmed,has_jank):
     import perfsage.reporting
-    from perfsage.vnext import operation_report
-    monkeypatch.setattr(operation_report,'previews',lambda *args,**kwargs:[])
     class Renderer:
         def chunks(self,data,**kwargs):
             html='<html><body>report</body></html>'
@@ -33,8 +31,6 @@ def test_generic_detection_notice_is_not_added(monkeypatch,unconfirmed,has_jank)
 @pytest.mark.parametrize('has_transform',[False,True])
 def test_transform_and_specific_failure_details_remain(monkeypatch,has_transform):
     import perfsage.reporting
-    from perfsage.vnext import operation_report
-    monkeypatch.setattr(operation_report,'previews',lambda *args,**kwargs:[])
     data=dict(source_details=[dict(source_id='unmeasured',status='unconfirmed',count=None),
                              dict(source_id='failed',status='failed',error_code='trace_import_failed')])
     result=dict(analysis_pruning=dict(targets_detection_unconfirmed=2),

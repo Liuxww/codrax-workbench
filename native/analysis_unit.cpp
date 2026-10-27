@@ -1,5 +1,4 @@
 #include "unit_scope_identity.h"
-#include "unit_cross_frame_opportunities.h"
 #include "analysis_unit_contract.h"
 #include "native_result_transport.h"
 #include "unit_reduction_inputs.h"
@@ -508,8 +507,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     memory.mark("frames_and_scopes_planned");
     enter("bind_observation_identities");
     bind_observation_identities(plan,sources);
-    enter("operation_detail_demand");
-    operation_analysis::apply_operation_detail_demand(plan,sources,range_input,control);
+    enter("frame_detail_demand");
+    operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
     enter("make_scope_queries");
     Value query_configuration=config;
     if(request.at("kind").text()=="startup") {
@@ -830,24 +829,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     auto work_view=collect_work_evidence(plan,evidence,investigation,work_identities,control);
     EvidenceMemoryReservation work_projection_reservation;
     auto work_projection=project_work_evidence(work_view,control,&work_projection_reservation);
-    EvidenceMemoryReservation o04_live;
-    struct RawCallSource {const SourceSet* sources;mutable std::optional<SourceLease> lease;};
-    RawCallSource raw_source{&sources,{}};
-    const CrossFrameRawCallLookup raw_calls{&raw_source,[](const void* borrowed,std::size_t si,I tid,I identity)->const facts::Function* {
-        const auto& loaded=*static_cast<const RawCallSource*>(borrowed);
-        if(si>=loaded.sources->entries.size()||identity<0)return nullptr;
-        loaded.lease.emplace(loaded.sources->acquire(si));
-        if(!loaded.lease->store)return nullptr;
-        const auto& rows=loaded.lease->store->function_rows(tid);
-        return std::size_t(identity)<rows.size()?&rows[std::size_t(identity)]:nullptr;
-    }};
-    if(!independent_windows&&work_projection_reservation.derived_bytes&&
-            manifest.at("operation_frame_population").text()!="jank_only") {
-        auto opportunities=discover_cross_frame_opportunities(work_view,
-            combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),
-            manifest.at("sources"),raw_calls,control,&o04_live);
-        if(!opportunities.null())work_projection["cross_frame_opportunities"]=std::move(opportunities);
-    }
     for(auto& field:std::get<Object>(work_projection.data)) {
         auto& analysis_fields=std::get<Object>(analysis.data);
         auto& receipt_fields=std::get<Object>(population.receipt.data);
@@ -860,7 +841,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // Optional startup metadata comes after original U02, using actual host
     // completed reservations; original scopes/identities/decisions stay fixed.
     auto completed_optional_reservation=combine_evidence_reservations(
-        combine_evidence_reservations(work_identities.prior_reservation,work_projection_reservation),o04_live);
+        work_identities.prior_reservation,work_projection_reservation);
     if(work_projection_reservation.derived_bytes&&request.at("kind").text()=="startup"&&std::holds_alternative<Object>(analysis.at("startup_calculations").data)) {
         enter("startup_evidence");
         const auto startup_projection=append_startup_observations(sources,
@@ -890,7 +871,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         // Every raw-fact consumer (including O04's last pinned call) has
         // finished. Final business/explanation projections use owned Values;
         // retain descriptors and recovery assets, but not complete Trace stores.
-        raw_source.lease.reset();
         work_identities.sources.clear();
         sources.residency.reset();
         for(auto& source:sources.entries) {
@@ -1068,8 +1048,6 @@ Value checkpoint_header(const Value& value){
             sources.emplace_back(std::move(row));
         }
     analysis["sources"]=std::move(sources);
-    if(const auto* alignment=get(value.at("analysis").at("operation_frame_observations"),"alignment"))
-        analysis["operation_frame_observations"]=Object{{"alignment",*alignment}};
     header["analysis"]=std::move(analysis);
     header["continuation"]=Object{{"investigation",Object{{"eligible_observation_ids",
         value.at("continuation").at("investigation").at("eligible_observation_ids")}}}};
