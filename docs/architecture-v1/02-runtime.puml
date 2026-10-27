@@ -28,7 +28,7 @@ class AnalysisWorkflow <<service>> {
   +continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier
   +cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect
   +Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk
-  +Workbench delivery cutoff: freeze deadline/reserve; drain producers; reduce only committed refs with explicit excluded sources
+  +Workbench: no default time cutoff; explicit deadline/reserve only; no 90% USS partial-report cutoff
   +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
 }
 class WorkPlanner <<service>> {
@@ -261,12 +261,10 @@ class UploadSessions <<service>> {
   +cancel(): session gate / remove owned unpublished part / release quota
 }
 class ComputationGuard <<service>> {
-  +check(): cancel / deadline / completed USS observation
-  +prime: synchronous USS before admitting native units
-  +periodic: one ThreadPoolExecutor observer; completion + 0.5s
-  +same 90% configured USS threshold and host available bytes
-  +finish(): settle last observation before order/reduction
-  +close(): join observer on every exit; no detached worker
+  +check(): user cancellation / explicitly configured deadline only
+  +no USS sampling, observer thread or 90% soft-budget cutoff
+  +finish(): final cancellation/deadline check before order/reduction
+  +close(): end guard lifetime; no background observer to join
 }
 ClusterMonitor ..> TaskRepository : read-only node/grant projection
 AnalysisWorkflow ..> WorkPlanner : bounded stream
@@ -300,6 +298,5 @@ AnalysisWorker ..> ParseExecution : case slot bounded submissions
 AnalysisWorker ..> RootCalculations : prepare pure roots; ordered external decisions
 ResourceScheduler ..> OutputSizeSampler : optional scan outside dispatcher
 UploadSessions ..> UploadSink : reserved byte admission and atomic publication
-AnalysisWorkflow *-- ComputationGuard : run-scoped resource observation
-ComputationGuard ..> ParserAdmission : existing authoritative USS sampler
+AnalysisWorkflow *-- ComputationGuard : run-scoped cancellation and explicit deadline
 @enduml

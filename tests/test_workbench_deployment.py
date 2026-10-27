@@ -4,6 +4,21 @@ from perfsage.workbench.deployment import load_deployment
 from perfsage.workbench.contracts import WorkbenchError
 
 
+def test_deployment_accepts_explicit_unlimited_task_duration(tmp_path):
+    settings=load_deployment(config(tmp_path,limits=dict(task_timeout_seconds=None)),8765)
+    assert settings['limits']['task_timeout_seconds'] is None
+
+
+@pytest.mark.parametrize('key,value',[
+    ('task_timeout_seconds',0),('task_timeout_seconds',-1),('task_timeout_seconds',False),
+    ('task_timeout_seconds','none'),('task_timeout_seconds',1.5),('workers',None),
+    ('max_tree_rss_bytes',None),
+])
+def test_unlimited_task_duration_does_not_relax_other_limit_validation(tmp_path,key,value):
+    with pytest.raises(WorkbenchError,match='invalid_deployment_limits'):
+        load_deployment(config(tmp_path,limits={key:value}),8765)
+
+
 def config(tmp_path,**extra):
     path=tmp_path/'deployment.json'
     value=dict(schema='workbench-deployment/1',allowed_hosts=['perf.example.internal'],allowed_origins=['https://perf.example.internal'],secure_cookies=True)

@@ -74,15 +74,13 @@ def test_expired_cutoff_produces_diagnostic_report_without_fabricated_results(tm
     assert (run/'report.html').is_file()
 
 
-def test_memory_pressure_reserves_finalization_without_requesting_user_cancel(tmp_path,monkeypatch):
+def test_memory_soft_limit_does_not_create_a_delivery_cutoff(tmp_path,monkeypatch):
     import perfsage.parse_admission as admission
     monkeypatch.setattr(admission,'settings',lambda *a,**k:dict(memory_bytes=100,root_pid=42))
     monkeypatch.setattr(admission,'memory_sample',lambda pid:(91,1000))
     check=delivery.computation_check(lambda:None,tmp_path,1,{})
-    with pytest.raises(delivery.DeliveryCutoffReached) as failure:check()
-    assert failure.value.reason=='memory_pressure'
-    for value in ('used_uss_bytes=91','budget_bytes=100','cutoff_bytes=90','available_bytes=1000','root_pid=42'):
-        assert value in str(failure.value)
+    try:check();check.finish()
+    finally:check.close()
     assert not (tmp_path/'cancel.request.json').exists()
 
 

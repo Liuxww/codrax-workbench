@@ -1,24 +1,23 @@
-"""The last USS observation settles before durable order and native reduction."""
+"""Removing delivery USS sampling preserves completion and checkpoint recovery."""
 import json
 import time
 
 import pytest
 
 
-@pytest.mark.parametrize('periodic_uss',[10,90])
-def test_run_closes_observer_before_reduction(tmp_path,monkeypatch,periodic_uss):
+@pytest.mark.parametrize('periodic_uss',[10,90,114])
+def test_run_completes_without_delivery_memory_cutoff(tmp_path,monkeypatch,periodic_uss):
     from perfsage.vnext import delivery_control as delivery,native_execution
     from perfsage.vnext.engine import create_run,analyze_run
     import perfsage.parse_admission as admission
     from test_delivery_cutoff import configuration,inputs
     run=create_run(inputs(tmp_path),tmp_path/'runs',analysis_config=configuration(),workers=1)
     monkeypatch.setenv('CODRAX_DELIVERY_POLICY',json.dumps(dict(deadline=time.time()+3600,reserve_seconds=30)))
-    clock=[0.];checks=[];samples=[]
-    monkeypatch.setattr(delivery,'monotonic',lambda:clock[0])
+    checks=[];samples=[]
     monkeypatch.setattr(admission,'settings',lambda *args,**kwargs:dict(memory_bytes=100,root_pid=42))
     def sample(pid):
         samples.append(pid)
-        return (10 if len(samples)==1 else periodic_uss),1000
+        return periodic_uss,1000
     monkeypatch.setattr(admission,'memory_sample',sample)
     factory=delivery.computation_check
     def create(*args,**kwargs):
@@ -27,22 +26,20 @@ def test_run_closes_observer_before_reduction(tmp_path,monkeypatch,periodic_uss)
     execute=native_execution._execute_jobs
     def completed(*args,**kwargs):
         references=execute(*args,**kwargs)
-        clock[0]=.6;checks[0]()  # Last observation can still be pending here.
+        checks[0]()
         return references
     monkeypatch.setattr(native_execution,'_execute_jobs',completed)
     reduce=native_execution._reduce;entered=[]
     def verified(*args,**kwargs):
         checker=checks[0]
-        assert checker.closed and checker.pending is None
-        assert not any(thread.is_alive() for thread in checker.pool._threads)
-        assert bool(checker.pressure)==(periodic_uss==90)
+        assert checker.closed
         entered.append(True)
         return reduce(*args,**kwargs)
     monkeypatch.setattr(native_execution,'_reduce',verified)
     result=analyze_run(run,workers=1)
-    assert entered and samples==[42,42]
+    assert entered and samples==[]
     assert result['case_batch_execution']['completed']==3
-    assert result['delivery']['stop_reason']==('memory_pressure' if periodic_uss==90 else None)
+    assert result['delivery']['stop_reason'] is None
     assert not (run/'cancel.request.json').exists()
 
 
@@ -76,5 +73,3 @@ def test_observer_is_fresh_on_resume_and_keeps_committed_units(tmp_path,monkeypa
     assert result['status']=='succeeded' and first not in computed and len(computed)==2
     assert len(checks)==2 and checks[0] is not checks[1]
     assert all(checker.closed for checker in checks)
-    assert all(checker.pool is None or not any(thread.is_alive() for thread in checker.pool._threads)
-               for checker in checks)

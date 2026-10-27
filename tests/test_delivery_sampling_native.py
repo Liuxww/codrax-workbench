@@ -1,4 +1,4 @@
-"""The resource guard cannot change a real 31-slot, 8-by-7 SYS calculation."""
+"""Removing memory cutoffs preserves the real 31-slot, 8-by-7 SYS calculation."""
 from contextlib import nullcontext
 from copy import deepcopy
 from threading import Barrier, Lock
@@ -69,7 +69,7 @@ def test_resource_guard_preserves_batch_results_statistics_and_budget(tmp_path,m
         budgets.append([value['receipt']['budget_receipt'] for value in values])
         references.append(refs)
         results.append(native_unit.reduce_streamed(dict(reduction,receipts=refs),workspace=root))
-    assert sampled
+    assert not sampled
     assert dict(slots[:8])==dict(slots[8:])
     assert sorted(value for _,value in slots[:8])==[3]+[4]*7 and sum(value for _,value in slots[:8])==31
     # Latest native queries expose their nondeterministic steady_clock timing.

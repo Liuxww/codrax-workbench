@@ -8205,3 +8205,12 @@ serialize_stream_writes=False，write/check_external 仍取得项目容量锁；
 验证：Node DOM 行为回归覆盖空选、清空、取消、数据切换及20/21边界；API回归覆盖缺少选择被拒与显式选择接受。部署需同步更新服务端与Web资源并刷新页面；本轮不部署或重启。回退仅撤销本节对应的提交校验与Web改动，无数据库迁移。回归结果与视觉/现场验收分开记录。
 
 本轮实测：`node --check` 与 `workbench_web_behavior.cjs` 通过；G盘服务虚拟环境、现有服务DLL和trace_streamer下运行 `test_workbench_case_selection.py` / `test_workbench_web.py`，35通过、3失败。失败分别是 `test_multi_shared_inventory_filters_traces_and_capacity` 在未经过本次API提交校验的输入冻结路径报 `dataset_not_ready`，以及两个实际分析链测试因现有DLL缺原生IO映射接口报 `NativeUnitUnavailable`。不据此声称完整分析验收通过；本轮没有重新构建DLL、浏览器视觉验收、真实Trace验收或部署重启。
+
+## 2026-10-27 撤销分析默认 8 小时与 90% USS 截止
+
+按用户要求，运行默认总时长恢复为无限制，部署文件可显式使用 null；
+删除交付检查器的 USS 采样线程及 90% 软截止，不再据此结束批量并生成部分报告。
+硬内存上限、准入、取消、工具单请求超时与显式任务超时保留。复用现有 attempt
+冻结/恢复路径，不改写活动任务或真实数据。属于 Python 运行编排，无 C++ 迁移，
+契约和运行类图同步。详细验证、部署与回退见
+[运行截止撤销记录](runtime-cutoff-removal-20261027.md)。

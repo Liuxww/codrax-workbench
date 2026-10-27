@@ -57,7 +57,9 @@ def load_deployment(path,port):
                 raise WorkbenchError('insecure_origin_forbidden')
     limits=value.get('limits',{})
     fields(limits,LIMITS)
-    if any(type(number) is not int or number<=0 for number in limits.values()):raise WorkbenchError('invalid_deployment_limits')
+    if any((type(number) is not int or number<=0) for key,number in limits.items()
+           if not (key=='task_timeout_seconds' and number is None)):
+        raise WorkbenchError('invalid_deployment_limits')
     settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
     if 'trace_open_url_prefix' in value:
         from .trace_links import validate_prefix
