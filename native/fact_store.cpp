@@ -955,6 +955,16 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     store.metadata["binder_pairs"]=Object{{"pairs",std::move(pairs)},{"ambiguous",std::move(ambiguous)},{"status",status}};
     for(auto& family:store.timelines)for(auto& thread:family.second)std::stable_sort(thread.second.begin(),thread.second.end(),[](const auto& a,const auto& b){
         return std::tie(a.stamp,a.a,a.b,a.line,a.kind)<std::tie(b.stamp,b.a,b.b,b.line,b.kind);});
+    // The append/permutation phase has ended. Trim unused growth/discarded-row
+    // capacity before immutable query handles can borrow any row addresses.
+    // Values, parent ordinals and durable fact/cache identities stay intact.
+    for(auto& thread:store.states)thread.second.shrink_to_fit();
+    for(auto& thread:store.functions)thread.second.shrink_to_fit();
+    for(auto& thread:store.wakes)thread.second.shrink_to_fit();
+    for(auto& family:store.timelines)for(auto& thread:family.second)thread.second.shrink_to_fit();
+    store.resource_paths.shrink_to_fit();
+    store.file_io_events.shrink_to_fit();
+    store.bio_latency_events.shrink_to_fit();
 }
 
 const std::vector<State>& Store::state_rows(std::int64_t tid)const noexcept{

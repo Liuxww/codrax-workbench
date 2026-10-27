@@ -1,5 +1,21 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-28 事实容器闲置容量单独提交
+
+Builder 在追加、父序整理及排序结束后、不可变查询句柄发布前，使用标准库
+shrink_to_fit 回收状态、函数、唤醒、时间线和 IO 容器闲置容量。保留全部事实、
+父索引、顺序、序列化内容、缓存身份和原生 ABI；不改变取证预算或分析规则。
+原生测试覆盖容量减少及事实保持，并将测试临时目录交由 G 盘 TEMP/TMP 管理。
+部署需配对更新原生 DLL 和源码清单；回退恢复切换前配对版本。
+
+提交前从暂存区导出隔离源码，核对已有 candidate-3 DLL 摘要及 179 项构建源码摘要，
+隔离源码在 CRLF 归一化后全部一致。复用该已构建且通过 30 项原生 smoke 的 DLL，
+本次重跑事实 wire、retention、source residency、SYS facts、checkpoint subtrees 和
+report consumer 六组回归，66 passed。历史真实 Trace 事实文件字节及 SHA-256 对照一致，
+见 docs/consumer-efficiency-20261027.md；不将组合版本性能数字归因于单独容量回收。
+本次未重建 DLL、部署或重跑 4000 Trace 性能验收。回归证据位于
+G:/codrax_test/outputs/fact-capacity-push-20261028/regression.xml。
+
 ## 2026-10-27 报告消费者与摘要读取减负
 
 Trace 报告编排显式声明报告产物，C++ 跳过无报告消费者的优化建议及其审计、组合清单，

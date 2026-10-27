@@ -27,8 +27,26 @@ void verify_builder_finalization(){
     emit(31,1,"binder_transaction",{{"transaction","8"}});
     emit(32,2,"binder_transaction_received",{{"transaction","8"}});
     emit(40,1,"binder_transaction",{{"transaction","9"}});
+    // Append buffers and discarded-marker tails must not remain reserved for
+    // the complete query lifetime. Compare resource ownership and fact values.
+    builder.store.states[77].reserve(8192);
+    builder.store.states[77].push_back({0,10,1,2,0,0});
+    builder.store.functions[77].reserve(8192);
+    perfsage::facts::Function function;function.start=0;function.end=10;function.tid=77;
+    function.name="retained";function.closed=true;builder.store.functions[77].push_back(function);
+    builder.store.wakes[77].reserve(8192);
+    builder.store.wakes[77].push_back({5,1,77,0,1,2,0,0,false});
+    builder.store.timelines["priorities"][77].reserve(8192);
+    builder.store.timelines["priorities"][77].push_back({5,10,0,1,0});
     builder.finish({{1,"sender"},{2,"receiver"}},{{1,1},{2,2}});
     const auto& store=builder.store;
+    assert(store.states.at(77).capacity()<8192&&store.states.at(77).size()==1);
+    assert(store.states.at(77)[0].start==0&&store.states.at(77)[0].end==10);
+    assert(store.functions.at(77).capacity()<8192&&store.functions.at(77).size()==1);
+    assert(store.functions.at(77)[0].name=="retained"&&store.functions.at(77)[0].parent==-1);
+    assert(store.wakes.at(77).capacity()<8192&&store.wakes.at(77)[0].wakee==77);
+    assert(store.timelines.at("priorities").at(77).capacity()<8192);
+    assert(store.timelines.at("priorities").at(77)[0].a==10);
     const auto& events=store.metadata.at("binder_events").items();
     assert(events.size()==8&&events[0].at("event").text()=="binder_transaction_received");
     const auto& paired=store.metadata.at("binder_pairs");
@@ -105,7 +123,7 @@ int main(int argc,char** argv){
     facts.metadata["clock_sync_points"].push(O{{"trace_ns",300},{"unix_ns",5000},{"uncertainty_ns",0}});
     assert(source_clock_alignment(descriptor,facts).at("status").text()=="conflicting_sync_points");
 
-    const auto root=std::filesystem::current_path()/"outputs"/"native-main-fixtures"/
+    const auto root=std::filesystem::temp_directory_path()/"native-main-fixtures"/
         ("codrax-native-source-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(root);
     try {

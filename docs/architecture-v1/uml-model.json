@@ -1478,6 +1478,7 @@
         "save / load: compact physical wire v5; shared schemas / strings; explicit v2/v3/v4 read; logical generation 4 unchanged",
         "recovery: bounded sequential payload reads; no per-length EOF seeks",
         "function finalization: in-place stable preorder; original parents / incomplete-subtree semantics",
+        "builder finalization: trim unused typed-vector capacity before immutable query handles; facts/order/parents/wire identity unchanged",
         "SYS fields: text body only for registered body consumers; unchanged decoded-byte budgets",
         "SYS annotation prefix: shared native bounded header locator; full container validation after JSON; original byte offsets and normal container semantics retained",
         "source_clock_alignment: native filename / first event / explicit sync metadata",

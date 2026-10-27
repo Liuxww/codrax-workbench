@@ -22,6 +22,10 @@ Python 调度职责未迁入 C++，不改变原生 ABI、根因、预算收据�
 
 ## 2026-10-27 Trace 交付产物与摘要读取
 
+事实构建器在完成追加、父序重排和元数据封口之后，借出不可变查询句柄之前，
+通过标准库释放 typed rows 向量未使用的增长／废弃尾部容量。保留全部行、字段、
+父索引、顺序和序列化内容，不改事实／缓存版本；查询句柄发布后不再搬移这些行。
+
 Trace 原生单元请求及 reduce 的 `frozen_input` 增加可选 `output_profile`：
 省略或 `complete` 保持完整原生输出；`report` 用于现有 Trace 报告编排，
 不生成报告未消费的 `native_optimization_proposals`、`native_optimization_audit`
