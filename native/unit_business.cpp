@@ -127,7 +127,10 @@ V application_resource_lenses(const FindingRowReader& findings){
     const std::map<std::string,std::string> units{{"compute_supply","jank frame with extracted supply"},
         {"high_load_threads","equivalent big-core ms"},{"frame_func_info","exclusive running ms"},
         {"blocking_threads","blocking contribution ms"},{"io_file","filemap event count"},{"caller","affected jank frames"}};
-    for(const auto& finding:findings){
+    const ProjectedFindingReader resources(findings,{{"metric_kind"},{"scope"},{"side"},{"hypotheses"},
+        {"native_frame_work_facts","functions"},{"native_frame_work_facts","resource_context","top_running_threads"},
+        {"result","functions"},{"result","resource_context","top_running_threads"}});
+    for(const auto& finding:resources){
         if(f(finding,"metric_kind").text()!="jank")continue;
         std::string app;for(const auto* key:{"application","app","app_name"}){app=f(f(finding,"scope"),key).text();if(!app.empty())break;}
         if(app.empty())continue;
@@ -229,19 +232,23 @@ std::string physical_execution_identity(const Value& source,const Value& scope) 
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control){
     project_native_frame_explanations(analysis,manifest,control,{});
 }
-void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,std::string_view workspace){
+void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,std::string_view workspace,bool optimization_advice){
     const auto& input=f(analysis,"findings");if(!std::holds_alternative<A>(input.data))return;
     ArrayFindingEditor findings(analysis["findings"]);
-    project_native_frame_explanations(analysis,manifest,control,workspace,findings);
+    project_native_frame_explanations(analysis,manifest,control,workspace,findings,optimization_advice);
 }
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,
-        std::string_view workspace,FindingRowEditor& findings){
+        std::string_view workspace,FindingRowEditor& findings,bool optimization_advice){
     {
     // Producer populations are temporary. Release them before the final gate
     // and optimization portfolio allocate their own population-wide output.
     Value policy=f(f(manifest,"config"),"analysis_policy");if(!std::holds_alternative<O>(policy.data))policy=O{};
     policy["_constraints"]=fallback(f(f(manifest,"config"),"constraints"),O{});
-    findings.transform([&](Value& finding){
+    bool missing_policy=false;
+    const ProjectedFindingReader policy_rows(findings,{{"constraints"},{"supplementary_policy"}});
+    for(const auto& finding:policy_rows)
+        if(f(finding,"constraints").null()||f(finding,"supplementary_policy").null()){missing_policy=true;break;}
+    if(missing_policy)findings.transform([&](Value& finding){
         if(f(finding,"constraints").null())finding["constraints"]=policy.at("_constraints");
         if(f(finding,"supplementary_policy").null())finding["supplementary_policy"]=fallback(f(finding,"analysis_policy"),policy);
     });
@@ -339,9 +346,15 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
     findings.transform([&](Value& finding){
         facts::gate_trace_finding(finding,f(f(finding,"query_coverage"),"trace_integrity"));
         grouping::project_conclusion_display(finding);
+        if(!optimization_advice){
+            auto& fields=std::get<O>(finding.data);
+            fields.erase("native_optimization_proposals");fields.erase("native_optimization_audit");
+        }
     });
-    project_optimization_advice(findings,control,f(manifest,"sources"));
-    analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control,findings);
+    if(optimization_advice){
+        project_optimization_advice(findings,control,f(manifest,"sources"));
+        analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control,findings);
+    } else std::get<O>(analysis.data).erase("native_optimization_portfolio");
     analysis["analysis_execution_contract"]="native-complete-unit/1";
 }
 
@@ -494,7 +507,9 @@ Value metric_ledgers(const Value& metrics,const Value& contract,const FindingRow
         for(const auto& metric:rows(metrics))if(!paired.count(f(metric,"metric_id").text()))transitions["unmatched"].push(O{{"side",f(metric,"side")},{"sample_id",f(metric,"sample_id")},{"metric_id",f(metric,"metric_id")}});
         transitions["positive_change"]=compact_count(positive);transitions["negative_change"]=compact_count(negative);
     }
-    A mechanisms;for(const auto& finding:findings)for(const auto& hypothesis:rows(f(finding,"hypotheses"))){
+    const ProjectedFindingReader ledger_rows(findings,{{"side"},{"metric_id"},{"sample_id"},{"hypotheses"},
+        {"scope"},{"observation_id"},{"source_id"},{"trace_id"},{"thread_id"},{"start_ns"},{"end_ns"},{"evidence_refs"}});
+    A mechanisms;for(const auto& finding:ledger_rows)for(const auto& hypothesis:rows(f(finding,"hypotheses"))){
         if(f(hypothesis,"source").text()=="llm"||f(hypothesis,"mechanism").text()=="llm_candidate")continue;
         const auto side=f(finding,"side").text(),metric=f(finding,"metric_id").text();const auto found=category.find({side,metric});
         const auto cat=found==category.end()?"unmatched":found->second;auto status=fallback(f(hypothesis,"status"),"insufficient");
@@ -538,7 +553,9 @@ static void project_external_tool_summary_rows(Value& analysis,const Value& conf
         {"succeeded",0},{"supported",0},{"candidate",0},{"unknown",0},{"failed",0},
         {"cache_hits",0},{"deferred",0},{"results",A{}},{"ineligible_reasons",O{}}};
     std::map<std::string,V> conversions;
-    for(const auto& finding:findings){
+    const ProjectedFindingReader tool_rows(findings,{{"codrax_eligibility"},{"codrax"},{"source_id"},
+        {"kernel_wait_context","io_requests"}});
+    for(const auto& finding:tool_rows){
         if(truth(codrax.at("enabled"))&&!f(finding,"codrax_eligibility").null()){
             const auto& eligibility=f(finding,"codrax_eligibility");
             if(truth(f(eligibility,"eligible")))codrax["eligible"]=codrax.at("eligible").integer()+1;

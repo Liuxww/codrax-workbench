@@ -124,6 +124,9 @@ void validate_request(const Value& request){
     const auto& deferred=field(request,"defer_frame_explanations");
     if(!deferred.null()&&(!std::holds_alternative<bool>(deferred.data)||kind!="trace"))
         throw std::invalid_argument("invalid deferred frame explanation request");
+    (void)optimization_output_requested(request);
+    if(!field(request,"output_profile").null()&&kind!="trace")
+        throw std::invalid_argument("native output profile is only supported for trace units");
     const auto& manifest=field(request,"manifest");object(manifest,"manifest");
     object(field(manifest,"config"),"manifest.config");object(field(request,"budget_receipt"),"budget_receipt");
     object(field(request,"continuation"),"continuation");array(field(request,"input_assets"),"input_assets");
@@ -906,7 +909,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         project_business_result(analysis,manifest);
         memory.mark("trace_business_projected");
         if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
-            project_native_frame_explanations(analysis,manifest,control);
+            project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
         memory.mark(request.at("defer_frame_explanations").null()?"trace_explanations_projected":"trace_explanations_request_checked");
         require_trace_fields(analysis);
         // The final explanation projection owns the optimization portfolio.
@@ -928,7 +931,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             project_finding_envelopes(rs_results,rs.work,sources,rs_comparisons);
             append_oh_frame_dependencies(sources,rs_results.findings,control);
             Value rs_explanations=Object{{"findings",std::move(rs_results.findings)}};
-            project_native_frame_explanations(rs_explanations,manifest,control);
+            project_native_frame_explanations(rs_explanations,manifest,control,{},optimization_output_requested(request));
             rs_results.findings=std::move(rs_explanations["findings"]);
             rs_continuation=std::move(rs_results.continuation);
             // Both populations use observation-keyed dependency receipts.

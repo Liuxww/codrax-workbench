@@ -19,6 +19,7 @@ public:
     ReductionRowMap(const ControlView&,std::string_view workspace,bool spill);
     ~ReductionRowMap();
     std::optional<Value> get(const std::string&)const;
+    std::optional<Value> get_fields(const std::string&,const FindingFields&)const;
     void put(const std::string&,const Value&);
     void clear();
     struct Iterator {
@@ -40,6 +41,7 @@ public:
     ~ReductionFindings();
     std::size_t size()const override;
     std::shared_ptr<const Value> read(std::size_t)const override;
+    std::shared_ptr<const Value> read_fields(std::size_t,const FindingFields&)const override;
     bool append(const Value&,bool deduplicate);
     void transform(const std::function<void(Value&)>&)override;
 };

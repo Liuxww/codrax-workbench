@@ -314,10 +314,21 @@ void frame_work_explanations_to(const Value& findings,const Value& history,const
 void frame_work_explanations_to(const FindingRowReader& findings,const Value& history,const Value& policy,const ControlView& control,
         const FrameExplanationSink& emit,const FrameExplanationSink& audit) {
     std::map<std::string,References> references;std::set<std::string> seen;
-    for(const auto& finding:findings) {
-        check_cancelled(control);const auto kind=str(finding,"metric_kind");
-        if(str(finding,"analysis_depth")=="window")continue;
-        if((kind!="jank"&&kind!="jank_reference")||integer_or(field(finding,"count"),-1)!=0||!raw_available(finding))continue;
+    const FindingFields reference_fields{{"analysis_depth"},{"metric_kind"},{"count"},
+        {"source_id"},{"observation_id"},{"thread_id"},{"start_ns"},{"end_ns"},{"scope"},{"process_name"},
+        {"result","process_name"},{"result","thread_role"},
+        {"native_frame_work_facts","functions"},{"native_frame_work_facts","functions_truncated"},
+        {"native_frame_work_facts","truncated"},{"native_frame_work_facts","target_running_intervals"},
+        {"native_frame_work_facts","resource_context","target_running_intervals"}};
+    const FindingFields reference_headers{{"analysis_depth"},{"metric_kind"},{"count"}};
+    for(std::size_t at=0;at<findings.size();++at) {
+        check_cancelled(control);
+        const auto header=findings.read_fields(at,reference_headers);
+        const auto kind=str(*header,"metric_kind");
+        if(str(*header,"analysis_depth")=="window"||
+            (kind!="jank"&&kind!="jank_reference")||integer_or(field(*header,"count"),-1)!=0)continue;
+        const auto selected=findings.read_fields(at,reference_fields);const auto& finding=*selected;
+        if(!raw_available(finding))continue;
         const auto& raw=facts(finding);if(truthy(get(raw,"functions_truncated"))||truthy(get(raw,"truncated")))continue;
         const auto source=str(finding,"source_id").empty()?field(finding,"observation_id"):field(finding,"source_id");
         const auto identity=V(A{source,field(finding,"thread_id"),field(finding,"start_ns"),field(finding,"end_ns")}).json();

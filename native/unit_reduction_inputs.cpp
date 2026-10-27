@@ -130,7 +130,8 @@ void seek(std::FILE* file,std::uint64_t offset){
 }
 }
 struct ReductionRowMap::Impl {
-    struct Row {Span span;Value memory;};
+    struct Index {bool object=false;Fields fields;};
+    struct Row {Span span;Value memory;mutable std::map<std::vector<std::string>,Index> indices;};
     ControlView control;std::filesystem::path workspace;bool spill;
     mutable std::FILE* file=nullptr;
     std::uint64_t end=0;
@@ -144,15 +145,64 @@ struct ReductionRowMap::Impl {
         }
     }
     ~Impl(){if(file)std::fclose(file);}
-    Value read(const Row& row)const {
-        check(control);if(!spill)return row.memory;
-        seek(file,row.span.offset);std::string raw(row.span.size,'\0');
+    std::string bytes(const Span& span)const {
+        check(control);seek(file,span.offset);std::string raw(span.size,'\0');
         for(std::size_t at=0;at<raw.size();) {
             check(control);const auto n=std::min<std::size_t>(65536,raw.size()-at);
             if(std::fread(raw.data()+at,1,n,file)!=n)throw std::runtime_error("native reduction row read failed");
             at+=n;
         }
-        return parse_verified_json(raw,control);
+        return raw;
+    }
+    Value read(const Row& row)const {
+        check(control);if(!spill)return row.memory;
+        return parse_verified_json(bytes(row.span),control);
+    }
+    const Index& index(const Row& row,const std::vector<std::string>& path,const Span& span)const{
+        const auto found=row.indices.find(path);if(found!=row.indices.end())return found->second;
+        const auto raw=bytes(span);Index result;
+        result.object=!raw.empty()&&raw.front()=='{';
+        if(result.object){
+            result.fields=Indexer(raw,control).object(0);
+            for(auto& field:result.fields)field.second.offset+=span.offset;
+        }
+        return row.indices.emplace(path,std::move(result)).first->second;
+    }
+    Value decode_field(const Span& span,const std::vector<std::string>& path)const{
+        // The authoritative parser recognizes exact identity integers from
+        // their enclosing file_identity path. Keep that context even when
+        // selecting one leaf; parsing a bare uint64 token would change it.
+        auto raw=bytes(span);
+        for(auto at=path.rbegin();at!=path.rend();++at)raw="{"+Value(*at).json()+":"+raw+"}";
+        auto value=parse_verified_json(raw,control);const Value* selected=&value;
+        for(const auto& name:path)selected=&selected->at(name);
+        return *selected;
+    }
+    Value read_fields(const Row& row,const FindingFields& paths)const{
+        check(control);
+        if(paths.empty())return read(row);
+        if(!spill)return select_finding_fields(row.memory,paths);
+        Value selected=facts::Object{};
+        for(const auto& path:paths){
+            if(path.empty())throw std::invalid_argument("empty finding field path");
+            Span span=row.span;std::vector<std::string> prefix;Value* target=&selected;
+            for(std::size_t i=0;i<path.size();++i){
+                const auto& current=index(row,prefix,span);
+                if(!current.object)break;
+                const auto found=current.fields.find(path[i]);if(found==current.fields.end())break;
+                span=found->second;prefix.push_back(path[i]);
+                if(i+1==path.size()){
+                    (*target)[path[i]]=decode_field(span,prefix);break;
+                }
+                if(!index(row,prefix,span).object){
+                    (*target)[path[i]]=decode_field(span,prefix);break;
+                }
+                auto& next=(*target)[path[i]];
+                if(!std::holds_alternative<facts::Object>(next.data))next=facts::Object{};
+                target=&next;
+            }
+        }
+        return selected;
     }
 };
 ReductionRowMap::ReductionRowMap(const ControlView& control,std::string_view workspace,bool spill):
@@ -162,6 +212,10 @@ std::optional<Value> ReductionRowMap::get(const std::string& key)const {
     const auto found=impl_->rows.find(key);
     if(found==impl_->rows.end())return {};
     return impl_->read(found->second);
+}
+std::optional<Value> ReductionRowMap::get_fields(const std::string& key,const FindingFields& fields)const {
+    const auto found=impl_->rows.find(key);if(found==impl_->rows.end())return {};
+    return impl_->read_fields(found->second,fields);
 }
 void ReductionRowMap::put(const std::string& key,const Value& value){
     auto& state=*impl_;check(state.control);Impl::Row row;
@@ -215,6 +269,22 @@ std::shared_ptr<const Value> ReductionFindings::read(std::size_t at)const{
     }
     return std::make_shared<const Value>(std::move(*value));
 }
+std::shared_ptr<const Value> ReductionFindings::read_fields(std::size_t at,const FindingFields& paths)const{
+    if(paths.empty())return read(at);
+    if(at>=size())throw std::out_of_range("finding row outside reduction population");
+    const auto key=std::to_string(at);auto value=impl_->rows->get_fields(key,paths);
+    if(!value)throw std::logic_error("committed finding row unavailable");
+    FindingFields patch_paths{{"erase"},{"keys"}};
+    for(const auto& path:paths){auto selected=path;selected.insert(selected.begin(),"set");patch_paths.push_back(std::move(selected));}
+    if(auto patch=impl_->updates?impl_->updates->get_fields(key,patch_paths):std::optional<Value>{}){
+        auto& fields=std::get<facts::Object>(value->data);
+        for(const auto& name:patch->at("erase").items())fields.erase(name.text());
+        for(const auto& name:patch->at("keys").items())fields.erase(name.text());
+        if(const auto* changed=std::get_if<facts::Object>(&patch->at("set").data))
+            for(const auto& field:*changed)fields[field.first]=field.second;
+    }
+    return std::make_shared<const Value>(std::move(*value));
+}
 bool ReductionFindings::append(const Value& row,bool deduplicate){
     auto& indices=impl_->hashes[detail::canonical_value_hash(row)];
     if(deduplicate)for(const auto at:indices)
@@ -245,6 +315,8 @@ void ReductionFindings::transform(const std::function<void(Value&)>& edit){
         for(const auto& field:*previous)if(!next->count(field.first)){changed.erase(field.first);erased.insert(field.first);}
         facts::Array names;for(const auto& name:erased)names.emplace_back(name);
         patch["erase"]=std::move(names);
+        facts::Array keys;for(const auto& field:changed)keys.emplace_back(field.first);
+        patch["keys"]=std::move(keys);
         if(!impl_->updates)impl_->updates=std::make_unique<ReductionRowMap>(impl_->control,impl_->workspace,true);
         impl_->updates->put(std::to_string(at),patch);
     }

@@ -1,5 +1,6 @@
 #include "unit_reduction_inputs.h"
 #include "unit_business.h"
+#include "unit_frame_explanations.h"
 #include "unit_grouping.h"
 #include "unit_json.h"
 #include "native_result_transport.h"
@@ -33,6 +34,16 @@ V finding(std::string id,std::string side="target") {
     return row;
 }
 V materialize(const FindingRowReader& rows){A values;for(const auto& row:rows)values.push_back(row);return values;}
+class ReferenceReadObserver final:public ArrayFindingReader {
+public:
+    using ArrayFindingReader::ArrayFindingReader;
+    mutable std::vector<std::size_t> function_reads;
+    std::shared_ptr<const V> read_fields(std::size_t at,const FindingFields& fields)const override {
+        for(const auto& field:fields)if(field==std::vector<std::string>{"native_frame_work_facts","functions"})
+            function_reads.push_back(at);
+        return ArrayFindingReader::read_fields(at,fields);
+    }
+};
 void stream_equal(const FindingRowReader& rows) {
     const V header=O{{"findings",A{}},{"nested",O{{"findings",A{"untouched"}}}}};
     auto expected=header;expected["findings"]=materialize(rows);
@@ -147,13 +158,25 @@ int main(int argc,char** argv) {
         assert(rows.append(first,false)&&rows.append(first,false));
         assert(!rows.append(first,true)&&rows.append(different,true)&&!rows.append(different,true));
         assert(rows.size()==3&&rows.read(0)->json()==rows.read(1)->json()&&rows.read(2)->json()==different.json());
+        const FindingFields fields{{"observation_id"},{"native_frame_work_facts","functions"},
+            {"unknown_extension","nested"},{"missing"},{"negative_zero"}};
+        assert(rows.read_fields(0,fields)->json()==select_finding_fields(first,fields).json());
+        assert(rows.read_fields(0,fields)->json().find(std::string(1000,'x'))==std::string::npos);
         rows.transform([](V& row){row["extra"]=V();std::get<O>(row.data).erase("negative_zero");});
         rows.transform([](V& row){row["negative_zero"]=-0.0;row["extra"]=O{{"present",true}};});
         assert(rows.read(0)->at("negative_zero").json()=="-0.0"&&rows.read(0)->at("extra").at("present").json()=="true");
+        const FindingFields patched{{"extra","present"},{"extra","absent"},{"negative_zero"},
+            {"native_frame_work_facts","functions"},{"file_identity","inode"}};
+        assert(rows.read_fields(0,patched)->json()==select_finding_fields(*rows.read(0),patched).json());
+        rows.transform([](V& row){row["extra"]=V();row["native_frame_work_facts"]=O{};});
+        assert(rows.read_fields(0,patched)->json()==select_finding_fields(*rows.read(0),patched).json());
         const auto saved=rows.read(0)->json();bool failed=false;
         try{rows.transform([](V& row){row["extra"]="must not commit";throw std::runtime_error("stop edit");});}
         catch(const std::runtime_error& error){failed=std::string(error.what())=="stop edit";}
         assert(failed&&rows.read(0)->json()==saved);stream_equal(rows);
+        stop=1;bool cancelled=false;
+        try{rows.read_fields(0,fields);}catch(const std::runtime_error&){cancelled=true;}
+        assert(cancelled);stop=0;
     }
     assert(std::filesystem::is_empty(workspace));
     {
@@ -161,6 +184,9 @@ int main(int argc,char** argv) {
         baseline["count"]=0;target["comparison"]=O{{"baseline_observation_id","baseline"}};
         duplicate["unknown_extension"]["text"]="last target with the same observation ID";
         const V population=A{target,baseline,duplicate};
+        ReferenceReadObserver reference_rows(population);
+        frame_work_explanations_to(reference_rows,O{},O{},control,[](const std::string&,V){});
+        assert(reference_rows.function_reads==std::vector<std::size_t>{1});
         V memory=O{{"findings",population}},disk=O{{"findings",A{}}};
         ReductionFindings rows(control,workspace.u8string());
         for(const auto& row:population.items())rows.append(row,false);

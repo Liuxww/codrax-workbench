@@ -1950,6 +1950,7 @@
       "members": [
         "size(): ordered finding count",
         "read(ordinal): synchronous immutable current row",
+        "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing"
       ]
     },
@@ -1969,11 +1970,20 @@
       "members": [
         "size(): ordered finding count",
         "read(ordinal): synchronous immutable current row",
+        "read_fields: verified byte spans plus projected sparse updates; no full-tree cache",
         "iterate: release current decoded row before advancing",
         "transform(edit): serial row mutation; no population materialization",
         "append before edits: canonical full-content hash/equality; preserve initial duplicates and first-seen order",
         "private immutable full rows plus sparse set/erase updates; reuse ReductionRowMap; close after writer or on failure",
         "global memory retains ordinals and computed grouping/history features; complete findings and Candidate records stay on disk"
+      ]
+    },
+    "ProjectedFindingReader": {
+      "kind": "adapter",
+      "implementation": "native/unit_finding_rows.h; C++ summary/reference consumers",
+      "members": [
+        "ordered read delegates to source.read_fields; selected owned values only",
+        "no root rules, global cache or new persisted representation"
       ]
     },
     "ArrayFindingReader": {
@@ -2123,6 +2133,7 @@
       "implementation": "native/unit_reduction_inputs.cpp; validated multi-unit Trace global row payloads",
       "members": [
         "put/get(key): private immutable spill rows; original sorted keys and full conflict checks",
+        "get_fields(key, paths): reuse verified structural index; retain offsets only and decode selected fields",
         "64KiB JSON stream writes; checked 64-bit append offsets; failed writes preserve the previous committed key",
         "workspace reduction spills full findings, sparse edits, Candidate/common/work/audit rows; full cohort and last-ID replacement semantics unchanged",
         "iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields",
@@ -3003,6 +3014,7 @@
         "ReductionRowMap",
         "FindingRowReader",
         "FindingRowEditor",
+        "ProjectedFindingReader",
         "ReductionFindings",
         "ArrayFindingReader",
         "ArrayFindingEditor",
@@ -3548,6 +3560,12 @@
           "FindingRowReader",
           "realization",
           "borrow original rows for explicit materialized callers"
+        ],
+        [
+          "ProjectedFindingReader",
+          "FindingRowReader",
+          "realization",
+          "narrow source-owned field selection with unchanged ordering"
         ],
         [
           "ArrayFindingEditor",

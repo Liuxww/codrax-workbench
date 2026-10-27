@@ -26,16 +26,18 @@ from .history_snapshots import freeze_marker_history, record_marker_profiles, hi
 LOG=logging.getLogger('perfsage.vnext')
 
 
-def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', rows=(), continuation=None):
+def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', rows=(), continuation=None, output_profile=None):
     preparation={}
     if any(row.get('format')=='openharmony_sys' for row in manifest['sources']):
         from perfsage.trace_streamer import identity
         preparation['trace_streamer_identity']=identity(manifest['config'].get('trace_streamer'))
-    return dict(schema='native-analysis-unit-request/1', unit_identity=unit_id,
+    request=dict(schema='native-analysis-unit-request/1', unit_identity=unit_id,
                 analysis_fingerprint=fingerprint, attempt=uuid4().hex, kind=kind,
                 manifest=manifest, rows=list(rows), budget_receipt={},
                 continuation=continuation or {}, implementation=implementation, input_assets=[],
                 preparation_identity=preparation)
+    if output_profile is not None:request['output_profile']=output_profile
+    return request
 
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
@@ -275,7 +277,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     return references
 
 
-def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None,streamed=False):
+def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None,streamed=False,output_profile=None):
     from ..memory_observation import MemoryObservation
     memory=MemoryObservation('native_reduce',manifest['run_id'])
     memory.mark('before_reduce')
@@ -285,6 +287,7 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     request=dict(schema='native-analysis-unit-reduce/1', receipts=references, execution_slots=slots,
                  frozen_input=dict(manifest=manifest, kind=kind, analysis_fingerprint=fingerprint,
                                    implementation=implementation, excluded_sources=list(excluded)))
+    if output_profile is not None:request['frozen_input']['output_profile']=output_profile
     if workspace is not None:request['reduction_workspace']=str(Path(workspace).resolve())
     if extra:request['frozen_input'].update(extra)
     if history_summary is not None:request['frozen_input']['history_summary_input']=history_summary
@@ -387,7 +390,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                 for source in admitted:
                     part=dict(manifest,sources=[source],metrics=batch_metrics(metric_records,[source],index=metric_index))
                     identity=stable_id('fragment-inventory',[fingerprint,source['source_id']])
-                    request=_request(part,identity,fingerprint,implementation)
+                    request=_request(part,identity,fingerprint,implementation,output_profile='report')
                     request['planning_mode']='fragment_inventory'
                     inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
                 catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
@@ -412,7 +415,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                 part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(metric_records, batch['sources'], index=metric_index),
                           selected_history=history,**marker_history)
                 if fragment_plan is not None:part['fragment_plan']=fragment_plan
-                request=_request(part, unit_id, fingerprint, implementation)
+                request=_request(part, unit_id, fingerprint, implementation,output_profile='report')
                 # Global categories consume the completed local causes before
                 # the final explanation pass. Keep this native projection until
                 # that consumer can be deferred with the producer.
@@ -450,7 +453,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,selected_history=history,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=_reduce(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,streamed=True,
+                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,streamed=True,output_profile='report',
                        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
         try:
             result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
@@ -498,7 +501,7 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
 
         cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers,workspace=context.run,
 
-        extra=dict(receipt_lineage=lineage),streamed=True,
+        extra=dict(receipt_lineage=lineage),streamed=True,output_profile='report',
         **({'history_summary':history_input['history_summary_input']} if history_input else {}))
 
     try:

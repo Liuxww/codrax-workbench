@@ -14,6 +14,26 @@
 Python 调度职责未迁入 C++，不改变原生 ABI、根因、预算收据或检查点格式。
 验证、部署和回退见 `../runtime-cutoff-removal-20261027.md`。
 
+## 2026-10-27 Trace 交付产物与摘要读取
+
+Trace 原生单元请求及 reduce 的 `frozen_input` 增加可选 `output_profile`：
+省略或 `complete` 保持完整原生输出；`report` 用于现有 Trace 报告编排，
+不生成报告未消费的 `native_optimization_proposals`、`native_optimization_audit`
+和 `native_optimization_portfolio`。这是有意收窄派生产物，不改变首因、补充解释、
+分类、统计、原始证据、continuation 或查询／恢复资产。未知值和类型拒绝；
+单元请求只允许 Trace 使用。该字段进入既有请求身份，不能跨产物请求复用检查点。
+Python 只声明消费者，取证和决策继续由 C++ 执行；不新增公开配置或静默回退。
+
+`FindingRowReader.read_fields(ordinal, paths)` 与完整 `read` 共享顺序、缺失／null、
+父容器与取消语义，返回独立的选定字段值。私有行存储复用已验证 JSON 结构索引，
+缓存字段跨度而不缓存完整调查树；稀疏 set/erase 更新在投影前生效，未知字段和
+完整读取保持不变。账本、外部工具摘要、应用资源与正常帧参考统计使用窄字段视图。
+不改变工作单元、半开区间、查询预算、缓存版本或 C ABI。
+
+不自动启用 `defer_frame_explanations`：单元解释参与既有全局分类，仍须保留。
+验证须包含完整与报告产物的业务／报告对照、原生路径和取消／恢复，以及同输入、
+同配置、同预算的速度与 USS 峰值；任一性能退化不能认定交付通过。
+
 ## 2026-10-26 撤回报告根因数量一致性改动
 
 按用户要求撤回 `be8ca665` 尚存的报告投影行为。总览沿用既有首条结论统计，

@@ -1,8 +1,18 @@
 #pragma once
 #include "analysis_unit_contract.h"
 #include "unit_finding_rows.h"
+#include <stdexcept>
 
 namespace perfsage::unit {
+// Runtime consumers declare products; legacy/direct callers retain complete
+// output. This controls advice production, never evidence/root decisions.
+inline bool optimization_output_requested(const Value& request){
+    const auto& value=request.at("output_profile");if(value.null())return true;
+    const auto* profile=std::get_if<std::string>(&value.data);
+    if(!profile||(*profile!="report"&&*profile!="complete"))
+        throw std::invalid_argument("invalid native output profile");
+    return *profile=="complete";
+}
 // Original metric eligibility and ledgers, computed from the complete ordered
 // population. The reducer calls the same implementation after combining units.
 Value metric_comparison_contract(const Value& metrics,const Value& context,bool has_baseline);
@@ -19,7 +29,7 @@ void project_business_result(Value& analysis,const Value& manifest,const Finding
 // reruns Python cause decisions. Invoke again over the complete reduced cohort.
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&);
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&,
-    std::string_view workspace);
+    std::string_view workspace,bool optimization_advice=true);
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&,
-    std::string_view workspace,FindingRowEditor& findings);
+    std::string_view workspace,FindingRowEditor& findings,bool optimization_advice=true);
 }

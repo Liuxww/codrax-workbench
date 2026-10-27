@@ -6455,8 +6455,8 @@ static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,cons
         if(std::holds_alternative<facts::Object>(manifest.data)) {
             if(finding_rows&&std::holds_alternative<facts::Array>(result.at("findings").data)) {
                 result["findings"]=facts::Array{}; // Discard computation-only grouping projections.
-                project_native_frame_explanations(result,manifest,control,workspace,*finding_rows);
-            } else project_native_frame_explanations(result,manifest,control,workspace);
+                project_native_frame_explanations(result,manifest,control,workspace,*finding_rows,optimization_output_requested(frozen_input));
+            } else project_native_frame_explanations(result,manifest,control,workspace,optimization_output_requested(frozen_input));
         }
     }
     // No global unit identity or new aggregate contract is minted here. UIRT
