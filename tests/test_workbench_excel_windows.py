@@ -149,8 +149,9 @@ def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypa
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('platform,expected',[('guest','music_DH'),('harmony','music')])
-def test_excel_platform_filter_precedes_trace_acquisition(tmp_path,monkeypatch,platform,expected):
+@pytest.mark.parametrize('kind',['fence-gap','startup'])
+@pytest.mark.parametrize('platform,expected',[('guest',['music','music_DH']),('harmony',['music'])])
+def test_excel_platform_filter_precedes_trace_acquisition(tmp_path,monkeypatch,platform,expected,kind):
     from perfsage.workbench import trace_links
     from perfsage.vnext import window_inputs
     path=tmp_path/'cases.xlsx'
@@ -177,19 +178,19 @@ def test_excel_platform_filter_precedes_trace_acquisition(tmp_path,monkeypatch,p
     monkeypatch.setattr(window_inputs,'acquire_traces',acquire)
     monkeypatch.setattr(worker.tasks,'submit_window_task',lambda *args,**kwargs:submitted.extend(args[2]))
     job=dict(id='synthetic',attempt=1,engine_request_id='request',projection='{}')
-    request=dict(configuration={},kind='startup',frame_platform=platform,dataset_ids=[])
+    request=dict(configuration={},kind=kind,frame_platform=platform,dataset_ids=[])
     # The acquisition path reads limits from datasets; supply one only there.
     class Query:
         def fetchone(self):return ['{}']
     Database.execute=lambda *args:Query()
     request['dataset_ids']=['dataset']
     worker.submit_analysis(Store(),job,request)
-    assert [row['test_case_name'] for row in acquired]==[expected]
-    assert [row['test_case_name'] for row in submitted]==[expected]
+    assert [row['test_case_name'] for row in acquired]==expected
+    assert [row['test_case_name'] for row in submitted]==expected
 
 
 @pytest.mark.parametrize('kind', ['fence-gap', 'startup'])
-@pytest.mark.parametrize('platform,case', [('guest', 'music'), ('harmony', 'music_DH')])
+@pytest.mark.parametrize('platform,case', [('harmony', 'music_DH')])
 def test_all_excel_windows_filtered_is_failed_with_actionable_error(service, tmp_path, monkeypatch, kind, platform, case):
     from perfsage.workbench.inputs import UploadSink
     from perfsage.vnext import window_inputs

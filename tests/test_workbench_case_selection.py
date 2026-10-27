@@ -39,7 +39,8 @@ def test_invalid_multi_selection(selection):
 @pytest.mark.parametrize('platform,expected', [('guest',{'music_DH'}),('harmony',{'music'}),
     ('aosp',{'music','music_DH'})])
 @pytest.mark.parametrize('explicit', [False,True])
-def test_platform_case_filter_at_submission(environment,monkeypatch,platform,expected,explicit):
+@pytest.mark.parametrize('excel', [False,True])
+def test_platform_case_filter_at_submission(environment,monkeypatch,platform,expected,explicit,excel):
     from perfsage.workbench.inputs import prepare_dataset
     from perfsage.workbench import prepared_metadata
     from perfsage.vnext.configuration import load_configuration
@@ -53,6 +54,17 @@ def test_platform_case_filter_at_submission(environment,monkeypatch,platform,exp
     with store.db(write=True) as db:
         db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) VALUES('synthetic','project','user','analysis','platform','digest','{}','running',1,0,0)")
     request=dict(dataset_ids=[dataset],frame_platform=platform,configuration=load_configuration())
+    if excel:
+        from perfsage.workbench.inputs import UploadSink
+        from test_workbench_excel_windows import filled_template
+        book=root/'windows.xlsx'
+        filled_template(book,[[entry['path'],'demo',1000,1020,
+                              Path(entry['path']).parent.parent.name.rsplit('_',1)[0],'play']
+                             for entry in manifest['entries']])
+        upload=UploadSink(store,'project','user','windows.xlsx',kind='windows')
+        upload.write(book.read_bytes());sheet=upload.finish()
+        prepare_dataset(store,sheet['id'],workers=1)
+        request['dataset_ids'].append(sheet['id'])
     if explicit:request['test_case_names']=['music','music_DH']
     monkeypatch.setattr(prepared_metadata,'for_analysis',lambda *args:dict(scopes=[
         dict(test_case_name=name,side='target') for name in ('music','music_DH')]))
@@ -62,16 +74,21 @@ def test_platform_case_filter_at_submission(environment,monkeypatch,platform,exp
         return {}
     for name in ('submit_trace_task','submit_startup_task','submit_window_task'):
         monkeypatch.setattr(worker.tasks,name,submit)
-    for kind in ('trace','startup','fence-gap'):
+    for kind in (('startup','fence-gap') if excel else ('trace','startup','fence-gap')):
         windows=[dict(asset_id=entry['asset_id'],start_ms=1000,end_ms=1020,application_name='demo')
                  for entry in manifest['entries']]
-        worker.submit_analysis(store,job,dict(request,kind=kind,**({'windows':windows} if kind=='fence-gap' else {})))
+        worker.submit_analysis(store,job,dict(request,kind=kind,**({'windows':windows} if kind=='fence-gap' and not excel else {})))
         paths=[row['trace'] if isinstance(row,dict) else row for row in captured[-1][0]]
-        assert {Path(path).parent.parent.name.rsplit('_',1)[0] for path in paths}==expected
-        assert {scope['test_case_name'] for scope in captured[-1][1]}==expected
+        allowed={'music','music_DH'} if excel and kind!='trace' and platform=='guest' else expected
+        assert {Path(path).parent.parent.name.rsplit('_',1)[0] for path in paths}==allowed
+        assert {scope['test_case_name'] for scope in captured[-1][1]}==allowed
     assert choices({},manifest)==['music','music_DH']
     assert len(manifest['entries'])==2
-    if platform!='aosp':
+    if excel and platform=='guest' and explicit:
+        worker.submit_analysis(store,job,dict(request,kind='startup',test_case_names=['music']))
+        assert [row['test_case_name'] for row in captured[-1][0]]==['music']
+        assert [scope['test_case_name'] for scope in captured[-1][1]]==['music']
+    if platform!='aosp' and not excel:
         excluded=next(iter({'music','music_DH'}-expected))
         empty=dict(request,test_case_names=[excluded],kind='trace')
         assert worker.submit_analysis(store,job,empty)==dict(status='completed',run_id=None)

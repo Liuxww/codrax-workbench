@@ -124,8 +124,12 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
     cases=selected_cases(request)
     entries=[];dataset_ids=[]
     with store.db() as db:
-        for dataset_id in request['dataset_ids']:
-            row=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,job['project_id'])).fetchone()
+        datasets=[(dataset_id,db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',
+                  (dataset_id,job['project_id'])).fetchone()) for dataset_id in request['dataset_ids']]
+        excel_windows=request.get('kind','trace')!='trace' and any(
+            entry.get('kind')=='windows' for _,row in datasets if row
+            for entry in json.loads(row['manifest'] or '{}').get('entries',[]))
+        for dataset_id,row in datasets:
             if auxiliary_only and row:
                 frozen=json.loads(row['request'])
                 if frozen.get('version_groups'):
@@ -137,17 +141,17 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
             if not manifest.get('complete') or not manifest.get('entries'):raise ValueError('dataset_not_ready')
             selected=[dict(entry) for entry in manifest['entries']]
             from .case_selection import platform_allows_case,entry_case,asset_cases
-            if cases:
+            if cases and (not excel_windows or any(entry['kind']=='trace' for entry in selected)):
                 from .case_selection import select_entries
                 sides={request.get('dataset_roles',{}).get(dataset_id,entry.get('side'))
                        for entry in selected if entry['kind']=='trace'} or {None}
-                required=[name for name in cases if any(platform_allows_case(request,name,side) for side in sides)]
+                required=[name for name in cases if any(platform_allows_case(request,name,side,excel_windows=excel_windows) for side in sides)]
                 selected=(select_entries(selected,json.loads(row['request']),required) if required else
                           [entry for entry in selected if entry['kind']!='trace'])
             assets=asset_cases(json.loads(row['request']))
             selected=[entry for entry in selected if entry['kind']!='trace' or
                       platform_allows_case(request,entry_case(entry,assets),
-                          request.get('dataset_roles',{}).get(dataset_id,entry.get('side')))]
+                          request.get('dataset_roles',{}).get(dataset_id,entry.get('side')),excel_windows=excel_windows)]
             entries.extend(selected);dataset_ids.extend([dataset_id]*len(selected))
     # Recheck content and authorization immediately before task submission.
     from .inputs import validate_manifest_entry
@@ -201,6 +205,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     workspace=execution_workspace(store,job)
     entries=(frozen_inputs(store,job,request,auxiliary_only=True) if planned_sources is not None
              else frozen_inputs(store,job,request))
+    excel_windows=request.get('kind','trace')!='trace' and any(entry.get('kind')=='windows' for entry in entries)
     if has_platform_case_filter(request) and ((planned_sources is not None and not planned_sources) or
         (planned_sources is None and not any(entry.get('kind') in ('trace','metrics','windows') for entry in entries))):
         return dict(status='completed',run_id=None)
@@ -255,10 +260,10 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if prepared is not None:
         from .case_selection import platform_allows_case
         prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if
-            platform_allows_case(request,scope.get('test_case_name'),scope.get('side'))])
+            platform_allows_case(request,scope.get('test_case_name'),scope.get('side'),excel_windows=excel_windows)])
         if 'coverage' in prepared:
             prepared['coverage']=[row for row in prepared['coverage'] if
-                platform_allows_case(request,row.get('test_case_name'),row.get('side'))]
+                platform_allows_case(request,row.get('test_case_name'),row.get('side'),excel_windows=excel_windows)]
     if prepared is not None:config['prepared_local_tools']=prepared
     from ..vnext.io_converter import prepared_directory_config
     config['io_conversion']=prepared_directory_config(config.get('io_conversion'),contexts.values(),enable=True)
@@ -342,8 +347,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     for window in declared:
         row=dict(window);asset=row.pop('asset_id',None)
         from .case_selection import platform_allows_case,has_platform_case_filter
-        if (cases or has_platform_case_filter(request)) and asset not in by_id:continue
-        if not platform_allows_case(request,row.get('test_case_name'),by_id.get(asset,{}).get('side')):continue
+        if (cases or has_platform_case_filter(request,excel_windows=excel_windows)) and asset not in by_id:continue
+        if not platform_allows_case(request,row.get('test_case_name'),by_id.get(asset,{}).get('side'),excel_windows=excel_windows):continue
         if asset not in by_id:raise ValueError('window_asset_unavailable')
         row['trace']=by_id[asset]['path'];row['side']=by_id[asset]['side'];rows.append(row)
     if not declared:
@@ -358,13 +363,13 @@ def submit_analysis(store,job,request,*,planned_sources=None):
                 from .case_selection import platform_allows_case
                 from ..vnext.case_identity import from_trace_path
                 identity=from_trace_path(window['trace']) or {}
-                if not platform_allows_case(request,window.get('test_case_name') or identity.get('test_case_name'),entry.get('side')):continue
+                if not platform_allows_case(request,window.get('test_case_name') or identity.get('test_case_name'),entry.get('side'),excel_windows=excel_windows):continue
                 reference=str(window['trace']).replace('\\','/')
                 matches=[trace for trace in traces if reference in
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
                 if len(matches)>1:raise ValueError('window_reference_ambiguous_or_unregistered')
                 if matches:
-                    if not platform_allows_case(request,window.get('test_case_name') or identity.get('test_case_name'),matches[0]['side']):continue
+                    if not platform_allows_case(request,window.get('test_case_name') or identity.get('test_case_name'),matches[0]['side'],excel_windows=excel_windows):continue
                     rows.append(dict(window,trace=matches[0]['path'],side=matches[0]['side']))
                 else:
                     if cases:continue
@@ -393,7 +398,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
                 raise WorkbenchError('window_trace_not_found') from None
             for index,row in zip(unresolved,acquired):
                 rows[index]=dict({key:value for key,value in row.items() if key not in ('download_cache_hit','local_trace')},trace=row['local_trace'])
-    if not rows and has_platform_case_filter(request):
+    if not rows and has_platform_case_filter(request,excel_windows=excel_windows):
         raise WorkbenchError('window_selection_empty',409,
             message='时间窗经平台和用例筛选后为空，请检查所选平台与 Excel 用例名；安卓普通应用仅保留名称含 _DH 的用例，鸿蒙应用排除这些用例。')
     return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
