@@ -35,14 +35,11 @@ perfsage = ["knowledge/*.json", "evolution/contracts/*.json", "vnext/default_con
 "share/perfsage/docs" = ["docs/workbench-reservations.md", "docs/workbench-statistics.md", "docs/workbench-result-archives.md", "docs/codrax-console-user-guide.md", "docs/workbench-common-commands.md", "docs/codrax-public-overview.md"]
 templates = ["templates/report.html"]
 "templates/pages" = [
-  "templates/pages/application.html",
   "templates/pages/frame.html",
   "templates/pages/operation.html",
   "templates/pages/overview.html",
-  "templates/pages/root_cause.html",
   "templates/pages/test_case.html",
 ]
-"templates/partials" = ["templates/partials/root_measurements.html", "templates/partials/root_saved_evidence.html"]
 static = [
   "static/frame_timeline.js",
   "static/frame_trace_evidence.js",
@@ -50,7 +47,6 @@ static = [
   "static/report.css",
   "static/scope_comparison.css",
   "static/report.js",
-  "static/root_cause_evidence.js",
   "static/resource_tables.js",
   "static/startup_navigation.js",
 ]

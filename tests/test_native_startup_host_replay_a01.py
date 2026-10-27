@@ -102,8 +102,8 @@ def test_more_than_8192_unique_legal_embedded_units_are_not_a_main_unit_limit():
     result=native_unit.reduce(dict(schema='native-analysis-unit-reduce/1',receipts=refs,
         frozen_input=dict(kind='startup',analysis_fingerprint='a01-replay')))
     assert result['unit_count']==8193
-    assert result['analysis_depth_summary']['complete'] is False
-    assert result['analysis_depth_summary']['counts'] is None
+    assert 'analysis_depth_summary' not in result
+    assert 'work_evidence_summary' not in result
 
 
 def test_cancelled_replay_does_not_publish_a_partial_global_result(tmp_path):

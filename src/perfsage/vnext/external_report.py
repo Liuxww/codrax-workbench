@@ -33,23 +33,16 @@ def project_report(path,*,frame_rows=None):
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
     # function trees are loaded only for the active pair. The population keeps
     # only compact saved per-function measurements for resource tables.
-    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns','unknown_ns','functions'))):
+    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns','unknown_ns'))):
         facts=row.get('result') or {}
         small={key:facts[key] for key in ('status','process_name','thread_name','states_ns','unknown_ns') if key in facts}
-        if facts.get('unknown_ns')==0:
-            small['functions']=[{key:fn[key] for key in ('name','exclusive_running_ns','measurement_complete') if key in fn}
-                                for fn in facts.get('functions') or []]
         from .report_io_projection import project_io_files
         summary={key:value for key,value in row.items() if key!='native_optimization_proposals'}
         summaries.append(project_io_files(dict(summary,result=small,scope=display['display_scopes'][position]),row))
     result['findings']=summaries
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
-    with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames,JsonRows(directory=Path(path).parent) as work_rows,JsonRows(directory=Path(path).parent) as bound_work_rows:
+    with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames:
         def project(findings,by_id,members,profile,unmatched,history):
-            from .root_cause_report import frame_evidence_summary, MAX_SAMPLE_DETAILS
-            # Separate display view: adding status/impact to the established
-            # summary changes older overview consumers. Keep that view intact.
-            result['_report_frame_evidence'] = []
             batch=[]
             def flush():
                 audit={};mechanisms={}
@@ -102,12 +95,8 @@ def project_report(path,*,frame_rows=None):
                         for tid,_ in refs:cached.setdefault(tid,display_thread_name(None,tid))
                 resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False)
                 frames.append_row(item)
-                if len(result['_report_frame_evidence']) < MAX_SAMPLE_DETAILS:
-                    result['_report_frame_evidence'].append(frame_evidence_summary(item))
             return frames
         data=adapt(result,frame_projector=project)
-        from .saved_report_inputs import enrich_measurements
-        enrich_measurements(data,result,work_rows,bound_work_rows)
         yield data,result
 
 

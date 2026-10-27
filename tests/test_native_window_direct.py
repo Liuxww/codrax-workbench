@@ -85,8 +85,8 @@ def test_native_verdict_text_uses_ms_without_changing_numeric_ns(tmp_path,extra_
 def assert_independent(analysis):
     assert not any(field in analysis for field in POPULATION_FIELDS)
     assert analysis.get('comparison_contract',{})=={}
-    assert 'analysis_depth_summary' in analysis
-    assert 'work_evidence_summary' in analysis
+    assert 'analysis_depth_summary' not in analysis
+    assert 'work_evidence_summary' not in analysis
 
 
 @pytest.mark.parametrize('catalog,baseline',[(False,False),(True,False),(False,True),(True,True)])

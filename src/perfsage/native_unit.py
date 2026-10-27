@@ -397,10 +397,3 @@ def tools(request, *, cancelled=lambda: False):
     if request.get('schema')!='native-analysis-tools-request/1':
         raise NativeUnitRejected('invalid native tool request schema')
     return _invoke(request, 'perfsage_execute_analysis_unit', cancelled)
-
-
-def report_versions(request, *, cancelled=lambda: False):
-    """Read-only native categories over saved findings, without Trace queries."""
-    if request.get('schema')!='native-report-version-comparison/1':
-        raise NativeUnitRejected('invalid saved report comparison schema')
-    return _invoke(request,'perfsage_execute_analysis_unit',cancelled)

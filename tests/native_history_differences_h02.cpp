@@ -1,5 +1,5 @@
 #include "unit_history_differences.h"
-#include "unit_work_evidence_budget.h"
+#include "unit_optional_evidence.h"
 #include "unit_json.h"
 #include <cassert>
 #include <iostream>
@@ -127,17 +127,7 @@ int main() {
         assert(row.at("absolute_difference").null()&&row.at("relative_difference").null());
         assert(row.at("status").text()=="incomplete_comparison_coordinates");++groups;
     }
-    {
-        std::vector<WorkEvidenceSummaryRef> references;references.reserve(4);
-        EvidenceMemoryReservation own;
-        const auto out=reduce_work_evidence(references,V::object(),{},
-            {8*1024*1024,256*1024},&own);
-        assert(std::get<O>(out.data).empty());
-        assert(references.capacity()>=4); // Caller storage remains live here.
-        assert(own.derived_bytes==16384+references.capacity()*sizeof(WorkEvidenceSummaryRef));
-        assert(own.string_bytes==4096); // {} never grants the caller another budget.
-        ++groups;
-    }
+
     {
         struct Case {I baseline,target,delta;const char* change;};
         constexpr I exact=I{1}<<53,maximum=(std::numeric_limits<I>::max)();
@@ -211,15 +201,7 @@ int main() {
         assert(row.at("relative_difference").null());
         assert(row.at("measurement_change").text()=="increased");++groups;
     }
-    {
-        std::vector<WorkEvidenceSummaryRef> references;references.reserve(4);
-        EvidenceMemoryReservation own;
-        const auto before=reduce_work_evidence(references,V::object(),{},{});
-        const auto after=reduce_work_evidence(references,V::object(),{}, {},&own);
-        assert(before.json()==after.json());
-        assert(own.derived_bytes>=16384+references.capacity()*sizeof(WorkEvidenceSummaryRef));
-        ++groups;
-    }
+
     std::cout<<"{\"schema\":\"a04-h02-typed-boundaries/1\",\"groups\":"<<groups
         <<",\"all_passed\":true,\"assertions_active\":true}"<<std::endl;
 }

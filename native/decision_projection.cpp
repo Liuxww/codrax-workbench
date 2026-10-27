@@ -9,36 +9,6 @@
 #include <vector>
 #include <string>
 
-// Compact saved-sample statistics. Rows: metric group, side (0/1), value.
-// Empty populations stay NaN; no missing sample is replaced with zero.
-PERFSAGE_KERNEL int perfsage_resource_sample_medians(const double* rows, size_t n,
-    size_t groups, double* output) try {
-    if ((!rows && n) || (!output && groups)) return 2;
-    std::vector<std::array<std::vector<double>,2>> values(groups);
-    for (size_t i=0;i<n;++i) {
-        const auto* row=rows+i*3;
-        if (!std::isfinite(row[0]) || row[0]<0 || std::floor(row[0])!=row[0] ||
-            row[0]>=static_cast<double>(groups) || (row[1]!=0 && row[1]!=1) ||
-            !std::isfinite(row[2])) return 2;
-        values[static_cast<size_t>(row[0])][static_cast<size_t>(row[1])].push_back(row[2]);
-    }
-    for (size_t group=0;group<groups;++group) {
-        for (size_t side=0;side<2;++side) {
-            auto& samples=values[group][side];
-            output[group*5+3+side]=static_cast<double>(samples.size());
-            double value=std::numeric_limits<double>::quiet_NaN();
-            if (!samples.empty()) {
-                auto middle=samples.begin()+static_cast<std::ptrdiff_t>(samples.size()/2);
-                std::nth_element(samples.begin(),middle,samples.end());value=*middle;
-                if (samples.size()%2==0) value=*std::max_element(samples.begin(),middle)/2.0+value/2.0;
-            }
-            output[group*5+side]=value;
-        }
-        output[group*5+2]=output[group*5]-output[group*5+1];
-    }
-    return 0;
-} catch (...) {return 4;}
-
 
 namespace {
 bool unresolved_conclusion_title(const std::string& title) {

@@ -4,8 +4,8 @@ const context={REPORT_DATA:{root_cause_evidence:{cases:[{id:'other',title:'目�
   esc:String,causeTitle:String,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',compactCauseEvidence:()=>''};
 vm.createContext(context);
 for(const name of ['analysisResultList','targetFrameAnalysis','getFrameRootCauses']){
-  const start=source.indexOf(`  function ${name}(`),end=source.indexOf('\n  function ',start+1);
-  vm.runInContext(source.slice(start,end<0?undefined:end),context);
+  const start=source.indexOf(`  function ${name}(`),end=source.indexOf('\n  }',start)+4;
+  vm.runInContext(source.slice(start,end),context);
 }
 const rows=Array.from({length:9},(_,index)=>({root_cause:`帧内根因${index}`,evidence:'原证据'}));
 const item={frame_key:'frame',target:{analysis_results:rows}};

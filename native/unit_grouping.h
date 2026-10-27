@@ -20,9 +20,4 @@ void project_business_groups(facts::Value& analysis,const facts::Value& config);
 // stay in the finding store; features are computed by the same full-row rule.
 facts::Value business_finding_projection(const facts::Value& finding);
 void project_business_groups_projected(facts::Value& analysis,const facts::Value& config,const FindingRowReader&);
-// Same cause builder, explicit saved window membership/count domain only.
-std::string window_scope_identity(const facts::Value& saved_scope_identity);
-void project_window_categories(facts::Value& analysis);
-// Read-only comparison of saved admitted causes; reuses the category builder.
-facts::Value project_version_categories(const facts::Value& request);
 }

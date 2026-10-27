@@ -796,10 +796,10 @@
         "borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch",
         "measure_competitors(scopes, resources): ResourceMeasurementBatch",
         "Runnable contention: reuse runnable_observations; supplement truncated witnesses or CPUs recovered from adjacent Running->Runnable switches only above explanation minimum; 64 episodes / 256 candidate threads / 256 marks; same-last-CPU overlap, not causal responsibility",
-        "project_root_cause_categories(final supported causes): narrow cause refs; source+observation union and per-app counts; original groups retained",
         "shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8",
         "cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved",
-        "project_window_categories + window_scope_identity: same cause builder, source-window union; version-tagged finite-number canonical identity"
+        "project_window_categories + window_scope_identity: same cause builder, source-window union; version-tagged finite-number canonical identity",
+        "core grouping/validation/overview only; no app resource lenses or page cause directory"
       ]
     },
     "AnalysisBatch": {
@@ -1231,8 +1231,6 @@
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
         "saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
         "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
-        "application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first",
-        "application saved measurements: complete result.functions exclusive Running retained in compact report summaries; shared saved_io_objects for nested/merged/blocker IO; wait_detail.caller labels; opaque file identity survives redaction; no Trace queries or kernel recomputation",
         "render(view): ArtifactRef",
         "overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged",
         "bind native calculations to frozen input rows; restore order including failed rows",
@@ -1252,11 +1250,11 @@
         "raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range",
         "application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation",
         "window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count",
-        "native root category cards: exact source/observation/cause_ref/path join; cause-bound samples; native counts preserved; no canonicalization",
         "paused advice: ordinary/operation/Fence/startup omit proposals, readiness and action projections; preserve original analysis, cause order, statistics, expandable evidence and source references",
         "reconciliation.build_reconciliation: explicit saved-result D4 export; publication/render/resume never require it; preserve analysis bytes and existing optional exports",
         "Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation",
-        "Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only"
+        "Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only",
+        "overview/frame pages only; no app/root/SCE producers, cross-page sample copies or measurement-asset rereads; standalone startup report preserved"
       ]
     },
     "PreparedReportFrames": {
@@ -1529,10 +1527,9 @@
         "optional analysis.opportunity_validation: opportunity-validation/1 [O05-R3 approved design; integration pending; absent=not_recorded; no durable budget grant]",
         "WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]",
         "root_cause_display / blocked_subject: native names with original call refs; raw facts retained",
-        "root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies",
-        "Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained",
         "ABI-1 buffered and legacy stream publication: INT_MAX encoded bytes; shared Value JSON codec; cancellation/too_large before owner release",
-        "stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot"
+        "stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot",
+        "retired page fields absent from units/checkpoints/reduction; per-frame first root, operation binding and startup contracts preserved"
       ]
     },
     "NativeFrameWorkFacts": {
@@ -1684,7 +1681,7 @@
         "size_t derived_bytes = 0",
         "size_t string_bytes = 0",
         "FrameMatchPlan.audit_reservation -> ComparisonPlan.audit_reservation (exact6c mature subset independently accepted)",
-        "WorkIdentityView.prior_reservation; reduce_work_evidence fourth argument (exact6c mature subset independently accepted)",
+        "completed optional evidence reservation: live M02/M03 + startup + frame render only; no U02 page summary/ref-table allocation grant",
         "WAIT-HOST-R2 design: actual completed prior + trusted unit/reduce owner; outputslot/program flag is not quota; original shared limit/priority preserved"
       ]
     },

@@ -503,4 +503,23 @@ facts::Value read_verified_receipt(const facts::Value& reference,const ControlVi
 facts::Value parse_verified_checkpoint(std::string_view input,const ControlView& control){
     return restore_checkpoint(Parser(input,&control).parse(),&control);
 }
+Value copy_without_unit_render_metadata(const Value& input) {
+    if(const auto* fields=std::get_if<facts::Object>(&input.data)) {
+        facts::Object out;
+        for(const auto& field:*fields) {
+            if(field.first=="render_ui_rt_evidence"||field.first=="render_wait_chain"||
+               field.first=="root_cause_categories"||field.first=="application_resource_lenses"||
+               field.first=="analysis_depth_summary"||field.first=="work_evidence_summary")continue;
+            out.emplace(field.first,copy_without_unit_render_metadata(field.second));
+        }
+        return out;
+    }
+    if(const auto* rows=std::get_if<facts::Array>(&input.data)) {
+        facts::Array out;out.reserve(rows->size());
+        for(const auto& row:*rows)out.push_back(copy_without_unit_render_metadata(row));
+        return out;
+    }
+    return input;
+}
+
 }

@@ -41,77 +41,7 @@ bool equal(const Value& actual,const Value& expected) {
     }
     return actual.json()==expected.json();
 }
-Value window_finding(const std::string& source,const std::string& obs) {
-    Value cause=Object{{"id","saved-load"},{"signature_key",Array{"function_load","SavedWork"}},
-        {"mechanism","function_load"},{"status","supported"},{"function","SavedWork"},
-        {"impact_duration_ns",100},{"investigation_detail",Object{{"intervals",Array{Object{{"start_ns",10},{"end_ns",110}}}}}}};
-    return Object{{"source_id",source},{"observation_id",obs},{"side","target"},{"thread_id",7},
-        {"scope",Object{{"application","saved-app"}}},{"scope_identity",Object{{"id",source+obs},{"observation",Object{{"window",Object{{"start_ms",1.5},{"end_ms",2.5}}}}}}},
-        {"primary_conclusion",cause},{"hypotheses",Array{cause}}, {"count",1}};
-}
-Value window_packet(std::int64_t row,const std::string& source,Array details,const char* admission="selected_long_frame") {
-    Array observations,refs;
-    for(std::size_t n=0;n<details.size();++n) {
-        const auto& detail=details[n];
-        observations.emplace_back(Object{{"source_id",source},{"observation_id",detail.at("observation_id")},
-            {"scope_identity",detail.at("scope_identity")}});
-        Value ref=Object{{"source_id",source},{"observation_id",detail.at("observation_id")},
-            {"scope_identity_id",perfsage::unit::grouping::window_scope_identity(detail.at("scope_identity"))},
-            {"detail_index",999},{"admission",admission}}; // Final merge must rebase this local index.
-        if(std::string(admission)=="supported_gap_primary")ref["cause_ref"]=Object{
-            {"field","hypotheses"},{"index",0},{"id","saved-load"},
-            {"signature_key",Array{"function_load","SavedWork"}}};
-        refs.push_back(std::move(ref));
-    }
-    return Object{{"window",Object{{"row",row},{"application_name","saved-app"},{"start_ms",1.0},{"end_ms",2.5}}},
-        {"raw_trace_window",Object{{"source_id",source}}},{"details",std::move(details)},
-        {"observations",std::move(observations)},{"category_scope_refs",std::move(refs)}};
-}
-void window_category_cases() {
-    const auto first=window_finding("A","obs1"),second=window_finding("A","obs2");
-    const Value old_groups=Array{Object{{"id","original"},{"affected_metric_count",99}}};
-    Value result=Object{{"window_calculations",Array{window_packet(2,"A",Array{first,second})}},
-        {"groups",old_groups},{"scope_findings",Array{first,second}}};
-    perfsage::unit::grouping::project_window_categories(result);
-    const auto& one=result.at("root_cause_categories").at("categories").items();
-    assert(one.size()==1&&one[0].at("observation_count").integer()==1&&one[0].at("members").items().size()==2);
-    assert(one[0].at("count_basis").text()=="target_source_window_id_union_not_scope_count");
-    assert(one[0].at("contribution_union_ns").integer()==100);
-    assert(one[0].at("members").items()[0].at("finding_ref").at("index").integer()==0);
-    assert(equal(result.at("groups"),old_groups)&&equal(result.at("scope_findings"),Array{first,second}));
-    Value multiple=Object{{"window_calculations",Array{window_packet(2,"A",Array{first}),window_packet(3,"A",Array{first})}}};
-    perfsage::unit::grouping::project_window_categories(multiple);
-    const auto& two=multiple.at("root_cause_categories").at("categories").items();
-    assert(two.size()==1&&two[0].at("observation_count").integer()==2);
-    assert(two[0].at("contribution_union_ns").integer()==100); // Overlapping saved work is not doubled.
-    Value sources=Object{{"window_calculations",Array{window_packet(2,"A",Array{first}),window_packet(2,"B",Array{window_finding("B","obs1")})}}};
-    perfsage::unit::grouping::project_window_categories(sources);
-    const auto& source_windows=sources.at("window_calculations").items();
-    assert(source_windows[0].at("window_id").text()!=source_windows[1].at("window_id").text());
-    assert(sources.at("root_cause_categories").at("categories").items()[0].at("source_count").integer()==2);
-    auto missing_identity=window_packet(2,"A",Array{first});
-    missing_identity["observations"]=Array{};
-    Value invalid=Object{{"window_calculations",Array{missing_identity}}};
-    perfsage::unit::grouping::project_window_categories(invalid);
-    assert(invalid.at("root_cause_categories").at("categories").items().empty());
-    auto with_secondary=first;
-    std::get<Array>(with_secondary["hypotheses"].data).push_back(Object{{"id","unrelated"},{"mechanism","function_load"},
-        {"status","supported"},{"function","OtherWork"},{"signature_key",Array{"function_load","OtherWork"}}});
-    Value gap=Object{{"window_calculations",Array{window_packet(2,"A",Array{with_secondary},"supported_gap_primary")}}};
-    perfsage::unit::grouping::project_window_categories(gap);
-    assert(gap.at("root_cause_categories").at("categories").items().size()==1);
-    auto empty=window_packet(4,"A",{});
-    empty["native_window_conclusion"]=Object{{"code","saved_observation"},{"status","supported"},{"causal_claim",false}};
-    Value zero=Object{{"window_calculations",Array{empty}}};
-    perfsage::unit::grouping::project_window_categories(zero);
-    assert(zero.at("root_cause_categories").at("categories").items().empty());
-    const auto& outcomes=zero.at("root_cause_categories").at("unclassified_window_refs").items();
-    assert(outcomes.size()==1&&outcomes[0].at("conclusion_ref").at("field").text()=="native_window_conclusion");
-    assert(std::get<bool>(outcomes[0].at("causal_claim").data)==false);
-}
-}
-
-void cause_display_categories() {
+void cause_display_core() {
     namespace g=perfsage::unit::grouping;
     const auto load=[](const char* name) {return Value(Object{{"mechanism","function_load"},{"status","supported"},
         {"function",name},{"impact_duration_ns",std::int64_t(12000000)}});};
@@ -216,51 +146,13 @@ void cause_display_categories() {
     Value analysis=Object{{"findings",Array{f1,f2}},{"hypothesis_validation",Object{{"hypotheses",Array{}}}}};
     const auto saved=analysis.at("findings").json();g::project_business_groups(analysis,Object{});
     assert(analysis.at("findings").json()==saved);
-    const auto& directory=analysis.at("root_cause_categories");
-    assert(directory.at("schema").text()=="native-root-cause-categories/1");
-    const auto& categories=directory.at("categories").items();assert(categories.size()==2);
-    assert(categories[0].at("title").text()=="H:UIVsyncTask高负载");
-    assert(categories[0].at("observation_count").integer()==2);
-    assert(categories[0].at("application_distribution").items().size()==2);
-    for(const auto& app:categories[0].at("application_distribution").items())assert(app.at("observation_count").integer()==1);
-    assert(categories[0].at("contribution_union_ns").null()); // no wall-clock fallback
-    assert(categories[1].at("title").text()=="脏节点刷新触发长时间布局");
-    assert(categories[1].at("contribution_union_ns").integer()==200); // different source domains
-    assert(categories[0].at("members").items()[0].at("cause_ref").at("field").text()=="hypotheses");
-    assert(categories[1].at("members").items()[0].at("cause_ref").at("field").text()=="native_frame_explanations");
-    assert(categories[1].at("members").items()[0].at("cause_ref").at("index").integer()==0);
-    assert(categories[1].at("estimated_gain_ns").null());
+    assert(analysis.at("root_cause_categories").null());
+}
 
-    Value shared_wait=Object{{"mechanism","sleep_dependency"},{"status","supported"},{"impact_duration_ns",12000000},
-        {"sleep_detail",Object{{"blocker_thread_id",514},{"blocker_thread_name","CookieMonsterCl"},
-            {"blocked_function","H:ExecuteJS"},{"root_cause",Object{{"mechanism","cpu_scheduling_delay"},
-                {"status","supported"},{"impact_duration_ns",12000000}}}}}};
-    auto other_wait=shared_wait;other_wait["sleep_detail"]["blocked_function"]="OtherWaitCall";
-    analysis=Object{{"findings",Array{finding("wait-one","photos",shared_wait),finding("wait-two","amap",other_wait)}},
-        {"hypothesis_validation",Object{{"hypotheses",Array{}}}}};
-    g::project_business_groups(analysis,Object{});
-    const auto& terminal=analysis.at("root_cause_categories").at("categories").items();assert(terminal.size()==1);
-    assert(terminal[0].at("mechanism").text()=="cpu_scheduling_delay");
-    assert(terminal[0].at("observation_count").integer()==2);
-    assert(terminal[0].at("members").items()[0].at("thread_id").integer()==514);
-    assert(terminal[0].at("members").items()[0].at("cause_ref").at("path").text()=="sleep_detail/root_cause");
-    auto lock1=Object{{"mechanism","lock_contention"},{"status","supported"},
-        {"wait_detail",Object{{"caller","same_caller"},{"lock_id","lock-one"}}}};
-    auto lock2=lock1;lock2["wait_detail"]["lock_id"]="lock-two";
-    analysis=Object{{"findings",Array{finding("lock-one","photos",lock1),finding("lock-two","photos",lock2)}},
-        {"hypothesis_validation",Object{{"hypotheses",Array{}}}}};
-    g::project_business_groups(analysis,Object{});
-    assert(analysis.at("root_cause_categories").at("categories").items().size()==2);
-    auto unknown=finding("unknown","photos",Object{{"mechanism","function_load"},{"status","insufficient"},{"function","H:UIVsyncTask"}});
-    analysis=Object{{"findings",Array{unknown}},{"hypothesis_validation",Object{{"hypotheses",Array{}}}}};
-    g::project_business_groups(analysis,Object{});
-    assert(analysis.at("root_cause_categories").at("categories").items().empty());
-    assert(!analysis.at("root_cause_categories").at("unresolved_cause_refs").items().empty());
 }
 
 int main(int argc,char** argv) {
-    cause_display_categories();
-    window_category_cases();
+    cause_display_core();
     assert(argc==2);
     std::ifstream stream(argv[1],std::ios::binary);assert(stream);
     const std::string bytes((std::istreambuf_iterator<char>(stream)),{});
@@ -287,6 +179,10 @@ int main(int argc,char** argv) {
         projected["findings"]=analysis.at("findings");
         assert(projected.json()==analysis.json());
         for(const auto& expected:std::get<Object>(fixture.at("expected").data)) {
+            if(expected.first=="scope_views") {
+                assert(analysis.at("scope_views").null());
+                continue; // Retired business-dimension page; frozen fixture remains unchanged.
+            }
             if(!equal(analysis.at(expected.first),expected.second)) {
                 std::cerr<<fixture.at("name").text()<<": "<<expected.first<<" differs\n";
                 return 1;

@@ -72,7 +72,6 @@ def test_saved_report_reads_prepared_conversion_without_reopening_trace(tmp_path
     from perfsage.vnext.result_store import write_result
     from perfsage.vnext.frame_explanation_assets import prepare
     from perfsage.vnext.external_report import project_report
-    from perfsage.vnext import saved_report_inputs
     value=deepcopy(input_cases()['chart/aosp'])
     row=value['findings'][0];io=finding()
     row.update(hypotheses=io['hypotheses'],kernel_wait_context=io['kernel_wait_context'])
@@ -80,7 +79,6 @@ def test_saved_report_reads_prepared_conversion_without_reopening_trace(tmp_path
     before=path.read_bytes();_forbid_analysis(monkeypatch)
     # This fixture has no saved function measurements. Keep their optional
     # ijson loader outside this IO-name projection integration test.
-    monkeypatch.setattr(saved_report_inputs,'enrich_measurements',lambda *args:None)
     prepare(path)
     with project_report(path) as (report,summary):
         frames=list(report['frame']['items'])

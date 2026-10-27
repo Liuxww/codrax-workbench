@@ -2,7 +2,7 @@
 #include "unit_oh_rs_frames.h"
 #include <cstddef>
 #include "unit_startup_observations.h"
-#include "unit_work_evidence_budget.h"
+#include "unit_optional_evidence.h"
 #include "unit_history_differences.h"
 #include "unit_operations_detail.h"
 #include "marker_semantics.h"
@@ -1142,6 +1142,7 @@ bool composed_elsewhere_field(std::string_view field) {
     for(const auto* name:{"population_discovery","representative_plan","deep_investigation_plan",
             "hypothesis_validation","impact_attribution","pattern_impact_attribution","groups",
             "formal_groups","scope_views","coverage","grouping_coverage",
+            "root_cause_categories","application_resource_lenses","analysis_depth_summary","work_evidence_summary",
             "frame_comparisons","cross_frame_patterns",
             "history_reviews","ledgers","comparison_contract",
             "task_graph","frame_inventory","codrax","llm","io_conversion","status","run_id",
@@ -1257,7 +1258,7 @@ bool recorded_startup_optional_document(const V& reference,const ControlView& co
 // pointer table. This conservative bridge is replaced by real stage own values
 // as the pipeline advances; it is not charged a second time or serialized.
 bool startup_capture_host_prior(std::size_t unique_unit_upper_bound,
-        std::size_t work_reference_capacity,const EvidenceMemoryReservation& history_header,
+        const EvidenceMemoryReservation& history_header,
         EvidenceMemoryReservation& prior) {
     constexpr std::size_t bytes=8*1024*1024,strings=256*1024;
     constexpr std::size_t matching_cap=512*1024,measurement_cap=512*1024;
@@ -1268,7 +1269,6 @@ bool startup_capture_host_prior(std::size_t unique_unit_upper_bound,
         if(n>bytes-ceiling)return false;
         ceiling+=n;return true;
     };
-    if(work_reference_capacity>bytes/sizeof(WorkEvidenceSummaryRef))return false;
     const auto slots=std::min<std::size_t>(8192,unique_unit_upper_bound);
     if(slots>bytes/(2*sizeof(V)))return false;
     // Every old U02 admission has memory <=6*serialized admission, except
@@ -1276,7 +1276,6 @@ bool startup_capture_host_prior(std::size_t unique_unit_upper_bound,
     // complete row 12288/(2048+...) <=6; missing 1024/256=4;
     // normal chars <=2*escaped chars. No assumption of unconditional64KiB slack.
     if(!add(matching_cap)||!add(measurement_cap)||!add(16384)||
-       !add(work_reference_capacity*sizeof(WorkEvidenceSummaryRef))||
        !add(slots*2*sizeof(V))||!add(6*serialized_body))return false;
     prior={ceiling,strings}; // All legacy strings prepaid; the table uses zero.
     return true;
@@ -1740,7 +1739,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
     const auto* contribution_rows=array(get(investigation.display_evidence,"fence_window_contributions"));
     A calculations;
     for(const auto& [row_number,window]:windows) {
-        A details,observations,category_scope_refs;std::map<std::string,I> seen_findings;std::set<std::string> seen_frames;
+        A details,observations;std::map<std::string,I> seen_findings;std::set<std::string> seen_frames;
         const V* planned_decision=get(window.window,"frame_decision");
         if(!planned_decision&&!window.frame_decision.null())planned_decision=&window.frame_decision;
         const bool long_window=planned_decision&&str(*planned_decision,"kind")=="long_frame";
@@ -1782,20 +1781,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 {"unknown_ns",measured?V(measured->unknown_ns):V()},{"frame_links",V(std::move(links))}});
             const auto found=findings_by_scope.find(identity.json());if(found==findings_by_scope.end())continue;
             for(const auto* finding:found->second) {
-                const auto [detail_position,new_detail]=seen_findings.emplace(finding->json(),I(details.size()));
-                if(new_detail)details.push_back(*finding);
-                const I detail_index=detail_position->second;
-                const auto eligibility=[&](const char* admission,V cause_ref=V()) {
-                    if(source.empty()||observation.empty())return;
-                    V binding=O{{"source_id",source},{"observation_id",observation},
-                        {"scope_identity_id",grouping::window_scope_identity(identity)},
-                        {"detail_index",detail_index},{"admission",admission}};
-                    if(!cause_ref.null())binding["cause_ref"]=std::move(cause_ref);
-                    category_scope_refs.push_back(std::move(binding));
-                };
-                // The existing selected-long-frame domain admits the saved
-                // native causes; this adds refs, never a new decision.
-                if(long_window)eligibility("selected_long_frame");
+                if(seen_findings.emplace(finding->json(),I(details.size())).second)details.push_back(*finding);
                 const auto* primary=get(*finding,"primary_conclusion");
                 if(!primary||str(*primary,"status")!="supported")continue;
                 // A supported cause inside an ordinary short frame does not
@@ -1811,20 +1797,6 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                                int_at(row,"frame_end_ns").value_or(-1)>int_at(row,"gap_start_ns").value_or(-1))gap_scope=true;
                     }
                 if(!long_window&&!gap_scope)continue;
-                if(!long_window) {
-                    // A gap receipt supports this original primary only, not
-                    // every independently true cause within a short frame.
-                    const auto& primary_id=primary->at("id");
-                    const auto* hypotheses=array(get(*finding,"hypotheses"));
-                    std::optional<I> matched;bool conflict=false;
-                    if(hypotheses&&!primary_id.null())for(std::size_t n=0;n<hypotheses->size();++n)
-                        if((*hypotheses)[n].at("id").json()==primary_id.json()) {
-                            if(matched){conflict=true;break;}matched=I(n);
-                        }
-                    if(matched&&!conflict)eligibility("supported_gap_primary",O{
-                        {"field","hypotheses"},{"index",*matched},{"id",primary_id},
-                        {"signature_key",(*hypotheses)[std::size_t(*matched)].at("signature_key")}});
-                }
                 const auto mechanism=first_string(*primary,{"mechanism"});
                 const auto title=first_string(*primary,{"title","name","conclusion","mechanism"});
                 const auto signature=exact_signature(*primary);
@@ -2099,7 +2071,6 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
             {"conclusion",conclusion},{"frame_count",static_cast<std::int64_t>(seen_frames.size())},
             {"frame_decision",std::move(frame_decision)},{"explanation_coverage",std::move(explanation)},
             {"details",V(std::move(details))},{"findings",V(std::move(findings))},
-            {"category_scope_refs",V(std::move(category_scope_refs))},
             {"observations",V(std::move(observations))},{"fence_markers",V(std::move(fence_markers))},
             {"resolution_statuses",V(std::move(resolution_statuses))},
             {"_native_explanation_coverage_inputs",coverage_inputs}});
@@ -2596,7 +2567,7 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
                     if(!same_json(get(found->second,"window"),window))
                         throw std::runtime_error("conflicting native window inputs across units");
                     const auto old_status=str(found->second,"status"),new_status=str(calculation,"status");
-                    for(const auto* field:{"details","findings","observations","fence_markers","resolution_statuses","category_scope_refs"})
+                    for(const auto* field:{"details","findings","observations","fence_markers","resolution_statuses"})
                         append_unique(found->second,calculation,field);
                     if(old_status!="analyzed"&&new_status=="analyzed") {
                         found->second["status"]="analyzed";
@@ -2651,7 +2622,6 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
         if(!merged_windows.empty())throw std::runtime_error("native window calculation is outside frozen input rows");
         result["window_calculations"]=V(std::move(ordered));
         project_window_execution(result);
-        grouping::project_window_categories(result);
     } else if(str(frozen_input,"kind")=="startup") {
         std::map<std::string,V> startups;A findings,errors;std::set<std::string> finding_ids,error_ids;
         std::int64_t cache_hits=0;std::size_t startup_unit_count=0;A local_startup_windows;
@@ -4096,20 +4066,14 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     const auto retained_reference=[&](V value)->V {
         if(!bounded_inputs)return value;
         const auto* receipt=get(value,"receipt");const auto* analysis=get(value,"analysis");
-        O retained_receipt,retained_payload,retained_analysis;
+        O retained_receipt,retained_analysis;
         if(const auto* unit=receipt?get(*receipt,"unit_identity"):nullptr)retained_receipt.emplace("unit_identity",*unit);
-        const auto* payload=receipt?get(*receipt,"payload"):nullptr;
-        for(const auto* key:{"analysis_depth_summary","work_evidence_summary"})
-            if(const auto* field=payload?get(*payload,key):nullptr)retained_payload.emplace(key,*field);
-        retained_receipt.emplace("payload",std::move(retained_payload));
         const auto* contract=analysis?get(*analysis,"comparison_contract"):nullptr;
         if(const auto* measurements=contract?get(*contract,"comparison_measurements"):nullptr)
             retained_analysis.emplace("comparison_contract",O{{"comparison_measurements",*measurements}});
         return O{{"receipt",std::move(retained_receipt)},{"analysis",std::move(retained_analysis)}};
     };
     bool all_references_source_bound=true;
-    std::vector<WorkEvidenceSummaryRef> work_summary_refs;
-    work_summary_refs.reserve(8192);bool work_summary_refs_limited=false;
     const auto expected_fingerprint=first_string(frozen_input,{"analysis_fingerprint"});
     const auto* manifest=get(frozen_input,"manifest");
     const auto* frozen_selected_history=manifest?get(*manifest,"selected_history"):nullptr;
@@ -4331,7 +4295,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     const auto startup_unit_upper_bound=all_references_source_bound?
         std::min(references->size(),manifest_sources.size()):references->size();
     bool startup_host_grant=str(frozen_input,"kind")=="startup"&&
-        startup_capture_host_prior(startup_unit_upper_bound,work_summary_refs.capacity(),
+        startup_capture_host_prior(startup_unit_upper_bound,
             history_header,startup_capture_prior);
     constexpr std::size_t startup_table_upper=sizeof(std::array<const V*,8192>)+sizeof(std::size_t)+
         alignof(std::max_align_t)+sizeof(StartupEvidenceUnitCollector)+96;
@@ -4464,7 +4428,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                 startup_seen_advance.peak_bytes+=node_upper+2*key.size()+32;
             }
             if(startup_seen_advance.complete) {
-                startup_host_grant=startup_capture_host_prior(seen.size(),work_summary_refs.capacity(),
+                startup_host_grant=startup_capture_host_prior(seen.size(),
                     history_header,startup_capture_prior);
                 startup_host_grant=startup_host_grant&&startup_table_upper<=8*1024*1024-startup_capture_prior.derived_bytes;
             }
@@ -4488,11 +4452,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                 "analysis_fingerprint","kind","run_id","source_identities"})
             if(const auto* value=get(*receipt,key))metadata.emplace(key,*value);
         accepted_receipts.emplace_back(std::move(metadata));
-        const auto* summary_receipt=bounded_inputs?get((*references)[position],"receipt"):receipt;
-        const auto* summary_payload=get(*summary_receipt,"payload");
-        if(work_summary_refs.size()<8192)work_summary_refs.push_back({get(*summary_receipt,"unit_identity"),
-            get(*summary_payload,"analysis_depth_summary"),get(*summary_payload,"work_evidence_summary")});
-        else work_summary_refs_limited=true;
         const auto* source_rows=array(get(*receipt,"source_identities"));
         if(source_rows)for(const auto& source:*source_rows) {
             const auto source_id=first_string(source,{"source_id"});
@@ -4747,23 +4706,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
                 "target_source_count","baseline_source_count","case_comparison_contracts"})
             result[field]=std::move(reduction[field]);
     };
-    const auto work_summary_binding=[&] {
-        const auto summary_identity=[](const V* value)->V {
-            if(!value)return V();
-            if(const auto* text=std::get_if<std::string>(&value->data))return text->size()<=256?V(*text):V();
-            return V();
-        };
-        return V(O{{"analysis_fingerprint",summary_identity(get(frozen_input,"analysis_fingerprint"))},
-            {"kind",summary_identity(get(frozen_input,"kind"))},
-            {"reference_table_limited",work_summary_refs_limited},
-            {"expected_source_count",I(manifest&&array(get(*manifest,"sources"))?array(get(*manifest,"sources"))->size():0)},
-            {"excluded_source_count",I(array(get(frozen_input,"excluded_sources"))?array(get(frozen_input,"excluded_sources"))->size():0)}});
-    };
     if(independent_windows) {
-        if(progress)progress->enter("work_evidence");
-        EvidenceMemoryReservation work_reservation;
-        auto summaries=reduce_work_evidence(work_summary_refs,work_summary_binding(),control,{},&work_reservation);
-        if(completed_reservation)*completed_reservation=work_reservation;
+        if(completed_reservation)*completed_reservation={};
         V reduction=O{{"schema","native-analysis-unit-reduction/1"},
             {"status",seen.empty()?"failed":partial_analysis?"partial":"complete"},
             {"unit_count",I(seen.size())},{"units",std::move(units)},
@@ -4772,7 +4716,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             {"case_comparison_contracts",A{}}};
         if(progress)progress->enter("business_projection");
         auto result=compose_business_result(business_analyses,reduction,frozen_input,control,finding_rows);
-        for(auto& field:std::get<O>(summaries.data))result[field.first]=std::move(field.second);
         publish_unit_metadata(result,reduction);
         return result;
     }
@@ -5721,12 +5664,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     EvidenceMemoryReservation measurement_reservation;
     const auto matching_prior=combine_evidence_reservations(
         combine_evidence_reservations(matching_audit.prepaid,history_header),startup_evidence_units.reservation());
-    // Explicit H02 mode reserves the live caller ref table while M03 is built.
-    // U02's existing meter counts this same table itself, so it is not added a
-    // second time when U02 is later combined into the completed reservation.
-    const EvidenceMemoryReservation history_reference_reservation=(history_header.derived_bytes||startup_evidence_units.reservation().derived_bytes)?
-        EvidenceMemoryReservation{work_summary_refs.capacity()*sizeof(WorkEvidenceSummaryRef),0}:EvidenceMemoryReservation{};
-    const auto measurement_prior=combine_evidence_reservations(matching_prior,history_reference_reservation);
+    const auto measurement_prior=matching_prior;
     // The preceding pass has rejected conflicting unit receipts and source IDs
     // assigned to different units. Only now pass the trusted disjointness proof.
     if(progress)progress->enter("comparison_measurements");
@@ -5734,12 +5672,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         measurement_prior,measurement_reservation,control);
     if(!comparison_measurements.null())reduction["comparison_contract"]=O{{"comparison_measurements",std::move(comparison_measurements)}};
     const auto combined_reservation=combine_evidence_reservations(matching_prior,measurement_reservation);
-    EvidenceMemoryReservation work_reservation;
-    if(progress)progress->enter("work_evidence");
-    auto work_summaries=reduce_work_evidence(work_summary_refs,
-        work_summary_binding(),control,combined_reservation,&work_reservation);
-    auto completed_optional_reservation=combine_evidence_reservations(combined_reservation,work_reservation);
-    for(auto& field:std::get<O>(work_summaries.data))reduction[field.first]=std::move(field.second);
+    auto completed_optional_reservation=combined_reservation;
     if(completed_reservation)*completed_reservation=completed_optional_reservation;
     if(!object(get(frozen_input,"manifest"))) {
         reduction["receipt_index"]=project_receipt_index();return reduction;
@@ -5783,10 +5716,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     if(!matching_summary.null()&&object(get(result,"comparison_contract")))
         result["comparison_contract"]["frame_matching"]["matching_audit"]=std::move(matching_summary);
     publish_unit_metadata(result,reduction);
-    for(const auto* field:{"analysis_depth_summary","work_evidence_summary"}) {
-        if(const auto* summary=get(reduction,field))result[field]=*summary;
-        else std::get<O>(result.data).erase(field); // Never inherit first-unit audit as global coverage.
-    }
+
     return result;
 }
 

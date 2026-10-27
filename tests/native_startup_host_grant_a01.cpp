@@ -9,13 +9,12 @@
 using namespace perfsage::unit;
 int main() {
     const ControlView control{};
-    std::vector<WorkEvidenceSummaryRef> original_refs;original_refs.reserve(8192);
     for(const auto units:{std::size_t(1),std::size_t(4000),std::size_t(8192)}) {
         EvidenceMemoryReservation prior;
         const bool granted=operation_analysis::startup_capture_host_prior(units,
-            original_refs.capacity(),{216*1024,160*1024},prior);
+            {216*1024,160*1024},prior);
         std::cout<<"units="<<units<<" sizeof(Value)="<<sizeof(Value)
-            <<" sizeof(WorkRef)="<<sizeof(WorkEvidenceSummaryRef)<<" granted="<<granted
+            <<" granted="<<granted
             <<" prior="<<prior.derived_bytes<<','<<prior.string_bytes<<'\n';
         if(granted) {
             const Value reference=Value::Object{{"receipt",Value::Object{

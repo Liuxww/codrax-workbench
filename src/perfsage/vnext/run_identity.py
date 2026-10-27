@@ -30,6 +30,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_comparison_scope='exact-operation-population/4',
             frame_detail_demand='target-frame-demand/2',
             operation_binding='jank-bindings/3',
+            report_consumers='overview-frame-startup/1',
             oh_frame_events='arkui-touch-ability/1',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,

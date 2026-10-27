@@ -410,37 +410,6 @@ def _report_windows(windows):
         else:yield row
 
 
-def _window_resource_previews(rows):
-    """Bind only the selected frame's saved measurement, without operation admission."""
-    from collections import defaultdict
-    from .application_trace_projection import resource_previews
-    applications=defaultdict(list)
-    for row in rows:
-        if row.get('skipped_invalid'):continue
-        app=(row.get('window') or {}).get('application_name')
-        if not app:continue
-        samples=applications[app]
-        decision=row.get('frame_decision') or {}
-        if row.get('status')!='analyzed' or decision.get('kind')!='long_frame':continue
-        frame=decision.get('representative')
-        detail=_selected_frame_detail(row.get('details') or [],frame,bool(decision.get('reverse_chains')))
-        if not detail:continue
-        resource=(detail.get('resource_context') or
-                  (detail.get('result') or {}).get('resource_context') or {}).get('resource_measurements')
-        if not isinstance(resource,dict) or resource.get('schema')!='native-resource-measurements/1':continue
-        source=detail.get('source_id');identity=detail.get('observation_id')
-        if not source or not identity:continue
-        samples.append(dict(target=dict(source_id=source,observation_id=identity,
-            resource_measurements=resource),baselines=[]))
-    previews=resource_previews({app:samples for app,samples in applications.items() if samples})
-    for app in applications:
-        if app in previews:
-            previews[app]=previews[app].replace('多帧样本中位数','已选帧保存测量区间的样本中位数')
-        else:
-            previews[app]='<h4>应用帧样本资源对比</h4><p class="muted">当前窗口未保存可用于此表的已选帧资源汇总；线程状态与窗口回退测量不能替代帧资源样本。</p>'
-    return previews
-
-
 def build_fence_window_payload(result):
     """Project interval findings onto the established report data contract."""
     findings=[];groups=[];metrics=[];window_keys={};seen_display_ids=set()
@@ -488,24 +457,7 @@ def build_fence_window_payload(result):
     payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',
         report_subtitle='PresentFence 观测区间分析',report_kind='fence_window')
     payload['report_layout']['pages']=[page for page in payload['report_layout']['pages']
-                                      if page not in ('test-case','operation')]
-    # Reuse the ordinary report's saved evidence components; never rerun a
-    # doFrame or root query for a window with no selected frame.
-    from .saved_core_evidence_report import attach_to_report as attach_saved
-    from .root_cause_report import attach_to_report as attach_roots
-    frames=payload.get('frame',{}).get('items',[])
-    attach_saved(payload,native,frame_items=frames)
-    attach_roots(payload,native,frame_items=frames)
-    payload['application_resource_previews'].update(_window_resource_previews(_report_windows(result['windows'])))
-    # coverage.analyzed in this window envelope counts windows, while the
-    # shared card explicitly counts Trace sources. Keep the former untouched.
-    from .root_category_projection import attach_window_categories
-    frame_index={frame['frame_key']:frame for frame in frames}
-    attach_window_categories(payload,result,{key:frame_index[identity] for key,identity in window_keys.items() if identity in frame_index})
-    payload['root_cause_evidence']['summary']['analyzed_window_count']=native['coverage']['analyzed']
-    traces=result.get('trace_count')
-    payload['root_cause_evidence']['summary']['analyzed']=(traces
-        if isinstance(traces,int) and not isinstance(traces,bool) and traces>=0 else None)
+                                      if page in ('overview','frame')]
     return payload
 
 

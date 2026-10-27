@@ -15,7 +15,7 @@
 #include "unit_grouping.h"
 #include "unit_source_projection.h"
 #include "unit_source_probe.h"
-#include "unit_work_evidence_budget.h"
+#include "unit_optional_evidence.h"
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
 #include "unit_harmony_startup_phases.h"
@@ -796,53 +796,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         if(!trace_mode)identity(analysis,"kind",request.at("kind"));
     }
     if(!trace_mode)analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
-    enter("work_evidence");
-    WorkIdentityView work_identities;
-    work_identities.prior_reservation=combine_evidence_reservations(
-        comparisons.audit_reservation,comparisons.measurement_reservation);
-    const auto small_identity=[](const Value& value)->Value {
-        if(const auto* text=std::get_if<std::string>(&value.data))
-            return text->size()<=256?Value(*text):Value();
-        if(std::holds_alternative<I>(value.data)||std::holds_alternative<bool>(value.data))return value;
-        return Value();
-    };
-    work_identities.unit_ref=Object{{"unit_identity",small_identity(request.at("unit_identity"))},
-        {"analysis_fingerprint",small_identity(request.at("analysis_fingerprint"))},
-        {"kind",small_identity(request.at("kind"))},{"parser_revision",Value()}};
-    // Prepay the composer, collected view and return-value reference tables.
-    // SourceSet owns descriptor lifetime; source.owner owns facts only.
-    work_identities.identity_table_limited=sources.entries.size()>
-        (1024*1024)/(3*sizeof(WorkIdentityView::Source));
-    if(!work_identities.identity_table_limited) {
-        work_identities.sources.reserve(sources.entries.size());
-        for(const auto& source:sources.entries)
-            work_identities.sources.push_back({&source.descriptor,source.owner});
-    }
-    // Synchronous consumers finish before SourceSet destruction. Views do not
-    // escape/cache, and expose no Store, QueryPort or source services.
-    const Value* calculated_windows=&analysis.at("window_calculations");
-    const auto& startup_calculation=analysis.at("startup_calculations");
-    if(request.at("kind").text()=="startup"&&std::holds_alternative<Object>(startup_calculation.data))
-        calculated_windows=&startup_calculation.at("windows");
-    work_identities.population_coverage=work_population_coverage(plan,request.at("rows"),
-        *calculated_windows,analysis.at("sources"),request.at("kind").text(),control);
-    auto work_view=collect_work_evidence(plan,evidence,investigation,work_identities,control);
-    EvidenceMemoryReservation work_projection_reservation;
-    auto work_projection=project_work_evidence(work_view,control,&work_projection_reservation);
-    for(auto& field:std::get<Object>(work_projection.data)) {
-        auto& analysis_fields=std::get<Object>(analysis.data);
-        auto& receipt_fields=std::get<Object>(population.receipt.data);
-        if(analysis_fields.count(field.first)||receipt_fields.count(field.first))
-            throw std::runtime_error("overlapping work evidence projection field: "+field.first);
-        receipt_fields.emplace(field.first,field.second);
-        analysis_fields.emplace(field.first,std::move(field.second));
-    }
-
-    // Optional startup metadata comes after original U02, using actual host
-    // completed reservations; original scopes/identities/decisions stay fixed.
+    // Only live frame/startup consumers reserve the shared optional envelope.
     auto completed_optional_reservation=combine_evidence_reservations(
-        work_identities.prior_reservation,work_projection_reservation);
-    if(work_projection_reservation.derived_bytes&&request.at("kind").text()=="startup"&&std::holds_alternative<Object>(analysis.at("startup_calculations").data)) {
+        comparisons.audit_reservation,comparisons.measurement_reservation);
+    if(request.at("kind").text()=="startup"&&std::holds_alternative<Object>(analysis.at("startup_calculations").data)) {
         enter("startup_evidence");
         const auto startup_projection=append_startup_observations(sources,
             analysis["startup_calculations"],completed_optional_reservation,control);
@@ -858,20 +815,18 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     // Both original U02 documents are fixed; no collector/projector replay.
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
-        work_projection_reservation.derived_bytes?&completed_optional_reservation:nullptr,
+        &completed_optional_reservation,
         analysis,population.receipt,control);
     if(trace_mode&&!ordinary_rs_population) {
         // End every borrowed work view before releasing its query-column owners.
         // Request identities/diagnostics survive for final receipt counters.
-        work_view=WorkEvidenceView{};
         queries.reset();
         for(auto& measured:evidence.scopes)measured.reset();
         for(auto& additional:evidence.additional)additional.evidence.reset();
         memory.mark("trace_queries_released");
-        // Every raw-fact consumer (including O04's last pinned call) has
+        // Every remaining raw-fact consumer has
         // finished. Final business/explanation projections use owned Values;
         // retain descriptors and recovery assets, but not complete Trace stores.
-        work_identities.sources.clear();
         sources.residency.reset();
         for(auto& source:sources.entries) {
             source.store=nullptr;
@@ -881,7 +836,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         memory.mark("trace_facts_released");
     }
     if(trace_mode) {
-        // U02/O04/R13 have completed every synchronous use of the original
+        // Frame/startup consumers have completed every synchronous use of the original
         // findings. Their borrowed pointers are not read after this transfer.
         partition_findings(true);
         analysis["findings"]=std::move(business_findings);
@@ -1141,8 +1096,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         checkpoint_storage=storage=="checkpoint";
         memory.context(field(request,"unit_identity"));
         memory.mark("request_decoded");
-        if(request.at("schema").text()=="native-report-version-comparison/1")publish(grouping::project_version_categories(request));
-        else if(borrowed) {
+        if(borrowed) {
             if(borrowed->value.null())throw std::invalid_argument("native outcome was already consumed");
             if(request.at("schema").text()=="native-owned-checkpoint-request/1") {
                 if(!writer||!checkpoint_storage)throw std::invalid_argument("owned checkpoint requires a controlled stream");

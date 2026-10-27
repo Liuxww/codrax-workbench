@@ -321,27 +321,6 @@ void empty_reduction_keeps_frozen_fence_and_startup_rows_failed() {
 }
 }
 
-void application_lenses_keep_availability_and_leaf_running_facts() {
-    const auto finding=[](const char* side,std::int64_t running){
-        Array functions{
-            Object{{"id",1},{"parent_id",Value()},{"name","parent"},{"states_ns",Object{{"running",9000000}}}},
-            Object{{"id",2},{"parent_id",1},{"name","work 12"},{"states_ns",Object{{"running",running}}}}};
-        Value hypothesis=Object{{"mechanism","function_load"},{"supply_counterfactual",Object{{"supply_ratio",0.5}}}};
-        return Value(Object{{"side",side},{"metric_kind","jank"},{"scope",Object{{"application","com.example.app"}}},
-            {"result",Object{{"functions",std::move(functions)}}},{"hypotheses",Array{hypothesis}}});
-    };
-    Value analysis=Object{{"sources",Array{}},{"metrics",Array{}},{"findings",Array{finding("target",4000000),finding("baseline",2000000)}},
-        {"metric_associations",Array{}},{"present_fence_quality",Array{}}};
-    project_business_result(analysis,Object{{"config",Object{}},{"sources",Array{}}});
-    const auto& lenses=analysis.at("application_resource_lenses").items();assert(lenses.size()==2);
-    assert(lenses[0].at("lens").text()=="compute_supply");
-    assert(lenses[0].at("target_coverage").at("available_count").integer()==1);
-    const auto& function=lenses[1].at("comparison_rows").items().front();
-    assert(function.at("item").text()=="work {n}");
-    assert(std::get<double>(function.at("target_value").data)==4.0);
-    assert(std::get<double>(function.at("baseline_value").data)==2.0);
-    assert(std::get<double>(function.at("delta").data)==2.0);
-}
 
 int main(int argc,char** argv) {
     assert(argc==2);
@@ -351,5 +330,4 @@ int main(int argc,char** argv) {
     fence_window_projection_keeps_scoped_coverage_unknown();
     fence_coverage_is_recomputed_from_raw_rows_after_unit_merge();
     empty_reduction_keeps_frozen_fence_and_startup_rows_failed();
-    application_lenses_keep_availability_and_leaf_running_facts();
 }

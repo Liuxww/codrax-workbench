@@ -30,11 +30,11 @@ def _array(value, label):
 def trace_result(calculation, manifest):
     """Add version labels and an audit graph to complete native calculations."""
     _required(calculation, ('status','sources','metrics','findings','groups','formal_groups',
-        'scope_views','coverage','comparison_contract','ledgers','hypothesis_validation',
+        'coverage','comparison_contract','ledgers','hypothesis_validation',
         'impact_attribution','grouping_coverage','decisions','optimizations'), 'native Trace result')
     if calculation['status'] not in ('succeeded','partial','failed','cancelled'):
         raise NativeUnitRejected('native Trace result has an invalid execution status')
-    for field in ('sources','metrics','findings','groups','formal_groups','scope_views','decisions','optimizations'):
+    for field in ('sources','metrics','findings','groups','formal_groups','decisions','optimizations'):
         _array(calculation[field], 'native '+field)
     for field in ('coverage','comparison_contract','ledgers','hypothesis_validation','impact_attribution','grouping_coverage'):
         _object(calculation[field], 'native '+field)

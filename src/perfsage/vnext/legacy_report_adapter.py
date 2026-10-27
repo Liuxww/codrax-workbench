@@ -1,4 +1,4 @@
-"""Project vNext lineage into the established six-page report contract.
+"""Project vNext lineage into the established core overview/frame report contract.
 
 The analysis model stays vNext-native.  This module is deliberately only a
 presentation adapter so the existing product navigation, cards, filters,
@@ -112,10 +112,7 @@ def _report_profile(result, findings):
     scopes=[_scope(row) for row in findings]
     scopes.extend(_scope(dict(scope=row.get('scope') or {})) for row in result.get('metrics',[]))
     has_application=any(row['app_name'] for row in scopes)
-    has_test_case=any(row['test_scene_name'] for row in scopes)
-    pages=['overview','root-cause']
-    if has_application:pages.append('application')
-    if has_test_case:pages.append('test-case')
+    pages=['overview']
     if 'jank' in kinds:pages.append('frame')
     has_baseline=result.get('analysis_mode')!='single_dataset'
     if kinds=={'startup'}:
@@ -132,7 +129,7 @@ def _report_profile(result, findings):
         target_metric_label='目标版本丢帧' if has_baseline else '丢帧总数',baseline_metric_label='基线版本丢帧',
         delta_metric_label='丢帧变化',metric_unit='',metric_digits=0,impact_unit='帧',
         impact_total=None,
-        show_application_distribution=has_application,show_case_distribution=has_test_case)
+        show_application_distribution=has_application,show_case_distribution=False)
 
 
 def _marked_sleep_wakeup_chain(window,finding,hypothesis):
@@ -841,57 +838,6 @@ def _pattern_detail(pattern,attribution=None,has_baseline=False):
     return detail
 
 
-def _pattern_title(pattern,has_baseline=True):
-    """Project old cached titles into the current report vocabulary."""
-    title=str(pattern.get('title') or '跨帧规律')
-    exact={
-        'IO等待在部分丢帧集中偏高':'IO等待时长分布',
-        'IO等待时长异常升高':'IO等待时长分布',
-        '供给比例在部分丢帧集中偏低':'供给比例分布',
-        '供给比例异常偏低':'供给比例分布',
-    }
-    if title in exact:title=exact[title]
-    replacements=(
-        ('线程CPU竞争在部分丢帧集中偏高','线程CPU竞争时长分布'),
-        ('线程CPU竞争时长异常升高','线程CPU竞争时长分布'),
-        ('锁等待在部分丢帧集中偏高','锁等待时长分布'),
-        ('锁等待时长异常升高','锁等待时长分布'),
-        ('中断占用在部分丢帧集中偏高','中断占用时长分布'),
-        ('中断占用时长异常升高','中断占用时长分布'),
-        ('的Runnable在部分丢帧集中偏高','的Runnable时长分布'),
-        ('的Runnable时长异常升高','的Runnable时长分布'),
-        (' IO次数在部分丢帧集中偏高',' IO次数分布'),
-        (' IO次数异常升高',' IO次数分布'),
-        ('阻塞贡献在部分丢帧集中偏高','阻塞贡献时长分布'),
-        ('阻塞贡献时长异常升高','阻塞贡献时长分布'),
-        ('调用次数在部分帧集中偏高','调用次数分布'),
-        ('调用次数异常升高','调用次数分布'),
-        ('Running在部分帧集中偏高','Running时长分布'),
-        ('Running时长异常升高','Running时长分布'),
-    )
-    for old,new in replacements:title=title.replace(old,new)
-    if pattern.get('kind') in {'function_change_pattern','resource_change_pattern',
-                               'function_concentration_pattern','resource_concentration_pattern'}:
-        delta=pattern.get('delta') or {};value=abs(_number(delta.get('median_value')))
-        unit=str(delta.get('unit') or '')
-        within_group=not has_baseline and pattern.get('kind') in {
-            'function_concentration_pattern','resource_concentration_pattern'}
-        direction=('低于同组中位数' if (pattern.get('evidence') or {}).get('direction')=='low'
-                   else '高于同组中位数') if within_group else (
-                   '减少' if (pattern.get('evidence') or {}).get('direction')=='low' else '增加')
-        if title.endswith('分布'):title=title[:-2]
-        if not within_group and title.endswith(('增加','降低','减少')):
-            direction=''
-        if unit in {'ms','ms/帧','毫秒','毫秒/帧'}:unit='ms'
-        elif unit in {'次','次/帧'}:unit='次'
-        elif unit=='比例':value*=100;unit='个百分点'
-        rendered=('%.2f' % value).rstrip('0').rstrip('.')
-        title='%s%s%s%s' % (title,direction,rendered,unit)
-    return title
-
-
-
-
 def _stamp_base_evidence_rank(window,rank):
     """Number the deterministic primary's own marks like its list position."""
     if rank==1:return window
@@ -1363,7 +1309,6 @@ def _project_group_cases(groups, by_id, formal_ids, ledgers, impact_total, compa
     """Project saved validation groups without the paused advice payload."""
     issues = []
     issue_entries = []
-    progressive = []
     applications = defaultdict(lambda: [0, 0])
     for group in groups:
         rows = [by_id[x] for x in group.get('members', []) if x in by_id]
@@ -1396,23 +1341,9 @@ def _project_group_cases(groups, by_id, formal_ids, ledgers, impact_total, compa
                            affected_frames=affected, total_frame_ratio=ratio, evidence_summary=detail,
                            representative_frame_keys=representatives))
         issue_entries.append((issues[-1],rows,_number(group_total,impact_total)))
-        status = ('confirmed' if group.get('id') in formal_ids else 'suspected')
-        # Mechanism support proves affected membership, not intervention yield.
-        impact = (dict(affected_samples=affected, expected_benefit_samples=None,
-                       exact=status == 'confirmed', unit_label='次启动')
-                  if group_kind == 'startup' else
-                  dict(affected_jank_frames=affected, affected_frames=affected,
-                       expected_benefit_frames=None, exact=status == 'confirmed',
-                       unit_label='帧' if group_kind == 'jank' else '个观测'))
-        progressive.append(dict(id=group['id'], title=title, status=status, scope=scope,
-                                what=title, why=detail,
-                                action='',
-                                impact=impact,
-                                comparison=comparison_summary,
-                                reproduction=dict(label='%d 个独立来源' % group.get('independent_sources', 0))))
         applications[location['app_name']][0] += affected
     from .report_issue_projection import merge_named_issues
-    return GroupCases(merge_named_issues(issue_entries), progressive, applications)
+    return GroupCases(merge_named_issues(issue_entries), applications)
 
 
 def _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=None):
@@ -1458,46 +1389,6 @@ def _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=None):
     return FrameCauseSummary(core, root_distribution)
 
 
-def _project_pattern_cases(patterns, impact_attribution, pattern_impact_attribution, has_baseline, comparison_summary):
-    """Project population phenomena with stable ordering and scope deduplication."""
-    pattern_cases = []
-    seen_patterns = set()
-    attribution_by_signature = {row.get('signature_key'): row
-                                for row in impact_attribution.get('problems', []) if row.get('signature_key')}
-    pattern_attribution = {row.get('pattern_id'): row
-                           for row in pattern_impact_attribution.get('patterns', []) if row.get('pattern_id')}
-    for pattern in sorted(patterns,
-                          key=lambda row: -_number(row.get('affected_frames'))):
-        if pattern.get('reportable') is not True or pattern.get('kind') == 'repeated_root_cause':
-            continue
-        scope = _scope(dict(scope=pattern.get('scope') or {}))
-        affected = int(_number(pattern.get('affected_frames')))
-        population = max(1, int(_number(pattern.get('population_frames'), affected)))
-        attribution = (pattern_attribution.get(pattern.get('id')) or
-                       attribution_by_signature.get((pattern.get('evidence') or {}).get('signature_key')))
-        detail = _pattern_detail(pattern, attribution, has_baseline)
-        location = dict(
-            app_name=scope['app_name'] or '全部数据', test_scene_name=scope['test_scene_name'] or '未提供用例',
-            atom_scene_operation=scope['atom_scene_operation'] or '未提供操作', affected_frames=affected)
-        ratio = round(affected/population*100, 1)
-        title = _pattern_title(pattern, has_baseline)
-        # Distinct frame-phase buckets may produce the same user-facing finding.
-        # Show the strongest validated instance once, retaining full candidates
-        # in the native analysis result for audit.
-        pattern_key = (tuple(sorted(scope.items())), title)
-        if pattern_key in seen_patterns:
-            continue
-        seen_patterns.add(pattern_key)
-        case = dict(id=pattern['id'], title=title, status='observation', scope=scope, what=title, why=detail, action='',
-                    result_type='phenomenon', pattern_kind=pattern.get('kind'),
-                    impact=dict(affected_jank_frames=affected, affected_frames=affected,
-                                expected_benefit_frames=None, exact=False, unit_label='帧'),
-                    comparison=comparison_summary,
-                    reproduction=dict(label='%d/%d帧' % (affected, population)))
-        pattern_cases.append(case)
-    return pattern_cases
-
-
 def _aggregate_applications(metrics, findings, metric_kind, applications):
     """Aggregate metric counts, retaining the legacy finding fallback."""
     application_metrics = defaultdict(lambda: [0, 0])
@@ -1533,100 +1424,10 @@ def _aggregate_applications(metrics, findings, metric_kind, applications):
     return application_distribution
 
 
-def _count_explained_jank(groups, by_id):
-    """Count each supported target metric once across selected groups."""
-    explained_metrics = {}
-    for group in groups:
-        for identity in group.get('members', []):
-            finding = by_id.get(identity)
-            if (finding and finding.get('side') == 'target' and finding.get('metric_kind') == 'jank' and
-                    finding.get('metric_id')):
-                explained_metrics[finding['metric_id']] = _number(finding.get('count'))
-    explained_jank = sum(explained_metrics.values())
-    return explained_jank
-
-
-def _project_global_attribution(impact_attribution, validation, target_total, has_baseline):
-    """Project attribution accounting and validated median impacts."""
-    attribution = dict(impact_attribution)
-    attribution_total = int(_number(attribution.get('target_jank_frames'), target_total))
-    attribution_explained = int(_number(attribution.get('explained_union_frames')))
-    attribution_unexplained = int(_number(attribution.get('unexplained_frames'),
-                                          max(0, attribution_total-attribution_explained)))
-    supported_impacts = defaultdict(list)
-    for row in validation.get('matrix', []):
-        if row.get('status') == 'supported' and _number(row.get('impact_duration_ns')) > 0:
-            supported_impacts[row.get('hypothesis_id')].append(
-                _number(row.get('impact_duration_ns')))
-
-    def attribution_impact_ms(row):
-        value = _number(row.get('median_impact_ns'))
-        if value <= 0 and supported_impacts.get(row.get('hypothesis_id')):
-            value = median(supported_impacts[row.get('hypothesis_id')])
-        return round(value/1e6, 2)
-
-    global_attribution = dict(
-        target_jank_frames=attribution_total,
-        explained_union_frames=attribution_explained,
-        unexplained_frames=attribution_unexplained,
-        coverage_ratio=round(attribution_explained/max(1, attribution_total)*100, 1),
-        accounting_complete=bool(attribution.get('accounting_complete')),
-        has_baseline=has_baseline,
-        problems=[dict(
-            title=row.get('title') or row.get('mechanism') or '未命名问题',
-            mechanism=row.get('mechanism') or '',
-            target_affected_frames=int(_number(row.get('target_affected_frames'))),
-            baseline_affected_frames=int(_number(row.get('baseline_affected_frames'))),
-            new_frames=int(_number(row.get('new_frames'))),
-            persistent_frames=int(_number(row.get('persistent_frames'))),
-            improved_frames=int(_number(row.get('improved_frames'))),
-            unmatched_frames=int(_number(row.get('unmatched_frames'))),
-            typical_impact_ms=attribution_impact_ms(row),
-            **{key:row[key] for key in ('unknown_transition_frames','unknown_improvement_frames')
-               if key in row},
-        ) for row in attribution.get('problems', [])],
-    )
-    return global_attribution
-
-
-def _aggregate_application_validation(findings):
-    """Count each target observation once for application coverage."""
-    from ..analysis.statistical_projection import project_integer_groups
-    def records():
-        for finding in findings:
-            if finding.get('side') != 'target' or finding.get('metric_kind') != 'jank':
-                continue
-            app_name = _scope(finding).get('app_name') or '全部数据'
-            count = int(_number(finding.get('count'), 1))
-            hypothesis = _display_hypothesis(finding)
-            located = hypothesis.get('status') == 'supported' and _hypothesis_title(hypothesis) != '原因待确认'
-            yield app_name, finding.get('observation_id'), (count, count if located else 0, 0 if located else count)
-    return {name:dict(zip(('target_jank_frames','explained_target_frames','unexplained_target_frames'), values))
-            for name, values in project_integer_groups(records(), dedup_scope=1)}
-
-
-def _project_pending_cases(all_groups, groups, by_id):
-    """Retain unpresented unresolved groups in the compatibility view."""
-    pending_compat = []
-    presented = {identity for group in groups for identity in group.get('members', [])}
-    for group in all_groups:
-        pending = [identity for identity in group.get('members', [])
-                   if identity not in presented and identity in by_id and
-                   _display_hypothesis(by_id[identity]).get('status') != 'supported']
-        if not pending:
-            continue
-        scope = _scope(by_id[pending[0]])
-        pending_compat.append(dict(id=group.get('id'), title='原因待确认', status='observation', scope=scope,
-                                   what='原因待确认', why='', action='', impact=dict(affected_jank_frames=0, affected_frames=0,
-                                                                                expected_benefit_frames=None, exact=False, unit_label='帧'), comparison={}, reproduction={}))
-    return pending_compat
-
-
 def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotals,
                      frames, group_cases: GroupCases, roots: FrameCauseSummary,
-                     pattern_cases, accounting: ReportAccounting, pending_compat, work_measurements=None):
+                     accounting: ReportAccounting):
     """Assemble the established pages from already projected sections."""
-    progressive = group_cases.progressive
     has_baseline = profile['has_baseline']
     delta = totals.target - totals.baseline if has_baseline else None
     compact=frames.iter_summaries if hasattr(frames,'iter_summaries') else lambda:iter(frames)
@@ -1644,51 +1445,14 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         target_frame_count=totals.target, baseline_frame_count=totals.baseline,
         frame_count_delta=delta,
         frame_count_delta_ratio=round(delta / max(1, totals.baseline) * 100, 1) if delta is not None else None)
-    # Concrete roots appear once; population phenomena belong to the application view.
-    views = dict(
-        overview=[], root_cause=[row for row in progressive if row.get('result_type') != 'phenomenon'],
-        application=[row for row in pattern_cases if row['scope'].get('app_name')
-                     and row.get('pattern_kind') != 'repeated_root_cause'],
-        test_case=[row for row in progressive if row['scope'].get('test_scene_name')])
-    validation = result.get('hypothesis_validation') or {}
-    coverage = dict(
-        result.get('coverage') or {}, fragment_inventory=result.get('fragment_inventory') or {},
-        population_discovery=result.get('population_discovery') or {},
-        frame_diagnosis_by_application=dict(accounting.validation_by_application),
-        hypothesis_validation=dict(
-            target_jank_frames=validation.get('target_jank_frames', 0),
-            explained_target_frames=validation.get('explained_target_frames', 0),
-            unexplained_target_frames=len(validation.get('unexplained_target_observation_ids') or []),
-            coverage_ratio=validation.get('coverage_ratio', 0)))
-    summary = dict(
-        case_count=len(result.get('scope_views', [])), problem_count=totals.group_count,
-        metric_kind=profile['metric_kind'],
-        target_jank_count=totals.target if profile['metric_kind'] == 'jank' else None,
-        target_sample_count=totals.impact, explained_jank_count=accounting.explained_jank,
-        unresolved_jank_count=max(0, totals.target - accounting.explained_jank)
-        if profile['metric_kind'] == 'jank' else None)
-    from .paired_frame_report import project_comparison_measurements
-    if work_measurements is None:
-        work_measurements = project_comparison_measurements(result)
     return dict(
-        **({'comparison_work_measurements': work_measurements} if work_measurements is not None else {}),
         report_layout={key:value for key,value in profile.items() if key not in
             ('_saved_work_comparison_lookup','_saved_work_measurements')}, comparison_audit=comparison_summary,
-        cross_scope_mining=dict(
-            quality_gate={}, insights=[], frame_insights={}, thresholds={},
-            global_attribution=accounting.global_attribution,
-            lenses_by_scope=dict(version=[], application=list(result.get('application_resource_lenses') or []),
-                                 test_case=[])),
         overview=dict(version_comparison=version_comparison, core_issues=roots.core,
                       root_cause_distribution=roots.distribution,
                       application_distribution=accounting.application_distribution,
                       issue_list=group_cases.issues),
-        frame=dict(overview=frame_overview, items=frames),
-        solutions=dict(overview=[], root_cause=[], application=[], test_case=[], frame={}),
-        progressive_diagnosis=dict(
-            schema_version='progressive_diagnosis/0.1', mode='unified',
-            issue_cases=progressive + pending_compat, scope_views=views,
-            cross_frame_patterns=pattern_cases, analysis_coverage=coverage, summary=summary))
+        frame=dict(overview=frame_overview, items=frames))
 
 
 def _saved_frame_explanations(findings,*,eligible_ids,audit_out,native_required=False):
@@ -1785,12 +1549,6 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     group_cases = _project_group_cases(
         groups, by_id, formal_ids, result.get('ledgers', {}), impact_total, comparison_summary)
     roots = _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=frame_members)
-    pattern_cases = _project_pattern_cases(result.get('cross_frame_patterns', []),
-                                           result.get('impact_attribution') or {}, result.get(
-                                               'pattern_impact_attribution') or {},
-                                           profile['has_baseline'], comparison_summary)
-    group_cases.progressive.sort(key=lambda row: (-_number((row.get('impact') or {}).get('affected_jank_frames'),
-                                                           (row.get('impact') or {}).get('affected_samples', 0)), row.get('title', '')))
     roots.core.sort(key=lambda row: (-_number(row.get('affected_frames')),
                                      row.get('root_cause', '')))
     group_cases.issues.sort(
@@ -1800,17 +1558,11 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     if profile['metric_kind']=='jank':
         application_distribution=[row for row in application_distribution
                                   if row['target_count']>0 or row['baseline_count']>0]
-    explained_jank = _count_explained_jank(groups, by_id)
-    global_attribution = _project_global_attribution(result.get('impact_attribution') or {},
-                                                     result.get('hypothesis_validation') or {}, target_total, profile['has_baseline'])
-    validation_by_application = _aggregate_application_validation(findings)
-    pending_compat = _project_pending_cases(result.get('groups', []), groups, by_id)
     totals = ReportTotals(target_total, baseline_total, impact_total, len(groups))
-    accounting = ReportAccounting(application_distribution, explained_jank,
-                                  global_attribution, validation_by_application)
+    accounting = ReportAccounting(application_distribution)
     report = _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
-                            totals=totals, frames=frames, group_cases=group_cases, roots=roots, pattern_cases=pattern_cases,
-                            accounting=accounting, pending_compat=pending_compat, work_measurements=work_measurements)
+                            totals=totals, frames=frames, group_cases=group_cases, roots=roots,
+                            accounting=accounting)
     if profile['metric_kind']=='jank' and profile.get('problem_overview_enabled'):
         from .problem_overview import aggregate
         displayed_first=profile.get('overview_conclusion_basis')=='displayed_first_conclusion'

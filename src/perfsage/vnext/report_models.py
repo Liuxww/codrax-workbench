@@ -25,7 +25,6 @@ class ReportTotals:
 @dataclass(frozen=True)
 class GroupCases:
     issues: List[Dict[str, Any]]
-    progressive: List[Dict[str, Any]]
     applications: Dict[str, List[float]]
 
 
@@ -38,6 +37,3 @@ class FrameCauseSummary:
 @dataclass(frozen=True)
 class ReportAccounting:
     application_distribution: List[Dict[str, Any]]
-    explained_jank: float
-    global_attribution: Dict[str, Any]
-    validation_by_application: Dict[str, Any]

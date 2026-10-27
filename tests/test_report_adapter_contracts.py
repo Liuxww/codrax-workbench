@@ -8,7 +8,7 @@ import runpy
 
 from perfsage.vnext.legacy_report_adapter import adapt
 from perfsage.vnext import legacy_report_adapter as adapter
-from report_compatibility_contract import historical_report_view, assert_original_cause
+from report_compatibility_contract import assert_original_cause
 
 
 def saved_explanation_fixture():
@@ -98,21 +98,24 @@ def digest(value):
         separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def test_complete_report_payloads_match_frozen_baseline():
+def test_archived_full_report_baseline_is_unchanged():
     expected = json.loads(Path(__file__).with_name('fixtures').joinpath(
         'report_adapter_refactor_golden.json').read_text(encoding='utf-8'))
-    saved=saved_explanation_fixture()
-    # Assert the exact current legacy-input metadata before comparing the
-    # historical view against the original complete payload hash.
-    assert saved['provenance']['verified_report_hashes']==expected
-    assert saved['provenance']['source']=='git-4539b291f6f0d2344a8589b9d86b1337cb37cbf9'
+    saved = saved_explanation_fixture()
+    assert saved['provenance']['verified_report_hashes'] == expected
+    assert saved['provenance']['source'] == 'git-4539b291f6f0d2344a8589b9d86b1337cb37cbf9'
     assert saved['provenance']['native_disabled'] is True
-    current_expected=saved['provenance']['original_report_hashes']
-    cases = input_cases()
-    assert cases.keys() == expected.keys()
-    for name, result in cases.items():
-        current=adapt(result,frame_projector=saved_frame_projector(name))
-        assert digest(historical_report_view(current,case=name))==current_expected[name], name
+    assert input_cases().keys() == expected.keys()
+
+
+def test_current_report_contract_contains_only_core_pages():
+    retired = {'progressive_diagnosis', 'root_cause_categories',
+               'application_resource_lenses', 'work_evidence_summary'}
+    for name, result in input_cases().items():
+        current = adapt(result, frame_projector=saved_frame_projector(name))
+        assert not retired.intersection(current), name
+        assert set(current['report_layout']['pages']) <= {'overview', 'frame'}, name
+        assert 'overview' in current and 'frame' in current, name
 
 
 def test_default_saved_projector_preserves_original_causes_and_separates_new_audits():

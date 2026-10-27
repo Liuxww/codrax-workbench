@@ -8,7 +8,6 @@ import pytest
 from perfsage.vnext import engine, reconciliation
 from perfsage.vnext.legacy_report_adapter import adapt
 from perfsage.vnext.result_store import ResultReader, write_result
-from perfsage.vnext.saved_core_evidence_report import project_saved_core_evidence
 from test_report_adapter_contracts import input_cases
 from test_native_startup_report_contract import saved_result
 from test_vnext_reconciliation import fixture as reconciliation_fixture
@@ -43,13 +42,6 @@ class UnreadAdvice(list):
         raise AssertionError('paused report advice must not be scanned')
 
 
-def test_saved_core_evidence_does_not_scan_frames_for_hidden_solution_states():
-    frames=UnreadAdvice([dict(target=dict(optimization_proposals=[proposal()]))])
-    view=project_saved_core_evidence(dict(native_optimization_portfolio=proposal()),
-                                     frame_items=frames)
-    assert 'solutions' not in view
-    assert view['read_only'] and view['trace_access'] is False
-    assert all(key in view for key in ('measurements','history','responsibility','gap_collection'))
 
 
 def test_adapter_does_not_traverse_paused_plan_lists():
@@ -184,7 +176,8 @@ def test_actual_native_publication_and_resume_need_no_reconciliation(tmp_path,mo
     result=engine.analyze_run(run,workers=1)
     assert result['status']=='succeeded'
     assert result['analysis_execution_contract']=='native-complete-unit/1'
-    assert (run/'report.html').is_file() and not (run/'reconciliation.json').exists()
+    from perfsage.output_branding import report_path
+    assert report_path(run).is_file() and not (run/'reconciliation.json').exists()
     before=(run/'analysis.json').read_bytes()
     def forbidden(*args,**kwargs):
         raise AssertionError('successful native resume must reuse published analysis')

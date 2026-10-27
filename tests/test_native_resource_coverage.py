@@ -34,12 +34,6 @@ def test_unrelated_marker_damage_does_not_hide_resource_measurements(tmp_path):
         assert resources['coverage'][field]['complete'] is True
     assert resources['summary']['median_cpu_frequency'] == 1200000
     assert resources['summary']['median_cpu_max_limit'] == 1800000
-    from perfsage.vnext.operation_resource_summary import summary_table
-    target = dict(source_id='target', observation_id='target-frame', resource_measurements=resources)
-    baseline = dict(source_id='baseline', observation_id='baseline-frame', resource_measurements=resources)
-    html = summary_table([dict(target=target, baselines=[baseline])])
-    assert '帧内 CPU 频率中位数</td><td>1.2e+06</td><td>1.2e+06</td><td>0</td>' in html
-    assert '帧内 CPU 频率上限中位数</td><td>1.8e+06</td><td>1.8e+06</td><td>0</td>' in html
 
 
 def test_blank_comm_keeps_valid_tid_events_and_resource_values(tmp_path):
