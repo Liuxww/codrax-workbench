@@ -154,9 +154,8 @@ class Scheduler:
         time_used=(max(0,time.time()-delivery['accepted_at']) if delivery else sample['elapsed_seconds'])
         timed_out=(time.time()>=delivery['deadline'] if delivery else
             self.limits['task_timeout_seconds'] is not None and time_used>self.limits['task_timeout_seconds'])
-        if total_uss>self.limits['max_tree_rss_bytes']:
-            return dict(resource_limit_kind='memory',memory_budget_bytes=self.limits['max_tree_rss_bytes'],
-                        memory_observed_bytes=total_uss,memory_metric='uss')
+        # Memory budgets gate admission; observed USS must not cancel work that
+        # is already running. Keep samples for telemetry and queue headroom.
         if self.process_limit>0 and sample['process_count']>self.process_limit:
             return dict(resource_limit_kind='process_count',resource_limit_value=self.process_limit,
                         resource_observed_value=sample['process_count'])

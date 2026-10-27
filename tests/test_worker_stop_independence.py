@@ -21,7 +21,7 @@ class Tree:
 
 def test_stop_timer_fires_even_when_cancellation_write_fails(store,monkeypatch):
     job(store,'owned',status='running',attempt=1)
-    scheduler=Scheduler(store,dict(max_tree_rss_bytes=10,stop_grace_seconds=.05))
+    scheduler=Scheduler(store,dict(max_tree_rss_bytes=10,task_cpu_seconds=.5,stop_grace_seconds=.05))
     tree=Tree();scheduler.active['owned']=dict(tree=tree,attempt=1,kind='analysis',project='p1',user='u1',workers=1)
     original=store.db
     @contextmanager

@@ -8227,3 +8227,12 @@ serialize_stream_writes=False，write/check_external 仍取得项目容量锁；
 冻结/恢复路径，不改写活动任务或真实数据。属于 Python 运行编排，无 C++ 迁移，
 契约和运行类图同步。详细验证、部署与回退见
 [运行截止撤销记录](runtime-cutoff-removal-20261027.md)。
+## 2026-10-27 撤销调度器 USS 自动取消
+
+用户明确要求允许借助 swap 继续执行，移除 Scheduler 因进程树 USS 超预算而
+生成 resource_limit_kind=memory 的取消／OS 终止路径。预算仅用于准入和观测，
+保留用户取消、显式超时及其他资源停止条件。生产修改仅 Python 运行编排，
+无 C++ 规则、ABI、缓存或检查点变化。既有未提交分析／消费者修改保留。
+部署／回退及 swap 边界见 docs/runtime-cutoff-removal-20261027.md 的后续小节。
+先复现旧版取消行为；相关回归 85 passed／6 个在原版 Scheduler 同样复现的
+path 缺失夹具失败，未修改夹具或无关实现。未部署、重启、提交或运行服务器压力测试。

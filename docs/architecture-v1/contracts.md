@@ -9,10 +9,16 @@
 
 `ComputationGuard` 只执行用户取消和显式时间截止，不再采样 USS、不持有采样线程，
 也不因达到配置预算 90% 或采样可用内存而抛出内存交付截止并生成部分报告。
-运行层既有内存准入、硬上限、进程清理、输入/容量限制及工具请求超时保持。
+运行层内存预算只用于新任务／解析／工作单元准入及观测，不因运行中进程树 USS
+超过 `max_tree_rss_bytes` 自动取消任务或启动 OS 终止计时器。保留手动取消、
+显式时限、CPU／进程数／磁盘／输出限制及失败清理；系统／容器的内存限制仍由系统执行。
 `finish/close` 保留调用生命周期约定；历史 memory_pressure 诊断仍可读取。
 Python 调度职责未迁入 C++，不改变原生 ABI、根因、预算收据或检查点格式。
 验证、部署和回退见 `../runtime-cutoff-removal-20261027.md`。
+
+2026-10-27 后续撤销调度器的 USS 自动停止：内存观测不再生成
+`resource_limit_kind=memory`；采样、峰值与准入继续保留。仅需配对更新 Python
+运行层，无 C++ 规则、ABI 或检查点格式变化。swap 不计入 USS 预算，也不承诺避免系统 OOM。
 
 ## 2026-10-27 Trace 交付产物与摘要读取
 
@@ -3303,7 +3309,7 @@ workbench.job_progress.ProgressWriter(root, job_id, attempt, channel) 只依赖�
 
 资源快照新增 uss_bytes、peak_uss_bytes、memory_metric='uss'、memory_sample_complete、unmeasured_processes；Scheduler 汇总 global_tree_uss_bytes，并以 USS 执行既有全局内存预算及新任务准入。stage_resources 单独追加 peak_uss_bytes 和 memory_metric，不将旧的 RSS 峰值改名或当成 USS。USS 无法读取时标记不完整，仍统计已知进程数和 CPU；不以 RSS 或虚拟／提交字节静默替代。此时 USS 是已测量下界，已知部分超过预算仍可证明超限，不能把不完整快照解释为零内存。解析准入的返回对仍为 (observed_bytes, available_bytes)，前者改为 USS。随后 workers 容量统一改造取消了预留估算与额外比例上限，解析槽位统一为 limits.workers；系统可用内存判断与取消约定保留，详见上节。
 
-旧部署字段 max_tree_rss_bytes 保留以兼容现有配置，其运行预算口径现在为进程树 USS，默认值不变。进程数继续覆盖 root 和全部后代：既有 max_task_processes 或 workers + max_parse_workers + 6，显式 0 继续表示不启用此限额，非整数／负数拒绝。Scheduler 在各平台按 process_count 执行取消与宽限期；Windows Job 继续约束进程数、禁止脱离并在关闭时终止所属树，去掉与 USS 不同口径的 Job 提交内存硬限制，内存统一由 USS watchdog 判断。未新增部署参数，不采用只看父进程的计量，不改变分析规则、缓存身份或首根因统计。
+旧部署字段 max_tree_rss_bytes 保留以兼容现有配置，其运行预算口径现在为进程树 USS，默认值不变，仅用于准入和观测，不自动终止已运行任务。进程数继续覆盖 root 和全部后代：既有 max_task_processes 或 workers + max_parse_workers + 6，显式 0 继续表示不启用此限额，非整数／负数拒绝。Scheduler 在各平台按 process_count 执行取消与宽限期；Windows Job 继续约束进程数、禁止脱离并在关闭时终止所属树，不设置提交内存硬限制。未新增部署参数，不采用只看父进程的计量，不改变分析规则、缓存身份或首根因统计。
 
 控制台 API 追加上述安全资源字段、global_tree_uss_bytes 与 memory_metric 诊断，并保留原 RSS 字段用于旧客户端。新内存超限提示说明任务独占内存超过服务配置的预算，不宣称机器物理内存已耗尽；旧任务没有口径字段时显示通用预算提示。进程数超限独立记为 process_count，不标成 memory。
 

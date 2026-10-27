@@ -340,6 +340,36 @@ def test_engine_revision_ignores_hosting_files(monkeypatch):
     assert all('workbench' not in path.parts for path in calls)
 
 
+def test_memory_budget_only_blocks_admission_without_cancelling_active_work(store,monkeypatch):
+    job(store,'active',status='running',attempt=1,engine_run_id='r')
+    job(store,'queued')
+    class Tree:
+        class process:
+            @staticmethod
+            def poll():return None
+        def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=120,
+            peak_rss_bytes=120,cpu_seconds=1,process_count=1,elapsed_seconds=1)
+        def terminate(self):pytest.fail('memory telemetry must not stop active work')
+    scheduler=Scheduler(store,dict(max_tree_rss_bytes=50))
+    item=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=1)
+    scheduler.active['active']=item
+    called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
+    try:
+        scheduler._poll()
+        scheduler._poll()
+        row=get_job(store,'active')
+        projection=json.loads(row['projection'])
+        assert row['status']=='running' and row['cancel_requested']==0
+        assert not called and 'stop_timer' not in item
+        assert projection['resources']['global_tree_uss_bytes']==100
+        assert projection['resources']['memory_budget_bytes']==50
+        assert 'resource_limit_kind' not in projection
+        assert scheduler._queue('analysis')==[]
+    finally:
+        if item.get('stop_timer'):item['stop_timer'].cancel()
+        scheduler.output_sampler.close();scheduler.result_cleanup.close()
+
+
 def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(store,monkeypatch):
     job(store,'a',status='running',attempt=1,engine_run_id='r')
     with store.db(write=True) as db:
@@ -355,7 +385,7 @@ def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(stor
         def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=1)
         def terminate(self):self.killed=True;self.process.code=1
         def close(self):self.closed=True
-    tree=Tree();scheduler=Scheduler(store,dict(max_tree_rss_bytes=50,stop_grace_seconds=0))
+    tree=Tree();scheduler=Scheduler(store,dict(max_tree_rss_bytes=50,task_cpu_seconds=.5,stop_grace_seconds=0))
     scheduler.active['a']=dict(tree=tree,kind='analysis',project='p1',user='u1',workers=2)
     called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
     scheduler._poll()
@@ -364,8 +394,8 @@ def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(stor
     assert row['cancel_requested']==1 and row['status']=='cancelled'
     assert json.loads(row['projection'])['resources']['peak_rss_bytes']==100
     diagnostic=json.loads(row['projection'])
-    assert diagnostic['resource_limit_kind']=='memory'
-    assert diagnostic['memory_budget_bytes']==50 and diagnostic['memory_observed_bytes']==100
+    assert diagnostic['resource_limit_kind']=='cpu_time'
+    assert diagnostic['resource_limit_value']==.5 and diagnostic['resource_observed_value']==1
     with store.db() as db:assert db.execute("SELECT status FROM attempts WHERE id='attempt-a'").fetchone()[0]=='cancelled'
 
 

@@ -26,8 +26,9 @@ def wait_stopped(trees):
     assert all(tree.killed for tree in trees)
 
 
-def test_all_over_budget_trees_stop_even_when_first_catalog_read_fails(store,monkeypatch):
+def test_all_cpu_over_budget_trees_stop_even_when_first_catalog_read_fails(store,monkeypatch):
     scheduler,trees=active(store,2)
+    scheduler.limits['task_cpu_seconds']=.5
     @contextmanager
     def failed(**kwargs):
         raise sqlite3.OperationalError('catalog unavailable')
@@ -39,6 +40,7 @@ def test_all_over_budget_trees_stop_even_when_first_catalog_read_fails(store,mon
 
 def test_stop_is_armed_before_slow_catalog_read(store,monkeypatch):
     scheduler,trees=active(store)
+    scheduler.limits['task_cpu_seconds']=.5
     stopped=Event()
     trees[0].terminate=lambda:stopped.set()
     @contextmanager
@@ -52,6 +54,7 @@ def test_stop_is_armed_before_slow_catalog_read(store,monkeypatch):
 
 def test_telemetry_failure_cannot_disable_resource_stop(store,monkeypatch):
     scheduler,trees=active(store)
+    scheduler.limits['task_cpu_seconds']=.5
     def failed(*args,**kwargs):raise OSError('telemetry disk failure')
     monkeypatch.setattr('perfsage.workbench.job_progress.ProgressWriter.__call__',failed)
     with pytest.raises(OSError,match='telemetry disk failure'):scheduler._poll()
@@ -115,6 +118,7 @@ def test_actual_owned_worker_stops_while_catalog_is_unavailable(store,tmp_path,m
     script="import time; from pathlib import Path; Path(%r).touch(); time.sleep(60)" % str(ready)
     tree=ProcessTree([sys.executable,'-c',script],log_path=tmp_path/'worker.log')
     scheduler.active['owned-0']['tree']=tree
+    scheduler.active['owned-0']['delivery_policy']=dict(accepted_at=time.time()-20,deadline=time.time()-1)
     try:
         until=time.monotonic()+10
         while not ready.exists() and time.monotonic()<until:time.sleep(.02)
@@ -160,6 +164,7 @@ def test_resource_reason_survives_catalog_failure_and_process_exit(store,monkeyp
     from test_workbench_scheduler import get_job
     import json
     scheduler,trees=active(store)
+    scheduler.limits['task_cpu_seconds']=.5
     tree=trees[0];original_sample=tree.sample
     tree.sample=lambda:dict(original_sample(),uss_bytes=0 if tree.killed else 20)
     tree.process.poll=lambda:1 if tree.killed else None
@@ -177,4 +182,4 @@ def test_resource_reason_survives_catalog_failure_and_process_exit(store,monkeyp
     row=get_job(store,'owned-0')
     assert row['error_code']=='resource_limit'
     projection=json.loads(row['projection'])
-    assert projection['resource_limit_kind']=='memory' and projection['memory_observed_bytes']==20
+    assert projection['resource_limit_kind']=='cpu_time' and projection['resource_observed_value']==1

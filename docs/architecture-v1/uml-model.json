@@ -1405,7 +1405,7 @@
       "members": [
         "sample(): USS and RSS peaks / confidence / CPU / count",
         "terminate(): owned process tree",
-        "Windows Job: ownership and process count; USS watchdog memory"
+        "Windows Job: ownership and process count; USS admission only"
       ]
     },
     "ParserAdmission": {

@@ -2,7 +2,8 @@
 
 2026-10-27 撤销分析软截止：Python 任务运行默认不设总时长，部署允许
 `task_timeout_seconds: null`；显式正整数超时继续生效。移除交付检查器的
-90% USS 截止及其单线程采样器，保留硬内存上限、准入和取消。无 C++
+90% USS 截止及其单线程采样器；随后按用户要求移除 Scheduler 的 USS 超预算
+自动取消／OS 终止分支，内存预算仅用于准入和观测，手动取消及其他资源限制保留。无 C++
 职责迁移或 ABI 变化，ComputationGuard 类图移除对 ParserAdmission 的依赖。
 已有运行 attempt 不改写，显式恢复按当前配置冻结新策略；部署/回退和验证见
 `../runtime-cutoff-removal-20261027.md`。

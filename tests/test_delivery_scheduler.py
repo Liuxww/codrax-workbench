@@ -49,5 +49,5 @@ def test_unlimited_attempt_clears_old_deadline_and_survives_ten_hours(store,monk
         assert scheduler._resource_diagnostic(dict(delivery_policy=None),
             dict(elapsed_seconds=36000,process_count=1,cpu_seconds=36000),1)=={}
         assert scheduler._resource_diagnostic(dict(delivery_policy=None),
-            dict(elapsed_seconds=36000,process_count=1,cpu_seconds=36000),2*1024**3)['resource_limit_kind']=='memory'
+            dict(elapsed_seconds=36000,process_count=1,cpu_seconds=36000),2*1024**3)=={}
     finally:scheduler.output_sampler.close()

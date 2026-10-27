@@ -1,5 +1,31 @@
 # codrax 撤销默认 8 小时和 90% USS 分析截止
 
+## 后续：撤销运行中任务的 USS 自动停止（2026-10-27）
+
+按用户要求，`workbench/scheduler.py::_resource_diagnostic` 不再因进程树合计
+USS 超过 `max_tree_rss_bytes` 发起取消或 OS 强制停止。预算与完整性采样继续用于
+新任务、解析及工作单元准入；手动取消、显式时限、CPU／进程数／磁盘／输出限制、
+权限变化和所属进程清理保持。系统／容器内存限制仍有效，swap 不保证分配成功。
+
+原生计算无需重编译。部署需更新配对 release 中的 `workbench/scheduler.py`
+及运行文件摘要清单，在维护窗口重启控制台调度服务后生效；不在线替换活动任务的
+冻结状态或放宽恢复身份门禁。回退恢复原配对 release。仅修改本地源码，不自动部署服务器。
+
+下文的“保留硬内存上限”是前一轮软截止移除时的历史状态，由本节明确的后续策略取代。
+
+本次先用连续两次调度轮询复现旧版会取消超预算活动任务，再移除该分支。
+六组运行回归共 85 passed／6 failed；六项均为工作量夹具缺少 path，在内存装载
+Git HEAD 原版 Scheduler 后逐项复现同样失败，不修改相关夹具或其他会话的 case_selection。
+通过项覆盖超预算继续运行／不启动终止计时器、内存观测及新任务阻挡、用户取消、
+显式时限、CPU／进程数／输出限额、数据库及遥测失败时的独立停止、真实所属子进程退出。
+XML 位于 G:/codrax_test/outputs/memory-stop-removal-20261027.xml 和
+memory-stop-baseline-20261027.xml；未进行服务器、swap 压力或完整真实 Trace 验收。
+
+2026-10-28 提交前从 Git 暂存区导出隔离源码，重跑上述六组回归：85 passed／6 failed。
+六项失败均为夹具缺少 `path`，使用提交前 HEAD 的原版 Scheduler 再次逐项复现相同失败。
+本次未修改夹具、其他未提交功能或服务环境；产物为
+`G:/codrax_test/outputs/memory-stop-push-20261028/regression.xml` 和 `baseline.xml`。
+
 ## 行为变化
 
 按用户要求撤销 `12a811f3` 引入的默认交付截止策略中两项行为：
