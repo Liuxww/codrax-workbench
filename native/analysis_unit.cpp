@@ -883,6 +883,18 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         for(auto& measured:evidence.scopes)measured.reset();
         for(auto& additional:evidence.additional)additional.evidence.reset();
         memory.mark("trace_queries_released");
+        // Every raw-fact consumer (including O04's last pinned call) has
+        // finished. Final business/explanation projections use owned Values;
+        // retain descriptors and recovery assets, but not complete Trace stores.
+        raw_source.lease.reset();
+        work_identities.sources.clear();
+        sources.residency.reset();
+        for(auto& source:sources.entries) {
+            source.store=nullptr;
+            source.owner.reset();
+            source.residency_index=std::size_t(-1);
+        }
+        memory.mark("trace_facts_released");
     }
     if(trace_mode) {
         // U02/O04/R13 have completed every synchronous use of the original
