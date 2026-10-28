@@ -2,6 +2,7 @@
 #include "unit_execution_progress.h"
 #include "trace_source_metadata.h"
 #include "unit_investigation.h"
+#include "function_load_identity.h"
 #include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
 #include "unit_grouping.h"
@@ -2877,7 +2878,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             break;
         }
         for(const auto& delta:scope_deltas) {
-            const auto found=std::find(names.begin(),names.end(),delta.name);if(found==names.end())continue;
+            const auto found=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});if(found==names.end())continue;
             const auto index=std::size_t(found-names.begin());
             deltas[index*2]=double(delta.running_delta_ns);deltas[index*2+1]=double(delta.call_delta);
         }
@@ -2901,8 +2902,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                             add_checked(totals.states[state],part.states_ns[state],"joint paired scheduler duration");
                         for(std::size_t group=0;group<part.names.size;++group) {
                             const auto* values=part.function_loads.data+group*6;
-                            add_checked(totals.calls[part.names.data[group]],values[0],"joint paired function calls");
-                            add_checked(totals.running[part.names.data[group]],values[2],
+                            const auto key=perfsage::analysis::function_load_key(part.names.data[group]);
+                            add_checked(totals.calls[key],values[0],"joint paired function calls");
+                            add_checked(totals.running[key],values[2],
                                 "joint paired Running");
                         }
                     };
@@ -2965,7 +2967,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 }
                 std::fill(deltas.begin(),deltas.end(),0.0);
                 for(const auto& delta:scope_deltas) {
-                    const auto local_position=std::find(names.begin(),names.end(),delta.name);
+                    const auto local_position=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});
                     if(local_position!=names.end()) {
                         const auto position=std::size_t(local_position-names.begin());
                         deltas[position*2]=double(delta.running_delta_ns);deltas[position*2+1]=double(delta.call_delta);
@@ -2988,6 +2990,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         PerfsageFunctionResult function_result{function_groups.data(),function_order.data(),function_selection.data()};
         PerfsageFunctionScope function_scope{1,calls.data(),calls.size()/9,nullptr,0,ranks.data(),deltas.data(),names.size(),
             I(paired&&!scope_deltas.empty()),scope.end_ns-scope.start_ns,function_minimum,function_ratio,nullptr,nullptr,nullptr};
+        perfsage::analysis::FunctionLoadGroups function_grouping;
+        function_grouping.apply(function_scope,names);
         if(perfsage_analyze_function_scope(&function_scope,&function_result))
             throw std::runtime_error("native function selection failed");
         std::vector<I> running,running_cpus,frequency_bounds,frequency_cpus,interrupt_values;
@@ -3053,7 +3057,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         std::vector<I> paired_functions;
         for(const auto& delta:scope_deltas) {
-            const auto found=std::find(names.begin(),names.end(),delta.name);
+            const auto found=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});
             paired_functions.insert(paired_functions.end(),{found==names.end()?-1:I(found-names.begin()),
                 delta.running_delta_ns,0});
         }
@@ -3138,6 +3142,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 std::array<I,17> excluded{};
                 std::vector<I> function_groups,function_order,function_selection;
                 PerfsageFunctionScope function_scope{};
+                perfsage::analysis::FunctionLoadGroups function_grouping;
                 PerfsageFunctionResult function_result{};
                 PerfsageRunningScope running_scope{};
                 PerfsageRunningResult running_result{};
@@ -3247,6 +3252,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                         child->scheduler.data(),child->scheduler.size()/2,child->ranks.data(),
                         child->deltas.data(),child->names.size(),0,observed,child_minimum,child_ratio,
                         nullptr,nullptr,nullptr};
+                    child->function_grouping.apply(child->function_scope,child->names);
                     perfsage::analysis::normalized_frequency_columns(child->evidence->metadata.at("frequency_supply"),
                         child->frequency_bounds,child->frequency_cpus,child->frequency_values);
                     const double child_reference_frequency=child->frequency_values.empty()?0.:1.;

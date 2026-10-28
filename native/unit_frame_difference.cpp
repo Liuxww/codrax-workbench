@@ -1,4 +1,5 @@
 #include "unit_frame_difference.h"
+#include "function_load_identity.h"
 #include "unit_grouping.h"
 #include "marker_semantics.h"
 #include <algorithm>
@@ -67,6 +68,35 @@ const Value* largest_difference(const Array& target,const Array& baseline,
     }
     return selected;
 }
+Array function_work_groups(const Array& functions,bool eligible_only) {
+    Array grouped;std::map<std::string,std::size_t> positions;
+    for(const auto& fn:functions) {
+        const auto raw=f(fn,"name").text();
+        if(eligible_only&&(!yes(f(fn,"measurement_complete"))||number(fn,"eligible_calls")<=0||
+            perfsage::frame_envelope_wrapper(raw)||perfsage::binder_transport_wrapper(raw)))continue;
+        const auto key=perfsage::analysis::function_load_key(raw);
+        const auto [at,inserted]=positions.emplace(key,grouped.size());
+        if(inserted) {
+            grouped.push_back(fn);auto& group=grouped.back();group["name"]=key;
+            if(key!=raw){group["grouping"]="ignore-numeric-values/1";group["raw_function_names"]=Array{raw};group["raw_function_name_count"]=I(1);}
+            continue;
+        }
+        auto& group=grouped[at->second];
+        for(const auto* field:{"calls","eligible_calls","exclusive_running_ns","exclusive_wall_ns",
+                              "inclusive_running_ns","inclusive_wall_ns","running_ns","wall_ns"}) {
+            const I n=number(fn,field),previous=number(group,field);
+            if(n<0||previous<0||n>9007199254740991LL-previous)throw std::overflow_error("paired grouped function load outside exact range");
+            group[field]=previous+n;
+        }
+        if(f(group,"raw_function_names").null())group["raw_function_names"]=Array{};
+        group["raw_function_name_count"]=std::max<I>(1,number(group,"raw_function_name_count"))+1;
+        if(group["raw_function_names"].items().size()<16)group["raw_function_names"].push(raw);
+        if(f(group,"source_call_ids").null())group["source_call_ids"]=Array{};
+        for(const auto& id:rows(f(fn,"source_call_ids")))
+            if(group["source_call_ids"].items().size()<16)group["source_call_ids"].push(id);
+    }
+    return grouped;
+}
 Value sleep_witness(const Value& v){
     for(const auto& row:rows(f(v,"hypotheses")))
         if(number(f(row,"sleep_detail"),"contribution_ns")>0)return row;
@@ -101,12 +131,8 @@ static Value local_frame_difference(const Value& target,const Value& baseline,co
                 selected=cause(raw,state,"cpu_supply",number(supply,"impact_duration_ns"),0,delta);
                 selected["supply_counterfactual"]=supply;
             }else if(!excluded(target,"function_load")){
-                Array work,reference;
-                for(const auto& fn:rows(f(target,"functions")))
-                    if(yes(f(fn,"measurement_complete"))&&number(fn,"eligible_calls")>0&&
-                        !perfsage::frame_envelope_wrapper(f(fn,"name").text())&&
-                        !perfsage::binder_transport_wrapper(f(fn,"name").text()))work.push_back(fn);
-                for(const auto& fn:rows(f(baseline,"functions")))reference.push_back(fn);
+                const auto work=function_work_groups(rows(f(target,"functions")),true);
+                const auto reference=function_work_groups(rows(f(baseline,"functions")),false);
                 I base=0,increase=0;
                 const auto* fn=largest_difference(work,reference,"name","exclusive_running_ns",base,increase);
                 if(fn){

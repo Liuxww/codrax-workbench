@@ -1,4 +1,5 @@
 #include "unit_scope_identity.h"
+#include "function_load_identity.h"
 #include "unit_verdict_projection.h"
 #include "priority_semantics.h"
 #include "public_mechanisms.h"
@@ -241,6 +242,18 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
     Value detail=Object{{"name",evidence.names.data[index]},{"calls",values[0]},
         {"exclusive_running_ns",values[1]},{"inclusive_running_ns",values[3]},
         {"exclusive_wall_ns",values[2]},{"inclusive_wall_ns",values[4]}};
+    const auto key=perfsage::analysis::function_load_key(evidence.names.data[index]);
+    if(key!=evidence.names.data[index]) {
+        Array raw_names;I count=0;
+        for(std::size_t i=0;i<evidence.names.size;++i)
+            if(perfsage::analysis::function_load_key(evidence.names.data[i])==key) {
+                ++count;if(raw_names.size()<16)raw_names.emplace_back(evidence.names.data[i]);
+            }
+        detail["name"]=key;detail["grouping"]="ignore-numeric-values/1";
+        detail["representative_raw_name"]=evidence.names.data[index];
+        detail["raw_function_names"]=std::move(raw_names);
+        detail["raw_function_name_count"]=count;
+    }
     if(include_others) {
         Array others;const auto count=std::max<I>(0,function.selection[2]);
         for(I i=0;i<count;++i) {
@@ -249,7 +262,7 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
             const auto name=function.order[selected];
             if(name<0||std::size_t(name)>=evidence.names.size)continue;
             const auto* row=function.groups+std::size_t(name)*6;
-            others.emplace_back(Object{{"name",evidence.names.data[name]},{"calls",row[0]},
+            others.emplace_back(Object{{"name",perfsage::analysis::function_load_key(evidence.names.data[name])},{"calls",row[0]},
                 {"exclusive_running_ns",row[1]},{"inclusive_running_ns",row[3]},
                 {"exclusive_wall_ns",row[2]},{"inclusive_wall_ns",row[4]}});
         }
@@ -289,9 +302,11 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
             std::reverse(reverse_path.begin(),reverse_path.end());
             Array sources;const auto source_count=std::min(evidence.calls.size/9,evidence.source_calls.size/2);
             for(std::size_t j=0;j<source_count&&sources.size()<16;++j)
-                if(evidence.calls.data[j*9+6]==name&&evidence.calls.data[j*9+7]==1&&evidence.calls.data[j*9+8])
+                if(evidence.calls.data[j*9+6]>=0&&std::size_t(evidence.calls.data[j*9+6])<evidence.names.size&&
+                    perfsage::analysis::function_load_key(evidence.names.data[evidence.calls.data[j*9+6]])==
+                    perfsage::analysis::function_load_key(evidence.names.data[name])&&evidence.calls.data[j*9+7]==1&&evidence.calls.data[j*9+8])
                     sources.emplace_back(evidence.source_calls.data[j*2+1]);
-            work.emplace_back(Object{{"name",evidence.names.data[name]},{"calls",load[0]},
+            work.emplace_back(Object{{"name",perfsage::analysis::function_load_key(evidence.names.data[name])},{"calls",load[0]},
                 {"exclusive_running_ns",load[1]},{"inclusive_running_ns",load[3]},
                 {"exclusive_wall_ns",load[2]},{"inclusive_wall_ns",load[4]},
                 {"impact_threshold_ns",work_minimum},{"path",std::move(reverse_path)},
@@ -359,7 +374,7 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
         const auto name=std::size_t(ordered);amounts[i]=row[1];
         if(function_deltas) {
             const auto found=std::find_if(function_deltas->begin(),function_deltas->end(),[&](const auto& delta){
-                return delta.name==evidence.names.data[name];});
+                return delta.name==perfsage::analysis::function_load_key(evidence.names.data[name]);});
             if(found!=function_deltas->end())amounts[i]=found->running_delta_ns;
         }
         names[i]=node.names[name];sizes[i]=node.name_sizes[name];
@@ -386,7 +401,7 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
                 {"running_ns",row[1]},{"source_ids",source_ids_for_name(evidence,name_index)}};
             if(function_deltas) {
                 const auto delta=std::find_if(function_deltas->begin(),function_deltas->end(),[&](const auto& item){
-                    return item.name==evidence.names.data[name_index];});
+                    return item.name==perfsage::analysis::function_load_key(evidence.names.data[name_index]);});
                 member["running_delta_ns"]=delta==function_deltas->end()?Value(I(0)):Value(delta->running_delta_ns);
                 member["call_delta"]=delta==function_deltas->end()?Value(I(0)):Value(delta->call_delta);
             }

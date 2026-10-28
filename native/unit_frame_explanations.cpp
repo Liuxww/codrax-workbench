@@ -1,5 +1,6 @@
 #include "unit_frame_explanations.h"
 #include "unit_conclusion_impact.h"
+#include "function_load_identity.h"
 #include "unit_operations.h"
 #include "unit_json.h"
 #include "marker_semantics.h"
@@ -282,7 +283,7 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
             for(const auto* child:children[id_key(row,"id")]) {child_bounds.insert(child_bounds.end(),{
                 integer_or(field(*child,"start_ns"),*left),integer_or(field(*child,"end_ns"),*right)});
                 child_running.push_back(integer_or(field(field(*child,"states_ns"),"running")));}
-            offsets.push_back(I(child_running.size()));auto name=str(row,"name");if(name.empty())name="未知叶子函数";
+            offsets.push_back(I(child_running.size()));auto name=perfsage::analysis::function_load_key(str(row,"name"));if(name.empty())name="未知叶子函数";
             const auto inserted=names.emplace(name,I(names.size()));if(inserted.second)ordered_names.push_back(name);
             if(!field(row,"id").null())source_ids[name].push_back(field(row,"id"));
             const auto call=call_ids.emplace(call_key(row),I(call_ids.size()));identities.insert(identities.end(),{inserted.first->second,call.first->second});
