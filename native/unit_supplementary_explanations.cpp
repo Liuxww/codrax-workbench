@@ -2363,14 +2363,8 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
 }
 
 namespace {
-std::string cohort_key(const V &finding) {
-  const auto &scope = f(finding, "scope");
-  return V(A{platform(finding), f(scope, "application"), f(scope, "test_case")})
-      .json();
-}
 A mechanism_causes(const V &finding, const V *baseline,
                    const std::vector<Candidate> &own,
-                   const std::map<std::string, I> &recurrence, I population,
                    const V &policy) {
   auto ordered = own;
   std::stable_sort(ordered.begin(), ordered.end(),
@@ -2393,13 +2387,6 @@ A mechanism_causes(const V &finding, const V *baseline,
                            std::to_string(row.calls) + " 次";
     if (!row.detail.empty())
       evidence += "；" + row.detail;
-    if (row.id == "harmony_dirty_layout" && population >= 2) {
-      const auto found = recurrence.find(row.title);
-      evidence +=
-          "；已分析丢帧中 " +
-          std::to_string(found == recurrence.end() ? 0 : found->second) + "/" +
-          std::to_string(population) + " 帧命中相同机制";
-    }
     const auto base = references.find(row.id);
     if (base != references.end())
       evidence += "；基线 " + fixed(double(base->second.impact) / 1e6) + " ms";
@@ -3657,8 +3644,6 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
   std::map<std::string,std::vector<Candidate>> memory_cache;
   std::unique_ptr<ReductionRowMap> cache;
   if(!workspace.empty())cache=std::make_unique<ReductionRowMap>(control,workspace,true);
-  std::map<std::string, I> populations;
-  std::map<std::string, std::map<std::string, I>> recurrence;
   std::size_t position=0;
   for (const auto &finding : findings) {
     operation_analysis::check_cancelled(control);
@@ -3669,11 +3654,6 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
     if (!frame_explanation_target(finding))
       continue;
     auto selected = candidates(finding);
-    const auto key = cohort_key(finding);
-    ++populations[key];
-    for (const auto &row : selected)
-      if (row.id == "harmony_dirty_layout")
-        ++recurrence[key][row.title];
     if(cache)cache->put(id,candidate_cache_row(selected));
     else memory_cache[id]=std::move(selected);
   }
@@ -3699,7 +3679,6 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
     const auto found = by_id.find(baseline_id);
     const auto baseline_row=found==by_id.end()?std::shared_ptr<const V>{}:findings.read(found->second);
     const V *baseline=baseline_row.get();
-    const auto key = cohort_key(finding);
     std::vector<Candidate> decoded;
     const std::vector<Candidate>* selected=nullptr;
     if(cache) {
@@ -3707,8 +3686,7 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
       if(cached)decoded=read_candidate_cache(std::move(*cached));
       selected=&decoded;
     } else selected=&memory_cache[id];
-    V causes = mechanism_causes(finding, baseline, *selected, recurrence[key],
-                                populations[key], local_policy);
+    V causes = mechanism_causes(finding, baseline, *selected, local_policy);
     const auto &hypotheses = rows(f(finding, "hypotheses"));
     if (hypotheses.empty() ||
         text(hypotheses.front(), "mechanism") != "excluded_by_constraint") {

@@ -9,7 +9,7 @@ const frameCard = script.slice(start, script.indexOf('\n  }', start) + 4);
 const received = [];
 const context = {
   frameDisplayName: () => 'synthetic', versionPanel: () => '', unmatchedPanel: () => '',
-  frameSolutionList: () => '', crossFrameInsightList: () => '',
+  frameSolutionList: () => '',
   analysisResultList: rows => { received.push(rows); return '原始根因'; },
 };
 vm.createContext(context);

@@ -307,7 +307,6 @@ class SupplementaryDecision <<C++>> {
   +file_descriptor_paths(process, fd, open/close lifetime): path source index
   +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
-  +select_phase_work(rows, reference frames, minimum): index
 }
 class EvidencePacket <<C++>> {
   +assemble_selected_scope(source, window): compact columns

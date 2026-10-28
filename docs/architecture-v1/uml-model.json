@@ -1329,20 +1329,7 @@
     "FrameExplanationPipeline": {
       "kind": "module",
       "members": [
-        "frame_mechanism_results(findings, phase_work_references?): supplementary decisions"
-      ]
-    },
-    "PhaseWorkReferences": {
-      "kind": "entity",
-      "members": [
-        "observe(normal_frame): void",
-        "groups: scoped phase sums (calls / exclusive Running / frames)"
-      ]
-    },
-    "PhaseWorkExplanation": {
-      "kind": "module",
-      "members": [
-        "phase_work_explanations(finding, references, policy): encode / project selected cause"
+        "frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions"
       ]
     },
     "SupplementaryDecision": {
@@ -1354,8 +1341,7 @@
         "running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members",
         "file_descriptor_paths(process, fd, open/close lifetime): path source index",
         "running_fallback_states(state amounts, duration): core states, maximum three",
-        "select_sparse_blocker_work(rows, scheduler facts): promote / point index",
-        "select_phase_work(rows, reference frames, minimum): index"
+        "select_sparse_blocker_work(rows, scheduler facts): promote / point index"
       ]
     },
     "SparseBlockerExplanation": {
@@ -3929,8 +3915,6 @@
         "LocalHistoryComputeClient",
         "PublicationService",
         "FrameExplanationPipeline",
-        "PhaseWorkReferences",
-        "PhaseWorkExplanation",
         "SparseBlockerExplanation",
         "SupplementaryDecision",
         "ResultReader"
@@ -4046,24 +4030,6 @@
         ],
         [
           "FrameExplanationPipeline",
-          "PhaseWorkReferences",
-          "dependency",
-          "complete normal-frame cohort"
-        ],
-        [
-          "FrameExplanationPipeline",
-          "PhaseWorkExplanation",
-          "dependency",
-          "append measured child work"
-        ],
-        [
-          "PhaseWorkExplanation",
-          "PhaseWorkReferences",
-          "dependency",
-          "scoped measured averages"
-        ],
-        [
-          "FrameExplanationPipeline",
           "SparseBlockerExplanation",
           "dependency",
           "shared blocker explanation"
@@ -4073,12 +4039,6 @@
           "SupplementaryDecision",
           "dependency",
           "native gates and point selection"
-        ],
-        [
-          "PhaseWorkExplanation",
-          "SupplementaryDecision",
-          "dependency",
-          "native weighted ranking"
         ],
         [
           "ReportProjector",

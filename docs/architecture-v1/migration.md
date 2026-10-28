@@ -1,5 +1,13 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-10-28 独立提交：删除跨帧补充结论
+
+删除 `phase_work_*` 正常参考帧阶段工作量解释、`rare_work_*` 历史低频函数解释，以及脏布局跨帧 N/M 命中比例和专用统计、审计、选择器。保留本帧确定性根因、本帧 Running 证据、基线对照以及帧匹配所需历史特征，不改变第一根因顺序和统计。
+分析身份增加 `cross_frame_explanations=no-phase-reference-layout-recurrence-or-rare-work/1`，旧结果不原地改写，冻结基线不重新生成。此为明确的业务范围删除。
+
+本次提交与完成帧存储、帧卡片发布、独立 OH RS 删除、Boost 和数字分组分别隔离。验证使用 HEAD 加本次补丁的 G 盘快照，结果见 [跨帧补充删除验证](../cross-frame-removal-20261028.md)。
+部署需配对 Python 分析身份与原生库，本次不替换服务。回退使用本次提交的 Git revert，并配对回退发布产物，不覆盖同工作区其他修改。
+
 2026-10-28 丢帧调查内存优化：在既有 C++ DependencySource/SourceQueryGeneration
 组合点复用调度句柄，将函数索引注册延迟到实际查询线程；移除持久打包副本并借用
 唤醒和名称事实。CompactRows 承接 Binder/IO/块请求及嵌套配对行，消费者同步改为

@@ -3,9 +3,9 @@ const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const ctx={esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
-  frameDisplayName:()=> 'frame',crossFrameInsightList:()=>''};
+  frameDisplayName:()=> 'frame'};
 vm.createContext(ctx);
-vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  function researchInspirationMarkup(')),ctx);
+vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
 vm.runInContext(source.slice(source.indexOf('  function ohFrameDependencies('),source.indexOf('  function frameKeyEvidence(')),ctx);
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function renderFrames(')),ctx);
 const item={baseline_match:{matched:true},conclusion_mode:'target',difference_results:[],

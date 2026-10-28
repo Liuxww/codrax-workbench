@@ -180,11 +180,10 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         if(f(finding,"constraints").null())finding["constraints"]=policy.at("_constraints");
         if(f(finding,"supplementary_policy").null())finding["supplementary_policy"]=fallback(f(finding,"analysis_policy"),policy);
     });
-    // Global cohort/reference passes remain intact. Only completed per-ID
-    // producer rows spill; no complete common/work/audit population is decoded
-    // alongside the findings. Legacy embedded calls retain in-memory storage.
+    // Only completed per-frame supplementary rows spill alongside findings.
+    // Legacy embedded calls retain in-memory storage.
     const bool spill=!workspace.empty();
-    ReductionRowMap common(control,workspace,spill),work(control,workspace,spill),audits(control,workspace,spill);
+    ReductionRowMap common(control,workspace,spill);
     const auto phase=[&](const char* name){
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("native frame explanation cancelled");
         if(control.progress)control.progress->enter(name);
@@ -192,12 +191,6 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
     phase("explanation_common");
     supplementary_frame_explanations_to(findings,policy,control,
         [&](const std::string& id,Value row){common.put(id,row);},workspace);
-    const auto history=effective_frame_marker_history(f(manifest,"frame_marker_history"),
-        f(manifest,"frame_marker_batches"),f(f(f(analysis,"comparison_contract"),"frame_matching"),"marker_profiles"));
-    phase("explanation_work");
-    frame_work_explanations_to(findings,history,policy,control,
-        [&](const std::string& id,Value row){work.put(id,row);},
-        [&](const std::string& id,Value row){audits.put(id,row);});
     phase("explanation_merge");
     findings.transform([&](Value& finding){
         if(!frame_explanation_target(finding))return;
@@ -206,8 +199,6 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         // Typed producer-wait intervals own this supplementary ID; retain old
         // point explanations as merged evidence without using their wall time.
         causes=merge_frame_explanations(buffer_dependency_explanations(finding,control),causes,finding,control);
-        if(const auto additions=work.get(id))
-            causes=merge_frame_explanations(causes,*additions,finding,control);
         auto oh=diagnose_oh_frame(finding,control);
         if(!oh.detail.null()) {
             finding["oh_frame_diagnosis"]=std::move(oh.detail);
@@ -267,8 +258,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
                 finding["frame_local_conclusion"]["reason"]="published_specific_explanation_has_priority";
             }
         }
-        const auto audit=audits.get(id);
-        finding["native_frame_explanation_audit"]=!audit||audit->null()?V(A{}):V(A{*audit});
+        finding["native_frame_explanation_audit"]=A{};
     });
     }
     findings.transform([&](Value& finding){

@@ -34,16 +34,6 @@ V finding(std::string id,std::string side="target") {
     return row;
 }
 V materialize(const FindingRowReader& rows){A values;for(const auto& row:rows)values.push_back(row);return values;}
-class ReferenceReadObserver final:public ArrayFindingReader {
-public:
-    using ArrayFindingReader::ArrayFindingReader;
-    mutable std::vector<std::size_t> function_reads;
-    std::shared_ptr<const V> read_fields(std::size_t at,const FindingFields& fields)const override {
-        for(const auto& field:fields)if(field==std::vector<std::string>{"native_frame_work_facts","functions"})
-            function_reads.push_back(at);
-        return ArrayFindingReader::read_fields(at,fields);
-    }
-};
 void stream_equal(const FindingRowReader& rows) {
     const V header=O{{"findings",A{}},{"nested",O{{"findings",A{"untouched"}}}}};
     auto expected=header;expected["findings"]=materialize(rows);
@@ -89,7 +79,7 @@ void abi_equal(const char* path,bool lifecycle=true) {
     const auto fail_writer=[](void*,const char*,std::size_t)->int{return 1;};
     assert(perfsage_reduce_analysis_units_stream64(request.data(),request.size(),&cancelled,&after,fail_writer,nullptr,nullptr,nullptr)!=0);
     perfsage_analysis_unit_result_free(after.owner);assert(std::filesystem::is_empty(workspace));
-    for(const auto* phase:{"business_row_merge","explanation_common","explanation_work","explanation_merge","output_encoding"}) {
+    for(const auto* phase:{"business_row_merge","explanation_common","explanation_merge","output_encoding"}) {
         struct State {std::uint32_t* flag;const char* phase;};State state{&cancelled,phase};
         const auto observe=[](void* raw,const char* current,std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t)noexcept{
             const auto& state=*static_cast<State*>(raw);if(std::string_view(current)==state.phase)*state.flag=1;
@@ -184,9 +174,6 @@ int main(int argc,char** argv) {
         baseline["count"]=0;target["comparison"]=O{{"baseline_observation_id","baseline"}};
         duplicate["unknown_extension"]["text"]="last target with the same observation ID";
         const V population=A{target,baseline,duplicate};
-        ReferenceReadObserver reference_rows(population);
-        frame_work_explanations_to(reference_rows,O{},O{},control,[](const std::string&,V){});
-        assert(reference_rows.function_reads==std::vector<std::size_t>{1});
         V memory=O{{"findings",population}},disk=O{{"findings",A{}}};
         ReductionFindings rows(control,workspace.u8string());
         for(const auto& row:population.items())rows.append(row,false);

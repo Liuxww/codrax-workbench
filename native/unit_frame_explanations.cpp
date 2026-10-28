@@ -1,14 +1,10 @@
 #include "unit_frame_explanations.h"
-#include "unit_conclusion_impact.h"
 #include "unit_operations.h"
 #include "unit_json.h"
 #include "marker_semantics.h"
 #include <regex>
 #include <set>
 #include <numeric>
-#include <sstream>
-#include <iomanip>
-#include <locale>
 
 PERFSAGE_KERNEL int perfsage_exclusive_projection(const std::int64_t*,const std::int64_t*,std::size_t,
     const std::int64_t*,const std::int64_t*,const std::int64_t*,const std::int64_t*,std::size_t,
@@ -22,7 +18,6 @@ const V& field(const V& v,const std::string& name) {const auto* p=get(v,name);st
 const A& rows(const V& v) {const auto* p=array(&v);static const A empty;return p?*p:empty;}
 I integer_or(const V& v,I fallback=0) {return integer(&v).value_or(fallback);}
 bool flag(const V& v,bool fallback=false) {return boolean(&v,fallback);}
-std::string fixed(double number,int precision) {std::ostringstream out;out.imbue(std::locale::classic());out<<std::fixed<<std::setprecision(precision)<<number;return out.str();}
 bool non_stack(const V& f) {
     return non_stack_marker(str(f,"name"),truthy(get(f,"async_marker"))||truthy(get(f,"is_async")))||
         str(f,"kind")=="counter"||str(f,"kind")=="async"||str(f,"marker_type")=="C"||
@@ -30,10 +25,6 @@ bool non_stack(const V& f) {
 }
 bool work(const V& f) {
     return !non_stack(f)&&!binder_transport_wrapper(str(f,"name"))&&!frame_envelope_wrapper(str(f,"name"));
-}
-bool common_phase(const std::string& name) {
-    static const std::regex pattern("^(?:H:)?(?:Choreographer#doFrame|ReceiveVsync|doFrame|inflate|measure|layout|draw|traversal|animation|dispatch|performTraversals|Record View#|ViewRootImpl)",std::regex::icase);
-    return std::regex_search(name,pattern);
 }
 std::string tid_key(const V& row) {return field(row,"thread_id").null()?"":string(get(row,"thread_id"));}
 std::string id_key(const V& row,const char* name) {return tid_key(row)+"|"+field(row,name).json();}
@@ -43,103 +34,6 @@ std::string call_key(const V& row) {
     return V(A{V("anonymous"),field(row,"name"),field(row,"start_ns"),field(row,"end_ns")}).json();
 }
 I checked_add(I a,I b) {if(a<0||b<0||a>maximum-b)throw std::invalid_argument("frame work measurement outside exact integer range");return a+b;}
-const V& facts(const V& finding) {
-    const auto& native=field(finding,"native_frame_work_facts");
-    return object(&native)?native:field(finding,"result");
-}
-bool raw_available(const V& finding) {
-    // Saved result.functions is a grouped report projection, not a raw call
-    // graph. Never reinterpret it as complete ancestry on resumed runs.
-    const auto& bounded=field(finding,"native_frame_work_facts");
-    if(!object(&bounded))return false;
-    const auto* calls=array(get(bounded,"functions"));
-    if(!calls)return false;
-    return std::all_of(calls->begin(),calls->end(),[](const V& row){return object(&row)!=nullptr;});
-}
-const V& functions(const V& finding) {return field(facts(finding),"functions");}
-const V& running(const V& finding) {
-    const auto& f=facts(finding);const auto& direct=field(f,"target_running_intervals");
-    return !direct.null()?direct:field(field(f,"resource_context"),"target_running_intervals");
-}
-I threshold(const V& finding,const V&) {
-    return perfsage::unit::scoped_impact_threshold(finding);
-}
-
-V frame_policy(const V& finding,const V& fallback) {
-    const auto& supplementary=field(finding,"supplementary_policy");if(truthy(&supplementary))return supplementary;
-    const auto& frequency=field(finding,"frequency_policy");return truthy(&frequency)?frequency:fallback;
-}
-const V* display_hypothesis(const V& finding) {
-    std::vector<const V*> hypotheses;for(const auto* key:{"hypotheses","validation_hypotheses"})
-        for(const auto& row:rows(field(finding,key)))if(!truthy(get(row,"supplementary"))&&str(row,"source")!="codrax"&&str(row,"source")!="llm")hypotheses.push_back(&row);
-    for(const auto* row:hypotheses)if(str(*row,"status")=="supported"&&str(*row,"mechanism")!="unknown")return row;
-    for(const auto* primary:hypotheses) {
-        const auto& analysis=field(*primary,"state_analysis");std::set<std::string> selected;
-        for(const auto* key:{"selected_states","switching_states"})for(const auto& state:rows(field(analysis,key)))selected.insert(string(&state));
-        for(const auto& row:rows(field(analysis,"branches"))) {
-            if(has(analysis,"selected_states")&&!selected.count(str(row,"state")))continue;
-            if(str(row,"status")=="supported"&&str(row,"source")!="codrax"&&str(row,"mechanism")!="unknown")return &row;
-        }
-    }
-    return hypotheses.empty()?nullptr:hypotheses.front();
-}
-V scope_key(const V& finding) {
-    const auto& scope=field(finding,"scope");const auto& result=field(finding,"result");
-    auto platform=str(scope,"platform");if(platform=="aosp")platform="android";
-    auto app=str(scope,"application");if(app.empty())app=str(result,"process_name");if(app.empty())app=str(finding,"process_name");
-    auto role=str(result,"thread_role");if(role.empty())role=str(scope,"thread_role");if(role.empty())role="main";
-    return A{platform,app,field(scope,"test_case").null()?V(""):field(scope,"test_case"),
-        field(scope,"operation").null()?V(""):field(scope,"operation"),role};
-}
-struct PhaseLoads {bool available=false,descendants_complete=true;V loads=V::array();A descendants;};
-PhaseLoads phase_loads(const V& finding,const std::string& phase,const ControlView& control) {
-    PhaseLoads output;const auto& raw=facts(finding);
-    if(truthy(get(raw,"functions_truncated"))||truthy(get(raw,"truncated")))return output;
-    const auto left=integer(&field(finding,"start_ns")),right=integer(&field(finding,"end_ns"));
-    if(!left||!right)return output;
-    const auto& calls=rows(functions(finding));std::map<std::string,const V*> indexed;
-    for(const auto& row:calls)if(!field(row,"id").null())indexed[id_key(row,"id")]=&row;
-    std::map<std::string,const V*> roots;
-    for(const auto& entry:indexed) {
-        const auto& row=*entry.second;
-        if(frame_marker_template(str(row,"name"))==phase&&flag(field(row,"complete"))&&
-           flag(field(row,"marker_complete"),true)&&flag(field(row,"scheduler_coverage_complete"),true)&&
-           has(field(row,"states_ns"),"running")&&!non_stack(row)&&
-           *left<=integer_or(field(row,"start_ns"))&&integer_or(field(row,"start_ns"))<integer_or(field(row,"end_ns"))&&integer_or(field(row,"end_ns"))<=*right)
-            roots[entry.first]=&row;
-    }
-    if(roots.empty())return output;A selected;
-    for(const auto& row:calls) {
-        const auto identity=id_key(row,"id");if(roots.count(identity)){selected.push_back(row);continue;}
-        auto parent=id_key(row,"parent_id");std::set<std::string> visited;
-        while(indexed.count(parent)&&visited.insert(parent).second) {
-            const auto root=roots.find(parent);
-            if(root!=roots.end()) {
-                const auto& r=*root->second;
-                if(integer_or(field(r,"start_ns"))<=integer_or(field(row,"start_ns"))&&
-                   integer_or(field(row,"start_ns"))<integer_or(field(row,"end_ns"))&&
-                   integer_or(field(row,"end_ns"))<=integer_or(field(r,"end_ns"))) {
-                    selected.push_back(row);output.descendants.push_back(row);
-                    if(!flag(field(row,"complete"))||!flag(field(row,"marker_complete"),true)||
-                       !flag(field(row,"scheduler_coverage_complete"),true)||!has(field(row,"states_ns"),"running"))
-                        output.descendants_complete=false;
-                }
-                break;
-            }
-            parent=id_key(*indexed.at(parent),"parent_id");
-        }
-    }
-    std::map<std::string,std::pair<I,I>> grouped;
-    const auto measured_work=exclusive_frame_work(selected,running(finding),control);
-    for(const auto& load:rows(measured_work)) {
-        const auto name=frame_marker_template(str(load,"name"));if(name==phase||common_phase(name))continue;
-        auto& value=grouped[name];value.first=checked_add(value.first,integer_or(field(load,"running_ns")));
-        value.second=checked_add(value.second,integer_or(field(load,"calls")));
-    }
-    A loads;for(const auto& entry:grouped)loads.emplace_back(O{{"name",entry.first},{"running_ns",entry.second.first},{"calls",entry.second.second}});
-    output.available=true;output.loads=std::move(loads);return output;
-}
-struct References {I frames=0;std::map<std::string,std::pair<I,I>> functions;};
 std::vector<std::vector<std::string>> profile_values(const V& profile) {
     std::map<std::tuple<std::string,I,I>,std::vector<std::string>> unique;
     for(const auto& frame:rows(field(profile,"frames"))) {
@@ -149,70 +43,6 @@ std::vector<std::vector<std::string>> profile_values(const V& profile) {
     }
     std::vector<std::vector<std::string>> values;for(auto& frame:unique)values.push_back(std::move(frame.second));
     std::sort(values.begin(),values.end());return values;
-}
-std::string phase_group(const V& finding,const std::string& phase) {return V(A{scope_key(finding),phase}).json();}
-V marker(const V& row,const V& finding) {return O{{"thread_id",field(row,"thread_id").null()?field(finding,"thread_id"):field(row,"thread_id")},
-    {"name",field(row,"name")},{"start_ns",field(row,"start_ns")},{"end_ns",field(row,"end_ns")}};}
-A rare_work(const V& finding,const V& history,const V& policy,const ControlView& control) {
-    const auto& result=field(finding,"result");auto app=str(field(finding,"scope"),"application");
-    if(app.empty())app=str(result,"process_name");if(app.empty())app=str(finding,"process_name");
-    const auto& counts=field(field(history,app),"main");const I total=integer_or(field(counts,""));
-    if(total<32)return {};A selected_functions;
-    const auto tid=string(get(finding,"thread_id"));
-    for(const auto& row:rows(functions(finding)))if(!has(row,"thread_id")||string(get(row,"thread_id"))==tid)selected_functions.push_back(row);
-    const auto minimum=threshold(finding,policy);std::vector<std::pair<double,V>> candidates;
-    const auto measured_work=exclusive_frame_work(selected_functions,running(finding),control);
-    for(const auto& load:rows(measured_work)) {
-        const auto name=str(load,"name"),pattern=frame_marker_template(name);
-        if(perfsage::frame_envelope_wrapper(name)||!has(counts,pattern))continue;
-        const auto seen=integer_or(field(counts,pattern));
-        if(seen<0||seen>total)throw std::invalid_argument("invalid frozen marker presence counts");
-        const auto prevalence=double(seen)/total;
-        const auto amount=integer_or(field(load,"running_ns"));if(prevalence>.5||amount<minimum)continue;
-        A markers;for(const auto& row:selected_functions)if(str(row,"name")==name&&flag(field(row,"complete"))&&
-            flag(field(row,"marker_complete"),true)&&!non_stack(row)&&markers.size()<16)markers.push_back(marker(row,finding));
-        const auto priority=amount*(1+std::log(double(total+1)/double(seen+1)));
-        V cause=O{{"root_cause",name+"高负载"},{"root_cause_id","rare_work_"+sha256_bytes(pattern).substr(0,12)},
-            {"source","trace_mechanism"},{"scheduler_state","running"},{"supplementary",true},{"impact_duration_ms",double(amount)/1000000.},
-            {"evidence",name+"：独占 Running "+fixed(double(amount)/1000000.,2)+" ms，调用 "+std::to_string(integer_or(field(load,"calls")))+" 次；历史 "+std::to_string(total)+" 帧中出现 "+std::to_string(seen)+" 帧（"+fixed(prevalence*100,1)+"%）。低频仅用于优先调查，影响依据为本帧实际 Running。"},
-            {"trace_markers",std::move(markers)},{"marker_prevalence",prevalence},{"investigation_priority",priority}};
-        candidates.emplace_back(priority,std::move(cause));
-    }
-    std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.first>b.first;});
-    A result_rows;for(std::size_t i=0;i<std::min<std::size_t>(2,candidates.size());++i)result_rows.push_back(std::move(candidates[i].second));return result_rows;
-}
-std::string python_tuple(const std::string& a,const std::string& b) {
-    const auto quoted=[](const std::string& text){const char quote=text.find(char(39))!=std::string::npos&&text.find(char(34))==std::string::npos?char(34):char(39);std::string out(1,quote);for(const auto c:text){if(c=='\n'){out+="\\n";continue;}if(c=='\r'){out+="\\r";continue;}if(c=='\t'){out+="\\t";continue;}if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)==127){const char* hex="0123456789abcdef";out+="\\x";out+=hex[(static_cast<unsigned char>(c)>>4)&15];out+=hex[static_cast<unsigned char>(c)&15];continue;}if(c==quote||c==char(92))out+=char(92);out+=c;}return out+quote;};
-    return "("+quoted(a)+", "+quoted(b)+")";
-}
-A phase_work(const V& finding,const std::map<std::string,References>& references,const V& policy,const ControlView& control) {
-    const auto* primary=display_hypothesis(finding);
-    if(!primary||str(*primary,"mechanism")!="function_load"||str(*primary,"status")!="supported")return {};
-    const auto& constraints=field(finding,"constraints");
-    for(const auto& excluded:rows(field(constraints,"exclude_mechanisms")))if(string(&excluded)=="function_load")return {};
-    if(const auto* allowed=array(get(constraints,"allowed_thread_ids"))) {
-        bool found=false;const auto tid=integer_or(field(finding,"thread_id"));for(const auto& row:*allowed)if(integer(&row)&&integer_or(row)==tid)found=true;if(!found)return {};
-    }
-    auto name=str(field(*primary,"function_detail"),"name");if(name.empty())name=str(*primary,"function");
-    const auto phase=frame_marker_template(name);if(!common_phase(phase))return {};
-    const auto group=references.find(phase_group(finding,phase));if(group==references.end())return {};
-    const auto measured=phase_loads(finding,phase,control);if(!measured.available)return {};
-    std::vector<I> packed;std::vector<std::string> names;
-    for(const auto& row:rows(measured.loads)) {names.push_back(str(row,"name"));const auto found=group->second.functions.find(names.back());const auto reference=found==group->second.functions.end()?std::pair<I,I>{0,0}:found->second;
-        packed.insert(packed.end(),{integer_or(field(row,"running_ns")),integer_or(field(row,"calls")),reference.first,reference.second,I(names.size()-1)});
-    }
-    I selected=-1;if(perfsage_select_phase_work(packed.data(),names.size(),group->second.frames,threshold(finding,policy),&selected))throw std::runtime_error("native phase-work selector rejected measured facts");
-    if(selected<0)return {};const auto i=std::size_t(selected);const auto amount=packed[i*5],calls=packed[i*5+1];
-    const auto reference_running=double(packed[i*5+2])/group->second.frames,reference_calls=double(packed[i*5+3])/group->second.frames;
-    const auto score=double(amount)*(std::max(0.,amount-reference_running)/std::max({double(amount),reference_running,1.})+
-        std::max(0.,calls-reference_calls)/std::max({double(calls),reference_calls,1.}))/2.;
-    A markers;for(const auto& row:measured.descendants)if(frame_marker_template(str(row,"name"))==names[i]&&
-        flag(field(row,"complete"))&&flag(field(row,"marker_complete"),true)&&!non_stack(row)&&markers.size()<16)markers.push_back(marker(row,finding));
-    return A{V(O{{"root_cause",phase+"阶段内"+names[i]+"执行占用突出"},{"root_cause_id","phase_work_"+sha256_bytes(python_tuple(phase,names[i])).substr(0,12)},
-        {"source","trace_mechanism"},{"scheduler_state","running"},{"supplementary",true},{"explanation_of_primary",phase},{"impact_duration_ms",double(amount)/1000000.},
-        {"trace_markers",std::move(markers)},{"evidence","阶段 "+phase+" 内，"+names[i]+" 调用 "+std::to_string(calls)+" 次，独占 Running "+fixed(double(amount)/1000000.,2)+" ms；同范围 "+std::to_string(group->second.frames)+" 个正常参考帧平均调用 "+fixed(reference_calls,2)+" 次、独占 Running "+fixed(reference_running/1000000.,2)+" ms。"},
-        {"phase_work_detail",O{{"phase",phase},{"function",names[i]},{"calls",calls},{"running_ns",amount},{"reference_frames",group->second.frames},
-            {"reference_mean_calls",reference_calls},{"reference_mean_running_ns",reference_running},{"weighted_score",score},{"duration_difference_weight",.5},{"call_difference_weight",.5}}}})};
 }
 } // namespace
 
@@ -307,71 +137,4 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
         std::make_tuple(-integer_or(field(b,"running_ns")),-integer_or(field(b,"wall_ns")),str(b,"name"));});return out;
 }
 
-void frame_work_explanations_to(const Value& findings,const Value& history,const Value& policy,const ControlView& control,
-        const FrameExplanationSink& emit,const FrameExplanationSink& audit) {
-    frame_work_explanations_to(ArrayFindingReader(findings),history,policy,control,emit,audit);
 }
-void frame_work_explanations_to(const FindingRowReader& findings,const Value& history,const Value& policy,const ControlView& control,
-        const FrameExplanationSink& emit,const FrameExplanationSink& audit) {
-    std::map<std::string,References> references;std::set<std::string> seen;
-    const FindingFields reference_fields{{"analysis_depth"},{"metric_kind"},{"count"},
-        {"source_id"},{"observation_id"},{"thread_id"},{"start_ns"},{"end_ns"},{"scope"},{"process_name"},
-        {"result","process_name"},{"result","thread_role"},
-        {"native_frame_work_facts","functions"},{"native_frame_work_facts","functions_truncated"},
-        {"native_frame_work_facts","truncated"},{"native_frame_work_facts","target_running_intervals"},
-        {"native_frame_work_facts","resource_context","target_running_intervals"}};
-    const FindingFields reference_headers{{"analysis_depth"},{"metric_kind"},{"count"}};
-    for(std::size_t at=0;at<findings.size();++at) {
-        check_cancelled(control);
-        const auto header=findings.read_fields(at,reference_headers);
-        const auto kind=str(*header,"metric_kind");
-        if(str(*header,"analysis_depth")=="window"||
-            (kind!="jank"&&kind!="jank_reference")||integer_or(field(*header,"count"),-1)!=0)continue;
-        const auto selected=findings.read_fields(at,reference_fields);const auto& finding=*selected;
-        if(!raw_available(finding))continue;
-        const auto& raw=facts(finding);if(truthy(get(raw,"functions_truncated"))||truthy(get(raw,"truncated")))continue;
-        const auto source=str(finding,"source_id").empty()?field(finding,"observation_id"):field(finding,"source_id");
-        const auto identity=V(A{source,field(finding,"thread_id"),field(finding,"start_ns"),field(finding,"end_ns")}).json();
-        if(!seen.insert(identity).second)continue;
-        std::set<std::string> phases;for(const auto& row:rows(functions(finding)))if(common_phase(str(row,"name")))phases.insert(frame_marker_template(str(row,"name")));
-        for(const auto& phase:phases) {
-            const auto measured=phase_loads(finding,phase,control);if(!measured.available||!measured.descendants_complete)continue;
-            auto& group=references[phase_group(finding,phase)];group.frames=checked_add(group.frames,1);
-            for(const auto& load:rows(measured.loads)) {auto& sums=group.functions[str(load,"name")];sums.first=checked_add(sums.first,integer_or(field(load,"running_ns")));sums.second=checked_add(sums.second,integer_or(field(load,"calls")));}
-        }
-    }
-    for(const auto& finding:findings) {
-        check_cancelled(control);
-        if(str(finding,"analysis_depth")=="window")continue;
-        if(str(finding,"side")!="target"||str(finding,"metric_kind")!="jank")continue;
-        const auto observation=str(finding,"observation_id");
-        if(!raw_available(finding)) {
-            emit(observation,A{});
-            if(audit)audit(observation,O{{"status","unchecked"},{"reason","bounded_raw_frame_work_facts_unavailable"}});
-            continue;
-        }
-        if(audit) {
-            const auto& calls=rows(functions(finding));
-            const bool partial=truthy(get(facts(finding),"functions_truncated"))||truthy(get(facts(finding),"truncated"))||
-                std::any_of(calls.begin(),calls.end(),[](const V& row){return work(row)&&
-                    (!flag(field(row,"complete"))||!flag(field(row,"marker_complete"),true)||
-                     !flag(field(row,"scheduler_coverage_complete"),flag(field(row,"complete")))||!has(field(row,"states_ns"),"running"));});
-            audit(observation,O{{"status",partial?"partial":"checked"},
-                {"reason",partial?"incomplete_scope_work_coverage":"measured_scope_facts_only"}});
-        }
-        const auto& hypotheses=rows(field(finding,"hypotheses"));if(!hypotheses.empty()&&str(hypotheses.front(),"mechanism")=="excluded_by_constraint")continue;
-        const auto options=frame_policy(finding,policy);A explanations=rare_work(finding,history,options,control);
-        auto phase=phase_work(finding,references,options,control);explanations.insert(explanations.end(),std::make_move_iterator(phase.begin()),std::make_move_iterator(phase.end()));
-        emit(observation,std::move(explanations));
-    }
-}
-std::map<std::string,Value> frame_work_explanations(const Value& findings,const Value& history,const Value& policy,const ControlView& control,Value* audit) {
-    if(audit)*audit=O{};
-    std::map<std::string,Value> output;
-    frame_work_explanations_to(findings,history,policy,control,
-        [&](const std::string& id,Value causes){output[id]=std::move(causes);},
-        audit?FrameExplanationSink([&](const std::string& id,Value row){(*audit)[id]=std::move(row);}):FrameExplanationSink{});
-    return output;
-}
-} // namespace perfsage::unit
-

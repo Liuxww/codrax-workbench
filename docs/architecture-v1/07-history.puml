@@ -74,12 +74,8 @@ class HistoryComparison <<value>> {
 class ReportProjector <<service>> {
   +project application_checks into overview; native absence/ambiguity keeps default results
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
+  +saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision
   +saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries
-  +application summaries use full native category application distributions; resource/function summaries reuse existing native medians and deltas; timeline execution cards stay first
-  +operation saved measurements: complete result.functions exclusive Running retained in compact report summaries; shared saved_io_objects for nested/merged/blocker IO; wait_detail.caller labels; opaque file identity survives redaction; no Trace queries or kernel recomputation
-  +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
-  +operation timelines: project all saved assigned frame boundaries/states on both sides, including count-only baselines; historical compact inventory fills missing rows by exact source/thread/frame/call/interval identity; bind aggregate membership from full saved operation inventory
-  +saved operation events: native shared observed_events -> half-open operation markers -> reduce -> SVG; source/app/execution isolated; display only, no rematching
   +render(view): ArtifactRef
   +overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged
   +bind native calculations to frozen input rows; restore order including failed rows
@@ -99,16 +95,14 @@ class ReportProjector <<service>> {
   +raw window display: preserve all saved calls/states; exact root relation refs only; source-bound Comp then Present order; analysis_range highlight independent from display_range
   +application UX: exact app-owned saved evidence; saved overview/lens summaries only; per-table 20-row DOM; explicit platform and ms display, no root recomputation
   +window report layout: explicit fence_window pages; shared saved root evidence; separate saved Trace count and analyzed-window count
-  +native root category cards: exact source/observation/cause_ref/path join; cause-bound samples; native counts preserved; no canonicalization
   +paused advice: ordinary/operation/Fence/startup omit proposals, readiness and action projections; preserve original analysis, cause order, statistics, expandable evidence and source references
   +reconciliation.build_reconciliation: explicit saved-result D4 export; publication/render/resume never require it; preserve analysis bytes and existing optional exports
   +Fence categories: exact native window/detail/cause refs into shared cards; window unit distinct from frames; no time/name join or root recomputation
   +Trace cause correspondence: final rank/title -> scoped saved call/range or exact root-referenced wake; multiple ranks retained; numeric overlays only
+  +overview/frame pages only; no app/root/SCE producers, cross-page sample copies or measurement-asset rereads; standalone startup report preserved
 }
 class ResourceSampleStatistics <<module>> {
   +perfsage_resource_sample_medians(rows, n, groups): target/base medians, delta, counts
-  +perfsage_operation_target_fault_mask(rows, n, groups): saved target anomaly admission before operation statistics
-  +perfsage_saved_operation_statistics(rows, n, groups): exact saved execution totals, duration medians, rates
   +Consumes saved numeric samples only; no Trace query; no Python statistics fallback
 }
 class PreparedReportFrames <<resource>> {
@@ -138,27 +132,22 @@ class PublicationService <<service>> {
   +native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics
   +checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable
   +native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation
+  +checkpoint shared-fields/3: native equal-large result mirrors and wait-chain aliases; strict paths, independent mutable restoration; logical outputs unchanged
 }
 class FrameExplanationPipeline <<module>> {
-  +frame_mechanism_results(findings, phase_work_references?): supplementary decisions
-}
-class PhaseWorkReferences <<entity>> {
-  +observe(normal_frame): void
-  +groups: scoped phase sums (calls / exclusive Running / frames)
-}
-class PhaseWorkExplanation <<module>> {
-  +phase_work_explanations(finding, references, policy): encode / project selected cause
+  +frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions
 }
 class SparseBlockerExplanation <<module>> {
   +sparse_blocker_explanations(finding, policy): encode / project supplementary causes
 }
 class SupplementaryDecision <<C++>> {
   +sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead
+  +running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking
+  +Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged
   +running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members
   +file_descriptor_paths(process, fd, open/close lifetime): path source index
   +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
-  +select_phase_work(rows, reference frames, minimum): index
 }
 class ResultReader <<adapter>> {
   +read(keys?): independent expanded projection
@@ -177,7 +166,7 @@ HistoryAnalysisService ..> ArchivePort : hydrate only if needed
 HistoryAnalysisService ..> HistoryComparison : result
 HistoryStorePort --> ResultAsset : 0..* immutable assets
 ReportProjector ..> ResultAsset : read only projections
-ReportProjector ..> ResourceSampleStatistics : native medians of saved operation frame resources
+ReportProjector ..> ResourceSampleStatistics : native medians of saved frame resources
 ReportProjector ..> PreparedReportFrames : generation bound display handoff
 ReportProjector ..> HistoryComparison : read only projections
 HistoryAnalysisService ..> HistoryComputePort : bounded computation
@@ -186,11 +175,7 @@ LocalHistoryComputeClient ..> AggregateProjector : C ABI / columns
 LocalHistoryComputeClient ..> ImpactRangeEstimator : effective contribution
 RegressionInvestigator ..> HistoryComputePort : numeric differences
 PublicationService ..> FrameExplanationPipeline : prepare supplementary decisions
-FrameExplanationPipeline ..> PhaseWorkReferences : complete normal-frame cohort
-FrameExplanationPipeline ..> PhaseWorkExplanation : append measured child work
-PhaseWorkExplanation ..> PhaseWorkReferences : scoped measured averages
 FrameExplanationPipeline ..> SparseBlockerExplanation : shared blocker explanation
 SparseBlockerExplanation ..> SupplementaryDecision : native gates and point selection
-PhaseWorkExplanation ..> SupplementaryDecision : native weighted ranking
 ReportProjector ..> ResultReader : exclude unused receipt_index; retain native identity proof
 @enduml

@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
   // Raw evidence stays a full marker, not a fabricated CPU-only call.
   assert(cause.at("trace_markers").items().back().at("end_ns").integer() == 91000000);
   assert(original.json() == before);
-  // The sink preserves the complete population (recurrence, baseline lookup
+  // The sink preserves the complete population (baseline lookup
   // and repeated-ID last-write semantics), rather than solving each row alone.
   auto baseline=original;baseline["side"]="baseline";baseline["observation_id"]="normal";baseline["count"]=0;
   auto compared=original;compared["comparison"]=O{{"baseline_observation_id","normal"}};
@@ -69,13 +69,10 @@ int main(int argc, char **argv) {
   supplementary_frame_explanations_to(population,O{},ControlView{},
       [&](const std::string& id,Value value){sink_output[id]=std::move(value);});
   assert(sink_output.json()==supplementary_frame_explanations(population,O{},ControlView{}).json());
-  Value old_audit=O{},sink_audit=O{};std::map<std::string,Value> sink_work;
-  const auto old_work=frame_work_explanations(population,O{},O{},ControlView{},&old_audit);
-  frame_work_explanations_to(population,O{},O{},ControlView{},
-      [&](const std::string& id,Value value){sink_work[id]=std::move(value);},
-      [&](const std::string& id,Value value){sink_audit[id]=std::move(value);});
-  assert(sink_audit.json()==old_audit.json()&&sink_work.size()==old_work.size());
-  for(const auto& row:old_work)assert(sink_work.at(row.first).json()==row.second.json());
+  // Other frames must not append recurrence statistics to this frame's cause.
+  const auto repeated=dirty(O{{"frame",sink_output.at("second")}});
+  assert(!repeated.null());
+  assert(repeated.at("evidence").text().find("帧命中相同机制")==std::string::npos);
   bool stopped=false;
   try {supplementary_frame_explanations_to(population,O{},ControlView{},
       [&](const std::string&,Value){throw std::runtime_error("sink stopped");});}
@@ -93,7 +90,7 @@ int main(int argc, char **argv) {
   project_native_frame_explanations(disk_publication,O{},ControlView{},workspace.u8string());
   assert(memory_publication.json()==disk_publication.json());
   assert(std::filesystem::is_empty(workspace));
-  for(const auto* stopped_phase:{"explanation_common","explanation_work","explanation_merge"}) {
+  for(const auto* stopped_phase:{"explanation_common","explanation_merge"}) {
     struct State {std::uint32_t flag=0;const char* phase;};
     State state{0,stopped_phase};ReductionProgress progress;progress.context=&state;
     progress.callback=[](void* raw,const char* phase,std::uint64_t,std::uint64_t,

@@ -7,8 +7,10 @@ const context = {
   sourceCodeGuidance: () => '', compactCauseEvidence: () => '',
 };
 vm.createContext(context);
-vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),
-  source.indexOf('  function researchInspirationMarkup(')), context);
+const start=source.indexOf('  function analysisResultList(');
+const end=source.indexOf('\n  }',start+1)+4;
+assert.ok(start>=0 && end>start);
+vm.runInContext(source.slice(start,end), context);
 for (const scheduler_state of ['running', 'runnable', 'sleep']) {
   const row = {root_cause: 'measure高负载', scheduler_state,
     impact_duration_ns: 73085000, impact_duration_ms: 73.085,

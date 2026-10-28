@@ -45,7 +45,7 @@ def test_verified_snapshot_survives_public_input_changes_after_barrier(tmp_path,
 
 @pytest.mark.parametrize('phase',['receipt_validation','unit_reduction','business_projection',
     'business_row_merge','business_statistics','business_history','explanation_common',
-    'explanation_work','explanation_merge','output_encoding'])
+    'explanation_merge','output_encoding'])
 def test_cancellation_removes_private_snapshots_and_resume_is_equal(tmp_path,monkeypatch,phase):
     directory=private_temp(tmp_path,monkeypatch)
     data=request(tmp_path/'inputs',4,100)
