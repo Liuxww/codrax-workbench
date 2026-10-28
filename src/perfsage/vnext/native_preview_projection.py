@@ -223,7 +223,7 @@ def raw_preview_index(chart):
             # recorded index to source_call_ids only; it is not a SQLite row ID
             # or a scoped work-fact ordinal. Never recover identity by name.
             identity=str(event.get('id') or '')
-            legacy=identity.removeprefix('function:')
+            legacy=identity[len('function:'):] if identity.startswith('function:') else identity
             if (chart.get('schema') in ('native-frame-trace-window/1','native-frame-preview-facts/1')
                     and not namespace and sid and tid is not None and identity.startswith('function:') and 0<len(legacy)<=19
                     and legacy.isascii() and legacy.isdecimal() and str(int(legacy))==legacy

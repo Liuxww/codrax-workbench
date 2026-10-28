@@ -34,6 +34,7 @@ def _analysis_fingerprint(manifest,backend):
             report_consumers='overview-frame-startup/1',
             frame_population='application-only-no-independent-rs/1',
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
+            oh_radar_association='recorded-receive-ancestor/2',
             oh_frame_events='arkui-touch-ability/1',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,
