@@ -391,7 +391,7 @@ struct OwnedHandle {
 
 struct ThreadQueryIndex {
     I tid=0;
-    std::vector<std::string> source_names;
+    std::vector<const std::string*> source_names;
     OwnedHandle thread{perfsage_trace_thread_free};
 };
 struct SourceQueryGeneration {
@@ -514,6 +514,7 @@ struct SourceQueryGeneration {
                 throw std::runtime_error("invalid function identity in native query generation");
             if(!facts::valid_utf8(row.name))throw std::runtime_error("function name is not valid UTF-8");
             const auto name=name_codes.emplace(row.name,I(name_codes.size()));
+            if(name.second)next->source_names.push_back(&row.name);
             const I identity=I(i);
             const I node=I(i)+1;
             const I parent=row.parent<0?0:row.parent+1;
@@ -521,8 +522,6 @@ struct SourceQueryGeneration {
                 (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?2:1;
             calls.insert(calls.end(),{row.start,row.end,node,parent,identity,name.first->second,work,I(row.closed)});
         }
-        next->source_names.resize(name_codes.size());
-        for(const auto& name:name_codes)next->source_names[std::size_t(name.second)]=name.first;
         const auto position=state_positions.find(tid);
         if(position!=state_positions.end()) {
             const auto status=perfsage_trace_thread_from_source(calls.data(),functions.size(),state_source.value,
@@ -581,13 +580,15 @@ public:
         if(source_index>=sources_->entries.size()||!sources_->acquire(source_index).store)
             throw std::invalid_argument("dependency source is unavailable");
         const auto lease=sources_->acquire(source_index);
-        (void)generation_for(source_index);
+        auto& generation=generation_for(source_index);
+        {std::lock_guard<std::mutex> lock(generation.mutex);generation.initialize();}
         std::lock_guard<std::mutex> lock(dependency_mutex_);
         auto& entry=dependencies_[source_index];
         if(!entry) {
             const auto* store=lease.store;
             entry=std::make_unique<perfsage::analysis::DependencySource>(*store,
-                [this,source_index](I tid){return thread_handle(source_index,tid);});
+                [this,source_index](I tid){return thread_handle(source_index,tid);},
+                generation.state_source.value,generation.running_source.value);
         }
         return *entry;
     }
@@ -633,7 +634,7 @@ public:
         return Object{{"block_requests",std::move(block_rows)},{"file_accesses",std::move(file_rows)},
             {"access_evidence",Object{{"schema","io-access-context/1"},
                 {"association","same_thread_and_io_scope_overlap_not_file_or_wait_owner_proof"},
-                {"block_family_present",generation.entry->store->metadata_family("block_requests")!=nullptr},
+                {"block_family_present",!generation.entry->store->metadata.at("block_requests").null()},
                 {"block_requests_truncated",block_truncated},{"file_accesses_truncated",file_truncated}}}};
     }
     const ControlView& control()const{return control_;}
@@ -757,7 +758,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         I local=0;const auto found=global_to_local.find(global);
         if(found==global_to_local.end()) {
             local=I(storage->names.size());global_to_local.emplace(global,local);
-            storage->names.push_back(index.source_names[std::size_t(global)]);
+            storage->names.push_back(*index.source_names[std::size_t(global)]);
         } else local=found->second;
         (void)q;
     }

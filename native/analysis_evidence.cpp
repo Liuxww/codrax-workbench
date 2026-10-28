@@ -390,7 +390,7 @@ Value resource_measurements(const facts::Store& store,I tid,
         "blocked_reasons");
 
     I binder_pairs=0;
-    const auto& binder=member(store.metadata,"binder_pairs");const auto& binder_rows=rows(member(binder,"pairs"));
+    const auto& binder=member(store.metadata,"binder_pairs");const auto binder_rows=store.event_rows("binder_pairs");
     for(const auto position:selected(ResourceMeasurementIndex::binder,binder_rows.size())) {
         poll_cancelled(cancelled,resource_visits++);const auto& row=binder_rows[position];
         if(value_int(row.at("sender_tid"),-1)!=tid&&value_int(row.at("receiver_tid"),-1)!=tid)continue;
@@ -496,7 +496,8 @@ Value io_access_fact_projection(const IoAccessFact& fact) {
 }
 
 namespace {
-IoAccessFact block_request_fact(const Value& row) {
+Value member(const facts::MetadataRow& row,const char* key){return row.at(key);}
+IoAccessFact block_request_fact(const facts::MetadataRow& row) {
     IoAccessFact fact;
     fact.kind=io_access_block_request;
     fact.start_ns=value_int(member(row,"start_ns"),-1);
@@ -548,13 +549,13 @@ std::vector<std::pair<I,I>> checked_scopes(I start,I end,const std::vector<std::
 }
 IoAccessIndex::IoAccessIndex(const facts::Store& store,const std::uint32_t* cancelled) {
     std::size_t poll_index=0;
-    const auto& requests=rows(family(store,"block_requests"));
+    const auto requests=store.event_rows("block_requests");
     const auto& file_operations=store.file_io_rows();
     const auto& bio_samples=store.bio_latency_rows();
     facts_.reserve(requests.size()+file_operations.size()+bio_samples.size());
     for(const auto& row:requests) {
         poll_cancelled(cancelled,poll_index++);
-        if(!std::get_if<Object>(&row.data))
+        if(row.value&&!std::get_if<Object>(&row.value->data))
             throw std::invalid_argument("block request fact is not an object");
         facts_.push_back(block_request_fact(row));
     }

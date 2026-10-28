@@ -122,6 +122,11 @@ PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t*,size_t,const int64_t*,s
 // Internal display-only selection over the already registered immutable interval
 // index. Stops at limit, without measuring functions or creating query packets.
 #include <vector>
+#include <functional>
 namespace perfsage {
 std::vector<int64_t> trace_preview_calls(const void*,int64_t,int64_t,size_t,const uint32_t*);
+// C++-only synchronous lookup. The owner outlives the session and its copies;
+// only threads requested by a query are registered. Free with query_session_free.
+void* trace_query_session_lazy(const std::vector<int64_t>&,
+    std::function<void*(int64_t)>);
 }

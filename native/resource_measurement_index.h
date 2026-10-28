@@ -48,11 +48,9 @@ private:
             const auto& rows=store_->bio_latency_rows();
             for(std::size_t i=0;i<rows.size();++i)append(rows[i].start,rows[i].end,i);
         } else if(family==binder) {
-            const auto* fields=store_->metadata_family("binder_pairs");
-            const auto* rows=fields&&std::holds_alternative<facts::Object>(fields->data)?
-                std::get_if<facts::Array>(&fields->at("pairs").data):nullptr;
-            if(rows)for(std::size_t i=0;i<rows->size();++i)
-                append((*rows)[i].at("start_ns").integer(-1),(*rows)[i].at("end_ns").integer(-1),i);
+            const auto rows=store_->event_rows("binder_pairs");
+            for(std::size_t i=0;i<rows.size();++i)
+                append(rows[i].at("start_ns").integer(-1),rows[i].at("end_ns").integer(-1),i);
         } else {
             const auto rows=store_->event_rows(family==interrupts?"interrupt_intervals":family==idle?"cpu_idle_intervals":"io_intervals");
             for(std::size_t i=0;i<rows.size();++i)

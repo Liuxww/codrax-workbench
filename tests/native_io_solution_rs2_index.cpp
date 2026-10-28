@@ -118,7 +118,7 @@ int main() {
         consume(fixture.builder, block_event(1'300'000, 201, "block_rq_complete",
             "8,0 R () 40960 + 4 [0]"));
         finish(fixture.builder);
-        const auto& requests = fixture.builder.store.metadata.at("block_requests").items();
+        const auto requests = fixture.builder.store.event_rows("block_requests");
         CHECK(requests.size() == 3);
         IoAccessIndex index(fixture.builder.store);
         CHECK(index.in_flight(1'000'000, 2'000'000, 16).empty());
@@ -159,7 +159,7 @@ int main() {
         consume(fixture.builder, block_event(1'000'000, 100, "block_rq_issue",
             "8,0 R 512 () 18014398509481984 + 8 [worker]"));
         finish(fixture.builder);
-        CHECK(fixture.builder.store.metadata.at("block_requests").items().size() == 1);
+        CHECK(fixture.builder.store.event_rows("block_requests").size() == 1);
         IoAccessIndex index(fixture.builder.store);
         const auto rows = sorted_requests(index, 100, 0, 3'000'000, 16);
         CHECK(rows.size() == 1);
@@ -251,7 +251,7 @@ int main() {
         const auto path = directory / "facts.psfacts";
         fixture.builder.store.save(path.u8string());
         const auto loaded = Store::load(path.u8string());
-        CHECK(loaded.metadata.at("block_requests").items().size() == 1);
+        CHECK(loaded.event_rows("block_requests").size() == 1);
         CHECK(loaded.file_io_events.size() == 1);
         CHECK(loaded.resource_paths.size() == 1);
         IoAccessIndex reloaded(loaded);

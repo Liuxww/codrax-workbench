@@ -510,7 +510,7 @@ Value fact_family_coverage(const Store& store,const std::string& format,bool rec
     for(const auto* family:families) {
         const auto count=family_rows(store,family);
         std::string status="unknown",reason="coverage_not_recorded_for_this_fact_asset";
-        if(std::string(family)=="block_requests"&&!store.metadata_family("block_requests")) {
+        if(std::string(family)=="block_requests"&&store.metadata.at("block_requests").null()) {
             status="unavailable";reason="block_request_family_not_recorded_in_fact_asset";
         } else if(std::string(family)=="block_requests"&&
                 block_quality&&block_quality->count("count")&&block_quality->at("count").integer()>0) {
@@ -1445,7 +1445,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
                 if(parse_integer_text(token,parsed_flags,0,&overflow))send["flags"]=parsed_flags;
                 else if(overflow)throw std::runtime_error("official Trace Streamer Binder flags exceed signed 64-bit range");
             }
-            store.metadata["binder_events"].push(Value(std::move(send)));
+            store.append_event("binder_events",Value(std::move(send)));
             max_ref=std::max(max_ref,std::uint64_t(sender_row));
             if(receiver_candidates.size()>1) {
                 ++quality_count;
@@ -1455,7 +1455,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             } else if(!receiver_candidates.empty()) {
                 const auto [receiver_row,receiver_stamp,receiver_tid]=*receiver_candidates.begin();
                 if(receiver_row>=0&&receiver_stamp>=sender_stamp&&receiver_tid>=0) {
-                store.metadata["binder_events"].push(Object{{"timestamp_ns",receiver_stamp},
+                store.append_event("binder_events",Object{{"timestamp_ns",receiver_stamp},
                     {"event","binder_transaction_received"},{"transaction",identity},
                     {"emitter_tid",receiver_tid},{"dest_proc",Value()},{"dest_thread",Value()},
                     {"reply",Value()},{"flags",0},{"source_line",receiver_row}});

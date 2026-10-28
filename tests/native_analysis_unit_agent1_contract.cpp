@@ -824,14 +824,14 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
     const auto& filemap=store.metadata.at("filemap_events").items();
     assert(filemap.size()==1&&filemap[0].at("ino").integer()==42&&filemap[0].at("page_count").integer()==4);
     assert(store.metadata.at("fact_capabilities").at("binder").text()=="imported_from_callstack_arguments");
-    const auto& binder=store.metadata.at("binder_events").items();
+    const auto binder=store.event_rows("binder_events");
     assert(binder.size()==2&&binder[0].at("event").text()=="binder_transaction"&&
         binder[0].at("transaction").integer()==77&&binder[0].at("emitter_tid").integer()==500&&
         binder[0].at("dest_proc").integer()==401&&binder[0].at("dest_thread").integer()==600&&
         binder[0].at("reply").integer()==76&&binder[0].at("flags").integer()==9&&
         binder[1].at("event").text()=="binder_transaction_received"&&
         binder[1].at("timestamp_ns").integer()==125&&binder[1].at("emitter_tid").integer()==600);
-    const auto& binder_pairs=store.metadata.at("binder_pairs").at("pairs").items();
+    const auto binder_pairs=store.event_rows("binder_pairs");
     assert(binder_pairs.size()==1&&binder_pairs[0].at("transaction").integer()==77&&
         binder_pairs[0].at("start_ns").integer()==115&&binder_pairs[0].at("end_ns").integer()==125&&
         binder_pairs[0].at("sender_tid").integer()==500&&binder_pairs[0].at("receiver_tid").integer()==600&&
@@ -865,9 +865,9 @@ void test_trace_streamer_invalid_facts_and_cancellation(const std::filesystem::p
     auto ambiguous_binder_result=load_one(ambiguous_binder,"openharmony_sys_export","ambiguous-binder");
     assert(ambiguous_binder_result.entries[0].store);
     const auto& ambiguous_binder_store=*ambiguous_binder_result.entries[0].store;
-    assert(ambiguous_binder_store.metadata.at("binder_events").items().size()==1&&
-        ambiguous_binder_store.metadata.at("binder_events").items()[0].at("event").text()=="binder_transaction");
-    assert(ambiguous_binder_store.metadata.at("binder_pairs").at("pairs").items().empty()&&
+    assert(ambiguous_binder_store.event_rows("binder_events").size()==1&&
+        ambiguous_binder_store.event_rows("binder_events")[0].at("event").text()=="binder_transaction");
+    assert(ambiguous_binder_store.event_rows("binder_pairs").empty()&&
         ambiguous_binder_store.metadata.at("binder_pairs").at("ambiguous").items().size()==1);
 
     const auto binder_overflow=make_trace_streamer_db(dir,"binder-overflow.db");

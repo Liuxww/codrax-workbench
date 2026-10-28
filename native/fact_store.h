@@ -50,7 +50,8 @@ using Object=Value::Object;
 using Array=Value::Array;
 using Fields=std::map<std::string,std::string>;
 
-// Flat evidence rows share field schemas and string dictionaries in memory
+// Evidence rows share field schemas and string dictionaries in memory.
+// Nested values retain their exact Value in the existing fallback pool.
 // and on disk. Expansion happens only at explicit projection boundaries.
 class CompactRows {
     friend struct FactWireWriter;
@@ -177,6 +178,8 @@ public:
     void replace_last_event(const std::string&,Value);
     void sort_events(const std::string&,const std::string&);
     void move_event_family_from(Store&,const std::string&);
+    void compact_event_family(const std::string&);
+    void clear_event_family(const std::string&);
     Value project(const std::vector<std::pair<std::int64_t,std::int64_t>>&) const;
     void save(const std::string&,const std::uint32_t* cancelled=nullptr)const;
     static Store load(const std::string&,const std::uint32_t* cancelled=nullptr);

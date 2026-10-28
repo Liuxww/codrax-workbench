@@ -196,10 +196,10 @@ std::size_t stream_result_json(const Value& value,const std::function<void(const
 static void validate_value(const Value&,int);
 
 void CompactRows::append(Value value){
-    const auto* object=std::get_if<Object>(&value.data);
+    auto* object=std::get_if<Object>(&value.data);
     const auto fallback=std::numeric_limits<std::uint32_t>::max();
     if(!object||std::any_of(object->begin(),object->end(),[](const auto& item){
-        return item.second.data.index()==4||item.second.data.index()==5||item.second.data.index()>6;
+        return item.second.data.index()>6;
     })) {rows_.push_back({fallback_.size(),fallback});fallback_.push_back(std::move(value));return;}
     std::vector<std::string> keys;keys.reserve(object->size());for(const auto& item:*object)keys.push_back(item.first);
     auto found=schema_ids_.find(keys);std::uint32_t schema=0;
@@ -208,7 +208,7 @@ void CompactRows::append(Value value){
         schema=static_cast<std::uint32_t>(schemas_.size());schemas_.push_back(keys);schema_ids_.emplace(std::move(keys),schema);
     }else schema=found->second;
     const auto offset=cells_.size();
-    for(const auto& item:*object){
+    for(auto& item:*object){
         Cell cell;cell.type=static_cast<std::uint8_t>(item.second.data.index());
         if(const auto* v=std::get_if<bool>(&item.second.data))cell.bits=*v;
         else if(const auto* v=std::get_if<std::int64_t>(&item.second.data))std::memcpy(&cell.bits,v,sizeof(*v));
@@ -218,6 +218,7 @@ void CompactRows::append(Value value){
             if(id==string_ids_.end()){const auto n=strings_.size();strings_.push_back(*v);id=string_ids_.emplace(*v,n).first;}
             cell.bits=id->second;
         }
+        else if(cell.type==4||cell.type==5){cell.bits=fallback_.size();fallback_.push_back(std::move(item.second));}
         cells_.push_back(cell.bits);types_.push_back(cell.type);
     }
     rows_.push_back({offset,schema});
@@ -230,6 +231,7 @@ Value CompactRows::field_row(const Row& row,const std::string& key)const{
     if(cell.type==0)return {};if(cell.type==1)return bool(cell.bits);
     if(cell.type==2){std::int64_t result;std::memcpy(&result,&cell.bits,sizeof(result));return result;}
     if(cell.type==3)return strings_[std::size_t(cell.bits)];
+    if(cell.type==4||cell.type==5)return fallback_[std::size_t(cell.bits)];
     double result;std::memcpy(&result,&cell.bits,sizeof(result));return result;
 }
 Value CompactRows::field(std::size_t index,const std::string& key)const{return field_row(rows_.at(index),key);}
@@ -241,7 +243,11 @@ Value CompactRows::project(std::size_t index)const{
 void CompactRows::replace_last(Value value){
     if(rows_.empty())throw std::out_of_range("cannot replace absent compact metadata row");
     const auto row=rows_.back();rows_.pop_back();
-    if(row.schema==std::numeric_limits<std::uint32_t>::max())fallback_.pop_back();else {cells_.resize(row.offset);types_.resize(row.offset);}
+    if(row.schema==std::numeric_limits<std::uint32_t>::max())fallback_.pop_back();else {
+        for(std::size_t i=cells_.size();i>row.offset;--i)
+            if((types_[i-1]==4||types_[i-1]==5)&&cells_[i-1]+1==fallback_.size())fallback_.pop_back();
+        cells_.resize(row.offset);types_.resize(row.offset);
+    }
     append(std::move(value));
 }
 void CompactRows::sort(const std::string& key){
@@ -629,7 +635,7 @@ void Builder::event(Event& e){
     }else if(k=="binder_transaction"||k=="binder_transaction_received"){
         auto id=number(f,"transaction");if(id.null())id=number(f,"debug_id");
         if(id.null()){issue(l,"binder_transaction_missing_identity");return;}
-        store.metadata["binder_events"].push(Object{{"timestamp_ns",t},{"event",k},{"transaction",id},{"emitter_tid",tid},
+        store.append_event("binder_events",Object{{"timestamp_ns",t},{"event",k},{"transaction",id},{"emitter_tid",tid},
             {"dest_proc",number(f,"dest_proc")},{"dest_thread",number(f,"dest_thread")},{"reply",number(f,"reply")},
             {"flags",number(f,"flags",false,0)},{"source_line",l}});
     }else if(k=="block_rq_issue"||k=="block_rq_insert"||k=="block_rq_complete"||k=="block_rq_error"){
@@ -647,7 +653,7 @@ void Builder::event(Event& e){
                     if(previous.size()==1) {
                         auto row=std::move(previous.back());previous.clear();row["end_ns"]=t;row["complete_tid"]=tid;
                         row["complete_line"]=l;row["relation_kind"]="typed_block_issue_complete";
-                        store.metadata["io_intervals"].push(std::move(row));
+                        store.append_event("io_intervals",std::move(row));
                     } else if(!previous.empty()) {issue(l,"block_rq_complete_ambiguous_pending_identity");previous.clear();}
                     else issue(l,"block_rq_complete_without_unique_issue");
                 }
@@ -927,19 +933,19 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     // Typed Binder endpoint pairing, including non-overlapping transaction reuse.
     // Preserve the public timestamp-stable event order. Pair through a compact
     // pointer permutation instead of copying every map/string twice.
-    std::vector<const Value*> events;
-    const auto& binder_events=store.metadata["binder_events"].items();
+    store.clear_event_family("binder_pairs");
+    std::vector<MetadataRow> events;
+    const auto binder_events=store.event_rows("binder_events");
     events.reserve(binder_events.size());
-    for(const auto& event:binder_events)events.push_back(&event);
-    std::stable_sort(events.begin(),events.end(),[](const Value* left,const Value* right){
-        const auto& a=*left;const auto& b=*right;
+    for(const auto event:binder_events)events.push_back(event);
+    std::stable_sort(events.begin(),events.end(),[](const auto& a,const auto& b){
         return std::make_tuple(a.at("timestamp_ns").integer(),a.at("event").text()=="binder_transaction"?0:1,a.at("source_line").integer())<
                std::make_tuple(b.at("timestamp_ns").integer(),b.at("event").text()=="binder_transaction"?0:1,b.at("source_line").integer());});
-    std::map<std::string,std::vector<const Value*>> pending;Value pairs=Value::array(),ambiguous=Value::array();
-    for(const auto* pointer:events){const auto& event=*pointer;const auto& id=event.at("transaction");auto& candidates=pending[id.json()];
-        if(event.at("event").text()=="binder_transaction"){candidates.push_back(pointer);continue;}
-        if(candidates.size()==1){const auto& sent=*candidates.back();candidates.clear();
-            pairs.push(Object{{"transaction",id},{"start_ns",sent.at("timestamp_ns")},{"end_ns",event.at("timestamp_ns")},
+    std::map<std::string,std::vector<MetadataRow>> pending;Value ambiguous=Value::array();
+    for(const auto event:events){const auto id=event.at("transaction");auto& candidates=pending[id.json()];
+        if(event.at("event").text()=="binder_transaction"){candidates.push_back(event);continue;}
+        if(candidates.size()==1){const auto sent=candidates.back();candidates.clear();
+            store.append_event("binder_pairs",Object{{"transaction",id},{"start_ns",sent.at("timestamp_ns")},{"end_ns",event.at("timestamp_ns")},
                 {"sender_tid",sent.at("emitter_tid")},{"receiver_tid",event.at("emitter_tid")},{"dest_proc",sent.at("dest_proc")},
                 {"dest_thread",sent.at("dest_thread")},{"reply",sent.at("reply")},
                 {"evidence_lines",Array{sent.at("source_line"),event.at("source_line")}},{"relation_kind","typed_binder_endpoint_pair"},{"wait_owner_claim",false}});
@@ -947,12 +953,13 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
             {"reason","no_unique_pending_binder_send_for_receive"},{"receive_line",event.at("source_line")}});
     }
     for(const auto& row:pending)if(!row.second.empty()){
-        Array lines;for(const auto* event:row.second)lines.push_back(event->at("source_line"));
-        ambiguous.push(Object{{"transaction",row.second[0]->at("transaction")},{"sends",std::int64_t(lines.size())},{"receives",0},
+        Array lines;for(const auto event:row.second)lines.push_back(event.at("source_line"));
+        ambiguous.push(Object{{"transaction",row.second[0].at("transaction")},{"sends",std::int64_t(lines.size())},{"receives",0},
             {"reason","binder_send_without_receive"},{"send_lines",std::move(lines)}});
     }
-    const auto status=!pairs.items().empty()?"observed":!ambiguous.items().empty()?"partial":"unavailable";
-    store.metadata["binder_pairs"]=Object{{"pairs",std::move(pairs)},{"ambiguous",std::move(ambiguous)},{"status",status}};
+    const auto status=!store.event_rows("binder_pairs").empty()?"observed":!ambiguous.items().empty()?"partial":"unavailable";
+    store.metadata["binder_pairs"]=Object{{"pairs",Array{}},{"ambiguous",std::move(ambiguous)},{"status",status}};
+    store.compact_event_family("block_requests");
     for(auto& family:store.timelines)for(auto& thread:family.second)std::stable_sort(thread.second.begin(),thread.second.end(),[](const auto& a,const auto& b){
         return std::tie(a.stamp,a.a,a.b,a.line,a.kind)<std::tie(b.stamp,b.a,b.b,b.line,b.kind);});
     // The append/permutation phase has ended. Trim unused growth/discarded-row
@@ -1012,7 +1019,9 @@ const Value* Store::metadata_family(const std::string& family)const{
         if(found==projected_metadata_.end()){
             Array rows;const auto selected=event_rows(family);rows.reserve(selected.size());
             for(const auto row:selected)rows.push_back(row.project());
-            found=projected_metadata_.emplace(family,std::move(rows)).first;
+            Value projected=std::move(rows);
+            if(family=="binder_pairs"){Value wrapper=metadata.at(family);wrapper["pairs"]=std::move(projected);projected=std::move(wrapper);}
+            found=projected_metadata_.emplace(family,std::move(projected)).first;
         }
         return &found->second;
     }
@@ -1021,15 +1030,44 @@ const Value* Store::metadata_family(const std::string& family)const{
     return found==values.end()?nullptr:&found->second;
 }
 bool Store::compact_family(const std::string& family)noexcept{
-    return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="filemap_events"||family=="frame_timeline";
+    return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="filemap_events"||family=="frame_timeline"||
+        family=="binder_events"||family=="binder_pairs"||family=="block_requests"||family=="io_intervals";
 }
 MetadataRows Store::event_rows(const std::string& family)const{
     const auto found=compact_metadata_.find(family);if(found!=compact_metadata_.end())return MetadataRows(&found->second);
     const auto& fields=std::get<Object>(metadata.data);const auto value=fields.find(family);
-    return MetadataRows(value==fields.end()?nullptr:std::get_if<Array>(&value->second.data));
+    if(value==fields.end())return MetadataRows(static_cast<const Array*>(nullptr));
+    if(family=="binder_pairs"&&!std::holds_alternative<Object>(value->second.data))
+        return MetadataRows(static_cast<const Array*>(nullptr));
+    const auto& rows=family=="binder_pairs"&&std::holds_alternative<Object>(value->second.data)?value->second.at("pairs"):value->second;
+    return MetadataRows(std::get_if<Array>(&rows.data));
+}
+void Store::compact_event_family(const std::string& family){
+    if(compact_events(family)||!compact_family(family))return;
+    auto& fields=std::get<Object>(metadata.data);const auto found=fields.find(family);if(found==fields.end())return;
+    auto* original=&found->second;
+    if(family=="binder_pairs"){
+        auto* wrapper=std::get_if<Object>(&original->data);if(!wrapper)return;
+        const auto pairs=wrapper->find("pairs");if(pairs==wrapper->end())return;original=&pairs->second;
+    }
+    auto* rows=std::get_if<Array>(&original->data);if(!rows)return;
+    auto& compact=compact_metadata_[family];for(auto& row:*rows){
+        if(family=="block_requests"&&!std::holds_alternative<Object>(row.data))
+            throw std::runtime_error("invalid block request fact in fact store");
+        compact.append(std::move(row));
+    }
+    *original=Array{};projected_metadata_.erase(family);
+}
+void Store::clear_event_family(const std::string& family){
+    compact_metadata_.erase(family);projected_metadata_.erase(family);
+    metadata[family]=family=="binder_pairs"?Value(Object{{"pairs",Array{}}}):Value(Array{});
 }
 void Store::append_event(const std::string& family,Value value){
+    if(family=="block_requests"&&!std::holds_alternative<Object>(value.data))
+        throw std::runtime_error("invalid block request fact in fact store");
     if(!compact_family(family)){metadata[family].push(std::move(value));return;}
+    if(family=="binder_pairs"&&metadata[family].null())metadata[family]=Object{{"pairs",Array{}}};
+    compact_event_family(family);
     auto found=compact_metadata_.find(family);
     if(found==compact_metadata_.end()){
         auto& original=metadata[family];
@@ -1058,7 +1096,8 @@ void Store::validate_events()const{for(const auto& item:compact_metadata_)item.s
 
 Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& windows)const{
     auto result=metadata;result["states"]=Value::object();result["functions"]=Value::object();result["wakes"]=Value::object();
-    for(const auto& family:compact_metadata_){Array rows;rows.reserve(family.second.size());for(std::size_t i=0;i<family.second.size();++i)rows.push_back(family.second.project(i));result[family.first]=std::move(rows);}
+    for(const auto& family:compact_metadata_){Array rows;rows.reserve(family.second.size());for(std::size_t i=0;i<family.second.size();++i)rows.push_back(family.second.project(i));
+        if(family.first=="binder_pairs")result[family.first]["pairs"]=std::move(rows);else result[family.first]=std::move(rows);}
     // Legacy snapshot readers omit absent optional families. Keep actual
     // instantaneous facts in the Store, but do not add an empty public field.
     if(const auto* markers=std::get_if<Array>(&result.at("instant_markers").data);markers&&markers->empty())
@@ -1175,7 +1214,7 @@ static Value get_value(FactInput& in,int depth=0,const std::uint32_t* cancelled=
         case 4:{Array a;const auto n=count(in);a.reserve(std::size_t(n));for(std::uint64_t i=0;i<n;++i)a.push_back(get_value(in,depth+1,cancelled,polls));return a;}
         case 5:{Object o;const auto n=count(in);for(std::uint64_t i=0;i<n;++i){auto key=get_string(in);
             if(o.count(key))throw std::runtime_error("duplicate fact store object key");
-            if(depth==0&&store&&Store::compact_family(key)){
+            if(depth==0&&store&&Store::compact_family(key)&&key!="binder_pairs"){
                 const auto tag=get<std::uint8_t>(in);
                 if(tag==4){const auto length=count(in);store->metadata[key]=Array{};
                     for(std::uint64_t j=0;j<length;++j)store->append_event(key,get_value(in,depth+2,cancelled,polls));
@@ -1271,10 +1310,8 @@ static void validate_store(const Store& store){
     // Block request rows are typed access facts, not file accesses: a device
     // sector range never becomes a file offset and a completion endpoint stays
     // unobserved when the producer did not emit it.
-    if(const auto* value=std::get_if<Array>(&store.metadata.at("block_requests").data))
-        for(const auto& row:*value) {
-            const auto* request=std::get_if<Object>(&row.data);
-            if(!request)throw std::runtime_error("invalid block request fact in fact store");
+        for(const auto row:store.event_rows("block_requests")) {
+            if(row.value&&!std::holds_alternative<Object>(row.value->data))throw std::runtime_error("invalid block request fact in fact store");
             const auto start=row.at("start_ns").integer(-1),issuer=row.at("issuer_tid").integer(-1);
             const auto sector=row.at("sector").integer(-1),nr=row.at("nr_sector").integer(-1);
             const auto line=row.at("source_line").integer(-1);
@@ -1333,7 +1370,14 @@ struct FactWireWriter {
         put(out,std::uint64_t(rows.strings_.size()));for(const auto& text:rows.strings_){poll();string(text);}
         put(out,std::uint64_t(rows.rows_.size()));
         for(const auto& row:rows.rows_){
-            poll();put(out,row.schema);
+            poll();
+            if(row.schema!=std::numeric_limits<std::uint32_t>::max()&&
+                std::any_of(rows.types_.begin()+row.offset,rows.types_.begin()+row.offset+rows.schemas_[row.schema].size(),
+                    [](auto type){return type==4||type==5;})) {
+                put(out,std::numeric_limits<std::uint32_t>::max());
+                value(rows.project(std::size_t(&row-rows.rows_.data())));continue;
+            }
+            put(out,row.schema);
             if(row.schema==std::numeric_limits<std::uint32_t>::max()){value(rows.fallback_[row.offset]);continue;}
             for(std::size_t i=0;i<rows.schemas_[row.schema].size();++i){
                 const auto at=row.offset+i;const auto type=rows.types_[at];const auto bits=rows.cells_[at];
@@ -1341,6 +1385,27 @@ struct FactWireWriter {
                 else scalar(type,bits);
             }
         }
+    }
+    // Keep the existing v5 generic-array wire shape for newly compacted families.
+    // Stream existing cells directly; saving never expands an entire family.
+    void array(const CompactRows& rows){
+        put(out,std::uint8_t(4));put(out,std::uint64_t(rows.size()));
+        for(const auto& row:rows.rows_){
+            poll();
+            if(row.schema==std::numeric_limits<std::uint32_t>::max()){value(rows.fallback_[row.offset]);continue;}
+            put(out,std::uint8_t(5));schema(rows.schemas_[row.schema]);
+            for(std::size_t i=0;i<rows.schemas_[row.schema].size();++i){
+                const auto at=row.offset+i;const auto type=rows.types_[at];const auto bits=rows.cells_[at];
+                if(type==3){put(out,type);string(rows.strings_[std::size_t(bits)]);}
+                else if(type==4||type==5)value(rows.fallback_[std::size_t(bits)]);
+                else scalar(type,bits);
+            }
+        }
+    }
+    void pairs(const Value& wrapper,const CompactRows& rows){
+        const auto& fields=std::get<Object>(wrapper.data);put(out,std::uint8_t(5));
+        std::vector<std::string> keys;for(const auto& item:fields)keys.push_back(item.first);schema(keys);
+        for(const auto& item:fields){if(item.first=="pairs")array(rows);else value(item.second);}
     }
     void value(const Value& v,const Store* store=nullptr){
         poll();const auto type=static_cast<std::uint8_t>(v.data.index());put(out,type);
@@ -1354,7 +1419,12 @@ struct FactWireWriter {
         }else if(const auto* x=std::get_if<Object>(&v.data)){
             std::vector<std::string> keys;keys.reserve(x->size());for(const auto& item:*x)keys.push_back(item.first);schema(keys);
             for(const auto& item:*x){
-                if(store&&store->compact_events(item.first))compact(store->compact_metadata_.at(item.first));
+                if(store&&store->compact_events(item.first)){
+                    const auto& rows=store->compact_metadata_.at(item.first);
+                    if(item.first=="binder_pairs")pairs(item.second,rows);
+                    else if(item.first=="binder_events"||item.first=="block_requests"||item.first=="io_intervals")array(rows);
+                    else compact(rows);
+                }
                 else value(item.second);
             }
         }else throw std::runtime_error("boundary identity integer is not a durable fact scalar");
@@ -1415,7 +1485,7 @@ struct FactWireReader {
         }
         return rows;
     }
-    Value value(int depth=0,Store* store=nullptr){
+    Value value(int depth=0,Store* store=nullptr,bool pair_object=false){
         poll();if(depth>128)throw std::runtime_error("fact store nesting exceeds budget");
         const auto type=get<std::uint8_t>(in);
         switch(type){
@@ -1430,8 +1500,24 @@ struct FactWireReader {
                 for(std::size_t i=0;i<n;++i){
                     // Recursive schema definitions can reallocate schemas.
                     auto key=schemas[id][i];
-                    if(depth==0&&store&&Store::compact_family(key)){
+                    if(depth==0&&store&&(key=="interrupt_intervals"||key=="cpu_idle_intervals"||
+                            key=="filemap_events"||key=="frame_timeline")){
                         if(in.peek()==7){get<std::uint8_t>(in);store->compact_metadata_.emplace(key,compact());o.emplace(std::move(key),Array{});continue;}
+                    }
+                    if(store&&((depth==0&&(key=="binder_events"||key=="block_requests"||key=="io_intervals"))||
+                        (pair_object&&key=="pairs"))&&in.peek()==4){
+                        get<std::uint8_t>(in);const auto length=count(in);CompactRows rows;
+                        for(std::uint64_t j=0;j<length;++j){
+                            poll();auto row=value(depth+2);
+                            if(!pair_object&&key=="block_requests"&&!std::holds_alternative<Object>(row.data))
+                                throw std::runtime_error("invalid block request fact in fact store");
+                            rows.append(std::move(row));
+                        }
+                        store->compact_metadata_.emplace(pair_object?"binder_pairs":key,std::move(rows));
+                        o.emplace(std::move(key),Array{});continue;
+                    }
+                    if(depth==0&&store&&key=="binder_pairs"&&in.peek()==5){
+                        auto wrapper=value(depth+1,store,true);o.emplace(std::move(key),std::move(wrapper));continue;
                     }
                     o.emplace(std::move(key),value(depth+1));
                 }
@@ -1547,6 +1633,7 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
     }
     if(cancelled&&*cancelled)throw std::runtime_error("fact store load cancelled");
     if(in.remaining())throw std::runtime_error("trailing fact store payload bytes");
+    for(const auto* family:{"binder_events","binder_pairs","block_requests","io_intervals"})s.compact_event_family(family);
     validate_store(s);return s;
 }
 

@@ -113,7 +113,10 @@ class DependencySource {
 public:
     // Optional native index lookup borrows handles from the same Store owner;
     // it cannot cross the public ABI or invoke Python. Owners outlive this source.
-    explicit DependencySource(const facts::Store&,DependencyThreadLookup={});
+    // Scheduler handles are an optional pair from that same immutable generation,
+    // in Store::state_threads order. They remain borrowed until source destruction.
+    explicit DependencySource(const facts::Store&,DependencyThreadLookup={},
+        const void* state_source=nullptr,const void* running_source=nullptr);
     ~DependencySource();
     DependencySource(const DependencySource&)=delete;
     DependencySource& operator=(const DependencySource&)=delete;

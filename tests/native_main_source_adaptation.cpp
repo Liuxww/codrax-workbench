@@ -47,10 +47,10 @@ void verify_builder_finalization(){
     assert(store.wakes.at(77).capacity()<8192&&store.wakes.at(77)[0].wakee==77);
     assert(store.timelines.at("priorities").at(77).capacity()<8192);
     assert(store.timelines.at("priorities").at(77)[0].a==10);
-    const auto& events=store.metadata.at("binder_events").items();
+    const auto events=store.event_rows("binder_events");
     assert(events.size()==8&&events[0].at("event").text()=="binder_transaction_received");
     const auto& paired=store.metadata.at("binder_pairs");
-    const auto& pairs=paired.at("pairs").items();
+    const auto pairs=store.event_rows("binder_pairs");
     assert(pairs.size()==2);
     assert(pairs[0].at("start_ns").integer()==10&&pairs[0].at("end_ns").integer()==10);
     assert(pairs[0].at("evidence_lines").items()[0].integer()==2);

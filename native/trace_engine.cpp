@@ -48,7 +48,17 @@ struct Thread {
 };
 struct Result {std::array<std::vector<int64_t>,7> columns;};
 struct ThreadHandle {std::shared_ptr<const Thread> thread;};
-struct QuerySession {std::vector<ThreadHandle> threads;};
+struct QuerySession {
+    std::vector<ThreadHandle> threads;
+    std::vector<int64_t> tids;
+    std::function<void*(int64_t)> lookup;
+    ThreadHandle resolve(size_t position) const {
+        if(!lookup)return threads.at(position);
+        const auto* handle=static_cast<const ThreadHandle*>(lookup(tids.at(position)));
+        if(!handle||!handle->thread)throw std::runtime_error("lazy thread query index unavailable");
+        return *handle;
+    }
+};
 template<size_t Width> struct SpanIndex {
     std::vector<std::array<int64_t,Width>> rows;
     std::vector<int64_t> maxima;
@@ -314,6 +324,13 @@ PERFSAGE_KERNEL int perfsage_trace_result_view(const void* handle,int64_t column
 PERFSAGE_KERNEL void perfsage_trace_result_free(void* handle) {delete static_cast<Result*>(handle);}
 
 PERFSAGE_KERNEL int perfsage_query_session_abi() {return 1;}
+void* perfsage::trace_query_session_lazy(const std::vector<int64_t>& tids,
+        std::function<void*(int64_t)> lookup) {
+    if(!lookup)throw std::invalid_argument("lazy query session requires a native thread lookup");
+    auto session=std::make_unique<QuerySession>();
+    session->threads.resize(tids.size());session->tids=tids;session->lookup=std::move(lookup);
+    return session.release();
+}
 PERFSAGE_KERNEL int perfsage_query_session_open(const void* const* handles,size_t count,void** output) try {
     if (!output) return 2;
     *output=nullptr;
@@ -339,7 +356,8 @@ PERFSAGE_KERNEL int perfsage_query_session_execute(const void* handle,
         const auto& request=requests[i];
         if (request.thread>=session.threads.size()) return 2;
         void* result=nullptr;
-        const auto code=perfsage_source_scope_query(&session.threads[request.thread],
+        const auto thread=session.resolve(request.thread);
+        const auto code=perfsage_source_scope_query(&thread,
             request.running_source,request.excluded,request.scopes,request.count,&result);
         if (code) return code;
         results.emplace_back(static_cast<Result*>(result));
@@ -861,7 +879,7 @@ static int sleep_source_execute_impl(const PerfsageSleepExecution* input,
         const auto tid=plan->metadata.columns[4][group*2];
         const auto spec=threads.at(tid);ThreadHandle state_only;
         const ThreadHandle* context=nullptr;
-        if (spec.first>=0) context=&session.threads[static_cast<size_t>(spec.first)];
+        if (spec.first>=0) {state_only=session.resolve(static_cast<size_t>(spec.first));context=&state_only;}
         else {
             const auto found=source.graph->threads.find(tid);
             if (found==source.graph->threads.end()) return 2;

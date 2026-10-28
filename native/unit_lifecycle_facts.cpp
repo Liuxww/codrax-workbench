@@ -17,6 +17,7 @@ const Array& rows(const Value& value) {
     static const Array empty;
     return std::holds_alternative<Array>(value.data)?value.items():empty;
 }
+Value get(const facts::MetadataRow& row,const std::string& key){return row.at(key);}
 void poll(const ControlView& control){if(control.cancelled&&*control.cancelled)throw std::runtime_error("native analysis cancelled");}
 constexpr I bound=9007199254740991LL;
 I epoch(const facts::Store& store,I tid,I stamp) {
@@ -40,12 +41,13 @@ Value priority(const facts::Store& store,I tid,I end,I direction) {
 }
 struct LifecycleFactsSource::Data {
     const facts::Store* store=nullptr;void* handle=nullptr;I priority_direction=0;
-    std::vector<const Value*> events;
+    std::vector<facts::MetadataRow> events;
     std::vector<const facts::Function*> tasks;
     std::vector<const facts::Function*> lock_inputs;
     std::vector<const facts::Wake*> lock_wakes;
     std::vector<const Value*> async_inputs;
-    std::map<I,std::vector<const Value*>> endpoint_pairs,explicit_records;
+    std::map<I,std::vector<facts::MetadataRow>> endpoint_pairs;
+    std::map<I,std::vector<const Value*>> explicit_records;
     std::map<I,std::vector<I>> function_end_prefix;
     I max_queries=8,max_depth=3;
     ~Data(){if(handle)perfsage_public_lifecycle_free(handle);}
@@ -57,7 +59,7 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
     data_->store=&store;std::vector<PerfsageBinderEvent> events;std::set<I> participants;
     data_->max_queries=std::max<I>(0,std::min<I>(32,get(policy,"max_explanation_queries").integer(8)));
     data_->max_depth=std::max<I>(0,std::min<I>(8,get(policy,"explanation_max_depth").integer(3)));
-    for(const auto& event:rows(get(store.metadata,"binder_events"))) {
+    for(const auto event:store.event_rows("binder_events")) {
         if((events.size()&1023u)==0)poll(control);
         const auto kind=get(event,"event").text();if(kind!="binder_transaction"&&kind!="binder_transaction_received")continue;
         const I tid=get(event,"emitter_tid").integer(-1),stamp=get(event,"timestamp_ns").integer(-1);
@@ -65,7 +67,7 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
         events.push_back({stamp,tid,pid(store,tid),epoch(store,tid,stamp),get(event,"reply").integer(-1),
             get(event,"flags").integer(-1),get(event,"dest_thread").integer(-1),get(event,"dest_proc").integer(-1),
             static_cast<std::uint64_t>(get(event,"transaction").integer()),I(kind=="binder_transaction_received"),I(data_->events.size())});
-        data_->events.push_back(&event);participants.insert(tid);
+        data_->events.push_back(event);participants.insert(tid);
     }
     std::vector<PerfsageLifecycleFunction> functions,lock_functions;
     for(const auto& thread:store.function_threads())for(const auto& function:thread.second) {
@@ -102,8 +104,8 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
         if(stamp<0||tid<=0||!body)continue;
         asynchronous.push_back({stamp,stamp,tid,-1,-1,0,body->c_str(),nullptr});data_->async_inputs.push_back(&event);
     }
-    for(const auto& pair:rows(get(get(store.metadata,"binder_pairs"),"pairs")))
-        data_->endpoint_pairs[get(pair,"sender_tid").integer(-1)].push_back(&pair);
+    for(const auto pair:store.event_rows("binder_pairs"))
+        data_->endpoint_pairs[get(pair,"sender_tid").integer(-1)].push_back(pair);
     for(const auto& record:rows(get(store.metadata,"scenario_records")))
         data_->explicit_records[get(get(record,"relationship"),"waiting_thread_id").integer(-1)].push_back(&record);
     const int status=perfsage_public_lifecycle_create_observed(events.data(),events.size(),functions.data(),functions.size(),
@@ -164,7 +166,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             intervals.push(Object{{"start_ns",columns[1][j+1]},{"end_ns",columns[1][j+2]}});
         Value refs=Value::array(),positions=Value::array();
         for(std::size_t j=8;j<12;++j)if(row[j]>=0&&std::size_t(row[j])<data_->events.size()) {
-            const auto& event=*data_->events[std::size_t(row[j])];
+            const auto event=data_->events[std::size_t(row[j])];
             refs.push("trace-event:"+std::to_string(row[j]));
             positions.push(Object{{"event_index",row[j]},{"source_line",get(event,"source_line")}});
         }
@@ -236,8 +238,8 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         const I code=columns[3][i];audit.push(Object{{"reason",code>=1&&code<=11?reasons[code]:reasons[0]},{"limit",256}});
     }
     const auto pair_group=data_->endpoint_pairs.find(tid);
-    for(const auto* pair:pair_group==data_->endpoint_pairs.end()?empty:pair_group->second)
-        if(get(*pair,"start_ns").integer()<end&&get(*pair,"end_ns").integer()>start)pairs.push(*pair);
+    if(pair_group!=data_->endpoint_pairs.end())for(const auto pair:pair_group->second)
+        if(get(pair,"start_ns").integer()<end&&get(pair,"end_ns").integer()>start)pairs.push(pair.project());
     const I* async_values=nullptr;std::size_t async_size=0;
     if(perfsage_public_lifecycle_async_columns(raw,&async_values,&async_size)||async_size%9)
         throw std::runtime_error("malformed native async lifecycle columns");

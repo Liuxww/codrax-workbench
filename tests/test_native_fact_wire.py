@@ -138,6 +138,86 @@ def test_compact_corruption_is_rejected_without_an_owned_handle(api, tmp_path, m
     assert api.perfsage_facts_error()
 
 
+@pytest.mark.parametrize('version', [2, 3, 4])
+def test_sparse_families_preserve_nested_evidence_and_repeat_save(api, tmp_path, version):
+    metadata = {
+        'binder_events': [{'timestamp_ns': 1, 'event': 'binder_transaction',
+                           'transaction': 7, 'emitter_tid': 1, 'optional': None}],
+        'binder_pairs': {'status': 'observed', 'ambiguous': [], 'pairs': [
+            {'transaction': 7, 'start_ns': 1, 'end_ns': 2,
+             'sender_tid': 1, 'receiver_tid': 2, 'evidence_lines': [1, 2],
+             'extra': {'unicode': '线程/🙂', 'values': [False, None, -0.125]}}]},
+        'io_intervals': [{'start_ns': 1, 'end_ns': 2, 'issuer_tid': 1}],
+        'block_requests': [{'start_ns': 1, 'issuer_tid': 1, 'source_line': 1,
+                            'sector': 0, 'nr_sector': 1, 'dev': '8:0', 'status': 'issued'}],
+    }
+    old, saved, again = (tmp_path / name for name in ('old.psfacts', 'new.psfacts', 'again.psfacts'))
+    old.write_bytes(_legacy(metadata, version))
+    handle = _open(api, old)
+    try:
+        projected = _project(api, handle)
+        for family, value in metadata.items():
+            assert projected[family] == value
+        assert api.perfsage_facts_save(handle, str(saved).encode()) == 0
+    finally:
+        api.perfsage_facts_free(handle)
+    handle = _open(api, saved)
+    try:
+        assert _project(api, handle) == projected
+        assert api.perfsage_facts_save(handle, str(again).encode()) == 0
+    finally:
+        api.perfsage_facts_free(handle)
+    assert saved.read_bytes() == again.read_bytes()
+
+
+@pytest.mark.parametrize('family', ['binder_events', 'binder_pairs', 'block_requests', 'io_intervals'])
+def test_sparse_family_does_not_admit_a_new_wire_tag(api, tmp_path, family):
+    path = tmp_path / 'facts.psfacts'
+    path.write_bytes(_legacy({family: []}))
+    handle = _open(api, path)
+    try:
+        assert api.perfsage_facts_save(handle, str(path).encode()) == 0
+    finally:
+        api.perfsage_facts_free(handle)
+    raw = bytearray(path.read_bytes())
+    # v5 root object, one schema key and its UTF-8 dictionary definition.
+    offset = 56 + 1 + 4 + 8 + 4 + 8 + len(family.encode())
+    assert raw[offset:offset + 9] == b'\4' + _u(0)
+    raw[offset:offset + 9] = b'\7' + _u(0) * 3
+    raw[-8:] = _checksum(raw[:-8])
+    path.write_bytes(raw)
+    handle = C.c_void_p(123)
+    assert api.perfsage_facts_open(str(path).encode(), C.byref(handle)) != 0
+    assert handle.value is None
+
+
+def test_compacting_rejects_a_non_object_block_request(api, tmp_path):
+    path = tmp_path / 'facts.psfacts'
+    path.write_bytes(_legacy({'block_requests': [1]}))
+    handle = C.c_void_p(123)
+    assert api.perfsage_facts_open(str(path).encode(), C.byref(handle)) != 0
+    assert handle.value is None
+    assert b'invalid block request fact' in api.perfsage_facts_error()
+
+
+@pytest.mark.parametrize('version', [2, 3, 4])
+def test_unsupported_binder_wrapper_is_preserved_as_metadata(api, tmp_path, version):
+    metadata = {'binder_pairs': [{'start_ns': 1, 'end_ns': 2, 'extra': [1, 2]}]}
+    source, saved = tmp_path / 'legacy.psfacts', tmp_path / 'new.psfacts'
+    source.write_bytes(_legacy(metadata, version))
+    handle = _open(api, source)
+    try:
+        assert _project(api, handle)['binder_pairs'] == metadata['binder_pairs']
+        assert api.perfsage_facts_save(handle, str(saved).encode()) == 0
+    finally:
+        api.perfsage_facts_free(handle)
+    handle = _open(api, saved)
+    try:
+        assert _project(api, handle)['binder_pairs'] == metadata['binder_pairs']
+    finally:
+        api.perfsage_facts_free(handle)
+
+
 def test_function_dictionary_grouped_ids_and_optional_async_cookies(api, tmp_path):
     raw = _u(0x34544341465350) + struct.pack('<6q', 0, 10, 0, 0, -1, 0) + _value({})
     raw += _u(0)  # states

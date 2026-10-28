@@ -76,7 +76,7 @@ class KernelSession <<C++>> {
   +plan_comparisons(fence-gap): explicit window row/source bindings only; no operation inventory, frame matching or M03 population
   +validate_population(fence-gap): project completed independent-window investigations; no representative/control/history requests
   +reduce_receipts(fence-gap): shared receipt/source/duplicate checks then ordered frozen windows and coverage statistics; no cross-window inference
-  +operation_detail_demand(target-operation-demand/1): bind shared operation ranges before queries; normal target frontend metadata only; healthy-operation normal baseline count-only queries; keep assigned timeline facts through global retention; all baseline janks enter shared root rules independently of target pairing; defer normal source indexes; preserve unknowns and anomaly rules
+  +frame_detail_demand(target-frame-demand/2): normal target query pruning; no operation catalogue binding or per-operation counters; preserve baseline fault investigation
 }
 class FactIndex <<C++>> {
   +view(scope, families): FactView
@@ -208,7 +208,8 @@ class OptimizationEvidence <<C++>> {
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
   +qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)
-  +assign_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and diagnostics
+  +assign_jank_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and ambiguity diagnostics; normal/unknown frames skipped
+  +bind_jank_operations(jank-bindings/3): both modes; sparse detection_state>0 bindings computed once; finding scope/alignment only; no operation page, full inventory, event, statistics or checkpoint/reduce producer
   +perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk
   +perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity
   +candidate scope: application + case + execution + operation; source is provenance
@@ -275,10 +276,10 @@ class StatisticsProjector <<C++>> {
   +borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch
   +measure_competitors(scopes, resources): ResourceMeasurementBatch
   +Runnable contention: reuse runnable_observations; supplement truncated witnesses or CPUs recovered from adjacent Running->Runnable switches only above explanation minimum; 64 episodes / 256 candidate threads / 256 marks; same-last-CPU overlap, not causal responsibility
-  +project_root_cause_categories(final supported causes): narrow cause refs; source+observation union and per-app counts; original groups retained
   +shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8
   +cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved
   +project_window_categories + window_scope_identity: same cause builder, source-window union; version-tagged finite-number canonical identity
+  +core grouping/validation/overview only; no app resource lenses or page cause directory
 }
 class AnalysisBatch <<value>> {
   +scope_requests: ScopeRequests
@@ -324,9 +325,12 @@ class NativeFactStore <<C++>> {
   +event_decode_registry.h: shared payload whitelist; validated headers for unused events
   +decode_statistics: runtime-only; never persisted as fact or fabricated on recovery
   +metadata_family / point_families: read-only native views
+  +MetadataRows: compact Binder events/pairs, IO and finalized block requests; nested evidence stays exact
+  +new compact families stream their original v5 array/object wire shape; no full-family save projection
   +save / load: compact physical wire v5; shared schemas / strings; explicit v2/v3/v4 read; logical generation 4 unchanged
   +recovery: bounded sequential payload reads; no per-length EOF seeks
   +function finalization: in-place stable preorder; original parents / incomplete-subtree semantics
+  +builder finalization: trim unused typed-vector capacity before immutable query handles; facts/order/parents/wire identity unchanged
   +SYS fields: text body only for registered body consumers; unchanged decoded-byte budgets
   +SYS annotation prefix: shared native bounded header locator; full container validation after JSON; original byte offsets and normal container semantics retained
   +source_clock_alignment: native filename / first event / explicit sync metadata
@@ -336,7 +340,9 @@ class NativeFactStore <<C++>> {
   +block_requests: observed issue/completion, direction, errors; legacy missing family remains unavailable
 }
 class DependencySource <<C++>> {
-  +register(Store): immutable per-Trace state / wait / query indexes
+  +register(Store): immutable per-Trace wait indexes; borrow generation state/Running handles when supplied
+  +lazy native query session: stable TID positions, resolve function handles only for visited dependency/contributor groups
+  +borrow immutable wake rows; release synchronous graph/Sleep staging inputs before querying
   +query-generation packed state handoff: constructor staging only; StateAxes owns registered columns
   +analyze(request, budget, packet_builder): exact disjoint blocker scopes
   +borrowed source lifetime; no Python fact callbacks
@@ -371,10 +377,9 @@ class NativeUnitOutcome <<value>> {
   +optional analysis.opportunity_validation: opportunity-validation/1 [O05-R3 approved design; integration pending; absent=not_recorded; no durable budget grant]
   +WAIT-HOST-R2 design: explicit empty native owner outslot valid; no-slot refuses optional attachment; owner outlives native tree/ref/text [integration pending]
   +root_cause_display / blocked_subject: native names with original call refs; raw facts retained
-  +root_cause_categories native-root-cause-categories/1: per-cause directory, cross-app display only; no full finding copies
-  +Fence root categories: explicit native window/source/scope refs; same admitted cause builder; source-window count union; original saved outcomes retained
   +ABI-1 buffered and legacy stream publication: INT_MAX encoded bytes; shared Value JSON codec; cancellation/too_large before owner release
   +stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot
+  +retired page fields absent from units/checkpoints/reduction; per-frame first root, operation binding and startup contracts preserved
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
@@ -463,7 +468,7 @@ class EvidenceMemoryReservation <<C++>> {
   +size_t derived_bytes = 0
   +size_t string_bytes = 0
   +FrameMatchPlan.audit_reservation -> ComparisonPlan.audit_reservation (exact6c mature subset independently accepted)
-  +WorkIdentityView.prior_reservation; reduce_work_evidence fourth argument (exact6c mature subset independently accepted)
+  +completed optional evidence reservation: live M02/M03 + startup + frame render only; no U02 page summary/ref-table allocation grant
   +WAIT-HOST-R2 design: actual completed prior + trusted unit/reduce owner; outputslot/program flag is not quota; original shared limit/priority preserved
 }
 class CrossFrameOpportunity <<value>> {
@@ -493,6 +498,8 @@ class IoAccessIndex <<C++>> {
   +source-local lifetime; cancellation; no raw Trace rescans
 }
 class SourceQueryGeneration <<C++>> {
+  +share scheduler handles with DependencySource in the same immutable generation; dependency sources die before generation
+  +thread function names borrow Store rows; copy only names selected into ScopeEvidence
   +source-local lazy IoAccessIndex under existing mutex; query limit 256 + explicit overflow flag
   +same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged
   +borrow immutable NativeFactStore; release index with source generation
@@ -563,6 +570,7 @@ class ReductionAnalyses <<C++>> {
 }
 class ReductionRowMap <<C++>> {
   +put/get(key): private immutable spill rows; original sorted keys and full conflict checks
+  +get_fields(key, paths): reuse verified structural index; retain offsets only and decode selected fields
   +64KiB JSON stream writes; checked 64-bit append offsets; failed writes preserve the previous committed key
   +workspace reduction spills full findings, sparse edits, Candidate/common/work/audit rows; full cohort and last-ID replacement semantics unchanged
   +iterator owns one decoded row; scope views/base scopes/deep requests retain complete unknown fields
@@ -572,17 +580,29 @@ class ReductionRowMap <<C++>> {
 interface FindingRowReader <<interface>> {
   +size(): ordered finding count
   +read(ordinal): synchronous immutable current row
+  +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
 }
 interface FindingRowEditor <<interface>> {
   +size(): ordered finding count
   +read(ordinal): synchronous immutable current row
+  +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
   +transform(edit): serial row mutation; no population materialization
+}
+class ProjectedFindingReader <<adapter>> {
+  +size(): ordered finding count
+  +read(ordinal): synchronous immutable current row
+  +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
+  +iterate: release current decoded row before advancing
+  +ordered read delegates to source.read_fields; selected owned values only
+  +no root rules, global cache or new persisted representation
 }
 class ReductionFindings <<C++>> {
   +size(): ordered finding count
   +read(ordinal): synchronous immutable current row
+  +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
+  +read_fields: verified byte spans plus projected sparse updates; no full-tree cache
   +iterate: release current decoded row before advancing
   +transform(edit): serial row mutation; no population materialization
   +append before edits: canonical full-content hash/equality; preserve initial duplicates and first-seen order
@@ -592,11 +612,13 @@ class ReductionFindings <<C++>> {
 class ArrayFindingReader <<adapter>> {
   +size(): ordered finding count
   +read(ordinal): synchronous immutable current row
+  +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
 }
 class ArrayFindingEditor <<adapter>> {
   +size(): ordered finding count
   +read(ordinal): synchronous immutable current row
+  +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
   +transform(edit): serial row mutation; no population materialization
 }
@@ -729,6 +751,7 @@ ReductionFindings *-- ReductionRowMap : immutable evidence plus sparse updates; 
 FindingRowEditor ..|> FindingRowReader : shared read contract
 ReductionFindings ..|> FindingRowEditor : one decoded finding at a time
 ArrayFindingReader ..|> FindingRowReader : borrow original rows for explicit materialized callers
+ProjectedFindingReader ..|> FindingRowReader : narrow source-owned field selection with unchanged ordering
 ArrayFindingEditor ..|> FindingRowEditor : same computation without disk transport
 LocalKernelClient *-- NativeOwnedOutcome : tool units retain one complete native result until checkpoint stream
 SourceSet *-- SourceResidency : invocation-owned verified facts
@@ -741,4 +764,5 @@ NativeFrameWorkFacts ..> OhFrameDiagnosis : bounded measured calls and scheduler
 OhFrameDiagnosis ..> NativeFrameSupplementary : append-only shared admission; original primary retained
 OhRsFramePlan ..> OhFrameDiagnosis : independent RS findings use same stage diagnosis
 OhFrameDependencyFacts ..> OhFrameDiagnosis : saved facts; original primary and UI metrics unchanged
+DependencySource ..> SourceQueryGeneration : borrow scheduler handles and lazy native thread lookup; same immutable generation lifetime
 @enduml

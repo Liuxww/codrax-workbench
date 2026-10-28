@@ -56,6 +56,13 @@ int main() try {
         assert(raw.json()==analysis::resource_measurements(typed,7,scope,nullptr,&selected).json());
     }
 
+    // A malformed Binder wrapper was never an admitted pair family. Compact
+    // row access must not turn a legacy array-shaped wrapper into evidence.
+    facts::Store unsupported;
+    unsupported.metadata["binder_pairs"]=Array{Object{{"start_ns",10},{"end_ns",20}}};
+    analysis::ResourceMeasurementIndex ignored(unsupported);
+    assert(ignored.select(analysis::ResourceMeasurementIndex::binder,{{10,20}},nullptr).count==0);
+
     // One very long interval prevents a prefix-maximum shortcut from pruning.
     // The segment tree must still produce only the exact original-order hits.
     facts::Store large;

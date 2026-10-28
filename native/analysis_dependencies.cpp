@@ -164,22 +164,23 @@ PreparedDependencyFrame unknown_frame(I tid,I maximum) {
     return prepared;
 }
 
-struct WakeSourceRow {I tid=0;facts::Wake wake{};};
+struct WakeSourceRow {I tid=0;const facts::Wake* wake=nullptr;};
 struct NativeWorld {
     Owned state_source{perfsage_state_source_free};
     Owned running_source{perfsage_running_source_free};
     Owned graph{perfsage_wait_graph_free};
     Owned sleep{perfsage_sleep_source_free};
-    std::vector<Owned> thread_handles;
+    std::map<I,Owned> thread_handles;
     Owned query{perfsage_query_session_free};
     Owned investigation{perfsage_investigation_source_free};
     std::vector<WakeSourceRow> wakes;
-    std::vector<std::array<I,6>> packed_wakes;
-    std::vector<std::array<I,2>> wake_flags;
+    const void* state_handle=nullptr;
+    const void* running_handle=nullptr;
     std::map<I,I> query_positions,state_positions;
 };
 
-void register_world(const facts::Store& store,NativeWorld& world,const DependencyRequest& request,const DependencyThreadLookup& lookup) {
+void register_world(const facts::Store& store,NativeWorld& world,const DependencyRequest& request,
+        const DependencyThreadLookup& lookup,const void* shared_state,const void* shared_running) {
     std::vector<I> tids;std::vector<std::vector<I>> state_columns;
     std::vector<const I*> state_ptrs;std::vector<std::size_t> state_lengths;
     std::vector<I> reuse;
@@ -187,7 +188,9 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     for(const auto& item:store.state_threads()) {
         check_cancel(request);
         const auto tid=item.first;const auto& rows=item.second;
-        tids.push_back(tid);state_columns.emplace_back();
+        tids.push_back(tid);
+        if(shared_state)continue;
+        state_columns.emplace_back();
         auto& packed=state_columns.back();packed.reserve(rows.size()*3);
         I previous_end=-1;
         for(const auto& row:rows) {
@@ -197,11 +200,15 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
             packed.insert(packed.end(),{row.start,row.end,I(row.kind-1)});
         }
     }
-    for(const auto& rows:state_columns){state_ptrs.push_back(rows.data());state_lengths.push_back(rows.size()/3);reuse.push_back(-1);}
-    require(perfsage_state_source_update(nullptr,tids.data(),state_ptrs.data(),state_lengths.data(),
-        reuse.data(),tids.size(),&world.state_source.value),"state source registration");
-    require(perfsage_running_source_from_states(world.state_source.value,&world.running_source.value),
-        "Running source registration");
+    if(shared_state) {world.state_handle=shared_state;world.running_handle=shared_running;}
+    else {
+        for(const auto& rows:state_columns){state_ptrs.push_back(rows.data());state_lengths.push_back(rows.size()/3);reuse.push_back(-1);}
+        require(perfsage_state_source_update(nullptr,tids.data(),state_ptrs.data(),state_lengths.data(),
+            reuse.data(),tids.size(),&world.state_source.value),"state source registration");
+        require(perfsage_running_source_from_states(world.state_source.value,&world.running_source.value),
+            "Running source registration");
+        world.state_handle=world.state_source.value;world.running_handle=world.running_source.value;
+    }
 
     // Python's serialized facts iterate wake maps by their string TID keys.
     // Reconstruct that stable order, then retain the original event order per TID.
@@ -212,40 +219,42 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
         for(const auto& wake:store.wake_rows(tid)) {
             if(wake.wait_start<0||wake.waker<0||wake.stamp<wake.wait_start)continue;
             if(wake.stamp>kMaxExact)throw NativeFailure("wake event is outside the native query contract");
-            world.wakes.push_back({tid,wake});
+            world.wakes.push_back({tid,&wake});
         }
     }
-    world.packed_wakes.reserve(world.wakes.size());world.wake_flags.reserve(world.wakes.size());
+    std::vector<I> packed;packed.reserve(world.wakes.size()*6);
+    std::vector<I> flags;flags.reserve(world.wakes.size()*2);
     for(std::size_t i=0;i<world.wakes.size();++i) {
-        const auto& entry=world.wakes[i];const auto& wake=entry.wake;
-        world.packed_wakes.push_back({entry.tid,wake.wait_start,wake.stamp,wake.waker,wake.line,I(i)});
-        world.wake_flags.push_back({I(i),I(wake.state==3)});
+        const auto& entry=world.wakes[i];const auto& wake=*entry.wake;
+        packed.insert(packed.end(),{entry.tid,wake.wait_start,wake.stamp,wake.waker,wake.line,I(i)});
+        flags.insert(flags.end(),{I(i),I(wake.state==3)});
     }
-    std::vector<I> packed;packed.reserve(world.packed_wakes.size()*6);
-    for(const auto& row:world.packed_wakes)packed.insert(packed.end(),row.begin(),row.end());
-    require(perfsage_wait_graph_from_source(world.state_source.value,packed.data(),world.packed_wakes.size(),
+    require(perfsage_wait_graph_from_source(world.state_handle,packed.data(),world.wakes.size(),
         &world.graph.value),"wait graph registration");
+    std::vector<I>().swap(packed);
 
     std::vector<I> episodes;
     for(const auto& item:store.state_threads())for(std::size_t pos=0;pos<item.second.size();++pos) {
         const auto& state=item.second[pos];if(state.kind==3)
             episodes.insert(episodes.end(),{item.first,I(pos),state.start,state.end});
     }
-    std::vector<I> flags;flags.reserve(world.wake_flags.size()*2);
-    for(const auto& row:world.wake_flags)flags.insert(flags.end(),row.begin(),row.end());
     require(perfsage_sleep_source_create(world.graph.value,episodes.data(),episodes.size()/4,
         flags.data(),flags.size()/2,&world.sleep.value),"Sleep source registration");
+    std::vector<I>().swap(flags);std::vector<I>().swap(episodes);
 
-    std::vector<void*> query_handles;std::vector<I> mapping;std::map<I,I> query_positions,state_positions;
+    std::vector<I> mapping;std::map<I,I> query_positions,state_positions;
     for(std::size_t pos=0;pos<tids.size();++pos)state_positions.emplace(tids[pos],I(pos));
-    for(I tid:tids) {
-        check_cancel(request);
+    for(I tid:tids)query_positions.emplace(tid,I(query_positions.size()));
+    world.query_positions=query_positions;world.state_positions=state_positions;
+    world.query.value=perfsage::trace_query_session_lazy(tids,[&store,&world,lookup](I tid)->void* {
         // Scheduler evidence is independently queryable. A missing function
         // stack must not hide this thread from a measured wakeup dependency.
         const auto& functions=store.function_rows(tid);
         void* query_handle=nullptr;
         if(lookup){query_handle=lookup(tid);if(!query_handle)throw NativeFailure("borrowed native thread index unavailable");}
         else {
+            const auto cached=world.thread_handles.find(tid);
+            if(cached!=world.thread_handles.end())return cached->second.value;
             std::vector<I> calls;calls.reserve(functions.size()*8);std::map<std::string,I> names;
             for(std::size_t i=0;i<functions.size();++i) {
                 const auto& row=functions[i];auto inserted=names.emplace(row.name,I(names.size()));
@@ -255,24 +264,20 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
                 calls.insert(calls.end(),std::begin(columns),std::end(columns));
             }
             auto handle=Owned(perfsage_trace_thread_free);
-            const auto position=state_positions.find(tid);
-            if(position==state_positions.end())continue;
-            require(perfsage_trace_thread_from_source(calls.data(),functions.size(),world.state_source.value,
+            const auto position=world.state_positions.find(tid);
+            if(position==world.state_positions.end())throw NativeFailure("thread scheduler index unavailable");
+            require(perfsage_trace_thread_from_source(calls.data(),functions.size(),world.state_handle,
                 std::size_t(position->second),&handle.value),"thread query registration");
-            world.thread_handles.push_back(std::move(handle));
-            query_handle=world.thread_handles.back().value;
+            query_handle=handle.value;world.thread_handles.emplace(tid,std::move(handle));
         }
-        query_positions.emplace(tid,I(query_handles.size()));query_handles.push_back(query_handle);
-    }
-    require(perfsage_query_session_open(query_handles.data(),query_handles.size(),&world.query.value),
-        "query session registration");
-    world.query_positions=query_positions;world.state_positions=state_positions;
+        return query_handle;
+    });
     mapping.reserve(tids.size()*3);
     for(I tid:tids) {
         const auto q=query_positions.find(tid),s=state_positions.find(tid);
         mapping.insert(mapping.end(),{tid,q==query_positions.end()?-1:q->second,s==state_positions.end()?-1:s->second});
     }
-    require(perfsage_investigation_source_open(world.sleep.value,world.query.value,world.running_source.value,
+    require(perfsage_investigation_source_open(world.sleep.value,world.query.value,world.running_handle,
         mapping.data(),mapping.size()/3,&world.investigation.value),"investigation source registration");
 }
 
@@ -299,7 +304,7 @@ Value project_graph(const facts::Store& store,const NativeWorld& world,const voi
     for(std::size_t i=0;i<edges.size();i+=6) {
         const auto event_index=edges[i];if(event_index<0||std::size_t(event_index)>=world.wakes.size())
             throw NativeFailure("wait graph event identity is unavailable");
-        const auto& wake=world.wakes[std::size_t(event_index)].wake;
+        const auto& wake=*world.wakes[std::size_t(event_index)].wake;
         output_edges.emplace_back(Object{{"wakee_tid",edges[i+1]},{"waker_tid",edges[i+2]},
             {"start_ns",edges[i+3]},{"end_ns",edges[i+4]},{"depth",edges[i+5]},
             {"wait_state",wake.state==3?"sleep":wake.state==4?"d":wake.state==5?"io":"unknown"},
@@ -499,9 +504,15 @@ struct DependencySource::Impl {
     const facts::Store& store;
     std::unique_ptr<NativeWorld> world;
     DependencyThreadLookup lookup;
-    Impl(const facts::Store& value,DependencyThreadLookup callback):store(value),lookup(std::move(callback)){}
+    const void* state_source=nullptr;
+    const void* running_source=nullptr;
+    Impl(const facts::Store& value,DependencyThreadLookup callback,const void* state,const void* running)
+        :store(value),lookup(std::move(callback)),state_source(state),running_source(running) {
+        if(bool(state)!=bool(running))throw std::invalid_argument("dependency scheduler indexes must be supplied together");
+    }
 };
-DependencySource::DependencySource(const facts::Store& store,DependencyThreadLookup lookup):impl_(std::make_unique<Impl>(store,std::move(lookup))){}
+DependencySource::DependencySource(const facts::Store& store,DependencyThreadLookup lookup,
+        const void* state,const void* running):impl_(std::make_unique<Impl>(store,std::move(lookup),state,running)){}
 DependencySource::~DependencySource()=default;
 
 DependencyResult analyze_dependencies(DependencySource& source,const DependencyRequest& request,
@@ -552,7 +563,8 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
 
     try {
         if(!source.impl_->world){
-            auto indexed=std::make_unique<NativeWorld>();register_world(store,*indexed,request,source.impl_->lookup);
+            auto indexed=std::make_unique<NativeWorld>();register_world(store,*indexed,request,
+                source.impl_->lookup,source.impl_->state_source,source.impl_->running_source);
             check_cancel(request);source.impl_->world=std::move(indexed);
         }
         auto& world=*source.impl_->world;check_cancel(request);
@@ -584,7 +596,7 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
             throw std::invalid_argument("saved dependency continuation does not match the current Sleep plan");
         if(execution_code==2)
             return run_root_only(std::move(root),request,budget,"dependency facts are incomplete",DependencyStatus::unresolved);
-        require(execution_code,"SleepExecution");check_cancel(request);
+        check_cancel(request);require(execution_code,"SleepExecution");
 
         PlanData data;
         data.nodes=sleep_column(plan.value,-1,-1,0,0);data.left=sleep_column(plan.value,-1,-1,0,1);
@@ -845,9 +857,10 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                 }
                 check_cancel(request);--data.left[0];++contributor_nodes;
                 Owned queried(perfsage_trace_result_free);
-                PerfsageSourceQuery query{std::size_t(query_position->second),world.running_source.value,
+                PerfsageSourceQuery query{std::size_t(query_position->second),world.running_handle,
                     state_position->second,scopes.data(),scopes.size()/3};
-                require(perfsage_query_session_execute(world.query.value,&query,1,&queried.value),"contributor exact facts");
+                const auto queried_code=perfsage_query_session_execute(world.query.value,&query,1,&queried.value);
+                check_cancel(request);require(queried_code,"contributor exact facts");
                 const auto totals=column(queried.value,0);
                 if(totals.size()!=scopes.size()/3*6)throw NativeFailure("contributor state shape mismatch");
                 for(std::size_t span=0;span<scopes.size()/3;++span) {

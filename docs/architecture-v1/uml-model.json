@@ -1469,6 +1469,8 @@
         "event_decode_registry.h: shared payload whitelist; validated headers for unused events",
         "decode_statistics: runtime-only; never persisted as fact or fabricated on recovery",
         "metadata_family / point_families: read-only native views",
+        "MetadataRows: compact Binder events/pairs, IO and finalized block requests; nested evidence stays exact",
+        "new compact families stream their original v5 array/object wire shape; no full-family save projection",
         "save / load: compact physical wire v5; shared schemas / strings; explicit v2/v3/v4 read; logical generation 4 unchanged",
         "recovery: bounded sequential payload reads; no per-length EOF seeks",
         "function finalization: in-place stable preorder; original parents / incomplete-subtree semantics",
@@ -1486,7 +1488,9 @@
     "DependencySource": {
       "kind": "cpp",
       "members": [
-        "register(Store): immutable per-Trace state / wait / query indexes",
+        "register(Store): immutable per-Trace wait indexes; borrow generation state/Running handles when supplied",
+        "lazy native query session: stable TID positions, resolve function handles only for visited dependency/contributor groups",
+        "borrow immutable wake rows; release synchronous graph/Sleep staging inputs before querying",
         "query-generation packed state handoff: constructor staging only; StateAxes owns registered columns",
         "analyze(request, budget, packet_builder): exact disjoint blocker scopes",
         "borrowed source lifetime; no Python fact callbacks"
@@ -1795,6 +1799,8 @@
       "kind": "cpp",
       "implementation": "native/unit_investigation.cpp; native per-source query ownership",
       "members": [
+        "share scheduler handles with DependencySource in the same immutable generation; dependency sources die before generation",
+        "thread function names borrow Store rows; copy only names selected into ScopeEvidence",
         "source-local lazy IoAccessIndex under existing mutex; query limit 256 + explicit overflow flag",
         "same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged",
         "borrow immutable NativeFactStore; release index with source generation",
@@ -1954,6 +1960,7 @@
       "members": [
         "size(): ordered finding count",
         "read(ordinal): synchronous immutable current row",
+        "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing",
         "transform(edit): serial row mutation; no population materialization"
       ]
@@ -1964,6 +1971,7 @@
       "members": [
         "size(): ordered finding count",
         "read(ordinal): synchronous immutable current row",
+        "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "read_fields: verified byte spans plus projected sparse updates; no full-tree cache",
         "iterate: release current decoded row before advancing",
         "transform(edit): serial row mutation; no population materialization",
@@ -1976,6 +1984,10 @@
       "kind": "adapter",
       "implementation": "native/unit_finding_rows.h; C++ summary/reference consumers",
       "members": [
+        "size(): ordered finding count",
+        "read(ordinal): synchronous immutable current row",
+        "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
+        "iterate: release current decoded row before advancing",
         "ordered read delegates to source.read_fields; selected owned values only",
         "no root rules, global cache or new persisted representation"
       ]
@@ -1986,6 +1998,7 @@
       "members": [
         "size(): ordered finding count",
         "read(ordinal): synchronous immutable current row",
+        "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing"
       ]
     },
@@ -1995,6 +2008,7 @@
       "members": [
         "size(): ordered finding count",
         "read(ordinal): synchronous immutable current row",
+        "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing",
         "transform(edit): serial row mutation; no population materialization"
       ]
@@ -3632,6 +3646,12 @@
           "OhFrameDiagnosis",
           "dependency",
           "saved facts; original primary and UI metrics unchanged"
+        ],
+        [
+          "DependencySource",
+          "SourceQueryGeneration",
+          "dependency",
+          "borrow scheduler handles and lazy native thread lookup; same immutable generation lifetime"
         ]
       ]
     },

@@ -1,8 +1,12 @@
 #include "analysis_dependencies.h"
 #include "fact_store.h"
+#include "state_source.h"
+#include "state_queries.h"
 #include "unit_buffer_dependencies.h"
 
 #include <array>
+#include <algorithm>
+#include <map>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +14,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+extern "C" void perfsage_running_source_free(void*);
 
 namespace {
 using I=std::int64_t;
@@ -214,6 +220,66 @@ void test_source_reuse_and_cancelled_registration() {
         assert(result.status==perfsage::analysis::DependencyStatus::ready);
         if(!repeat)expected=result.investigation.json();else assert(expected==result.investigation.json());
     }
+}
+
+void test_lazy_thread_indexes_and_borrowed_scheduler() {
+    auto store=base_store();
+    // Unrelated threads must not acquire function indexes during registration.
+    for(I tid=100;tid<200;++tid)store.states[tid]={{0,1000000,1,2,0,1}};
+    std::vector<I> tids,reuse;
+    std::vector<std::vector<I>> columns;
+    for(const auto& entry:store.state_threads()) {
+        tids.push_back(entry.first);reuse.push_back(-1);columns.emplace_back();
+        for(const auto& state:entry.second)
+            columns.back().insert(columns.back().end(),{state.start,state.end,I(state.kind-1)});
+    }
+    std::vector<const I*> pointers;std::vector<std::size_t> lengths;
+    for(const auto& rows:columns){pointers.push_back(rows.data());lengths.push_back(rows.size()/3);}
+    void* raw_state=nullptr;void* raw_running=nullptr;
+    assert(!perfsage_state_source_update(nullptr,tids.data(),pointers.data(),lengths.data(),
+        reuse.data(),tids.size(),&raw_state));
+    std::unique_ptr<void,decltype(&perfsage_state_source_free)> state(raw_state,perfsage_state_source_free);
+    assert(!perfsage_running_source_from_states(state.get(),&raw_running));
+    std::unique_ptr<void,decltype(&perfsage_running_source_free)> running(raw_running,perfsage_running_source_free);
+    using Handle=std::unique_ptr<void,decltype(&perfsage_trace_thread_free)>;
+    std::map<I,Handle> handles;
+    std::uint32_t cancelled=0;
+    auto lookup=[&](I tid)->void* {
+        assert(tid==1||tid==2);
+        auto found=handles.find(tid);if(found!=handles.end())return found->second.get();
+        const auto& functions=store.function_rows(tid);std::vector<I> calls;std::map<std::string,I> names;
+        for(std::size_t i=0;i<functions.size();++i) {
+            const auto& row=functions[i];const auto name=names.emplace(row.name,I(names.size()));
+            calls.insert(calls.end(),{row.start,row.end,I(i+1),row.parent<0?0:row.parent+1,I(i),
+                name.first->second,I(1),I(row.closed)});
+        }
+        const auto position=std::find(tids.begin(),tids.end(),tid)-tids.begin();
+        void* raw=nullptr;assert(!perfsage_trace_thread_from_source(calls.data(),functions.size(),
+            state.get(),std::size_t(position),&raw));
+        auto inserted=handles.emplace(tid,Handle(raw,perfsage_trace_thread_free));return inserted.first->second.get();
+    };
+    auto builder=[](const DependencyNodeFacts& facts){return prepare_frame(facts.frame_states_ns,facts.thread_id);};
+    {
+        perfsage::analysis::DependencySource source(store,lookup,state.get(),running.get());
+        std::string expected;
+        for(int repeat=0;repeat<2;++repeat) {
+            const auto result=perfsage::analysis::analyze_dependencies(source,request_for(&cancelled),budget_for(),
+                prepare_frame({{0,0,1000000,0,0}},1),builder);
+            assert(result.status==perfsage::analysis::DependencyStatus::ready);
+            assert(!handles.empty()&&handles.size()<=2);
+            if(!repeat)expected=result.investigation.json();else assert(expected==result.investigation.json());
+        }
+    }
+    // Borrowers must not free the scheduler owners when they are destroyed.
+    void* raw_thread=nullptr;
+    assert(!perfsage_trace_thread_from_source(nullptr,0,state.get(),0,&raw_thread));
+    perfsage_trace_thread_free(raw_thread);
+    perfsage::analysis::DependencySource cancelled_source(store,[&](I tid)->void* {
+        cancelled=1;return lookup(tid);
+    },state.get(),running.get());
+    const auto stopped=perfsage::analysis::analyze_dependencies(cancelled_source,request_for(&cancelled),budget_for(),
+        prepare_frame({{0,0,1000000,0,0}},1),builder);
+    assert(stopped.status==perfsage::analysis::DependencyStatus::cancelled);
 }
 
 void test_cancellation_and_frame_handoff() {
@@ -563,6 +629,7 @@ int main() {
         test_unknown_and_budget_termination();test_depth_budget_termination();
         test_missing_child_builder_preserves_unknown();test_cancellation_and_frame_handoff();
         test_source_reuse_and_cancelled_registration();
+        test_lazy_thread_indexes_and_borrowed_scheduler();
         test_buffer_lifecycle_reuse_generations();test_buffer_lifecycle_half_open_window();
         test_buffer_lifecycle_bounded_omission();test_buffer_lifecycle_release_only_facts();
         test_buffer_lifecycle_same_instant_order();test_buffer_lifecycle_lifecycle_metadata();

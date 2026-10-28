@@ -475,14 +475,14 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
     // Pair service entries with their stack-matching synchronous replies.
     // An unmatched reply invalidates the active stack rather than guessing.
     struct Endpoint {I stamp,tid,peer,line;bool reply;Pair pair;};std::vector<Endpoint> endpoints;
-    if(const auto* binder=(data->flushes.empty()&&data->vsync_requests.empty())?nullptr:store.metadata_family("binder_pairs")) {
-        if(const auto* pairs=std::get_if<Array>(&field(*binder,"pairs").data))for(const auto& p:*pairs) {
+    if(!data->flushes.empty()||!data->vsync_requests.empty()) {
+        for(const auto p:store.event_rows("binder_pairs")) {
             if((visited++&1023u)==0)check(control);
-            const auto* reply=std::get_if<I>(&field(p,"reply").data);if(!reply)continue;
-            Pair pair{field(p,"sender_tid").integer(-1),field(p,"receiver_tid").integer(-1),
-                field(p,"start_ns").integer(-1),field(p,"end_ns").integer(-1)};
+            const auto reply_value=p.at("reply");const auto* reply=std::get_if<I>(&reply_value.data);if(!reply)continue;
+            Pair pair{p.at("sender_tid").integer(-1),p.at("receiver_tid").integer(-1),
+                p.at("start_ns").integer(-1),p.at("end_ns").integer(-1)};
             if(pair.sender<=0||pair.receiver<=0||pair.start<0||pair.received<pair.start)continue;
-            const auto* lines=std::get_if<Array>(&field(p,"evidence_lines").data);
+            const auto line_values=p.at("evidence_lines");const auto* lines=std::get_if<Array>(&line_values.data);
             const I send_line=lines&&!lines->empty()?(*lines)[0].integer(-1):-1;
             const I receive_line=lines&&lines->size()>1?(*lines)[1].integer(-1):-1;
             if(*reply==0)endpoints.push_back({pair.received,pair.receiver,pair.sender,receive_line,false,pair});
