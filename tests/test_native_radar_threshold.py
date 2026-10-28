@@ -8,10 +8,10 @@ from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config,_source
 
 
-def execute(tmp_path,platform,value,threshold=None,refresh=60,legacy=None,include_diagnostics=False):
+def request(tmp_path,platform,value,threshold=None,refresh=60,legacy=None,frame_name=None):
     marker=('jank_event_sync: jank_frames=%s'%value if platform=='aosp' else
             'H:JANK_FRAME_UNFILTERED: skipppedFrameTime=%s(ms), windowName=controlled, filterType=0, pageName=Test, vsyncTime=1000000000(ns)'%value)
-    frame='Choreographer#doFrame 42' if platform=='aosp' else 'H:ReceiveVsync 42'
+    frame=frame_name or ('Choreographer#doFrame 42' if platform=='aosp' else 'H:ReceiveVsync 42')
     path=tmp_path/'controlled.ftrace'
     path.write_text('\n'.join([
         'controlled-100 (100) [000] .... 0.990000000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=controlled next_pid=100 next_prio=120',
@@ -31,7 +31,11 @@ def execute(tmp_path,platform,value,threshold=None,refresh=60,legacy=None,includ
     manifest=dict(run_id='radar-threshold',config=config,sources=[source],metrics=[],local_scopes=[],comparison_context={})
     request=_request(manifest,'radar-threshold','radar-threshold',native_unit.implementation_identity())
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
-    result=native_unit.execute(request)
+    return request
+
+
+def execute(tmp_path,platform,value,threshold=None,refresh=60,legacy=None,include_diagnostics=False,frame_name=None):
+    result=native_unit.execute(request(tmp_path,platform,value,threshold,refresh,legacy,frame_name))
     return result if include_diagnostics else result['analysis']
 
 
@@ -61,3 +65,52 @@ def test_oh_duration_only_cannot_satisfy_explicit_frame_count(tmp_path,value):
 
 def test_legacy_aosp_threshold_does_not_override_oh_100ms_without_public_field(tmp_path):
     assert len(execute(tmp_path,'harmony',99,legacy=1)['metrics'])==0
+
+
+@pytest.mark.parametrize('frame_name,now,vsync',[
+    ('H:ReceiveVsync 42',None,None),
+    ('H:ReceiveVsync name:WM_100 now:1000000000',1000000000,None),
+    ('H:ReceiveVsync name:WM_100 vsyncId:42',None,42),
+    ('H:ReceiveVsync name:WM_100 now:1000000000 vsyncId:42',1000000000,42),
+])
+def test_oh_radar_uses_recorded_parent_without_inventing_missing_identity(tmp_path,capfd,frame_name,now,vsync):
+    outcome=execute(tmp_path,'harmony',150,frame_name=frame_name,include_diagnostics=True)
+    metric,=outcome['analysis']['metrics']
+    assert metric['scope']['app_vsync_timestamp_ns']==now
+    assert metric['scope']['vsync_id']==vsync
+    assert metric['scope']['frame_association']=='receive_vsync_ancestor'
+    assert metric['duration_ns']==150000000
+    assert len(outcome['analysis']['findings'])==1
+    assert 'oh_rs_analysis' not in outcome['analysis']
+    assert 'oh_rs_frame_' not in capfd.readouterr().err
+
+
+def test_oh_radar_does_not_match_receive_prefix_lookalike(tmp_path):
+    assert execute(tmp_path,'harmony',150,frame_name='H:ReceiveVsyncExtra 42')['metrics']==[]
+
+
+def test_oh_radar_does_not_attach_unparented_marker_to_nearby_frame(tmp_path):
+    from pathlib import Path
+    data=request(tmp_path,'harmony',150)
+    path=Path(data['input_assets'][0]['path']);lines=path.read_text().splitlines()
+    frame_end=lines.pop(4).replace('1.150000000','1.130000000')
+    lines.insert(2,frame_end)
+    path.write_text('\n'.join(lines)+'\n',encoding='utf8')
+    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    data['input_assets'][0]['sha256']=data['manifest']['sources'][0]['sha256']=digest
+    result=native_unit.execute(data)
+    assert result['analysis']['metrics']==[]
+    assert result['diagnostics']['scope_plan']['jank_detection']['sources'][0]['harmony_unassociated_markers']==1
+
+
+def test_oh_radar_missing_vsync_identity_reaches_html_report(tmp_path):
+    from perfsage.vnext.native_result_projection import trace_result
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from perfsage.reporting import ReportRenderer
+    data=request(tmp_path,'harmony',150)
+    outcome=native_unit.execute(data)
+    report=adapt(trace_result(outcome['analysis'],data['manifest']))
+    assert len(report['frame']['items'])==1
+    assert 'oh_rs_analysis' not in report
+    html=''.join(ReportRenderer().chunks(report,scratch_dir=tmp_path))
+    assert 'id="page-frame"' in html

@@ -206,5 +206,6 @@ def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_pa
     window=result['windows'][0]
     assert window['status']=='analyzed'
     assert window['window']['start_ms']==1095 and window['window']['end_ms']==1105
-    assert (workspace/'report.html').is_file()
+    from perfsage.output_branding import report_path
+    assert report_path(workspace).is_file()
     assert (workspace/'result.json').is_file()

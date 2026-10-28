@@ -1,5 +1,24 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-28 Windows 原生测量运行库与 OH 雷达关联修复
+
+Windows MSVC STL 构建统一启用 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`，
+生产对象和 smoke 对象使用相同设置，兼容 Python 已加载的旧版 MSVCP140。
+继续使用标准库 mutex，不替换锁、不修改分析预算或原生 ABI。
+
+OH 雷达的 `JANK_FRAME_UNFILTERED` 仍须满足既有 filterType=0、严格大于 100ms
+及真实 ReceiveVsync 父链关联。父事件未记录 now/vsyncId 不再导致漏检；已记录的
+同线程、闭合 ReceiveVsync 栈祖先及其调用身份定义观察范围。缺失 VSync 身份和时间戳
+输出 null，不根据数字后缀、邻近事件或 skipppedFrameTime 推导。无祖先及前缀伪装仍拒绝。
+显式帧数阈值仍要求实际帧数，保持原统计与首因规则。
+分析指纹增加 `oh_radar_association=recorded-receive-ancestor/2`；已有完整身份样本的
+度量身份保持不变。本次是漏检修复，不重生成冻结基线。
+
+独立 OH RS 的 planning/measurement/investigation 入口继续无条件关闭。
+接口、所有权与 UML 关系不变，无新增迁移或服务。部署须重建原生库并配对 Python，
+回退使用修复前的配对产物；修复前 Windows 旧运行库故障仍可能出现。
+
+
 ## 2026-10-28 全部独立 OH RS 阶段入口跳过
 
 所有调用原生分析单元的任务均在共用入口无条件跳过独立 OH RS population，

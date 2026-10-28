@@ -1,5 +1,7 @@
 # 代码可维护性检视与改造边界
 
+2026-10-28：定位原生 measure_scopes 的 Windows 空指针为 Anaconda 旧 MSVCP140 与新 STL constexpr mutex 构造不兼容；复用官方兼容宏统一构建生产／烟测对象，不新增自制锁或 Python 回退。OH 雷达复用已有真实父链与稳定调用身份，缺失 VSync 字段保持未知。独立 OH RS 入口维持关闭，详细验证见 `native-measure-radar-fix-20261028.md`。
+
 ## 2026-10-28 事实容器闲置容量单独提交
 
 Builder 在追加、父序整理及排序结束后、不可变查询句柄发布前，使用标准库

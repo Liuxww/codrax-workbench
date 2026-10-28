@@ -2717,7 +2717,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     // Legacy HM_JANK_EVENT is intentionally case-sensitive; preserve that
     // detector contract while leaving ReceiveVsync parsing case-insensitive.
     static const std::regex radar_event(R"(^(?:H:)?JANK_FRAME_UNFILTERED:\s*(.*)$)");
-    static const std::regex receive_vsync(R"(^(?:H:)?ReceiveVsync\b.*?\bnow:([0-9]+)\b.*?\bvsyncId:([0-9]+)\b)",std::regex::icase);
+    static const std::regex receive_envelope(R"(^(?:H:)?ReceiveVsync\b)",std::regex::icase);
+    static const std::regex receive_now(R"(\bnow:\s*([0-9]+)\b)",std::regex::icase);
+    static const std::regex receive_id(R"(\bvsyncId:\s*([0-9]+)\b)",std::regex::icase);
     static const std::regex radar_duration(R"(skipppedFrameTime\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*\(ms\))",std::regex::icase);
     const auto jank_prefix=[](const std::string& name) {
         constexpr char prefix[]="jank_event_sync:";
@@ -2873,18 +2875,20 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 std::set<I> visited;
                 while(parent>=0&&std::uint64_t(parent)<functions.size()&&visited.insert(parent).second) {
                     const auto candidate=std::size_t(parent);const auto& ancestor=functions[candidate];
-                    std::smatch receive_match;I now=0,vsync=0;
-                    if(ancestor.closed&&ancestor.start<=function.start&&function.start<ancestor.end&&
-                       std::regex_search(ancestor.name,receive_match,receive_vsync)&&
-                       parse_decimal(receive_match[1].str(),now)&&parse_decimal(receive_match[2].str(),vsync)) {
+                    // The recorded stack ancestry identifies the frame even
+                    // when this producer omits optional VSync metadata. Never
+                    // replace missing identity with a nearby frame or a count.
+                    if(ancestor.closed&&!ancestor.asynchronous&&
+                       ancestor.start<=function.start&&function.start<ancestor.end&&
+                       std::regex_search(ancestor.name,receive_envelope)) {
                         receive=candidate;break;
                     }
                     parent=ancestor.parent;
                 }
                 if(!receive) {++std::get<I>(counters["harmony_unassociated_markers"].data);continue;}
-                const auto& frame=functions[*receive];std::smatch receive_match;
-                if(!std::regex_search(frame.name,receive_match,receive_vsync))continue;
-                I now=0,vsync=0;if(!parse_decimal(receive_match[1].str(),now)||!parse_decimal(receive_match[2].str(),vsync))continue;
+                const auto& frame=functions[*receive];
+                const I now=capture(receive_now,frame.name).value_or(-1);
+                const I vsync=capture(receive_id,frame.name).value_or(-1);
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
                 Object event{{"name",function.name},{"start_ns",function.start},{"end_ns",function.end},
                     {"skipped_frame_time_ms",static_cast<double>(skipped)},
@@ -2922,7 +2926,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             set_metric_identity(metric,record_id,radar_revision);
             auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
             scope["detector"]="jank_event_sync";scope["platform"]="openharmony";
-            scope["vsync_id"]=bucket.second.vsync;scope["app_vsync_timestamp_ns"]=bucket.second.now;
+            scope["vsync_id"]=bucket.second.vsync>=0?Value(bucket.second.vsync):Value();
+            scope["app_vsync_timestamp_ns"]=bucket.second.now>=0?Value(bucket.second.now):Value();
             scope["filter_type"]=0;scope["skipped_frame_time_ms"]=bucket.second.events.front().at("skipped_frame_time_ms");
             scope["window_name"]=bucket.second.events.front().at("window_name");
             scope["page_name"]=bucket.second.events.front().at("page_name");

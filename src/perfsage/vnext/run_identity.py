@@ -30,6 +30,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_comparison_scope='exact-operation-population/4',
             operation_detail_demand='target-operation-demand/1',
             independent_oh_rs_stages='unconditionally-skipped/1',
+            oh_radar_association='recorded-receive-ancestor/2',
             oh_frame_events='arkui-touch-ability/1',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,

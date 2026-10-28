@@ -144,6 +144,14 @@ def main(argv=None):
             command+=['-fPIC','-pthread']
             if sys.platform.startswith('linux'):suffix_link=['-Wl,-z,defs','-ldl']
         suffix=['-o',str(args.output.resolve())]
+    # New MSVC STL headers default to a constexpr mutex constructor that older
+    # MSVCP140 runtimes (including Python distributions) cannot lock. Use the
+    # supported runtime-initialized constructor consistently in every object.
+    stl_compatibility_flags=[]
+    if sys.platform=='win32' and not is_gcc:
+        stl_compatibility_flags=['/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR' if is_msvc else
+                                 '-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR']
+        command+=stl_compatibility_flags
     if args.reference_kernels or args.reference_decisions:
         command.append('/DPERFSAGE_REFERENCE_PARSERS_ONLY' if is_msvc else '-DPERFSAGE_REFERENCE_PARSERS_ONLY')
     env=_windows_build_environment(dict(os.environ))
@@ -188,6 +196,7 @@ def main(argv=None):
                 flags=[str(tool),'-std=c++17','-O2','-Wall','-Wextra','-Werror','-UNDEBUG','-I'+str(native)]
                 if sys.platform=='win32' and not is_gcc:flags+=['-fms-runtime-lib=dll']
                 if sys.platform!='win32':flags+=['-pthread']
+            flags+=stl_compatibility_flags
             test_objects=builder.objects(test_sources,flags)
             for name,test_object in zip(names,test_objects):
                 target=builder.work/(name+('.exe' if sys.platform=='win32' else ''))
