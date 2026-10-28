@@ -1,4 +1,5 @@
 #include "unit_operations_detail.h"
+#include "function_load_identity.h"
 #include "unit_frame_matching.h"
 #include "unit_business.h"
 #include "unit_investigation.h"
@@ -388,18 +389,19 @@ FunctionComparisons function_differences(const ScopeEvidence& target,
     std::map<std::string,Measurements> target_values;
     std::set<std::string> names;
     for(std::size_t i=0;i<target.names.size;++i) {
-        const auto& name=target.names.data[i];const auto* values=target.function_loads.data+i*6;
-        names.insert(name);std::copy(values,values+6,target_values[name].begin());
+        const auto name=perfsage::analysis::function_load_key(target.names.data[i]);const auto* values=target.function_loads.data+i*6;
+        names.insert(name);auto& total=target_values[name];
+        for(std::size_t j=0;j<6;++j){if(values[j]<0||values[j]>9007199254740991LL-total[j])throw std::overflow_error("grouped target function load outside exact range");total[j]+=values[j];}
     }
     std::vector<std::map<std::string,Measurements>> baseline_values;
     baseline_values.reserve(baselines.size());
     for(const auto* base:baselines) {
         auto& values_by_name=baseline_values.emplace_back();
         for(std::size_t i=0;i<base->names.size;++i) {
-            const auto& name=base->names.data[i];
+            const auto name=perfsage::analysis::function_load_key(base->names.data[i]);
             const auto* values=base->function_loads.data+i*6;
             const auto [entry,inserted]=values_by_name.emplace(name,Measurements{});
-            if(inserted)std::copy(values,values+6,entry->second.begin());
+            for(std::size_t j=0;j<6;++j){if(values[j]<0||values[j]>9007199254740991LL-entry->second[j])throw std::overflow_error("grouped baseline function load outside exact range");entry->second[j]+=values[j];}
             names.insert(name);
         }
     }

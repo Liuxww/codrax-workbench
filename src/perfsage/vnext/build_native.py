@@ -180,7 +180,7 @@ def main(argv=None):
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
                    'native_content_paths','native_record_merge','native_receipt_io','native_global_finding_rows','native_analysis_dependencies_smoke','native_optimization_advisor',
                    'native_list_solution_rs2','native_io_solution_rs2_index','native_render_ui_rt_r12',
-                   'native_frame_experience','native_window_pre_frame','native_checkpoint_subtrees','native_frame_difference','native_stream_capacity_limits','native_harmony_startup_phases')
+                   'native_frame_experience','native_window_pre_frame','native_checkpoint_subtrees','native_frame_difference','native_stream_capacity_limits','native_function_load_identity','native_harmony_startup_phases')
             test_sources=[tests/(name+'.cpp') for name in names]
             for source in test_sources:
                 if not source.is_file():raise FileNotFoundError('native smoke source unavailable: '+str(source))

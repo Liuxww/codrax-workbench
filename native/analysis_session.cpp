@@ -1,4 +1,5 @@
 #include "analysis_session.h"
+#include "function_load_identity.h"
 #include "trace_source_metadata.h"
 #include "cpu_frequency_domains.h"
 #include "priority_semantics.h"
@@ -146,6 +147,7 @@ struct ScopePacket {
     std::vector<std::size_t> name_sizes;
     std::unique_ptr<perfsage::analysis::EvidencePacket> evidence;
     PerfsageFunctionScope functions_scope{};
+    perfsage::analysis::FunctionLoadGroups function_groups;
     PerfsageFunctionResult function_result{};
     PerfsageRunningScope running_scope{};
     PerfsageRunningResult running_output{};
@@ -200,6 +202,7 @@ struct ScopePacket {
     deltas.assign(names.size()*2,0);
     functions_scope={1,calls.data(),calls.size()/9,scheduler.data(),scheduler.size()/2,
         ranks.data(),deltas.data(),names.size(),0,0,policy.function_minimum_ms,policy.function_minimum_ratio,nullptr,nullptr,nullptr};
+    function_groups.apply(functions_scope,names);
     load_groups.resize(std::max<std::size_t>(1,names.size()*6));
     load_order.resize(std::max<std::size_t>(1,names.size()));
     function_result={load_groups.data(),load_order.data(),selection.data()};
