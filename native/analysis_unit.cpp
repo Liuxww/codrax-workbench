@@ -678,8 +678,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
-    const bool ordinary_rs_population=trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence"&&
-        has_oh_rs_frame_sources(sources,config);
+    // Unconditionally bypass every independent OH RS stage for all callers,
+    // including continuation requests. Keep application-frame RS evidence intact.
+    const bool ordinary_rs_population=false;
     const auto finding_scope_key=[](const Value& identity){
         return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
             identity.at("end_ns"),identity.at("observation").at("observation_id")}).json();

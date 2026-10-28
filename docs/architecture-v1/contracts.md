@@ -1,5 +1,20 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-28 全部独立 OH RS 阶段入口跳过
+
+所有调用原生分析单元的任务均在共用入口无条件跳过独立 OH RS population，
+包括 `oh_rs_frame_planning`、`oh_rs_frame_measurement` 和
+`oh_rs_frame_investigation`。平台选择、目标/基线、报告投影或恢复参数均不能重新开启。
+阶段实现和历史结果读取代码保留，不新增开关；本次不删除其他报告页面。
+应用帧本身的检测、首根因及其 RS 关联证据、Fence 和启动流程保持原职责。
+
+新计算不生产独立 `oh_rs_analysis`。分析指纹增加
+`independent_oh_rs_stages=unconditionally-skipped/1`，避免新任务复用旧分析检查点；
+已经发布的历史报告不改写。本次是明确业务范围调整，不更新冻结输出基线。
+部署必须构建并使用本次源码对应的原生库；仅更新 Python 无法屏蔽旧 DLL 内的阶段。
+回退使用本次提交之前配对的 Python 与原生产物。
+
+
 ## 2026-10-27 撤销默认时限和内存软截止
 
 控制台默认 `task_timeout_seconds=None`，8 小时仅为吞吐优化目标，不作为任务强制
