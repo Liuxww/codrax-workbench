@@ -21,7 +21,6 @@
 #include "unit_harmony_startup_phases.h"
 #include "unit_memory_observation.h"
 #include "unit_execution_progress.h"
-#include "unit_oh_rs_frames.h"
 #include "unit_oh_frame_dependencies.h"
 #include <algorithm>
 #include <optional>
@@ -677,8 +676,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
-    const bool ordinary_rs_population=trace_mode&&config.at("jank_detection").at("mode").text()!="present_fence"&&
-        has_oh_rs_frame_sources(sources,config);
     const auto finding_scope_key=[](const Value& identity){
         return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
             identity.at("end_ns"),identity.at("observation").at("observation_id")}).json();
@@ -817,7 +814,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
         &completed_optional_reservation,
         analysis,population.receipt,control);
-    if(trace_mode&&!ordinary_rs_population) {
+    if(trace_mode) {
         // End every borrowed work view before releasing its query-column owners.
         // Request identities/diagnostics survive for final receipt counters.
         queries.reset();
@@ -849,48 +846,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         memory.mark(request.at("defer_frame_explanations").null()?"trace_explanations_projected":"trace_explanations_request_checked");
         require_trace_fields(analysis);
         // The final explanation projection owns the optimization portfolio.
-    }
-    // Independent ordinary OH RS population. Run after all original UI work so
-    // existing root decisions, query priority and UI statistics stay frozen.
-    Value rs_continuation=Value::object();
-    if(ordinary_rs_population) {
-        enter("oh_rs_frame_planning");
-        auto rs=plan_oh_rs_frames(sources,config,control);
-        if(!rs.work.scopes.empty()) {
-            bind_observation_identities(rs.work,sources);
-            enter("oh_rs_frame_measurement");
-            auto rs_evidence=measure_scopes(rs.work,*queries,control);
-            ComparisonPlan rs_comparisons;
-            enter("oh_rs_frame_investigation");
-            auto rs_results=investigate_scopes(sources,rs.work,rs_evidence,rs_comparisons,
-                *queries,root_policy,budget,control);
-            project_finding_envelopes(rs_results,rs.work,sources,rs_comparisons);
-            append_oh_frame_dependencies(sources,rs_results.findings,control);
-            Value rs_explanations=Object{{"findings",std::move(rs_results.findings)}};
-            project_native_frame_explanations(rs_explanations,manifest,control,{},optimization_output_requested(request));
-            rs_results.findings=std::move(rs_explanations["findings"]);
-            rs_continuation=std::move(rs_results.continuation);
-            // Both populations use observation-keyed dependency receipts.
-            // Preserve the existing resume protocol, without replaying UI roots.
-            for(auto& entry:std::get<Object>(rs_continuation["dependency_queries"].data)) {
-                auto& saved=investigation.continuation["dependency_queries"];
-                if(!saved.at(entry.first).null()&&saved.at(entry.first).json()!=entry.second.json())
-                    throw std::runtime_error("conflicting OH RS dependency continuation identity");
-                saved[entry.first]=std::move(entry.second);
-            }
-            for(const auto& id:rs_continuation.at("eligible_observation_ids").items()) {
-                auto& eligible=investigation.continuation["eligible_observation_ids"].items();
-                if(std::none_of(eligible.begin(),eligible.end(),[&](const Value& old){return old.text()==id.text();}))
-                    eligible.push_back(id);
-            }
-            analysis["oh_rs_analysis"]=complete_oh_rs_frames(std::move(rs),std::move(rs_results),control);
-            population.receipt["oh_rs_analysis"]=analysis.at("oh_rs_analysis");
-        } else if(!rs.inventory.at("source_counts").items().empty()) {
-            // Detection receipts remain available, but normal/unknown cycles do
-            // not enter measurement, dependency scanning or root investigation.
-            analysis["oh_rs_analysis"]=complete_oh_rs_frames(std::move(rs),InvestigationResults{},control);
-            population.receipt["oh_rs_analysis"]=analysis.at("oh_rs_analysis");
-        }
     }
     text(field(analysis,"status"),"analysis.status");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},

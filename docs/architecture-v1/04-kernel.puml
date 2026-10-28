@@ -145,14 +145,6 @@ class ScopePlanner <<C++>> {
   +observe_application_drawing(source full FrameDirectory, selected main, complete functions coverage): window-application-drawing/1 max half-open gap + existing threshold; no selected-scope/preview absence; window_observation only
   +finalize planned Fence decision at prior copy point: one shared const owner, before public coverage enrichment; no new query
 }
-class OhRsFramePlan <<C++>> {
-  +has_oh_rs_frame_sources(descriptors, config): platform admission before phase entry; excluded sources never pinned
-  +plan_oh_rs_frames(Store references): independent cycle inventory and anomalous stage scopes
-  +applications: ordered transaction source set; single/multiple/unknown; participation only
-  +complete_oh_rs_frames(common native findings): oh-rs-frame-analysis/1; no anomalous scope skips measurement and investigation
-  +reduce_oh_rs_frames(verified unit analyses): disjoint RS population; UI unchanged
-  +render scope includes unique real RenderFrame parent and preceding Sync; no temporal-nearest association
-}
 class ContentPathIndex <<C++>> {
   +borrow(Store, ControlView): immutable compact source index
   +reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only
@@ -668,8 +660,6 @@ LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
 KernelSession *-- ScopePlanner : 1 planner
 ScopePlanner ..> ContentPathIndex : bounded actual producer associations
-KernelSession ..> OhRsFramePlan : ordinary OH RS population after original UI work
-RuleEngine ..> OhRsFramePlan : reuse common measurement and investigation for independent RS stage scopes
 RuleEngine ..> OptimizationAdvisor : post-admission additive candidates; preserve roots and budgets
 OptimizationAdvisor ..> OptimizationKnowledge : reviewed solution recipes and counterexamples
 ScopePlanner ..> FramePresentationIndex : bounded actual producer associations
@@ -761,7 +751,6 @@ SourceQueryGeneration *-- ResourceMeasurementIndex : lazy time family index; dis
 ResourceMeasurementIndex ..> NativeFactStore : original-order half-open candidates
 NativeFrameWorkFacts ..> OhFrameDiagnosis : bounded measured calls and scheduler axes
 OhFrameDiagnosis ..> NativeFrameSupplementary : append-only shared admission; original primary retained
-OhRsFramePlan ..> OhFrameDiagnosis : independent RS findings use same stage diagnosis
 OhFrameDependencyFacts ..> OhFrameDiagnosis : saved facts; original primary and UI metrics unchanged
 DependencySource ..> SourceQueryGeneration : borrow scheduler handles and lazy native thread lookup; same immutable generation lifetime
 @enduml

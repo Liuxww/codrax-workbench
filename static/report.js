@@ -49,7 +49,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   renderApplicationDonutChart();
 
   // Frame page
-  const frame=(REPORT_DATA.frame||{}),items=[...(frame.items||[]),...(REPORT_DATA.oh_rs_analysis?.cards||[])];
+  const frame=(REPORT_DATA.frame||{}),items=frame.items||[];
   const fra=document.getElementById("frFilterApplication"),frc=document.getElementById("frFilterTestCase"),
         fro=document.getElementById("frFilterAtomicOperation"),frr=document.getElementById("frFilterRootCause"),
         frm=document.getElementById("frFilterMatchStatus"),frb=document.getElementById("frFilterBaselineStatus"),frs=document.getElementById("frSearch"),
@@ -445,7 +445,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     </div>`;
   }
   function frameCard(i,idx){
-    const rs=i.frame_domain==='rs';
     const singleDataset=Boolean(i?.baseline_match?.not_applicable);
     const matched=Boolean(i?.baseline_match?.matched);
     const score=i?.baseline_match?.score;
@@ -465,20 +464,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
           </div>
           <div class="context-line">
-            ${rs?esc(`${i.version_label} · RenderService · ${i.source_id||''} · 独立检测和统计`):`${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}`}
+            ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
           </div>
         </div>
       </div>
 
       <div class="frame-body">
-        ${rs?(i.rs_stages||[]).map(stage=>`<section class="rs-frame-stage" aria-label="${esc(stage.stage_label)}">
-          <h3>${esc(stage.stage_label)}</h3>
-          <div class="compare-grid">${versionPanel("target",stage.target||{},i.version_label,true)}</div>
-          ${targetFrameAnalysis(stage.target,"单帧分析",stage.key_evidence)}
-          ${stage.target?.optimization_proposals?.length?optimizationProposalList(stage.target.optimization_proposals):''}
-          ${ohFrameDiagnosis(stage.oh_frame_diagnosis)}
-          ${globalThis.PerfSageFrameTraceEvidence?.render(stage)||""}
-        </section>`).join(''):`
         <div class="compare-grid">
           ${versionPanel("target",i.target||{},"目标版本",!matched)}
           ${singleDataset?"":matched && i.baseline
@@ -506,7 +497,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
           ${ohFrameDiagnosis(i.oh_frame_diagnosis)}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
-        `}
       </div>
     </article>`;
   }

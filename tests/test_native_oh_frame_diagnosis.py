@@ -2,8 +2,6 @@
 import hashlib
 from contextlib import nullcontext
 
-import pytest
-
 from perfsage import native_unit
 from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
@@ -118,81 +116,22 @@ def test_ui_stages_preserve_ui_statistics_and_primary(tmp_path):
     assert any(c['root_cause_id']=='oh_ui_build_execution' for c in finding['native_frame_explanations'])
 
 
-def test_rs_sync_is_detected_even_when_render_itself_is_short(tmp_path):
-    rs=execute(tmp_path)['analysis']['oh_rs_analysis']
-    frame,=rs['frames'];finding=next(f for f in frame['findings'] if f['frame_role']=='rs_render')
-    assert finding['duration_ns']==80_000_000
-    assert next(s for s in frame['stages'] if s['role']=='rs_render')['stage_name']=='H:RenderFrame'
-    d=finding['oh_frame_diagnosis'];partitions(d)
-    sync=next(p for p in d['stages'] if p['id']=='oh_rs_sync_execution')
-    assert sync['exclusive_states_ns']['sleep']==20_000_000
-    assert any(c['root_cause_id']=='oh_rs_sync_execution_wait' for c in finding['native_frame_explanations'])
-    assert d['presentation_claim'] is False
-
-
-def test_transaction_contributions_require_actual_matching_handling_scopes(tmp_path):
-    frame,=execute(tmp_path)['analysis']['oh_rs_analysis']['frames']
-    finding=next(f for f in frame['findings'] if f['frame_role']=='rs_main')
-    d=finding['oh_frame_diagnosis'];partitions(d)
-    assert {a['process_id']:a['states_ns']['running'] for a in d['application_contributions']}=={
-        100:12_000_000,200:9_000_000}
-    assert d['shared_states_ns']['running']>0 and d['unattributed_states_ns']['running']>0
-    assert all(a['delay_owner_claim'] is False for a in d['application_contributions'])
-
-
-@pytest.mark.parametrize('transaction',['[pid:100, index:-1]','[pid:100, index:4294967297]',
-                                         '[pid:100, index:3]','[pid:999, index:1]'])
-def test_malformed_truncated_or_unmatched_transaction_remains_unattributed(tmp_path,transaction):
-    frame,=execute(tmp_path,transaction=transaction)['analysis']['oh_rs_analysis']['frames']
-    d=next(f for f in frame['findings'] if f['frame_role']=='rs_main')['oh_frame_diagnosis']
-    partitions(d)
-    assert {a['process_id'] for a in d['application_contributions']}=={200}
-
-
-def test_time_nearby_sync_without_renderframe_parent_is_not_attached(tmp_path):
-    frame,=execute(tmp_path,render_parent='UnrelatedTask')['analysis']['oh_rs_analysis']['frames']
-    assert {f['frame_role'] for f in frame['findings']}=={'rs_main'}
-    assert next(s for s in frame['stages'] if s['role']=='rs_render')['end_ns']-next(
-        s for s in frame['stages'] if s['role']=='rs_render')['start_ns']==13_000_000
-
-
 def test_capture_loss_does_not_publish_confirmed_stage_explanations(tmp_path):
     analysis=execute(tmp_path,lost=True)['analysis']
-    for finding in analysis['findings']+analysis['oh_rs_analysis']['frames'][0]['findings']:
+    for finding in analysis['findings']:
         assert finding['oh_frame_diagnosis']['status']=='partial'
         assert not any(c.get('source')=='deterministic_oh_frame_stage' and c.get('status')=='supported'
                        for c in finding['native_frame_explanations'])
 
 
-def test_unknown_scheduler_is_not_replaced_with_wall_time_cpu(tmp_path):
-    frame,=execute(tmp_path,unknown=True)['analysis']['oh_rs_analysis']['frames']
-    finding=next(f for f in frame['findings'] if f['frame_role']=='rs_render')
-    d=finding['oh_frame_diagnosis'];partitions(d)
-    assert d['status']=='partial' and d['states_ns']['running']==0
-    assert d['states_ns']['unknown']==80_000_000
-
-
-def test_report_keeps_rs_stage_explanations_and_measured_contributions(tmp_path):
-    from perfsage.vnext.legacy_report_adapter import adapt
-    from perfsage.reporting import ReportRenderer
-    report=adapt(execute(tmp_path)['analysis'])
-    stages=report['oh_rs_analysis']['cards'][0]['rs_stages']
-    assert all(stage['oh_frame_diagnosis'] for stage in stages)
-    assert any(stage['oh_frame_diagnosis']['application_contributions'] for stage in stages)
-    assert any(len(stage['target']['analysis_results'])>1 for stage in stages)
-    html=''.join(ReportRenderer().chunks(report,scratch_dir=tmp_path))
-    assert '排他阶段计量' in html and '事务处理贡献' in html
-
-
-def test_fact_reopen_preserves_stage_measurements_and_sender_contributions(tmp_path):
+def test_fact_reopen_preserves_ui_stage_measurements(tmp_path):
     data=pipeline_request(tmp_path,dependencies=True)
     first=native_unit.execute(data)
     data['input_assets']=first['continuation']['assets']
     second=native_unit.execute(data)
     def diagnoses(result):
         a=result['analysis']
-        return [f['oh_frame_diagnosis'] for f in a['findings']]+[
-            f['oh_frame_diagnosis'] for frame in a['oh_rs_analysis']['frames'] for f in frame['findings']]
+        return [f['oh_frame_diagnosis'] for f in a['findings']]
     assert diagnoses(first)==diagnoses(second)
 
 
@@ -204,31 +143,7 @@ def test_saved_native_unit_reduction_keeps_stage_evidence(tmp_path):
     reference=_save_outcome(tmp_path/'units',data,out,lambda:nullcontext(),lambda:False)
     reduced=_reduce(data['manifest'],[reference],'oh-pipeline',native_unit.implementation_identity(),cancelled=lambda:False)
     assert reduced['findings'][0]['oh_frame_diagnosis']==out['analysis']['findings'][0]['oh_frame_diagnosis']
-    original=[f for frame in out['analysis']['oh_rs_analysis']['frames'] for f in frame['findings']]
-    restored=[f for frame in reduced['oh_rs_analysis']['frames'] for f in frame['findings']]
-    assert original and all(f['oh_frame_diagnosis']['dependency_chains'] for f in original)
-    assert [f['oh_frame_diagnosis'] for f in restored]==[f['oh_frame_diagnosis'] for f in original]
-
-
-def test_dependency_facts_link_exact_transactions_and_keep_uifirst_generation_unknown(tmp_path):
-    result=execute(tmp_path,dependencies=True)['analysis']
-    # The extra prior composition is independently counted on the RS side.
-    assert result['frame_inventory']['frame_count']==2
-    assert result['frame_inventory']['observed_anomaly_frame_count']==1
-    frames=result['oh_rs_analysis']['frames']
-    main=next(f for frame in frames for f in frame['findings'] if f['frame_role']=='rs_main')
-    chains=main['oh_frame_diagnosis']['dependency_chains']
-    assert len(chains['transaction_chains'])==2
-    assert {t['application']['process_id'] for t in chains['transaction_chains']}=={100,200}
-    assert all(t['status']=='linked_partial' for t in chains['transaction_chains'])
-    assert len(chains['cross_frame_propagation'])==2
-    assert all(not p['blocking_predecessor_claim'] for p in chains['cross_frame_propagation'])
-    render=next(f for frame in frames for f in frame['findings'] if f['frame_role']=='rs_render')
-    cache=render['oh_frame_diagnosis']['dependency_chains']['uifirst_observations']
-    assert next(c for c in cache if c['role']=='subdraw')['relations']
-    assert {c['wait_branch'] for c in cache if c['role']=='cache_wait_branch'}=={
-        'wait_path_requested','skip_without_wait'}
-    assert all(c['generation_status']=='not_recorded' and not c['cross_frame_producer_claim'] for c in cache)
+    assert 'oh_rs_analysis' not in reduced
 
 
 def test_dependency_collection_does_not_change_ui_metrics_or_primary(tmp_path):
@@ -250,57 +165,6 @@ def test_dependency_collection_does_not_change_ui_metrics_or_primary(tmp_path):
     assert original_primary(before)==original_primary(after)
 
 
-def test_native_dependency_multi_application_and_unknown_sender_are_separate(tmp_path):
-    result=execute(tmp_path,dependencies=True,selection='[100,1] [200,2] [900,3]',
-                   deferred='cache[100,1] cache[200,2] cache[900,3]')['analysis']
-    frame=next(f for f in result['oh_rs_analysis']['frames'] if f['findings'])
-    association=frame['application_association']
-    assert association['status']=='multiple_applications'
-    assert {a['process_id'] for a in association['applications']}=={100,200}
-    assert association['unresolved_transaction_sources']==1
-    main=next(f for f in frame['findings'] if f['frame_role']=='rs_main')
-    chains=main['oh_frame_diagnosis']['dependency_chains']
-    unknown,=[t for t in chains['transaction_chains'] if t['identity']['sender_pid']==900]
-    assert unknown['application']=={'status':'unknown','process_id':None}
-    assert unknown['status']=='unresolved' and not unknown['edges']
-    assert {p['application']['process_id'] for p in chains['cross_frame_propagation']}=={100,200}
-
-
-def test_native_uifirst_blocked_intersection_is_not_producer_or_delay_ownership(tmp_path):
-    result=execute(tmp_path,dependencies=True,cache_wait_blocked=True)['analysis']
-    render=next(f for frame in result['oh_rs_analysis']['frames'] for f in frame['findings']
-                if f['frame_role']=='rs_render')
-    cache=render['oh_frame_diagnosis']['dependency_chains']['uifirst_observations']
-    wait,=[c for c in cache if c['role']=='cache_wait_branch' and not c['can_skip_wait']]
-    skip,=[c for c in cache if c['role']=='cache_wait_branch' and c['can_skip_wait']]
-    assert wait['scheduler_observation']['observed_blocked_ns']==300_000
-    assert skip['scheduler_observation']['observed_blocked_ns']==0
-    assert not wait['blocked_duration_claim'] and not wait['cross_frame_producer_claim']
-    assert wait['application_status']=='unknown'
-
-
-def test_native_transaction_deferral_propagates_across_two_actual_compositions(tmp_path):
-    result=execute(tmp_path,dependencies=True,deferred_cycles=2)['analysis']
-    main=next(f for frame in result['oh_rs_analysis']['frames'] for f in frame['findings']
-              if f['frame_role']=='rs_main')
-    propagation=main['oh_frame_diagnosis']['dependency_chains']['cross_frame_propagation']
-    assert len(propagation)==2 and all(len(p['deferred_in'])==2 for p in propagation)
-    for p in propagation:
-        assert len({r['composition_call'] for r in p['deferred_in']})==2
-        assert p['deferred_in'][-1]['end_ns']<=p['selected_in']['start_ns']
-        assert not p['sustained_queue_backlog_claim'] and not p['blocking_predecessor_claim']
-
-
-def test_native_transaction_skip_does_not_become_cross_frame_propagation(tmp_path):
-    result=execute(tmp_path,dependencies=True,selection='skip to[100,1] [200,2]')['analysis']
-    main=next(f for frame in result['oh_rs_analysis']['frames'] for f in frame['findings']
-              if f['frame_role']=='rs_main')
-    chains=main['oh_frame_diagnosis']['dependency_chains']
-    assert {p['identity']['sender_pid'] for p in chains['cross_frame_propagation']}=={200}
-    skipped=next(t for t in chains['transaction_chains'] if t['identity']['sender_pid']==100)
-    assert skipped['index_skip_observations']==1 and skipped['status']=='unresolved'
-
-
 def test_native_ui_submission_links_to_rs_without_merging_frame_domains(tmp_path):
     result=execute(tmp_path,dependencies=True,submit_in_ui=True,deferred_cycles=0)['analysis']
     ui,=result['findings']
@@ -312,17 +176,4 @@ def test_native_ui_submission_links_to_rs_without_merging_frame_domains(tmp_path
     assert not edge['blocked_duration_claim'] and transaction['context_only']
     assert ui['oh_frame_diagnosis']['domain']=='ui'
     assert result['frame_inventory']['frame_count']==2
-    assert result['oh_rs_analysis']['inventory']['frame_count']==1
-
-
-def test_missing_wakeup_keeps_wait_time_unknown(tmp_path):
-    result=execute(tmp_path,dependencies=True,cache_wait_blocked=True,record_wakeup=False)['analysis']
-    render=next(f for frame in result['oh_rs_analysis']['frames'] for f in frame['findings']
-                if f['frame_role']=='rs_render')
-    d=render['oh_frame_diagnosis']
-    assert d['status']=='partial'
-    assert next(s for s in d['stages'] if s['id']=='oh_rs_sync_execution')['exclusive_states_ns']['unknown']==20_000_000
-    wait=next(w for w in d['dependency_chains']['uifirst_observations']
-              if w['role']=='cache_wait_branch' and not w['can_skip_wait'])
-    assert wait['scheduler_observation']['observed_blocked_ns']==0
-    assert not wait['blocked_duration_claim']
+    assert 'oh_rs_analysis' not in result

@@ -1,5 +1,4 @@
 #include "unit_scope_identity.h"
-#include "unit_oh_rs_frames.h"
 #include <cstddef>
 #include "unit_startup_observations.h"
 #include "unit_optional_evidence.h"
@@ -1146,7 +1145,7 @@ bool composed_elsewhere_field(std::string_view field) {
             "frame_comparisons","cross_frame_patterns",
             "history_reviews","ledgers","comparison_contract",
             "task_graph","frame_inventory","codrax","llm","io_conversion","status","run_id",
-            "analysis_fingerprint","analysis_generation","oh_rs_analysis"})if(field==name)return true;
+            "analysis_fingerprint","analysis_generation"})if(field==name)return true;
     return false;
 }
 V matching_legacy_analysis(const V& value,bool merge_only=false) {
@@ -5685,8 +5684,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     grouped_rows.clear();deep_observations.clear();deep_reference_rows.clear();representative_population.clear();
     saved_legacy_patterns.clear();history_review_shards.clear();
     auto result=compose_business_result(business_analyses,reduction,frozen_input,control,finding_rows);
-    auto rs_frames=reduce_oh_rs_frames(business_analyses,control);
-    if(!rs_frames.null())result["oh_rs_analysis"]=std::move(rs_frames);
     if(str(frozen_input,"kind")=="startup"&&object(get(result,"startup_calculations"))) {
         auto startup_units=startup_evidence_units.view();
         struct StartupSnapshotView {const ReductionInputStore* snapshots;const A* references;};

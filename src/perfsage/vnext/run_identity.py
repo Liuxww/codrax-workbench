@@ -31,6 +31,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_detail_demand='target-frame-demand/2',
             operation_binding='jank-bindings/3',
             report_consumers='overview-frame-startup/1',
+            frame_population='application-only-no-independent-rs/1',
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
             oh_frame_events='arkui-touch-ability/1',
             case_execution_pipeline='local-working-set/1',
