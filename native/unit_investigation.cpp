@@ -2,6 +2,7 @@
 #include "unit_execution_progress.h"
 #include "trace_source_metadata.h"
 #include "unit_investigation.h"
+#include "value_array.h"
 #include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
 #include "unit_grouping.h"
@@ -2693,6 +2694,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
     const char* type_stage="initialization";
     try {
     InvestigationResults result;Array findings,decisions,receipts,diagnostics;
+    facts::reserve_value_append(findings,plan.scopes.size());
     const auto query_budget=resolved_query_budget(analysis_policy);
     Object dependency_queries;
     std::set<std::string> population_scope_ids;
@@ -3712,6 +3714,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         Array context_gaps,context_components;
         const auto context=incarnations>1?std::vector<JointFrameEvidence::Component>{}:
             query_aosp_frame_context(source,scope,*display_evidence,query,control,profile,analysis_policy,context_gaps);
+        facts::reserve_value_append(context_components,context.size());
         for(const auto& part:context) {
             ScopePlan context_plan;context_plan.scopes.push_back(part.scope);
             EvidenceSet context_evidence;context_evidence.scopes.push_back(part.evidence);
@@ -3740,10 +3743,14 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 fn["context_start_ns"]=part.scope.start_ns;fn["context_end_ns"]=part.scope.end_ns;
                 frame_work[field].push(std::move(fn));
             }
-            if(!extra.findings.items().empty())context_components.emplace_back(Object{
-                {"thread_id",part.thread_id},{"thread_role",role},{"start_ns",part.scope.start_ns},
-                {"end_ns",part.scope.end_ns},{"finding",extra.findings.items().front()},
-                {"continuation",extra.continuation},{"diagnostics",extra.diagnostics}});
+            if(!extra.findings.items().empty()) {
+                Object component{{"thread_id",part.thread_id},{"thread_role",role},
+                    {"start_ns",part.scope.start_ns},{"end_ns",part.scope.end_ns}};
+                component.emplace("finding",std::move(extra.findings.items().front()));
+                component.emplace("continuation",std::move(extra.continuation));
+                component.emplace("diagnostics",std::move(extra.diagnostics));
+                context_components.emplace_back(std::move(component));
+            }
         }
         if(!context_components.empty())projected.finding["aosp_frame_context_components"]=std::move(context_components);
         if(!context_gaps.empty())projected.finding["aosp_frame_context_gaps"]=std::move(context_gaps);
@@ -4050,6 +4057,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         const Value& resolved_policy,Value& budget_state,const std::vector<ScopeRequest>& new_requests,
         const ControlView& control) {
     InvestigationResults result;Array findings,decisions,receipts,optimizations,diagnostics,eligible;
+    facts::reserve_value_append(findings,new_requests.size());
     Object dependency_queries;std::map<std::string,std::string> request_keys;std::set<std::string> eligible_ids;
     (void)comparison;
     const auto observation_id_of=[](const Value& value) {

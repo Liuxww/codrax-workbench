@@ -36,7 +36,6 @@ perfsage = ["knowledge/*.json", "evolution/contracts/*.json", "vnext/default_con
 templates = ["templates/report.html"]
 "templates/pages" = [
   "templates/pages/frame.html",
-  "templates/pages/operation.html",
   "templates/pages/overview.html",
   "templates/pages/test_case.html",
 ]
@@ -51,6 +50,25 @@ static = [
   "static/startup_navigation.js",
 ]
 "share/perfsage/native" = ["native/*.cpp", "native/*.h"]
+"share/perfsage/native/boost" = ["native/boost/*.hpp", "native/boost/*.json", "native/boost/*.md", "native/boost/*.txt"]
+"share/perfsage/native/boost/assert" = ["native/boost/assert/*.hpp"]
+"share/perfsage/native/boost/config" = ["native/boost/config/*.hpp"]
+"share/perfsage/native/boost/config/abi" = ["native/boost/config/abi/*.hpp"]
+"share/perfsage/native/boost/config/compiler" = ["native/boost/config/compiler/*.hpp"]
+"share/perfsage/native/boost/config/detail" = ["native/boost/config/detail/*.hpp"]
+"share/perfsage/native/boost/config/no_tr1" = ["native/boost/config/no_tr1/*.hpp"]
+"share/perfsage/native/boost/config/platform" = ["native/boost/config/platform/*.hpp"]
+"share/perfsage/native/boost/config/stdlib" = ["native/boost/config/stdlib/*.hpp"]
+"share/perfsage/native/boost/container" = ["native/boost/container/*.hpp"]
+"share/perfsage/native/boost/container/detail" = ["native/boost/container/detail/*.h", "native/boost/container/detail/*.hpp"]
+"share/perfsage/native/boost/container/pmr" = ["native/boost/container/pmr/*.hpp"]
+"share/perfsage/native/boost/detail" = ["native/boost/detail/*.hpp"]
+"share/perfsage/native/boost/intrusive" = ["native/boost/intrusive/*.hpp"]
+"share/perfsage/native/boost/intrusive/detail" = ["native/boost/intrusive/detail/*.hpp"]
+"share/perfsage/native/boost/move" = ["native/boost/move/*.hpp"]
+"share/perfsage/native/boost/move/algo" = ["native/boost/move/algo/*.hpp"]
+"share/perfsage/native/boost/move/algo/detail" = ["native/boost/move/algo/detail/*.hpp"]
+"share/perfsage/native/boost/move/detail" = ["native/boost/move/detail/*.hpp"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#define BOOST_CONTAINER_NO_LIB
+#include <boost/container/map.hpp>
 #include <string>
 #include <vector>
 #include <variant>
@@ -16,7 +18,7 @@ struct IdentityInteger {std::string decimal;};
 // Evidence attributes only. Hot scheduler/function columns remain typed.
 struct Value {
     using Array=std::vector<Value>;
-    using Object=std::map<std::string,Value>;
+    using Object=boost::container::map<std::string,Value>;
     std::variant<std::monostate,bool,std::int64_t,std::string,Array,Object,double,IdentityInteger> data;
     Value()=default;
     Value(bool v):data(v){}

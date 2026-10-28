@@ -117,7 +117,8 @@ def main(argv=None):
     if args.reference_kernels:
         sources=[native/name for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp')]
     def source_snapshot():
-        paths=sorted(set(sources)|set(native.glob('*.h')))
+        paths=sorted(set(sources)|set(native.glob('*.h'))|
+                     {path for path in (native/'boost').rglob('*') if path.is_file()})
         return {str(path.resolve()):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     frozen_sources=source_snapshot()
     args.output.parent.mkdir(parents=True,exist_ok=True)
@@ -144,6 +145,7 @@ def main(argv=None):
             command+=['-fPIC','-pthread']
             if sys.platform.startswith('linux'):suffix_link=['-Wl,-z,defs','-ldl']
         suffix=['-o',str(args.output.resolve())]
+    command.append(('/I' if is_msvc else '-I')+str(native))
     if args.reference_kernels or args.reference_decisions:
         command.append('/DPERFSAGE_REFERENCE_PARSERS_ONLY' if is_msvc else '-DPERFSAGE_REFERENCE_PARSERS_ONLY')
     env=_windows_build_environment(dict(os.environ))
@@ -172,7 +174,7 @@ def main(argv=None):
         builder.run(link+list(map(str,objects))+destination+suffix_link)
         if args.smoke_tests:
             tests=native.parent/'tests'
-            names=('native_execution_progress_smoke','native_oh_frame_diagnosis','native_source_residency','native_resource_measurement_index','native_cpu_frequency_domains','native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
+            names=('native_value_array_ownership','native_execution_progress_smoke','native_oh_frame_diagnosis','native_source_residency','native_resource_measurement_index','native_cpu_frequency_domains','native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
                    'native_main_source_adaptation','native_parallel_2_investigation',
                    'native_parallel_3_continuation','native_parallel_4_population_history',
                    'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',

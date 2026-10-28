@@ -20,6 +20,7 @@
 #include "unit_startup_observations.h"
 #include "unit_harmony_startup_phases.h"
 #include "unit_memory_observation.h"
+#include "value_array.h"
 #include "unit_execution_progress.h"
 #include "unit_oh_frame_dependencies.h"
 #include <algorithm>
@@ -222,15 +223,17 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
             if(!row.at("id").null())return row.at("id").json();
             return row.json();
         };
-        std::map<std::string,std::string> existing;
-        for(const auto& row:target)existing.emplace(key_for(row),row.json());
-        for(auto& row:std::get<Array>(source.data)){
-            const auto key=key_for(row),content=row.json();const auto found=existing.find(key);
+        auto& rows=std::get<Array>(source.data);
+        facts::reserve_value_append(target,rows.size());
+        std::map<std::string,std::size_t> existing;
+        for(std::size_t i=0;i<target.size();++i)existing.emplace(key_for(target[i]),i);
+        for(auto& row:rows){
+            const auto key=key_for(row);const auto found=existing.find(key);
             if(found!=existing.end()){
-                if(found->second!=content)throw std::runtime_error(std::string("conflicting incremental ")+name+" identity");
+                if(target[found->second].json()!=row.json())throw std::runtime_error(std::string("conflicting incremental ")+name+" identity");
                 continue;
             }
-            existing.emplace(key,content);target.push_back(std::move(row));
+            existing.emplace(key,target.size());target.push_back(std::move(row));
         }
     };
     const auto replace_promoted=[&](Value& destination,Value& source,const char* key="observation_id"){

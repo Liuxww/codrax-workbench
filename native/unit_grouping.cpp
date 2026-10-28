@@ -228,7 +228,7 @@ std::string frozen_feature_label(const V& hypothesis) {
     if(mechanism=="function_load") {auto value=str(hypothesis,"function");if(value.empty())value=str(field(hypothesis,"function_detail"),"name");return (value.empty()?"线程":value)+"高负载";}
     return label(hypothesis);
 }
-using Features=std::map<std::string,V>;
+using Features=O;
 Features features(const V& finding,const V& hypothesis,bool projected=false) {
     if(projected) {
         const auto& saved=field(hypothesis,"_reduction_features");
