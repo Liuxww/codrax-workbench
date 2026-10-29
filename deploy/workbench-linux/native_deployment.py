@@ -20,13 +20,20 @@ def verify_build_receipt(library,repo):
     if not isinstance(sources,dict) or not sources:raise ValueError('native build source inventory missing: '+str(receipt))
     if any(not isinstance(name,str) or not isinstance(digest,str) for name,digest in sources.items()):
         raise ValueError('native build source inventory must contain path/digest strings: '+str(receipt))
+    # The canonical builder hashes vendored Boost files as well as the
+    # production translation units and top-level headers (including LICENSE).
     expected={path.resolve() for path in native.iterdir() if path.suffix in ('.cpp','.h')}
+    expected.update(path.resolve() for path in (native/'boost').rglob('*') if path.is_file())
     observed={Path(name).resolve() for name in sources}
     if observed!=expected or len(observed)!=len(sources):
-        raise ValueError('native build source inventory differs from project: '+str(receipt))
+        missing=sorted(str(path) for path in expected-observed)
+        unexpected=sorted(str(path) for path in observed-expected)
+        raise ValueError('native build source inventory differs from project: '+str(receipt)+
+                         '; missing_from_receipt='+str(missing[:5])+' (total='+str(len(missing))+')'+
+                         '; unexpected_in_receipt='+str(unexpected[:5])+' (total='+str(len(unexpected))+')')
     for name,digest in sources.items():
         path=Path(name)
-        if path.is_symlink() or path.parent.resolve()!=native or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+        if path.is_symlink() or native not in path.resolve().parents or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
             raise ValueError('native build source changed: '+str(path))
     return value
 

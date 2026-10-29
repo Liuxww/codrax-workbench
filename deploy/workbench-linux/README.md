@@ -133,6 +133,12 @@ SHA-256 和 stream64 ABI，便于核对构建与实际加载。
 `systemctl cat perfsage` 和 `journalctl -u perfsage -n 100 --no-pager` 中的上述身份。
 部署此修复后仍从项目根目录运行 `python3 update.py`，无需另行手工复制库。
 候选失败不切换旧服务；切换失败恢复原 unit，只有已验证的旧固定代次才自动重启。
+
+原生构建清单包含顶层 C++ 源码／头文件和 `native/boost/` 下的全部随附文件，
+部署预检使用同一范围并逐文件核对 SHA-256。旧校验器只统计顶层文件，会把合法的
+Boost 依赖误报为 `native build source inventory differs from project`；需更新部署脚本
+后重新运行 `python3 update.py`。修复后若仍不一致，错误中的 `missing_from_receipt`
+和 `unexpected_in_receipt` 会列出前五项路径及总数，用于定位不同目录或覆盖残留。
 复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
 旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，

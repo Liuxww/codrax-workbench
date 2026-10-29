@@ -41,6 +41,37 @@ def test_complete_current_build_receipt_is_accepted(tmp_path):
     assert deployment.verify_build_receipt(library,tmp_path)==value
 
 
+def vendored_candidate(root):
+    library,receipt,source,value=candidate(root)
+    header=source.parent/'boost/container/small_vector.hpp'
+    header.parent.mkdir(parents=True);header.write_bytes(b'controlled vendored header')
+    license=source.parent/'boost/LICENSE_1_0.txt';license.write_bytes(b'controlled license')
+    for path in (header,license):
+        value['sources'][str(path.resolve())]=hashlib.sha256(path.read_bytes()).hexdigest()
+    receipt.write_text(json.dumps(value),encoding='utf8')
+    return library,receipt,header,license,value
+
+
+def test_complete_build_receipt_includes_nested_vendor_files(tmp_path):
+    library,_,_,_,value=vendored_candidate(tmp_path)
+    assert deployment.verify_build_receipt(library,tmp_path)==value
+
+
+@pytest.mark.parametrize('fault',['changed','deleted','added','omitted','outside'])
+def test_vendored_build_receipt_still_rejects_source_drift(tmp_path,fault):
+    library,receipt,header,_,value=vendored_candidate(tmp_path)
+    if fault=='changed':header.write_bytes(b'changed vendor header')
+    elif fault=='deleted':header.unlink()
+    elif fault=='added':(header.parent/'new.hpp').write_bytes(b'new dependency')
+    elif fault=='omitted':value['sources'].pop(str(header.resolve()))
+    else:
+        outside=tmp_path/'outside.hpp';outside.write_bytes(b'outside source')
+        value['sources'][str(outside.resolve())]=hashlib.sha256(outside.read_bytes()).hexdigest()
+    receipt.write_text(json.dumps(value),encoding='utf8')
+    with pytest.raises((ValueError,OSError)):
+        deployment.verify_build_receipt(library,tmp_path)
+
+
 @pytest.mark.parametrize('fault',['missing_receipt','source_during_load','receipt_publish'])
 def test_rejected_candidate_or_pair_publication_restores_existing_pair(tmp_path,monkeypatch,fault):
     target=tmp_path/'build/libperfsage_vnext.so';target.parent.mkdir()
