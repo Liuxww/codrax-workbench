@@ -8654,3 +8654,14 @@ invalid_version_tool_message。本工作树同步已推送的目录配套修复�
 
 验证、合成增长测量、迁移与回退步骤及尚缺的 Linux 现场验收见
 [实现记录](input-capacity-ledger-implementation-20261030.md)。
+
+
+## 2026-10-30 共享目录工作副本预取
+
+case_working_set 提取既有单文件复制函数，并用标准库八线程池执行；现有 native_execution
+通过 ready/retire 接入有界后继窗口，source_preparation 接收已验证工作副本，避免重复复制。
+无新增后台协调线程、租约或服务，无 Python Trace 解析或内核业务规则。
+
+窗口数和本地空间同时限制预取；取消先 drain 再删除未消费副本，失败已消费数据按原恢复策略
+保留，原始共享路径不删除。合成 SYS 完整原生输出与旧串行复制路径逐项相同。
+详情见 [共享目录预取记录](shared-directory-prefetch-20261030.md)。

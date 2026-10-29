@@ -78,6 +78,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
+    shared_prefetch=None
     def prepare_impl(job,slots,memory,complete_compute,resources):
         started=perf_counter()
         completion_workers=1 if parallel and workers>1 else slots
@@ -117,7 +118,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             assets,acquired=recovered,[]
         else:
             with timing.phase('source_prepare',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle)
+                staged_options=({'staged_sources':shared_prefetch.acquired(job)}
+                                if shared_prefetch is not None and shared_prefetch.contains(job) else {})
+                assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
         request=dict(request,input_assets=assets,execution_slots=slots)
         if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
@@ -244,9 +247,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             return release_sources(run,value,lifecycle)
         finally:
             memory.mark('source_release_finished')
-    def needs_acquisition(job):
+    def needs_preparation(job):
         request=job['request']
-        if not any(row.get('acquisition_ref') for row in request['manifest']['sources']):return False
         if direct and resume:
             from . import completed_frames as frame_store
             completed,_=frame_store.load(run,request)
@@ -272,9 +274,24 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             LOG.warning('stage=io_map_load status=completed run_id=%s directories=%d errors=%d',
                 run.name,len(maps.maps),len(maps.errors))
         prefetch_factory=getattr(lifecycle,'prefetch',None)
-        acquisition_needed={id(job):needs_acquisition(job) for job in jobs} if prefetch_factory else {}
+        acquisition_needed={id(job):any(row.get('acquisition_ref') for row in job['request']['manifest']['sources']) and needs_preparation(job) for job in jobs} if prefetch_factory else {}
         prefetch=(stack.enter_context(prefetch_factory(jobs,workers,check,lambda job:acquisition_needed[id(job)]))
                   if prefetch_factory is not None else None)
+        if lifecycle is None and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1'
+                                     for job in jobs for row in job['batch']['sources']):
+            from .case_working_set import WorkingSetPrefetch
+            def needs_shared_copy(job):
+                sources=job['batch']['sources']
+                return (not any(row.get('acquisition_ref') for row in sources)
+                    and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1' for row in sources)
+                    and needs_preparation(job))
+            shared_prefetch=stack.enter_context(WorkingSetPrefetch(run,jobs,workers if parallel else 1,check,needs_shared_copy))
+        def sources_ready(job):
+            return ((prefetch is None or prefetch.ready(job))
+                    and (shared_prefetch is None or shared_prefetch.ready(job)))
+        def retire_sources(job):
+            if prefetch is not None:prefetch.release(job)
+            if shared_prefetch is not None:shared_prefetch.release(job)
         # Spend a bulk lease on independent units before nested source loading.
         # Most unit stages run on the calling thread; reserving four workers
         # throughout execute limited a 32-worker batch to eight such stages.
@@ -297,8 +314,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
             ready_bypass=tools is None and on_unit is None and on_checkpoint is None,
-            ready=prefetch.ready if prefetch is not None else lambda job:True,
-            retire=prefetch.release if prefetch is not None else lambda job:None))
+            ready=sources_ready,retire=retire_sources))
         try:
             for job,working in completed:
                 check();references.append(working['reference'])
@@ -310,6 +326,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         finally:
             abort.set()
             if prefetch is not None:prefetch.stop.set()
+            if shared_prefetch is not None:shared_prefetch.stop.set()
     _check(cancelled)
     return references
 

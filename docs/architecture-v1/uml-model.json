@@ -2269,6 +2269,16 @@
         "request_cleanup / refund_removed_part: zero-wait SQL; cancellation marker replay after writer contention; external owner evidence takes priority",
         "restore_legacy(db): offline promise export and schema 8 -> 7; no live downgrade"
       ]
+    },
+    "WorkingSetPrefetch": {
+      "kind": "service",
+      "members": [
+        "ThreadPoolExecutor(8): independent per-run file IO; existing 8 MiB copy / identity / rename protocol",
+        "ready(job) / acquired(job) / release(job): existing case admission hooks; ordered descriptors, no parsed facts",
+        "lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes",
+        "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
+        "prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged"
+      ]
     }
   },
   "views": [
@@ -2707,7 +2717,8 @@
         "OutputSizeSampler",
         "UploadSessions",
         "ComputationGuard",
-        "InputCapacityLedger"
+        "InputCapacityLedger",
+        "WorkingSetPrefetch"
       ],
       "edges": [
         [
@@ -2913,6 +2924,12 @@
           "InputCapacityLedger",
           "dependency",
           "transactional byte reservations and quota projection"
+        ],
+        [
+          "WorkingSetPrefetch",
+          "ResourceScheduler",
+          "dependency",
+          "ready / retire admission; independent file copy pool"
         ]
       ]
     },

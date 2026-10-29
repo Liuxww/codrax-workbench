@@ -6,7 +6,7 @@ from perfsage import native_unit
 from .execution_control import check_cancelled as _check
 from .source_snapshot import _source_snapshot_error
 
-def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None):
+def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None, staged_sources=None):
     from .case_working_set import stage_sources
     _check(cancelled)
     planned=[source if source.get('acquisition_ref') else dict(source) for source in sources]
@@ -19,7 +19,8 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
     else:
         acquired=planned
     _check(cancelled)
-    staged=stage_sources(run, unit_id, acquired, _source_snapshot_error, lambda: _check(cancelled))
+    staged=(stage_sources(run, unit_id, acquired, _source_snapshot_error, lambda: _check(cancelled))
+            if staged_sources is None else staged_sources)
     assets=[]
     for row in staged:
         asset={key: row[key] for key in ('source_id', 'path', 'format', 'sha256', 'status', 'error',
