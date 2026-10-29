@@ -12,12 +12,14 @@ def isolated_history(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('operations', [False, True])
-def test_normal_target_preserves_unmatched_baseline_jank_analysis(tmp_path, operations):
+@pytest.mark.parametrize('window_ms',[None,500])
+def test_normal_target_preserves_unmatched_baseline_jank_analysis(tmp_path, operations, window_ms):
     outcome, analysis, matching = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .01, ('NormalWork',)),
                               (42, 1.4, .01, ('OtherNormalWork',))]),
         ('baseline', 'baseline', [(901, 1., .08, ('BaselineProblem',)),
-                                  (902, 1.4, .01, ('OtherBaseline',))])], operations=operations)
+                                  (902, 1.4, .01, ('OtherBaseline',))])], operations=operations,
+        overrides={} if window_ms is None else {'frame_fact_window_ms':window_ms})
     assert outcome['diagnostics']['scopes'] == 1
     demand = outcome['diagnostics']['scope_plan']['frame_detail_demand']
     assert demand['baseline_root_scopes_skipped'] == 0

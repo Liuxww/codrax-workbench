@@ -418,11 +418,17 @@ void Builder::observe(std::int64_t tid,std::int64_t stamp,std::int64_t line,cons
     rows.emplace_back(Object{{"thread_id",tid},{"incarnation",std::int64_t(rows.size()+1)},{"start_ns",stamp},{"end_ns",{}},
         {"start_line",line},{"start_authority",authority},{"end_line",{}},{"end_authority",{}}});
 }
+bool Builder::retains(std::int64_t start,std::int64_t end)const noexcept {
+    if(!selected_windows)return true;
+    const auto it=std::lower_bound(windows.begin(),windows.end(),start,
+        [](const auto& range,std::int64_t time){return range.second<=time;});
+    return it!=windows.end()&&it->first<end;
+}
 void Builder::change(std::int64_t tid,std::int64_t stamp,int kind,std::int64_t line,std::int64_t cpu){
     if(!tid)return;
     auto old=active.find(tid);
     if(old!=active.end()&&stamp<old->second.start){scheduler_damage(line,"thread_clock_regression",{tid},cpu);old=active.end();}
-    if(old!=active.end()&&stamp>old->second.start&&old->second.state>=1&&old->second.state<=5)
+    if(old!=active.end()&&stamp>old->second.start&&old->second.state>=1&&old->second.state<=5&&retains(old->second.start,stamp))
         store.states[tid].push_back({old->second.start,stamp,old->second.line,line,old->second.cpu,old->second.state});
     active[tid]={stamp,line,cpu,kind};
 }
@@ -432,6 +438,17 @@ void Builder::consume(Event e){
     const auto normalize=[](std::string& value){if(!valid_utf8(value))value=replace_invalid_utf8(value);};
     normalize(e.kind);normalize(e.name);normalize(e.body);
     for(auto& field:e.fields)normalize(field.second);
+    if(selected_windows) {
+        if(!retains(e.stamp,e.stamp+1))return;
+        // Disjoint windows are separate observations: never carry a marker,
+        // scheduler episode or pending IO through an unobserved gap.
+        const auto previous=std::lower_bound(windows.begin(),windows.end(),store.last,
+            [](const auto& range,std::int64_t time){return range.second<=time;});
+        if(store.event_count&&previous!=windows.end()&&e.stamp>=previous->second) {
+            active.clear();running_cpu.clear();last_cpu.clear();stacks.clear();
+            asynchronous.clear();pending_io.clear();interrupts.clear();idle.clear();
+        }
+    }
     ++store.event_count;store.line_count=std::uint64_t(e.line);
     store.first=store.first<0?e.stamp:std::min(store.first,e.stamp);store.last=std::max(store.last,e.stamp);
     if(last_cpu.count(e.cpu)&&e.stamp<last_cpu[e.cpu])throw std::runtime_error("CPU clock regression at line "+std::to_string(e.line));
@@ -444,6 +461,10 @@ void Builder::consume(Event e){
         if(!scheduler_comm_priority||!scheduler_named.count(e.tid))store.names[e.tid]=e.name;
     }
     else store.names.emplace(e.tid,e.name);
+    const bool marker=e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||
+        e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write";
+    if(catalogue_only&&!marker&&e.kind!="trace_event_clock_sync"&&e.kind!="sched_process_fork"&&e.kind!="sched_process_exit"&&e.kind!="sched_process_free"&&e.kind!="task_newtask"&&
+       e.kind!="sched_switch"&&e.kind!="sched_wakeup"&&e.kind!="sched_wakeup_new"&&e.kind!="sched_waking")return;
     try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
         if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
         if(e.kind.rfind("sched_",0)==0||e.kind=="binder_set_priority")scheduler_damage(e.line,error.what(),{e.tid},e.cpu);
@@ -512,6 +533,7 @@ void Builder::event(Event& e){
                 if(scheduler_comm_priority)scheduler_named.insert(entry.first);
             }
         }
+        if(catalogue_only)return; // Reuse authoritative names without scheduler facts.
         if(!pp.null())store.timelines["priorities"][prev].push_back({t,pp.integer(),0,l,0});
         if(!np.null())store.timelines["priorities"][nxt].push_back({t,np.integer(),0,l,0});
         if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D") {
@@ -542,9 +564,10 @@ void Builder::event(Event& e){
                 store.names[target]=recorded;scheduler_named.insert(target);
             }
         }
+        if(catalogue_only)return;
         const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
         const bool wait=old.state==3||old.state==4;
-        store.wakes[target].push_back({t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
+        if(retains(t,t+1))store.wakes[target].push_back({t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
             k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false});
         if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
     }else if(marker){
@@ -578,9 +601,10 @@ void Builder::event(Event& e){
             spans[tid].push_back(std::move(node));stack.push_back(spans[tid].size()-1);
         }else if(action=='E'&&(body=="E"||body.rfind("E|",0)==0)){
             auto& stack=stacks[tid];if(stack.empty()){issue(l,"unmatched_marker_end");return;}
-            auto& node=spans[tid][stack.back()];stack.pop_back();
+            const auto index=stack.back();auto& node=spans[tid][index];stack.pop_back();
             if(t<node.start)throw std::runtime_error("marker_clock_regression");
             node.end=t;node.end_line=l;node.closed=true;
+            if(!retains(node.start,node.end))spans[tid].resize(index);
         }else if(action=='S'||action=='F'){
             if(parts.size()!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
                 throw std::runtime_error(action=='S'?"invalid async marker begin":"invalid async marker end");
@@ -589,7 +613,7 @@ void Builder::event(Event& e){
                 Function node;node.start=t;node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];node.cookie=parts[3];node.asynchronous=true;
                 candidates.push_back(std::move(node));
             }else if(candidates.size()!=1){issue(l,"async_marker_end_without_unique_begin");candidates.clear();}
-            else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;spans[node.tid].push_back(std::move(node));}
+            else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start,node.end))spans[node.tid].push_back(std::move(node));}
         }else if(action=='C'){
             if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()){
                 issue(l,"invalid instant marker");return;
@@ -792,7 +816,7 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
                      const std::map<std::int64_t,std::int64_t>& processes,
                      const std::set<std::int64_t>& ambiguous_process_tids){
     finish_source_metadata(store);
-    if(!store.event_count)throw std::runtime_error("no supported text Trace events found");
+    if(!store.event_count&&!selected_windows&&!catalogue_only)throw std::runtime_error("no supported text Trace events found");
     Array present;for(const auto& name:present_names)present.emplace_back(name);
     store.metadata["present_fence_adapter"]=Object{{"event_names",std::move(present)},
         {"display_field",present_fields[0].empty()?Value():Value(present_fields[0])},

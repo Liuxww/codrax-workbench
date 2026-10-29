@@ -3,6 +3,12 @@
 
 def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,gap_collection_status=None):
     from pathlib import Path
+    from .result_store import ResultReader
+    from .frame_card_records import SCHEMA
+    if ResultReader(path).read_metadata().get('frame_card_schema')==SCHEMA:
+        from .frame_card_report import render_chunks
+        yield from render_chunks(path,transform,projection,gap_collection_status=gap_collection_status)
+        return
     from .external_report import project_report
     with project_report(path,frame_rows=frame_rows) as (data,result):
         if projection is None:

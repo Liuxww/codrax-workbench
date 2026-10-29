@@ -76,6 +76,8 @@ def run_raw(tmp_path, populations, *, operations=False, reverse_sources=False,
                     local_scopes=local_scopes, comparison_context={})
     request = _request(manifest, 'm02-unit-' + sources[0]['source_id'], 'm02-fingerprint',
                        native_unit.implementation_identity())
+    if config.get('frame_fact_window_ms') is not None:
+        request['frame_fact_window_ms']=config['frame_fact_window_ms']
     if wrapped:
         # Preserve all existing selectors/budget fields while testing the
         # production's two supported manifest shapes.
@@ -271,13 +273,15 @@ def test_normal_target_keeps_baseline_anomaly_inventory_without_false_full_check
     assert 'operation_frame_inventory' not in analysis
 
 
-def test_same_operation_across_sources_is_a_single_ordered_population(tmp_path):
+@pytest.mark.parametrize('window_ms',[None,500])
+def test_same_operation_across_sources_is_a_single_ordered_population(tmp_path,window_ms):
     populations = [
         ('target-a', 'target', [(41, 1., .08, ('FirstWork',))]),
         ('target-b', 'target', [(41, 1.3, .08, ('SecondWork',))]),
         ('baseline-a', 'baseline', [(41, 1., .01, ('FirstWork',))]),
         ('baseline-b', 'baseline', [(41, 1.3, .01, ('SecondWork',))])]
-    _, _, document = run_raw(tmp_path, populations, operations=True)
+    _, _, document = run_raw(tmp_path, populations, operations=True,
+        overrides={} if window_ms is None else {'frame_fact_window_ms':window_ms})
     assert document['aligned_groups'] == 1 and document['counts']['baseline_normal'] == 2
     group, = document['matching_audit']['groups']
     assert group['population_model'] == 'exact_operation'

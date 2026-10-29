@@ -11,7 +11,7 @@ from test_native_frame_matching_parity import _trace
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
-def execute(tmp_path, markers, *, baseline_markers=None):
+def execute(tmp_path, markers, *, baseline_markers=None, window_ms=None):
     sources=[]
     operations=[]
     for side,duration,events in [('target',.08,markers),
@@ -33,10 +33,27 @@ def execute(tmp_path, markers, *, baseline_markers=None):
             test_case_name='case',test_case_execution_id='1',operation_index=1,
             operation_name='open',start_us=900000,end_us=1200000,time_domain='trace'))
     config=_config('frame_duration');config['frame_platform']='harmony'
+    if window_ms is not None:config['frame_fact_window_ms']=window_ms
     manifest=dict(run_id='oh-events',config=config,sources=sources,metrics=[],local_scopes=operations)
     request=_request(manifest,'oh-events','oh-events',native_unit.implementation_identity())
+    if window_ms is not None:request['frame_fact_window_ms']=window_ms
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'/source['source_id'])) for source in sources]
     return native_unit.execute(request),request
+
+
+@pytest.mark.parametrize('markers',[
+    [(.2,'H:JsUIAbility::OnForeground')],
+    [(.2,'DispatchTouchEvent type:0'),(.21,'DispatchTouchEvent type:1')],
+    [(.2,'DispatchTouchEvent type:0'),(.21,'DispatchTouchEvent type:2'),
+     (.22,'DispatchTouchEvent type:1')]])
+def test_window_catalogue_keeps_lifecycle_and_touch_anchors_outside_fact_window(tmp_path,markers):
+    # The frame begins at 1 s. All anchors precede its 500 ms fact window.
+    full,_=execute(tmp_path,markers)
+    bounded,_=execute(tmp_path,markers,window_ms=500)
+    expected=full['analysis']['comparison_contract']['frame_matching']['rows']
+    actual=bounded['analysis']['comparison_contract']['frame_matching']['rows']
+    assert expected and expected[0]['status']=='baseline_jank'
+    assert actual==expected
 
 
 @pytest.mark.parametrize('label,kind',[

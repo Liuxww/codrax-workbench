@@ -211,7 +211,7 @@ def test_worker_demand_uses_deployment_not_profile(store,configured):
     job(store,'a',request=encode(request))
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
-            (encode(dict(complete=True,entries=[dict(kind='trace',asset_id=str(i)) for i in range(32)])),))
+            (encode(dict(complete=True,entries=[dict(kind='trace',asset_id=str(i),path='case_01/hitrace/trace%d.sys'%i) for i in range(32)])),))
     row=get_job(store,'a')
     assert worker_demand(store,row,request,16)==16
     assert worker_demand(store,row,dict(request,windows=[{},{}]),16)==2
@@ -223,7 +223,7 @@ def test_old_small_profile_uses_deployment_bulk_share(store,monkeypatch):
     job(store,'a',request=encode(request))
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
-            (encode(dict(complete=True,entries=[dict(kind='trace',asset_id=str(i)) for i in range(32)])),))
+            (encode(dict(complete=True,entries=[dict(kind='trace',asset_id=str(i),path='case_01/hitrace/trace%d.sys'%i) for i in range(32)])),))
     scheduler=Scheduler(store,dict(workers=16));scheduler.started=True
     monkeypatch.setattr(scheduler,'_poll',lambda:None)
     allocations=[]
@@ -243,7 +243,7 @@ def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
     from perfsage.workbench.worker_capacity import worker_demand
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
-                   (encode(dict(complete=True,entries=[dict(kind='trace',asset_id='trace-1')])),))
+                   (encode(dict(complete=True,entries=[dict(kind='trace',asset_id='trace-1',path='case_01/hitrace/trace.sys')])),))
     for index in range(18):
         job(store,'small-'+str(index),request=encode(dict(dataset_ids=['fixture-p1'],kind='trace',configuration={'workers':16})))
     scheduler=Scheduler(store,dict(workers=16,max_tasks=1));scheduler.started=True

@@ -37,6 +37,9 @@ def prepare(path,*,frame_rows=None):
     """Snapshot saved conclusions and display facts without new investigation."""
     from ..analysis.model_candidates import separate_llm_candidates
     reader=ResultReader(path)
+    from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
+    if reader.read_metadata().get('frame_card_schema')==FRAME_CARD_SCHEMA:
+        return None # Final cards already own every saved explanation/display fact.
     existing=open_asset(reader)
     if existing is not None and existing.read_metadata().get('schema')==SCHEMA:return asset_path(path)
     if reader.index_start is None:

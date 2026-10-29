@@ -61,7 +61,7 @@ def _sources_identity(sources):
 def _request_identity(request):
     # Attempts and task-owned staging locations do not redefine an observation.
     values={key: value for key, value in request.items()
-            if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots')}
+            if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots','completed_frame_results')}
     digest=hashlib.sha256()
     for chunk in utf8_chunks(values,_ENCODER):digest.update(chunk)
     return digest.hexdigest()

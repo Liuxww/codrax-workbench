@@ -65,12 +65,21 @@ struct NativeTraceLine {
 extern "C" int perfsage_trace_lexer_abi();
 extern "C" int perfsage_lex_ftrace(const char*,std::size_t,NativeTraceLine*,std::size_t,
                                      std::size_t,std::size_t*);
+extern "C" int perfsage_lex_ftrace_headers(const char*,std::size_t,NativeTraceLine*,std::size_t,
+                                     std::size_t,std::size_t*);
+extern "C" int perfsage_decode_ftrace_payload(const char*,std::size_t,NativeTraceLine*);
 extern "C" int perfsage_sys_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**);
 extern "C" int perfsage_sys_metadata_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**);
+extern "C" int perfsage_sys_catalogue_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**);
+extern "C" int perfsage_sys_window_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**,const std::int64_t*,std::size_t);
 extern "C" const char* perfsage_sys_facts_error();
 extern "C" void perfsage_facts_free(void*);
 
@@ -622,7 +631,7 @@ std::string slice(const char* line,std::size_t line_size,std::uint64_t begin,std
     return std::string(line+std::size_t(begin),std::size_t(length));
 }
 
-std::int64_t header_process_id(const std::string& line,const NativeTraceLine& row) {
+std::int64_t header_process_id(std::string_view line,const NativeTraceLine& row) {
     const auto name_end=std::size_t(row.name_start+row.name_length);
     auto open=line.find('(',name_end),close=line.find(')',name_end),bracket=line.find('[',name_end);
     if(open==std::string::npos||close==std::string::npos||bracket==std::string::npos||open>=bracket||close>=bracket||close<=open+1)return 0;
@@ -638,7 +647,7 @@ std::int64_t header_process_id(const std::string& line,const NativeTraceLine& ro
     return pid>0?pid:0;
 }
 
-perfsage::facts::Fields parse_fields(const Event& event) {
+perfsage::facts::Fields parse_fields(const Event& event,bool names_only=false) {
     const auto& body=event.body;
     perfsage::facts::Fields fields;
     std::size_t cursor=0;
@@ -655,10 +664,20 @@ perfsage::facts::Fields parse_fields(const Event& event) {
         auto assignment=cursor;
         while(assignment<body.size()&&std::isspace(static_cast<unsigned char>(body[assignment])))++assignment;
         if(assignment==body.size()||body[assignment]!='=')continue;
-        const auto key=body.substr(key_start,key_end-key_start);
+        const auto key=std::string_view(body).substr(key_start,key_end-key_start);
         if(key.empty())throw std::runtime_error("malformed text trace field name");
         cursor=assignment+1;
         while(cursor<body.size()&&std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+        if(names_only&&key!="prev_comm"&&key!="next_comm"&&key!="comm"&&key!="prev_pid"&&key!="next_pid"&&
+                key!="prev_tid"&&key!="next_tid"&&key!="pid"&&key!="success") {
+            if(cursor<body.size()&&(body[cursor]=='\''||body[cursor]=='"')) {
+                const auto quote=body[cursor++];bool closed=false;
+                while(cursor<body.size()) {const auto c=body[cursor++];if(c=='\\'&&cursor<body.size()){++cursor;continue;}
+                    if(c==quote){closed=true;break;}}
+                if(!closed)throw std::runtime_error("unterminated quoted text trace field");
+            } else while(cursor<body.size()&&!std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
+            continue;
+        }
         std::string value;
         if(cursor<body.size()&&(body[cursor]=='\''||body[cursor]=='"')) {
             const auto quote=body[cursor++];bool closed=false;
@@ -691,8 +710,8 @@ perfsage::facts::Fields parse_fields(const Event& event) {
         // not fabricate a first/last counter in the scalar fact-field index.
         // Other event kinds and scalar headers retain strict duplicate checks.
         if(event.kind=="print_phase_delta"&&(key=="event_id"||key=="delta"))continue;
-        if(!fields.emplace(key,std::move(value)).second)
-            throw std::runtime_error("duplicate text trace field: "+key);
+        if(!fields.emplace(std::string(key),std::move(value)).second)
+            throw std::runtime_error("duplicate text trace field: "+std::string(key));
     }
     return fields;
 }
@@ -702,6 +721,12 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     if(perfsage_trace_lexer_abi()!=3)throw std::runtime_error("native text trace lexer ABI mismatch");
     const auto size=bounded_size(mapped,max_bytes);
     Builder builder;
+    builder.catalogue_only=policy.at("_frame_catalogue_only").integer()!=0;
+    const auto& selected=policy.at("_frame_selected_windows");
+    builder.selected_windows=!selected.null();
+    if(builder.selected_windows)for(const auto& range:selected.items())
+        builder.windows.emplace_back(range.items().at(0).integer(),range.items().at(1).integer());
+    const bool header_only=builder.catalogue_only||builder.selected_windows;
     // The text header name table is a container/tool-side label. A kernel
     // scheduler comm for the same TID is stronger evidence of what the trace
     // viewer shows and what actually ran.
@@ -724,6 +749,17 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     std::map<std::int64_t,std::int64_t> processes;
     std::map<std::int64_t,bool> process_conflict;
     std::uint64_t physical_line=1,event_count=0;
+    std::uint64_t payload_count=0,skipped_window=0;
+    I first_observed=-1,last_observed=0;
+    const auto remember_header=[&](const NativeTraceLine& row,std::string_view line) {
+        names[row.tid]=std::string(line.substr(std::size_t(row.name_start),std::size_t(row.name_length)));
+        const auto pid=header_process_id(line,row);
+        if(pid>0) {
+            const auto found=processes.find(row.tid);
+            if(found!=processes.end()&&found->second!=pid)process_conflict[row.tid]=true;
+            else processes[row.tid]=pid;
+        }
+    };
     std::size_t line_start=0;
     while(line_start<size) {
         if((physical_line&4095u)==1u)check_cancelled(control);
@@ -742,7 +778,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
             if(raw_line.front()=='#'||raw_line.rfind("CPU:",0)==0||raw_line.rfind("CPU ",0)==0)
                 perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             NativeTraceLine row{};std::size_t required=0;
-            const auto rc=perfsage_lex_ftrace(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
+            const auto rc=(header_only?perfsage_lex_ftrace_headers:perfsage_lex_ftrace)(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
                 &row,1,std::size_t(max_line),&required);
             if(rc!=0&&rc!=2) {
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
@@ -758,6 +794,26 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         {"reason","malformed_or_non_trace_text_line"}});
                 } else {
                     if(++event_count>max_events)throw ParseBudgetExceeded("trace event budget exceeded");
+                    first_observed=first_observed<0?row.timestamp_ns:std::min(first_observed,row.timestamp_ns);
+                    last_observed=std::max(last_observed,row.timestamp_ns);
+                    const auto kind=raw_line.substr(std::size_t(row.kind_start),std::size_t(row.kind_length));
+                    const bool marker=kind=="print"||kind=="trace_marker"||kind=="tracing_mark_write"||
+                        kind=="tracing_mark_write_xacct"||kind=="xacct_tracing_mark_write";
+                    const auto point_end=row.timestamp_ns==(std::numeric_limits<I>::max)()?row.timestamp_ns:row.timestamp_ns+1;
+                    const bool in_window=!builder.selected_windows||builder.retains(row.timestamp_ns,point_end);
+                    const bool catalogue_event=marker||kind=="sched_process_fork"||kind=="sched_process_exit"||
+                        kind=="sched_process_free"||kind=="task_newtask"||kind=="trace_event_clock_sync"||
+                        kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking";
+                    const bool names_only=builder.catalogue_only&&
+                        (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
+                    if(in_window||builder.catalogue_only)remember_header(row,raw_line);
+                    if(!in_window)++skipped_window;
+                    if(in_window&&(!builder.catalogue_only||catalogue_event)) {
+                    if(header_only&&!names_only) {
+                        const auto payload_rc=perfsage_decode_ftrace_payload(raw_line.data(),raw_line.size(),&row);
+                        if(payload_rc)throw std::runtime_error("selected text payload decoding failed with status "+std::to_string(payload_rc));
+                    }
+                    ++payload_count;
                     const auto* line=reinterpret_cast<const char*>(mapped.data+line_start);
                     Event event{row.timestamp_ns,row.tid,row.cpu,std::int64_t(physical_line),
                         slice(line,line_size,row.kind_start,row.kind_length),
@@ -765,20 +821,13 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         slice(line,line_size,row.body_start,row.body_length),{}};
                     if(event.kind!="print"&&event.kind!="trace_marker"&&event.kind!="tracing_mark_write"&&
                        event.kind!="tracing_mark_write_xacct"&&event.kind!="xacct_tracing_mark_write") {
-                        event.fields=parse_fields(event);
+                        event.fields=parse_fields(event,names_only);
                         if(row.semantic_status==2&&event.kind.rfind("sched_",0)==0) {
                             // Force Builder's normal scheduler damage path; a malformed transition
                             // must break continuity instead of being silently ignored.
                             if(event.kind=="sched_switch")event.fields["prev_state"]="__invalid__";
                             else event.fields.erase("pid");
                         }
-                    }
-                    names[event.tid]=event.name;
-                    const auto pid=header_process_id(std::string(line,line_size),row);
-                    if(pid>0) {
-                        const auto found=processes.find(event.tid);
-                        if(found!=processes.end()&&found->second!=pid)process_conflict[event.tid]=true;
-                        else processes[event.tid]=pid;
                     }
                     if(event.kind=="sched_process_fork") {
                         const auto parent=event.fields.find("parent_pid"),child=event.fields.find("child_pid");
@@ -790,6 +839,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         }
                     }
                     builder.consume(std::move(event));
+                    }
                 }
             }
         }
@@ -801,8 +851,18 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     for(const auto& item:process_conflict)if(item.second) {
         processes.erase(item.first);ambiguous_process_tids.insert(item.first);
     }
-    if(!builder.store.event_count)throw NoUsableEvents("Trace contains no usable events");
+    if(!event_count)throw NoUsableEvents("Trace contains no usable events");
     builder.finish(names,processes,ambiguous_process_tids);
+    if(header_only) {
+        builder.store.first=first_observed;builder.store.last=last_observed;
+        builder.store.decode_statistics=Object{{"status","measured"},{"mode",builder.catalogue_only?"frame_catalogue":"frame_windows"},
+            {"records_scanned",I(event_count)},{"payload_attempts",I(payload_count)},{"skipped_outside_windows",I(skipped_window)}};
+    }
+    if(builder.selected_windows) {
+        Array ranges;for(const auto& range:builder.windows)ranges.emplace_back(Array{range.first,range.second});
+        builder.store.metadata["fact_windows"]=std::move(ranges);
+        builder.store.metadata["fact_selection_policy"]="strict-event-time/1";
+    }
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
     return result;
@@ -1785,7 +1845,8 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
 std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,const Value& descriptor,
     const Value& policy,std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
     const perfsage::unit::ControlView& control,bool metadata_only) {
-    const auto build=metadata_only?perfsage_sys_metadata_build:perfsage_sys_facts_build;
+    const auto build=metadata_only?perfsage_sys_metadata_build:
+        policy.at("_frame_catalogue_only").integer()?perfsage_sys_catalogue_build:perfsage_sys_facts_build;
     const char* const* names=nullptr;std::size_t name_count=0;const char* fields[6]{};
     std::vector<std::string> owned_names;
     const auto& adapter=descriptor.at("present_fence_adapter").null()?policy.at("present_fence_adapter"):descriptor.at("present_fence_adapter");
@@ -1807,7 +1868,15 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
     names=name_ptrs.empty()?nullptr:name_ptrs.data();name_count=name_ptrs.size();
     const bool assume_continuous=object(adapter)&&boolean_value(adapter.at("assume_continuous"));
     void* handle=nullptr;
-    const auto rc=build(mapped.data,mapped.size,max_bytes,max_events,max_line,
+    std::vector<std::int64_t> bounds;
+    const Value selected=object(policy.at("_frame_fact_ranges"))?policy.at("_frame_fact_ranges").at(descriptor.at("source_id").text()):Value();
+    if(const auto* ranges=array(selected))for(const auto& range:*ranges) {
+        bounds.push_back(range.items().at(0).integer());bounds.push_back(range.items().at(1).integer());
+    }
+    const auto rc=!metadata_only&&!selected.null()?perfsage_sys_window_facts_build(
+        mapped.data,mapped.size,max_bytes,max_events,max_line,control.cancelled,names,name_count,
+        fields,assume_continuous?1:0,&handle,bounds.data(),bounds.size()/2):
+        build(mapped.data,mapped.size,max_bytes,max_events,max_line,
         control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle);
     if(rc!=0) {
         const char* error=perfsage_sys_facts_error();
@@ -1983,7 +2052,10 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 event_count=entry.store->event_count;quality_count=entry.store->quality_count;
             } else if(text_trace(format,path)) {
                 perfsage::MappedInput mapped(path.c_str(),max_bytes);
-                auto owned=build_text_facts(mapped,max_bytes,max_events,max_record,parser_policy,control);
+                Value text_policy=parser_policy;
+                if(object(parser_policy.at("_frame_fact_ranges")))
+                    text_policy["_frame_selected_windows"]=parser_policy.at("_frame_fact_ranges").at(entry.descriptor.at("source_id").text());
+                auto owned=build_text_facts(mapped,max_bytes,max_events,max_record,text_policy,control);
                 event_count=owned->event_count;quality_count=owned->quality_count;
                 mutable_store=owned.get();entry.store=mutable_store;entry.owner=std::move(owned);
             } else if(trace_streamer_db(format,path)) {
@@ -2036,7 +2108,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             entry.descriptor["clock_alignment"]=std::move(alignment);
             std::string recovery_error;
             if(recovered)entry.recovery_asset=*asset.value;
-            else if(mutable_store) {
+            else if(mutable_store&&!parser_policy.at("_frame_catalogue_only").integer()&&parser_policy.at("_frame_fact_ranges").null()) {
                 try {
                     recovery_error=persist_recovery(*mutable_store,entry.descriptor,*asset.value,
                         expected_identity,control,entry.recovery_asset);

@@ -203,6 +203,11 @@ public:
     // sched_switch/sched_wakeup wins over later header names for that TID; the
     // header name remains the fallback for threads with no scheduling comm.
     bool scheduler_comm_priority=false;
+    // Invocation-local acquisition policy. Empty windows keep the full parser
+    // contract; selected mode preserves carry-in scheduler state/marker stacks.
+    bool catalogue_only=false,selected_windows=false;
+    std::vector<std::pair<std::int64_t,std::int64_t>> windows;
+    bool retains(std::int64_t start,std::int64_t end)const noexcept;
     Builder();
     void consume(Event);
     // Record a skipped/malformed source event without changing scheduler state.

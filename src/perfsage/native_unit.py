@@ -338,6 +338,9 @@ class NativeOwnedOutcome:
         require_io_mapping()
         return _invoke(dict(schema='native-analysis-tools-request/1',action='io_plan'),
             'perfsage_execute_analysis_unit',cancelled,owned=self)
+    def finalize_frames(self,manifest,cancelled):
+        return _invoke(dict(schema='native-analysis-tools-request/1',action='finalize_frames',manifest=manifest),
+            'perfsage_execute_analysis_unit',cancelled,owned=self)
     def write_checkpoint(self,write,*,cancelled,on_stream=None):
         self.header=_invoke(dict(schema='native-owned-checkpoint-request/1'),
             'perfsage_execute_analysis_unit',cancelled,owned=self,stream=write,checkpoint=True,on_stream=on_stream)

@@ -1300,22 +1300,27 @@ struct GlobalMatchingAuditCollector {
         ++eligible;
         const auto* unit=matching_text(get(receipt,"unit_identity"));
         const auto* path=matching_text(get(reference,"path"));
-        const auto* digest=matching_text(get(reference,"sha256"));
+        const bool completed=str(reference,"schema")=="completed-frame-result-reference/1";
+        const auto* digest=matching_text(get(reference,completed?"header_sha256":"sha256"));
+        const auto* request_key=completed?matching_text(get(reference,"request_identity")):nullptr;
         const auto* ref_unit=matching_text(get(reference,"unit_identity"));
         const auto* ref_schema=matching_text(get(reference,"schema"));
         const auto* audit_unit=matching_text(get(*audit,"unit_ref"));
         const auto* revision=matching_text(get(*audit,"revision"));
         const bool available=revision&&*revision=="frame-matching-audit/1"&&unit&&audit_unit&&*unit==*audit_unit&&
-            path&&digest&&ref_unit&&*unit==*ref_unit&&ref_schema&&*ref_schema=="native-analysis-unit-reference/1";
+            path&&digest&&ref_unit&&*unit==*ref_unit&&ref_schema&&
+            (*ref_schema=="native-analysis-unit-reference/1"||(completed&&request_key));
         if(!available){++unavailable;return;}
         if(unit->size()>256||path->size()>256||digest->size()>256){++omitted;return;}
         // Include both unit string occurrences, every fixed key and fixed value.
         constexpr std::size_t fixed_text=sizeof("unit_refstatusasset_refschemapathsha256unit_identitysectionavailablenative-analysis-unit-reference/1/analysis/comparison_contract/frame_matching")-1;
-        const auto text=2*unit->size()+path->size()+digest->size()+fixed_text;
+        const auto text=2*unit->size()+path->size()+digest->size()+fixed_text+
+            (completed?request_key->size()+64:0);
         // Fixed seven outer/asset fields. Nodes, four live Value copies and four
         // escaped serializer buffers are prepaid from this ONE global envelope.
         const auto node=sizeof(O::value_type)+4*sizeof(void*)+32;
-        const auto memory=4*(10*node+2*sizeof(V)+2*text+10*32)+4*(6*text+256);
+        const auto fields=completed?11u:10u;
+        const auto memory=4*(fields*node+2*sizeof(V)+2*text+fields*32)+4*(6*text+256);
         const auto strings=4*text;
         if(references.size()>=1024||
                 memory>512*1024-prepaid.derived_bytes||strings>64*1024-prepaid.string_bytes){++omitted;return;}
@@ -1324,6 +1329,8 @@ struct GlobalMatchingAuditCollector {
         references.emplace_back(O{{"unit_ref",*unit},{"status","available"},
             {"asset_ref",O{{"schema","native-analysis-unit-reference/1"},{"path",*path},{"sha256",*digest},{"unit_identity",*unit}}},
             {"section","/analysis/comparison_contract/frame_matching"}});
+        if(completed)references.back()["asset_ref"]=O{{"schema","completed-frame-result-reference/1"},
+            {"path",*path},{"header_sha256",*digest},{"request_identity",*request_key},{"unit_identity",*unit}};
     }
     V project() {
         if(!active)return V();
@@ -2451,7 +2458,7 @@ V compose_business_result(const ReductionAnalyses& analyses,V& reduction,const V
         // their exact rows while keeping aggregation identities explicit.
         for(const auto& [field,value]:std::get<O>(analysis.data)) {
             if(field=="sources"||field=="metrics"||field=="metric_associations"||field=="findings"||
-               field=="decisions"||field=="optimizations")continue;
+               field=="decisions"||field=="optimizations"||field=="completed_population_summary")continue;
             if(composed_elsewhere_field(field))continue;
             const auto* existing=get(result,field);
             if(!existing)result[field]=value;
@@ -4022,7 +4029,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
 
 V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const ControlView& control,
         const EvidenceMemoryReservation& history_header={},EvidenceMemoryReservation* completed_reservation=nullptr,
-        std::string_view workspace={},ReductionFindings* finding_rows=nullptr) {
+        std::string_view workspace={},ReductionFindings* finding_rows=nullptr,bool statistics_only=false) {
     if(completed_reservation)*completed_reservation={};
     check_cancelled(control);
     const auto* input_references=array(&ordered_receipt_refs);
@@ -5673,6 +5680,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     const auto combined_reservation=combine_evidence_reservations(matching_prior,measurement_reservation);
     auto completed_optional_reservation=combined_reservation;
     if(completed_reservation)*completed_reservation=completed_optional_reservation;
+    if(statistics_only)return reduction;
     if(!object(get(frozen_input,"manifest"))) {
         reduction["receipt_index"]=project_receipt_index();return reduction;
     }
@@ -5731,18 +5739,40 @@ Value reduce_receipts(const Value& ordered_receipt_refs,const Value& frozen_inpu
         const ControlView& control) {
     return reduce_receipts(ordered_receipt_refs,frozen_input,control,nullptr);
 }
-static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,const Value& frozen_input,
-        const ControlView& control,EvidenceMemoryReservation* completed,std::string_view workspace,ReductionFindings* finding_rows=nullptr) {
-    if(completed)*completed={};
+void complete_single_cohort_report(Value& analysis,const Value& manifest,const ControlView& control) {
+    operation_analysis::check_cancelled(control);
+    auto& applications=analysis["frame_inventory"]["applications"];
+    if(auto* rows=std::get_if<facts::Array>(&applications.data)) {
+        std::set<std::string> names;
+        for(const auto& row:*rows)if(!row.text().empty())names.insert(row.text());
+        facts::Array canonical;for(const auto& name:names)canonical.emplace_back(name);
+        applications=std::move(canonical);
+    }
+    auto& counts=analysis["frame_inventory"]["source_counts"];
+    if(auto* rows=std::get_if<facts::Array>(&counts.data))
+        std::stable_sort(rows->begin(),rows->end(),[](const Value& left,const Value& right){
+            return left.at("source_id").text()<right.at("source_id").text();
+        });
+    auto& measurements=analysis["comparison_contract"]["comparison_measurements"];
+    if(std::holds_alternative<facts::Object>(measurements.data)) {
+        // Reuse canonical unit/ambiguity binding without manufacturing an
+        // asset reference or transporting the original unit's working trees.
+        EvidenceMemoryReservation reservation;
+        auto bound=reduce_comparison_measurements({{&measurements,nullptr}},reservation,{},control,
+            ComparisonPopulationProof::source_disjoint_units_verified);
+        if(std::holds_alternative<facts::Object>(bound.data)&&!bound.at("pair_comparisons").null())
+            measurements["pair_comparisons"]=std::move(bound["pair_comparisons"]);
+    }
+    if(analysis.at("frame_card_schema").text()=="frame-card-checkpoint/1")return;
+    project_business_result(analysis,manifest);
+    grouping::project_business_groups(analysis,manifest.at("config"));
+    operation_analysis::project_group_history(analysis,manifest);
+}
+static void project_completed_history(Value& result,const Value& frozen_input,
+        const ControlView& control,EvidenceMemoryReservation& completed_reservation) {
     const auto* history=operation_analysis::get(frozen_input,"history_summary_input");
     const bool independent_windows=operation_analysis::str(frozen_input,"kind")=="fence-gap";
     const bool history_pairs=!independent_windows&&history&&operation_analysis::get(*history,"comparison_pairs");
-    EvidenceMemoryReservation completed_reservation;
-    const auto history_header=history_pairs?history_difference_header_reservation(*history):EvidenceMemoryReservation{};
-    // Always capture the SAME old implementation's completed reservations.
-    // The no-H02 branch still has exactly its original zero history prior.
-    auto result=operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control,
-        history_header,&completed_reservation,workspace,finding_rows);
     // History is a run-level frozen population, never a sum of case copies.
     if(!independent_windows)if(const auto* input=operation_analysis::get(frozen_input,"history_summary_input")) {
         if(control.progress)control.progress->enter("history_projection");
@@ -5771,6 +5801,27 @@ static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,cons
             completed_reservation=combine_evidence_reservations(completed_reservation,historical_reservation);
         }
     }
+}
+Value summarize_completed_population(const Value& summaries,const Value& frozen,const ControlView& control,
+        EvidenceMemoryReservation* completed) {
+    const auto* history=operation_analysis::get(frozen,"history_summary_input");
+    const auto prior=history&&operation_analysis::get(*history,"comparison_pairs")?
+        history_difference_header_reservation(*history):EvidenceMemoryReservation{};
+    return operation_analysis::reduce_receipts(summaries,frozen,control,prior,completed,{},nullptr,true);
+}
+static Value reduce_receipts_with_storage(const Value& ordered_receipt_refs,const Value& frozen_input,
+        const ControlView& control,EvidenceMemoryReservation* completed,std::string_view workspace,ReductionFindings* finding_rows=nullptr) {
+    if(completed)*completed={};
+    const auto* history=operation_analysis::get(frozen_input,"history_summary_input");
+    const bool independent_windows=operation_analysis::str(frozen_input,"kind")=="fence-gap";
+    const bool history_pairs=!independent_windows&&history&&operation_analysis::get(*history,"comparison_pairs");
+    EvidenceMemoryReservation completed_reservation;
+    const auto history_header=history_pairs?history_difference_header_reservation(*history):EvidenceMemoryReservation{};
+    // Always capture the SAME old implementation's completed reservations.
+    // The no-H02 branch still has exactly its original zero history prior.
+    auto result=operation_analysis::reduce_receipts(ordered_receipt_refs,frozen_input,control,
+        history_header,&completed_reservation,workspace,finding_rows);
+    project_completed_history(result,frozen_input,control,completed_reservation);
     if(control.progress)control.progress->enter("explanation_projection");
     if(std::holds_alternative<facts::Object>(frozen_input.data)) {
         const auto& manifest=frozen_input.at("manifest");

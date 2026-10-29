@@ -29,13 +29,13 @@ def test_run_completes_without_delivery_memory_cutoff(tmp_path,monkeypatch,perio
         checks[0]()
         return references
     monkeypatch.setattr(native_execution,'_execute_jobs',completed)
-    reduce=native_execution._reduce;entered=[]
+    compose=native_execution._compose_completed;entered=[]
     def verified(*args,**kwargs):
         checker=checks[0]
         assert checker.closed
         entered.append(True)
-        return reduce(*args,**kwargs)
-    monkeypatch.setattr(native_execution,'_reduce',verified)
+        return compose(*args,**kwargs)
+    monkeypatch.setattr(native_execution,'_compose_completed',verified)
     result=analyze_run(run,workers=1)
     assert entered and samples==[]
     assert result['case_batch_execution']['completed']==3
@@ -65,10 +65,11 @@ def test_observer_is_fresh_on_resume_and_keeps_committed_units(tmp_path,monkeypa
     assert partial['status']=='partial' and checks[0].closed
     first=json.loads((run/'native-unit-order.json').read_text())['receipts'][0]['unit_identity']
     monkeypatch.setattr(native_execution,'_execute_jobs',execute)
-    computed=[];save=native_execution._save_native_checkpoint
+    computed=[];from perfsage.vnext import completed_frames
+    save=completed_frames.save
     def observe(root,request,*args,**kwargs):
         computed.append(request['unit_identity']);return save(root,request,*args,**kwargs)
-    monkeypatch.setattr(native_execution,'_save_native_checkpoint',observe)
+    monkeypatch.setattr(completed_frames,'save',observe)
     result=analyze_run(run,workers=1,resume=True)
     assert result['status']=='succeeded' and first not in computed and len(computed)==2
     assert len(checks)==2 and checks[0] is not checks[1]

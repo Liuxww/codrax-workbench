@@ -272,9 +272,14 @@ def project_comparison_measurements(result):
             continue
         ref = item.get('asset_ref') or {}
         from re import fullmatch
-        valid = (isinstance(ref, dict) and ref.get('schema') == 'native-analysis-unit-reference/1'
+        locator_valid=(isinstance(ref,dict) and (
+            (ref.get('schema')=='native-analysis-unit-reference/1' and
+             isinstance(ref.get('sha256'),str) and fullmatch('[0-9a-f]{64}',ref['sha256'])) or
+            (ref.get('schema')=='completed-frame-result-reference/1' and
+             all(isinstance(ref.get(key),str) and fullmatch('[0-9a-f]{64}',ref[key])
+                 for key in ('request_identity','header_sha256')))))
+        valid = (locator_valid
                  and isinstance(ref.get('path'), str) and bool(ref['path'])
-                 and isinstance(ref.get('sha256'), str) and fullmatch('[0-9a-f]{64}', ref['sha256'])
                  and isinstance(item.get('unit_ref'), str) and bool(item['unit_ref'])
                  and ref.get('unit_identity') == item['unit_ref']
                  and item.get('section') == '/analysis/comparison_contract/comparison_measurements')

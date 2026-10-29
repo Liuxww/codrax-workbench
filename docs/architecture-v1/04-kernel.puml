@@ -201,7 +201,7 @@ class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
   +qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)
   +assign_jank_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and ambiguity diagnostics; normal/unknown frames skipped
-  +bind_jank_operations(jank-bindings/3): both modes; sparse detection_state>0 bindings computed once; finding scope/alignment only; no operation page, full inventory, event, statistics or checkpoint/reduce producer
+  +bind_jank_operations(comparison-frame-bindings/4): comparison binds all frame intervals for same-operation normal controls and baseline candidates; single-version binds detection_state>0 only; no extra detail query, operation page or full inventory
   +perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk
   +perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity
   +candidate scope: application + case + execution + operation; source is provenance
@@ -313,6 +313,8 @@ class EvidencePacket <<C++>> {
 }
 class NativeFactStore <<C++>> {
   +state_rows / function_rows / point_rows: borrowed const facts
+  +decode_text_payload(validated header offsets): UTF-8 and scheduler integrity only; marker semantics parsed once by Builder
+  +SYS/text catalogue/window builders: 500ms strict-event-time/1; text header-only grammar shares lexer ABI 3 and reuses Builder scheduler-name priority; skip outside payloads before allocation; isolate disjoint windows; no recovery spill; compact call indices preserve physical source positions
   +event_decode_registry.h: shared payload whitelist; validated headers for unused events
   +decode_statistics: runtime-only; never persisted as fact or fabricated on recovery
   +metadata_family / point_families: read-only native views
@@ -371,10 +373,12 @@ class NativeUnitOutcome <<value>> {
   +ABI-1 buffered and legacy stream publication: INT_MAX encoded bytes; shared Value JSON codec; cancellation/too_large before owner release
   +stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot
   +retired page fields absent from units/checkpoints/reduction; per-frame first root, operation binding and startup contracts preserved
+  +completed-frame-results/1: finalized report rows; compact receipt metadata; no query continuation; exact completed records support native frame skip
 }
 class NativeFrameWorkFacts <<C++>> {
   +frame_work_facts(Store, scope, evidence): bounded call ancestry / state / resource facts
   +target_state_intervals_ns: compact existing-scope scheduler triples; no additional Trace query
+  +Full working facts are transient in final-frame report mode; retain only published call locators and measured display witnesses
 }
 class NativeFrameLocalConclusion <<C++>> {
   +authorize(existing absolute kernel result, exact scope, policy): frame-local observation
@@ -390,9 +394,6 @@ class NativeFrameSupplementary <<C++>> {
   +merge_frame_explanations(existing, causes, context): shared numeric merger
   +project_blocking_evidence(merged causes, mutable finding): dependency frequency sources become dependency_supply_evidence on matching wait conclusions; saved thread intervals only, no independent root or new query
   +admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration
-}
-class NativeFrameWorkExplanation <<C++>> {
-  +frame_work_explanations(cohort, frozen_history): rare / phase additions
 }
 class NativeExplanationProjection <<C++>> {
   +project_native_frame_explanations(result, manifest): saved report decisions
@@ -491,6 +492,7 @@ class IoAccessIndex <<C++>> {
 class SourceQueryGeneration <<C++>> {
   +share scheduler handles with DependencySource in the same immutable generation; dependency sources die before generation
   +thread function names borrow Store rows; copy only names selected into ScopeEvidence
+  +no unused full-scope ranking/count summaries; no scoped_runs copy; Trace query owners release after final difference consumer before result projection
   +source-local lazy IoAccessIndex under existing mutex; query limit 256 + explicit overflow flag
   +same existing D-IO scopes; append kernel_wait_context; old io_requests / root / statistics unchanged
   +borrow immutable NativeFactStore; release index with source generation
@@ -618,9 +620,11 @@ class NativeOwnedOutcome <<adapter>> {
   +plan_tools/apply_tools: same native tools rules and selected preanalysis
   +write_checkpoint: bounded stream consumes owner; close on success/cancel/error
   +Python retains validation header, not the complete result
+  +finalize_frames: finish shared native explanations after tools, then transfer compact final results
 }
 class SourceSet <<C++>> {
   +entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate
+  +explicit SYS window experiment releases catalogue Stores before strict window hydration; FrameDirectory/FrameMatchPlan keep value identities; outside-window queries unavailable without expansion
   +acquire(index): SourceLease through borrowed fact consumption
   +loaded(): ordered source lease range
 }
@@ -652,6 +656,50 @@ class OhFrameDependencyFacts <<C++>> {
   +cross-composition transaction deferral; no predecessor or lost-frame inference
   +UiFirst actual production ancestry / wait branch; absent task generation stays unresolved
   +4096 source entries / 64 rows per kind; saturation disables identity joins; no root queries
+}
+class AnalysisWorkflow <<service>> {
+  +run(task, manifest): ResultSetRef
+  +on_cancel(reason): void
+  +resume(checkpoint): void
+  +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
+  +own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown
+  +prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume
+  +completion-driven case compute leases; residency held until ordered release
+  +native completion releases excess compute slots; retain one completion slot and bound original pending weights to capacity plus per-unit limit
+  +per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently
+  +Temporal orchestration transports IDs only; database commits arbitrate status
+  +continue-as-new retains sealed plans and committed units; drains active handles first
+  +continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier
+  +cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect
+  +Complete single-cohort Trace units finalize native causes/explanations and return completed-frame-results/1 directly; SQLite commits completed frames; exact source/range/rule identity permits native frame skip; unfinished frames rerun without dependency-query continuation; multi-cohort validation pending; phase-reference, layout-recurrence and historical rare-work explanation producers removed
+  +Other Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk
+  +Workbench: no default time cutoff; explicit deadline/reserve only; no 90% USS partial-report cutoff
+  +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
+}
+class CompletedFrameResults <<python>> {
+  +save: commit frame-card-checkpoint/1 rows and minimal source/rule identity using SQLite FULL/WAL
+  +load: complete units skip native execution; partial units produce opaque completed-frame-token/1
+  +C++ validates exact source/range/rules and skips completed root analysis
+  +no raw work facts, investigation graphs, population summaries, groups or continuation
+  +codrax-completed-frames/1: one verified CAS object; no model/candidate sidecars
+}
+class CompletedReportSource <<python>> {
+  +read(case, fields): verify committed unit/header/source identity
+  +iter_records(case): stream one checksum-verified frame-page row in original order
+  +maximum eight pinned read-only connections; close on success/cancellation/error
+  +no native result reader callback, Trace parsing or causal decisions
+}
+class FrameCardProjection <<python>> {
+  +prepare: reuse existing final frame formatter once before checkpointing
+  +optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting
+  +keep visible card fields and final chart data; remove investigation graphs and unused measurements
+  +opaque replay payload is interpreted only by presentation; C++ never reads card structure
+}
+class FrameCardReport <<python>> {
+  +compose: count final cards using existing overview projection
+  +use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots
+  +stream final cards into indexed analysis.json, then existing HTML renderer
+  +no global native report reduction, population regrouping, history consumption or temporary result JSON
 }
 TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate
 SourceQueryGeneration *-- CpuFrequencyDomains : one immutable domain index; bounded common frequency evidence
@@ -686,6 +734,7 @@ KernelSession *-- NativeFactStore : one immutable source generation
 EvidencePacket ..> NativeFactStore : borrow const facts; no Python projection
 KernelSession *-- DependencySource : one registration per source generation
 DependencySource ..> NativeFactStore : borrow immutable facts
+DependencySource ..> SourceQueryGeneration : borrow scheduler handles and lazy native thread lookup; same immutable generation lifetime
 DependencySource ..> EvidencePacket : bounded native blocker packet builder
 LocalKernelClient ..> NativeUnitRequest : freeze descriptors; one native unit call
 KernelSession ..> NativeUnitRequest : consume frozen input; no Python analysis callbacks
@@ -695,9 +744,7 @@ KernelSession ..> NativeFrameWorkFacts : bounded measured calls
 NativeExplanationProjection ..> NativeFrameSupplementary : ordered shared mechanisms
 KernelSession ..> NativeFrameLocalConclusion : reuse computed absolute frame result; explicit publication domain
 NativeFrameLocalConclusion ..> NativeFrameWorkFacts : same source/thread/scope; existing scheduler evidence reference
-NativeExplanationProjection ..> NativeFrameWorkExplanation : global normal references and frozen history
 NativeFrameSupplementary ..> NativeFrameWorkFacts : complete call and scheduler evidence
-NativeFrameWorkExplanation ..> NativeFrameWorkFacts : ancestry and exclusive Running
 KernelSession ..> NativeExplanationProjection : publish complete decisions
 OptimizationAdvisor ..> OptimizationEvidence : optional scoped facts and immutable source validation
 OptimizationEvidence ..> BufferReleaseSolution : native resource evidence and source-reviewed handoff contract
@@ -752,5 +799,12 @@ ResourceMeasurementIndex ..> NativeFactStore : original-order half-open candidat
 NativeFrameWorkFacts ..> OhFrameDiagnosis : bounded measured calls and scheduler axes
 OhFrameDiagnosis ..> NativeFrameSupplementary : append-only shared admission; original primary retained
 OhFrameDependencyFacts ..> OhFrameDiagnosis : saved facts; original primary and UI metrics unchanged
-DependencySource ..> SourceQueryGeneration : borrow scheduler handles and lazy native thread lookup; same immutable generation lifetime
+AnalysisWorkflow ..> CompletedFrameResults : commit/replay final frames
+CompletedFrameResults ..> NativeUnitOutcome : completed verdicts and display witnesses
+CompletedReportSource ..> CompletedFrameResults : read committed frame records
+AnalysisWorkflow ..> FrameCardProjection : project final frame pages once
+FrameCardProjection ..> NativeUnitOutcome : read final roots; no causal decisions
+FrameCardProjection ..> CompletedFrameResults : commit only final page records
+AnalysisWorkflow ..> FrameCardReport : publish saved cards directly
+FrameCardReport ..> CompletedReportSource : ordered final card stream
 @enduml

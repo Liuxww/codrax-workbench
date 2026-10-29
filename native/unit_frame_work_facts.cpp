@@ -131,8 +131,8 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
     }
     context["target_running_intervals"]=std::move(running);
     if(!get(evidence.metadata,"frequency_supply").null())context["frequency_supply"]=get(evidence.metadata,"frequency_supply");
-    for(const char* key:{"top_running_threads","runnable_running_threads","max_observed_cpu_frequency"})
-        if(!get(evidence.metadata,key).null())context[key]=get(evidence.metadata,key);
+    if(!get(evidence.metadata,"runnable_running_threads").null())
+        context["runnable_running_threads"]=get(evidence.metadata,"runnable_running_threads");
     frequencies(context,store,spans,control);
     if(const auto* constraints=std::get_if<Object>(&get(evidence.metadata,"constraint_context").data))
         for(const auto& field:*constraints)context[field.first]=field.second;

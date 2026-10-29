@@ -5,6 +5,7 @@
 #include <numeric>
 #include <deque>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <locale>
 #include <filesystem>
@@ -351,7 +352,12 @@ V audit_boundary(const Segments& segments,std::size_t index) {
 } // namespace
 
 static V match_frame_population_impl(const V& target,const V& baseline,const V& selected,const V& history,const ControlView& control,AuditBudget& audit_budget) {
-    std::vector<Prepared> all;const auto* aa=array(&target);const auto* bb=array(&baseline);if(!aa||!bb)throw std::invalid_argument("frame populations must be arrays");for(const auto& r:*aa)all.push_back({r,{},{},{},{},false,0.});for(const auto& r:*bb)all.push_back({r,{},{},{},{},false,0.});const auto weights=prepare(all,history);std::vector<Prepared> a(all.begin(),all.begin()+std::ptrdiff_t(aa->size())),b(all.begin()+std::ptrdiff_t(aa->size()),all.end());
+    std::vector<Prepared> all;const auto* aa=array(&target);const auto* bb=array(&baseline);if(!aa||!bb)throw std::invalid_argument("frame populations must be arrays");for(const auto& r:*aa)all.push_back({r,{},{},{},{},false,0.});for(const auto& r:*bb)all.push_back({r,{},{},{},{},false,0.});const auto weights=prepare(all,history);
+    // Partition the prepared rows by transferring ownership, not by cloning
+    // every frame's marker/context arrays a second time.
+    const auto split=all.begin()+std::ptrdiff_t(aa->size());
+    std::vector<Prepared> a(std::make_move_iterator(all.begin()),std::make_move_iterator(split)),
+        b(std::make_move_iterator(split),std::make_move_iterator(all.end()));
     const auto order=[](const auto& x,const auto& y){return value(x.frame,"kernel_time")<value(y.frame,"kernel_time");};std::stable_sort(a.begin(),a.end(),order);std::stable_sort(b.begin(),b.end(),order);
     const auto sigma=time_scale(a,b,weights),tau=decay(a,b);const auto roots=paired_roots(a,b);const auto partition=segments(a,b,tau/8,roots);event_sequences(a,partition.target,weights);event_sequences(b,partition.baseline,weights);
     for(const bool left:{true,false}){auto& rows=left?a:b;const auto& locations=left?partition.target:partition.baseline;for(std::size_t i=0;i<rows.size();++i){const auto segment=locations[i];const auto origin=segment?(left?partition.boundaries[segment-1].target:partition.boundaries[segment-1].baseline):0.;rows[i].frame["_matching_offset_us"]=value(rows[i].frame,"_operation_offset_us")-origin;}}
@@ -651,7 +657,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             for(const auto& f:*population){const auto* own=object(get(f,field));if(!own)continue;A names;for(const auto& pair:*own)names.emplace_back(pair.first);profile_rows.emplace_back(O{{"trace_path_id",copy(get(f,"trace_path_id"))},{"thread_id",copy(get(f,"thread_id"))},{"_vnext_start_ns",copy(get(f,"_vnext_start_ns"))},{"kernel_time",copy(get(f,"kernel_time"))},{"names",std::move(names)}});}
             if(!profile_rows.empty())marker_profiles.emplace_back(O{{"app",entry.first.first},{"role",role},{"frames",std::move(profile_rows)}});
         }
-        const auto contract=match_frame_population_impl(a,b,selected,history,control,audit_budget);
+        const auto contract=match_frame_population_impl(V(std::move(a)),V(std::move(b)),selected,history,control,audit_budget);
         std::string audit_group_id;
         auto group_cost=audit_object_cost({"group_id","application","operation_identity","population_model","target_frame_count","baseline_frame_count","selected_target_count","algorithm_detail","mechanism_examined"});
         group_cost.add(audit_value_cost(contract.at("algorithm")));group_cost.add(audit_string_cost(entry.first.first));

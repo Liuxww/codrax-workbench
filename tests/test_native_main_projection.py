@@ -21,9 +21,11 @@ def test_versions_and_task_graph_are_python_presentation(monkeypatch):
     from perfsage.vnext import task_graph
     calls=[]
     monkeypatch.setattr(task_graph,'build',lambda *args,**kwargs:(calls.append((args,kwargs)) or {'audit':True}))
-    native=calculation();before=copy.deepcopy(native)
+    native=calculation();native['completed_population_summary']={'internal':'batch-statistics'}
+    before=copy.deepcopy(native)
     result=trace_result(native,manifest())
     assert native==before
+    assert 'completed_population_summary' not in result
     assert result['task_graph']=={'audit':True}
     # Published DTO wrappers may differ; the receipt and business values must not.
     assert result['findings']==native['findings']

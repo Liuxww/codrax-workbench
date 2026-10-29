@@ -33,32 +33,28 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
             kwargs['on_error'] = lambda error: None
             return activate(self, *args, **kwargs)
         monkeypatch.setattr(TaskHeartbeat, 'activate', delayed_monitor)
-    execute = native_unit.execute_checkpoint
-    def controlled(request, write, *, cancelled, on_stream=None):
-        injected = [False]
-        def writing(chunk):
-            if not injected[0]:
-                injected[0] = True
-                if failure.startswith('heartbeat'):
-                    children[0].terminate()
-                    children[0].wait(timeout=3)
-                else:
-                    with closing(sqlite3.connect(str(database))) as db:
-                        with db:
-                            db.execute('UPDATE window_task SET owner=? WHERE run_id=?', ('replacement', task['run_id']))
-                deadline = time.monotonic() + 2
-                while time.monotonic() < deadline:
-                    try:
-                        if cancelled():
-                            observed.append('owner')
-                            break
-                    except RuntimeError as error:
-                        observed.append(str(error))
-                        break
-                    time.sleep(.01)
-            write(chunk)
-        return execute(request, writing, cancelled=cancelled, on_stream=on_stream)
-    monkeypatch.setattr(native_unit, 'execute_checkpoint', controlled)
+    execute = native_unit.execute
+    def controlled(request, *, cancelled):
+        outcome = execute(request, cancelled=cancelled)
+        if failure.startswith('heartbeat'):
+            children[0].terminate()
+            children[0].wait(timeout=3)
+        else:
+            with closing(sqlite3.connect(str(database))) as db:
+                with db:
+                    db.execute('UPDATE window_task SET owner=? WHERE run_id=?', ('replacement', task['run_id']))
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                if cancelled():
+                    observed.append('owner')
+                    break
+            except RuntimeError as error:
+                observed.append(str(error))
+                break
+            time.sleep(.01)
+        return outcome
+    monkeypatch.setattr(native_unit, 'execute', controlled)
     if failure.startswith('heartbeat'):
         with pytest.raises(RuntimeError):
             tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
@@ -68,6 +64,13 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
     assert observed, 'Trace producer did not see task authority loss before its publication guard'
     run = workspace / 'e' / task['run_id']
     assert not list((run / 'native-unit-checkpoints').glob('*.reference.json'))
+    completed = run / 'completed-frames.sqlite'
+    if completed.exists():
+        with closing(sqlite3.connect(str(completed))) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ('completed_unit', 'frame_result'):
+                if table in tables:
+                    assert db.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0] == 0
     with PublicationGate(run.parent, run.name, filename='native-execution.lock').hold(timeout_seconds=.1):
         pass
     assert children and all(child.poll() is not None for child in children)

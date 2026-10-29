@@ -26,9 +26,9 @@ def _entries(objects,value,access_domain):
         if any(not isinstance(entry[name],str) or not entry[name] for name in ('batch_id','fingerprint')):
             raise ValueError('invalid case receipt identity')
         ref=ObjectRef(**entry['ref'])
-        if ref.schema_version not in ('codrax-case-receipt/1','codrax-native-unit-outcome/1') or ref.access_domain!=access_domain:
+        if ref.schema_version not in ('codrax-case-receipt/1','codrax-native-unit-outcome/1','codrax-completed-frames/1') or ref.access_domain!=access_domain:
             raise PermissionError('case receipt schema or domain mismatch')
-        if (ref.schema_version=='codrax-native-unit-outcome/1')!=('native_reference' in entry):
+        if (ref.schema_version in ('codrax-native-unit-outcome/1','codrax-completed-frames/1'))!=('native_reference' in entry):
             raise ValueError('native receipt requires its exact descriptor')
         identity=entry['batch_id']
         if identity in identities:raise ValueError('duplicate case receipt')
@@ -39,7 +39,7 @@ def _entries(objects,value,access_domain):
 def _population(objects,entry,access_domain):
     if entry.get('population_ref') is None:return None
     ref=ObjectRef(**entry['population_ref'])
-    native=entry['ref']['schema_version']=='codrax-native-unit-outcome/1'
+    native=entry['ref']['schema_version'] in ('codrax-native-unit-outcome/1','codrax-completed-frames/1')
     if ref.schema_version!=('codrax-native-population/1' if native else 'codrax-case-population/1') or ref.access_domain!=access_domain:
         raise PermissionError('population reference schema or domain mismatch')
     value=read_descriptor(objects,ref,access_domain=access_domain,max_bytes=1024*1024)
@@ -53,7 +53,7 @@ def _population(objects,entry,access_domain):
 def _candidates(objects,entry,access_domain):
     if entry.get('candidates_ref') is None:return None
     ref=ObjectRef(**entry['candidates_ref'])
-    native=entry['ref']['schema_version']=='codrax-native-unit-outcome/1'
+    native=entry['ref']['schema_version'] in ('codrax-native-unit-outcome/1','codrax-completed-frames/1')
     if ref.schema_version!=('codrax-native-candidates/1' if native else 'codrax-case-candidates/1') or ref.access_domain!=access_domain:
         raise PermissionError('candidate reference schema or domain mismatch')
     value=read_descriptor(objects,ref,access_domain=access_domain,max_bytes=8*1024*1024)
@@ -71,6 +71,27 @@ def validate_case_receipts(objects,value,access_domain):
         ref=ObjectRef(**entry['ref'])
         objects.verify(ref)
         path=objects.local_read_path(ref,access_domain=access_domain)
+        if ref.schema_version=='codrax-completed-frames/1':
+            metadata=entry['native_reference']
+            if (not isinstance(metadata,dict) or metadata.get('schema')!='completed-frame-result-reference/1' or
+                    'path' in metadata or metadata.get('unit_identity')!=entry['batch_id'] or
+                    metadata.get('analysis_fingerprint')!=entry['fingerprint'] or
+                    metadata.get('sha256')!=ref.checksum or metadata.get('bytes')!=path.stat().st_size or
+                    not isinstance(metadata.get('implementation'),dict) or
+                    not isinstance(metadata.get('source_identities'),list) or not metadata['source_identities']):
+                raise ValueError('completed case identity differs from committed metadata')
+            from ..vnext.completed_reports import CompletedReportSource
+            locator=dict(metadata,path=str(path))
+            with CompletedReportSource([locator],lambda:False) as source:
+                header=source.read(0,['frame_card_schema','analysis_fingerprint','source_identities'])
+            if header.get('source_identities')!=metadata.get('source_identities') or header.get('analysis_fingerprint')!=entry['fingerprint']:
+                raise ValueError('completed case source header differs')
+            from ..vnext.frame_card_records import SCHEMA
+            if header.get('frame_card_schema')!=SCHEMA:
+                raise ValueError('completed case requires final frame-page records')
+            if entry.get('population_ref') is not None or entry.get('candidates_ref') is not None:
+                raise ValueError('frame-page checkpoint cannot carry model projections')
+            references.append(NativeReceiptReference(path,metadata));continue
         if ref.schema_version=='codrax-native-unit-outcome/1':
             metadata=entry['native_reference']
             if (not isinstance(metadata,dict) or metadata.get('schema')!='native-analysis-unit-reference/1' or
@@ -162,7 +183,7 @@ class CommittedCaseResults:
                 request=read_descriptor(self.objects,unit.input_refs[0],access_domain=unit.input_refs[0].access_domain)
                 expected=[(row['source_id'],row['side'],row['ref']['checksum']) for row in request['inputs']]
             receipt=reference.load()
-            sources=(receipt['source_identities'] if receipt.get('schema')=='native-analysis-unit-reference/1'
+            sources=(receipt['source_identities'] if receipt.get('schema') in ('native-analysis-unit-reference/1','completed-frame-result-reference/1')
                      else receipt['facts']['sources'])
             actual=[(row['source_id'],row['side'],row['sha256']) for row in sources]
             if actual!=expected[offset:offset+len(actual)]:raise ValueError('case receipt contains another source population')

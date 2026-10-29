@@ -1,0 +1,135 @@
+"""Actual native decisions -> frame-page checkpoint -> unchanged visible cards."""
+from contextlib import nullcontext
+import copy
+import sqlite3
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext import completed_frames
+from perfsage.vnext.frame_card_records import prepare,visible_card,SCHEMA
+from perfsage.vnext.frame_card_report import compose
+from test_completed_batch_reports import case
+from test_native_frame_matching_m02 import actual_m02_candidate
+
+
+def test_checkpoint_contains_only_frame_page_records_and_renders_without_reduction(tmp_path,monkeypatch):
+    from perfsage.vnext.native_result_projection import trace_result
+    from perfsage.vnext.legacy_report_adapter import adapt
+    requests=[case(tmp_path/name,name) for name in ('first','second')]
+    manifest=copy.deepcopy(requests[0]['manifest'])
+    manifest['sources']=[s for request in requests for s in request['manifest']['sources']]
+    expected=[];refs=[]
+    for request in requests:
+        original=native_unit.execute(dict(request,final_frame_results=True))
+        expected.extend(visible_card(row) for row in adapt(trace_result(original['analysis'],request['manifest']))['frame']['items'])
+        request.update(final_frame_results=True,frame_cards_only=True)
+        final=native_unit.execute(request)
+        final['analysis']['groups']=[]
+        result=prepare(final,request['manifest'])
+        assert result['analysis']['frame_card_schema']==SCHEMA
+        forbidden={'completed_population_summary','frame_inventory','groups','formal_groups','metrics','decisions',
+                   'history_reviews','hypothesis_validation','representative_plan','task_graph','scope_views'}
+        assert not forbidden.intersection(result['analysis'])
+        refs.append(completed_frames.save(tmp_path,request,result,nullcontext,lambda:False))
+        with sqlite3.connect(tmp_path/'completed-frames.sqlite') as db:
+            text=''.join(row[0] for row in db.execute('SELECT data FROM frame_result'))
+        for field in ('native_frame_work_facts','dependency_continuation','completed_comparison_facts','decision_audit'):
+            assert '"'+field+'"' not in text
+    def no_reduce(*args,**kwargs):raise AssertionError('card publication cannot call native analysis/reduction')
+    monkeypatch.setattr(native_unit,'reduce_streamed',no_reduce)
+    result=compose(manifest,refs,'batch-fingerprint',requests[0]['implementation'],cancelled=lambda:False)
+    try:
+        actual=[row['frame_card'] for row in result['findings']]
+        assert actual==expected
+        assert result['frame_page_overview']['target_frame_count']==len(expected)
+        from perfsage.vnext.result_store import write_result
+        from perfsage.vnext.frame_card_report import render_chunks
+        write_result(tmp_path/'analysis.json',result)
+        html=''.join(render_chunks(tmp_path/'analysis.json'))
+        assert 'const REPORT_DATA =' in html
+        assert actual[0]['frame_key'] in html
+    finally:result['findings'].close()
+
+
+@pytest.mark.parametrize('partial',[False,True])
+def test_completed_card_replay_preserves_page_and_skips_native_root(tmp_path,partial):
+    request=case(tmp_path/'case','resume')
+    request.update(final_frame_results=True,frame_cards_only=True)
+    first=prepare(native_unit.execute(request),request['manifest'])
+    completed_frames.save(tmp_path,request,first,nullcontext,lambda:False)
+    saved,tokens=completed_frames.load(tmp_path,request)
+    assert saved['analysis']['findings']==first['analysis']['findings']
+    assert all(row['schema']=='completed-frame-token/1' for row in tokens)
+    if partial:tokens=[row for row in tokens if row.get('side')=='baseline']
+    replay=prepare(native_unit.execute(dict(request,completed_frame_results=tokens)),request['manifest'])
+    assert replay['analysis']['findings']==first['analysis']['findings']
+    assert replay['analysis']['status']==first['analysis']['status']
+
+
+def test_visible_projection_keeps_nested_io_and_drops_investigation_graphs():
+    page=dict(target=dict(analysis_results=[dict(root_cause='IO',state_hypothesis=dict(
+        investigation={'large':'discard'},sleep_detail=dict(root_cause=dict(io_detail=dict(path='/data/a',count=2)))))]),
+        difference_investigation=dict(status='partial',explained_ns=1,unexplained_ns=2,causes=[{'large':'discard'}]),
+        work_measurement_comparison={'large':'discard'})
+    value=visible_card(page)
+    assert 'work_measurement_comparison' not in value
+    assert 'causes' not in value['difference_investigation']
+    root=value['target']['analysis_results'][0]['state_hypothesis']
+    assert root==dict(sleep_detail=dict(root_cause=dict(io_detail=dict(path='/data/a',count=2))))
+
+
+def test_enabled_llm_retains_its_scoped_tool_plan(tmp_path,monkeypatch):
+    from test_native_tool_boundary import unresolved,call
+    execute=native_unit.execute
+    def frame_request(request):
+        return execute(dict(request,output_profile='report',final_frame_results=True,frame_cards_only=True,defer_frame_explanations=True))
+    monkeypatch.setattr(native_unit,'execute',frame_request)
+    outcome=unresolved(tmp_path)
+    assert len(call('plan',outcome,state={})['plan']['codrax'])==1
+
+
+def test_actual_trace_task_publishes_final_cards_without_old_checkpoints(tmp_path):
+    from perfsage.vnext import window_tasks
+    from perfsage.vnext.result_store import ResultReader
+    from test_native_unit_sources_production import TRACE
+    trace=tmp_path/'actual.ftrace';trace.write_text(TRACE,encoding='utf8')
+    workspace=tmp_path/'workspace'
+    from perfsage.vnext.configuration import load_configuration
+    configuration=load_configuration()
+    configuration.update(trace_streamer=dict(enabled=False),llm=dict(enabled=False),codrax=dict(enabled=False))
+    configuration['jank_detection']['mode']='frame_duration'
+    task=window_tasks.submit_trace_task(workspace,'frame-card-task',[str(trace)],configuration=configuration)
+    result=window_tasks.execute_window_task(workspace,task['run_id'],execution_workers=1)
+    assert result['status']=='completed'
+    paths=list(workspace.rglob('analysis.json'))
+    assert len(paths)==1
+    reader=ResultReader(paths[0]);metadata=reader.read_metadata()
+    assert metadata['frame_card_schema']==SCHEMA
+    assert all(row.get('frame_card') for row in reader.iter_findings())
+    assert not list(workspace.rglob('native-unit-checkpoints'))
+    assert not list(workspace.rglob('native-history-input.json'))
+
+
+def test_report_preserves_visible_page_counts_input_notice_and_scope_warning(tmp_path):
+    sources=[dict(source_id='target',side='target',sha256='a',status='observed',
+                  application_check=dict(status='observed',requested_application='app',analysis_kind='trace')),
+             dict(source_id='baseline',side='baseline',sha256='b',status='observed',analysis_skipped='target_no_jank'),
+             dict(source_id='invalid',side='target',sha256='c',status='unsupported',skipped_invalid=True)]
+    page=dict(frame_key='frame',app_name='app',test_scene_name='case',atom_scene_operation='op',
+              target=dict(analysis_results=[],problem_causes=[]),baseline_match=dict(matched=False))
+    row=dict(observation_id='frame',source_id='target',side='target',thread_id=1,start_ns=0,end_ns=10,
+             metric_kind='jank',metric_id='metric',count=1,frame_result_complete=True,
+             scope=dict(application='app',page_name='home'),frame_card=page)
+    manifest=dict(run_id='run',sources=sources,config={})
+    request=dict(unit_identity='unit',analysis_fingerprint='fp',implementation={},manifest=manifest)
+    result=dict(unit_identity='unit',analysis_fingerprint='fp',analysis=dict(status='succeeded',
+        frame_result_schema='completed-frame-results/1',frame_card_schema=SCHEMA,sources=sources,findings=[row]),
+        receipt=dict(source_identities=sources))
+    ref=completed_frames.save(tmp_path,request,result,nullcontext,lambda:False)
+    report=compose(manifest,[ref],'fp',{},cancelled=lambda:False)
+    try:
+        assert report['coverage']['invalid_traces']==1
+        assert report['overview']['page_distribution'][0]['page_name']=='home'
+        assert report['overview']['application_checks'][0]['message'].startswith('已检查 app')
+        assert report['overview']['version_comparison']['count_comparison_available'] is False
+    finally:report['findings'].close()

@@ -1,4 +1,4 @@
-from perfsage.vnext.legacy_report_adapter import _pattern_detail, _pattern_title
+from perfsage.vnext.legacy_report_adapter import _pattern_detail
 
 
 def finding(identity,selected=True):
@@ -27,12 +27,3 @@ def test_report_hides_internal_risk_and_overlap_accounting():
                                 'exclusive_frames':2,'overlap_frames':0})
     assert detail=='涉及2帧；集中在Measure阶段'
     assert all(term not in detail for term in ('风险','独占','重叠'))
-
-
-def test_cached_vague_pattern_titles_are_projected_to_precise_vocabulary():
-    io={'kind':'resource_concentration_pattern','title':'IO等待在部分丢帧集中偏高',
-        'delta':{'median_value':55.82,'unit':'ms/帧'},'evidence':{'direction':'high'}}
-    cpu={'kind':'resource_concentration_pattern','title':'render线程CPU竞争在部分丢帧集中偏高',
-         'delta':{'median_value':8,'unit':'ms/帧'},'evidence':{'direction':'high'}}
-    assert _pattern_title(io)=='IO等待时长增加55.82ms'
-    assert _pattern_title(cpu)=='render线程CPU竞争时长增加8ms'

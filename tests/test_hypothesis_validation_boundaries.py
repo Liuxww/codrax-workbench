@@ -7,7 +7,7 @@ from perfsage.vnext.hypothesis_validation import validate
 from perfsage.vnext.cross_frame import hypothesis_signature
 from perfsage.vnext import engine
 from perfsage.vnext.codrax_runner import _evidence_complete
-from perfsage.vnext.legacy_report_adapter import _pattern_detail, _project_global_attribution
+from perfsage.vnext.legacy_report_adapter import _pattern_detail
 
 
 LOAD = dict(mechanism='function_load', status='supported', function='draw', observed_ns=4)
@@ -112,11 +112,6 @@ def test_unknown_baseline_does_not_claim_baseline_validation_complete():
 
 
 
-def test_report_keeps_unknown_transition_statistics():
+def test_report_detail_keeps_unknown_transition_statistics():
     problem=dict(title='draw',unknown_transition_frames=2,unknown_improvement_frames=1)
-    projected=_project_global_attribution({'problems':[problem]}, {}, 2, True)
     assert '配对证据不足2帧' in _pattern_detail({},problem,True)
-    # Report projection must retain the uncertainty instead of dropping it.
-    assert any(isinstance(value,list) and any(
-        row.get('unknown_transition_frames')==2 and row.get('unknown_improvement_frames')==1
-        for row in value if isinstance(row,dict)) for value in projected.values())

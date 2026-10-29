@@ -26,8 +26,15 @@ def cleanup_sources(order,manifest):
         paths.add(Path(identity))
     covered=set()
     for ref in refs:
-        if not isinstance(ref,dict) or ref.get('schema')!='native-analysis-unit-reference/1':return None
-        eligible=ref.get('continuation_observation_ids');identities=ref.get('source_identities')
+        if not isinstance(ref,dict):return None
+        if ref.get('schema')=='completed-frame-result-reference/1':
+            from re import fullmatch
+            if not all(isinstance(ref.get(key),str) and fullmatch('[0-9a-f]{64}',ref[key])
+                       for key in ('request_identity','header_sha256')):return None
+            eligible=[]
+        elif ref.get('schema')=='native-analysis-unit-reference/1':eligible=ref.get('continuation_observation_ids')
+        else:return None
+        identities=ref.get('source_identities')
         if (not isinstance(eligible,list) or any(not isinstance(value,str) or not value for value in eligible) or
                 len(set(eligible))!=len(eligible) or not isinstance(identities,list) or not identities):return None
         for identity in identities:

@@ -2,6 +2,7 @@
 import json
 import time
 import pytest
+from perfsage.output_branding import report_path
 from perfsage.vnext import delivery_control as delivery
 
 
@@ -46,16 +47,17 @@ def test_cutoff_publishes_committed_native_result_and_excludes_unprocessed_sourc
     assert len(result['sources'])==3
     skipped=[row for row in result['sources'] if row.get('error_code')=='delivery_deadline']
     assert len(skipped)==2 and all(row['status']=='failed' for row in skipped)
-    assert (run/'report.html').is_file() and (run/'analysis.json').is_file()
+    assert report_path(run).is_file() and (run/'analysis.json').is_file()
     order=json.loads((run/'native-unit-order.json').read_text(encoding='utf-8'))
     assert len(order['receipts'])==1
     first=order['receipts'][0]['unit_identity'];computed=[]
     monkeypatch.setattr(native_execution,'_execute_jobs',execute)
-    save=native_execution._save_native_checkpoint
+    from perfsage.vnext import completed_frames
+    save=completed_frames.save
     def observe(root,request,*args,**kwargs):
         computed.append(request['unit_identity'])
         return save(root,request,*args,**kwargs)
-    monkeypatch.setattr(native_execution,'_save_native_checkpoint',observe)
+    monkeypatch.setattr(completed_frames,'save',observe)
     resumed=analyze_run(run,workers=1,resume=True)
     assert resumed['status']=='succeeded' and first not in computed and len(computed)==2
 
@@ -71,7 +73,7 @@ def test_expired_cutoff_produces_diagnostic_report_without_fabricated_results(tm
     assert result['status']=='failed' and not result['findings']
     assert len(result['sources'])==3
     assert result['delivery']['unprocessed_sources']==3
-    assert (run/'report.html').is_file()
+    assert report_path(run).is_file()
 
 
 def test_memory_soft_limit_does_not_create_a_delivery_cutoff(tmp_path,monkeypatch):
@@ -103,7 +105,7 @@ def test_startup_cutoff_before_first_commit_publishes_original_failure(tmp_path,
     assert result['status']=='FAIL' and result['execution_status']=='failed'
     assert not result['startups'] and not result['findings']
     assert result['errors'] and all(row['error_code']==reason for row in result['errors'])
-    assert (run/'report.html').is_file() and (run/'analysis.json').is_file()
+    assert report_path(run).is_file() and (run/'analysis.json').is_file()
 
 
 def test_diagnostic_report_can_be_registered_without_promoting_failed_status(service):
@@ -149,7 +151,7 @@ def test_missing_window_trace_does_not_discard_other_window_results(tmp_path):
     result=run_rows(rows,tmp_path/'mixed',kind='fence-gap',configuration=configuration(),workers=1,allow_partial=True)
     assert len(result['windows'])==2
     assert result['windows'][1]['status']=='failed'
-    assert (tmp_path/'mixed'/'report.html').is_file()
+    assert report_path(tmp_path/'mixed').is_file()
 
 
 def test_owned_result_is_released_before_materializing_full_callback(tmp_path,monkeypatch):

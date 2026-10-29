@@ -25,6 +25,12 @@ std::string physical_execution_identity(const Value& source_descriptor,const Val
 void project_external_tool_summary(Value& analysis,const Value& configuration);
 void project_business_result(Value& analysis,const Value& manifest);
 void project_business_result(Value& analysis,const Value& manifest,const FindingRowReader& findings);
+// Completed report results own their conclusions and display evidence. Drop
+// calculation-only context only after all native explanation producers finish.
+void compact_completed_frame_results(Value&,const ControlView&);
+Value summarize_completed_population(const Value&,const Value&,const ControlView&,EvidenceMemoryReservation* completed=nullptr);
+void complete_single_cohort_report(Value&,const Value& manifest,const ControlView&);
+Value completed_comparison_facts(const Value&);
 // Consume already measured bounded frame facts; report publication never
 // reruns Python cause decisions. Invoke again over the complete reduced cohort.
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&);

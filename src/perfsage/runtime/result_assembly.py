@@ -66,7 +66,7 @@ def assemble(unit,objects,engine_root,namespace,parents_ref,workers,descriptor_d
     def receipts():
         for reference in references:
             part=reference.load()
-            population=(part['source_identities'] if part.get('schema')=='native-analysis-unit-reference/1'
+            population=(part['source_identities'] if part.get('schema') in ('native-analysis-unit-reference/1','completed-frame-result-reference/1')
                         else part['facts']['sources'])
             for source in population:
                 identity=source['source_id']

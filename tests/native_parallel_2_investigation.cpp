@@ -215,7 +215,7 @@ void assert_constraints_and_complete_finding() {
             "decision_ids","selection","investigation_plan","analysis_depth",
             "validation_hypotheses","source_status"})
         require(!finding.at(field).null(),field);
-    require(!finding.at("wait_chain").null()||finding.at("states_ns").at("sleep").integer()==0,
+    require(!finding.at("sleep_investigation").null()||finding.at("states_ns").at("sleep").integer()==0,
         "Sleep evidence needs an investigation; pure Running has no wait chain");
     require(!result.decisions.items().empty(),"separate global decisions");
     require(!result.explanation_receipts.items().empty(),"mechanism receipts");

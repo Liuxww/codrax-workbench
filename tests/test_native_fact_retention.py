@@ -30,6 +30,17 @@ def test_all_completed_covered_sources_are_released_and_report_is_untouched(tmp_
     assert all((root/'native-facts'/key/'facts.psfacts').is_file() for key in ('uncovered','unknown'))
     assert all((root/name).read_bytes()==value for name,value in protected.items())
     assert clean_completed_run(root,'completed')==receipt
+
+
+def test_completed_frame_references_release_only_their_owned_facts(tmp_path):
+    root,order=completed(tmp_path)
+    for ref in order['receipts']:
+        ref.update(schema='completed-frame-result-reference/1',request_identity='a'*64,header_sha256='b'*64)
+        ref.pop('continuation_observation_ids')
+    (root/'native-unit-order.json').write_text(json.dumps(order))
+    receipt=clean_completed_run(root,'completed')
+    assert set(receipt['removed'])=={'native-facts/target','native-facts/baseline','native-facts/done'}
+    assert (root/'native-facts/uncovered/facts.psfacts').is_file()
     # Frontier metadata does not justify retaining full events after publication.
     order['receipts'][0]['continuation_observation_ids']=[]
     (root/'native-unit-order.json').write_text(json.dumps(order))

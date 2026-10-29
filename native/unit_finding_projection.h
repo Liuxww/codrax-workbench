@@ -25,6 +25,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         const ScopePlan& plan,const SourceSet& sources,const ComparisonPlan& comparisons) {
     using namespace finding_projection;
     for(auto& finding:investigation.findings.items()) {
+        if(const auto* done=std::get_if<bool>(&member(finding,"frame_result_complete").data);done&&*done)continue;
         const auto& identity=member(finding,"scope_identity");
         const auto* ordinal=std::get_if<I>(&member(identity,"ordinal").data);
         if(!ordinal||*ordinal<0||std::size_t(*ordinal)>=plan.scopes.size())
@@ -70,7 +71,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
                 "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                 "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
                 "android_frame_scope","frame_display_states_ns","frame_display_unknown_ns",
-                "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
+                "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wakeup_source_graph","dependency_continuation",
                 "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                 "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
                 "metric_id","count","scope","physical_execution_identity","content_paths","content_path_validation","presentation_validation","content_submission_summaries"})

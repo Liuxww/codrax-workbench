@@ -15,15 +15,23 @@ from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
-from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, stage_derived_receipts, durable_outcome, _save_native_checkpoint
+from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, durable_outcome, _save_native_checkpoint
 from .source_preparation import prepare_sources, release_sources
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
 from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom
 from .execution_control import check_cancelled as _check
-from .history_snapshots import freeze_marker_history, record_marker_profiles, history_reduction_input, history_order_identity
+from .history_snapshots import freeze_marker_history, record_marker_profiles
+from .frame_card_report import compose as compose_frame_report
 
 LOG=logging.getLogger('perfsage.vnext')
+
+
+def _supports_frame_fact_windows(request,assets):
+    """Select native SYS/text frame acquisition; other task contracts stay intact."""
+    return (request.get('kind')=='trace' and not request.get('planning_mode')
+        and (request.get('manifest',{}).get('config',{}).get('jank_detection') or {}).get('mode') in ('frame_duration','jank_event_sync')
+        and bool(assets) and all(asset.get('format') in ('openharmony_sys','text_ftrace') for asset in assets))
 
 
 def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', rows=(), continuation=None, output_profile=None):
@@ -43,8 +51,17 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
                   parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False):
     from .case_scheduler import prepared_batches
+    window=config.get('frame_fact_window_ms')
+    for job in jobs:
+        request=job['request']
+        # Freeze the derived field after all other request fields, before
+        # lookup. Preserve the identity/order of existing late-bound saves.
+        if window is not None and _supports_frame_fact_windows(request,request['manifest']['sources']):
+            request['frame_fact_window_ms']=window
+    direct=bool(jobs) and all(job['request'].get('final_frame_results') for job in jobs)
     abort=Event();root=run/'native-unit-checkpoints';references=[]
     stage='fragment_inventory' if jobs and all(job['request'].get('planning_mode') for job in jobs) else 'native_unit'
+    if stage=='fragment_inventory':root=run/'native-planning-results'
     def stopped(): return abort.is_set() or cancelled()
     def check(): _check(stopped)
     from .native_tools import ToolSession
@@ -65,10 +82,15 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         started=perf_counter()
         completion_workers=1 if parallel and workers>1 else slots
         check();request=job['request']
+        cached_outcome=None;completed_frames=[]
+        if direct and resume:
+            from . import completed_frames as frame_store
+            cached_outcome,completed_frames=frame_store.load(run,request)
         # Probe under the execution lock: another process may have committed
         # while this caller waited for the gate.
-        saved=_saved(root,request,resume=resume)
-        if saved and any(_source_snapshot_error(row) for row in request['manifest']['sources']): saved=None
+        saved=(frame_store.reference(run,request,cached_outcome) if cached_outcome is not None else None) if direct else _saved(root,request,resume=resume)
+        if (saved or completed_frames) and any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+            saved=None;completed_frames=[];cached_outcome=None
         working=dict(unit_id=request['unit_identity'],manifest=request['manifest'],sources=[],committed=False)
         if saved and saved.get('reusable'):
             complete_compute()
@@ -76,15 +98,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # durable native outcome and its outer task callback, without
             # re-running any native analysis or downloading the source again.
             if on_unit is not None:
-                with timing.phase('checkpoint_replay',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                    on_unit(job,durable_outcome(_load_outcome(saved,cancelled=stopped)))
+                with timing.phase('completed_frames_replay' if direct else 'checkpoint_replay',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                    on_unit(job,durable_outcome(cached_outcome if direct else _load_outcome(saved,cancelled=stopped)))
             if on_checkpoint is not None:
                 with timing.phase('checkpoint_callback',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                     on_checkpoint(job,saved)
             if tools is not None:tools.skip(order[id(job)])
             return dict(working,reference=saved,committed=True,release_safe=False,
-                        stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_unit_checkpoint',
+                        stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_frames' if direct else 'completed_unit_checkpoint',
                             elapsed_ms=round((perf_counter()-started)*1000,3)))
+        if direct and completed_frames:request=dict(request,completed_frame_results=completed_frames)
         if saved: request=dict(request,continuation=_resume_state(saved))
         previous=request['continuation'].get('previous') or {}
         if previous.get('budget_receipt'):request=dict(request,budget_receipt=previous['budget_receipt'])
@@ -97,13 +120,20 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle)
         working['sources']=acquired
         request=dict(request,input_assets=assets,execution_slots=slots)
+        if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
+            request['frame_fact_window_ms']=config['frame_fact_window_ms']
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
         LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
         streamed_reference=None
         try:
             with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                if checkpoint_stream and not postprocess and not request.get('planning_mode'):
+                if direct:
+                    if postprocess:
+                        deferred=dict(request,defer_frame_explanations=True)
+                        outcome=resources.enter_context(native_unit.execute_owned(deferred,cancelled=stopped))
+                    else:outcome=native_unit.execute(request,cancelled=stopped)
+                elif checkpoint_stream and not postprocess and not request.get('planning_mode'):
                     with ExitStack() as stream_phases:
                         def stream_started():
                             complete_compute()
@@ -150,6 +180,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # The durable result owns the applied fields; do not retain a second
         # IO occurrence plan while writing a potentially large checkpoint.
         io_plan=None;io_replies=None
+        if direct and isinstance(outcome,native_unit.NativeOwnedOutcome):
+            with timing.phase('finalize_frame_results',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                outcome=outcome.finalize_frames(request['manifest'],stopped)
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,(dict,native_unit.NativeOwnedOutcome)) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:
@@ -160,7 +193,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 LOG.warning('run_id=%s stage=native_sys_decode source=%s mode=%s scanned=%s payload=%s header_only=%s',
                     request['manifest']['run_id'],row.get('source_id'),decoding.get('mode'),
                     decoding.get('records_scanned'),decoding.get('payload_attempts'),decoding.get('header_only_attempts'))
-        if streamed_reference is None:
+        if direct:
+            from . import completed_frames as frame_store
+            if request.get('frame_cards_only'):
+                from .frame_card_records import prepare
+                record_marker_profiles(outcome['analysis'])
+                with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                    outcome=prepare(outcome,request['manifest'])
+            with timing.phase('completed_frames_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                reference=frame_store.save(run,request,outcome,guard,stopped)
+        elif streamed_reference is None:
             with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 if isinstance(outcome,native_unit.NativeOwnedOutcome):
                     owned=outcome
@@ -168,9 +210,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     owned.close()
                 else:reference=_save_outcome(root,request,outcome,guard,stopped)
         else:reference=streamed_reference
-        memory.mark("checkpoint_saved_result_retained")
+        memory.mark("result_saved_result_retained")
         if on_unit is not None:
-            on_unit(job,durable_outcome(_load_outcome(reference,cancelled=stopped) if checkpoint_stream else outcome))
+            on_unit(job,durable_outcome(_load_outcome(reference,cancelled=stopped) if checkpoint_stream and not direct else outcome))
         if on_checkpoint is not None:
             with timing.phase('checkpoint_callback',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 on_checkpoint(job,reference)
@@ -205,7 +247,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     def needs_acquisition(job):
         request=job['request']
         if not any(row.get('acquisition_ref') for row in request['manifest']['sources']):return False
-        saved=_saved(root,request,resume=resume)
+        if direct and resume:
+            from . import completed_frames as frame_store
+            completed,_=frame_store.load(run,request)
+            if completed is not None and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+                return False
+        saved=None if direct else _saved(root,request,resume=resume)
         if saved and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):
             # Recovery resolves its own durable assets once inside prepare.
             # Do not decode a large checkpoint again merely to speculate IO.
@@ -318,13 +365,13 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
 
 
 def _close_findings(result):
-    from .native_preview_projection import PreviewRows
     rows=result.get('findings')
-    if isinstance(rows,PreviewRows):rows.close()
+    close=getattr(rows,'close',None)
+    if close:close()
 
 
 def run_trace(context, *, load_history, publish, resume=False, capture_case_receipt=False,cancelled=None):
-    """One native execution per original business unit, plus native reduction."""
+    """Finalize each case natively, then publish its completed frame records."""
     from .case_batches import source_batches, batch_metrics
     from .importer import partition_parse_sources
     native_unit.available_library()
@@ -362,15 +409,9 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         for batch in batches:
             check()
             resident_batch_bytes(batch['sources'],context.source_lifecycle.residency_limit)
-    root=run/'native-unit-checkpoints'; jobs=[]; references=[]
-    history=None
+    jobs=[]; references=[]
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
     with gate.hold(),check_compute:
-        history=load_history()
-        history_input=history_reduction_input(run,context.config.get('history_runs') or [],
-            _document(run/'native-unit-order.json') if (run/'native-unit-order.json').is_file() else None)
-        if 'selected_history_catalog' in history_input:
-            manifest=dict(manifest,selected_history_catalog=history_input['selected_history_catalog'])
         marker_history=freeze_marker_history(run)
         fragment_plan=None;planning_assets={};planning_metrics=[];stage_metrics=[]
         try:
@@ -403,16 +444,17 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             for batch in batches:
                 unit_id=stable_id('case-batch', [fingerprint, [row['source_id'] for row in batch['sources']]])
                 part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(metric_records, batch['sources'], index=metric_index),
-                          selected_history=history,**marker_history)
+                          **marker_history)
                 if fragment_plan is not None:part['fragment_plan']=fragment_plan
                 request=_request(part, unit_id, fingerprint, implementation,output_profile='report')
-                # Global categories consume the completed local causes before
-                # the final explanation pass. Keep this native projection until
-                # that consumer can be deferred with the producer.
+                # Each bounded case finishes native producers before its
+                # completed frame records are transported and published.
+                request['final_frame_results']=True
+                request['frame_cards_only']=True
                 assets=[planning_assets[source['source_id']] for source in batch['sources']
                         if source['source_id'] in planning_assets]
                 if len(assets)==len(batch['sources']):request['continuation']=dict(previous=dict(assets=assets))
-                jobs.append(dict(batch=batch, request=request, saved=_saved(root, request, resume=resume)))
+                jobs.append(dict(batch=batch,request=request))
 
             stage_metrics=list(planning_metrics)
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
@@ -422,7 +464,9 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         except DeliveryCutoffReached as stop:
             check()
             stop_reason=stop.reason
-            references,delivery_excluded=recover_committed(root,jobs,admitted,reason=stop.reason)
+            from . import completed_frames as frame_store
+            references,delivery_excluded=recover_committed(run,jobs,admitted,reason=stop.reason,
+                load_reference=frame_store.committed_reference)
             excluded=list(excluded)+delivery_excluded
             LOG.warning('run_id=%s stage=delivery_cutoff completed_units=%d unprocessed_sources=%d',
                 run.name,len(references),len(delivery_excluded))
@@ -433,18 +477,17 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             check()
             atomic_json(run/'native-unit-order.json', dict(schema='native-analysis-unit-order/1',
                         analysis_fingerprint=fingerprint, implementation=implementation, receipts=references,
-                        **history_order_identity(history_input),
                         marker_history_sha256=hashlib.sha256(_encode(marker_history)).hexdigest(),
                         fragment_plan_sha256=(hashlib.sha256(_encode(fragment_plan)).hexdigest()
                                               if fragment_plan is not None else None)), ensure_ascii=False)
             if capture_case_receipt:
                 atomic_json(run/'case-receipts.json', dict(schema='native-analysis-unit-order/1',
                             analysis_fingerprint=fingerprint, implementation=implementation, receipts=references), ensure_ascii=False)
-        reduction_manifest=dict(manifest,selected_history=history,**marker_history)
+        from .frame_card_records import SCHEMA
+        reduction_manifest=dict(manifest,frame_card_schema=SCHEMA,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
-        result=_reduce(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded, workers=context.workers,workspace=run,streamed=True,output_profile='report',
-                       **({'history_summary':history_input['history_summary_input']} if history_input else {}))
+        result=compose_frame_report(reduction_manifest, references, fingerprint, implementation,
+                       cancelled=lambda: (check() or False), excluded=excluded)
         try:
             result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
             result['stage_metrics']=stage_metrics
@@ -455,7 +498,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             record_marker_profiles(result)
             # Embedded callbacks may retain the independently owned rows. The
             # formal publisher replaces them with saved references and closes.
-            return publish(result,history)
+            return publish(result,None)
         except BaseException:
             _close_findings(result)
             raise
@@ -467,38 +510,17 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
 
 
     implementation=native_unit.implementation_identity()
-
-    references=stage_derived_receipts(context.run,receipts,context.analysis_fingerprint,
-        context.publication_guard,lambda:cancellation_requested(context.run))
-
-    lineage=[]
-
-    for row in references:
-
-        if row.get('schema')=='native-analysis-unit-reference/1' and row['analysis_fingerprint']!=context.analysis_fingerprint:
-
-            if not row.get('run_id'):raise native_unit.NativeUnitRejected('native aggregate receipt has no committed run identity')
-
-            lineage.append({key:row[key] for key in ('unit_identity','analysis_fingerprint','run_id','implementation','source_identities')})
-
-    history=load_history()
-    history_input=history_reduction_input(context.run,context.manifest['config'].get('history_runs') or [])
-
-    reduction_manifest=dict(context.manifest,selected_history=history)
-    if 'selected_history_catalog' in history_input:
-        reduction_manifest['selected_history_catalog']=history_input['selected_history_catalog']
-    result=_reduce(reduction_manifest,references,context.analysis_fingerprint,implementation,
-
-        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers,workspace=context.run,
-
-        extra=dict(receipt_lineage=lineage),streamed=True,output_profile='report',
-        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
+    references=list(receipts)
+    if any(row.get('schema')!='completed-frame-result-reference/1' for row in references):
+        raise native_unit.NativeUnitRejected('batch publication requires completed frame results; legacy unit checkpoints must be recomputed')
+    result=compose_frame_report(context.manifest,references,context.analysis_fingerprint,implementation,
+        cancelled=lambda:cancellation_requested(context.run),excluded=excluded)
 
     try:
         result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)
         result['case_batch_execution']=dict(batches=batch_count,completed=len(references),
             boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
-        return publish(result,history)
+        return publish(result,None)
     except BaseException:
         _close_findings(result)
         raise

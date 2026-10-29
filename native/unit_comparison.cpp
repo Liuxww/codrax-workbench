@@ -498,7 +498,7 @@ std::vector<std::size_t> matching_baseline_scopes(const ScopePlan& plan,std::siz
 
 ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes,
         const EvidenceSet& evidence,const V& comparison_input,const V& comparison_policy,
-        V& budget_state,const ControlView& control) {
+        V& budget_state,const ControlView& control,std::optional<FrameMatchPlan>* reusable_frame_matches) {
     (void)budget_state; // Existing comparison budgets remain owned by the unit controller.
     check_cancelled(control);
     ComparisonPlan result;
@@ -551,7 +551,9 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     }
     comparison_basis["_native_metric_matched_pairs"]=std::move(metric_pairs);
     auto operations=bind_jank_operations(sources,scopes,comparison_input,control);
-    auto frames=plan_frame_matches(sources,scopes,operations,comparison_basis,control);
+    auto frames=reusable_frame_matches&&reusable_frame_matches->has_value()?
+        **reusable_frame_matches:plan_frame_matches(sources,scopes,operations,comparison_basis,control);
+    if(reusable_frame_matches&&!reusable_frame_matches->has_value())*reusable_frame_matches=frames;
     result.audit_reservation=frames.audit_reservation;
     result.contract["frame_matching"]=std::move(frames.document);
     A frame_matches;
@@ -894,7 +896,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         const EvidenceSet& evidence,const Value& comparison_input,const Value& comparison_policy,
         Value& budget_state,const ControlView& control) {
     return operation_analysis::plan_comparisons(sources,scopes,evidence,comparison_input,
-        comparison_policy,budget_state,control);
+        comparison_policy,budget_state,control,nullptr);
 }
 }
 
@@ -1309,11 +1311,12 @@ void measure_comparison_population(const SourceSet& sources,const ScopePlan& pla
 }
 } // namespace perfsage::unit::operation_analysis
 namespace perfsage::unit {
-Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnitView>& units,
+static Value reduce_comparison_measurements_impl(std::size_t count,
+ const std::function<ComparisonMeasurementUnitView(std::size_t,Value&)>& read,
  EvidenceMemoryReservation& measurement_reservation,const EvidenceMemoryReservation& prior,
  const ControlView& control,ComparisonPopulationProof proof){
  using namespace operation_analysis;using namespace operation_analysis::m03_detail;
- if(units.empty())return V();Quota quota(prior,measurement_reservation);if(!quota.take(12*1024,2048,kLiveDocuments))return V();
+ if(count==0)return V();Quota quota(prior,measurement_reservation);if(!quota.take(12*1024,2048,kLiveDocuments))return V();
  struct Aggregate {
   Counts counts;I available=0,unavailable=0;bool missing=false;
   void consume(const V& v){
@@ -1331,13 +1334,16 @@ Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnit
  const auto projected_counts=[](const V& source){O out;for(const auto* key:{"eligible_frames","observed_frames","partial_frames","unmeasured_frames","normal_frames","anomaly_frames","detection_unknown_frames","available_sources","unavailable_sources"}){
    const auto* value=get(source,key);out[key]=value&&std::holds_alternative<I>(value->data)?*value:V();}
   const auto& coverage=field(source,"coverage_status");out["coverage_status"]=short_string(coverage)?coverage:V();return V(std::move(out));};
- for(const auto& input:units){check_cancelled(control);if(!input.measurements||text(*input.measurements,"schema")!=kRevision){++legacy;continue;}++eligible;
+ for(std::size_t i=0;i<count;++i){check_cancelled(control);V lease;const auto input=read(i,lease);if(!input.measurements||text(*input.measurements,"schema")!=kRevision){++legacy;continue;}++eligible;
   const auto& document=*input.measurements;
   if(proof==ComparisonPopulationProof::source_disjoint_units_verified){const auto& p=field(document,"population");target_total.consume(field(p,"target"));baseline_total.consume(field(p,"baseline"));
    const auto missing=int_at(p,"unavailable_sources");if(missing&&*missing>=0)add(missing_sources,*missing);else{target_total.missing=true;baseline_total.missing=true;}}
   const auto& unit=field(field(document,"binding"),"unit_identity");
-  const auto* asset=input.unit_asset_reference;const bool available=asset&&text(*asset,"schema")=="native-analysis-unit-reference/1"&&
-   short_string(unit)&&short_string(field(*asset,"unit_identity"))&&field(*asset,"unit_identity").text()==unit.text()&&std::holds_alternative<std::string>(field(*asset,"path").data)&&std::get<std::string>(field(*asset,"path").data).size()<=4096&&short_string(field(*asset,"sha256"));
+  const auto* asset=input.unit_asset_reference;
+  const bool completed=asset&&text(*asset,"schema")=="completed-frame-result-reference/1";
+  const bool available=asset&&(text(*asset,"schema")=="native-analysis-unit-reference/1"||completed)&&
+   short_string(unit)&&short_string(field(*asset,"unit_identity"))&&field(*asset,"unit_identity").text()==unit.text()&&std::holds_alternative<std::string>(field(*asset,"path").data)&&std::get<std::string>(field(*asset,"path").data).size()<=4096&&
+   (completed?(short_string(field(*asset,"request_identity"))&&short_string(field(*asset,"header_sha256"))):short_string(field(*asset,"sha256")));
   if(!available)++unavailable;
   if(const auto* native_pairs=array(get(document,"pair_comparisons")))for(const auto& pair:*native_pairs){check_cancelled(control);++pair_eligible;
    std::size_t bytes=object_cost(2),strings=string_cost(short_string(unit)?unit.text().size():0)+128;
@@ -1350,8 +1356,20 @@ Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnit
   }
   // Only fixed counts and a bounded real asset reference are copied. Input
   // receipts, original business rows and complete unit details are borrowed.
-  const std::size_t strings=2048+(short_string(unit)?unit.text().size()*2:0)+(available?field(*asset,"path").text().size()*2+field(*asset,"sha256").text().size()*2:0);
-  const std::size_t bytes=object_cost(7)+2*object_cost(10)+object_cost(4)+strings;
+  std::size_t strings=2048+(short_string(unit)?unit.text().size()*2:0)+(available?field(*asset,"path").text().size()*2+field(*asset,"sha256").text().size()*2:0);
+  std::size_t bytes=object_cost(7)+2*object_cost(10)+object_cost(4)+strings;
+  if(completed){
+   // Final-result locators have known scalar fields, not a legacy receipt
+   // envelope. Charge their actual bounded values with the same caps/copies.
+   strings=3*string_cost(64)+2*string_cost(unit.text().size()); // schema, section, reference status, unit refs.
+   for(const auto* value:{&field(document,"status"),
+       &field(field(field(document,"population"),"target"),"coverage_status"),
+       &field(field(field(document,"population"),"baseline"),"coverage_status")})
+    if(short_string(*value))strings+=string_cost(value->text().size());
+   if(available)for(const auto* key:{"path","request_identity","header_sha256"})
+    strings+=string_cost(field(*asset,key).text().size());
+   bytes=object_cost(6)+object_cost(4)+2*object_cost(10)+object_cost(5)+strings;
+  }
   if(!short_string(unit)||refs.size()>=1024||!quota.take(bytes,strings,kLiveDocuments)){++omitted;continue;}
   const auto& population=field(document,"population");V summary=O{{"status",small(field(document,"status"))},
    {"target",projected_counts(field(population,"target"))},{"baseline",projected_counts(field(population,"baseline"))},
@@ -1359,6 +1377,9 @@ Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnit
   V reference=O{{"unit_ref",unit},{"status",available?"available":"unavailable"},{"unit_summary",std::move(summary)},
    {"asset_ref",available?V(O{{"schema","native-analysis-unit-reference/1"},{"path",field(*asset,"path")},{"sha256",field(*asset,"sha256")},{"unit_identity",unit}}):V()},
    {"section",available?V("/analysis/comparison_contract/comparison_measurements"):V()}};
+  if(available&&completed)reference["asset_ref"]=O{{"schema","completed-frame-result-reference/1"},
+    {"path",field(*asset,"path")},{"request_identity",field(*asset,"request_identity")},
+    {"header_sha256",field(*asset,"header_sha256")},{"unit_identity",unit}};
   refs.emplace_back(std::move(reference));
  }
  if(eligible==0)return V();
@@ -1375,5 +1396,11 @@ Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnit
   {"completeness",O{{"unit_refs_complete",omitted==0&&unavailable==0&&legacy==0},{"population_complete",full},{"eligible_pair_comparisons",pair_eligible},{"omitted_pair_comparisons",pair_omitted},{"pair_reference_ambiguities",pair_ambiguities}}},
   {"reservation",O{{"derived_bytes",I(quota.bytes)},{"string_bytes",I(quota.strings)},{"live_document_copies",I(kLiveDocuments)}}},
   {"causal_claim",false}};
+}
+Value reduce_comparison_measurements(const std::vector<ComparisonMeasurementUnitView>& units,
+ EvidenceMemoryReservation& reservation,const EvidenceMemoryReservation& prior,
+ const ControlView& control,ComparisonPopulationProof proof){
+ return reduce_comparison_measurements_impl(units.size(),[&](std::size_t i,Value&){return units[i];},
+     reservation,prior,control,proof);
 }
 } // namespace perfsage::unit

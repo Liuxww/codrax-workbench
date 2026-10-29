@@ -274,7 +274,7 @@ static void parse_marker_fields(const char* data,std::size_t kind_a,std::size_t 
 }
 
 
-static bool parse_header(const char* data,std::size_t begin,std::size_t end,PerfSageTraceLine& row) {
+static bool parse_header(const char* data,std::size_t begin,std::size_t end,PerfSageTraceLine& row,bool semantics=true) {
     std::size_t a=begin,b=end;trim(data,a,b);if (a>=b || data[a]=='#') return false;
     std::size_t open=a,close=b;std::int64_t cpu=0;
     // comm can itself contain '[' (for example sdcu[0xe2b20000). Only a
@@ -333,8 +333,10 @@ static bool parse_header(const char* data,std::size_t begin,std::size_t end,Perf
     row.name_start=name_a;row.name_length=name_b-name_a;row.kind_start=kind_a;row.kind_length=kind_b-kind_a;
     row.body_start=body_a;row.body_length=b-body_a;row.timestamp_ns=seconds*1000000000LL+fraction;
     row.tid=tid;row.cpu=cpu;row.valid=1;
-    parse_scheduler_fields(data,kind_a,kind_b,body_a,b,row);
-    if (row.semantic_kind==SEMANTIC_NONE) parse_marker_fields(data,kind_a,kind_b,body_a,b,row);
+    if(semantics) {
+        parse_scheduler_fields(data,kind_a,kind_b,body_a,b,row);
+        if (row.semantic_kind==SEMANTIC_NONE) parse_marker_fields(data,kind_a,kind_b,body_a,b,row);
+    }
     return true;
 }
 
@@ -355,8 +357,8 @@ static std::int64_t header_tgid(const std::string& line,const PerfSageTraceLine&
 }
 
 static int scan_rows(const char* data,std::size_t size,std::size_t max_line_bytes,
-                     std::vector<PerfSageTraceLine>& rows) {
-    if (!data || !valid_utf8_without_nul(data,size)) return 5;
+                     std::vector<PerfSageTraceLine>& rows,bool headers_only=false) {
+    if (!data || (!headers_only&&!valid_utf8_without_nul(data,size))) return 5;
     std::size_t start=0;std::uint32_t line=1;
     for (std::size_t i=0;i<=size;++i) {
         if (i<size && data[i]!='\n') continue;
@@ -365,7 +367,9 @@ static int scan_rows(const char* data,std::size_t size,std::size_t max_line_byte
         std::size_t a=start,b=end;trim(data,a,b);
         if (a<b && data[a]!='#') {
             PerfSageTraceLine row{};row.line_start=start;row.line_length=end-start;row.line_number=line;
-            parse_header(data,start,end,row);rows.push_back(row);
+            parse_header(data,start,end,row,!headers_only);
+            if(headers_only&&!valid_utf8_without_nul(data+start,row.valid?std::size_t(row.body_start)-start:end-start))return 5;
+            rows.push_back(row);
         }
         start=i+1;++line;
     }
@@ -908,6 +912,42 @@ EXPORT int perfsage_lex_ftrace(const char* data,std::size_t size,PerfSageTraceLi
     *required=rows.size();const auto copied=std::min(capacity,rows.size());
     if (copied && output) std::memcpy(output,rows.data(),copied*sizeof(PerfSageTraceLine));
     return rows.size()>capacity ? 2:0;
+}
+
+// Same bounded header grammar and row layout, without payload semantics.
+// Retained rows decode their payload using these offsets, without reparsing headers.
+EXPORT int perfsage_lex_ftrace_headers(const char* data,std::size_t size,PerfSageTraceLine* output,
+                               std::size_t capacity,std::size_t max_line_bytes,std::size_t* required) {
+    if(!data||!required)return 1;
+    if(!std::memchr(data,'\n',size)) {
+        if(size>max_line_bytes)return 3;
+        std::size_t a=0,b=size;if(b&&data[b-1]=='\r')--b;trim(data,a,b);
+        if(a==b||data[a]=='#'){*required=0;return 0;}
+        PerfSageTraceLine row{};row.line_length=b;row.line_number=1;
+        parse_header(data,0,b,row,false);
+        if(!valid_utf8_without_nul(data,row.valid?std::size_t(row.body_start):b))return 5;
+        *required=1;if(capacity&&output)*output=row;
+        return capacity?0:2;
+    }
+    std::vector<PerfSageTraceLine> rows;const auto code=scan_rows(data,size,max_line_bytes,rows,true);
+    if(code)return code;
+    *required=rows.size();const auto copied=std::min(capacity,rows.size());
+    if(copied&&output)std::memcpy(output,rows.data(),copied*sizeof(PerfSageTraceLine));
+    return rows.size()>capacity?2:0;
+}
+
+// Internal acquisition companion to the header scan. Only scheduler integrity
+// fields are consumed from lexer semantics by Builder; marker bodies are parsed
+// once by Builder's shared marker implementation instead of here as well.
+EXPORT int perfsage_decode_ftrace_payload(const char* data,std::size_t size,PerfSageTraceLine* row) {
+    if(!data||!row||!row->valid||row->body_start>size||row->body_length>size-row->body_start||
+       row->kind_start>row->body_start||row->kind_length>row->body_start-row->kind_start)return 1;
+    if(!valid_utf8_without_nul(data+row->body_start,std::size_t(row->body_length)))return 5;
+    row->semantic_a=row->semantic_b=row->semantic_c=row->semantic_d=0;
+    row->semantic_kind=row->semantic_status=row->prev_state=row->success=0;row->semantic_flags=0;
+    parse_scheduler_fields(data,std::size_t(row->kind_start),std::size_t(row->kind_start+row->kind_length),
+        std::size_t(row->body_start),std::size_t(row->body_start+row->body_length),*row);
+    return 0;
 }
 
 // Single-scan ownership-explicit form. Memory is released by perfsage_free,

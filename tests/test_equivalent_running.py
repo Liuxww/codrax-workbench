@@ -10,7 +10,7 @@ from test_native_parallel_1_sources_scopes import _config,_source
 
 
 @pytest.mark.parametrize('missing_frequency',[False,True])
-def test_native_equivalent_time_for_full_scope_and_runnable_competitor(tmp_path,missing_frequency):
+def test_native_equivalent_time_for_consumed_runnable_competitor(tmp_path,missing_frequency):
     path=tmp_path/'normalized.ftrace';_trace(path,rise=False,cap=1000000)
     text=path.read_text(encoding='utf-8').replace('prev_state=S ==> next_comm=worker','prev_state=R ==> next_comm=worker')
     if missing_frequency:text=''.join(line for line in text.splitlines(True) if 'cpu_frequency:' not in line)
@@ -21,7 +21,9 @@ def test_native_equivalent_time_for_full_scope_and_runnable_competitor(tmp_path,
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
     finding=native_unit.execute(request)['analysis']['findings'][0]
     context=finding['native_frame_work_facts']['resource_context']
-    for key in ('top_running_threads','runnable_running_threads'):
+    assert 'top_running_threads' not in context
+    assert 'max_observed_cpu_frequency' not in context
+    for key in ('runnable_running_threads',):
         worker=next(row for row in context[key] if row['thread_id']==200)
         assert worker['running_ns']==50000000
         if missing_frequency:

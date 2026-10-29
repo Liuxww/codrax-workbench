@@ -10,6 +10,11 @@ struct FrameMatchPlan {
     std::vector<ScopeRequest> references;
     std::map<std::size_t,V> by_target_scope;
 };
+// A local catalogue can freeze correspondence before fact hydration. Reuse
+// those value references while measuring quantitative comparisons on full facts.
+ComparisonPlan plan_comparisons(const SourceSet&,const ScopePlan&,const EvidenceSet&,
+    const V& comparison_input,const V& comparison_policy,V& budget_state,
+    const ControlView&,std::optional<FrameMatchPlan>* reusable_frame_matches);
 // Narrow numerical/business contract, also used by synthetic parity tests.
 // Inputs are compact enriched frames, never serialized Trace event sets.
 V match_frame_population(const V& target,const V& baseline,const V& selected,

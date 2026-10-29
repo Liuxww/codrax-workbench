@@ -1419,6 +1419,30 @@ def _saved_frame_explanations(findings,*,eligible_ids,audit_out,native_required=
     return causes
 
 
+def _frame_members(findings,groups):
+    frame_members = {identity for group in groups for identity in group.get('members', [])}
+    frame_members.update(row['observation_id'] for row in findings if row.get('llm_candidates')
+                         and (row.get('selection') or {}).get('selected'))
+    # Problem-group membership controls explanation/impact admission, not the
+    # existence of a detected frame. Keep unknown and ungrouped observations.
+    display_members=set(frame_members)
+    for row in findings:
+        if row.get('side')!='target' or row.get('metric_kind')!='jank':continue
+        scope=row.get('scope') or {}
+        timeline=(row.get('result') or {}).get('frame_timeline') or row.get('frame_timeline') or {}
+        linked=(timeline.get('status')=='frame_linked' and any(
+            link.get('thread_id')==row.get('thread_id') and
+            min(link.get('end_ns',0),row.get('end_ns',0))>
+            max(link.get('start_ns',0),row.get('start_ns',0))
+            for link in timeline.get('frame_links') or []))
+        if (scope.get('do_frame_vsync_id') is not None or
+                (scope.get('platform') in ('harmony','openharmony') and _frame_vsync(row) is not None) or
+                scope.get('frame_association') in
+                ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor') or linked):
+            display_members.add(row['observation_id'])
+    return frame_members,display_members
+
+
 def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None, frame_projector=None):
     """Compose report projections without changing the native analysis."""
     from .report_io_projection import project_io_files
@@ -1444,27 +1468,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         baseline_total = int(round(baseline_total))
     impact_total = profile.get('impact_total') or target_total
     comparison_summary = _comparison_summary(result, profile['metric_kind'])
-    frame_members = {identity for group in result.get(
-        'groups', []) for identity in group.get('members', [])}
-    frame_members.update(row['observation_id'] for row in findings if row.get('llm_candidates')
-                         and (row.get('selection') or {}).get('selected'))
-    # Problem-group membership controls explanation/impact admission, not the
-    # existence of a detected frame. Keep unknown and ungrouped observations.
-    display_members=set(frame_members)
-    for row in findings:
-        if row.get('side')!='target' or row.get('metric_kind')!='jank':continue
-        scope=row.get('scope') or {}
-        timeline=(row.get('result') or {}).get('frame_timeline') or row.get('frame_timeline') or {}
-        linked=(timeline.get('status')=='frame_linked' and any(
-            link.get('thread_id')==row.get('thread_id') and
-            min(link.get('end_ns',0),row.get('end_ns',0))>
-            max(link.get('start_ns',0),row.get('start_ns',0))
-            for link in timeline.get('frame_links') or []))
-        if (scope.get('do_frame_vsync_id') is not None or
-                (scope.get('platform') in ('harmony','openharmony') and _frame_vsync(row) is not None) or
-                scope.get('frame_association') in
-                ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor') or linked):
-            display_members.add(row['observation_id'])
+    frame_members,display_members=_frame_members(findings,result.get("groups",[]))
     unmatched_frame_reasons = {row['target_observation_id']: row.get('reason')
                                for row in ((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows', [])
                                if row.get('status') == 'unmatched' and row.get('target_observation_id')}

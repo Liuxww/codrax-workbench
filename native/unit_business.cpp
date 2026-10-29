@@ -157,6 +157,88 @@ std::string physical_execution_identity(const Value& source,const Value& scope) 
     return V(A{"physical_execution/1","directory",directory,name,execution}).json();
 }
 
+void compact_completed_frame_results(Value& analysis,const ControlView& control){
+    std::set<std::string> display_functions;
+    std::set<std::pair<std::string,std::string>> display_calls;
+    bool legacy_lock_calls=false;
+    const auto collect=[&](auto&& self,const Value& value)->void {
+        if(const auto* fields=std::get_if<O>(&value.data)) {
+            for(const auto* key:{"function","primary_function"})
+                if(const auto* name=std::get_if<std::string>(&f(value,key).data);name&&!name->empty())
+                    display_functions.insert(*name);
+            const auto& name=f(f(value,"function_detail"),"name");
+            if(const auto* text=std::get_if<std::string>(&name.data);text&&!text->empty())display_functions.insert(*text);
+            const auto& reference=f(value,"source_function_ref");
+            if(f(reference,"schema").text()=="native-work-function-ref/1"&&
+                    !f(reference,"thread_id").null()&&!f(reference,"id").null())
+                display_calls.emplace(f(reference,"thread_id").json(),f(reference,"id").json());
+            const auto& lock=f(value,"lock_detail");
+            if(!f(lock,"caller").text().empty()&&f(lock,"caller").text()!="Java"&&rows(f(lock,"call_ids")).empty())
+                legacy_lock_calls=true;
+            for(const auto& entry:*fields)self(self,entry.second);
+        } else if(const auto* items=std::get_if<A>(&value.data))for(const auto& item:*items)self(self,item);
+    };
+    const auto compact=[&](auto&& self,Value& row,bool sleep_witness)->void {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame result cancelled");
+        if(auto* fields=std::get_if<O>(&row.data)) {
+            // Supply overlays consume this one measured family. The remaining
+            // work facts and AOSP context are inputs to completed producers.
+            if(auto found=fields->find("native_frame_work_facts");found!=fields->end()) {
+                const auto& resource=f(found->second,"resource_context");
+                O saved;
+                const auto& supply=f(resource,"frequency_supply");
+                if(!supply.null())saved["resource_context"]=O{{"frequency_supply",supply}};
+                A calls;
+                for(const auto& call:rows(f(found->second,"functions")))
+                    if(legacy_lock_calls||display_functions.count(f(call,"name").text())||
+                            display_calls.count({f(call,"thread_id").json(),f(call,"id").json()}))calls.push_back(call);
+                if(std::holds_alternative<A>(f(found->second,"functions").data))saved["functions"]=std::move(calls);
+                if(saved.empty())fields->erase(found);
+                else found->second=std::move(saved);
+            }
+            for(const auto* key:{"aosp_frame_context_components","native_scheduler_selection",
+                    "dependency_continuation","continuation","analysis_policy","supplementary_policy",
+                    "work_measurement_comparison","render_ui_rt_evidence","render_wait_chain","wait_chain","completed_investigation_pending"})
+                fields->erase(key);
+            if(!f(f(row,"result"),"sleep_investigation").null())fields->erase("sleep_investigation");
+            // Worker results under the sleep graph feed only saved supply
+            // bands. Keep their measured display witnesses, not a second
+            // complete investigation/function population for each blocker.
+            if(sleep_witness) {
+                if(auto found=fields->find("result");found!=fields->end()) {
+                    O saved;
+                    for(const auto* key:{"source_id","thread_id","thread_name","start_ns","end_ns",
+                            "sleep_investigation"})
+                        if(!f(found->second,key).null())saved[key]=f(found->second,key);
+                    const auto& supply=f(f(found->second,"resource_context"),"frequency_supply");
+                    if(!supply.null())saved["resource_context"]=O{{"frequency_supply",supply}};
+                    const auto verdict=[](const Value& input) {
+                        O out;
+                        for(const auto* key:{"mechanism","status","impact_duration_ns","impact_duration_ms"})
+                            if(!f(input,key).null())out[key]=f(input,key);
+                        return Value(std::move(out));
+                    };
+                    if(!f(found->second,"primary_conclusion").null())
+                        saved["primary_conclusion"]=verdict(f(found->second,"primary_conclusion"));
+                    if(const auto* hypotheses=std::get_if<A>(&f(found->second,"hypotheses").data)) {
+                        A out;for(const auto& hypothesis:*hypotheses)out.push_back(verdict(hypothesis));
+                        saved["hypotheses"]=std::move(out);
+                    }
+                    found->second=std::move(saved);
+                }
+            }
+            for(auto& entry:*fields)self(self,entry.second,sleep_witness||entry.first=="sleep_investigation");
+        } else if(auto* items=std::get_if<A>(&row.data))for(auto& item:*items)self(self,item,sleep_witness);
+    };
+    if(auto* findings=std::get_if<A>(&analysis["findings"].data))for(auto& row:*findings) {
+        if(!row.at("completed_result_payload").null())continue;
+        display_functions.clear();display_calls.clear();legacy_lock_calls=false;
+        for(const auto* key:{"primary_conclusion","hypotheses","native_frame_explanations","frame_components"})collect(collect,f(row,key));
+        compact(compact,row,false);
+    }
+    for(const auto* key:{"native_scope_measurements","scope_views","receipt_index"})
+        std::get<O>(analysis.data).erase(key);
+}
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control){
     project_native_frame_explanations(analysis,manifest,control,{});
 }
@@ -568,6 +650,10 @@ void project_business_result(Value& analysis,const Value& manifest,const Finding
         {"baseline_statistics_scope",baseline_omitted?"admitted_target_problem_scopes":"complete"}};
     const auto constraints=fallback(f(config,"constraints"),O{});
     analysis["constraint_revision"]=O{{"id",stable_identity("constraints",constraints)},{"values",constraints},{"source","immutable_run_config"}};
+    if(f(analysis,"frame_card_schema").text()=="frame-card-checkpoint/1") {
+        assess_run_completion(analysis);
+        return; // Final cards do not consume metric ledgers or global accounting projections.
+    }
     // Internal reduction uses compact rows; the established public contract is
     // an observation-to-owner map. Do not make downstream consumers infer it.
     for(const auto* family:{"impact_attribution","pattern_impact_attribution"}) {

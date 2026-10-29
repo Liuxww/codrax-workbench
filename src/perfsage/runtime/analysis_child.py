@@ -10,6 +10,25 @@ from .artifacts import LocalArtifactStore,_filesystem_path
 from .contracts import ObjectRef,encode
 
 
+def _export_model_projections(item,payload,saved,entry,objects,domain):
+    for name,key,schema in (('model_population','population','codrax-native-population/1'),
+                           ('candidate_facts','candidates','codrax-native-candidates/1')):
+        projection=payload.get(name)
+        if projection is None:continue
+        if name=='model_population':
+            from ..vnext.case_population import validate
+        else:
+            from ..vnext.codrax_runner import validate_candidate_facts as validate
+        projection=validate(projection)
+        record=dict(receipt_ref=asdict(saved),batch_id=entry['unit_identity'],
+            fingerprint=entry['analysis_fingerprint'],**{key:projection})
+        raw_projection=encode(record).encode('utf-8')
+        limit=1024*1024 if key=='population' else 8*1024*1024
+        if len(raw_projection)>limit:raise ValueError('native model projection exceeds descriptor limit')
+        sidecar=objects.put(BytesIO(raw_projection),schema_version=schema,access_domain=domain)
+        item['population_ref' if key=='population' else 'candidates_ref']=asdict(sidecar)
+
+
 def execute(unit,objects,engine_root,*,execution_workers,execution_namespace=None,assembly_ref=None,unit_descriptor_digest=None):
     if type(execution_workers) is not int or not 1<=execution_workers<=64:
         raise ValueError('invalid deployment execution worker grant')
@@ -106,7 +125,28 @@ def deliver_assets(objects,ref,workspace,run_id,status,artifacts,execution_worke
                 if not isinstance(index['receipts'],list) or not 1<=len(index['receipts'])<=4096:
                     raise ValueError('invalid native receipt population')
                 seen=set()
+                completed_databases={}
                 for entry in index['receipts']:
+                    if isinstance(entry,dict) and entry.get('schema')=='completed-frame-result-reference/1':
+                        if entry.get('analysis_fingerprint')!=index['analysis_fingerprint'] or entry.get('implementation')!=index['implementation']:
+                            raise ValueError('completed result differs from frozen order')
+                        path=_filesystem_path(entry['path'])
+                        if path.resolve()!=(analysis_path.parent/'completed-frames.sqlite').resolve():
+                            raise ValueError('completed frame database outside result workspace')
+                        validate_local_path(path)
+                        if entry['unit_identity'] in seen:raise ValueError('duplicate completed result')
+                        seen.add(entry['unit_identity'])
+                        saved=completed_databases.get(str(path))
+                        if saved is None:
+                            with path.open('rb') as stream:
+                                saved=objects.put(stream,schema_version='codrax-completed-frames/1',access_domain=ref.access_domain)
+                            completed_databases[str(path)]=saved
+                        metadata={k:v for k,v in entry.items() if k!='path'}
+                        metadata.update(sha256=saved.checksum,bytes=path.stat().st_size)
+                        item=dict(ref=asdict(saved),batch_id=entry['unit_identity'],
+                            fingerprint=entry['analysis_fingerprint'],visibility='internal',native_reference=metadata)
+                        case_receipts.append(item)
+                        continue
                     if (not isinstance(entry,dict) or entry.get('schema')!='native-analysis-unit-reference/1' or
                             entry.get('analysis_fingerprint')!=index['analysis_fingerprint'] or
                             entry.get('implementation')!=index['implementation']):
@@ -139,22 +179,7 @@ def deliver_assets(objects,ref,workspace,run_id,status,artifacts,execution_worke
                         payload=header.get('payload') or {}
                         if not isinstance(payload,dict):
                             raise ValueError('native projection parent payload is not an object')
-                        for name,key,schema in (('model_population','population','codrax-native-population/1'),
-                                               ('candidate_facts','candidates','codrax-native-candidates/1')):
-                            projection=payload.get(name)
-                            if projection is None:continue
-                            if name=='model_population':
-                                from ..vnext.case_population import validate
-                            else:
-                                from ..vnext.codrax_runner import validate_candidate_facts as validate
-                            projection=validate(projection)
-                            record=dict(receipt_ref=asdict(saved),batch_id=entry['unit_identity'],
-                                fingerprint=entry['analysis_fingerprint'],**{key:projection})
-                            raw_projection=encode(record).encode('utf-8')
-                            limit=1024*1024 if key=='population' else 8*1024*1024
-                            if len(raw_projection)>limit:raise ValueError('native model projection exceeds descriptor limit')
-                            sidecar=objects.put(BytesIO(raw_projection),schema_version=schema,access_domain=ref.access_domain)
-                            item['population_ref' if key=='population' else 'candidates_ref']=asdict(sidecar)
+                        _export_model_projections(item,payload,saved,entry,objects,ref.access_domain)
                     case_receipts.append(item)
                 # Native outcomes carry their own result/continuation receipt;
                 # never reinterpret them as the legacy case-checkpoint codec.

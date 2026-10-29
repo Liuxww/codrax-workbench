@@ -5,6 +5,18 @@ from perfsage.vnext.legacy_report_adapter import _frame_display_name, _project_f
 from perfsage.vnext.paired_frame_report import project_difference, conclusion_mode
 
 
+@pytest.mark.parametrize('valid',[True,False])
+def test_measurement_locator_accepts_verified_completed_frame_results(valid):
+    from perfsage.vnext.paired_frame_report import project_comparison_measurements
+    reference=dict(schema='completed-frame-result-reference/1',path='completed-frames.sqlite',
+        unit_identity='unit',request_identity='a'*64,header_sha256='b'*64 if valid else 'invalid')
+    value=project_comparison_measurements(dict(comparison_contract=dict(comparison_measurements=dict(
+        schema='comparison-measurements/1',causal_claim=False,unit_refs=[dict(unit_ref='unit',
+        status='measured',asset_ref=reference,section='/analysis/comparison_contract/comparison_measurements')]))))
+    assert value['unit_refs'][0]['status']==('measured' if valid else 'unavailable')
+    assert value['unit_refs'][0]['asset_ref']==(reference if valid else None)
+
+
 
 
 def _finding(frame, duration):

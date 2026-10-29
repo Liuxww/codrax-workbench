@@ -1,6 +1,16 @@
 """Render only saved native conclusions; no execution, Catalog or task transitions."""
 
 def render_trace_report(run, result):
+    from .result_store import ResultReader
+    from .frame_card_records import SCHEMA
+    if ResultReader(run/'analysis.json').read(('frame_card_schema',)).get('frame_card_schema')==SCHEMA:
+        from .frame_card_report import render_chunks
+        from ..output_branding import write_report
+        from .artifact_io import write_text_chunks
+        from ..trace_validity import annotate_report,save_notice
+        invalid=result.get('coverage',{}).get('invalid_traces',0)
+        save_notice(run,invalid)
+        return write_report(run/'report.html',lambda:(annotate_report(chunk,invalid) for chunk in render_chunks(run/'analysis.json')),write_text_chunks)
     from .frame_explanation_assets import prepare
     from ..output_branding import write_report
     from ..trace_validity import annotate_report,save_notice

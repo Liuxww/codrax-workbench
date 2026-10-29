@@ -18,6 +18,9 @@ const Value& get(const Value& v,const char* k) {
 const Array& rows(const Value& v){static const Array empty;const auto* a=std::get_if<Array>(&v.data);return a?*a:empty;}
 void poll(const ControlView& c){if(c.cancelled&&*c.cancelled)throw std::runtime_error("OH dependency evidence cancelled");}
 bool complete(const Function& f){return f.closed&&!f.asynchronous&&f.end>f.start&&!perfsage::non_stack_marker(f.name,f.asynchronous);}
+bool completed_frame(const Value& value) {
+    const auto* flag=std::get_if<bool>(&get(value,"frame_result_complete").data);return flag&&*flag;
+}
 struct Ref {I tid,call,pid;const Function* fn;I frame=-1;};
 Value ref(const Ref& r) {
     return Object{{"thread_id",r.tid},{"process_id",r.pid},{"source_call",r.call},
@@ -80,7 +83,7 @@ Value transaction_id(I sender,std::uint64_t index) {
 void append_oh_frame_dependencies(const facts::Store& store,const std::string& source_id,
     Value& findings,const ControlView& control) {
     bool needed=false;
-    for(const auto& f:rows(findings))if(get(f,"source_id").text()==source_id&&oh(f))needed=true;
+    for(const auto& f:rows(findings))if(!completed_frame(f)&&get(f,"source_id").text()==source_id&&oh(f))needed=true;
     if(!needed)return;
     std::map<Key,Transaction> transactions;
     std::map<perfsage::TransactionIdentity,std::vector<Ref>> submitted;
@@ -132,7 +135,7 @@ void append_oh_frame_dependencies(const facts::Store& store,const std::string& s
     std::map<std::pair<I,I>,const UiWork*> ui_calls;
     for(const auto& work:ui)ui_calls.emplace(std::make_pair(work.call.tid,work.call.call),&work);
     for(auto& finding:findings.items()) {
-        poll(control);if(get(finding,"source_id").text()!=source_id||!oh(finding))continue;
+        poll(control);if(completed_frame(finding)||get(finding,"source_id").text()!=source_id||!oh(finding))continue;
         const I tid=get(finding,"thread_id").integer(-1),a=get(finding,"start_ns").integer(-1),b=get(finding,"end_ns").integer(-1);
         Array chains,cache,propagation;I omitted=0;
         const auto add=[&](Array& output,Value row){if(output.size()<detail_limit)output.push_back(std::move(row));else ++omitted;};

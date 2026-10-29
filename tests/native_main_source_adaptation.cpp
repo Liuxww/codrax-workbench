@@ -176,7 +176,7 @@ int main(int argc,char** argv){
             assert(operation.end_ns&&*operation.end_ns==1060000101);
         }
         assert(inventory.frame_operation_keys.size()==3);
-        for(const auto& key:inventory.frame_operation_keys)assert(!key.second.empty());
+        for(const auto& key:inventory.frame_operation_keys)assert(!inventory.operation_key(key.first).empty());
         auto foreign=operations;foreign[0]["source_id"]="foreign";
         const auto rejected=operation_analysis::bind_jank_operations(sources,plan,
             V(O{{"local_scopes",foreign}}),ControlView{});

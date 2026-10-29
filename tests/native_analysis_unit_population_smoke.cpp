@@ -159,9 +159,10 @@ int main() {
     auto inventory=perfsage::unit::operation_analysis::bind_jank_operations(
         sources,operation_plan,Object{{"local_scopes",local_operations}},control);
     assert(inventory.frame_reasons.size()==1);
-    assert(inventory.frame_operation_keys.empty());
+    assert(inventory.frame_operation_keys.size()==2);
     assert(!inventory.alignment_reason(2).empty());
-    assert(inventory.operation_key(0).empty()&&inventory.operation_key(1).empty());
+    assert(!inventory.operation_key(0).empty()&&!inventory.operation_key(1).empty());
+    assert(inventory.operation_key(2).empty()); // Half-open operation ends at 30 us.
 
     ScopePlan plan;
     plan.scopes.push_back(descriptor(0,metric_observation("metric-a","target-a","target","exec-a",2)));

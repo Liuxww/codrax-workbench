@@ -41,10 +41,11 @@ def test_single_unassigned_jank_preserves_unmatched_status(tmp_path):
 
 
 def test_comparison_does_not_build_normal_operation_frames(tmp_path):
-    _,analysis,_=run_raw(tmp_path,[
+    _,analysis,matching=run_raw(tmp_path,[
         ('target','target',[(41,1.,.08,('ProblemWork',)),(42,1.4,.01,('NormalWork',))]),
         ('baseline','baseline',[(901,1.,.01,('ProblemWork',))])],operations=True)
     no_page_products(analysis)
+    assert matching['counts']['baseline_normal']==1
     assert all(row['scope']['operation_name']=='open' for row in analysis['findings'] if row.get('metric_kind')=='jank')
 
 

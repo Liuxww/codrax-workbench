@@ -52,12 +52,13 @@ def computation_check(cancel_check,run,workers,policy):
     return _ComputationCheck(cancel_check,policy)
 
 
-def recover_committed(root,jobs,sources,*,reason):
+def recover_committed(root,jobs,sources,*,reason,load_reference=None):
     """Use only existing validated references; never manufacture a receipt."""
     from .native_checkpoints import _saved
     references=[];covered=set()
     for job in jobs:
-        reference=_saved(root,job['request'],resume=True)
+        reference=(load_reference(root,job['request']) if load_reference is not None else
+                   _saved(root,job['request'],resume=True))
         if reference:
             references.append(reference)
             covered.update(row['source_id'] for row in reference['source_identities'])

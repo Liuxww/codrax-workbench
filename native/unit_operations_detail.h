@@ -14,14 +14,15 @@ struct OperationBindings {
     std::map<std::size_t,std::string> frame_reasons;
     std::string operation_key(std::size_t frame) const {
         const auto found=frame_operation_keys.find(frame);
-        return found==frame_operation_keys.end()?std::string{}:found->second;
+        return found==frame_operation_keys.end()?std::string{}:operations.at(found->second).identity;
     }
     std::string alignment_reason(std::size_t frame) const {
         const auto found=frame_reasons.find(frame);
-        return found==frame_reasons.end()?std::string{}:found->second;
+        return found==frame_reasons.end()?(frame_operation_keys.count(frame)?"matched":std::string{}):found->second;
     }
     std::vector<OperationRecord> operations;
-    std::map<std::size_t,std::string> frame_operation_keys;
+    // Borrow operation identity by index; never copy its business JSON per frame.
+    std::map<std::size_t,std::size_t> frame_operation_keys;
 };
 
 OperationBindings bind_jank_operations(const SourceSet&,const ScopePlan&,

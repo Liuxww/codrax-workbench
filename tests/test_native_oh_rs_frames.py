@@ -70,11 +70,12 @@ def execute(tmp_path,**options):
 
 
 @pytest.mark.parametrize('platform', ['harmony', 'all', 'guest', 'aosp', None])
-def test_independent_rs_population_is_removed_for_every_platform(tmp_path, capfd, platform):
+@pytest.mark.parametrize('final', [False, True])
+def test_independent_rs_population_is_removed_for_every_platform(tmp_path, capfd, platform, final):
     data=request(tmp_path,platform=platform)
     if platform is None:
         data['manifest']['config'].pop('frame_platform')
-    data.update(output_profile='report')
+    data.update(final_frame_results=final,output_profile='report')
     result=native_unit.execute(data)
     assert 'oh_rs_analysis' not in result['analysis']
     assert 'oh_rs_analysis' not in result['receipt']['payload']

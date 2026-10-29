@@ -42,6 +42,7 @@ def trace_result(calculation, manifest):
         _required(row, ('id','action','outcome','reason'), 'native decision record')
     from .native_preview_projection import project_previews,PreviewRows
     result=project_previews(calculation)
+    result.pop('completed_population_summary',None) # Internal batch counters/model delivery, not report data.
     for field, expected in (('engine',ENGINE_VERSION),('report_contract',REPORT_VERSION)):
         if field in result and result[field]!=expected:
             raise NativeUnitRejected('native result uses another '+field)

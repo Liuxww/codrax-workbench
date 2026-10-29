@@ -196,6 +196,18 @@ void operation_bindings_skip_normal_and_unknown_frames() {
     assert(inventory.frame_operation_keys.size()==2);
     assert(!inventory.operation_key(1).empty()&&!inventory.operation_key(4).empty());
     assert(inventory.operation_key(0).empty()&&inventory.operation_key(2).empty()&&inventory.operation_key(3).empty());
+
+    sources.entries[1].descriptor["side"]="baseline";
+    auto comparison_input=input;
+    std::get<Array>(comparison_input["operations"].data)[1]["side"]="baseline";
+    const auto compared=bind_jank_operations(sources,scopes,comparison_input,ControlView{});
+    assert(compared.frame_operation_keys.size()==5);
+    assert(compared.frame_reasons.size()==2); // No normal/unknown result objects.
+    assert(!compared.operation_key(0).empty()&&!compared.operation_key(3).empty());
+    assert(compared.alignment_reason(0)=="matched");
+    // Stored indices retain ownership correctness when the bindings are copied.
+    const auto copied=compared;
+    assert(copied.operation_key(0)==compared.operation_key(0));
 }
 
 void startup_phase_statistics_preserve_target_baseline_coverage() {

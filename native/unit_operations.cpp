@@ -326,8 +326,16 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     const auto frame_count=plan.frames?plan.frames->rows.size():0;
     progress.reset("frame_sort","frames",frame_count);
     std::vector<std::size_t> frame_order;
+    // Comparison needs normal frames in the same operation as controls and
+    // baseline candidates. Binding intervals does not request frame details.
+    const bool has_operation=std::any_of(result.operations.begin(),result.operations.end(),[](const auto& operation) {
+        return operation.status=="observed";
+    });
+    const bool comparison=has_operation&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source) {
+        return first_string(source.descriptor,{"side","role"})=="baseline";
+    });
     for(std::size_t i=0;i<frame_count;++i)
-        if(plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
+        if(comparison||plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
     const auto selected_frame_count=frame_order.size();
     std::stable_sort(frame_order.begin(),frame_order.end(),[&](auto left,auto right) {
         const auto& a=plan.frames->rows[left];const auto& b=plan.frames->rows[right];
@@ -351,6 +359,7 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     progress.reset("frame_operation_binding","frames",frame_count);
     std::vector<std::size_t> active;
     auto& frame_reasons=result.frame_reasons;
+    std::string candidate_reason;
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
     for(std::size_t order_index=0;order_index<selected_frame_count;++order_index) {
         // Batch scalar updates on this hot loop; no Trace data is copied.
@@ -358,13 +367,14 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         if((order_index&511u)==0)check_cancelled(control);
         const auto frame_index=frame_order[order_index];
         const auto& frame=plan.frames->rows[frame_index];
-        frame_reasons[frame_index]="no_unique_operation_scope";
+        // Normal matching candidates need only an operation index, not result rows.
+        auto& reason=frame.detection_state>0?frame_reasons[frame_index]:candidate_reason;
+        reason="no_unique_operation_scope";
         if(frame.source_index!=current_source) {
             current_source=frame.source_index;next_operation=0;active.clear();
         }
         if(frame.source_index>=operations_by_source.size())continue;
         const auto& source_operations=operations_by_source[frame.source_index];
-        auto& reason=frame_reasons[frame_index];
         reason=source_operations.empty()?operation_statuses[frame.source_index].count("clock_or_bounds_unavailable")?
             "clock_anchor_unavailable":operations&& !operations->empty()?"operation_source_mismatch":"operation_catalog_empty":
             "frame_outside_operation_intervals";
@@ -390,8 +400,7 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         if(ambiguous)reason="ambiguous_operation";
         if(best_index==std::numeric_limits<std::size_t>::max()||ambiguous)continue;
         reason="matched";
-        const auto& best=result.operations[best_index];
-        result.frame_operation_keys[frame_index]=best.identity;
+        result.frame_operation_keys[frame_index]=best_index;
     }
 
     progress.advance(frame_count);

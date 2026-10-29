@@ -20,7 +20,7 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
     result = validated.result
     run = context.run
     with context.publication_guard():
-        catalog.save_groups(manifest['run_id'],groups)
+        if not result.get('frame_card_schema'):catalog.save_groups(manifest['run_id'],groups)
         if finding_reader is None:write_json(run/'analysis.json',result)
         else:
             from .result_store import write_result
@@ -61,7 +61,11 @@ def _render_run(run_dir):
 
 def publish_trace(context,result,history):
     """Persist native review receipts and publish; never recompute a review."""
-    from .run_pipeline import ValidatedAnalysis
+    from .frame_card_records import SCHEMA
+    if result.get('frame_card_schema')==SCHEMA:
+        rows=result['findings']
+        try:return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows))
+        finally:rows.close()
     reviews=result.get('history_reviews')
     if reviews is not None and not isinstance(reviews,dict):
         raise native_unit.NativeUnitRejected('native historical reviews must be an object')

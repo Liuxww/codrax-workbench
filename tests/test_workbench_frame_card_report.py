@@ -1,0 +1,53 @@
+"""Online and downloaded reports consume final cards without legacy replay."""
+import json
+from pathlib import Path
+import re
+
+import pytest
+
+from test_workbench_app import service
+from test_workbench_artifacts import registered
+from perfsage.vnext.frame_card_records import SCHEMA
+from perfsage.vnext.result_store import write_result
+from perfsage.workbench.artifacts import publish_job
+
+
+@pytest.mark.parametrize('prefix',['','https://viewer.example/open?trace='])
+def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,monkeypatch,prefix):
+    store,status=registered(service)
+    source=Path(status['artifacts']['analysis.json'])
+    card=dict(frame_key='completed-frame',app_name='app',test_scene_name='case',
+        atom_scene_operation='op',local_trace='F:/private/input.sys',
+        target=dict(function_name='Choreographer#doFrame 42',frame_display_name='42',frame_duration_ms=40,root_cause='函数高负载',
+            trace_url='https://files.example/trace.sys',analysis_results=[dict(
+                root_cause='函数高负载',evidence='已保存的本帧证据',status='supported')]),
+        baseline_match=dict(matched=False,not_applicable=True))
+    value=dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status='succeeded',
+        sources=[],report_layout=dict(pages=['overview','frame'],has_baseline=False,metric_kind='jank'),
+        overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=0),
+            core_issues=[],root_cause_distribution=[],application_distribution=[],issue_list=[]),
+        frame_page_overview=dict(target_frame_count=1,comparison_enabled=False),
+        findings=[dict(observation_id='completed-frame',side='target',frame_card=card)])
+    write_result(source,value)
+    from perfsage.vnext.frame_card_report import render_chunks
+    Path(status['artifacts']['report.html']).write_text(''.join(render_chunks(source)),encoding='utf8')
+    publish_job(store,'job',status,attempt=1)
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(json.dumps(prefix),))
+        identity=db.execute("SELECT id FROM artifacts WHERE name='report.html'").fetchone()[0]
+    from perfsage.vnext import external_report,frame_explanation_assets
+    def no_replay(*args,**kwargs):raise AssertionError('final cards must not enter legacy projection')
+    for operation in ('online','download'):
+        if operation=='download':monkeypatch.setattr(external_report,'project_report',no_replay)
+        response=service[1].get('/api/workbench/v1/artifacts/'+identity+'/'+operation)
+        assert response.status_code==200,response.text
+        data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S)[1])
+        assert data['overview']['version_comparison']['target_frame_count']==1
+        assert data['frame']['overview']['target_frame_count']==1
+        assert len(data['frame']['items'])==1
+        shown=data['frame']['items'][0]
+        assert shown['target']['analysis_results'][0]['evidence']=='已保存的本帧证据'
+        if operation=='online' or prefix:
+            assert shown['target']['trace_url']==prefix+'https://files.example/trace.sys'
+            assert shown['local_trace']==''
+    assert not frame_explanation_assets.asset_path(source).exists()

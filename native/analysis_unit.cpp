@@ -6,6 +6,7 @@
 #include "unit_completion.h"
 #include "unit_finding_projection.h"
 #include "unit_business.h"
+#include <mutex>
 #include "unit_optimization_advisor.h"
 #include "unit_investigation.h"
 #include "unit_frame_difference.h"
@@ -120,6 +121,21 @@ void validate_request(const Value& request){
     text(field(request,"attempt"),"attempt");
     const auto kind=text(field(request,"kind"),"kind");
     if(kind!="trace"&&kind!="fence-gap"&&kind!="startup")throw std::invalid_argument("unsupported native unit kind");
+    const auto& final_frames=field(request,"final_frame_results");
+    if(!final_frames.null()&&(!std::holds_alternative<bool>(final_frames.data)||kind!="trace"))
+        throw std::invalid_argument("invalid final frame result request");
+    if(const auto* enabled=std::get_if<bool>(&final_frames.data);enabled&&*enabled)
+        if(field(request,"output_profile").text()!="report")
+            throw std::invalid_argument("final frame results require report output profile");
+    if(!field(request,"completed_frame_results").null()) {
+        const auto* enabled=std::get_if<bool>(&final_frames.data);
+        if(!enabled||!*enabled)throw std::invalid_argument("completed frames require final frame results");
+        array(field(request,"completed_frame_results"),"completed_frame_results");
+    }
+    const auto& cards=field(request,"frame_cards_only");
+    if(!cards.null()&&(!std::holds_alternative<bool>(cards.data)||kind!="trace"||
+            !std::get_if<bool>(&final_frames.data)||!std::get<bool>(final_frames.data)))
+        throw std::invalid_argument("frame card output requires completed Trace results");
     const auto& deferred=field(request,"defer_frame_explanations");
     if(!deferred.null()&&(!std::holds_alternative<bool>(deferred.data)||kind!="trace"))
         throw std::invalid_argument("invalid deferred frame explanation request");
@@ -407,6 +423,73 @@ Value investigation_policy(const Value& config,const std::string& kind){
 }
 }
 
+Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlView& control,bool explanations_ready=false) {
+    auto& analysis=outcome["analysis"];
+    const bool cards_only=analysis.at("frame_card_schema").text()=="frame-card-checkpoint/1";
+    if(!explanations_ready)project_native_frame_explanations(analysis,manifest,control,{},false);
+    Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},{"kind","trace"},
+        {"unit_identity",outcome.at("unit_identity")},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
+        {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
+        {"source_identities",source_identities(manifest)},{"payload",analysis.at("completed_population_summary")}};
+    Value frozen=Object{{"manifest",manifest},{"kind","trace"},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
+        {"output_profile","report"}};
+    auto summary=cards_only?Value(Object{}):summarize_completed_population(Array{receipt},frozen,control);
+    for(const auto* key:{"population_discovery","representative_plan","deep_investigation_plan","hypothesis_validation",
+            "impact_attribution","pattern_impact_attribution","groups","formal_groups","coverage","grouping_coverage",
+            "cross_frame_patterns","history_reviews"})
+        if(!summary.at(key).null())analysis[key]=std::move(summary[key]);
+    if(!cards_only)complete_single_cohort_report(analysis,manifest,control);
+    analysis["schema"]="perfsage-vnext-analysis/1";analysis["frame_result_schema"]="completed-frame-results/1";
+    analysis["unit_count"]=I(1);analysis["units"]=Array{Object{{"unit_identity",outcome.at("unit_identity")},
+        {"analysis_fingerprint",outcome.at("analysis_fingerprint")}}};
+    analysis["source_identities"]=source_identities(manifest);
+    I targets=0,baselines=0;
+    for(const auto& source:manifest.at("sources").items()) {
+        targets+=source.at("side").text()=="target";baselines+=source.at("side").text()=="baseline";
+    }
+    analysis["target_source_count"]=targets;analysis["baseline_source_count"]=baselines;
+    analysis["analysis_mode"]=baselines?"comparison":"single_dataset";
+    analysis["case_comparison_contracts"]=Array{analysis.at("comparison_contract")};
+    for(auto& row:analysis["findings"].items()) {
+        if(const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);done&&*done)continue;
+        if(!cards_only&&row.at("side").text()=="baseline")row["completed_comparison_facts"]=completed_comparison_facts(row);
+        for(const auto& source:manifest.at("sources").items())if(source.at("source_id").text()==row.at("source_id").text())
+            row["completion_source_sha256"]=source.at("sha256");
+        row["completion_analysis_fingerprint"]=outcome.at("analysis_fingerprint");
+        const auto* pending=std::get_if<bool>(&row.at("completed_investigation_pending").data);
+        row["frame_result_complete"]=!(pending&&*pending);
+    }
+    compact_completed_frame_results(analysis,control);
+    if(cards_only) {
+        // Application-selection status is displayed in the report even when
+        // no frame exists. Preserve its factual label, not the inventory.
+        if(const auto* inventory=std::get_if<Object>(&analysis.at("frame_inventory").data))
+        if(const auto found=inventory->find("source_counts");found!=inventory->end())
+        if(const auto* counts=std::get_if<Array>(&found->second.data))
+            for(auto& source:analysis["sources"].items())for(const auto& row:*counts)
+                if(row.at("source_id").text()==source.at("source_id").text()&&!row.at("application_check").null()) {
+                    Object check;
+                    for(const auto* key:{"status","requested_application","analysis_kind"})
+                        if(!row.at("application_check").at(key).null())check.emplace(key,row.at("application_check").at(key));
+                    source["application_check"]=std::move(check);
+                }
+        // Presentation consumes this bounded case once. Checkpointing keeps
+        // only the projected frame-page records, never this analysis envelope.
+        Object page;
+        for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
+                "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
+                "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
+                "frame_results_reused","analysis_pruning"})
+            if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
+        if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
+        analysis=std::move(page);
+    }
+    receipt["payload"]=Object{};receipt["budget_receipt"]=Object{};
+    outcome["receipt"]=std::move(receipt);
+    outcome["continuation"]=Object{{"investigation",Object{{"eligible_observation_ids",Array{}}}}};
+    return outcome;
+}
+
 Value execute_unit(const Value& request,const ControlView& input_control){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
@@ -439,6 +522,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             }
     }
     config["_native_execution"]=Object{{"kind",request.at("kind")},{"continuation",investigation_continuation},
+        {"completed_frame_results",request.at("completed_frame_results")},
         {"continuation_request",request.at("continuation_request")},{"unit_identity",request.at("unit_identity")},
         {"analysis_fingerprint",request.at("analysis_fingerprint")},
         {"preparation_identity",request.at("preparation_identity")}};
@@ -451,17 +535,74 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value budget=request.at("budget_receipt");
     // These are frozen data sections, not a service locator. Every stage owns
     // only its declared computation; no intermediate stage crosses Python.
-    enter("load_sources");
-    auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),config,control);check(control);
+    const auto& window_request=request.at("frame_fact_window_ms");
+    const bool windowed=!window_request.null();
+    if(windowed&&(request.at("kind").text()!="trace"||window_request.integer()!=500))
+        throw std::invalid_argument("frame_fact_window_ms experiment requires Trace mode and 500ms");
+    Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
+    range_input["continuation"]=request.at("continuation");
+    range_input["continuation_request"]=request.at("continuation_request");
+    ScopePlan plan;
+    std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
+    Value load_policy=config;
+    if(windowed) {
+        for(const auto& asset:request.at("input_assets").items())
+            if(asset.at("format").text()!="openharmony_sys"&&asset.at("format").text()!="text_ftrace")
+                throw std::invalid_argument("frame windows require native SYS or text ftrace inputs");
+        load_policy["_frame_catalogue_only"]=I(1);
+    }
+    enter(windowed?"frame_catalogue_scan":"load_sources");
+    auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
+    if(windowed) {
+        memory.mark("frame_catalogue_loaded");
+        enter("frame_catalogue_plan");
+        plan=plan_scopes(sources,range_input,config,control);bind_observation_identities(plan,sources);
+        operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
+        std::vector<ScopeRequest> catalogue_requests;
+        if(std::any_of(manifest.at("sources").items().begin(),manifest.at("sources").items().end(),
+                [](const Value& row){return row.at("side").text()=="baseline";})) {
+            enter("frame_catalogue_matching");
+            Value discovery_budget=budget;
+            EvidenceSet discovery_evidence;discovery_evidence.scopes.resize(plan.scopes.size());
+            auto discovery_comparisons=operation_analysis::plan_comparisons(sources,plan,discovery_evidence,
+                range_input,config,discovery_budget,control,&catalogue_matches);
+            catalogue_requests=std::move(discovery_comparisons.evidence_requests);
+        }
+        std::map<std::size_t,std::vector<std::pair<I,I>>> windows;
+        constexpr I margin=500000000;
+        for(std::size_t index=0;index<plan.scopes.size();++index) {
+            const auto& scope=plan.scopes[index];
+            // Each side's own anomalies require investigation independently
+            // of correspondence. Matched normal baselines are added below.
+            if(scope.end_ns>scope.start_ns)
+                windows[scope.source_index].emplace_back(std::max(I(0),scope.start_ns-margin),
+                    scope.end_ns>(std::numeric_limits<I>::max)()-margin?(std::numeric_limits<I>::max)():scope.end_ns+margin);
+        }
+        for(const auto& request:catalogue_requests)for(const auto& range:request.ranges)if(range.end_ns>range.start_ns)
+            windows[request.source_index].emplace_back(std::max(I(0),range.start_ns-margin),
+                range.end_ns>(std::numeric_limits<I>::max)()-margin?(std::numeric_limits<I>::max)():range.end_ns+margin);
+        load_policy=config;load_policy["_frame_fact_ranges"]=Object{};
+        for(std::size_t index=0;index<sources.entries.size();++index) {
+            auto& ranges=windows[index];std::sort(ranges.begin(),ranges.end());
+            std::vector<std::pair<I,I>> merged;
+            for(const auto& range:ranges) {
+                if(!merged.empty()&&range.first<=merged.back().second)merged.back().second=std::max(merged.back().second,range.second);
+                else merged.push_back(range);
+            }
+            Array saved;for(const auto& range:merged)saved.emplace_back(Array{range.first,range.second});
+            load_policy["_frame_fact_ranges"][sources.entries[index].descriptor.at("source_id").text()]=std::move(saved);
+        }
+        sources=SourceSet();memory.mark("frame_catalogue_released");
+        enter("window_fact_load");
+        sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
+    }
     memory.mark("trace_loaded");
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
     if(sources.entries.size()!=source_rows.size())throw std::runtime_error("native source set omitted an input");
     for(std::size_t i=0;i<sources.entries.size();++i)
         if(field(sources.entries.at(i).descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
             throw std::runtime_error("native source result order/identity mismatch");
-    Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
-    range_input["continuation"]=request.at("continuation");
-    range_input["continuation_request"]=request.at("continuation_request");
+
     if(!planning_mode.null()) {
         // Coarse acquisition pass: summarize only this leased batch, retain
         // its durable fact assets and release all Store ownership on return.
@@ -505,7 +646,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 {"planning_mode",planning_mode}}}};
     }
     enter("plan_scopes");
-    auto plan=plan_scopes(sources,range_input,config,control);check(control);
+    if(!windowed)plan=plan_scopes(sources,range_input,config,control);
+    check(control);
     memory.mark("frames_and_scopes_planned");
     enter("bind_observation_identities");
     bind_observation_identities(plan,sources);
@@ -529,7 +671,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     memory.mark("initial_queries_measured");
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     enter("plan_comparisons");
-    auto comparisons=plan_comparisons(sources,plan,evidence,range_input,config,budget,control);check(control);
+    auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
+        windowed?&catalogue_matches:nullptr);check(control);
     // Fixed identity field is covered by the producer's prepaid audit header.
     const bool independent_windows=request.at("kind").text()=="fence-gap";
     if(!independent_windows)if(auto* audit=std::get_if<Object>(&comparisons.contract["frame_matching"]["matching_audit"].data)) {
@@ -542,6 +685,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     enter("comparison_evidence");
     auto initial_requests=materialize_requests(comparisons.evidence_requests,*queries,evidence,control);
     operation_analysis::complete_frame_comparisons(comparisons,evidence,control);
+    if(request.at("frame_cards_only").null()||!std::get<bool>(request.at("frame_cards_only").data)) {
     enter("comparison_measurements");
     // Bind to the frozen original configuration and actual loaded artifact.
     // No caller-provided allowance or previously saved JSON grants basic work.
@@ -552,6 +696,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         {"implementation_revision",request.at("implementation").at("artifact_sha256")}};
     operation_analysis::measure_comparison_population(sources,plan,evidence,comparisons,*queries,
         comparison_selection,measurement_binding,budget,control);
+    }
     check(control);
     auto rounds=I(3);
     memory.mark("comparison_measured");
@@ -568,7 +713,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // facts of these roots. Replaying root investigation would consume the
     // same dependency-node budget again and could degrade an earlier verdict.
     enter("investigation_policy");
-    const auto root_policy=investigation_policy(config,request.at("kind").text());
+    auto root_policy=investigation_policy(config,request.at("kind").text());
+    if(const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);cards&&*cards) {
+        bool enabled=false;
+        if(const auto* model=std::get_if<Object>(&root_policy.at("_model_candidate_policy").data))
+            if(const auto found=model->find("enabled");found!=model->end())
+                if(const auto* flag=std::get_if<bool>(&found->second.data))enabled=*flag;
+        root_policy["_native_execution"]["model_candidates_requested"]=enabled;
+    }
     enter("investigate_scopes");
     auto investigation=investigate_scopes(sources,plan,evidence,comparisons,*queries,root_policy,budget,control);
     check(control);
@@ -584,6 +736,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     for(const auto& binding:comparisons.operation_bindings.items())
         operation_bindings.emplace(binding.at("observation_id").json(),&binding);
     for(auto& finding:investigation.findings.items()) {
+        if(const auto* done=std::get_if<bool>(&finding.at("frame_result_complete").data);done&&*done)continue;
         const auto binding=operation_bindings.find(finding.at("observation_id").json());
         if(binding==operation_bindings.end())continue;
         const auto& scope=binding->second->at("scope");
@@ -600,11 +753,25 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         }
     }
     const auto investigate_new=[&](const std::vector<ScopeRequest>& requests){
-        if(requests.empty())return;
+        std::vector<ScopeRequest> pending;
+        for(const auto& request:requests) {
+            const bool completed=request.ranges.size()==1&&std::any_of(
+                investigation.findings.items().begin(),investigation.findings.items().end(),[&](const Value& row){
+                    const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);
+                    return done&&*done&&row.at("observation_id").text()==request.identity.at("observation_id").text()&&
+                        row.at("scope_identity").at("source_index").integer(-1)==I(request.source_index)&&
+                        row.at("thread_id").integer(-1)==request.tid&&
+                        row.at("start_ns").integer(-1)==request.ranges[0].start_ns&&
+                        row.at("end_ns").integer(-1)==request.ranges[0].end_ns;
+                });
+            if(!completed)pending.push_back(request);
+        }
+        if(pending.empty())return;
         enter("investigate_requested_scopes");
         auto additional=investigate_requested_scopes(sources,plan,evidence,comparisons,*queries,
-            root_policy,budget,requests,control);check(control);
-        merge_investigation(investigation,std::move(additional),requests);
+            root_policy,budget,pending,control);check(control);
+        enter("merge_requested_scopes");
+        merge_investigation(investigation,std::move(additional),pending);
         refresh_fence_window_contributions(investigation,plan);
     };
     investigate_new(initial_requests);
@@ -667,6 +834,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
         population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     }
+    // All trace query consumers have completed. Keep additional request identities
+    // for result partitioning, without retaining their measured column owners.
+    if(request.at("kind").text()=="trace") {
+        queries.reset();
+        for(auto& measured:evidence.scopes)measured.reset();
+        for(auto& additional:evidence.additional)additional.evidence.reset();
+        memory.mark("trace_queries_released");
+    }
     // Startup has no later RS queries. ScopeEvidence owns its measured columns;
     // release query indexes/caches before constructing the result/receipt copies.
     if(request.at("kind").text()=="startup") {
@@ -676,6 +851,26 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     enter("result_projection");
     memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
+    if(windowed) {
+        std::map<std::tuple<std::string,std::string,std::string>,I> counts;
+        std::set<std::string> counted;
+        for(const auto& scope:plan.scopes) {
+            const auto& metric=scope.observation.at("metric");
+            if(metric.at("metric_kind").text()!="jank")continue;
+            const auto observation=scope.observation.at("observation_id").text();
+            if(!counted.insert(observation).second)continue;
+            const auto& source=sources.entries.at(scope.source_index).descriptor;
+            auto application=metric.at("scope").at("application").text();
+            if(application.empty())application=scope.observation.at("scope").at("application").text();
+            counts[{source.at("source_id").text(),source.at("side").text(),application}]+=metric.at("count").integer(1);
+        }
+        Array summary;for(const auto& row:counts)summary.emplace_back(Object{
+            {"source_id",std::get<0>(row.first)},{"side",std::get<1>(row.first)},
+            {"application",std::get<2>(row.first)},{"count",row.second}});
+        analysis["frame_count_summary"]=std::move(summary);
+    }
+    if(const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);cards&&*cards)
+        analysis["frame_card_schema"]="frame-card-checkpoint/1";
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
@@ -818,12 +1013,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         &completed_optional_reservation,
         analysis,population.receipt,control);
     if(trace_mode) {
-        // End every borrowed work view before releasing its query-column owners.
-        // Request identities/diagnostics survive for final receipt counters.
-        queries.reset();
-        for(auto& measured:evidence.scopes)measured.reset();
-        for(auto& additional:evidence.additional)additional.evidence.reset();
-        memory.mark("trace_queries_released");
         // Every remaining raw-fact consumer has
         // finished. Final business/explanation projections use owned Values;
         // retain descriptors and recovery assets, but not complete Trace stores.
@@ -851,6 +1040,36 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         // The final explanation projection owns the optimization portfolio.
     }
     text(field(analysis,"status"),"analysis.status");
+    const auto* completed_mode=std::get_if<bool>(&request.at("final_frame_results").data);
+    if(trace_mode&&request.at("output_profile").text()=="report"&&completed_mode&&*completed_mode) {
+        if(analysis.at("frame_card_schema").null()) {
+            analysis["completed_population_summary"]=population.receipt;
+            analysis["completed_population_summary"]["model_population"]=model_population(analysis.at("sources"),analysis.at("metrics"));
+            if(!object(investigation.model_candidates,"model candidate facts").empty())
+                analysis["completed_population_summary"]["candidate_facts"]=investigation.model_candidates;
+        }
+        for(auto& row:analysis["findings"].items()) {
+            if(const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);done&&*done)continue;
+            row["completed_evidence_checks"]=Array{};
+            for(const auto& check:investigation.explanation_receipts.items())
+                if(check.at("observation_id").text()==row.at("observation_id").text())row["completed_evidence_checks"].push(check);
+            bool pending=false;
+            for(const auto& id:investigation.continuation.at("eligible_observation_ids").items())pending=pending||id.text()==row.at("observation_id").text();
+            row["completed_investigation_pending"]=pending;
+        }
+    }
+    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
+    if(const auto* direct=std::get_if<bool>(&request.at("final_frame_results").data);direct&&*direct&&!(defer_final&&*defer_final)) {
+        if(!trace_mode)throw std::invalid_argument("final frame results require a Trace unit");
+        enter("complete_frame_results");
+        analysis["frame_results_reused"]=investigation.diagnostics.at("completed_frames_reused");
+        Value result=Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
+            {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")},
+            {"analysis",std::move(analysis)}};
+        result=finalize_owned_frames(std::move(result),manifest,control,true);
+        memory.mark("frame_results_finalized");return result;
+    }
+
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
         {"analysis_unit_identity",analysis_owner.null()?request.at("unit_identity"):analysis_owner},
@@ -1067,6 +1286,10 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                 else if(action=="prepare")publish(external_tools::prepare(borrowed->value));
                 else if(action=="materialize")publish(external_tools::materialize(borrowed->value,request.at("reservation")));
                 else if(action=="io_plan")publish(external_tools::io_plan(borrowed->value));
+                else if(action=="finalize_frames") {
+                    auto current=std::move(borrowed->value);borrowed->value=Value{};
+                    publish(finalize_owned_frames(std::move(current),request.at("manifest"),control));
+                }
                 else if(action=="apply") {
                     auto current=std::move(borrowed->value);borrowed->value=Value{};
                     borrowed->value=external_tools::apply(std::move(current),request.at("plan"),request.at("replies"));

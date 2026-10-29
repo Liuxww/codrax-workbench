@@ -317,8 +317,8 @@ def test_continuation_reads_same_summary_before_frontier_selection(tmp_path,monk
     assert detail(json.loads((run/'analysis.json').read_text(encoding='utf8')))==detail(result)
 
 
-def test_real_frontier_continuation_keeps_frozen_history_after_archive_deletion(tmp_path,monkeypatch):
-    from perfsage.vnext.engine import continue_investigation
+def test_incomplete_frames_resume_with_frozen_history_after_archive_deletion(tmp_path):
+    from perfsage.vnext.engine import analyze_run
     cfg=history_config(tmp_path)
     cfg['budgets']['max_investigation_nodes']=1
     cfg['thresholds']['sleep_wakeup_min_duration_us']=0
@@ -339,24 +339,18 @@ h01.app-100 (100) [000] .... 1.100000000: sched_switch: prev_comm=h01.app prev_p
     _,first=execute(workspace,task)
     run=workspace/'e'/task['run_id'];order=json.loads((run/'native-unit-order.json').read_text(encoding='utf8'))
     eligible=[item for row in order['receipts'] for item in row.get('continuation_observation_ids',[])]
-    assert eligible, 'Raw synthetic wakeup chain must produce a real native frontier'
+    assert not eligible, 'Completed-result delivery does not export legacy continuation graphs'
+    assert all(row['schema']=='completed-frame-result-reference/1' for row in order['receipts'])
     snapshot=(run/'native-history-input.json').read_bytes();population=detail(first)
     for ref in cfg['history_result_refs'].values():
         if ref:Path(ref['path']).unlink()
-    calls=[];native_reduce=native_unit.reduce
-    def watch(request,**kwargs):calls.append(copy.deepcopy(request));return native_reduce(request,**kwargs)
-    monkeypatch.setattr(native_unit,'reduce',watch)
-    continued=continue_investigation(run,additional_nodes=4,observation_ids=eligible)
-    assert len(calls)==1 and calls[0]['frozen_input']['history_summary_input']['snapshot_identity']==population['snapshot_identity']
+    continued=analyze_run(run,workers=1,resume=True)
     assert detail(continued)==population
-    assert continued['analysis_generation']==2
     assert (run/'native-history-input.json').read_bytes()==snapshot
     saved=json.loads((run/'analysis.json').read_text(encoding='utf8'))
-    assert detail(saved)==population and saved['analysis_generation']==2
+    assert detail(saved)==population
     assert len(saved['findings'])==len(first['findings'])
     assert Path(run/'codrax-report.html').is_file()
-    assert continued['continuations'][-1]['observations']
-    assert [(row['prior_nodes'],row['current_nodes'],row['remaining_frontier']) for row in continued['continuations'][-1]['observations']]==[(1,3,0)]
 
 
 @pytest.mark.parametrize('error',[
@@ -395,6 +389,7 @@ def test_real_version_ab_derived_publish_uses_one_frozen_population(tmp_path):
         selected=[s for s in sources if s['selection_id'].endswith(group)]
         request=execution._request(dict(manifest,run_id='part-'+group,sources=selected),
             'unit-'+group,'fp-'+group,native_unit.implementation_identity())
+        request.update(output_profile='report',final_frame_results=True)
         assert 'history_summary_input' not in request['manifest']
         jobs.append(dict(batch=dict(sources=selected),request=request))
     refs=execution._execute_jobs(work,jobs,cfg,2,nullcontext,lambda:False,resume=False)

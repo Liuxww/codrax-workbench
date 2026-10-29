@@ -564,6 +564,18 @@ void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& 
 }
 std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                                   bool common = false) {
+  if(!f(finding,"completed_comparison_facts").null()) {
+    const auto& saved=f(finding,"completed_comparison_facts");
+    if(text(saved,"schema")!="completed-comparison-facts/1")
+      throw std::invalid_argument("invalid completed comparison facts");
+    std::vector<Candidate> restored;
+    for(const auto& row:rows(f(saved,"rows"))) {
+      Candidate candidate;candidate.id=text(row,"id");candidate.impact=integer(row,"impact_ns");
+      if(candidate.id.empty()||candidate.impact<0)throw std::invalid_argument("invalid completed comparison measurement");
+      restored.push_back(std::move(candidate));
+    }
+    return restored;
+  }
   const auto kind = platform(finding);
   if (kind.empty() && !common)
     return {};
@@ -3623,7 +3635,16 @@ void project_blocking_evidence(Value& causes,Value& finding,const ControlView& c
   for(std::size_t i=0;i<causes.items().size();++i)bind(causes.items()[i],I(i+2));
   finding["dependency_supply_evidence"]=std::move(sources);
 }
+Value completed_comparison_facts(const Value& finding) {
+  A measured;
+  // A matched reference contributes only its measured mechanism impact to
+  // the target's evidence text. It needs neither markers nor work trees.
+  for(const auto& selected:candidates(finding))
+    measured.emplace_back(O{{"id",selected.id},{"impact_ns",selected.impact}});
+  return O{{"schema","completed-comparison-facts/1"},{"rows",std::move(measured)}};
+}
 bool frame_explanation_target(const Value &finding) {
+  if(truth(f(finding,"frame_result_complete")))return false;
   if(text(finding,"analysis_depth")=="window")return false;
   if(text(finding,"side")!="target")return false;
   const auto kind=text(finding,"metric_kind"),purpose=text(finding,"analysis_purpose");
