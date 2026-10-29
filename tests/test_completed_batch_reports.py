@@ -33,7 +33,8 @@ def case(tmp_path,name):
 
 
 @pytest.mark.parametrize('history',[False,True])
-def test_native_batch_final_results_preserve_roots_and_statistics(tmp_path,history):
+@pytest.mark.parametrize('workers',[1,4])
+def test_native_batch_final_results_preserve_roots_and_statistics(tmp_path,history,workers):
     requests=[case(tmp_path/name,name) for name in ('first','second')]
     manifest=copy.deepcopy(requests[0]['manifest'])
     manifest['sources']=[source for request in requests for source in request['manifest']['sources']]
@@ -54,7 +55,7 @@ def test_native_batch_final_results_preserve_roots_and_statistics(tmp_path,histo
     else:historical=None
     expected=native_unit.reduce(dict(schema='native-analysis-unit-reduce/1',receipts=legacy,frozen_input=frozen))
     actual=_compose_completed(manifest,finished,'batch-fingerprint',requests[0]['implementation'],
-        cancelled=lambda:False)
+        cancelled=lambda:False,workers=workers)
     try:
         rows=list(actual['findings'])
         from perfsage.vnext.native_result_projection import trace_result

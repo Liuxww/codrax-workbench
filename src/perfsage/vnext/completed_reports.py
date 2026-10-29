@@ -13,8 +13,11 @@ from .execution_control import check_cancelled
 
 class CompletedReportSource:
     """Bounded connection cache; each native read owns at most one case."""
-    def __init__(self,references,cancelled):
+    def __init__(self,references,cancelled,*,max_connections=8):
+        if type(max_connections) is not int or max_connections<1:
+            raise ValueError('completed reader connection limit must be a positive integer')
         self.references=references;self.cancelled=cancelled
+        self.max_connections=max_connections
         self.connections=OrderedDict();self.lock=RLock()
 
     def __enter__(self):return self
@@ -70,7 +73,7 @@ class CompletedReportSource:
                 db=sqlite3.connect(uri+options,uri=True,check_same_thread=False)
                 db.execute('BEGIN')
             self.connections[path]=db
-            while len(self.connections)>8:self.connections.popitem(last=False)[1].close()
+            while len(self.connections)>self.max_connections:self.connections.popitem(last=False)[1].close()
             identity=ref['request_identity']
             unit=db.execute('SELECT data,digest FROM completed_unit WHERE identity=?',(identity,)).fetchone()
             if unit is None:raise NativeUnitRejected('completed case report header is not committed: '+ref['unit_identity'])

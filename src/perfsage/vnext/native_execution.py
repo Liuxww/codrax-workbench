@@ -487,7 +487,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,frame_card_schema=SCHEMA,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=compose_frame_report(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded)
+                       cancelled=lambda: (check() or False), excluded=excluded,workers=context.workers)
         try:
             result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
             result['stage_metrics']=stage_metrics
@@ -514,7 +514,7 @@ def publish_receipts(context,receipts,batch_count,*,load_history,publish,exclude
     if any(row.get('schema')!='completed-frame-result-reference/1' for row in references):
         raise native_unit.NativeUnitRejected('batch publication requires completed frame results; legacy unit checkpoints must be recomputed')
     result=compose_frame_report(context.manifest,references,context.analysis_fingerprint,implementation,
-        cancelled=lambda:cancellation_requested(context.run),excluded=excluded)
+        cancelled=lambda:cancellation_requested(context.run),excluded=excluded,workers=context.workers)
 
     try:
         result['elapsed_ms']=round((perf_counter()-context.started)*1000,3)

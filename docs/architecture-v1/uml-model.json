@@ -2231,7 +2231,7 @@
       "members": [
         "read(case, fields): verify committed unit/header/source identity",
         "iter_records(case): stream one checksum-verified frame-page row in original order",
-        "maximum eight pinned read-only connections; close on success/cancellation/error",
+        "bounded read-only connection cache (default eight); each publication worker owns one cached connection; close after worker drain",
         "no native result reader callback, Trace parsing or causal decisions"
       ]
     },
@@ -2249,7 +2249,8 @@
       "kind": "python",
       "implementation": "src/perfsage/vnext/frame_card_report.py",
       "members": [
-        "compose: count final cards using existing overview projection",
+        "compose(workers): bounded case verification/projection within the allocated lease; preserve input and error order",
+        "worker-local SQLite caches; at most workers pending summaries; ordered overview projection and atomic publication",
         "use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots",
         "stream final cards into indexed analysis.json, then existing HTML renderer",
         "no global native report reduction, population regrouping, history consumption or temporary result JSON"

@@ -1,5 +1,9 @@
 """Publish final frame cards and counters without an analysis-result reducer."""
 from collections import Counter,defaultdict
+from collections import deque
+from concurrent.futures import Future,ThreadPoolExecutor,wait
+from contextlib import contextmanager
+from threading import Event,Lock,local
 from .frame_card_records import SCHEMA
 from .completed_reports import CompletedReportSource
 from .external_rows import JsonRows
@@ -68,8 +72,79 @@ def _issue_list(records,total):
     return sorted(merge_named_issues(entries),key=lambda row:(-row['affected_frames'],row['root_cause']))
 
 
-def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=()):
+def _project_case(source,index):
     from .external_report import _frame_summary
+    meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary'])
+    if meta.get('frame_card_schema')!=SCHEMA:
+        raise NativeUnitRejected('committed case does not contain final frame-page records')
+    rows=[]
+    for row in source.iter_records(index,summary=True):
+        page=row.get('frame_card')
+        if page:
+            summary=_frame_summary(page)
+            summary['baseline_match']={'matched':bool((page.get('baseline_match') or {}).get('matched'))}
+            summary['target']['analysis_results']=[{key:cause[key] for key in
+                ('root_cause','root_cause_id','mechanism','status','evidence','rank','source',
+                 'impact_duration_ns','impact_ms','impact_kind') if key in cause}
+                for cause in (page.get('target') or {}).get('analysis_results') or []]
+            row=dict(row,frame_card=summary)
+        rows.append(row)
+    return meta,rows
+
+
+@contextmanager
+def _case_projections(source,references,workers,cancelled,validate):
+    """Bound read/verification overlap; one SQLite cache per worker, ordered output."""
+    from .execution_control import check_cancelled
+    if type(workers) is not int or workers<1:raise ValueError('publication workers must be a positive integer')
+    width=min(workers,len(references))
+    if width<2:
+        def serial():
+            for index,ref in enumerate(references):
+                check_cancelled(cancelled);validate(ref)
+                yield _project_case(source,index)
+        yield serial()
+        return
+    stop=Event();owned=[];guard=Lock();state=local()
+    def stopped():return stop.is_set() or cancelled()
+    def read(index):
+        check_cancelled(stopped)
+        if not hasattr(state,'source'):
+            state.source=CompletedReportSource(references,stopped,max_connections=1)
+            with guard:owned.append(state.source)
+        return _project_case(state.source,index)
+    pool=ThreadPoolExecutor(max_workers=width,thread_name_prefix='frame-publication')
+    pending=deque();cursor=0
+    def submit():
+        nonlocal cursor
+        ref=references[cursor]
+        try:
+            check_cancelled(cancelled);validate(ref)
+            future=pool.submit(read,cursor)
+        except Exception as error:
+            # Later validation must not outrank an earlier corrupt case.
+            future=Future();future.set_exception(error)
+        pending.append(future);cursor+=1
+    def ordered():
+        for _ in range(width):submit()
+        while pending:
+            check_cancelled(cancelled)
+            future=pending.popleft()
+            while not future.done():
+                check_cancelled(cancelled)
+                wait([future],timeout=.1)
+            yield future.result()
+            if cursor<len(references):submit()
+    iterator=ordered()
+    try:yield iterator
+    finally:
+        stop.set();iterator.close()
+        for future in pending:future.cancel()
+        pool.shutdown(wait=True)
+        for reader in owned:reader.__exit__(None,None,None)
+
+
+def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1):
     from .problem_overview import aggregate
     from .legacy_report_adapter import _assemble_report
     from .report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
@@ -78,12 +153,11 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
     source=CompletedReportSource(references,cancelled)
     records=CardRecords(source)
     try:
-        with PhaseProgress('frame_card_publication',heartbeat_seconds=None,run_id=manifest['run_id'],units=len(references)):
+        with PhaseProgress('frame_card_publication',heartbeat_seconds=None,run_id=manifest['run_id'],units=len(references),workers=workers):
             expected={row['source_id']:row for row in manifest.get('sources',[])}
             owned=set();claimed=set();units=set();sources=[];summaries=[];by_id={};counts=Counter();states=[]
             applications=defaultdict(lambda:[0,0])
-            for index,ref in enumerate(references):
-                check_cancelled(cancelled)
+            def validate(ref):
                 if ref.get('frame_card_schema')!=SCHEMA:raise NativeUnitRejected('report requires final frame-page checkpoints')
                 if ref.get('implementation')!=implementation:raise NativeUnitRejected('frame-page kernel identity changed')
                 if ref['unit_identity'] in units:raise NativeUnitRejected('duplicate frame-page unit identity')
@@ -94,34 +168,25 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     original=expected.get(item['source_id'])
                     if original is None or item.get('sha256')!=original.get('sha256'):
                         raise NativeUnitRejected('frame-page source differs from frozen inputs')
-                meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary'])
-                if meta.get('frame_card_schema')!=SCHEMA:
-                    raise NativeUnitRejected('committed case does not contain final frame-page records')
-                states.append(meta['status'])
-                for item in meta.get('sources',[]):
-                    if item['source_id'] not in owned:sources.append(item);owned.add(item['source_id'])
-                census=meta.get('frame_count_summary')
-                if census is not None:
-                    for item in census:
-                        counts[item['side']]+=item['count']
-                        applications[item['application']][0 if item['side']=='target' else 1]+=item['count']
-                for row in source.iter_records(index,summary=True):
-                    if row.get('metric_kind')=='jank' and census is None:
-                        counts[row.get('side')]+=row.get('count',1)
-                        card=row.get('frame_card') or {}
-                        name=card.get('app_name') or (row.get('scope') or {}).get('application') or ''
-                        applications[name][0 if row['side']=='target' else 1]+=row.get('count',1)
-                    page=row.get('frame_card')
-                    if page:
-                        summary=_frame_summary(page)
-                        summary['baseline_match']={'matched':bool((page.get('baseline_match') or {}).get('matched'))}
-                        summary['target']['analysis_results']=[{key:cause[key] for key in
-                            ('root_cause','root_cause_id','mechanism','status','evidence','rank','source',
-                             'impact_duration_ns','impact_ms','impact_kind') if key in cause}
-                            for cause in (page.get('target') or {}).get('analysis_results') or []]
-                        row=dict(row,frame_card=summary)
-                    by_id[row['observation_id']]=row
-                    if row.get('side')=='target' and page:summaries.append(summary)
+            with _case_projections(source,references,workers,cancelled,validate) as projections:
+                for meta,rows in projections:
+                    states.append(meta['status'])
+                    for item in meta.get('sources',[]):
+                        if item['source_id'] not in owned:sources.append(item);owned.add(item['source_id'])
+                    census=meta.get('frame_count_summary')
+                    if census is not None:
+                        for item in census:
+                            counts[item['side']]+=item['count']
+                            applications[item['application']][0 if item['side']=='target' else 1]+=item['count']
+                    for row in rows:
+                        if row.get('metric_kind')=='jank' and census is None:
+                            counts[row.get('side')]+=row.get('count',1)
+                            card=row.get('frame_card') or {}
+                            name=card.get('app_name') or (row.get('scope') or {}).get('application') or ''
+                            applications[name][0 if row['side']=='target' else 1]+=row.get('count',1)
+                        page=row.get('frame_card')
+                        by_id[row['observation_id']]=row
+                        if row.get('side')=='target' and page:summaries.append(page)
             for item in excluded:
                 original=expected.get(item.get('source_id')) or item
                 if original.get('source_id') not in owned:sources.append(dict(original,**item));owned.add(original.get('source_id'))
