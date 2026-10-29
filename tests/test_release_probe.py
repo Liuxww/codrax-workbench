@@ -6,6 +6,29 @@ from pathlib import Path
 from release_probe import probe_owned_tools,tool_request
 
 
+@pytest.mark.parametrize('fault',[None,'coverage','source','complete','duration','baseline','matching','root','count'])
+def test_final_card_acceptance_rejects_missing_or_incorrect_business_results(fault):
+    from release_probe_service import verify_trace_result
+    from perfsage.vnext.frame_card_records import SCHEMA
+    card=dict(target=dict(frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='actual running')]),
+              baseline=dict(frame_duration_ms=60.0),baseline_match=dict(matched=True))
+    row=dict(side='target',frame_result_complete=True,frame_card=card)
+    data=dict(frame_card_schema=SCHEMA,coverage=dict(invalid_traces=0),
+              sources=[dict(side=side,status='observed') for side in ('target','baseline')],
+              findings=[row],overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=1)))
+    if fault=='coverage':data['coverage']['invalid_traces']=1
+    elif fault=='source':data['sources'][0]['status']='failed'
+    elif fault=='complete':row['frame_result_complete']=False
+    elif fault=='duration':card['target']['frame_duration_ms']=89.0
+    elif fault=='baseline':card['baseline']['frame_duration_ms']=61.0
+    elif fault=='matching':card['baseline_match']['matched']=False
+    elif fault=='root':card['target']['analysis_results']=[]
+    elif fault=='count':data['overview']['version_comparison']['baseline_frame_count']=0
+    if fault is None:verify_trace_result(data,1,1)
+    else:
+        with pytest.raises(AssertionError):verify_trace_result(data,1,1)
+
+
 def test_synthetic_loopback_probe_ignores_shell_proxy_and_restores_environment(monkeypatch):
     import os
     from release_probe import ACCEPTANCE_TRACE

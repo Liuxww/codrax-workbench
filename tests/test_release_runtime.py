@@ -94,6 +94,40 @@ def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_pa
     assert trace.read_bytes()==b'private input'
 
 
+@pytest.mark.parametrize('compile_failure',[False,True])
+def test_master_overlay_retires_every_deleted_runtime_file_and_preserves_installation(tmp_path,compile_failure):
+    project,venv,workspace,unit=installation(tmp_path)
+    root=Path(__file__).resolve().parents[1]
+    paths=json.loads((root/'tests/fixtures/deployment/master_cleanup_removed_runtime.json').read_text('utf8'))['paths']
+    for name in paths:
+        path=project/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(('old '+name).encode())
+    (project/'deploy/workbench-linux/retired-source.json').write_bytes(
+        (root/'deploy/workbench-linux/retired-source.json').read_bytes())
+    trace=workspace/'private.sys';trace.write_bytes(b'private trace')
+    config=project/'runtime/config/model.env';config.write_bytes(b'PRIVATE_SETTING=preserve\n')
+    original=unit.read_bytes();calls=[];run=commands(calls);stage=project/'runtime/build/master-overlay'
+    def inspect(args,env):
+        if 'perfsage.vnext.build_native' in list(map(str,args)):
+            candidate=Path(env['PYTHONPATH']).parent
+            assert all(not (candidate/name).exists() for name in paths)
+            assert all((stage/'retired-source'/name).read_bytes()==('old '+name).encode() for name in paths
+                       if (stage/'retired-source'/name).exists())
+            if compile_failure:raise RuntimeError('controlled compiler failure')
+        run(args,env)
+    if compile_failure:
+        with pytest.raises(RuntimeError,match='compiler failure'):
+            update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
+                           check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        assert ['systemctl','stop','perfsage'] not in calls
+        assert unit.read_bytes()==original
+    else:
+        update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
+                       check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    assert all((project/name).read_bytes()==('old '+name).encode() for name in paths)
+    assert trace.read_bytes()==b'private trace'
+    assert config.read_bytes()==b'PRIVATE_SETTING=preserve\n'
+
+
 def test_release_manifest_protects_pinned_native_environment(tmp_path):
     project,venv,workspace,unit=installation(tmp_path)
     stage=project/'runtime/build/v1';stage.mkdir(parents=True);(stage/'tmp').mkdir()

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 
 SERVICE_SCENARIOS=('single_trace','multiple_traces','trace_comparison','marker_analysis','fence_window',
-                   'startup_window','startup_discovery','version_target','version_comparison')
+                   'startup_window','startup_discovery','version_target','version_comparison','sys_trace_comparison')
 
 
 def baseline_trace(raw):
@@ -21,14 +21,25 @@ def baseline_trace(raw):
 
 
 def verify_trace_result(analysis,targets,baselines):
-    assert analysis['findings'] and analysis['metrics']
-    assert analysis['coverage']['analyzed']==targets+baselines,analysis['coverage']
-    assert analysis['target_source_count']==targets
-    assert analysis['baseline_source_count']==baselines
+    from perfsage.vnext.frame_card_records import SCHEMA
+    assert analysis['frame_card_schema']==SCHEMA
+    assert analysis['findings']
+    assert analysis['coverage']['invalid_traces']==0,analysis['coverage']
+    assert all(source['status']=='observed' and not source.get('error') for source in analysis['sources'])
+    assert sum(source['side']=='target' for source in analysis['sources'])==targets
+    assert sum(source['side']=='baseline' for source in analysis['sources'])==baselines
     assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if baselines else {'target'})
-    metrics=[row for row in analysis['metrics'] if row['metric_definition_id']=='frame_duration']
-    assert sorted((row['side'],row['duration_ns']) for row in metrics)==sorted(
-        [('target',90000000)]*targets+[('baseline',60000000)]*baselines)
+    rows=analysis['findings']
+    assert all(row['frame_result_complete'] for row in rows)
+    assert len(rows)==targets
+    assert all(row['side']=='target' and row['frame_card']['target']['frame_duration_ms']==90.0 for row in rows)
+    counts=analysis['overview']['version_comparison']
+    assert counts['target_frame_count']==targets and counts['baseline_frame_count']==baselines
+    for row in rows:
+        card=row['frame_card'];results=card['target']['analysis_results']
+        assert results and results[0]['status']=='supported' and results[0]['evidence']
+        if row['side']=='target' and baselines:
+            assert card['baseline_match']['matched'] and card['baseline']['frame_duration_ms']==60.0
 
 
 def startup_discovery_trace():
@@ -187,7 +198,26 @@ class ServiceProbe:
         from perfsage.workbench.artifacts import artifact_response
         request=dict(request_key=name,dataset_ids=[data['id'] for data in datasets],profile_id='probe',kind=kind)
         request.update(options)
-        ack=self.post('/jobs',request);saved=self.execute(ack['id'])
+        ack=self.post('/jobs',request)
+        from perfsage import native_unit
+        observed=[];native_formats=set()
+        def observe(execute):
+            def call(request,*args,**kwargs):
+                if (request.get('kind')=='trace' and not request.get('planning_mode') and
+                    (request['manifest']['config'].get('jank_detection') or {}).get('mode') in
+                        ('frame_duration','jank_event_sync')):
+                    assert request.get('frame_fact_window_ms')==500, 'native request did not enable 500ms frame windows'
+                    observed.append(request['unit_identity'])
+                    native_formats.update(asset['format'] for asset in request['input_assets'])
+                return execute(request,*args,**kwargs)
+            return call
+        # Observe the real boundary; never replace native computation/results.
+        with patch.object(native_unit,'execute',observe(native_unit.execute)),\
+             patch.object(native_unit,'execute_owned',observe(native_unit.execute_owned)):
+            saved=self.execute(ack['id'])
+        if kind=='trace' and options.get('mode','frame_duration') in ('frame_duration','jank_event_sync'):
+            assert observed, 'acceptance did not execute a native frame-window unit'
+            print('Acceptance facts: '+name+' native_window_margin_ms=500 units='+str(len(set(observed))),flush=True)
         with self.store.db() as db:
             job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(ack['id'],)).fetchone())
             artifact=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(ack['id'],)).fetchone())
@@ -195,7 +225,10 @@ class ServiceProbe:
         assert response.status_code==200 and b'<html' in response.body.lower()
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
         payload=Path(result['artifacts']['analysis.json' if kind=='trace' else 'result.json'])
-        return json.loads(payload.read_text(encoding='utf8')),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
+        from perfsage.vnext.result_store import read_result
+        return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
+            native_window_units=len(set(observed)),frame_fact_window_ms=500 if observed else None,
+            native_formats=sorted(native_formats),
             report=artifact['path'],result=str(payload))
 
     def version(self,name,side):
@@ -229,8 +262,8 @@ def probe_service_scenarios(scratch,config,raw,run):
             def marker_case():
                 analysis,evidence=service.analyze('marker',[inputs['target']],profile_id='marker',mode='trace_marker')
                 assert analysis['findings']
-                markers=[row for row in analysis['metrics'] if row['metric_definition_id']=='trace_marker']
-                assert len(markers)==1 and markers[0]['duration_ns']==79000000
+                markers=[row for row in analysis['findings'] if row['side']=='target']
+                assert len(markers)==1 and markers[0]['frame_card']['target']['frame_duration_ms']==79.0
                 return evidence
             run('marker_analysis',marker_case)
             def window_case(kind,automatic=False):
@@ -263,16 +296,29 @@ def probe_service_scenarios(scratch,config,raw,run):
                     test_case_names=['music','scroll'])
                 count=4 if paired else 2
                 verify_trace_result(analysis,2,2 if paired else 0)
-                assert {source['test_case_name'] for source in analysis['sources']}=={'music','scroll'}
+                assert {row['frame_card']['test_scene_name'] for row in analysis['findings']}=={'music','scroll'}
                 if paired:
-                    contracts=analysis['case_comparison_contracts']
-                    assert len(contracts)==2
-                    matches=[match for contract in contracts for match in contract['frame_matches']]
-                    assert len(matches)==2
-                    for match in matches:
-                        markers=match['pair_difference']['main']['markers']
-                        assert any(row['name']=='measure' and abs(row['delta_ms']-30)<1e-6 for row in markers)
+                    for row in analysis['findings']:
+                        differences=row['frame_card']['difference_results']
+                        assert any(item['root_cause_id']=='function_load' and item.get('function')=='measure'
+                                   and item['status']=='supported' and item['contribution_delta_ns']==30000000
+                                   and item['target_contribution_ns']==79000000
+                                   and item['baseline_contribution_ns']==49000000 for item in differences)
                 assert sum(row['action']=='download' for row in calls)-before==count
                 return dict(evidence,analyzed=count,cases=['music','scroll'],sides=sorted(set(roles.values())))
             run('version_target',lambda:version_case(False))
             run('version_comparison',lambda:version_case(True))
+            def sys_case():
+                fixture=json.loads(Path(__file__).with_name('acceptance-sys.json').read_text('utf8'))
+                assert fixture['schema']=='codrax-synthetic-sys-acceptance/1'
+                selected=[];roles={}
+                for side in ('target','baseline'):
+                    item=fixture['traces'][side];payload=base64.b64decode(item['base64'],validate=True)
+                    assert hashlib.sha256(payload).hexdigest()==item['sha256']
+                    data=service.upload('acceptance-'+side+'.sys',payload);selected.append(data);roles[data['id']]=side
+                analysis,evidence=service.analyze('sys-comparison',selected,dataset_roles=roles)
+                assert evidence['native_formats']==['openharmony_sys']
+                verify_trace_result(analysis,1,1)
+                assert evidence['native_window_units']>0
+                return dict(evidence,analyzed=2,sides=['baseline','target'])
+            run('sys_trace_comparison',sys_case)

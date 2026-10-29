@@ -38,7 +38,7 @@ def test_build_environment_removes_old_python_and_pip_destinations(tmp_path):
 
 @pytest.mark.parametrize('residue',['src/perfsage.egg-info','src/perfsage-0.1.dist-info',
     'deploy/workbench-linux/.venv','deploy/workbench-linux/venv',
-    'deploy/workbench-linux/build','deploy/workbench-linux/dist'])
+    'deploy/workbench-linux/build','deploy/workbench-linux/dist','native/build','native/CMakeFiles'])
 def test_snapshot_never_hashes_or_copies_old_installation_residue(tmp_path,monkeypatch,residue):
     project,_,_,_=installation(tmp_path);old=project/residue;old.mkdir(parents=True)
     (old/'private-data').write_text('keep')
@@ -50,6 +50,19 @@ def test_snapshot_never_hashes_or_copies_old_installation_residue(tmp_path,monke
     candidate=release.snapshot(project,tmp_path/'candidate')
     assert not (candidate/residue).exists()
     assert (old/'private-data').read_text()=='keep'
+
+
+@pytest.mark.parametrize('name',['old.o','old.obj','old.dll','libold.so','libold.so.1','old.dll.build.json'])
+def test_snapshot_excludes_old_native_artifacts_without_reading_or_removing_them(tmp_path,monkeypatch,name):
+    project,_,_,_=installation(tmp_path);old=project/'native'/name;old.write_bytes(b'old build artifact')
+    digest=release._digest
+    def guarded(path):
+        if path==old:raise AssertionError('hashed obsolete build artifact')
+        return digest(path)
+    monkeypatch.setattr(release,'_digest',guarded)
+    candidate=release.snapshot(project,tmp_path/'candidate')
+    assert not (candidate/'native'/name).exists()
+    assert old.read_bytes()==b'old build artifact'
 
 
 def test_candidate_dependencies_do_not_pin_obsolete_environment(tmp_path):

@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 import zipfile
+import ast
+import json
 
 
 def test_systemd_bundle_has_single_deployment_model(tmp_path):
@@ -21,3 +23,31 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         assert not any(name.startswith(('runtime/','local_tools/','.codrax/')) for name in names)
         assert b'console_runtime' not in archive.read('start.py')
         assert b'console_runtime' not in archive.read('update.py')
+        # Every deployment-local import must be shipped, including imports in
+        # functions executed only after building and before switching units.
+        directory=root/'deploy/workbench-linux'
+        local={path.stem for path in directory.glob('*.py')}
+        for name in names:
+            if not name.startswith('deploy/workbench-linux/') or not name.endswith('.py'):continue
+            model=ast.parse(archive.read(name).decode('utf8'))
+            for node in ast.walk(model):
+                modules=([node.module] if isinstance(node,ast.ImportFrom) else
+                         [item.name for item in node.names] if isinstance(node,ast.Import) else [])
+                for module_name in modules:
+                    if module_name and module_name.split('.')[0] in local:
+                        assert 'deploy/workbench-linux/'+module_name.split('.')[0]+'.py' in names,(name,module_name)
+        import release_runtime
+        assert set(release_runtime.FILES)<=names
+        vendor=[path for path in (root/'native/boost').rglob('*') if path.is_file()]
+        assert vendor
+        for path in vendor:
+            assert archive.read(path.relative_to(root).as_posix())==path.read_bytes()
+        receipt=json.loads(archive.read('release.json'))
+        import hashlib
+        assert all(hashlib.sha256(archive.read(name)).hexdigest()==digest
+                   for name,digest in receipt['files_sha256'].items())
+        extracted=tmp_path/'extracted';archive.extractall(extracted)
+    # A real bundle must be snapshot-compatible, without rebuilding an ad hoc
+    # test tree that accidentally supplies the missing deployment resources.
+    import release_runtime
+    release_runtime.snapshot(extracted,tmp_path/'candidate')

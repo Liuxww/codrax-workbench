@@ -144,6 +144,7 @@ def _probe(scratch):
     config=json.loads(Path(configuration.__file__).with_name('default_config.json').read_text(encoding='utf8'))
     config.update(workers=1,backend='python',codrax={'enabled':False},llm={'enabled':False},history_runs=[])
     config['jank_detection']['mode']='frame_duration'
+    config['thresholds']['frame_duration_ms']=33.3
     raw=ACCEPTANCE_TRACE
     trace=scratch/'acceptance.ftrace';trace.write_bytes(raw)
     report=dict(schema='codrax-release-acceptance/2',status='running',source=str(root),python=sys.executable,

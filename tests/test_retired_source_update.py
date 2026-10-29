@@ -34,6 +34,7 @@ def test_overlay_update_archives_only_explicit_retired_code_and_is_repeatable(tm
     '../outside.py', '/absolute.py', 'runtime/data/trace.py',
     'src/perfsage/../../private.py', 'src\\perfsage\\old.py',
     'native/analysis_unit.cpp', 'native/other.obj', 'private.obj',
+    'static/report.js', 'templates/report.html',
 ])
 def test_retirement_manifest_cannot_delete_data_or_escape_code_roots(tmp_path, path):
     write_manifest(tmp_path, [path])
@@ -47,6 +48,14 @@ def test_release_manifest_protects_latest_evolution_and_runtime_modules():
     assert not any(path.startswith(('src/perfsage/evolution/', 'src/perfsage/runtime/'))
                    for path in value['paths'])
     assert all(not (root/path).exists() for path in value['paths'])
+
+
+def test_every_deleted_master_runtime_file_is_registered():
+    root=Path(__file__).resolve().parents[1]
+    baseline=json.loads((root/'tests/fixtures/deployment/master_cleanup_removed_runtime.json').read_text('utf8'))
+    manifest=json.loads((root/'deploy/workbench-linux/retired-source.json').read_text('utf8'))
+    assert set(baseline['paths'])<=set(manifest['paths'])
+    assert all(not (root/name).exists() for name in baseline['paths'])
 
 
 @pytest.mark.parametrize('relative', [

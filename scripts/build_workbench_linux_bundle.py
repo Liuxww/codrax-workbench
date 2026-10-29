@@ -1,5 +1,6 @@
 """Package explicit reviewed deployment files, never user data or config."""
 import argparse
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +13,10 @@ ROOT=Path(__file__).resolve().parents[1]
 def build(wheel,output):
     wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
-    filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','native_deployment.py','retired-source.json','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
+    filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','native_deployment.py',
+               'release_runtime.py','release_probe.py','release_probe_service.py','install_mcp.py','diagnose_upload.py',
+               'acceptance-sys.json',
+               'retired-source.json','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={'README.md':(directory/'README.md').read_bytes()}
     # Exactly one deployment model: systemd supervises the loopback backend,
     # nginx is the external HTTP entry. Root wrappers delegate to these scripts.
@@ -22,7 +26,13 @@ def build(wheel,output):
         files[name]=(ROOT/name).read_bytes()
     for name in ('install.sh','nginx.conf.in','perfsage.service'):
         if b'\r' in files['deploy/workbench-linux/'+name]:raise ValueError('Linux file must use LF: '+name)
-    files['docs/workbench-common-commands.md']=(ROOT/'docs/workbench-common-commands.md').read_bytes()
+    # Use the release's own resource contract, so a source bundle can actually
+    # assemble a fixed generation without missing product documents.
+    model=ast.parse((directory/'release_runtime.py').read_text(encoding='utf8'))
+    resources=next(ast.literal_eval(node.value) for node in model.body
+                   if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='FILES' for t in node.targets))
+    for relative in resources:
+        files[relative]=(ROOT/relative).read_bytes()
     files['README.md']=files['README.md'].replace(b'../../docs/workbench-common-commands.md',b'docs/workbench-common-commands.md')
     files['docs/workbench-common-commands.md']=files['docs/workbench-common-commands.md'].replace(b'../deploy/workbench-linux/README.md',b'../README.md')
     if wheel:
@@ -36,7 +46,9 @@ def build(wheel,output):
     files['pyproject.toml']=(ROOT/'pyproject.toml').read_bytes()
     for directory_name in ('src','templates','static','native'):
         for path in (ROOT/directory_name).rglob('*'):
-            if path.is_file() and '__pycache__' not in path.parts and path.suffix in ('.py','.json','.html','.css','.js','.xlsx','.svg','.png','.woff2','.cpp','.h'):
+            vendored=directory_name=='native' and 'boost' in path.relative_to(ROOT).parts
+            if path.is_symlink():raise ValueError('Source bundle cannot include a link: '+str(path))
+            if path.is_file() and '__pycache__' not in path.parts and (vendored or path.suffix in ('.py','.json','.html','.css','.js','.xlsx','.svg','.png','.woff2','.cpp','.h')):
                 files[path.relative_to(ROOT).as_posix()]=path.read_bytes()
     # First deployment runs the canonical native smoke suite. Ship its sources
     # and synthetic fixtures, without Python test environments or build outputs.

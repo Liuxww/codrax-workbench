@@ -95,6 +95,10 @@ def snapshot(project,destination):
             ignored.update(('runtime','venv','.venv','build','dist','.pytest_cache'))
         if directory==project/'src':
             ignored.update(name for name in names if name.endswith(('.egg-info','.dist-info')))
+        if directory==project/'native':
+            ignored.update(('build','CMakeFiles','.cache'))
+            ignored.update(name for name in names if name.endswith(
+                ('.o','.obj','.so','.dll','.lib','.a','.pdb','.exp','.ilk','.build.json')) or '.so.' in name)
         return ignored
     def sources():
         result={}

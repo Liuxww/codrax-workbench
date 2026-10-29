@@ -146,6 +146,14 @@ work evidence 及配套头文件（共七个文件）归档到本次更新目录
 再从候选中移除；原安装目录和 `runtime/data` 不因此改变。清理仅允许登记的精确路径，
 不会放宽为删除任意原生源码。若仍显示这些文件 `missing_from_receipt`，请同时更新
 `source_runtime.py` 和 `retired-source.json` 后重新执行 update。
+
+cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；master 对照清单登记的
+32 个运行文件均从候选中清理，原安装目录保留。旧 `native/build`、`CMakeFiles` 和
+顶层编译产物不复制到新代次。部署 ZIP 包含发布脚本、全部 Boost 随附文件及运行文档。
+验收使用最终帧卡片，不再读取已删除的 `metrics`／旧比较契约；包含 SYS 二进制对比，
+在真实原生调用边界检查窗口参数并输出 `Acceptance facts: ... native_window_margin_ms=500`。
+只有全部验收通过才进入旧服务停机和发布切换。若更新终端仍报 `release_probe_service`
+读取 `metrics`，说明执行的验收脚本仍是旧版本，应核对是否覆盖了 `deploy/workbench-linux`。
 复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
 旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，
