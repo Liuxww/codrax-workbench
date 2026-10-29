@@ -67,6 +67,11 @@ def main(argv=None):
         import os
         print('Python',sys.version.split()[0]);print('进程身份',process_identity(os.getpid()))
         with store.db() as db:print('账号已初始化',bool(db.execute('SELECT 1 FROM users LIMIT 1').fetchone()))
+        with store.db() as db:
+            for row in db.execute('SELECT p.project_id,p.used_bytes,p.reserved_bytes,p.available_files,'
+                                  '(SELECT COUNT(*) FROM input_capacity_reservations r WHERE r.project_id=p.project_id AND r.external_owner=2) '
+                                  'FROM input_capacity_projects p ORDER BY p.project_id'):
+                print('input_capacity project=%s used_bytes=%s reserved_bytes=%s available_files=%s unconfirmed_external_owners=%s'%tuple(row))
         print('监听策略: 仅 127.0.0.1；不会开放防火墙。')
     elif args.command=='add-root':
         # A local administrator grants an explicit directory, never an HTTP path.

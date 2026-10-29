@@ -99,8 +99,9 @@ def test_sessions_reserve_quota_once_and_cancel_releases_it(chunks):
 def test_missing_reservation_cannot_bypass_project_admission(chunks):
     app,client,headers,base=chunks
     session=begin(chunks,b'abcdefgh').json()['session_id']
-    reservations=list((app.state.store.root/'projects').glob('*/uploads/*.capacity.json'))
-    assert len(reservations)==1;reservations[0].unlink()
+    with app.state.store.db(write=True) as db:
+        assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0]==1
+        db.execute('DELETE FROM input_capacity_reservations')
     assert send(chunks,session,0,b'abcdefgh').status_code==409
     assert_unpublished(app)
     assert client.delete(base+'/'+session,headers=headers).status_code==200

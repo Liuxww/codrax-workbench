@@ -240,15 +240,18 @@ def _cleanup_dataset(store,dataset_id,*,stopped=None):
             if asset['storage_path'] in protected:
                 raise ValueError('shared input')
             paths.append((asset, target))
+        from .input_capacity import forget_removed
         for asset, path in paths:
             if stopped and stopped():return
             if path.exists():
                 path.unlink()
+            forget_removed(store,[path])
         for path in root.glob(temporary_prefix(dataset_id) + '*.part'):
             if stopped and stopped():return
             if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
                 raise ValueError('unmanaged temporary input')
             path.unlink()
+            forget_removed(store,[path])
         with store.db(write=True) as db:
             request['version_cleanup'] = {'status': 'released', 'job_id': last['id'], 'at': time.time(),
                                           'examined_at': request.get('version_cleanup', {}).get('examined_at', 0)}

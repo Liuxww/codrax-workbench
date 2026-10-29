@@ -19,31 +19,15 @@ TRACE = b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doF
 
 
 @pytest.mark.parametrize('step',['write','finish'])
-def test_upload_lock_timeout_preserves_cause_and_cleans_unpublished_bytes(environment,monkeypatch,step):
+def test_upload_does_not_wait_for_legacy_project_publication_lock(environment,step):
     from perfsage.vnext.task_publication import PublicationGate
-    store,_=environment
-    sink=UploadSink(store,'project','user','locked.ftrace')
+    store,_=environment;sink=UploadSink(store,'project','user','unblocked.ftrace')
     if step=='finish':sink.write(TRACE)
-    workspace=store.root/'upload-capacity'
-    holder=PublicationGate(workspace,'project')
-    monkeypatch.setattr(sink,'_capacity_guard',
-                        lambda:PublicationGate(workspace,'project').hold(timeout_seconds=0))
-    with holder.hold():
-        with pytest.raises(WorkbenchError) as raised:
-            sink.write(TRACE) if step=='write' else sink.finish()
-    error=raised.value
-    assert error.code=='input_lock_timeout' and error.status==503 and error.retryable
-    assert isinstance(error.__cause__,TimeoutError)
-    assert str(holder.path) in str(error.__cause__)
-    assert 'timeout_seconds=0' in str(error.__cause__)
-    assert isinstance(error.__cause__.__cause__,OSError)
-    assert not sink.temporary.exists() and not sink.destination.exists()
-    with store.db() as db:
-        assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==0
-    # Releasing the OS lock allows the next upload to complete.
-    retry=UploadSink(store,'project','user','retry.ftrace')
-    retry.write(TRACE)
-    assert retry.finish()['status']=='accepted'
+    with PublicationGate(store.root/'upload-capacity','project').hold():
+        if step=='write':sink.write(TRACE)
+        result=sink.finish()
+    assert result['status']=='accepted' and sink.destination.read_bytes()==TRACE
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==1
 
 
 def test_shared_path_references_charge_once_during_upload_and_preparation(environment,tmp_path):
@@ -82,6 +66,8 @@ def test_cleaned_upload_metadata_does_not_consume_preparation_quota(environment)
     old.write(TRACE)
     previous = old.finish()
     old.destination.unlink()
+    from perfsage.workbench.input_capacity import forget_removed
+    forget_removed(store,[old.destination])
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET status='cleaned' WHERE id=?", (previous['id'],))
         db.execute('UPDATE assets SET available=0 WHERE dataset_id=?', (previous['id'],))

@@ -268,7 +268,32 @@ def test_final_native_environment_follows_repeated_service_sections(tmp_path):
     assert text.index('native-runtime.env')>text.index('EnvironmentFile=-/late/operator.env')
 
 
-@pytest.mark.parametrize('version',[0,8])
+def test_offline_migration_precedes_service_health_deadline(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path);calls=[];run=commands(calls)
+    update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',run,
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    tokens=[list(map(str,args)) for args in calls]
+    doctor=next(i for i,args in enumerate(tokens) if 'doctor' in args)
+    assert tokens.index(['systemctl','stop','perfsage'])<doctor<tokens.index(['systemctl','start','perfsage'])
+
+
+@pytest.mark.parametrize('changed',['unit','config'])
+def test_migration_drift_preserves_operator_changes_and_does_not_start_candidate(tmp_path,changed):
+    project,venv,workspace,unit=installation(tmp_path);calls=[];run=commands(calls)
+    config=project/'runtime/config/deployment.json';config.write_text('{}')
+    def runner(args,env):
+        run(args,env)
+        if 'doctor' in list(map(str,args)):
+            if changed=='unit':unit.write_text(unit.read_text()+'# operator migration edit\n')
+            else:config.write_text('{"operator":true}')
+    with pytest.raises(ValueError,match='migration'):
+        update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    assert ['systemctl','start','perfsage'] not in calls
+    assert ('operator migration edit' in unit.read_text()) if changed=='unit' else ('operator' in config.read_text())
+
+
+@pytest.mark.parametrize('version',[0,9])
 def test_backup_restore_still_rejects_unknown_schema(tmp_path,version):
     import sqlite3
     from perfsage.workbench.storage import Store

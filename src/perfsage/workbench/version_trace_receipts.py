@@ -34,6 +34,9 @@ def register(db, dataset_id, key, asset_id, context, verification):
 def restore_legacy(db):
     """Offline, transactional downgrade after stopping all service workers."""
     from .storage import encode
+    if db.execute('PRAGMA user_version').fetchone()[0]==8:
+        from .input_capacity import restore_legacy as restore_capacity
+        restore_capacity(db)
     if db.execute('PRAGMA user_version').fetchone()[0]!=7:
         raise ValueError('version trace receipt rollback requires service schema 7')
     count=0

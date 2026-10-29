@@ -187,6 +187,17 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
             raise ValueError('Service unit changed before switch; refusing to overwrite operator changes.')
         if configuration()!=original_config:
             raise ValueError('Deployment configuration changed before switch; service remains stopped.')
+        # Schema-8 capacity census is a one-time, observable offline operation.
+        # Finish it before starting the HTTP health deadline, rather than
+        # increasing that deadline to hide a large workspace migration.
+        if service_tmp.is_symlink():raise ValueError('Service temporary directory must not be a link.')
+        runner(['sudo','-u','perfsage','mkdir','-p',service_tmp],candidate_env)
+        runner(['sudo','-u','perfsage','env','TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),
+                *command(release/'venv','--workspace',workspace,'doctor')],candidate_env)
+        if unit.read_text(encoding='utf8')!=original:
+            raise ValueError('Service unit changed during database migration; refusing to overwrite operator changes.')
+        if configuration()!=original_config:
+            raise ValueError('Deployment configuration changed during database migration; service remains stopped.')
         publish(updated)
         runner(['systemctl','daemon-reload'],env)
         runner(['systemctl','start','perfsage'],env)

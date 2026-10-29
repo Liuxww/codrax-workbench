@@ -61,6 +61,7 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
         if cancelled():raise WorkbenchError('cancelled',409)
         sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],kind,request['limits'],
                         temporary_prefix=temporary_prefix(dataset['id']),serialize_stream_writes=False)
+        sink.capacity_cancelled=cancelled
         try:
             if item.get('size'):sink.reserve(item['size'])
             direct=provider.settings.get('download')
@@ -78,7 +79,8 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
             accepted=sink.finish(version_context=(dataset['id'],job['id'],job['attempt'],key,context,verification),
                                  cancelled=cancelled,version_trace=version_trace)
         except BaseException as error:
-            sink.abort()
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(error,'version_download_cleanup'):sink.abort()
             if isinstance(error,WorkbenchError):error.acquisition_attempts=attempt
             if not source_failure(error) or not error.retryable or attempt==TRANSFER_ATTEMPTS:raise
             LOG.warning('stage=version_download status=retrying selection_id=%s item_id=%s attempt=%s max_attempts=%s error_code=%s',

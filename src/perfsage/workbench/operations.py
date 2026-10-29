@@ -34,6 +34,7 @@ def _sqlite_snapshot(source, destination, progress=None):
 def backup(store, destination, full=False, *, compression='deflated', progress=None,omit_completed_work=False,omit_raw_traces=False):
     """Snapshot metadata, optionally managed project files, while dispatch is stopped."""
     from .processes import DispatcherLock
+    from .input_capacity import key
     if compression not in ('deflated','stored'):raise ValueError('Unsupported backup compression')
     if (omit_completed_work or omit_raw_traces) and not full:raise ValueError('Work/input omission requires a managed-files backup')
     def notify(**event):
@@ -55,11 +56,21 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
             staging = Path(temporary)
             database = staging / 'service.sqlite'
             _sqlite_snapshot(store.path, database,progress)
+            resumable_parts=set()
             with closing(sqlite3.connect(str(database))) as db:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_archives'").fetchone() and db.execute("SELECT 1 FROM result_archives WHERE state IN ('archiving','restoring') LIMIT 1").fetchone():
                     raise WorkbenchError('backup_requires_stopped_transfers',409)
                 if full and db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','preparing')").fetchone()[0]:
                     raise WorkbenchError('backup_requires_stopped_jobs', 409)
+                if full and db.execute('PRAGMA user_version').fetchone()[0]>=8:
+                    # Preserve only durable HTTP chunk sessions. Other .part
+                    # files remain ephemeral and are deliberately omitted.
+                    for payload, in db.execute("SELECT s.value FROM http_upload_sessions h JOIN settings s ON s.key='http-upload:'||h.session_id WHERE h.status='receiving'"):
+                        value=json.loads(payload)
+                        if omit_raw_traces and value['kind']=='trace':continue
+                        part=store.root/'projects'/value['project_id']/'uploads'/(value['asset_id']+'.part')
+                        if db.execute('SELECT 1 FROM input_capacity_reservations WHERE part_path=? AND persistent=1 AND cleanup_requested=0 AND external_owner=0',
+                                      (key(part),)).fetchone():resumable_parts.add(key(part))
                 selection=None
                 if omit_completed_work or omit_raw_traces:
                     from .backup_selection import BackupSelection
@@ -101,7 +112,9 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                                     notify(phase='excluded',file=relative)
                         for name in sorted(files):
                             path = Path(current) / name
-                            if name.endswith(('-wal', '-shm', '.part')):
+                            if name.endswith(('-wal', '-shm')):
+                                continue
+                            if name.endswith('.part') and key(path) not in resumable_parts:
                                 continue
                             relative = path.relative_to(store.root).as_posix()
                             if selection and selection.omit(path):
@@ -240,6 +253,7 @@ def restore(archive, destination):
                 if digest.hexdigest() != row['sha256']:
                     raise WorkbenchError('backup_checksum_mismatch')
         store = Store(staging)
+        restored_promises=[]
         marker=staging/'frame-marker-statistics.sqlite'
         if marker.is_file():
             with closing(sqlite3.connect(marker.resolve().as_uri()+'?mode=ro',uri=True)) as stats:
@@ -249,6 +263,10 @@ def restore(archive, destination):
             if db.execute('PRAGMA user_version').fetchone()[0] not in range(1,SCHEMA_VERSION+1) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise WorkbenchError('invalid_backup_database')
             db.execute('DELETE FROM sessions')
+            # Only reservation metadata is copied; the clone must never use
+            # source-workspace PIDs/paths to reclaim source bytes.
+            if db.execute('PRAGMA user_version').fetchone()[0]>=8:
+                restored_promises=[dict(row) for row in db.execute('SELECT * FROM input_capacity_reservations')]
             db.execute('DELETE FROM login_attempts')
             db.execute("UPDATE jobs SET status='recovery_required',pid=NULL,start_identity=NULL,explicit_resume=0 WHERE status IN ('running','preparing','queued','accepted')")
             # Removing the approval avoids treating an empty path as the cwd.
@@ -284,7 +302,39 @@ def restore(archive, destination):
                 frozen['candidates'] = list(usable)
                 db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
                            (encode(frozen), 'ready' if usable else 'failed', 'restore_source_unavailable' if len(usable) != len(json.loads(dataset['manifest']).get('entries', [])) else dataset['error_code'], dataset['id']))
-        store.initialize()
+        store.initialize(recover=False)
+        with store.db(write=True) as db:
+            from .input_capacity import initialize as rebuild_capacity,key
+            rebuild_capacity(db,destination,rebuild=True,physical_root=staging)
+            for promise in restored_promises:
+                paths={field:(_remap(promise[field],manifest['original_workspace'],destination) if manifest['full'] and promise[field] else None)
+                       for field in ('part_path','destination','cleanup_path')}
+                if not paths['part_path']:continue
+                if not any((staging/Path(path).relative_to(destination)).exists() for path in paths.values() if path):continue
+                for field in ('part_path','destination'):
+                    if paths[field]:
+                        # Uncommitted bytes are covered by the promise, not
+                        # counted a second time as an unregistered disk file.
+                        if not db.execute('SELECT 1 FROM input_capacity_refs WHERE path=?',(key(paths[field]),)).fetchone():
+                            db.execute('UPDATE input_capacity_paths SET disk_bytes=0 WHERE project_id=? AND path=?',
+                                       (promise['project_id'],key(paths[field])))
+                db.execute('INSERT INTO input_capacity_reservations(part_path,project_id,destination,bytes,persistent,cleanup_path,cleanup_requested) VALUES(?,?,?,?,?,?,?) '
+                           'ON CONFLICT(part_path) DO UPDATE SET destination=excluded.destination,bytes=excluded.bytes,persistent=excluded.persistent,'
+                           'cleanup_path=excluded.cleanup_path,cleanup_requested=excluded.cleanup_requested,owner_pid=NULL,owner_identity=NULL,external_owner=0,external_group=NULL',
+                           (key(paths['part_path']),promise['project_id'],key(paths['destination']) if paths['destination'] else None,
+                            promise['bytes'],int(bool(promise['persistent']) and not promise['external_owner']),
+                            key(paths['cleanup_path']) if paths['cleanup_path'] else None,promise['cleanup_requested']))
+            # Metadata-only restore cannot resume chunk sessions whose byte
+            # promises were omitted; cancel them so begin() can allocate anew.
+            from . import upload_session_storage
+            for session in db.execute("SELECT session_id,project_id FROM http_upload_sessions WHERE status='receiving'").fetchall():
+                receipt_key=upload_session_storage.PREFIX+session['session_id']
+                value=json.loads(db.execute('SELECT value FROM settings WHERE key=?',(receipt_key,)).fetchone()[0])
+                part=Path(destination)/'projects'/session['project_id']/'uploads'/(value['asset_id']+'.part')
+                if not db.execute('SELECT 1 FROM input_capacity_reservations WHERE part_path=?',(key(part),)).fetchone():
+                    value['status']='cancelled'
+                    db.execute('UPDATE settings SET value=? WHERE key=?',(encode(value),receipt_key))
+                    upload_session_storage.index_receipt(db,receipt_key,value)
         os.rename(staging, destination)
         from .report_index import refresh_restored_seals
         refresh_restored_seals(Store(destination))

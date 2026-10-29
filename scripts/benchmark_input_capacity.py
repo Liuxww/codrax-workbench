@@ -1,9 +1,10 @@
-"""Synthetic operation-count baseline for the remaining input-capacity scan.
+"""Synthetic file and SQL operation counts for input-capacity publication.
 
 No Trace parsing or private input. Always pass an external workspace/output path.
 Wall time includes instrumentation and must not be used as a production forecast.
 """
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import time
@@ -30,14 +31,23 @@ def measure(root, count):
     sink=UploadSink(store,'project','user','new.sys',serialize_stream_writes=False)
     # Reserve/write are deliberately outside the observed finish interval.
     sink.reserve(8);sink.write(b'12345678')
-    original_stat=Path.stat;calls=0
+    original_stat=Path.stat;original_db=store.db;calls=0;sql_events=0
+    def observed_sql(statement):
+        nonlocal sql_events
+        sql_events+=1
+    @contextmanager
+    def observed_db(*args,**kwargs):
+        with original_db(*args,**kwargs) as db:
+            db.set_trace_callback(observed_sql)
+            yield db
     def observed_stat(path,*args,**kwargs):
         nonlocal calls
         if path.parent==uploads:calls+=1
         return original_stat(path,*args,**kwargs)
     started=time.perf_counter()
-    with patch.object(Path,'stat',observed_stat):sink.finish()
+    with patch.object(Path,'stat',observed_stat),patch.object(store,'db',observed_db):sink.finish()
     return dict(existing_files=count,upload_stat_calls=calls,
+                sql_statements_including_trigger_events=sql_events,
                 instrumented_finish_seconds=time.perf_counter()-started)
 
 

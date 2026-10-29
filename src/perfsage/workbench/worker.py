@@ -426,6 +426,8 @@ def application_check_summary(store,job,result):
 def execute_job(store,job_id,attempt):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
+    from .input_capacity import recover_stopped_writers
+    recover_stopped_writers(store,job['project_id'])
     from .job_progress import ProgressWriter
     progress=ProgressWriter(store.root,job_id,attempt)
     def complete(status,error_code=None):

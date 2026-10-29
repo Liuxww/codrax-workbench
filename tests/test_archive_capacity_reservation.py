@@ -88,12 +88,12 @@ def test_slow_unreserved_downloads_share_the_same_capacity_fence(environment, mo
             assert release.wait(3)
             return original.write(block)
     first.stream = SlowDisk()
-    check = second._check_capacity
+    check = second._ensure_capacity
     def checking(*args):
         result = check(*args)
         checked.set()
         return result
-    monkeypatch.setattr(second, '_check_capacity', checking)
+    monkeypatch.setattr(second, '_ensure_capacity', checking)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
             one = pool.submit(first.write, b'123456')
@@ -123,7 +123,8 @@ def test_failed_archive_cleanup_keeps_its_capacity_reservation(environment, tmp_
     def failed_cleanup(stage, *args, **kwargs):
         # Releasing quota first lets another writer over-admit while these
         # owned, unregistered members remain on disk.
-        assert list(directory.glob('*.capacity.*'))
+        with store.db() as db:
+            assert db.execute("SELECT reserved_bytes FROM input_capacity_projects WHERE project_id='project'").fetchone()[0]>0
         raise OSError('archive cleanup denied')
     try:
         with monkeypatch.context() as patch:
@@ -131,7 +132,8 @@ def test_failed_archive_cleanup_keeps_its_capacity_reservation(environment, tmp_
             patch.setattr(shutil, 'rmtree', failed_cleanup)
             with pytest.raises(OSError, match='archive cleanup denied'):
                 prepare_dataset(store, record['id'], cancelled=lambda: stop[0])
-        assert list(directory.glob('*.capacity.*'))
+        with store.db() as db:
+            assert db.execute("SELECT reserved_bytes FROM input_capacity_projects WHERE project_id='project'").fetchone()[0]>0
     finally:
         for stage in directory.glob('zip-*'):
             remove(stage)

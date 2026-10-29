@@ -169,13 +169,15 @@ def delete_job(store,job_id,actor,archives):
             db.execute("UPDATE jobs SET status='cancelled',cancel_requested=1,error_code='task_deletion_pending',projection=?,updated=? WHERE id=?",
                        (encode(projection),time.time(),job_id))
             for dataset in plan['datasets']:
-                db.execute("UPDATE datasets SET status='cleaned' WHERE id=?",(dataset,))
+                db.execute("UPDATE datasets SET status='deleting' WHERE id=?",(dataset,))
                 db.execute('UPDATE assets SET available=0 WHERE dataset_id=?',(dataset,))
         try:
             for item in plan['targets']:
                 path=_safe_target(item['path'],item['root'])
                 if path.is_dir():shutil.rmtree(path)
                 elif path.exists():path.unlink()
+                from .input_capacity import forget_removed
+                forget_removed(store,[path])
             _clear_engine(store,job,plan['run_id'])
             with store.db(write=True) as db:
                 db.execute('DELETE FROM evidence WHERE job_id=?',(job_id,))
@@ -183,6 +185,7 @@ def delete_job(store,job_id,actor,archives):
                 db.execute('DELETE FROM attempts WHERE job_id=?',(job_id,))
                 db.execute('DELETE FROM result_archives WHERE job_id=?',(job_id,))
                 for dataset in plan['datasets']:
+                    db.execute("UPDATE datasets SET status='cleaned' WHERE id=?",(dataset,))
                     db.execute('DELETE FROM assets WHERE dataset_id=?',(dataset,))
                     db.execute("UPDATE datasets SET request='{}',manifest=NULL,error_code=NULL WHERE id=?",(dataset,))
                 db.execute('DELETE FROM jobs WHERE id=?',(job_id,))

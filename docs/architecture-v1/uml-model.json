@@ -1344,14 +1344,13 @@
     "UploadSink": {
       "kind": "service",
       "members": [
-        "serialize_stream_writes: bool (quota admission policy)",
-        "write(bytes): project byte gate / read quota / file / hash",
         "check_external(expected_size): read-only owned part monitor",
-        "finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence",
-        "finish(version_trace=True): fresh job/dataset/quota checks + asset and unique completion receipt in one transaction; no frozen request rewrite (service schema 7)",
-        "abort(): remove owned unpublished part",
-        "reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream",
-        "reopen_reserved(server receipt): resume owned HTTP part without reallocating quota"
+        "reopen_reserved(server receipt): resume owned HTTP part without reallocating quota",
+        "write(bytes): known size has zero block SQL; unknown size obtains 8 MiB slabs before writing, exact remaining bytes when headroom is smaller",
+        "reserve(expected bytes): durable SQLite quota promise; known-size streaming never opens a writer",
+        "finish(context?, cancelled?): dataset gate -> SQL -> consume byte promise + asset / completion; scalar fresh fences; no project quota lock or population scan",
+        "prepare_external / bind_external / external_finished: register existing tool PID/group; uncertain handoff retains quota",
+        "abort(): close writer, remove unpublished bytes, then zero-wait refund; busy SQL retains charge + cancellation marker"
       ]
     },
     "VersionInputRelease": {
@@ -2257,6 +2256,19 @@
         "stream final cards into indexed analysis.json, then existing HTML renderer",
         "no global native report reduction, population regrouping, history consumption or temporary result JSON"
       ]
+    },
+    "InputCapacityLedger": {
+      "kind": "module",
+      "members": [
+        "input_capacity: SQLite quota projection (service schema 8); not a new service or scheduler",
+        "initialize(db, root): one-time census / indexed per-asset path refs / physical bytes / durable reservations / scalar input availability",
+        "reserve(db, project, part, destination, amount, limit): atomic admission under existing BEGIN IMMEDIATE",
+        "consume(db, part, minimum): reservation -> asset in the existing publication transaction; no project file lock or full scan",
+        "release(db, path): confirmed byte removal only; dataset tombstones retain pending bytes",
+        "recover_stopped_writers(store): existing PID identity + external process-group evidence; HTTP and uncertain external handoff remain charged",
+        "request_cleanup / refund_removed_part: zero-wait SQL; cancellation marker replay after writer contention; external owner evidence takes priority",
+        "restore_legacy(db): offline promise export and schema 8 -> 7; no live downgrade"
+      ]
     }
   },
   "views": [
@@ -2397,7 +2409,8 @@
         "AgentFrameScope",
         "UploadSessionStorage",
         "AgentEvidenceGate",
-        "ChatIntentRouter"
+        "ChatIntentRouter",
+        "InputCapacityLedger"
       ],
       "edges": [
         [
@@ -2651,6 +2664,12 @@
           "ChatIntentRouter",
           "dependency",
           "automatic current-request routing"
+        ],
+        [
+          "UploadSink",
+          "InputCapacityLedger",
+          "dependency",
+          "transactional byte reservations and quota projection"
         ]
       ]
     },
@@ -2687,7 +2706,8 @@
         "RootCalculations",
         "OutputSizeSampler",
         "UploadSessions",
-        "ComputationGuard"
+        "ComputationGuard",
+        "InputCapacityLedger"
       ],
       "edges": [
         [
@@ -2887,6 +2907,12 @@
           "ComputationGuard",
           "composition",
           "run-scoped cancellation and explicit deadline"
+        ],
+        [
+          "UploadSink",
+          "InputCapacityLedger",
+          "dependency",
+          "transactional byte reservations and quota projection"
         ]
       ]
     },

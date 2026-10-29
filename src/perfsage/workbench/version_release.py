@@ -36,6 +36,11 @@ def _mark_pending(store,dataset_id,key,job,asset,path):
             changed=db.execute('UPDATE datasets SET request=? WHERE id=? AND request=?',
                                (replacement,dataset_id,original)).rowcount
             if changed!=1:raise WorkbenchError('input_changed',409)
+            # A pending unlink must retain the verified owned bytes even for a
+            # nested legacy asset whose availability is about to be cleared.
+            from .input_capacity import key as capacity_key
+            db.execute('UPDATE input_capacity_paths SET disk_bytes=MAX(disk_bytes,asset_bytes) WHERE project_id=? AND path=?',
+                       (asset['project_id'],capacity_key(path)))
             db.execute('UPDATE assets SET available=0 WHERE id=?',(asset['id'],))
         return
     raise WorkbenchError('input_changed',409,retryable=True)
@@ -93,6 +98,8 @@ def release_item(store,dataset_id,key,job):
         # transformations are prepared before their short CAS transactions.
         _mark_pending(store,dataset_id,key,job,asset,path)
         path.unlink(missing_ok=True)
+        from .input_capacity import forget_removed
+        forget_removed(store,[path])
         _finalize_pending(store,dataset_id,key,asset_id)
 
 

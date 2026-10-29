@@ -59,7 +59,7 @@ def initialize(db):
 
 def restore_legacy(db):
     """Offline rollback: restore old receipt views before starting old code."""
-    if db.execute('PRAGMA user_version').fetchone()[0] == 7:
+    if db.execute('PRAGMA user_version').fetchone()[0] in (7,8):
         from .version_trace_receipts import restore_legacy as restore_version_traces
         restore_version_traces(db)
     if db.execute('PRAGMA user_version').fetchone()[0] != 6:

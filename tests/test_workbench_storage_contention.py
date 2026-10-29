@@ -53,8 +53,12 @@ def test_cancel_during_publication_lock_wait_leaves_no_asset(environment):
             with pytest.raises(WorkbenchError, match='cancelled'):
                 future.result(timeout=2)
     assert not sink.temporary.exists() and not sink.destination.exists()
+    from perfsage.workbench.input_capacity import recover_stopped_writers,cancellation_marker
+    recover_stopped_writers(store)
+    assert not cancellation_marker(sink.temporary).exists()
     with store.db() as db:
         assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0] == 0
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects WHERE project_id=?',('project',)).fetchone()[0]==0
 
 
 def test_writer_deadline_does_not_enter_body_and_remains_usable(environment, monkeypatch):
@@ -72,6 +76,33 @@ def test_writer_deadline_does_not_enter_body_and_remains_usable(environment, mon
     assert .15 <= elapsed < 2
     with store.db(write=True) as db:
         db.execute("INSERT INTO settings VALUES('after-timeout','ok')")
+
+
+def test_cancel_during_quota_admission_closes_part_without_waiting_for_writer(environment):
+    store, _ = environment
+    sink = UploadSink(store, 'project', 'user', 'admission.sys', serialize_stream_writes=False)
+    cancelled, waiting = Event(), Event()
+    def check():
+        waiting.set()
+        return cancelled.is_set()
+    sink.capacity_cancelled = check
+    def reserve():
+        try:
+            sink.reserve(64)
+        finally:
+            sink.abort()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store.db(write=True):
+            future = pool.submit(reserve)
+            assert waiting.wait(5)
+            cancelled.set()
+            with pytest.raises(WorkbenchError, match='cancelled'):
+                future.result(timeout=2)
+    assert not sink.temporary.exists() and not sink.destination.exists()
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0] == 0
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects WHERE project_id=?',
+                          ('project',)).fetchone()[0] == 0
 
 
 def test_body_error_rolls_back_without_replay(environment):
@@ -115,16 +146,18 @@ def test_version_transfer_publishes_once_after_lock_contention(environment):
         db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) '
                    'VALUES(?,?,?,?,?,?,?,?,?,0,0)',
                    (job['id'],'project','user','analysis','once','digest','{}','running',1))
-    downloaded=Event();calls=[]
+    downloaded=Event();publish=Event();calls=[]
     def transfer(message,sink,cancelled):
         calls.append(message)
         sink.write(data)
         downloaded.set()
+        assert publish.wait(5)
     provider=SimpleNamespace(settings={},transfer=transfer)
     with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(acquire_item,store,job,dataset,request,provider,group,item,'context','trace',lambda:False)
+        assert downloaded.wait(5)
         with store.db(write=True):
-            future=pool.submit(acquire_item,store,job,dataset,request,provider,group,item,'context','trace',lambda:False)
-            assert downloaded.wait(5)
+            publish.set()
             time.sleep(.3)
             assert not future.done()
         asset=future.result(timeout=5)

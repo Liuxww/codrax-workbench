@@ -21,19 +21,16 @@ def test_two_reserved_200mb_downloads_stream_in_parallel_under_sql_writer(enviro
                 self.first=False;barrier.wait(timeout=10)
             return self.stream.write(block)
     for sink in sinks:sink.stream=Stream(sink.stream)
-    original=UploadSink._capacity_guard
     def forbidden(*args):raise AssertionError('per-block project gate or capacity scan')
-    monkeypatch.setattr(UploadSink,'_capacity_guard',forbidden)
+    monkeypatch.setattr(UploadSink,'_disk_usage',forbidden)
     def download(sink):
         block=b'x'*1024*1024
         for _ in range(200):sink.write(block)
         return sink.size
-    try:
-        with store.db(write=True):
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures=[pool.submit(download,sink) for sink in sinks]
-                assert [future.result(timeout=30) for future in futures]==[size,size]
-    finally:monkeypatch.setattr(UploadSink,'_capacity_guard',original)
+    with store.db(write=True):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(download,sink) for sink in sinks]
+            assert [future.result(timeout=30) for future in futures]==[size,size]
     for sink in sinks:
         accepted=sink.finish()
         assert sink.destination.stat().st_size==size and not sink.reservation.exists()

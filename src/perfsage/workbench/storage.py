@@ -17,9 +17,9 @@ def is_write_admission_timeout(error):
             getattr(error, '_perfsage_write_admission_timeout', False) is True)
 
 
-def _acquire_write(db, cancelled):
+def _acquire_write(db, cancelled,wait_seconds=None):
     """Bound admission waits; the transaction body is never replayed."""
-    deadline = time.monotonic() + WRITE_LOCK_WAIT_SECONDS
+    deadline = time.monotonic() + (WRITE_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds)
     for statement in ('PRAGMA journal_mode=WAL', 'BEGIN IMMEDIATE'):
         while True:
             if cancelled is not None and cancelled():
@@ -54,7 +54,7 @@ def _acquire_write(db, cancelled):
         from .contracts import WorkbenchError
         raise WorkbenchError('cancelled', 409)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 TABLES = [
 '''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
  enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
@@ -130,7 +130,7 @@ class Store:
         self.root=Path(workspace).resolve()
         self.path=self.root/'service.sqlite'
 
-    def initialize(self):
+    def initialize(self,*,recover=True):
         self.root.mkdir(parents=True,exist_ok=True)
         with self.db(write=True) as db:
             version=db.execute('PRAGMA user_version').fetchone()[0]
@@ -175,18 +175,26 @@ class Store:
             from .version_trace_receipts import initialize as initialize_version_trace_receipts
             initialize_version_trace_receipts(db)
             if version<7:db.execute('PRAGMA user_version=7')
+            if version<8:
+                from .input_capacity import initialize as initialize_input_capacity
+                initialize_input_capacity(db,self.root)
+                db.execute('PRAGMA user_version=8')
+        from .input_capacity import recover_stopped_writers
+        if recover:recover_stopped_writers(self)
         return self
 
     @contextmanager
-    def db(self,write=False,*,cancelled=None):
+    def db(self,write=False,*,cancelled=None,write_wait_seconds=None):
         db=(sqlite3.connect(str(self.path),timeout=10) if write else
             sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=10))
         db.row_factory=sqlite3.Row
+        from .input_capacity import functions as capacity_functions
+        capacity_functions(db)
         started=None
         try:
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA busy_timeout=10000')
-            if write:_acquire_write(db,cancelled)
+            if write:_acquire_write(db,cancelled,write_wait_seconds)
             started=time.monotonic()
             yield db
             if write:db.commit()

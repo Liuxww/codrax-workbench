@@ -60,8 +60,11 @@ def prepare_link_dataset(store,job,cancelled,progress):
         for part in directory.glob(prefix+'*.part'):
             from .deletion_safety import safe_target
             safe_target(part,store.project_dir(job['project_id'])).unlink(missing_ok=True)
+            from .input_capacity import forget_removed
+            forget_removed(store,[part])
         sink=UploadSink(store,job['project_id'],data['creator'],link['name'],link['side'],'trace',request['limits'],
                         temporary_prefix=prefix,serialize_stream_writes=False)
+        sink.capacity_cancelled=cancelled
         last=[0.0]
         def report(size):
             now=time.monotonic()
@@ -70,7 +73,10 @@ def prepare_link_dataset(store,job,cancelled,progress):
         try:
             download_url(link['url'],sink,cancelled,request['limits'].get('task_timeout_seconds') or 3600,progress=report)
             if cancelled():raise WorkbenchError('cancelled',409)
-            sink.finish(dataset_context=(job['dataset_id'],job['id'],job['attempt'],key))
-        except BaseException:sink.abort();raise
+            sink.finish(dataset_context=(job['dataset_id'],job['id'],job['attempt'],key),cancelled=cancelled)
+        except BaseException as exc:
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc,'link_download_cleanup'):sink.abort()
+            raise
     progress('download',downloaded_files=total,total_files=total)
     return prepare_dataset(store,job['dataset_id'],cancelled,progress,workers=json.loads(job['projection'] or '{}').get('allocated_workers'))

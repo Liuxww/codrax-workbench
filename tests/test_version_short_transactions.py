@@ -64,7 +64,7 @@ def test_large_metadata_json_transform_never_owns_sqlite_writer(environment,monk
     sink.finish(version_context=context,cancelled=lambda:False)
     version_release.release_item(store,'version',keys['a'],job)
     assert json_events.count('decode')>=4 and json_events.count('encode')>=4
-    assert len(intervals)==3  # download publish + mark pending + finalize.
+    assert len(intervals)==5  # durable reserve + publish + pending + byte refund + finalize.
     metrics=dict(request_bytes=len(row['request']),expanded_request_bytes=len(original_encode(request)),
                  expanded_manifest_bytes=len(original_encode(manifest)),writer_seconds=intervals,
                  transformed_outside_writer=len(json_events),transform_delay_s=.02)

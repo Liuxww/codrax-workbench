@@ -62,10 +62,16 @@ class LocalVersionProvider:
     def __init__(self,settings,workspace):
         self.settings=validate_local_provider(settings);self.workspace=workspace
 
-    def invoke(self,message,seconds,cancelled=lambda:False,monitor=lambda:None,download=None):
+    def invoke(self,message,seconds,cancelled=lambda:False,monitor=lambda:None,download=None,download_owner=None):
         def launch(arguments):
             tree=ToolProcess([sys.executable]+arguments,log_path=os.devnull)
-            tree.process.stdin.close()
+            try:
+                if download_owner:download_owner(tree.pid)
+                tree.process.stdin.close()
+            except BaseException as exc:
+                from ..failure_diagnostics import preserve_failure
+                with preserve_failure(exc,'version_tool_owner_cleanup'):tree.close()
+                raise
             return tree
         try:
             return invoke_version_tool(self.settings['script'],self.settings['settings'],self.workspace,
@@ -79,8 +85,15 @@ class LocalVersionProvider:
         return self.invoke(message,timeout or self.settings['timeout_seconds'])
 
     def transfer(self,message,sink,cancelled):
-        receipt=self.invoke(message,self.settings['download_seconds'],cancelled,
-            lambda:sink.check_external(message['expected_size']),sink.temporary)
+        sink.prepare_external(message['expected_size'])
+        try:
+            receipt=self.invoke(message,self.settings['download_seconds'],cancelled,
+                lambda:sink.check_external(message['expected_size']),sink.temporary,sink.bind_external)
+        except BaseException as exc:
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc,'version_tool_owner_release'):sink.external_finished(aborting=True)
+            raise
+        else:sink.external_finished()
         download_receipt(receipt,message)
         sink.accept_external(cancelled)
         if sink.size!=message['expected_size'] or sink.digest.hexdigest()!=message['expected_sha256']:

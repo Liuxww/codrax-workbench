@@ -103,12 +103,17 @@ def test_direct_upload_flush_does_not_hold_catalog_writer(environment):
     finally:sink.abort()
 
 
-def test_publication_directory_scan_does_not_hold_catalog_writer(environment,monkeypatch):
+def test_publication_fsync_does_not_hold_catalog_writer_or_scan_history(environment,monkeypatch):
+    import os
     from perfsage.workbench.inputs import UploadSink
     store,_=environment;sink=UploadSink(store,'project','user','direct.sys');sink.write(b'trace')
-    entered,resume=Event(),Event();original=sink._disk_usage
-    def slow():entered.set();assert resume.wait(8);return original()
-    monkeypatch.setattr(sink,'_disk_usage',slow)
+    entered,resume=Event(),Event();original=os.fsync;descriptor=sink.stream.fileno()
+    def slow(fd):
+        if fd==descriptor:entered.set();assert resume.wait(8)
+        return original(fd)
+    def forbidden():raise AssertionError('publication scanned historical files')
+    monkeypatch.setattr(os,'fsync',slow)
+    monkeypatch.setattr(sink,'_disk_usage',forbidden)
     accepted=_while_paused(store,sink.finish,entered,resume)
     assert accepted['asset_id']==sink.asset_id
 

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import stat
+import sqlite3
 import time
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, LargeZipFile, ZipFile
@@ -80,8 +81,8 @@ def _disk_error(exc):
     return WorkbenchError('capacity_exceeded', 507) if exc.errno in (errno.ENOSPC, errno.EDQUOT) else WorkbenchError('input_io_failed')
 
 
-def _project_asset_sizes(db, project_id):
-    """Charge a live stored path once, not once per historical dataset reference."""
+def _project_asset_sizes(db,project_id):
+    """Legacy inventory view; quota admission uses input_capacity instead."""
     from .local_input_inventory import project_asset_sizes
     return project_asset_sizes(db,project_id)
 
@@ -131,15 +132,17 @@ def reuse_upload(store,project_id,creator,name,sha256,size,side='target',kind='t
             try:
                 if _linked(path) or _fingerprint(path.stat())!=fingerprint:continue
             except OSError:continue
-            count=db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1',(project_id,)).fetchone()[0]
+            from . import input_capacity as capacity
+            count=capacity.snapshot(db,project_id)['available_files']
             if count>=quota['max_files']:raise WorkbenchError('file_limit_exceeded',507)
-            if sum(_project_asset_sizes(db,project_id).values())>quota['max_project_bytes']:raise WorkbenchError('capacity_exceeded',507)
+            capacity.check(db,project_id,quota['max_project_bytes'])
             dataset_id,asset_id=identity('dataset'),identity('asset')
             selection=dict(sources=[dict(asset_id=asset_id,side=side,kind=kind)],limits=quota)
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
                        (dataset_id,project_id,creator,'accepted',encode(selection),time.time()))
             db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
                        (asset_id,dataset_id,project_id,name,str(path),sha256,size,side,kind))
+            capacity.check(db,project_id,quota['max_project_bytes'])
             audit(db,creator,'upload.reused',asset_id,project_id,dict(source_asset_id=candidate['id'],size=size))
         return dict(id=dataset_id,asset_id=asset_id,status='accepted',reused=True)
     return dict(reused=False)
@@ -179,6 +182,13 @@ class UploadSink:
         self.destination = self.directory / (self.asset_id + Path(name).suffix.lower())
         self.reservation = self.temporary.with_name(self.temporary.name+'.capacity.json')
         self.reserved_size = None
+        self.capacity_bytes = 0
+        from .processes import process_identity
+        self.capacity_owner=(os.getpid(),process_identity(os.getpid()))
+        self.capacity_persistent=False
+        self.capacity_cleanup=None
+        self.capacity_external=None
+        self.capacity_cancelled=None
 
     @classmethod
     def reopen_reserved(cls,store,record,limits):
@@ -191,13 +201,19 @@ class UploadSink:
         sink._configure(store,record['project_id'],record['creator'],record['name'],record['side'],
                         record['kind'],limits,'',False,record['asset_id'],record['dataset_id'])
         try:
-            if (_linked(sink.temporary) or _linked(sink.reservation)
-                    or not stat.S_ISREG(sink.temporary.lstat().st_mode)
-                    or int(sink.reservation.read_text(encoding='ascii'))!=record['size']):
+            from .input_capacity import key
+            with store.db() as db:
+                promise=db.execute('SELECT bytes FROM input_capacity_reservations WHERE part_path=? AND project_id=? AND cleanup_requested=0',
+                                   (key(sink.temporary),record['project_id'])).fetchone()
+            from .input_capacity import cancellation_marker
+            if (cancellation_marker(sink.temporary).exists() or _linked(sink.temporary) or not stat.S_ISREG(sink.temporary.lstat().st_mode)
+                    or not promise or promise['bytes']<record['size']):
                 raise WorkbenchError('input_changed',409)
             sink.stream=sink.temporary.open('r+b')
         except (OSError,ValueError):raise WorkbenchError('input_changed',409) from None
         sink.reserved_size=record['size']
+        sink.capacity_bytes=promise['bytes']
+        sink.capacity_persistent=True
         return sink
 
     def write(self, block):
@@ -208,31 +224,75 @@ class UploadSink:
         try:
             if self.size + len(block) > self.limits['max_upload_bytes']:
                 raise WorkbenchError('upload_too_large', 507)
-            # Downloads have case residency admission and must not queue a
-            # service write transaction for every response block. Read checks
-            # bound temporary bytes; publication rechecks under the write fence.
-            # Only direct uploads serialize each block with publication.
-            # Unreserved downloads use read checks and the final locked recheck.
+            # Known sizes have one durable allocation and no per-block SQL.
+            # Unknown streams acquire bounded slabs before writing their bytes.
             if self.reserved_size is not None and self.size+len(block)>self.reserved_size:
                 raise WorkbenchError('version_content_changed',409)
-            from contextlib import nullcontext
-            with (self._capacity_guard() if self.serialize_stream_writes and self.reserved_size is None else nullcontext()):
-                if self.reserved_size is None:
-                    with self.store.db() as db:self._check_capacity(db,len(block))
-                self.stream.write(block)
-                self.stream.flush()
+            self._ensure_capacity(self.size+len(block))
+            self.stream.write(block)
+            self.stream.flush()
             self.size += len(block)
             self.digest.update(block)
         except OSError as exc:
-            self.abort()
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc,'input_stream_cleanup'):self.abort()
             raise _disk_error(exc) from exc
-        except BaseException:
-            self.abort()
+        except BaseException as exc:
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc,'input_stream_cleanup'):self.abort()
             raise
 
-    def _capacity_guard(self):
-        from ..vnext.task_publication import PublicationGate
-        return PublicationGate(self.store.root/'upload-capacity',self.project_id).hold()
+    def _ensure_capacity(self,needed,*,exact=False):
+        if needed<=self.capacity_bytes:return
+        from . import input_capacity as capacity
+        desired=needed if exact else min(self.limits['max_upload_bytes'],max(needed,self.capacity_bytes+capacity.GROWTH_BYTES))
+        admission={'cancelled':self.capacity_cancelled} if self.capacity_cancelled is not None else {}
+        with self.store.db(write=True,**admission) as db:
+            owner=dict(owner_pid=self.capacity_owner[0],owner_identity=self.capacity_owner[1],
+                       persistent=self.capacity_persistent,cleanup_path=self.capacity_cleanup)
+            try:
+                amount=capacity.reserve(db,self.project_id,self.temporary,self.destination,desired,self.limits['max_project_bytes'],**owner)
+            except WorkbenchError as exc:
+                if exc.code!='capacity_exceeded' or desired==needed:raise
+                amount=capacity.reserve(db,self.project_id,self.temporary,self.destination,needed,self.limits['max_project_bytes'],**owner)
+        self.capacity_bytes=amount
+
+    def prepare_external(self,expected_size):
+        """Admit the tool's upper bound before it is allowed to write bytes."""
+        self._ensure_capacity(expected_size or self.limits['max_upload_bytes'],exact=True)
+        from .input_capacity import key
+        admission={'cancelled':self.capacity_cancelled} if self.capacity_cancelled is not None else {}
+        with self.store.db(write=True,**admission) as db:
+            # Fail closed if the worker dies between launching the tool and
+            # attaching its existing process identity to the reservation.
+            db.execute('UPDATE input_capacity_reservations SET persistent=1,external_owner=2 WHERE part_path=?',(key(self.temporary),))
+
+    def bind_external(self,pid):
+        from .processes import process_identity
+        from .input_capacity import key
+        owner=dict(owner_pid=pid,owner_identity=process_identity(pid),external_group=pid if os.name!='nt' else None)
+        self.capacity_external=owner
+        admission={'cancelled':self.capacity_cancelled} if self.capacity_cancelled is not None else {}
+        with self.store.db(write=True,**admission) as db:
+            db.execute('UPDATE input_capacity_reservations SET owner_pid=?,owner_identity=?,external_group=?,external_owner=1,persistent=0 WHERE part_path=?',
+                       (owner['owner_pid'],owner['owner_identity'],owner['external_group'],key(self.temporary)))
+
+    def external_finished(self,*,aborting=False):
+        from .input_capacity import external_alive,key
+        if self.capacity_external and external_alive(self.capacity_external):return
+        admission=({'write_wait_seconds':0} if aborting else
+                   {'cancelled':self.capacity_cancelled} if self.capacity_cancelled is not None else {})
+        try:
+            with self.store.db(write=True,**admission) as db:
+                pending=db.execute('SELECT external_owner FROM input_capacity_reservations WHERE part_path=?',
+                                   (key(self.temporary),)).fetchone()
+                if pending and pending['external_owner']==2 and self.capacity_external is None:return
+                db.execute('UPDATE input_capacity_reservations SET owner_pid=?,owner_identity=?,persistent=?,external_owner=0,external_group=NULL WHERE part_path=?',
+                           (*self.capacity_owner,int(self.capacity_persistent),key(self.temporary)))
+        except sqlite3.OperationalError as exc:
+            from .storage import is_write_admission_timeout
+            if not aborting or not is_write_admission_timeout(exc):raise
+        self.capacity_external=None
 
     def _clear_reservation(self):
         try:self.reservation.unlink(missing_ok=True)
@@ -248,16 +308,12 @@ class UploadSink:
             raise ValueError('reservation size must be positive')
         if self.reserved_size is not None:raise ValueError('download already reserved')
         if expected_size>self.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
-        temporary=self.reservation.with_suffix('.writing')
-        try:
-            with self._capacity_guard():
-                with self.store.db() as db:self._check_capacity(db,expected_size-self.size)
-                temporary.write_text(str(expected_size),encoding='ascii')
-                os.replace(temporary,self.reservation)
-                self.reserved_size=expected_size
-        finally:temporary.unlink(missing_ok=True)
+        if expected_size<self.size:raise WorkbenchError('version_content_changed',409)
+        self._ensure_capacity(expected_size,exact=True)
+        self.reserved_size=expected_size
 
     def _disk_usage(self):
+        """Legacy physical census for diagnostics only; never quota admission."""
         disk=0;parts={};reservations=[]
         for path in self.directory.iterdir():
             if path.name.endswith('.capacity.json'):
@@ -279,15 +335,6 @@ class UploadSink:
             disk+=max(0,promised-parts[part])
         return disk
 
-    def _check_capacity(self,db,extra=0):
-        self._check_stored_capacity(db,self._disk_usage(),extra)
-
-    def _check_stored_capacity(self,db,disk,extra=0):
-        from .local_input_inventory import project_asset_bytes_outside
-        referenced=project_asset_bytes_outside(db,self.project_id,self.directory)
-        if disk+referenced+extra>self.limits['max_project_bytes']:
-            raise WorkbenchError('capacity_exceeded',507)
-
     def check_external(self,expected_size):
         """Monitor a trusted local downloader writing this owned, unpublished file."""
         if self.closed:raise WorkbenchError('upload_closed',409)
@@ -299,9 +346,8 @@ class UploadSink:
         if self.reserved_size is not None:
             if info.st_size>self.reserved_size:raise WorkbenchError('version_content_changed',409)
             return
-        from contextlib import nullcontext
-        with (self._capacity_guard() if self.serialize_stream_writes else nullcontext()):
-            with self.store.db() as db:self._check_capacity(db)
+        if max(info.st_size,expected_size)>self.capacity_bytes:
+            raise WorkbenchError('input_changed',409,message='外部写入必须先登记容量预留。')
 
     def accept_external(self,cancelled):
         """Hash completed tool bytes in place; publication still goes through finish."""
@@ -343,92 +389,125 @@ class UploadSink:
             self.abort()
             raise WorkbenchError('empty_upload')
         try:
+            if cancelled is not None:self.capacity_cancelled=cancelled
+            if self.capacity_external:
+                from .input_capacity import external_alive
+                if external_alive(self.capacity_external):raise WorkbenchError('input_changed',409,message='外部下载进程仍在写入，不能发布输入。')
+            self._ensure_capacity(self.size)
             self.stream.flush()
             os.fsync(self.stream.fileno())
             self.stream.close()
-            with self._capacity_guard():
-                disk=self._disk_usage()
-                admission={'cancelled':cancelled} if cancelled is not None else {}
-                from contextlib import nullcontext
-                from ..vnext.task_publication import PublicationGate
-                # Existing order: project capacity -> dataset publication -> SQL.
-                # Transfer remains outside both gates; release/deletion never
-                # acquire the project capacity gate while holding the dataset.
-                gate=(PublicationGate(self.store.root/'dataset-deletions',context[0]).hold()
-                      if context else nullcontext())
-                with gate:
-                    for revision_attempt in range(8):
-                        if cancelled is not None:_check_cancel(cancelled)
-                        if version_trace:
-                            original=request_text=None
-                        else:
-                            original,request_text,missing_inputs=self._registration_snapshot(context,version_context)
-                        with self.store.db(write=True,**admission) as db:
-                            account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
-                            if not account or not account['enabled']:
-                                raise WorkbenchError('resource_not_found', 404)
-                            count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
-                            if count >= self.limits['max_files']:
-                                raise WorkbenchError('file_limit_exceeded', 507)
-                            if context:
-                                dataset_id,job_id,attempt,object_key=context[:4]
-                                job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
-                                if version_trace:
-                                    dataset=db.execute("SELECT status,json_array_length(json_extract(request,'$.input_reconciliation.missing_asset_ids')) AS missing_inputs "
-                                                       'FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
-                                else:
-                                    dataset=db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
-                                if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
-                                    raise WorkbenchError('cancelled',409)
-                                from .dataset_deletion import require_available_state
-                                # Status is fresh; the scalar missing-input flag is only
-                                # authoritative while its exact JSON snapshot still matches.
-                                require_available_state(dataset['status'])
-                                if version_trace:
-                                    require_available_state(dataset['status'],bool(dataset['missing_inputs']))
-                                else:
-                                    if dataset['request']!=original:continue
-                                    require_available_state(dataset['status'],missing_inputs)
-                                self.dataset_id=dataset_id
-                            self._check_stored_capacity(db,disk)
-                            os.replace(self.temporary, self.destination)
-                            if context and not version_trace:
-                                changed=db.execute('UPDATE datasets SET request=? WHERE id=? AND request=?',
-                                                   (request_text,self.dataset_id,original)).rowcount
-                                if changed!=1:raise WorkbenchError('input_changed',409)
-                            elif not context:
-                                db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                                           (self.dataset_id, self.project_id, self.creator, 'accepted', request_text, time.time()))
-                            db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
-                                       (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
+            admission={'cancelled':cancelled} if cancelled is not None else {}
+            from contextlib import nullcontext
+            from ..vnext.task_publication import PublicationGate
+            # Dataset deletion gate -> SQL. No project filesystem gate or
+            # directory census is needed for transactional byte accounting.
+            gate=(PublicationGate(self.store.root/'dataset-deletions',context[0]).hold()
+                  if context else nullcontext())
+            with gate:
+                for revision_attempt in range(8):
+                    if cancelled is not None:_check_cancel(cancelled)
+                    if version_trace:
+                        original=request_text=None
+                    else:
+                        original,request_text,missing_inputs=self._registration_snapshot(context,version_context)
+                    with self.store.db(write=True,**admission) as db:
+                        account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
+                        if not account or not account['enabled']:
+                            raise WorkbenchError('resource_not_found', 404)
+                        from . import input_capacity as capacity
+                        count = capacity.snapshot(db,self.project_id)['available_files']
+                        if count >= self.limits['max_files']:
+                            raise WorkbenchError('file_limit_exceeded', 507)
+                        if context:
+                            dataset_id,job_id,attempt,object_key=context[:4]
+                            job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
                             if version_trace:
-                                from .version_trace_receipts import register
-                                register(db,self.dataset_id,context[3],self.asset_id,
-                                         context[4] if len(context)>4 else None,
-                                         context[5] if len(context)>5 else None)
-                            audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
-                        break
-                    else:raise WorkbenchError('input_changed',409,retryable=True)
+                                dataset=db.execute('SELECT d.status,s.missing_inputs FROM datasets d JOIN input_capacity_dataset_state s ON s.dataset_id=d.id '
+                                                   'WHERE d.id=? AND d.project_id=?',(dataset_id,self.project_id)).fetchone()
+                            else:
+                                dataset=db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                            if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
+                                raise WorkbenchError('cancelled',409)
+                            from .dataset_deletion import require_available_state
+                            # Status is fresh; the scalar missing-input flag is only
+                            # authoritative while its exact JSON snapshot still matches.
+                            require_available_state(dataset['status'])
+                            if version_trace:
+                                require_available_state(dataset['status'],bool(dataset['missing_inputs']))
+                            else:
+                                if dataset['request']!=original:continue
+                                require_available_state(dataset['status'],missing_inputs)
+                            self.dataset_id=dataset_id
+                        capacity.check(db,self.project_id,self.limits['max_project_bytes'])
+                        capacity.consume(db,self.temporary,self.size)
+                        os.replace(self.temporary, self.destination)
+                        if context and not version_trace:
+                            changed=db.execute('UPDATE datasets SET request=? WHERE id=? AND request=?',
+                                               (request_text,self.dataset_id,original)).rowcount
+                            if changed!=1:raise WorkbenchError('input_changed',409)
+                        elif not context:
+                            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                                       (self.dataset_id, self.project_id, self.creator, 'accepted', request_text, time.time()))
+                        db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
+                                   (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
+                        if version_trace:
+                            from .version_trace_receipts import register
+                            register(db,self.dataset_id,context[3],self.asset_id,
+                                     context[4] if len(context)>4 else None,
+                                     context[5] if len(context)>5 else None)
+                        audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
+                    break
+                else:raise WorkbenchError('input_changed',409,retryable=True)
             self.closed = True
             self._clear_reservation()
             return dict(id=self.dataset_id, asset_id=self.asset_id, status='accepted')
         except OSError as exc:
-            self.abort()
-            self.destination.unlink(missing_ok=True)
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc,'input_publication_cleanup'):
+                self.abort()
             import logging
             logging.getLogger(__name__).exception('stage=input_publication status=failed project_id=%s dataset_id=%s',
                                                   self.project_id,self.dataset_id)
             raise _disk_error(exc) from exc
-        except BaseException:
-            self.abort()
-            self.destination.unlink(missing_ok=True)
+        except BaseException as exc:
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc,'input_publication_cleanup'):
+                self.abort()
             raise
 
     def abort(self):
         if not self.closed:
             self.closed = True
-            self.stream.close()
-            self.temporary.unlink(missing_ok=True)
+            try:
+                self.stream.close()
+                # Commit can succeed immediately before cancellation or an I/O
+                # exception is delivered. Never erase a registered asset while
+                # cleaning an apparently unfinished sink.
+                with self.store.db() as db:
+                    published=db.execute('SELECT 1 FROM assets WHERE id=? AND project_id=? AND storage_path=?',
+                                         (self.asset_id,self.project_id,str(self.destination))).fetchone()
+                    from .input_capacity import key
+                    pending=db.execute('SELECT external_owner FROM input_capacity_reservations WHERE part_path=?',
+                                       (key(self.temporary),)).fetchone()
+                if published:
+                    self._clear_reservation()
+                    return
+                if pending and pending['external_owner']==2 and self.capacity_external is None:
+                    return  # The tool may have launched before its PID handoff.
+                if self.capacity_external:
+                    from .input_capacity import external_alive
+                    if external_alive(self.capacity_external):
+                        return
+                self.temporary.unlink(missing_ok=True)
+                self.destination.unlink(missing_ok=True)
+            except OSError as exc:
+                from .input_capacity import request_cleanup
+                from ..failure_diagnostics import preserve_failure
+                with preserve_failure(exc,'input_capacity_cleanup_request'):request_cleanup(self.store,self.temporary)
+                raise
+            from .input_capacity import refund_removed_part
+            refund_removed_part(self.store,self.temporary)
             self._clear_reservation()
 
 
@@ -837,19 +916,15 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                     if prior.get('complete'):
                         return prior
                     registered = {row['id'] for row in db.execute('SELECT id FROM assets WHERE project_id=?', (dataset['project_id'],))}
-                    active_count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (dataset['project_id'],)).fetchone()[0]
+                    from . import input_capacity as capacity
+                    active_count = capacity.snapshot(db,dataset['project_id'])['available_files']
                     new_entries = [entry for entry in entries if entry['asset_id'] not in registered]
-                    sizes = _project_asset_sizes(db, dataset['project_id'])
-                    for entry in new_entries:
-                        if entry.get('root_id'):continue
-                        sizes[entry['path']] = max(sizes.get(entry['path'], 0), entry['size'])
                     if active_count + len(new_entries) > limits['max_files']:
                         raise WorkbenchError('file_limit_exceeded', 507)
-                    if sum(sizes.values()) > limits['max_project_bytes']:
-                        raise WorkbenchError('capacity_exceeded', 507)
                     for entry in entries:
                         db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                    (entry['asset_id'], dataset_id, dataset['project_id'], entry['name'], entry['path'], entry['sha256'], entry['size'], entry['side'], entry['kind'], entry['root_id'], entry['relative_path']))
+                    capacity.check(db,dataset['project_id'],limits['max_project_bytes'])
                     status = 'ready' if entries else 'failed'
                     codes={error['error_code'] for error in errors}
                     failure=next(iter(codes)) if len(codes)==1 else 'no_supported_inputs'

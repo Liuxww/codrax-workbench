@@ -124,6 +124,8 @@ def delete_dataset(store,dataset_id,actor):
                 path=safe_target(target,root)
                 if path.is_dir():shutil.rmtree(path)
                 else:path.unlink(missing_ok=True)
+                from .input_capacity import forget_removed
+                forget_removed(store,[path])
             with store.db(write=True) as db:
                 request['deletion']=dict(status='completed',at=time.time(),actor=actor['id'])
                 if request.get('version_groups'):

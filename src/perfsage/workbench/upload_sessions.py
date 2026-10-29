@@ -79,6 +79,7 @@ class UploadSessions:
                                   (project,)).fetchone()[0]
             if active>=min(32,self.limits['max_files']):raise WorkbenchError('upload_busy',429)
             sink=UploadSink(self.store,project,creator,name,side,kind,self.limits,serialize_stream_writes=False)
+            sink.capacity_persistent=True
             try:
                 sink.reserve(size)
                 value=dict(session_id=identity('upload'),project_id=project,creator=creator,name=name,size=size,
@@ -155,7 +156,13 @@ class UploadSessions:
                 published=db.execute('SELECT 1 FROM assets WHERE id=?',(value['asset_id'],)).fetchone()
             if value['status']=='completed' or published:raise WorkbenchError('upload_closed',409)
             path=self.store.project_dir(project)/'uploads'/(value['asset_id']+'.part')
-            path.unlink(missing_ok=True)
-            path.with_name(path.name+'.capacity.json').unlink(missing_ok=True)
             value['status']='cancelled';self._save(value)
+            from .input_capacity import forget_removed,request_cleanup
+            try:path.unlink(missing_ok=True)
+            except OSError as exc:
+                from ..failure_diagnostics import preserve_failure
+                with preserve_failure(exc,'http_upload_cleanup_request'):request_cleanup(self.store,path)
+                raise
+            forget_removed(self.store,[path])
+            path.with_name(path.name+'.capacity.json').unlink(missing_ok=True)
             return {'status':'cancelled'}

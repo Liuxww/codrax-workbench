@@ -139,7 +139,7 @@ def test_quota_is_still_checked_before_receipt_publication(environment):
 
 
 def test_sql_capacity_aggregate_matches_existing_path_deduplication(environment):
-    from perfsage.workbench.local_input_inventory import project_asset_sizes,project_asset_bytes_outside
+    from perfsage.workbench.local_input_inventory import project_asset_sizes
     store,job,_=selection(environment);directory=store.project_dir('project')/'uploads'
     samples=[('direct',directory/'direct.sys',3,None,1),
              ('nested',directory/'expanded'/'nested.sys',5,None,1),
@@ -156,7 +156,8 @@ def test_sql_capacity_aggregate_matches_existing_path_deduplication(environment)
         with store.db(write=True) as db:db.execute("UPDATE datasets SET status=? WHERE id='version'",(state,))
         with store.db() as db:
             expected=sum(size for path,size in project_asset_sizes(db,'project').items() if Path(path).parent!=directory)
-            assert project_asset_bytes_outside(db,'project',directory)==expected
+            actual=db.execute('SELECT COALESCE(SUM(asset_bytes),0) FROM input_capacity_paths WHERE project_id=?',('project',)).fetchone()[0]
+            assert actual==expected
 
 
 def test_report_links_include_new_indexed_completion(environment):
