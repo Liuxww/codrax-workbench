@@ -31,6 +31,12 @@ def internal_tool():
                 items=[dict(id='p',name='产品',revision='r')] if action=='products' else [dict(id='b1',name='版本1',revision='r'),dict(id='b2',name='版本2',revision='r')]
                 result=dict(schema=SCHEMA,action=action,status='found',snapshot_id=action+'-s',items=items,next_cursor=None)
                 if action=='versions':result['product_id']=value['product_id']
+                if action=='versions' and state.get('version_count'):
+                    offset=int(value.get('cursor','0'));count=state['version_count']
+                    end=min(offset+value['limit'],count)
+                    result['items']=[dict(id='b'+str(i),name='版本'+str(i),revision='r')
+                                     for i in range(offset,end)]
+                    result['next_cursor']=str(end) if end<count else None
             elif action=='lookup':
                 payload=b'invalid-format' if state['invalid_format'] else TRACE
                 result=dict(schema=SCHEMA,status='found',snapshot_id='files-'+value['version_id'],version_id=value['version_id'],
@@ -101,6 +107,26 @@ def run_prepare(app,job_id):
         attempt=db.execute('SELECT attempt FROM jobs WHERE id=?',(job_id,)).fetchone()[0]
     worker.execute_job(app.state.store,job_id,attempt)
     with app.state.store.db() as db:return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
+
+
+@pytest.mark.parametrize('endpoint', ['files', 'summary'])
+def test_select_version_from_catalog_over_500(tmp_path,internal_tool,endpoint):
+    state,config=internal_tool;state['version_count']=520
+    app,client,headers,base=service(tmp_path,config)
+    products=client.post(base+'/version/products',json={},headers=headers).json()
+    response=client.post(base+'/version/versions',headers=headers,
+                         json={'parent_query_id':products['query_id'],'selected_id':'p'})
+    assert response.status_code==200,response.text
+    versions=response.json()
+    assert len(versions['items'])==520
+    response=client.post(base+'/version/'+endpoint,headers=headers,
+                         json={'parent_query_id':versions['query_id'],'selected_id':'b519'})
+    assert response.status_code==200,response.text
+    assert response.json()['version_id']=='b519'
+    if endpoint=='summary':assert response.json()['file_count']==1
+    else:assert len(response.json()['items'])==1
+    lookup=[call for call in state['calls'] if call['action']=='lookup']
+    assert len(lookup)==1 and lookup[0]['version_id']=='b519'
 
 
 def test_version_summary_and_server_owned_inventory_over_500(tmp_path,internal_tool):

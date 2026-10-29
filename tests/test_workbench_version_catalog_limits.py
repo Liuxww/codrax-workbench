@@ -32,6 +32,11 @@ class CatalogProvider:
     def catalog(self, message, timeout=None):
         self.calls.append(dict(message))
         action = message['action']
+        if action == 'lookup':
+            return dict(schema=SCHEMA, status='found', snapshot_id='files',
+                        version_id=message['version_id'], next_cursor=None,
+                        items=[dict(id='trace', name='sample.ftrace', revision='r',
+                                    kind='trace', size=1, sha256='0' * 64)])
         count = self.count if action == self.action else 1
         offset = int(message.get('cursor', '0'))
         end = min(offset + message['limit'], count)
@@ -66,6 +71,13 @@ def test_catalog_total_and_selection(action, count):
         selected = selected_lookup_request(product_result, product_id, version_result, version_id)
         assert selected['product_id'] == product_id
         assert selected['version_id'] == version_id
+        # Exercise the actual post-selection path, including stored catalogs.
+        files = catalog.query('project', 'lookup', versions['query_id'], version_id)
+        assert files['version_id'] == version_id
+        assert files['items'][0]['id'] == 'trace'
+        assert provider.calls[-1]['action'] == 'lookup'
+        assert provider.calls[-1]['product_id'] == product_id
+        assert provider.calls[-1]['version_id'] == version_id
         assert all(call['limit'] == 500 for call in provider.calls)
     finally:
         store.connection.close()
