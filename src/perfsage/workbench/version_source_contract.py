@@ -11,6 +11,7 @@ from .contracts import WorkbenchError, fields
 
 SCHEMA = 'perfsage-version-source/1'
 MAX_PAGE_ITEMS = 500
+MAX_CATALOG_ITEMS = 5000
 MAX_GROUPS_PER_SIDE = 2
 
 
@@ -76,7 +77,7 @@ def options_request(action, *, product_id=None, cursor=None, snapshot_id=None):
     return result
 
 
-def options_result(value, request):
+def options_result(value, request, *, max_items=MAX_PAGE_ITEMS):
     """Validate tool-provided options, keeping empty distinct from unavailable."""
     action = request.get('action')
     if action not in ('products', 'versions'):
@@ -94,7 +95,7 @@ def options_result(value, request):
     if request.get('snapshot_id') is not None and snapshot != request['snapshot_id']:
         raise WorkbenchError('snapshot_expired', 409)
     items = value['items']
-    if not isinstance(items, list) or len(items) > MAX_PAGE_ITEMS:
+    if not isinstance(items, list) or len(items) > max_items:
         raise WorkbenchError('invalid_version_tool_message')
     choices = []
     for item in items:
@@ -114,8 +115,8 @@ def options_result(value, request):
 
 def selected_lookup_request(products, product_id, versions, version_id, *, filters=None):
     """Query only explicit selections returned by the tool, never display names."""
-    products = options_result(products, options_request('products'))
-    versions = options_result(versions, options_request('versions', product_id=product_id))
+    products = options_result(products, options_request('products'), max_items=MAX_CATALOG_ITEMS)
+    versions = options_result(versions, options_request('versions', product_id=product_id), max_items=MAX_CATALOG_ITEMS)
     selected_product = [item for item in products['items'] if item['id'] == product_id]
     selected_version = [item for item in versions['items'] if item['id'] == version_id]
     if len(selected_product) != 1 or len(selected_version) != 1:

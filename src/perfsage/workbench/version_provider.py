@@ -10,7 +10,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .contracts import LIMITS, WorkbenchError, fields
 from .storage import encode, identity
 from .version_source_contract import (options_request, options_result,
-    selected_lookup_request, lookup_result, download_receipt)
+    selected_lookup_request, lookup_result, download_receipt, MAX_CATALOG_ITEMS)
 
 
 def validate_provider(value, project_root=None):
@@ -136,7 +136,7 @@ class VersionCatalog:
             message=selected_lookup_request(products['result'],parent['request']['product_id'],parent['result'],selected_id)
         else:raise WorkbenchError('invalid_version_query')
         result=None;seen=set();cursors=set();deadline=time.monotonic()+self.provider.settings['timeout_seconds']
-        maximum=LIMITS['max_files'] if action=='lookup' else 500
+        maximum=LIMITS['max_files'] if action=='lookup' else MAX_CATALOG_ITEMS
         while True:
             if time.monotonic()>deadline:raise WorkbenchError('timeout',504)
             raw=self.provider.catalog(message,timeout=max(0.1,deadline-time.monotonic()))
