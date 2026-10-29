@@ -1,6 +1,14 @@
 {
   "schema": "task-resume-compatibility/1",
   "sources": {
+    "vnext/completed_frames.py": [
+      [
+        "a503e34a52c1007684a7ca29ed47cf3cb4879959217692bfef79aae4a28d2f23",
+        "1771963e2b5e7711d7646cde8a0e319cf2bd41298611edff39fc31ec88b8ec35",
+        "423969b02bab33ebb40de5d7081be3b4555a3dbaddfe380b54c766c0c2882775",
+        "796640df167ec2ace435b6c92f8ca7e00d2dee3f263f9f0be29b4672c6fb5faa"
+      ]
+    ],
     "vnext/task_publication.py": [
       [
         "cddff9b210834bc27c77c89ffba36074dc9f2a2a112e7bba8985aaa68b033cba",

@@ -71,14 +71,18 @@ def save(run,request,outcome,guard,cancelled):
         raise NativeUnitRejected('native unit omitted completed frame results')
     check_cancelled(cancelled)
     with closing(sqlite3.connect(path,timeout=30)) as db:
-        db.execute('PRAGMA journal_mode=WAL')
-        db.execute('PRAGMA synchronous=FULL')
-        db.execute('CREATE TABLE IF NOT EXISTS frame_result ('
-            'identity TEXT NOT NULL,observation TEXT NOT NULL,ordinal INTEGER NOT NULL,'
-            'data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(identity,observation))')
-        db.execute('CREATE TABLE IF NOT EXISTS completed_unit ('
-            'identity TEXT PRIMARY KEY,data TEXT NOT NULL,digest TEXT NOT NULL)')
-        db.commit()
+        # Journal changes and schema creation are writes too. They must share
+        # the existing cross-thread/process publication gate with row commits.
+        with guard():
+            check_cancelled(cancelled)
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA synchronous=FULL')
+            db.execute('CREATE TABLE IF NOT EXISTS frame_result ('
+                'identity TEXT NOT NULL,observation TEXT NOT NULL,ordinal INTEGER NOT NULL,'
+                'data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(identity,observation))')
+            db.execute('CREATE TABLE IF NOT EXISTS completed_unit ('
+                'identity TEXT PRIMARY KEY,data TEXT NOT NULL,digest TEXT NOT NULL)')
+            db.commit()
         for ordinal,row in enumerate(rows):
             check_cancelled(cancelled)
             observation=row.get('observation_id')

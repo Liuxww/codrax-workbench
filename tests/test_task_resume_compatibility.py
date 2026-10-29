@@ -45,7 +45,7 @@ def test_pre_policy_tasks_have_same_compatible_revision(lock_version):
     assert tasks._engine_revision()==legacy_revision(0)
 
 
-@pytest.mark.parametrize('filename',['engine.py','task_publication.py','window_tasks.py'])
+@pytest.mark.parametrize('filename',['engine.py','task_publication.py','window_tasks.py','completed_frames.py'])
 def test_unreviewed_python_change_invalidates_old_revisions(monkeypatch,filename):
     before=set(tasks._engine_revisions());original=tasks.digest
     monkeypatch.setattr(tasks,'digest',lambda path:'unknown-content' if path.name==filename else original(path))
