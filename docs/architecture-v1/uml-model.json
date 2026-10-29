@@ -318,7 +318,8 @@
         "download_workers: allocated Trace workers (no fixed cap)",
         "analysis trace acquisition: indexed version_trace_receipts completion; frozen dataset request is never appended per trace",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
-        "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release"
+        "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release",
+        "published analysis Trace: reuse asset SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain"
       ]
     },
     "PublicationService": {

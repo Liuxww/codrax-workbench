@@ -60,14 +60,15 @@ class VersionSourceLifecycle:
             finally:self.prefetcher=None
         return session()
 
-    def _scan(self,path,side,identity=None,prepared_format=None):
+    def _scan(self,path,side,identity=None,prepared_format=None,verified_sha256=None):
         config=self.request['configuration'];path=str(Path(path).resolve())
         return scan([path],{path:side},workers=1,
             event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),
             max_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024)),
             trace_conversion=config.get('trace_conversion'),
             immutable_sources={path:identity} if identity else None,
-            prepared_formats={path:prepared_format} if identity else None,defer_immutable=True)[0].to_dict()
+            prepared_formats={path:prepared_format} if identity else None,defer_immutable=True,
+            **({'verified_sha256':{path:verified_sha256}} if verified_sha256 is not None else {}))[0].to_dict()
 
     def _plan(self):
         from .dataset_roles import apply_role
@@ -160,7 +161,7 @@ class VersionSourceLifecycle:
         entry=self.objects[row['acquisition_ref']]
         asset=acquire_item(self.store,self.job,entry['dataset'],entry['request'],provider,entry['group'],entry['item'],entry['context'],'trace',self._cancelled,version_trace=True)
         check()
-        scanned=self._scan(asset['storage_path'],row['side'])
+        scanned=self._scan(asset['storage_path'],row['side'],verified_sha256=asset['sha256'])
         actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})
         actual.pop('acquisition_ref',None)
         actual['acquired_ref']=row['acquisition_ref'];actual['acquired_asset_id']=asset['id']

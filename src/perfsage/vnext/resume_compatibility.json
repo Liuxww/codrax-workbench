@@ -37,6 +37,10 @@
         "6711bb0b0b12154293d9bb4c2c127c4d67b146229fabc6016ce746b292bfef1c",
         "e40543abe83666eb63496848b56d3169d08a7197cd0cdd25ecae26d70a1cae75",
         "8ff7ad03a2595c1eb0aac29a556b1f128aaf3822808c18acecf51b44e71b7880"
+      ],
+      [
+        "d03d1c35b5dda0de5366272a090fe03408667fe25cc46c7dcc81bdef8ef9540c",
+        "e808fb356ea95cc3a3cb4dc4810bd692b99c927996578e140b4db5e0518293e8"
       ]
     ],
     "vnext/source_preparation.py": [

@@ -15,6 +15,7 @@ from perfsage.workbench.version_provider import HttpVersionProvider
 from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
 from test_workbench_version_flow import internal_tool,service,group,run_prepare,TRACE
 from test_workbench_version_paths import download_server
+from test_native_source_preparation import prepare_assets
 
 
 @pytest.fixture(autouse=True)
@@ -204,7 +205,7 @@ def test_failed_trace_preparation_retains_valid_sibling_and_failure_manifest(tmp
 
 def lifecycle(pool,error):
     owner=object.__new__(VersionSourceLifecycle)
-    owner.pool=pool;owner.lock=Lock();owner.done=0;owner.objects={'bad':{},'good':{}}
+    owner.pool=pool;owner.lock=Lock();owner.done=0;owner.objects={'bad':{},'good':{}};owner.prefetcher=None
     owner.progress=lambda *args,**kwargs:None
     owner.validate=lambda sources:object()
     owner._cancelled=lambda:False
@@ -250,7 +251,7 @@ def test_native_asset_io_preserves_failed_sources_and_isolates_converter_failure
     monkeypatch.setattr(case_working_set,'stage_sources',lambda run,unit,rows,*args:rows)
     def convert(*args):raise RuntimeError('synthetic converter failure')
     monkeypatch.setattr(trace_converter,'convert',convert)
-    assets,acquired=execution._prepare_assets(tmp_path,'unit',sources,{'budgets':{'max_trace_bytes':1024}},lambda:False)
+    assets,acquired=prepare_assets(tmp_path,'unit',sources,{'budgets':{'max_trace_bytes':1024}},lambda:False)
     assert [row['status'] for row in assets]==['failed','failed','observed']
     assert assets[0]['retryable'] and assets[0]['acquisition_attempts']==3
     assert assets[1]['error_code']=='trace_conversion_failed'
@@ -275,7 +276,7 @@ def test_converter_cancellation_is_not_downgraded_to_failed_trace(tmp_path,monke
     monkeypatch.setattr(trace_converter,'convert',convert)
     row=dict(source_id='binary',path='trace.pftrace',sha256='binary',status='observed',format='external_binary')
     with pytest.raises(native_unit.NativeUnitCancelled):
-        execution._prepare_assets(tmp_path,'unit',[row],{'budgets':{'max_trace_bytes':1024}},lambda:False)
+        prepare_assets(tmp_path,'unit',[row],{'budgets':{'max_trace_bytes':1024}},lambda:False)
 
 
 def test_failed_acquisition_still_dispatches_native_unit_and_next_unit(tmp_path,monkeypatch):

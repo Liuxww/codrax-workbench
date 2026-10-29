@@ -122,7 +122,7 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
 
 def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
          workers=1, immutable_sources=None, prepared_formats=None, defer_immutable=False,
-         immutable_local=False):
+         immutable_local=False, verified_sha256=None):
     from .phase_progress import PhaseProgress
     paths=[]
     with PhaseProgress('input_enumeration',inputs=len(inputs)) as progress:
@@ -130,7 +130,7 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('scan workers must be a positive integer')
     return _inspect_paths(paths,sides,event_names,max_bytes,trace_conversion,workers,
-                          immutable_sources,prepared_formats,defer_immutable,immutable_local)
+                          immutable_sources,prepared_formats,defer_immutable,immutable_local,verified_sha256)
 
 
 def _enumerate_inputs(inputs,sides,trace_conversion,immutable_sources,progress):
@@ -162,7 +162,7 @@ def _enumerate_inputs(inputs,sides,trace_conversion,immutable_sources,progress):
 
 
 def _inspect_paths(paths,sides,event_names,max_bytes,trace_conversion,workers,
-                   immutable_sources,prepared_formats,defer_immutable,immutable_local):
+                   immutable_sources,prepared_formats,defer_immutable,immutable_local,verified_sha256=None):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('scan workers must be a positive integer')
     def inspect(item):
@@ -184,6 +184,9 @@ def _inspect_paths(paths,sides,event_names,max_bytes,trace_conversion,workers,
             if file_identity:
                 from ..source_identity import validate_identity_with_stat
                 sha,info=validate_identity_with_stat(path,file_identity)
+            elif verified_sha256 is not None and str(path) in verified_sha256:
+                sha=verified_sha256[str(path)]
+                if not isinstance(sha,str) or len(sha)!=64:raise ValueError('invalid verified download digest')
             else:sha=digest(path)
             # Only reuse a successful bounded format check after validating the
             # exact immutable observation. Archive extraction/budgets still run.

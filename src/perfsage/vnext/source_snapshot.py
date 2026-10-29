@@ -6,6 +6,7 @@ def _source_snapshot_error(source):
     """Verify that a mutable external path still matches its imported snapshot."""
     if source.get('status') not in ('observed','discovered'):return None
     if source.get('acquisition_ref'):return None  # Validated frozen plan; checked bytes at batch admission.
+    if source.get('acquired_ref'):return None  # Published version download: reuse its transfer receipt.
     path=Path(source.get('path',''))
     if not path.is_file():return 'imported source is no longer available: '+str(path)
     if source.get('local_copy_identity'):

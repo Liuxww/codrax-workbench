@@ -51,10 +51,12 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
         asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=? AND available=1',(asset_id,dataset['id'])).fetchone() if asset_id else None
     if asset_id and not asset:raise WorkbenchError('input_changed',409)
     if asset:
-        path=Path(asset['storage_path']);info=path.stat()
-        if (info.st_size!=asset['size'] or _hash(path,_fingerprint(info),cancelled)!=asset['sha256']
-            or (item['size'] and asset['size']!=item['size']) or (item['sha256'] and asset['sha256']!=item['sha256'])):
+        if ((item['size'] and asset['size']!=item['size']) or (item['sha256'] and asset['sha256']!=item['sha256'])):
             raise WorkbenchError('version_content_changed',409)
+        if not version_trace:
+            path=Path(asset['storage_path']);info=path.stat()
+            if info.st_size!=asset['size'] or _hash(path,_fingerprint(info),cancelled)!=asset['sha256']:
+                raise WorkbenchError('version_content_changed',409)
         return dict(asset)
     from .version_lifecycle import temporary_prefix
     for attempt in range(1,TRANSFER_ATTEMPTS+1):
