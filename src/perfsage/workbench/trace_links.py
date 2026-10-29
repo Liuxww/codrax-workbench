@@ -46,6 +46,11 @@ def save_download_links(store,job,request,entries,planned_sources=None):
                     if key in versions:
                         assets[asset]=versions[key]
                         if key in version_archives:archives[asset]=versions[key]
+                for receipt in db.execute('SELECT object_key,asset_id FROM version_trace_receipts WHERE dataset_id=?',(dataset_id,)):
+                    key,asset=receipt
+                    if key in versions:
+                        assets[asset]=versions[key]
+                        if key in version_archives:archives[asset]=versions[key]
             for entry in entries:
                 asset=entry.get('asset_id')
                 if asset in assets:links[entry['path']]=assets[asset]

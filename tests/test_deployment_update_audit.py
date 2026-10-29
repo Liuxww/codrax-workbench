@@ -268,7 +268,7 @@ def test_final_native_environment_follows_repeated_service_sections(tmp_path):
     assert text.index('native-runtime.env')>text.index('EnvironmentFile=-/late/operator.env')
 
 
-@pytest.mark.parametrize('version',[0,7])
+@pytest.mark.parametrize('version',[0,8])
 def test_backup_restore_still_rejects_unknown_schema(tmp_path,version):
     import sqlite3
     from perfsage.workbench.storage import Store

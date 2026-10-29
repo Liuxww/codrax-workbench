@@ -27,16 +27,27 @@ def _retry_pause(cancelled,attempt):
         time.sleep(min(0.1,remaining))
 
 
-def acquire_item(store,job,dataset,request,provider,group,item,context,kind,cancelled):
+def acquire_item(store,job,dataset,request,provider,group,item,context,kind,cancelled,*,version_trace=False):
     key=encode([group['selection_id'],item['id']])
-    with store.db() as db:
-        frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
+    if version_trace and kind!='trace':raise ValueError('analysis acquisition receipt requires a trace')
+    # Analysis already froze the selection once. Read only the indexed completion
+    # on its hot path; legacy pending deletion still uses its explicit protocol.
+    from .version_trace_receipts import find
+    with store.db() as db:receipt=find(db,dataset['id'],key)
+    if version_trace:
+        frozen=request
+    else:
+        with store.db() as db:
+            frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
     if key in frozen.get('version_release_pending',{}):
         from .version_release import retain_pending_item
         retain_pending_item(store,dataset['id'],key,job,cancelled)
+        with store.db() as db:
+            frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
     with store.db() as db:
-        frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
-        asset_id=frozen.get('version_completed',{}).get(key)
+        if not version_trace:
+            frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
+        asset_id=receipt['id'] if receipt else frozen.get('version_completed',{}).get(key)
         asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=? AND available=1',(asset_id,dataset['id'])).fetchone() if asset_id else None
     if asset_id and not asset:raise WorkbenchError('input_changed',409)
     if asset:
@@ -65,7 +76,7 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
             if observed and observed!=[sink.size,sink.digest.hexdigest()]:raise WorkbenchError('version_content_changed',409)
             verification='expected_content_verified' if item['size'] and item['sha256'] else 'download_observed_only'
             accepted=sink.finish(version_context=(dataset['id'],job['id'],job['attempt'],key,context,verification),
-                                 cancelled=cancelled)
+                                 cancelled=cancelled,version_trace=version_trace)
         except BaseException as error:
             sink.abort()
             if isinstance(error,WorkbenchError):error.acquisition_attempts=attempt

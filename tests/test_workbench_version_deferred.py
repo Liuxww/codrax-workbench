@@ -112,7 +112,9 @@ def test_failed_analysis_download_resumes_completed_files(tmp_path,internal_tool
     assert len(fake_engine)==1
     with app.state.store.db() as db:
         data=db.execute('SELECT status,request FROM datasets WHERE id=?',(dataset,)).fetchone()
-    assert data['status']=='registered' and len(json.loads(data['request'])['version_completed'])==1
+        completed=db.execute('SELECT COUNT(*) FROM version_trace_receipts WHERE dataset_id=?',(dataset,)).fetchone()[0]
+    assert data['status']=='registered' and completed==1
+    assert not json.loads(data['request']).get('version_completed')
     state['fail_candidate']=None
     assert run_prepare(app,job)['status']=='completed'
     downloads=[call['candidate_id'] for call in state['calls'] if call['action']=='download']

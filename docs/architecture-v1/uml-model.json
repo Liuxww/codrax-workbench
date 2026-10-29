@@ -316,6 +316,7 @@
         "close(): void",
         "prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, shared resident bytes through ordered retire; checkpoint recovery acquires on demand",
         "download_workers: allocated Trace workers (no fixed cap)",
+        "analysis trace acquisition: indexed version_trace_receipts completion; frozen dataset request is never appended per trace",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
         "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release"
       ]
@@ -1347,6 +1348,7 @@
         "write(bytes): project byte gate / read quota / file / hash",
         "check_external(expected_size): read-only owned part monitor",
         "finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence",
+        "finish(version_trace=True): fresh job/dataset/quota checks + asset and unique completion receipt in one transaction; no frozen request rewrite (service schema 7)",
         "abort(): remove owned unpublished part",
         "reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream",
         "reopen_reserved(server receipt): resume owned HTTP part without reallocating quota"

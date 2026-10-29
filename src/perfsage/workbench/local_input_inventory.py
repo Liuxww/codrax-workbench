@@ -18,6 +18,29 @@ def project_asset_sizes(db, project_id, *, exclude_trace_datasets=()):
         "AND a.root_id IS NULL AND d.status!='cleaned'"+where+' GROUP BY a.storage_path',args)}
 
 
+def project_asset_bytes_outside(db, project_id, directory):
+    """Aggregate the same physical-path quota without returning every asset.
+
+    Direct children are charged by the owned upload-directory scan. Nested
+    extracted files remain SQL charges, as in Path(storage_path).parent.
+    """
+    prefix=str(directory)+os.sep
+    # Windows Path compares separators and ASCII case insensitively. Retain
+    # Python's Unicode path semantics where SQLite NOCASE cannot reproduce it.
+    if os.name=='nt' and not prefix.isascii():
+        return sum(size for path,size in project_asset_sizes(db,project_id).items()
+                   if Path(path).parent!=directory)
+    path_sql="replace(a.storage_path,'/',char(92))" if os.name=='nt' else 'a.storage_path'
+    collate=' COLLATE NOCASE' if os.name=='nt' else ''
+    return db.execute(
+        'SELECT COALESCE(SUM(size),0) FROM ('
+        'SELECT a.storage_path,MAX(a.size) AS size FROM assets a JOIN datasets d ON d.id=a.dataset_id '
+        "WHERE a.project_id=? AND (a.available=1 OR d.status IN ('deleting','deletion_failed','cleanup_pending')) "
+        "AND a.root_id IS NULL AND d.status!='cleaned' "
+        f'AND (substr({path_sql},1,?)!=?{collate} OR instr(substr({path_sql},?),?)>0) '
+        'GROUP BY a.storage_path)', (project_id,len(prefix),prefix,len(prefix)+1,os.sep)).fetchone()[0]
+
+
 def _active(db, owner_job_id):
     protected=set()
     for row in db.execute("SELECT id,dataset_id,request FROM jobs WHERE status IN "

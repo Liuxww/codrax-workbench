@@ -1,5 +1,20 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-29 分析下载发布锁止血
+
+现场由用户确认：43 路按 unit 下载在 finish 竞争项目锁，历史资产约 3.2 万行，
+逐文件更新大 dataset request 使 long_transaction 从 2.8 秒恶化至 15 秒。
+本批在实际 VersionSourceLifecycle -> acquire_item -> UploadSink.finish 路径新增
+schema 7 的单对象完成记录，不逐 Trace 更新冻结 request；保留旧记录复用、取消／
+attempt／删除和容量保护。容量去重聚合下推 SQLite，避免 Python 全量路径物化。
+Python 输入编排职责，不修改 C++ 内核、原生 ABI、分析身份或冻结输出基线。
+
+43 并发／32002 条资产／约 5 MB request 合成发布成功，新记录／链接／回退组合 28 项
+通过，其他组合为 103 通过 1 跳过及 105 通过 2 既有失败，代表失败经改前代码复现。
+无内网访问，未部署或取得 Linux／真实 SYS 全流程验收；目录扫描和项目锁仍保留，
+增量容量账本及移除锁尚未完成。部署须完整发布，回退先离线恢复 schema 6 的 JSON
+完成记录。完整边界和证据见 [发布止血记录](version-trace-publication-20261029.md)。
+
 ## 2026-10-29 恢复操作相关帧匹配（不恢复页面）
 
 复现：部署原生库的 `test_same_operation_across_sources_is_a_single_ordered_population`

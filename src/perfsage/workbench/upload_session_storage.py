@@ -59,6 +59,9 @@ def initialize(db):
 
 def restore_legacy(db):
     """Offline rollback: restore old receipt views before starting old code."""
+    if db.execute('PRAGMA user_version').fetchone()[0] == 7:
+        from .version_trace_receipts import restore_legacy as restore_version_traces
+        restore_version_traces(db)
     if db.execute('PRAGMA user_version').fetchone()[0] != 6:
         raise ValueError('upload receipt rollback requires service schema 6')
     restored = 0

@@ -1,5 +1,13 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-10-29 分析下载发布止血
+
+按 unit 获取 Trace 的完成记录由 dataset request 的逐文件追加改为 schema 7 索引表；
+复用旧 JSON 记录，不重写历史请求或报告。上传容量在 SQLite 内聚合，避免每次向 Python
+返回全部路径。保留现有项目／数据集锁和配额约束，增量容量账本为下一批，不能据此
+宣布全量根治或 Linux 现场恢复。回退须停服后将新记录恢复为旧 JSON，再启动 schema 6
+旧版本。流程与合成并发证据见 `docs/version-trace-publication-20261029.md`。
+
 ## 2026-10-29 操作相关帧匹配恢复
 
 仅恢复 C++ OperationBindings 对比较任务正常帧的操作归属，提供同操作的基线候选和

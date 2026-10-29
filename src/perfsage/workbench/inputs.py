@@ -283,8 +283,8 @@ class UploadSink:
         self._check_stored_capacity(db,self._disk_usage(),extra)
 
     def _check_stored_capacity(self,db,disk,extra=0):
-        referenced=sum(size for path,size in _project_asset_sizes(db,self.project_id).items()
-                       if Path(path).parent!=self.directory)
+        from .local_input_inventory import project_asset_bytes_outside
+        referenced=project_asset_bytes_outside(db,self.project_id,self.directory)
         if disk+referenced+extra>self.limits['max_project_bytes']:
             raise WorkbenchError('capacity_exceeded',507)
 
@@ -333,8 +333,10 @@ class UploadSink:
             prior.setdefault('version_verification',{})[context[3]]=version_context[5]
         return original,encode(prior),missing_inputs
 
-    def finish(self, version_context=None, dataset_context=None, *, cancelled=None):
+    def finish(self, version_context=None, dataset_context=None, *, cancelled=None, version_trace=False):
         context=version_context or dataset_context
+        if version_trace and (not version_context or self.kind!='trace'):
+            raise ValueError('version trace receipts require a version trace context')
         if self.closed:
             raise WorkbenchError('upload_closed', 409)
         if not self.size:
@@ -357,7 +359,10 @@ class UploadSink:
                 with gate:
                     for revision_attempt in range(8):
                         if cancelled is not None:_check_cancel(cancelled)
-                        original,request_text,missing_inputs=self._registration_snapshot(context,version_context)
+                        if version_trace:
+                            original=request_text=None
+                        else:
+                            original,request_text,missing_inputs=self._registration_snapshot(context,version_context)
                         with self.store.db(write=True,**admission) as db:
                             account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
                             if not account or not account['enabled']:
@@ -368,27 +373,39 @@ class UploadSink:
                             if context:
                                 dataset_id,job_id,attempt,object_key=context[:4]
                                 job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
-                                dataset=db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                                if version_trace:
+                                    dataset=db.execute("SELECT status,json_array_length(json_extract(request,'$.input_reconciliation.missing_asset_ids')) AS missing_inputs "
+                                                       'FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                                else:
+                                    dataset=db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
                                 if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
                                     raise WorkbenchError('cancelled',409)
                                 from .dataset_deletion import require_available_state
                                 # Status is fresh; the scalar missing-input flag is only
                                 # authoritative while its exact JSON snapshot still matches.
                                 require_available_state(dataset['status'])
-                                if dataset['request']!=original:continue
-                                require_available_state(dataset['status'],missing_inputs)
+                                if version_trace:
+                                    require_available_state(dataset['status'],bool(dataset['missing_inputs']))
+                                else:
+                                    if dataset['request']!=original:continue
+                                    require_available_state(dataset['status'],missing_inputs)
                                 self.dataset_id=dataset_id
                             self._check_stored_capacity(db,disk)
                             os.replace(self.temporary, self.destination)
-                            if context:
+                            if context and not version_trace:
                                 changed=db.execute('UPDATE datasets SET request=? WHERE id=? AND request=?',
                                                    (request_text,self.dataset_id,original)).rowcount
                                 if changed!=1:raise WorkbenchError('input_changed',409)
-                            else:
+                            elif not context:
                                 db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
                                            (self.dataset_id, self.project_id, self.creator, 'accepted', request_text, time.time()))
                             db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
                                        (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
+                            if version_trace:
+                                from .version_trace_receipts import register
+                                register(db,self.dataset_id,context[3],self.asset_id,
+                                         context[4] if len(context)>4 else None,
+                                         context[5] if len(context)>5 else None)
                             audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
                         break
                     else:raise WorkbenchError('input_changed',409,retryable=True)
@@ -398,6 +415,9 @@ class UploadSink:
         except OSError as exc:
             self.abort()
             self.destination.unlink(missing_ok=True)
+            import logging
+            logging.getLogger(__name__).exception('stage=input_publication status=failed project_id=%s dataset_id=%s',
+                                                  self.project_id,self.dataset_id)
             raise _disk_error(exc) from exc
         except BaseException:
             self.abort()

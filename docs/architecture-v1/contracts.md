@@ -1,5 +1,23 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-29 分析阶段 Trace 下载完成记录
+
+`VersionSourceLifecycle` 的按 unit 下载通过 `acquire_item(..., version_trace=True)`
+接入 `UploadSink.finish(..., version_trace=True)`。完成登记使用 schema 7 的
+`version_trace_receipts(dataset_id, object_key, asset_id, context_key, verification)`，
+以数据集和对象键唯一定位，不再逐 Trace 读回、编码或 UPDATE 冻结的 dataset request。
+同一事务保留 fresh job attempt/cancel、dataset status/missing-input、配额和 asset 校验；
+文件刷盘仍在项目容量锁和 SQL 事务之外。项目容量锁、数据集删除锁及其顺序暂时保留。
+旧 JSON 完成记录按原方式读取；新记录优先从索引查询，报告下载链接同时读取新旧记录。
+整数据集删除、显式版本释放及缺失文件对账仍以 assets 为准。普通上传、辅助输入和
+非生命周期的完整准备沿用原协议，不添加静默回退。
+
+容量复核把原先返回全部路径再在 Python 求和改为 SQLite 按同一物理路径去重聚合；
+仍排除共享根、已清理数据集及当前 uploads 的直接子文件，保留删除失败字节收费。
+目录扫描和聚合仍随存量增长，本批不宣称已经完成增量容量记账。
+部署、回退及验证状态见 `docs/version-trace-publication-20261029.md`。
+本次为 Python 输入发布职责，原生计算、ABI、分析身份和输出基线不变。
+
 ## 2026-10-29 恢复操作内正常帧匹配候选
 
 比较任务在既有 C++ OperationBindings 中对全部帧建立轻量操作区间归属，恢复同操作内

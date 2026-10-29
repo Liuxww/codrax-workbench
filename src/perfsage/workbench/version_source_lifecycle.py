@@ -158,7 +158,7 @@ class VersionSourceLifecycle:
         check()
         if self._cancelled():raise WorkbenchError('cancelled',409)
         entry=self.objects[row['acquisition_ref']]
-        asset=acquire_item(self.store,self.job,entry['dataset'],entry['request'],provider,entry['group'],entry['item'],entry['context'],'trace',self._cancelled)
+        asset=acquire_item(self.store,self.job,entry['dataset'],entry['request'],provider,entry['group'],entry['item'],entry['context'],'trace',self._cancelled,version_trace=True)
         check()
         scanned=self._scan(asset['storage_path'],row['side'])
         actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})
