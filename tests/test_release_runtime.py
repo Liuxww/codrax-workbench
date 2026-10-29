@@ -63,6 +63,37 @@ def test_pinned_environment_supports_project_path_with_spaces(tmp_path):
     assert 'EnvironmentFile="'+(candidate/'native-runtime.env').as_posix()+'"' in unit.read_text()
 
 
+def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_path):
+    project,venv,workspace,unit=installation(tmp_path)
+    root=Path(__file__).resolve().parents[1]
+    manifest=(root/'deploy/workbench-linux/retired-source.json').read_bytes()
+    paths=[name for name in json.loads(manifest)['paths']
+           if name.startswith('native/') and name.endswith(('.cpp','.h'))]
+    assert 'native/unit_cross_frame_opportunities.cpp' in paths
+    assert 'native/unit_oh_rs_frames.cpp' in paths
+    assert 'native/unit_work_evidence.cpp' in paths
+    for name in paths:
+        path=project/name;path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(b'operator modified retired native source')
+    (project/'deploy/workbench-linux/retired-source.json').write_bytes(manifest)
+    trace=workspace/'private.sys';trace.write_bytes(b'private input')
+    stage=project/'runtime/build/overlay-update'
+    run=commands([]);compiled=[]
+    def inspect(args,env):
+        if 'perfsage.vnext.build_native' in list(map(str,args)):
+            candidate=Path(env['PYTHONPATH']).parent
+            assert all(not (candidate/name).exists() for name in paths)
+            assert all((stage/'retired-source'/name).read_bytes()==b'operator modified retired native source'
+                       for name in paths)
+            assert all((project/name).exists() for name in paths)
+            compiled.append(True)
+        run(args,env)
+    update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
+                   check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    assert compiled==[True]
+    assert trace.read_bytes()==b'private input'
+
+
 def test_release_manifest_protects_pinned_native_environment(tmp_path):
     project,venv,workspace,unit=installation(tmp_path)
     stage=project/'runtime/build/v1';stage.mkdir(parents=True);(stage/'tmp').mkdir()

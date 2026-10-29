@@ -47,12 +47,22 @@ def retire_sources(project, stage):
         if not isinstance(relative, str) or '\\' in relative:
             raise ValueError('Invalid retired source path')
         path = Path(relative)
-        # Two exact obsolete build files are not an allowance to delete other
-        # native sources or arbitrary objects named by a release manifest.
+        # Only these exact retired native/build files may be removed; a
+        # manifest cannot authorize arbitrary kernel or object deletion.
         retired_build_file = relative in ('native/CMakeLists.txt', 'clang_wrapper.obj')
+        retired_native_file = relative in (
+            'native/operation_target_fault.h',
+            'native/unit_cross_frame_opportunities.cpp',
+            'native/unit_cross_frame_opportunities.h',
+            'native/unit_oh_rs_frames.cpp',
+            'native/unit_oh_rs_frames.h',
+            'native/unit_work_evidence.cpp',
+            'native/unit_work_evidence_budget.h',
+        )
+        exact_retired_file = retired_build_file or retired_native_file
         allowed = relative.startswith(('src/perfsage/', 'scripts/', 'docs/', 'contracts/', 'examples/')) or relative == 'run.py'
-        if (not (allowed or retired_build_file) or path.is_absolute() or '..' in path.parts or
-                (not retired_build_file and path.suffix not in ('.py', '.md', '.sh', '.html', '.json', '.java'))):
+        if (not (allowed or exact_retired_file) or path.is_absolute() or '..' in path.parts or
+                (not exact_retired_file and path.suffix not in ('.py', '.md', '.sh', '.html', '.json', '.java'))):
             raise ValueError('Retired source path outside code roots: '+relative)
         source = project/path
         if any(parent.is_symlink() for parent in (source, *source.parents) if parent != project):

@@ -49,7 +49,16 @@ def test_release_manifest_protects_latest_evolution_and_runtime_modules():
     assert all(not (root/path).exists() for path in value['paths'])
 
 
-@pytest.mark.parametrize('relative', ['native/CMakeLists.txt', 'clang_wrapper.obj'])
+@pytest.mark.parametrize('relative', [
+    'native/CMakeLists.txt', 'clang_wrapper.obj',
+    'native/operation_target_fault.h',
+    'native/unit_cross_frame_opportunities.cpp',
+    'native/unit_cross_frame_opportunities.h',
+    'native/unit_oh_rs_frames.cpp',
+    'native/unit_oh_rs_frames.h',
+    'native/unit_work_evidence.cpp',
+    'native/unit_work_evidence_budget.h',
+])
 def test_exact_obsolete_build_files_are_archived_without_touching_the_kernel(tmp_path, relative):
     old=tmp_path/relative
     old.parent.mkdir(parents=True,exist_ok=True)
