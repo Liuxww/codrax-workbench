@@ -97,7 +97,8 @@ def test_python_byte_residency_outlives_compute_completion(known):
     def prepare(job,slots):
         if job['id']==1:second.set()
         return job['id']
-    with prepared_batches(jobs,4,prepare,released.append,lambda:None,byte_capacity=10) as completed:
+    capacity=10 if known else 400*1024*1024
+    with prepared_batches(jobs,4,prepare,released.append,lambda:None,byte_capacity=capacity) as completed:
         job,result=next(completed)
         assert result==0
         assert not second.wait(.15), 'Completed compute must retain raw-byte reservation until release'

@@ -13,6 +13,11 @@ inode 辅助数据继续保留；版本分析下载的临时 Trace 在 unit 成�
 上传/压缩包 max_upload_bytes 不作为 Trace 大小估值或版本 Trace 的下载上限。
 版本临时输入受 unit 驻留预算、项目实际占用与磁盘写入错误约束。
 
+unit 调度的驻留字节估算对每条带 acquisition_ref 的 Trace 使用已知 size_bytes；
+大小为 0、null 或缺失时，每条按 250 MiB（262144000 字节）累加，不占满整个
+byte_capacity。估算总量仍受驻留预算限制，实际下载沿用上述容量账本；估算不写回
+来源大小或实际占用。此为 Python 运行准入策略调整，原生 ABI 和分析规则不变。
+
 Scheduler 在每次分析启动的 projection.input_limits 中冻结当前 max_project_bytes、
 max_upload_bytes、max_files；旧数据集的大小快照只作为旧直接调用者的兼容默认值。
 已知大小下载及完成发布仍不逐文件写服务 SQL；unit 准入、未知大小额度增长和

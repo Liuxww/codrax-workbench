@@ -41,11 +41,9 @@ def resident_batch_bytes(sources, byte_capacity):
     """Check known case residency before any acquisition or inventory pass."""
     owned=[row for row in sources if row.get('acquisition_ref')]
     if byte_capacity is None or not owned:return 0
-    # Unknown sizes occupy one lane's byte budget conservatively, not a fake
-    # max-upload-sized Trace estimate. The download ledger charges real growth.
-    known=sum(int(row.get('size_bytes') or 0) for row in owned)
-    if known>byte_capacity:raise SourceCapacityError('case raw inputs exceed resident storage budget')
-    weight=byte_capacity if any(not row.get('size_bytes') for row in owned) else known
+    # Estimate each unknown Trace at 250 MiB so it does not monopolize the
+    # residency window. The download ledger still charges actual byte growth.
+    weight=sum(int(row.get('size_bytes') or 250*1024*1024) for row in owned)
     if weight>byte_capacity:raise SourceCapacityError('case raw inputs exceed resident storage budget')
     return weight
 

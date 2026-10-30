@@ -1,7 +1,7 @@
 """Execution admission reserves a single bounded Trace working set."""
 from threading import Event, Lock
 import pytest
-from perfsage.vnext.case_scheduler import prepared_batches
+from perfsage.vnext.case_scheduler import prepared_batches, resident_batch_bytes
 from perfsage.result_retention import cache_home, source_cache_root
 from perfsage.vnext.case_working_set import release_batch
 
@@ -154,7 +154,8 @@ def test_resident_byte_budget_holds_ready_batches_until_consumption(known):
         job['batch']['sources']=[dict(acquisition_ref=str(job['id']),size_bytes=6 if known else None,max_size_bytes=6)]
     def prepare(job,slots):
         started.append(job['id']);return job['id']
-    with prepared_batches(planned,3,prepare,released.append,lambda:None,byte_capacity=10) as batches:
+    capacity=10 if known else 400*1024*1024
+    with prepared_batches(planned,3,prepare,released.append,lambda:None,byte_capacity=capacity) as batches:
         for _,result in batches:
             assert started==list(range(result+1))
     assert released==[0,1,2]
@@ -168,3 +169,33 @@ def test_oversized_known_case_is_rejected_before_acquisition():
                               lambda:None,byte_capacity=10) as batches:
             list(batches)
     assert not started
+
+
+@pytest.mark.parametrize('unknown',[{}, {'size_bytes':0}, {'size_bytes':None}])
+def test_unknown_trace_residency_uses_per_trace_estimate(unknown):
+    sources=[dict(acquisition_ref='unknown-a',**unknown),
+             dict(acquisition_ref='unknown-b',**unknown),
+             dict(acquisition_ref='known',size_bytes=123),
+             dict(path='external.ftrace',size_bytes=0)]
+    assert resident_batch_bytes(sources,1024**3)==2*250*1024*1024+123
+
+
+def test_unknown_trace_units_overlap_within_byte_budget():
+    planned=jobs(2,size=1);second=Event();released=[]
+    for job in planned:
+        job['batch']['sources']=[dict(acquisition_ref=str(job['id']),size_bytes=0)]
+    def prepare(job,slots):
+        if job['id']==1:second.set()
+        else:assert second.wait(5), 'unknown Trace reserved the entire byte budget'
+        return job['id']
+    with prepared_batches(planned,2,prepare,released.append,lambda:None,
+                          byte_capacity=500*1024*1024) as batches:
+        assert [result for _,result in batches]==[0,1]
+    assert released==[0,1]
+
+
+def test_unknown_trace_estimates_still_enforce_batch_capacity():
+    from perfsage.vnext.source_lifecycle import SourceCapacityError
+    sources=[dict(acquisition_ref=str(index),size_bytes=0) for index in range(3)]
+    with pytest.raises(SourceCapacityError,match='resident storage budget'):
+        resident_batch_bytes(sources,500*1024*1024)
