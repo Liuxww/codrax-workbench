@@ -5,6 +5,7 @@
 ```bash
 # 从工具分支下载 ZIP 并解压，进入 packages/codrax-frame-matcher
 # 构建前将 scope_catalog.py 及配套文件放入 local_tools/
+python3 -m pip install -r requirements.txt
 bash setup-linux.sh
 ```
 
@@ -23,24 +24,25 @@ Visual Studio C++ Build Tools；预编译 DLL 需要对应的 Microsoft VC++ Run
 ### Linux 自行部署
 
 使用 `codrax-frame-matcher-linux-source.tar.gz`，在目标 Linux 机器上构建 `.so`。
-准备 Python >=3.10（含 venv/pip）、Bash 和支持 C++17 的 g++/clang++。
-例如 Debian/Ubuntu 的系统依赖可由管理员安装 `python3-venv python3-pip g++`；
+准备 Python >=3.10（含 pip）、Bash 和支持 C++17 的 g++/clang++。
+例如 Debian/Ubuntu 的系统依赖可由管理员安装 `python3-pip g++`；
 先确认系统 python3 的版本满足要求。包不绑定 x86_64 或 ARM64，按目标机器本机构建，
 但 Linux 两种架构均尚未在本机完成构建验收。
 
 ```bash
 tar -xzf codrax-frame-matcher-linux-source.tar.gz
 cd codrax-frame-matcher-linux
+python3 -m pip install -r requirements.txt
 bash setup-linux.sh
 # 将现有 scope_catalog.py 和配套文件放入 local_tools/
-# 若工具有额外 Python 依赖，用 .venv/bin/python -m pip install 安装到该环境。
+# 若操作工具有额外依赖，安装到当前 Python 环境。
 bash run-linux.sh \
   --input-excel /data/janks.xlsx \
   --target-root /data/target \
   --baseline-root /data/baseline
 ```
 
-安装脚本先检查源码摘要，再创建包内 `.venv`、安装 openpyxl、构建
+安装脚本使用现有 Python 环境，先检查源码摘要与 openpyxl 依赖，再构建
 `lib/codrax_matching.so` 和配套摘要回执，最后检查 Python 依赖、动态库加载及 ABI。
 `source-manifest.json` 使用跨平台 `/` 路径，shell 脚本使用 LF 换行。
 `BUILD_JOBS=2 CXX=g++ PYTHON=python3 bash setup-linux.sh` 可控制构建并发和工具。
@@ -48,11 +50,11 @@ bash run-linux.sh \
 这些脚本不会安装系统包或修改系统服务。
 
 当前脚本不执行 `pip install -e`，不需要 setup.py 或 setup.cfg。
-构建成功后自动生成完整运行目录，携带 openpyxl 和 et_xmlfile。
-操作工具的额外依赖由提供方配齐；只装在构建用 .venv 中不会自动复制到运行目录。
+构建成功后自动生成完整运行目录，携带 requirements.txt，不复制 Python 环境或第三方包。
+使用者在现有环境按 requirements.txt 安装依赖，操作工具的额外依赖也安装到同一环境。
 
 ```bash
-.venv/bin/python -B check_install.py
+python3 -B check_install.py
 ```
 
 检查通过代表安装和 ABI 可用；输出中的 operation_adapter_present 仅检查工具文件

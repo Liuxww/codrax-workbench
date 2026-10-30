@@ -2,7 +2,6 @@
 import argparse
 import ctypes
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -27,25 +26,9 @@ def assemble(root, output):
         abi.argtypes = (); abi.restype = ctypes.c_int
         if abi() != 1:
             raise RuntimeError('native ABI mismatch: ' + symbol)
-    dependencies = {}
-    for name in ('openpyxl', 'et_xmlfile'):
-        spec = importlib.util.find_spec(name)
-        if spec is None or not spec.submodule_search_locations:
-            raise ImportError('runtime dependency missing: ' + name)
-        dependencies[name] = Path(next(iter(spec.submodule_search_locations)))
     ignore = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo', '*.egg-info')
     try:
         shutil.copytree(root / 'src', output / 'src', ignore=ignore)
-        for name, source in dependencies.items():
-            shutil.copytree(source, output / 'src' / name, ignore=ignore)
-            # Retain installed distribution metadata, including dependency licenses.
-            from importlib.metadata import distribution
-            dist = distribution(name)
-            for file in dist.files or ():
-                if file.parts and file.parts[0].endswith('.dist-info'):
-                    target = output / 'src' / file
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(dist.locate_file(file), target)
         (output / 'lib').mkdir()
         for source in (library, receipt):
             shutil.copyfile(source, output / 'lib' / source.name)
@@ -54,7 +37,7 @@ def assemble(root, output):
             (output / 'licenses').mkdir()
             shutil.copyfile(notices, output / 'licenses' / 'boost-LICENSE_1_0.txt')
         shutil.copytree(root / 'local_tools', output / 'local_tools', ignore=ignore)
-        for name in ('run.py', 'check_install.py', 'RUNTIME.md'):
+        for name in ('run.py', 'check_install.py', 'requirements.txt', 'RUNTIME.md'):
             shutil.copyfile(root / name, output / ('README.md' if name == 'RUNTIME.md' else name))
         manifest = {f.relative_to(output).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                     for f in sorted(output.rglob('*')) if f.is_file()}
