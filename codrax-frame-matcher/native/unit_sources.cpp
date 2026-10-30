@@ -829,7 +829,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         if(matching_names.count(header)||(recorded!=builder.store.names.end()&&matching_names.count(recorded->second)))
                             builder.matching_tids.insert(row.tid);
                     }
-                    const bool matching_excluded=marker&&(builder.matching_phase==2||builder.matching_phase==3)&&
+                    const bool matching_excluded=marker&&(builder.matching_phase==2||builder.matching_phase==3||(builder.matching_phase==1&&!builder.matching_tids.empty()))&&
                         !builder.matching_tids.count(row.tid);
                     if(in_window&&!matching_excluded&&(!builder.catalogue_only||catalogue_event)) {
                     if(header_only&&!names_only) {

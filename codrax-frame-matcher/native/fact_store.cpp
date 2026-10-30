@@ -582,7 +582,7 @@ void Builder::event(Event& e){
             k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false});
         if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
     }else if(marker){
-        if((matching_phase==2||matching_phase==3)&&!matching_tids.count(tid))return;
+        if((matching_phase==2||matching_phase==3||(matching_phase==1&&!matching_tids.empty()))&&!matching_tids.count(tid))return;
         auto body=e.body;
         // API 19 tag/level suffix is metadata, not part of the name/cookie.
         for(std::size_t p=body.find('|');p!=std::string::npos;p=body.find('|',p+1)){

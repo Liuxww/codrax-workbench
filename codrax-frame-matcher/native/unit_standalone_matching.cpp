@@ -1,11 +1,13 @@
 #include "unit_frame_matching.h"
 #include "unit_json.h"
+#include "unit_jank_features.h"
+#include <limits>
 
 namespace perfsage::unit::operation_analysis {
 namespace {
-using Locator=std::tuple<std::string,I,I,I>;
+using Locator=std::tuple<std::string,I,I>;
 using FrameIndex=std::map<Locator,std::vector<std::size_t>>;
-constexpr const char* thread_policy="target_tid_baseline_exact_thread_name/1";
+constexpr const char* thread_policy="target_input_tid_baseline_exact_thread_name/2";
 std::string thread_role(const std::string& name,std::uint8_t kind) {
     return name+"\x1f"+std::to_string(kind);
 }
@@ -17,13 +19,27 @@ FrameIndex index_targets(const SourceSet& sources,const ScopePlan& plan) {
     FrameIndex directory;
     if(plan.frames)for(std::size_t i=0;i<plan.frames->rows.size();++i) {
         const auto& f=plan.frames->rows[i];const auto& source=sources.entries.at(f.source_index).descriptor;
-        if(str(source,"side")=="target")directory[{str(source,"source_id"),f.frame_identity,f.start_ns,f.end_ns}].push_back(i);
+        if(str(source,"side")=="target")directory[{str(source,"source_id"),f.tid,f.frame_identity}].push_back(i);
     }
     return directory;
+}
+// Excel timestamps are estimates. IDs identify candidates; only the nearest
+// start disambiguates reused IDs. Equal-distance candidates remain ambiguous.
+std::optional<std::size_t> locate_target(const std::vector<std::size_t>& candidates,const ScopePlan& plan,I hint) {
+    std::optional<std::size_t> best;std::uint64_t distance=0;bool tied=false;
+    for(const auto index:candidates) {
+        const auto start=plan.frames->rows[index].start_ns;
+        const auto delta=start>=hint?std::uint64_t(start)-std::uint64_t(hint):std::uint64_t(hint)-std::uint64_t(start);
+        if(!best||delta<distance){best=index;distance=delta;tied=false;}
+        else if(delta==distance)tied=true;
+    }
+    return tied?std::nullopt:best;
 }
 V result_document(A results,V matching,V diagnostics) {
     matching["baseline_frame_preference"]="longer";
     matching["thread_selection_policy"]=thread_policy;
+    matching["target_time_policy"]="source_tid_frame_id_nearest_start_union_window/1";
+    matching["target_feature_policy"]="trace_frame_duration_trace_jank/1";
     return O{{"schema","codrax-standalone-frame-matches/1"},{"rows",std::move(results)},
         {"frame_matching",std::move(matching)},{"source_diagnostics",std::move(diagnostics)}};
 }
@@ -36,21 +52,27 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
     input["baseline_frame_preference"]="longer";input["frame_thread_name_matching"]=true;
     const auto* rows=array(get(request,"target_janks"));
     if(!rows)throw std::invalid_argument("target_janks must be an array");
-    A results;V identity_ranges=O{};std::set<std::pair<std::string,I>> keys;
+    A results;std::set<std::pair<std::string,I>> keys;
     for(const auto& row:*rows) {
-        const auto sid=str(row,"source_id");const auto id=int_at(row,"frame_id"),start=int_at(row,"start_ns"),end=int_at(row,"end_ns");
-        if(sid.empty()||!id||!start||!end||*id<0||*start<0||*end<=*start)
-            throw std::invalid_argument("target_janks: invalid source/frame/half-open nanosecond interval");
+        const auto sid=str(row,"source_id");const auto tid=int_at(row,"thread_id"),id=int_at(row,"frame_id"),start=int_at(row,"start_ns"),end=int_at(row,"end_ns");
+        if(sid.empty()||!tid||*tid<0||!id||!start||!end||*id<0||*start<0||*end<=*start)
+            throw std::invalid_argument("target_janks: invalid source/thread/frame/half-open nanosecond interval");
         if(!keys.emplace(sid,*id).second)throw std::invalid_argument("duplicate target source + frame ID");
         results.emplace_back(O{{"target",row},{"baseline",V()},{"status","unmatched"},{"reason","target_frame_not_located"}});
-        if(identity_ranges[sid].null())identity_ranges[sid]=A{};
-        identity_ranges[sid].push(A{*start,*end});
     }
-    config["_frame_matching_ranges"]=std::move(identity_ranges);
+    // Identity acquisition retains only frame boundaries, without estimated-time admission.
+    config["_frame_matching_ranges"]=O{};
     V matching_ranges=O{};
+    config["_frame_matching_tids"]=O{};
+    for(const auto& row:*rows) {
+        auto& tids=config["_frame_matching_tids"][str(row,"source_id")];
+        if(tids.null())tids=A{};
+        tids.push(*int_at(row,"thread_id"));
+    }
     V filtered_sources=A{};V thread_ids=O{};A identity_audit;
     std::vector<std::string> target_names(rows->size());
     std::vector<std::uint8_t> target_kinds(rows->size());
+    std::vector<std::optional<std::tuple<I,I,I>>> target_bounds(rows->size());
     // Resolve targets first; baseline then retains frame boundaries only on
     // matching names. Non-frame workers with the same name are not candidates.
     {
@@ -67,12 +89,18 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         std::set<std::string> required_names,required_roles,ambiguous_names,required_operations;
         for(std::size_t i=0;i<rows->size();++i) {
             check_cancelled(control);const auto& row=(*rows)[i];
-            const auto found=directory.find({str(row,"source_id"),*int_at(row,"frame_id"),*int_at(row,"start_ns"),*int_at(row,"end_ns")});
+            const auto found=directory.find({str(row,"source_id"),*int_at(row,"thread_id"),*int_at(row,"frame_id")});
             if(found==directory.end())continue;
-            if(found->second.size()!=1){results[i]["reason"]="target_frame_ambiguous";continue;}
-            const auto operation=target_operations.operation_key(found->second.front());
+            const auto located=locate_target(found->second,identity_plan,*int_at(row,"start_ns"));
+            if(!located){results[i]["reason"]="target_frame_ambiguous";continue;}
+            const auto operation=target_operations.operation_key(*located);
             if(operation.empty()){results[i]["reason"]="target_operation_not_found";continue;}
-            const auto& frame=identity_plan.frames->rows[found->second.front()];
+            const auto& frame=identity_plan.frames->rows[*located];
+            target_bounds[i]=std::make_tuple(frame.tid,frame.start_ns,frame.end_ns);
+            results[i]["resolved_target_frame"]=O{{"frame_id",frame.frame_identity},{"thread_id",frame.tid},
+                {"start_ns",frame.start_ns},{"end_ns",frame.end_ns}};
+            results[i]["target_window"]=O{{"start_ns",std::min(*int_at(row,"start_ns"),frame.start_ns)},
+                {"end_ns",std::max(*int_at(row,"end_ns"),frame.end_ns)}};
             const auto source=identities.acquire(frame.source_index);
             const auto* name=source.store?source.store->thread_name(frame.tid):nullptr;
             if(!name||name->empty()||*name=="<...>"){results[i]["reason"]="target_thread_name_unavailable";continue;}
@@ -94,6 +122,13 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         for(const auto& operation:operation_bindings.operations)if(required_operations.count(operation.identity)&&operation.start_ns&&operation.end_ns) {
             const auto sid=str(identities.entries.at(operation.source_index).descriptor,"source_id");
             ranges[sid].emplace_back(std::max<I>(0,*operation.start_ns-200000000),*operation.end_ns);
+        }
+        // Preserve the requested union even when the estimate extends outside
+        // the operation. Baseline acquisition still uses operation windows.
+        for(std::size_t i=0;i<rows->size();++i)if(!target_names[i].empty()) {
+            const auto& window=results[i].at("target_window");
+            ranges[str((*rows)[i],"source_id")].emplace_back(
+                std::max<I>(0,*int_at(window,"start_ns")-200000000),*int_at(window,"end_ns"));
         }
         for(auto& source:ranges) {
             auto& values=source.second;std::sort(values.begin(),values.end());std::vector<std::pair<I,I>> merged;
@@ -150,16 +185,37 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
     std::vector<std::optional<std::size_t>> scopes(rows->size());std::vector<std::size_t> selected_frames;
     for(std::size_t i=0;i<rows->size();++i)if(!target_names[i].empty()) {
         const auto& row=(*rows)[i];const auto sid=str(row,"source_id");
-        const auto id=*int_at(row,"frame_id"),start=*int_at(row,"start_ns"),end=*int_at(row,"end_ns");
-        const auto found=directory.find({sid,id,start,end});if(found==directory.end()||found->second.size()!=1)continue;
-        const auto& f=plan.frames->rows[found->second.front()];ScopeDescriptor scope;
+        const auto id=*int_at(row,"frame_id");
+        const auto& window=results[i].at("target_window");
+        const auto start=*int_at(window,"start_ns"),end=*int_at(window,"end_ns");
+        const auto found=directory.find({sid,*int_at(row,"thread_id"),id});if(found==directory.end())continue;
+        std::optional<std::size_t> located;
+        for(const auto candidate:found->second) {
+            const auto& frame=plan.frames->rows[candidate];
+            if(std::make_tuple(frame.tid,frame.start_ns,frame.end_ns)==*target_bounds[i]){located=candidate;break;}
+        }
+        if(!located)continue;
+        const auto& f=plan.frames->rows[*located];ScopeDescriptor scope;
         scope.ordinal=plan.scopes.size();scope.source_index=f.source_index;scope.tid=f.tid;
-        scope.start_ns=f.start_ns;scope.end_ns=f.end_ns;scope.purpose="jank";
+        scope.start_ns=start;scope.end_ns=end;scope.purpose="jank";
         scope.frame_links.push_back({f.tid,f.frame_identity,f.start_ns,f.end_ns,"application"});
         scope.observation=O{{"observation_id",stable_integer_identity("standalone-jank",A{sid,id,start,end})},
             {"source_id",sid},{"side","target"},{"metric_kind","jank"},{"frame_identity",id},
             {"thread_id",f.tid},{"start_ns",start},{"end_ns",end},{"count",1},{"scope",O{}}};
-        scopes[i]=plan.scopes.size();plan.scopes.push_back(std::move(scope));selected_frames.push_back(found->second.front());
+        scopes[i]=plan.scopes.size();plan.scopes.push_back(std::move(scope));selected_frames.push_back(*located);
+    }
+    // Project only shared marker facts from the selected-thread flat stores.
+    const auto jank_features=trace_target_jank_features(sources,config.at("jank_detection"),control);
+    std::map<std::tuple<std::string,I,I,I,I>,const V*> feature_index;
+    for(const auto& feature:jank_features.items())feature_index.emplace(std::make_tuple(str(feature,"source_id"),
+        *int_at(feature,"thread_id"),*int_at(feature,"frame_id"),*int_at(feature,"frame_start_ns"),*int_at(feature,"frame_end_ns")),&feature);
+    for(std::size_t i=0;i<results.size();++i)if(scopes[i]) {
+        const auto& frame=plan.frames->rows[selected_frames[*scopes[i]]];
+        V features=O{{"frame_duration_ns",frame.end_ns-frame.start_ns},{"jank_frames",V()}};
+        const auto feature=feature_index.find({str((*rows)[i],"source_id"),frame.tid,frame.frame_identity,frame.start_ns,frame.end_ns});
+        if(frame.frame_platform==1&&feature!=feature_index.end())
+            for(const auto& field:*object(feature->second))if(field.first!="source_id")features[field.first]=field.second;
+        results[i]["target_features"]=std::move(features);
     }
     const auto operations=bind_jank_operations(sources,plan,input,control);
     for(std::size_t s=0;s<plan.scopes.size();++s) {

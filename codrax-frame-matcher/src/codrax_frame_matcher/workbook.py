@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-HEADERS = ('trace_path', 'frame_id', 'start_ns', 'end_ns')
+HEADERS = ('trace_path', 'frame_id', 'start_ns', 'end_ns', 'thread_id')
 
 
 def integer(value, label):

@@ -606,7 +606,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);continue;
             }
-            if(format.marker&&(matching_phase==2||matching_phase==3)) {
+            if(format.marker&&(matching_phase==2||matching_phase==3||(matching_phase==1&&!builder.matching_tids.empty()))) {
                 bool retain=true;std::int64_t tid=0;
                 if(retain) {
                     for(const auto& field:format.fields)if(field.name=="common_pid") {

@@ -170,16 +170,29 @@ text = export_trace_text(
 
 只需一张 `target_janks` 表，第一行字段固定为：
 
-| trace_path | frame_id | start_ns | end_ns |
-| --- | --- | --- | --- |
-| 首页滑动_A/hitrace/target.sys | 41 | 1000000000 | 1080000000 |
+| trace_path | frame_id | start_ns | end_ns | thread_id |
+| --- | --- | --- | --- | --- |
+| 首页滑动_A/hitrace/target.sys | 41 | 1000000000 | 1080000000 | 100 |
 
 路径可相对 target-root 或为其内部绝对路径。frame_id 是输入的开始帧 ID；V1
-要求 ID 和起止时间联合唯一定位一条现有应用帧，范围是该帧的完整 `[start,end)`。
+必填 `thread_id` 指目标 Trace 内真实线程 ID，只在这个线程内按帧 ID 查找。
+Excel 时间允许推算误差，不要求精确相等。同线程同 ID 多候选时，选开始时间距离
+Excel 开始时间最近的唯一候选；等距歧义返回未匹配。
+目标窗口取 `min(Excel开始,实际开始)` 和 `max(Excel结束,实际结束)`，保持半开区间。
+基线限定对应执行 ID、操作内的精确同名线程和同类帧，跨版本 TID 可以不同。
+返回 key/value 不变；内存诊断增加 `resolved_target_frame` 和 `target_window`。
+匹配帧长特征始终使用实际帧的 `end-start`，不使用扩大的采集窗口长度。
+卓易通 `jank_frames` 从同线程、关联 doFrame 内的 `jank_event_sync` 标记提取，
+不增加 Excel 列。复用 master 的严格计数阈值（默认 >6）、关联规则和帧周期换算：
+严重度窗口为 `jank_frames * jank_frame_period_ms`，默认周期 16ms，结束于 doFrame 结束。
+`target_features` 诊断保留真实帧长、计数和严重度窗口；缺失、非法或未达到阈值时
+计数为 null，不按 Excel 时长猜测。严重度和采集窗口均不覆盖匹配的真实帧长特征。
+此更新涉及 C++，已有部署须重新运行 `bash setup-linux.sh` 构建新库，再交付完整目录。
+Python 明确拒绝旧库，不能只更新 Python 后继续加载旧库。
 target-root 必须显式选择目标版本的共享根目录，baseline-root 选择基线版本的
 共享根目录，两者均应包含对应 Trace 和集中存放的 StepInfo 文件；不再猜测较小的
 用例父目录，避免遗漏集中操作数据。Linux 使用已挂载且当前账号可读的路径。
-跨多个应用帧的复合窗口不自动拆分或猜测代表帧，返回 target_frame_not_located。
+指定线程内没有对应帧 ID 时返回 target_frame_not_located，不按时间改选其他帧或线程。
 所有编号和纳秒时间列建议设为文本；超过 15 位的数值单元格拒绝，防止精度丢失。
 时间属于各自 Trace 原始时钟，不能传毫秒、微秒或 Unix 时间。
 重复的目标绝对路径 + frame_id 拒绝，不覆盖结果。

@@ -66,8 +66,12 @@ def execute(request, library_path, cancelled=None):
             raise RuntimeError('library lacks standalone frame matching; rebuild the supplied sources')
         if body.get('frame_matching', {}).get('baseline_frame_preference') != 'longer':
             raise RuntimeError('native library lacks longer-baseline preference; rebuild the supplied native sources')
-        if body.get('frame_matching', {}).get('thread_selection_policy') != 'target_tid_baseline_exact_thread_name/1':
-            raise RuntimeError('native library lacks selected-thread matching acquisition; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('thread_selection_policy') != 'target_input_tid_baseline_exact_thread_name/2':
+            raise RuntimeError('native library lacks required input thread_id matching; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('target_time_policy') != 'source_tid_frame_id_nearest_start_union_window/1':
+            raise RuntimeError('native library lacks estimated-time union matching; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('target_feature_policy') != 'trace_frame_duration_trace_jank/1':
+            raise RuntimeError('native library lacks Trace jank feature projection; rebuild the supplied native sources')
         return body
     finally:
         if result.owner:
