@@ -390,7 +390,14 @@ void block_quality(Store& store,std::int64_t line,const std::string& reason) {
 }
 
 }
-Builder::Builder(){
+Builder::Builder(int matching):matching_phase(matching){
+    if(matching_phase) {
+        catalogue_only=true;
+        store.metadata["quality_reason_counts"]=Value::object();
+        store.metadata["quality"]=Value::array();
+        store.metadata["clock_sync_points"]=Value::array();
+        return;
+    }
     for(const char* family:{"priorities","next_info","cpu_frequencies","cpu_frequency_limits","blocked_reasons","thread_lifecycles","quality_reason_counts"})
         store.metadata[family]=Value::object();
     for(const char* family:{"binder_events","io_intervals","block_requests","filemap_events","interrupt_intervals","cpu_idle_intervals",
@@ -413,13 +420,14 @@ void Builder::scheduler_damage(std::int64_t line,const std::string& reason,const
     issue(line,reason);if(tids.empty())active.clear();else for(auto tid:tids)active.erase(tid);running_cpu.erase(cpu);
 }
 void Builder::observe(std::int64_t tid,std::int64_t stamp,std::int64_t line,const std::string& authority){
+    if(matching_phase)return;
     if(!tid||live.count(tid))return;
     auto& rows=lives[tid];live[tid]=rows.size();
     rows.emplace_back(Object{{"thread_id",tid},{"incarnation",std::int64_t(rows.size()+1)},{"start_ns",stamp},{"end_ns",{}},
         {"start_line",line},{"start_authority",authority},{"end_line",{}},{"end_authority",{}}});
 }
 bool Builder::retains(std::int64_t start,std::int64_t end)const noexcept {
-    if(!selected_windows)return true;
+    if(!selected_windows&&!(matching_phase==3&&!windows.empty()))return true;
     const auto it=std::lower_bound(windows.begin(),windows.end(),start,
         [](const auto& range,std::int64_t time){return range.second<=time;});
     return it!=windows.end()&&it->first<end;
@@ -463,6 +471,9 @@ void Builder::consume(Event e){
     else store.names.emplace(e.tid,e.name);
     const bool marker=e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||
         e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write";
+    if(matching_phase&&!marker&&e.kind!="trace_event_clock_sync"&&
+            e.kind!="sched_switch"&&e.kind!="sched_wakeup"&&
+            e.kind!="sched_wakeup_new"&&e.kind!="sched_waking")return;
     if(catalogue_only&&!marker&&e.kind!="trace_event_clock_sync"&&e.kind!="sched_process_fork"&&e.kind!="sched_process_exit"&&e.kind!="sched_process_free"&&e.kind!="task_newtask"&&
        e.kind!="sched_switch"&&e.kind!="sched_wakeup"&&e.kind!="sched_wakeup_new"&&e.kind!="sched_waking")return;
     try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
@@ -571,6 +582,7 @@ void Builder::event(Event& e){
             k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false});
         if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
     }else if(marker){
+        if((matching_phase==2||matching_phase==3)&&!matching_tids.count(tid))return;
         auto body=e.body;
         // API 19 tag/level suffix is metadata, not part of the name/cookie.
         for(std::size_t p=body.find('|');p!=std::string::npos;p=body.find('|',p+1)){
@@ -590,22 +602,37 @@ void Builder::event(Event& e){
             // replace this marker-derived state there.
             if(candidates.size()<2&&std::find(candidates.begin(),candidates.end(),pid)==candidates.end())candidates.push_back(pid);
         }
-        if(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0)store.metadata["async_marker_endpoints"].push(Object{
+        if(!matching_phase&&(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0))store.metadata["async_marker_endpoints"].push(Object{
             {"timestamp_ns",t},{"emitter_tid",tid},{"body",e.body},{"source_line",l},{"source_ref_kind","decoded_event_index"}});
         const char action=body.empty()?'\0':body[0];
         if(action=='B'){
             if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty())throw std::runtime_error("invalid marker begin");
             auto& stack=stacks[tid];if(stack.size()>=128){issue(l,"marker_nesting_budget_reset");stack.clear();}
+            if(matching_phase==1||matching_phase==2) {
+                std::string candidate=parts[2];
+                std::transform(candidate.begin(),candidate.end(),candidate.begin(),[](unsigned char c){return char(std::tolower(c));});
+                const bool frame=candidate.find("doframe")!=std::string::npos||candidate.find("receivevsync")!=std::string::npos||
+                    candidate.find("onvsyncevent")!=std::string::npos;
+                const bool requested=matching_phase==2||windows.empty()||std::any_of(windows.begin(),windows.end(),[&](const auto& range){return range.first==t;});
+                // ReceiveVsync now/vsync helpers can establish the ID of a
+                // selected OnVsyncEvent callback; exact admission stays shared.
+                if(!frame||(!requested&&candidate.find("receivevsync")==std::string::npos)) {
+                    stack.push_back(std::size_t(-1));return;
+                }
+            }
             Function node;node.start=t;node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];
-            node.parent=stack.empty()?-1:std::int64_t(stack.back());
+            auto parent=stack.rbegin();while(parent!=stack.rend()&&*parent==std::size_t(-1))++parent;
+            node.parent=parent==stack.rend()?-1:std::int64_t(*parent);
             spans[tid].push_back(std::move(node));stack.push_back(spans[tid].size()-1);
         }else if(action=='E'&&(body=="E"||body.rfind("E|",0)==0)){
             auto& stack=stacks[tid];if(stack.empty()){issue(l,"unmatched_marker_end");return;}
-            const auto index=stack.back();auto& node=spans[tid][index];stack.pop_back();
+            const auto index=stack.back();stack.pop_back();if(index==std::size_t(-1))return;
+            auto& node=spans[tid][index];
             if(t<node.start)throw std::runtime_error("marker_clock_regression");
             node.end=t;node.end_line=l;node.closed=true;
             if(!retains(node.start,node.end))spans[tid].resize(index);
         }else if(action=='S'||action=='F'){
+            if(matching_phase==1||matching_phase==2)return;
             if(parts.size()!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
                 throw std::runtime_error(action=='S'?"invalid async marker begin":"invalid async marker end");
             const auto key=parts[1]+'\0'+parts[2]+'\0'+parts[3];auto& candidates=asynchronous[key];
@@ -615,6 +642,7 @@ void Builder::event(Event& e){
             }else if(candidates.size()!=1){issue(l,"async_marker_end_without_unique_begin");candidates.clear();}
             else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start,node.end))spans[node.tid].push_back(std::move(node));}
         }else if(action=='C'){
+            if(matching_phase)return;
             if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()){
                 issue(l,"invalid instant marker");return;
             }
@@ -817,6 +845,7 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
                      const std::set<std::int64_t>& ambiguous_process_tids){
     finish_source_metadata(store);
     if(!store.event_count&&!selected_windows&&!catalogue_only)throw std::runtime_error("no supported text Trace events found");
+    if(!matching_phase) {
     Array present;for(const auto& name:present_names)present.emplace_back(name);
     store.metadata["present_fence_adapter"]=Object{{"event_names",std::move(present)},
         {"display_field",present_fields[0].empty()?Value():Value(present_fields[0])},
@@ -826,6 +855,7 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
         {"refresh_hz_field",present_fields[4].empty()?Value():Value(present_fields[4])},
         {"virtual_field",present_fields[5].empty()?Value():Value(present_fields[5])},
         {"assume_continuous",present_continuous},{"enabled",!present_names.empty()}};
+    }
     for(const auto& row:stacks)store.open_markers+=row.second.size();
     for(const auto& row:asynchronous)store.open_markers+=row.second.size();
     if(store.open_markers)issue(std::int64_t(store.line_count),"unclosed_markers_at_eof");
@@ -858,6 +888,50 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     }
     for(auto& row:process_candidates){if(ambiguous_process_tids.count(row.first))continue;auto& ids=row.second;std::sort(ids.begin(),ids.end());
         ids.erase(std::unique(ids.begin(),ids.end()),ids.end());if(ids.size()==1)store.processes[row.first]=ids[0];}
+    if(matching_phase) {
+        // Matching consumes chronological marker intervals and a parent index,
+        // not query-session trees, scheduler indexes or analysis fact families.
+        for(auto& thread:spans) {
+            auto& input=thread.second;const auto absent=input.size();
+            std::vector<std::size_t> ancestors(input.size(),absent),order;
+            for(std::size_t i=0;i<input.size();++i) {
+                const auto parent=input[i].parent;
+                if(parent>=0&&std::size_t(parent)>=i)throw std::runtime_error("invalid marker ancestor order");
+                ancestors[i]=input[i].closed?i:parent<0?absent:ancestors[std::size_t(parent)];
+                if(input[i].closed)order.push_back(i);
+            }
+            std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
+                return std::tie(input[a].start,input[a].line)<std::tie(input[b].start,input[b].line);});
+            std::vector<std::size_t> destination(input.size(),absent);
+            for(std::size_t i=0;i<order.size();++i)destination[order[i]]=i;
+            for(const auto i:order) {
+                const auto parent=input[i].parent;
+                const auto retained=parent<0?absent:ancestors[std::size_t(parent)];
+                input[i].parent=retained==absent?-1:std::int64_t(destination[retained]);
+            }
+            auto discarded=order.size();for(auto& index:destination)if(index==absent)index=discarded++;
+            for(std::size_t i=0;i<input.size();++i)while(destination[i]!=i) {
+                const auto target=destination[i];std::swap(input[i],input[target]);std::swap(destination[i],destination[target]);
+            }
+            input.resize(order.size());if(!input.empty())store.functions[thread.first]=std::move(input);
+        }
+        if(matching_phase==3) {
+            std::set<std::int64_t> names_needed=matching_tids;
+            for(auto it=store.processes.begin();it!=store.processes.end();) {
+                if(!matching_tids.count(it->first))it=store.processes.erase(it);
+                else {names_needed.insert(it->second);++it;}
+            }
+            for(auto it=store.names.begin();it!=store.names.end();)
+                if(!names_needed.count(it->first))it=store.names.erase(it);else ++it;
+        }
+        std::int64_t marker_rows=0;Array retained_tids;
+        for(const auto& thread:store.functions){marker_rows+=std::int64_t(thread.second.size());retained_tids.emplace_back(thread.first);}
+        store.metadata["matching_acquisition"]=Object{{"schema","frame-matching-acquisition/1"},
+            {"phase",matching_phase},{"thread_count",std::int64_t(store.functions.size())},
+            {"marker_rows",marker_rows},{"retained_thread_ids",std::move(retained_tids)},
+            {"full_analysis_facts",false},{"function_tree_built",false}};
+        return;
+    }
     for(auto& row:lives)store.metadata["thread_lifecycles"][std::to_string(row.first)]=std::move(row.second);
     for(auto& thread:spans){
         auto& input=thread.second;const auto absent=input.size();

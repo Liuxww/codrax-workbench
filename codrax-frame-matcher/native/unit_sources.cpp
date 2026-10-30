@@ -77,6 +77,9 @@ extern "C" int perfsage_sys_metadata_build(const unsigned char*,std::uint64_t,st
 extern "C" int perfsage_sys_catalogue_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**);
+extern "C" int perfsage_sys_matching_catalogue_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**,int,const std::int64_t*,std::size_t,const std::int64_t*,std::size_t,const char* const*,std::size_t);
 extern "C" int perfsage_sys_window_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**,const std::int64_t*,std::size_t);
@@ -517,6 +520,12 @@ Value fact_family_coverage(const Store& store,const std::string& format,bool rec
     const auto* block_quality=object(store.metadata.at("block_request_quality"));
     Object coverage;
     for(const auto* family:families) {
+        if(object(store.metadata.at("matching_acquisition"))&&std::string(family)!="functions"&&
+                std::string(family)!="async_markers"&&std::string(family)!="clock_sync") {
+            coverage[family]=Object{{"status","not_attempted"},{"row_count",0},{"complete",false},
+                {"reason","outside_frame_matching_acquisition"}};
+            continue;
+        }
         const auto count=family_rows(store,family);
         std::string status="unknown",reason="coverage_not_recorded_for_this_fact_asset";
         if(std::string(family)=="block_requests"&&store.metadata.at("block_requests").null()) {
@@ -720,7 +729,12 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     std::uint64_t max_events,std::uint64_t max_line,const Value& policy,const perfsage::unit::ControlView& control) {
     if(perfsage_trace_lexer_abi()!=3)throw std::runtime_error("native text trace lexer ABI mismatch");
     const auto size=bounded_size(mapped,max_bytes);
-    Builder builder;
+    Builder builder(int(policy.at("_frame_matching_phase").integer()));
+    std::set<std::string> matching_names;
+    if(const auto* names=array(policy.at("_frame_matching_names")))for(const auto& name:*names)matching_names.insert(name.text());
+    if(const auto* tids=array(policy.at("_matching_thread_ids")))for(const auto& tid:*tids)builder.matching_tids.insert(tid.integer());
+    if(builder.matching_phase)if(const auto* windows=array(policy.at("_matching_thread_windows")))
+        for(const auto& range:*windows)builder.windows.emplace_back(range.items().at(0).integer(),range.items().at(1).integer());
     builder.catalogue_only=policy.at("_frame_catalogue_only").integer()!=0;
     const auto& selected=policy.at("_frame_selected_windows");
     builder.selected_windows=!selected.null();
@@ -776,7 +790,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
         if(line_size&&!atrace_preamble) {
             if(raw_line.front()=='#'||raw_line.rfind("CPU:",0)==0||raw_line.rfind("CPU ",0)==0)
-                perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
+                if(!builder.matching_phase||raw_line.find("/sys/devices/system/cpu/")==std::string_view::npos)
+                    perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             NativeTraceLine row{};std::size_t required=0;
             const auto rc=(header_only?perfsage_lex_ftrace_headers:perfsage_lex_ftrace)(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
                 &row,1,std::size_t(max_line),&required);
@@ -808,7 +823,15 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
                     if(in_window||builder.catalogue_only)remember_header(row,raw_line);
                     if(!in_window)++skipped_window;
-                    if(in_window&&(!builder.catalogue_only||catalogue_event)) {
+                    if(builder.matching_phase==2&&marker) {
+                        const auto header=std::string(raw_line.substr(std::size_t(row.name_start),std::size_t(row.name_length)));
+                        const auto recorded=builder.store.names.find(row.tid);
+                        if(matching_names.count(header)||(recorded!=builder.store.names.end()&&matching_names.count(recorded->second)))
+                            builder.matching_tids.insert(row.tid);
+                    }
+                    const bool matching_excluded=marker&&(builder.matching_phase==2||builder.matching_phase==3)&&
+                        !builder.matching_tids.count(row.tid);
+                    if(in_window&&!matching_excluded&&(!builder.catalogue_only||catalogue_event)) {
                     if(header_only&&!names_only) {
                         const auto payload_rc=perfsage_decode_ftrace_payload(raw_line.data(),raw_line.size(),&row);
                         if(payload_rc)throw std::runtime_error("selected text payload decoding failed with status "+std::to_string(payload_rc));
@@ -1873,7 +1896,23 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
     if(const auto* ranges=array(selected))for(const auto& range:*ranges) {
         bounds.push_back(range.items().at(0).integer());bounds.push_back(range.items().at(1).integer());
     }
-    const auto rc=!metadata_only&&!selected.null()?perfsage_sys_window_facts_build(
+    const auto matching_phase=int(policy.at("_frame_matching_phase").integer());
+    std::vector<std::int64_t> matching_tids;
+    if(object(policy.at("_frame_matching_tids")))if(const auto* tids=array(policy.at("_frame_matching_tids").at(descriptor.at("source_id").text())))
+        for(const auto& tid:*tids)matching_tids.push_back(tid.integer());
+    const auto phase=matching_phase==1&&text(descriptor.at("side"))=="baseline"?2:matching_phase;
+    std::vector<std::string> wanted_names;std::vector<const char*> wanted_ptrs;
+    if(const auto* names=array(policy.at("_frame_matching_names")))for(const auto& name:*names)wanted_names.push_back(name.text());
+    for(const auto& name:wanted_names)wanted_ptrs.push_back(name.c_str());
+    std::vector<std::int64_t> matching_bounds;
+    if(object(policy.at("_frame_matching_ranges")))if(const auto* windows=array(policy.at("_frame_matching_ranges").at(descriptor.at("source_id").text())))
+        for(const auto& range:*windows) {
+            matching_bounds.push_back(range.items().at(0).integer());matching_bounds.push_back(range.items().at(1).integer());
+        }
+    const auto rc=!metadata_only&&phase?perfsage_sys_matching_catalogue_build(
+        mapped.data,mapped.size,max_bytes,max_events,max_line,control.cancelled,names,name_count,
+        fields,assume_continuous?1:0,&handle,phase,matching_tids.data(),matching_tids.size(),matching_bounds.data(),matching_bounds.size()/2,wanted_ptrs.data(),wanted_ptrs.size()):
+        !metadata_only&&!selected.null()?perfsage_sys_window_facts_build(
         mapped.data,mapped.size,max_bytes,max_events,max_line,control.cancelled,names,name_count,
         fields,assume_continuous?1:0,&handle,bounds.data(),bounds.size()/2):
         build(mapped.data,mapped.size,max_bytes,max_events,max_line,
@@ -2053,6 +2092,14 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             } else if(text_trace(format,path)) {
                 perfsage::MappedInput mapped(path.c_str(),max_bytes);
                 Value text_policy=parser_policy;
+                if(parser_policy.at("_frame_matching_phase").integer()) {
+                    const auto phase=parser_policy.at("_frame_matching_phase").integer();
+                    text_policy["_frame_matching_phase"]=phase==1&&text(entry.descriptor.at("side"))=="baseline"?2:phase;
+                    if(object(parser_policy.at("_frame_matching_tids")))
+                        text_policy["_matching_thread_ids"]=parser_policy.at("_frame_matching_tids").at(entry.descriptor.at("source_id").text());
+                    if(object(parser_policy.at("_frame_matching_ranges")))
+                        text_policy["_matching_thread_windows"]=parser_policy.at("_frame_matching_ranges").at(entry.descriptor.at("source_id").text());
+                }
                 if(object(parser_policy.at("_frame_fact_ranges")))
                     text_policy["_frame_selected_windows"]=parser_policy.at("_frame_fact_ranges").at(entry.descriptor.at("source_id").text());
                 auto owned=build_text_facts(mapped,max_bytes,max_events,max_record,text_policy,control);
@@ -2128,6 +2175,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             entry.diagnostics["trace_integrity"]=mutable_store->metadata.at("trace_integrity");
             entry.diagnostics["cpu_frequency_metadata_status"]=mutable_store->metadata.at("cpu_frequency_metadata_status");
             entry.diagnostics["clock_alignment"]=entry.descriptor.at("clock_alignment");
+            if(!mutable_store->metadata.at("matching_acquisition").null())
+                entry.diagnostics["matching_acquisition"]=mutable_store->metadata.at("matching_acquisition");
             entry.diagnostics["event_decoding"]=entry.store->decode_statistics.at("status").null()?
                 Value(Object{{"status","not_recorded"}}):entry.store->decode_statistics;
             if(!mutable_store->metadata.at("callstack_parent_diagnostics").null())

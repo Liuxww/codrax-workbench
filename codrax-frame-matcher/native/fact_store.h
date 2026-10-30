@@ -208,7 +208,11 @@ public:
     bool catalogue_only=false,selected_windows=false;
     std::vector<std::pair<std::int64_t,std::int64_t>> windows;
     bool retains(std::int64_t start,std::int64_t end)const noexcept;
-    Builder();
+    // Standalone matching: 1=frame boundaries/identity, 2=identity only,
+    // 3=flat matching markers on explicitly selected TIDs. No full fact tree.
+    int matching_phase=0;
+    std::set<std::int64_t> matching_tids;
+    explicit Builder(int matching=0);
     void consume(Event);
     // Record a skipped/malformed source event without changing scheduler state.
     // Used by binary decoders that must preserve parser behavior while making
