@@ -1,0 +1,9 @@
+.venv/
+.build-cache/
+.tmp/
+lib/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/local_tools/*
+!/local_tools/README.txt

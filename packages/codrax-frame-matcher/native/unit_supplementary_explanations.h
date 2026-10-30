@@ -1,0 +1,24 @@
+#pragma once
+#include "analysis_unit_contract.h"
+#include <functional>
+#include "unit_finding_rows.h"
+namespace perfsage::unit {
+// Synchronous ownership transfer. Repeated IDs replace earlier rows, exactly
+// as in the materialized population; a sink must not retain borrowed inputs.
+using FrameExplanationSink=std::function<void(const std::string&,Value)>;
+// Ordinary metrics and raw Fence/startup scopes share one admission contract.
+bool frame_explanation_target(const Value &finding);
+// Attach existing dependency results after all supplementary producers merge.
+void project_blocking_evidence(Value &causes, Value &finding,
+                               const ControlView &);
+// Scope-bounded facts only. Produces appended causes, never changes a primary.
+Value merge_frame_explanations(const Value &existing, const Value &causes,
+                               const Value &context, const ControlView &);
+Value supplementary_frame_explanations(const Value &findings,
+                                       const Value &policy,
+                                       const ControlView &);
+void supplementary_frame_explanations_to(const Value &findings,const Value &policy,
+    const ControlView &,const FrameExplanationSink &);
+void supplementary_frame_explanations_to(const FindingRowReader&,const Value &policy,
+    const ControlView &,const FrameExplanationSink &,std::string_view workspace={});
+} // namespace perfsage::unit
