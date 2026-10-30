@@ -15,19 +15,53 @@ from perfsage.workbench.input_inventory import attach_inventory, shared_director
 from .native import execute
 from .workbook import read_janks
 
-IGNORED = {'.git', '.venv', 'venv', '__pycache__', 'node_modules', 'outputs', 'cache'}
+IGNORED = {'.git', '.pytest_cache', '.codrax', '.venv', 'venv', '__pycache__',
+           'node_modules', 'outputs', 'cache', 'stage-cache', 'trace_cache',
+           'trace-parse-cache', 'codrax-workspaces', 'converted-traces', 'codrax-text-traces'}
 FORMATS = {'.sys': 'openharmony_sys', '.ftrace': 'text_ftrace', '.systrace': 'text_ftrace'}
 
 
-def walk_files(root):
-    for directory, children, files in os.walk(root):
-        children[:] = sorted(name for name in children if name not in IGNORED and
-                             not (Path(directory) / name).is_symlink() and
-                             not (getattr(Path(directory) / name, 'is_junction', lambda: False)()))
-        for name in sorted(files):
-            path = Path(directory) / name
-            if not path.is_symlink():
-                yield path
+def walk_files(root, cancelled=None):
+    """Enumerate directories, but inspect only named StepInfo / hitrace files.
+
+    Named StepInfo files may be centralized anywhere below the selected root,
+    so unknown directories cannot be pruned merely because they lack Traces.
+    No Path stat/resolve, content read or hashing is done for unrelated leaves.
+    """
+    pending = [Path(root)]
+    while pending:
+        if cancelled and cancelled():
+            raise InterruptedError('cancelled during directory discovery')
+        directory = pending.pop()
+        children, candidates = [], []
+        in_hitrace = directory.name.lower() == 'hitrace'
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if cancelled and cancelled():
+                    raise InterruptedError('cancelled during directory discovery')
+                name = entry.name.lower()
+                if name in IGNORED:
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if getattr(entry, 'is_junction', lambda: False)():
+                        continue
+                    if os.name == 'nt' and not hasattr(entry, 'is_junction'):
+                        if getattr(entry.stat(follow_symlinks=False), 'st_file_attributes', 0) & 0x400:
+                            continue
+                    children.append(Path(entry.path))
+                    continue
+                # Name-only filtering precedes any leaf metadata/path lookup.
+                if not (name.endswith('_stepinfo.txt') or
+                        (in_hitrace and name.endswith(tuple(FORMATS)))):
+                    continue
+                path = Path(entry.path)
+                if shared_directory_kind(path) != 'operations' and not (
+                        in_hitrace and path.suffix.lower() in FORMATS):
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    candidates.append(path)
+        yield from sorted(candidates)
+        pending.extend(reversed(sorted(children)))
 
 
 def digest(path):
@@ -41,7 +75,7 @@ def digest(path):
 def discover(root, side, target_paths, identities, cancelled):
     root = Path(root).resolve()
     entries = []
-    for path in walk_files(root):
+    for path in walk_files(root, cancelled):
         if cancelled and cancelled():
             raise InterruptedError('cancelled during directory discovery')
         path = path.resolve()

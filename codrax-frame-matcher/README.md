@@ -197,6 +197,11 @@ target-root 必须显式选择目标版本的共享根目录，baseline-root 选
 逐匹配组内重新获取。实际操作文件、来源、准备状态与合格序列只保留在本次调用
 内存中；任一已选来源缺少适用操作目录明确报错。
 
+目录发现先按名称过滤，仅接收 `<用例名>_stepinfo.txt` 和直接位于 `hitrace/`
+下的 `.sys`（兼容 `.ftrace/.systrace`）。无关普通文件不做 Path 元数据查询、
+绝对路径解析、内容读取或哈希。命名 StepInfo 允许集中在根目录任意层级，
+因此仍枚举非忽略目录，不宣称只访问 hitrace 目录。符号链接及 junction 不跟随。
+
 ## 输出与 Python API
 
 返回的 Python dict 以 `(绝对目标路径, 帧ID字符串)` 二元组为 key，value 为
