@@ -1,11 +1,16 @@
 """Frame-presence learning, independent of matching and raw Trace storage."""
 from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import math
+import logging
 import sqlite3
 from pathlib import Path
 import os
+import time
+
+LOG = logging.getLogger(__name__)
 
 
 def default_statistics_path():
@@ -32,13 +37,42 @@ class FrameMarkerStatistics:
     def connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(str(self.path), timeout=30)
-        con.execute('CREATE TABLE IF NOT EXISTS batches (digest TEXT PRIMARY KEY)')
-        con.execute('CREATE TABLE IF NOT EXISTS counts (app TEXT, role TEXT, name TEXT, n INTEGER, PRIMARY KEY(app,role,name))')
+        try:
+            # Readers of frozen history must not block completed-unit writers.
+            # SQLite may reject a simultaneous first-time WAL transition
+            # immediately, without invoking busy_timeout. Retry only that
+            # initialization admission, never the statistics transaction.
+            deadline=time.monotonic()+30
+            while True:
+                try:
+                    con.execute('PRAGMA journal_mode=WAL')
+                    break
+                except sqlite3.OperationalError as error:
+                    if str(error) not in ('database is locked','database table is locked') or time.monotonic()>=deadline:
+                        raise
+                    time.sleep(min(.02,max(0,deadline-time.monotonic())))
+            con.execute('CREATE TABLE IF NOT EXISTS batches (digest TEXT PRIMARY KEY)')
+            con.execute('CREATE TABLE IF NOT EXISTS counts (app TEXT, role TEXT, name TEXT, n INTEGER, PRIMARY KEY(app,role,name))')
+        except BaseException:
+            con.close()
+            raise
         return con
+
+    @contextmanager
+    def _connection(self, operation, *, readonly=False):
+        try:
+            con=(sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
+                 if readonly else self.connect())
+            # sqlite3's transaction context alone does NOT close a connection.
+            with closing(con), con:
+                yield con
+        except sqlite3.Error:
+            LOG.exception('stage=frame_marker_statistics operation=%s path=%s',operation,self.path.resolve())
+            raise
 
     def snapshot(self, frames):
         result = {}
-        with self.connect() as con:
+        with self._connection('snapshot') as con:
             for app, role in population(frames):
                 result[(app, role)] = dict(con.execute('SELECT name,n FROM counts WHERE app=? AND role=?', (app, role)))
         return result
@@ -52,12 +86,16 @@ class FrameMarkerStatistics:
             counts = Counter(name for names in values for name in names)
             counts[''] = len(values)
             prepared.append((digest, app, role, counts))
-        with self.connect() as con:
+        with self._connection('observe') as con:
             for digest, app, role, counts in prepared:
-                if not con.execute('INSERT OR IGNORE INTO batches VALUES (?)', (digest,)).rowcount:
-                    continue
-                con.executemany('INSERT INTO counts VALUES (?,?,?,?) ON CONFLICT(app,role,name) DO UPDATE SET n=n+excluded.n',
-                                [(app, role, name, n) for name, n in counts.items()])
+                values=[(app, role, name, n) for name, n in counts.items()]
+                # One app/role batch is the atomic deduplication boundary.
+                # Prepare Python rows before taking the SQLite writer lock.
+                with con:
+                    con.execute('BEGIN IMMEDIATE')
+                    if not con.execute('INSERT OR IGNORE INTO batches VALUES (?)', (digest,)).rowcount:
+                        continue
+                    con.executemany('INSERT INTO counts VALUES (?,?,?,?) ON CONFLICT(app,role,name) DO UPDATE SET n=n+excluded.n',values)
 
     def snapshot_applications(self, applications=None):
         """Read learned counts without creating a database or taking a write lock."""
@@ -65,7 +103,7 @@ class FrameMarkerStatistics:
         if not self.path.is_file():return {}
         result={}
         try:
-            with sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5) as con:
+            with self._connection('snapshot_applications',readonly=True) as con:
                 for app in sorted(set(applications)):
                     for role in ('main','render'):
                         result[(app,role)]=dict(con.execute('SELECT name,n FROM counts WHERE app=? AND role=?',(app,role)))
@@ -77,7 +115,7 @@ class FrameMarkerStatistics:
         """Read counts and observed batches from one consistent SQLite snapshot."""
         if not self.path.is_file():return {},[]
         try:
-            with sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5) as con:
+            with self._connection('snapshot_for_matching',readonly=True) as con:
                 con.execute('BEGIN')
                 result={}
                 for app,role,name,count in con.execute('SELECT app,role,name,n FROM counts ORDER BY app,role,name'):
