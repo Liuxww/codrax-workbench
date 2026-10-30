@@ -1,17 +1,18 @@
 # codrax 独立版本帧匹配 V1
 
-## 从 Git 获取独立包
+## 下载后构建一次，交付整个文件夹
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse --branch codex/standalone-frame-matcher https://github.com/Liuxww/PerfSage.git codrax-sdk
-cd codrax-sdk
-git sparse-checkout set packages/codrax-frame-matcher
-cd packages/codrax-frame-matcher
+# 从工具分支下载 ZIP 并解压，进入 packages/codrax-frame-matcher
+# 构建前将 scope_catalog.py 及配套文件放入 local_tools/
 bash setup-linux.sh
 ```
 
-本目录可以整体复制后独立使用。将现有 `scope_catalog.py` 及其依赖放入
-`local_tools/`，不要提交私人工具、Trace 或配置。升级前保留旧目录以便回退。
+脚本最后输出 `delivery/<构建批次>/codrax-frame-matcher` 的绝对路径。
+只把这个完整运行目录给使用者，不需要交付构建环境或仓库其他目录。
+使用者按目录内 README.md 直接 import，无需安装本工具或编译。
+后续更新：停止调用，保留旧目录，用新版完整目录替换，再重新运行。
+业务数据和配置保存在目录外。构建与使用机器需要兼容的 Linux 架构和系统运行库。
 
 源码包可移至其他目录或机器运行，无需安装原项目或启动服务。Python >=3.10，
 依赖 openpyxl；原生构建使用 C++17 的 MSVC/Clang/GCC。Windows 的 Clang 需要
@@ -39,16 +40,16 @@ bash run-linux.sh \
   --baseline-root /data/baseline
 ```
 
-安装脚本先检查源码摘要，再创建包内 `.venv`、确保 pip >=21.3、安装 openpyxl、构建
+安装脚本先检查源码摘要，再创建包内 `.venv`、安装 openpyxl、构建
 `lib/codrax_matching.so` 和配套摘要回执，最后检查 Python 依赖、动态库加载及 ABI。
 `source-manifest.json` 使用跨平台 `/` 路径，shell 脚本使用 LF 换行。
 `BUILD_JOBS=2 CXX=g++ PYTHON=python3 bash setup-linux.sh` 可控制构建并发和工具。
 离线环境可使用 pip 标准 `PIP_NO_INDEX`/`PIP_FIND_LINKS` 指定已有 wheel 目录。
 这些脚本不会安装系统包或修改系统服务。
 
-若旧压缩包安装时提示 `setup.py or setup.cfg not found` 或不支持 editable mode，
-在包目录执行 `.venv/bin/python -m pip install 'pip>=21.3'`，然后重新执行
-`bash setup-linux.sh`。本包使用 `pyproject.toml`，不需要手工新增 setup.py。
+当前脚本不执行 `pip install -e`，不需要 setup.py 或 setup.cfg。
+构建成功后自动生成完整运行目录，携带 openpyxl 和 et_xmlfile。
+操作工具的额外依赖由提供方配齐；只装在构建用 .venv 中不会自动复制到运行目录。
 
 ```bash
 .venv/bin/python -B check_install.py
@@ -99,9 +100,9 @@ time_domain 为 trace 或 unix（unix 需要 Trace 有有效时钟映射）。�
 
 独立接口 `export_trace_text` 输入 SYS 二进制文件路径、多个时间窗口和输出路径：
 
-Linux 安装脚本已自动执行源码包安装；手动安装使用 `python -m pip install -e .`，
-由已安装的源码目录加载配套 lib 原生库，保留该目录。两项能力都直接导入普通
-Python 函数，使用者不需要编写 ctypes、C ABI、数组或句柄适配。
+Linux 构建脚本生成完整运行目录，使用者将该目录的 src 加入 sys.path 后即可
+导入两项普通 Python 函数，配套原生库自动从 lib 加载；不需要安装本工具，
+也不需要编写 ctypes、C ABI、数组或句柄适配。详见运行目录内 README.md。
 
 ```python
 from codrax_frame_matcher import export_trace_text

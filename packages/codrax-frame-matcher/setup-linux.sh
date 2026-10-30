@@ -18,8 +18,7 @@ else
 fi
 printf 'Building with %s\n' "$COMPILER"
 "$PYTHON" -m venv "$ROOT/.venv"
-"$ROOT/.venv/bin/python" -m pip install 'pip>=21.3'
-"$ROOT/.venv/bin/python" -m pip install -e "$ROOT"
+"$ROOT/.venv/bin/python" -m pip install -r "$ROOT/requirements.txt"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$ROOT/lib" "$ROOT/.build-cache" "$ROOT/.tmp"
 export TMPDIR="$ROOT/.tmp"
@@ -27,4 +26,7 @@ export TMPDIR="$ROOT/.tmp"
     --output "$ROOT/lib/codrax_matching.so" --incremental \
     --cache-dir "$ROOT/.build-cache" --jobs "${BUILD_JOBS:-4}"
 "$ROOT/.venv/bin/python" -B "$ROOT/check_install.py"
-printf 'Ready. Place scope_catalog.py and its dependencies in %s/local_tools, then run bash run-linux.sh --help\n' "$ROOT"
+DELIVERY="$ROOT/delivery/$(date +%Y%m%d-%H%M%S)-$$/codrax-frame-matcher"
+"$ROOT/.venv/bin/python" -B "$ROOT/make_runtime.py" --output "$DELIVERY"
+printf 'Ready. Give this entire directory to the user: %s\n' "$DELIVERY"
+printf 'Place scope_catalog.py and its dependencies in its local_tools/ if not already included.\n'
