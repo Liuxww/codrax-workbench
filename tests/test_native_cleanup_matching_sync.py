@@ -1,0 +1,159 @@
+"""Cleanup production-ABI matching policy; no standalone SDK entry points."""
+import hashlib
+from pathlib import Path
+import pytest
+from perfsage import native_unit
+from perfsage.vnext.native_execution import _request
+from test_native_parallel_1_sources_scopes import _config, _source
+
+
+def write_trace(path, frames):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    threads={tid:name for tid,name,identity,start,duration,markers,platform in frames}
+    events=[]
+    cpus={tid:index for index,tid in enumerate(sorted(threads))}
+    def event(stamp,tid,body):
+        name=threads[tid]
+        events.append((stamp,f'{name}-{tid} ({tid}) [{cpus[tid]:03d}] .... {stamp:.9f}: {body}\n'))
+    for tid,name in threads.items():
+        event(.8,tid,f'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm={name} next_pid={tid} next_prio=120')
+    for tid,name,identity,start,duration,markers,platform in frames:
+        end=start+duration
+        marker=f'H:ReceiveVsync name:WM_app vsyncId:{identity}' if platform=='harmony' else f'Choreographer#doFrame {identity}'
+        event(start,tid,f'print: B|{tid}|{marker}')
+        for index,child in enumerate(markers):
+            left=start+.0001*(index+1)
+            event(left,tid,f'print: B|{tid}|{child}')
+            event(min(end-.00001,left+.00005),tid,'print: E')
+        event(end,tid,'print: E')
+    last=max(start+duration for _,_,_,start,duration,_,_ in frames)+.01
+    for tid,name in threads.items():
+        event(last,tid,f'sched_switch: prev_comm={name} prev_pid={tid} prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
+    path.write_text(''.join(text for _,text in sorted(events,key=lambda item:item[0])),encoding='utf-8')
+
+
+def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com.example.app',platform='aosp'):
+    return tid,name,identity,start,duration,markers,platform
+
+
+def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open'):
+    sources=[];operations=[]
+    for side,frames in [('target',target),('baseline',baseline)]:
+        path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
+        write_trace(path,frames)
+        source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id='A')
+        source.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_directory=str(path.parent.parent))
+        sources.append(source)
+        operations.append(dict(source_id=side,side=side,application_name='shared.app',test_case_name='case',
+            test_case_execution_id='A',operation_index=1,operation_name='open' if side=='target' else baseline_operation,
+            start_us=800000,end_us=4000000,time_domain='trace'))
+    config=_config(mode);config['frame_platform']='all';config['jank_detection']['frame_duration_ms']=50
+    if windowed:config['frame_fact_window_ms']=500
+    manifest=dict(run_id='matching-sync',config=config,sources=sources,metrics=[],local_scopes=operations,comparison_context={})
+    request=_request(manifest,'matching-sync','matching-sync',native_unit.implementation_identity())
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'/source['source_id'])) for source in sources]
+    return native_unit.execute(request)
+
+
+def match_for(result,identity):
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    reference={row['observation_id']:row for row in matching['baseline_references']}
+    # Target scopes are linked by their trace-recorded frame ID.
+    target={row['observation_id']:row for row in result['analysis'].get('observations',[])}
+    findings={row.get('observation_id'):row for row in result['analysis']['findings']}
+    for row in matching['rows']:
+        observation=target.get(row['target_observation_id'],findings.get(row['target_observation_id'],{}))
+        scope=observation.get('scope',{})
+        if observation.get('frame_identity',scope.get('do_frame_vsync_id',scope.get('vsync_id')))==identity:
+            return matching,row,reference.get(row.get('baseline_observation_id'))
+    # Single-target fixtures do not depend on result projection aliases.
+    assert len(matching['rows'])==1,matching['rows']
+    row=matching['rows'][0]
+    return matching,row,reference.get(row.get('baseline_observation_id'))
+
+
+@pytest.mark.parametrize('windowed',[False,True])
+def test_resume_first_frame_beats_longer_baseline_on_production_path(tmp_path,windowed):
+    result=execute(tmp_path,[frame(39,1.,.001,('ActivityResume',)),frame(41,1.01,.15,('TargetOnly',))],
+        [frame(899,1.,.001,('ActivityResume',)),frame(901,1.01,.005,('FirstOnly',)),frame(902,1.3,.2,('LongestOnly',))],windowed=windowed)
+    matching,row,reference=match_for(result,41)
+    assert reference['frame_identity']==901
+    assert row['selection_tier']=='key_event_first_frame'
+    assert matching['algorithm']=='exact_operation_frame_correspondence/6-thread-event-duration'
+    assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
+    assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
+
+
+def test_low_jank_counts_are_valid_bilateral_duration_features(tmp_path):
+    result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=8'))],
+        [frame(901,1.5,.005,('BusinessPaint','jank_event_sync: jank_frames=6')),
+         frame(902,1.7,.2,('BusinessPaint','jank_event_sync: jank_frames=2'))],mode='jank_event_sync')
+    _,row,reference=match_for(result,41)
+    assert reference['frame_identity']==901
+    assert row['frame_duration_features']['target']['matching_duration_ns']==128000000
+    assert row['frame_duration_features']['baseline']['matching_duration_ns']==96000000
+    assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
+    assert row['status']=='baseline_normal'
+
+
+def test_wrong_thread_is_not_used_and_its_own_anomaly_remains(tmp_path):
+    result=execute(tmp_path,[frame(41,1.5,.15,name='com.target.app')],
+        [frame(901,1.5,.01,tid=300,name='com.target.app'),frame(999,1.5,.2,tid=400,name='com.other.app')])
+    matching,row,reference=match_for(result,41)
+    assert reference['frame_identity']==901 and reference['thread_id']==300
+    assert any(item.get('side')=='baseline' and item.get('thread_id')==400 for item in result['analysis']['findings'])
+    scope=matching['matching_audit']['population']['matching_feature_scope']
+    assert scope['candidate_frames']<scope['directory_frames']
+
+
+def test_longest_fallback_is_low_confidence_reference_only(tmp_path):
+    result=execute(tmp_path,[frame(41,1.5,.15,('TargetOnly',))],
+        [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,1.8,.2,('UnrelatedLong',))])
+    _,row,reference=match_for(result,41)
+    assert reference['frame_identity']==902
+    assert row['selection_tier']=='longest_fallback' and row['quality']=='low'
+    assert reference['correspondence_use']=='reference_only'
+
+
+def test_harmony_does_not_use_aosp_jank_count_for_duration(tmp_path):
+    result=execute(tmp_path,[frame(41,1.5,.15,('BusinessPaint',),platform='harmony')],
+        [frame(901,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=99'),platform='harmony'),
+         frame(902,1.8,.2,('BusinessPaint','jank_event_sync: jank_frames=1'),platform='harmony')])
+    _,row,reference=match_for(result,41)
+    assert reference['frame_identity']==902
+    assert row['frame_duration_features']['baseline']['duration_source']=='actual_frame'
+
+
+def test_different_operation_does_not_receive_fallback(tmp_path):
+    result=execute(tmp_path,[frame(41,1.5,.15)], [frame(901,1.5,.2)],baseline_operation='close')
+    _,row,reference=match_for(result,41)
+    assert reference is None and row['status']=='unmatched'
+
+
+def test_near_event_beats_longest_outside_one_second(tmp_path):
+    result=execute(tmp_path,
+        [frame(39,1.,.001,('ActivityResume',)),frame(40,1.01,.001),frame(41,1.4,.15,('TargetOnly',))],
+        [frame(899,1.,.001,('ActivityResume',)),frame(900,1.01,.001),
+         frame(901,1.4,.01,('NearOnly',)),frame(902,2.4,.2,('FarOnly',))])
+    _,row,reference=match_for(result,41)
+    assert reference['frame_identity']==901
+    assert row['selection_tier']=='near_key_event_1s'
+
+
+@pytest.mark.parametrize('baseline',[
+    [frame(901,1.5,.2,name='another.app')],
+    [frame(901,1.5,.2,platform='harmony')],
+    [frame(901,1.5,.2,tid=300),frame(902,1.6,.2,tid=400)],
+])
+def test_missing_platform_or_unambiguous_thread_stays_unmatched(tmp_path,baseline):
+    _,row,reference=match_for(execute(tmp_path,[frame(41,1.5,.15)],baseline),41)
+    assert reference is None and row['status']=='unmatched'
+    assert row['sub_reason']=='baseline_thread_or_frame_type_unavailable_or_ambiguous'
+
+
+def test_batch_does_not_reuse_insufficient_baseline(tmp_path):
+    result=execute(tmp_path,[frame(41,1.3,.15),frame(42,1.6,.15)], [frame(901,1.5,.2)])
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    matched=[row for row in matching['rows'] if row['status']!='unmatched']
+    assert len(matching['rows'])==2 and len(matched)==1
+    assert len({row['baseline_observation_id'] for row in matched})==1

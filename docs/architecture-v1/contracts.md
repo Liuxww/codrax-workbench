@@ -7094,3 +7094,29 @@ HTTP 分块预留跨请求保留；完整备份只携带有效会话的未完成
 ## 2026-10-30 单次任务文件执行与持锁范围简化
 
 版本 Trace 使用完整文件原子发布，取消逐份资产与完成回执写入；任务准入和退出集中处理目录容量，兼容读取旧登记。后台共享清理在任务空闲时执行，文件证明移出目录数据库写锁，调度控制锁不包围慢操作，历史标记统计在任务末尾集中提交。结果构建在发布锁外，最终登记仍校验所有者和取消状态。独立执行锁零等待，正常执行所需心跳保留；不扩展恢复，不声明旧源码等价。无 C++、原生 ABI、schema 或分析规则变化。接口、行为变化及部署回退见 [实施记录](../task-file-execution-simplification-20261030.md)。
+
+
+### Cleanup version frame correspondence (2026-10-30)
+
+Observed business-operation version comparisons use `exact_operation_frame_correspondence/6-thread-event-duration`.
+Application, case, execution and start-contained operation remain hard batch boundaries. Target TID selects
+its actual thread; baseline references require an unambiguous exact thread name and actual frame family.
+Cross-version TIDs need not be equal. Missing/ambiguous names or frame types stay unmatched.
+
+C++ ranking is key-event first subsequent frame, corresponding event vicinity within one second,
+existing admitted candidates, then longest available candidate. Assignment remains monotone one-to-one;
+insufficient candidates stay unmatched. `selection_tier=longest_fallback` has low confidence and
+`correspondence_use=reference_only`; numerical work comparisons must not claim confirmed equivalence.
+
+For AOSP/guest frames, valid Trace jank counts times configured period provide the matching duration
+on both sides, including counts below the jank threshold. Harmony and missing/invalid counts use actual
+duration. Actual start/end bounds are preserved. `frame_duration_features` exposes both durations,
+count and origin. A valid below-threshold count in radar mode can refine an unknown matching reference
+to normal (`detection_state_origin=valid_counter_below_threshold`), without rewriting FrameDirectory
+or independent anomaly discovery. Other unknown references are not fabricated as normal.
+
+Matching feature extraction is restricted to requested target threads and exact-name/type baseline
+threads in the relevant operations. Original anomaly discovery, independent baseline anomaly scopes,
+root-cause decisions and catalogue-release/window-hydration order remain intact. Raw unscoped
+comparisons retain their previous policy. Analysis fingerprint becomes
+`exact-operation-thread-event-duration/5`; operation binding remains start-contained.

@@ -855,6 +855,19 @@ void complete_frame_comparisons(ComparisonPlan& comparisons,const EvidenceSet& e
         // evidence; retaining cohort indices would count unrelated frames too.
         item.baseline_scopes.clear();
         auto& out=item.comparison;
+        if(str(*match,"selection_tier")=="longest_fallback") {
+            out["status"]="reference_only";out["basis"]="unconfirmed_frame_correspondence";
+            out["paired_frames"]=false;out["baseline_observation_ids"]=A{V(found->first)};
+            out["causal_claim"]=false;out["trusted_metric_delta"]=false;
+            out["metric_measurement_status"]="reference_only";
+            out["measurement_status"]="reference_only";
+            for(const auto* field:{"baseline_metric_median","metric_delta","state_delta_ns","resource_delta"})out[field]=V();
+            out["function_deltas"]=A{};item.function_deltas.clear();
+            out["state_delta_status"]="unconfirmed_frame_correspondence";
+            out["function_delta_status"]="unconfirmed_frame_correspondence";
+            out["resource_delta_status"]="unconfirmed_frame_correspondence";
+            continue;
+        }
         out["status"]="paired";out["basis"]="frame_correspondence";
         out["paired_frames"]=true;out["baseline_observation_ids"]=A{V(found->first)};
         out["causal_claim"]=false;
@@ -1135,6 +1148,13 @@ V compare_rows(const V* target,const V* baseline,const SourceSet& sources,const 
  {"matching",O{{"status",copy(get(match,"status"))},{"quality",copy(get(match,"quality"))},{"method",copy(get(match,"match_basis"))}}},
  {"comparability",O{{"status","unknown"},{"reasons",A{V("measurement_detail_unavailable")}}}},
  {"state_delta_ns",V()},{"work_differences",A{}},{"causal_claim",false}};
+ if(has(match,"selection_tier"))comparison["matching"]["selection_tier"]=match.at("selection_tier");
+ if(str(match,"selection_tier")=="longest_fallback") {
+  comparison["status"]="reference_only";
+  comparison["comparability"]=O{{"status","unconfirmed_frame_correspondence"},
+   {"reasons",A{V("longest_frame_fallback_is_not_confirmed_equivalence")}}};
+  return comparison;
+ }
  if(!target||!baseline)return comparison;
  const I ti=i64(field(*target,"frame_ref"),"source_index",-1),bi=i64(field(*baseline,"frame_ref"),"source_index",-1);
  if(ti<0||bi<0||std::uint64_t(ti)>=sources.entries.size()||std::uint64_t(bi)>=sources.entries.size())throw std::invalid_argument("comparison measurement source reference is invalid");

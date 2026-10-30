@@ -27,7 +27,7 @@ def _analysis_fingerprint(manifest,backend):
         comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
         implementation=dict(engine=ENGINE_VERSION,
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
-            frame_comparison_scope='exact-operation-population/4',
+            frame_comparison_scope='exact-operation-thread-event-duration/5',
             function_load_grouping='ignore-numeric-values/1',
             frame_detail_demand='target-frame-demand/2',
             operation_binding='comparison-frame-bindings/5-start-contained',

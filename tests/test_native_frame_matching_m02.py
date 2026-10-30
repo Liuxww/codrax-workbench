@@ -240,20 +240,19 @@ def test_anchor_cap_keeps_real_refs_and_explicit_omission_count(tmp_path):
     assert all(row['source_id'] == 'target' and row['thread_id'] == 100 for row in anchors['rows'])
 
 
-def test_exact_tie_keeps_rejected_candidates_separate_from_formal_pairs(tmp_path):
-    _, _, document = run_raw(tmp_path, operation_candidates(7, exact_tie=True), operations=True)
+def test_exact_tie_uses_low_confidence_reference_without_claiming_equivalence(tmp_path):
+    _, analysis, document = run_raw(tmp_path, operation_candidates(7, exact_tie=True), operations=True)
     row, = document['rows']
-    assert row['status'] == 'unmatched' and document['baseline_references'] == []
-    detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['ambiguous'] is True
-    assert detail['candidate_count'] == 14 and len(detail['candidates']) == 5
-    assert detail['omitted_candidates'] == 9 and detail['truncated'] is True
-    assert all(candidate['admitted'] is False and candidate['sub_reason'] == 'candidate_score_tie'
-               for candidate in detail['candidates'])
-    assert len({candidate['baseline_frame_ref']['source_id'] for candidate in detail['candidates']}) == 5
-    assert len({candidate['score'] for candidate in detail['candidates']}) == 1
-    assert all(candidate['components']['identity_score'] == 1 for candidate in detail['candidates'])
+    assert row['status'] == 'baseline_normal' and row['quality'] == 'low'
+    assert row['selection_tier'] == 'longest_fallback'
+    reference, = document['baseline_references']
+    assert reference['correspondence_use'] == 'reference_only'
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 14
+    finding=next(f for f in analysis['findings'] if f.get('observation_id')==row['target_observation_id'])
+    assert finding['comparison']['status']=='reference_only'
+    assert finding['comparison']['state_delta_ns'] is None
+    assert finding['comparison']['trusted_metric_delta'] is False
+    assert finding['comparison']['causal_claim'] is False
 
 
 def test_normal_target_keeps_baseline_anomaly_inventory_without_false_full_check(tmp_path):
@@ -428,7 +427,7 @@ def test_ordered_shortage_is_distinct_from_missing_evidence(tmp_path):
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
     assert len(document['baseline_references']) == 1
     detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['reason'] == 'order_or_candidate_ambiguity'
+    assert detail['reason'] == 'baseline_candidate_capacity_insufficient'
     assert detail['candidate_count'] == 1 and detail['candidates'][0]['admitted'] is True
     assert detail['candidates'][0]['sub_reason'] == 'candidate_admitted'
 
@@ -441,18 +440,17 @@ def test_numeric_suffixes_do_not_fabricate_distinct_anchor_templates(tmp_path):
     assert anchors['omitted'] == 0 and anchors['truncated'] is False
 
 
-def test_ubiquitous_marker_without_distinctive_control_remains_unconfirmed(tmp_path):
-    # Original seven-capture fixture: no lost source, but common-template IDF=0.
+def test_ubiquitous_marker_uses_reference_fallback_without_inventing_confidence(tmp_path):
     _, _, document = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         *[('baseline-%d' % index, 'baseline', [(901, 1., .01, ('BusinessPaint',))]) for index in range(7)]],
         operations=True)
-    assert document['counts'] == dict(baseline_jank=0, baseline_normal=0, unmatched=1)
-    detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['ambiguous'] is False and detail['candidate_count'] == 0
+    assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=0)
+    row,=document['rows']
+    assert row['selection_tier']=='longest_fallback' and row['quality']=='low'
+    assert document['baseline_references'][0]['correspondence_use']=='reference_only'
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 7
     assert len(document['matching_audit']['population']['sources']) == 8
-    assert document['matching_audit']['mechanism_check_complete'] is None
 
 
 def test_many_far_ubiquitous_frames_do_not_force_a_pair(tmp_path):

@@ -3544,3 +3544,31 @@ C++ 解析规则、分析预算或存储 schema。完成后按原提交/恢复�
 关联线程的同键收据。内部 merge_investigation 窄接口供生产编排与原生行为回归共用；
 不新增 Python 决策、C ABI 或持久化 schema。部署需重新构建并让 worker 加载新原生库；
 回退使用原库及对应源码，新执行使用匹配的内核身份，不伪造旧检查点兼容性。
+
+
+### 2026-10-30: standalone matching policies in cleanup production ABI
+
+Locally migrate only matching feature selection, bilateral counter-derived durations, exact-name/type
+thread restriction and event/longest ranking into the existing C++ comparison composition point.
+Python changes only the semantic analysis fingerprint. Shared radar count/period helpers serve
+scope detection and matching; detector thresholds and baseline independent anomaly investigation
+remain unchanged. Do not copy standalone operation binding or package entry points.
+`unit_comparison.cpp` treats longest fallback as reference only. Rollback is the scoped commit revert
+plus rebuilding the native library; old analysis receipts must not be mixed with the new policy.
+Validation records distinguish Windows production-ABI synthetic tests from Linux/real-Trace acceptance.
+
+Validation: Windows Clang production library built successfully (`-Wall -Wextra -Werror`),
+artifact SHA256 `5c731ff0f116c58a763ce04e266049925a1cb55cfefb98bce177ea06b8f0a488`. Production ABI regression: 135 passed, 1 existing failure
+(`test_native_comparison_measurements_m03::test_all_normal_target_only_counts_baseline_population`;
+expects count_only, actual partial, reproduced with exact cleanup base a59a0377).
+The three changed matching assertions explicitly follow the new reference-fallback policy;
+no frozen output was regenerated. New full/windowed event, low-counter, thread/platform,
+ambiguity and one-to-one tests pass. With an unchanged matched reference, original anomaly
+population, facts and conclusions match the base after excluding runtime elapsed counters.
+A five-warm-sample synthetic event scenario measured median 0.090815s
+before and 0.091252s after; this is not a performance gain claim or
+4000-Trace acceptance. The matching feature mask selected 5 of 6 directory frames over 2 threads.
+Evidence: G:/codrax_test/outputs/cleanup-frame-matching-sync-20261030/ (build receipts,
+release-tests.xml, before/release controlled and invariant JSON). Linux runtime and real-Trace
+matching acceptance remain unperformed. Deployment requires the normal cleanup native rebuild
+and worker restart; this change does not deploy or replace the running service library.

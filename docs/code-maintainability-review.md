@@ -8774,3 +8774,9 @@ SQL writer。修改后验证 32 路未知下载无 SQL、实际 HTTP 在服务 w
 
 部署仅更新本次 Python 包并重启服务，无需重建原生库；回退恢复先前 Python 包。
 保留历史数据库及恢复文件，不手工删除 WAL 或清空历史预留记录。
+
+
+2026-10-30 cleanup frame matching: reuse existing native ordered assignment and scope/radar helpers;
+select matching features by operation and exact thread/type before enrichment. Valid low counters
+refine matching metadata only. Preserve independent baseline investigation and window hydration.
+Version the analysis fingerprint; keep fallback references out of confirmed numerical comparisons.
