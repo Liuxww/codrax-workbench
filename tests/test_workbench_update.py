@@ -94,6 +94,13 @@ def test_fixed_candidate_precedes_stop_and_failure_retains_old_runtime(tmp_path,
         assert (tmp_path/'runtime/releases/update/build/libperfsage_vnext.so').read_bytes()==b'new library'
         assert ('backup' in [x for row in calls for x in row])==backup_enabled
         assert calls[-1]==['systemctl','enable','perfsage']
+        # sudo resets inherited PYTHONPATH: doctor must receive the frozen
+        # release environment explicitly, just like backup and service launch.
+        from release_runtime import native_environment
+        doctor=next(row for row in calls if 'doctor' in row)
+        assert doctor[:4]==['sudo','-u','perfsage','env']
+        for key,value in native_environment(tmp_path/'runtime/releases/update').items():
+            assert key+'='+value in doctor
     assert target.read_bytes()==b'old library'
 
 

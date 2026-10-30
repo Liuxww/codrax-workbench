@@ -16,7 +16,7 @@ import tempfile
 from contextlib import closing
 from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources
 from native_deployment import build_native
-from release_runtime import prepare_release,release_unit,launch_identity,verify_release,deployment_lock
+from release_runtime import prepare_release,release_unit,launch_identity,verify_release,deployment_lock,native_environment
 
 HERE=Path(__file__).resolve().parent
 ACTIVE=('accepted','queued','ready','preparing','running','stopping')
@@ -157,7 +157,6 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     service_tmp=workspace/'tmp'
     migrate_marker_statistics(repo,workspace,runner,env)
     if backup_enabled:
-        from release_runtime import native_environment
         runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
             'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),
             *command(release/'venv','--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),
@@ -192,7 +191,8 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         # increasing that deadline to hide a large workspace migration.
         if service_tmp.is_symlink():raise ValueError('Service temporary directory must not be a link.')
         runner(['sudo','-u','perfsage','mkdir','-p',service_tmp],candidate_env)
-        runner(['sudo','-u','perfsage','env','TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),
+        runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
+                'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),
                 *command(release/'venv','--workspace',workspace,'doctor')],candidate_env)
         if unit.read_text(encoding='utf8')!=original:
             raise ValueError('Service unit changed during database migration; refusing to overwrite operator changes.')
