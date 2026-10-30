@@ -1,4 +1,4 @@
-"""Prepared bytes survive case/job completion and legacy release recovery."""
+"""Committed units drop raw assets; registration and legacy recovery stay valid."""
 import hashlib
 import json
 from contextlib import contextmanager
@@ -26,10 +26,9 @@ def acquisition(store,job,name,provider=None):
     return acquire_item(store,job,dict(id='version',creator='user'),dict(limits=LIMITS,sources=[]),provider,group,item,'context','trace',lambda:False)
 
 
-def test_case_a_then_b_then_a_reuses_same_verified_assets(environment):
+def test_completed_cases_drop_raw_assets_but_keep_dataset_registration(environment):
     store,job,keys,sources,lifecycle=setup_release(environment)
-    before={name:Path(source['path']).stat().st_mtime_ns for name,source in sources.items()}
-    for name in ('a','b','a'):
+    for name in ('a','b'):
         result=acquisition(store,job,name)
         lifecycle.release([sources[name]])
         assert result['id']==name and result['available']==1
@@ -39,12 +38,11 @@ def test_case_a_then_b_then_a_reuses_same_verified_assets(environment):
         db.execute("UPDATE datasets SET request=? WHERE id='version'",(encode(frozen),))
         db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job['id'],))
     mark_unmarked(store);cleanup_finished(store)
-    assert {name:Path(source['path']).stat().st_mtime_ns for name,source in sources.items()}==before
-    assert acquisition(store,job,'a')['id']=='a'
+    assert not any(Path(source['path']).exists() for source in sources.values())
     with store.db() as db:
         data=db.execute("SELECT manifest FROM datasets WHERE id='version'").fetchone()
-        assert len(json.loads(data['manifest'])['entries'])==2
-        assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==2
+        assert len(json.loads(data['manifest'])['entries'])==0
+        assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==0
 
 
 def pending(store,job,keys,sources,name='a'):

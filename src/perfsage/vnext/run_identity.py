@@ -30,7 +30,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_comparison_scope='exact-operation-population/4',
             function_load_grouping='ignore-numeric-values/1',
             frame_detail_demand='target-frame-demand/2',
-            operation_binding='comparison-frame-bindings/4',
+            operation_binding='comparison-frame-bindings/5-start-contained',
             report_consumers='overview-frame-startup/1',
             completed_batch_reports='frame-card-checkpoint/1',
             frame_card_projection='native-final-frame-card/1',

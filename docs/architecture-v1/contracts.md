@@ -1,5 +1,33 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-30 版本 Trace 按 unit 驻留与清理
+
+本节替代下文 2026-10-21 对版本分析原始 Trace 的长期留存约定。版本目录、操作与
+inode 辅助数据继续保留；版本分析下载的临时 Trace 在 unit 成功且检查点可靠提交后
+删除，删除成功才归还输入额度。失败、取消或尚未可靠提交的 unit 保留恢复输入。
+既有 source_batches 把共享来源合并到同一个 unit，不另建跨 unit 引用计数系统。
+
+规划阶段只保存来源元数据，不按整个版本预留容量。下载前按 job/unit 隔离目录
+准入并复用 input_capacity 的事务账本；已知大小使用目录字节数，未知大小起始为零，
+从 HTTP Content-Length 或实际写入按既有 GROWTH_BYTES 增长并在配额边界退到精确值。
+上传/压缩包 max_upload_bytes 不作为 Trace 大小估值或版本 Trace 的下载上限。
+版本临时输入受 unit 驻留预算、项目实际占用与磁盘写入错误约束。
+
+Scheduler 在每次分析启动的 projection.input_limits 中冻结当前 max_project_bytes、
+max_upload_bytes、max_files；旧数据集的大小快照只作为旧直接调用者的兼容默认值。
+已知大小下载及完成发布仍不逐文件写服务 SQL；unit 准入、未知大小额度增长和
+unit 删除后退款使用既有短事务。删除复用 PublicationGate 和 remove_owned，拒绝
+过期 attempt、取消及越界路径，不能删除外部原件或其他 unit 的输入。目录在同一
+job 恢复时保持稳定，允许复用失败 unit 已下载且完整验证的文件，避免重复下载。
+
+## 2026-10-30 帧按开始时间归属操作（有意业务变化）
+
+目标与基线共用 C++ `bind_jank_operations`：只要满足
+`operation.start_ns <= frame.start_ns < operation.end_ns` 就进入候选，帧结束时间
+可以超过操作结束时间。重叠候选仍按操作时长最短、同长开始最晚选择；同长同起点
+冲突保持歧义。来源身份、时钟转换、预算及根因规则不变。分析指纹的 operation_binding
+更新为 `comparison-frame-bindings/5-start-contained`，旧结果不原地改写；ABI 与类间接口不变。
+
 ## 2026-10-29 分析阶段 Trace 下载完成记录
 
 `VersionSourceLifecycle` 的按 unit 下载通过 `acquire_item(..., version_trace=True)`

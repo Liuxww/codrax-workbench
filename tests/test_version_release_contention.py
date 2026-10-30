@@ -44,25 +44,29 @@ def setup_release(environment):
     return store,job,keys,sources,lifecycle
 
 
-def test_completed_source_release_retains_inputs_without_writer(environment,tmp_path,monkeypatch):
+def test_completed_source_release_deletes_inputs_outside_writer(environment,tmp_path,monkeypatch):
     store,job,keys,sources,lifecycle=setup_release(environment)
     run=tmp_path/'run';run.mkdir()
     working=dict(unit_id='unit-a',sources=[sources['a']],manifest={},committed=True,release_safe=True)
-    original=store.db
-    def forbidden(*args,**kwargs):raise AssertionError('case release must not own a catalog connection')
-    monkeypatch.setattr(store,'db',forbidden)
+    original=Path.unlink
+    removed=[]
+    def checked(path,*args,**kwargs):
+        if path==Path(sources['a']['path']):
+            with store.db(write=True) as db:db.execute('SELECT 1')
+            removed.append(path)
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'unlink',checked)
     release_sources(run,working,lifecycle)
     assert working['released'] and lifecycle.completed==1
-    monkeypatch.setattr(store,'db',original)
+    assert removed==[Path(sources['a']['path'])]
     with store.db() as db:
         row=db.execute("SELECT request,manifest FROM datasets WHERE id='version'").fetchone()
-        assert all(item[0]==1 for item in db.execute('SELECT available FROM assets'))
-    assert json.loads(row['request'])['version_completed']=={keys[name]:name for name in keys}
-    assert len(json.loads(row['manifest'])['entries'])==2
-    assert all(Path(item['path']).exists() for item in sources.values())
+    assert json.loads(row['request'])['version_completed']=={keys['b']:'b'}
+    assert len(json.loads(row['manifest'])['entries'])==1
+    assert not Path(sources['a']['path']).exists() and Path(sources['b']['path']).exists()
 
 
-def test_parallel_case_release_retains_shared_prepared_sources(environment,tmp_path):
+def test_parallel_case_release_deletes_completed_prepared_sources(environment,tmp_path):
     store,job,keys,sources,lifecycle=setup_release(environment)
     def release(name):
         working=dict(unit_id='unit-'+name,sources=[sources[name]],manifest={},committed=True,release_safe=True)
@@ -72,8 +76,8 @@ def test_parallel_case_release_retains_shared_prepared_sources(environment,tmp_p
     assert all(row['released'] for row in results) and lifecycle.completed==2
     with store.db() as db:
         request=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
-        assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==2
-    assert len(request['version_completed'])==2 and 'version_release_pending' not in request
+        assert db.execute('SELECT COUNT(*) FROM assets WHERE available=1').fetchone()[0]==0
+    assert not request['version_completed'] and 'version_release_pending' not in request
 
 
 @pytest.mark.parametrize('committed,safe',[(False,False),(True,False)])

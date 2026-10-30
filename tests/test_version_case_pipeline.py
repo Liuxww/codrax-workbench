@@ -13,7 +13,7 @@ from perfsage.vnext.configuration import load_configuration
 
 
 @pytest.mark.parametrize('same_case,resume,paired',[(False,False,False),(True,False,False),(False,True,False),(True,False,True)])
-def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepared_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired):
+def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_committed_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired):
     import test_workbench_version_paths
     payload=TRACE.replace(b'demo-10',b'com.example.app-10').replace(b'|doFrame',b'|Choreographer#doFrame 123').replace(b'1.020001',b'1.080001')
     monkeypatch.setattr(test_workbench_version_paths,'TRACE',payload)
@@ -74,7 +74,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
         paths=[Path(row['path']) for row in sources]
         original_release(self,sources)
         released.extend(Path(row['path']) for row in sources if row.get('acquired_ref'))
-        assert all(path.exists() for path in paths)
+        assert not any(path.exists() for path in paths)
         assert all(row.get('io_map_prepared') for row in sources if row.get('acquired_ref'))
         release.set()
     monkeypatch.setattr(VersionSourceLifecycle,'_acquire',acquire)
@@ -93,7 +93,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
     count=4 if paired else 2
     assert peak==2 and len(set(released))==count
     assert not assets  # Analysis Trace completion is no longer an assets-table write.
-    assert all(path.is_file() for path in set(released))
+    assert not any(path.exists() for path in set(released))
     assert len(reports)==1 and Path(reports[0]['path']).is_file()
     analysis=json.loads((Path(reports[0]['path']).parent/'analysis.json').read_text(encoding='utf-8'))
     assert analysis['coverage']['invalid_traces']==0,analysis['coverage']

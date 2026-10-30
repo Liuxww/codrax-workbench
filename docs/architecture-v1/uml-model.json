@@ -308,7 +308,7 @@
     "VersionSourceLifecycle": {
       "kind": "service",
       "members": [
-        "task plan: read frozen selections and legacy assets; task-level directory budget admission; no project-wide input reconciliation",
+        "task plan: frozen selections and legacy assets only; per-unit directory budget admission; current scheduler projection.input_limits; no project-wide input reconciliation",
         "residency_limit: int",
         "validate(sources): void",
         "acquire(sources, check): SourceList",
@@ -317,9 +317,9 @@
         "prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, shared resident bytes through ordered retire; checkpoint recovery acquires on demand",
         "download_workers: allocated Trace workers (no fixed cap)",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
-        "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release",
+        "release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned/input_capacity",
         "published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain",
-        "analysis Trace: .part -> atomic complete file; per-Trace acquisition writes no service SQL; task admission/exit settle directory budget"
+        "analysis Trace: .part -> atomic complete file; known-size transfers write no service SQL; UnitCapacity reuses transactional ledger growth for unknown Content-Length/actual bytes; unit refund after unlink, task exit settles recovery bytes; upload archive ceiling is never a Trace size estimate"
       ]
     },
     "PublicationService": {

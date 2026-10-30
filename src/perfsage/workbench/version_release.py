@@ -1,6 +1,7 @@
 """Legacy release protocol and verified retention recovery outside SQL writers.
 
-Normal case completion does not call the deletion primitive.
+Successful unit completion uses this primitive for legacy registered assets.
+New temporary unit directories use version_trace_files.release instead.
 """
 import json
 from pathlib import Path

@@ -372,6 +372,7 @@ class Scheduler:
             from .analysis_queues import classify
             lane,count=classify(self.store,validate_request(job),self.limits['workers'])
             queue_projection=dict(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
+            queue_projection['input_limits']={key:self.limits[key] for key in ('max_project_bytes','max_upload_bytes','max_files')}
             budget=self.limits['task_timeout_seconds']
             queue_projection['delivery_policy']=None
             if budget is not None:

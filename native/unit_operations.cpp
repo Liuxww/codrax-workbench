@@ -390,7 +390,8 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         bool ambiguous=false;
         for(const auto op:active) {
             const auto& operation=result.operations[op];
-            if(frame.end_ns>*operation.end_ns) {reason="frame_crosses_operation_boundary";continue;}
+            // Active intervals contain frame.start_ns in [start,end).
+            // Frame completion may extend beyond its owning operation.
             const auto duration=*operation.end_ns-*operation.start_ns;
             if(duration<best_duration||(duration==best_duration&&*operation.start_ns>best_start)) {
                 best_index=op;best_duration=duration;best_start=*operation.start_ns;ambiguous=false;

@@ -11,8 +11,9 @@ from test_native_parallel_1_sources_scopes import _config,_source
 from test_native_frame_report_parity import joint_trace
 
 
-def execute(tmp_path,sources,operations):
+def execute(tmp_path,sources,operations,*,windowed=False):
     config=_config();config['frame_platform']='guest'
+    if windowed:config['frame_fact_window_ms']=500
     manifest=dict(run_id='operation-binding',config=config,sources=sources,metrics=[],
                   local_scopes=operations,comparison_context={})
     request=_request(manifest,'operation-binding','operation-binding',native_unit.implementation_identity())
@@ -43,7 +44,7 @@ def operation(desc,unix_us,name='点击播放',**extra):
 
 
 
-@pytest.mark.parametrize('mutation',['side','execution','directory','foreign_source','clock','boundary','ambiguous'])
+@pytest.mark.parametrize('mutation',['side','execution','directory','foreign_source','clock','ambiguous'])
 def test_unmatched_operation_is_explained_and_does_not_erase_known_case(tmp_path,mutation):
     desc,stamp=source(tmp_path,'a',clock=mutation!='clock')
     row=operation(desc,stamp,source_id=desc['source_id']);operations=[row]
@@ -51,7 +52,6 @@ def test_unmatched_operation_is_explained_and_does_not_erase_known_case(tmp_path
     elif mutation=='execution':row['test_case_execution_id']='wrong'
     elif mutation=='directory':row['data_directory']=str(tmp_path/'wrong')
     elif mutation=='foreign_source':row['source_id']='foreign'
-    elif mutation=='boundary':row['end_us']=stamp+50_000
     elif mutation=='ambiguous':operations.append(dict(row,operation_name='另一个操作'))
     analysis=execute(tmp_path,[desc],operations)['analysis']
     assert 'operation_page_enabled' not in analysis
@@ -59,9 +59,40 @@ def test_unmatched_operation_is_explained_and_does_not_erase_known_case(tmp_path
     finding=analysis['findings'][0]
     assert finding['scope']['test_case_name']=='播放'
     assert not finding['scope'].get('operation_name')
-    expected='clock_anchor_unavailable' if mutation=='clock' else 'frame_crosses_operation_boundary' if mutation=='boundary' else \
+    expected='clock_anchor_unavailable' if mutation=='clock' else \
              'ambiguous_operation' if mutation=='ambiguous' else 'operation_source_mismatch'
     assert finding['operation_alignment']['reason']==expected
+
+
+@pytest.mark.parametrize('side',['target','baseline'])
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('start_us,end_us,matched',[
+    (1_000_000,1_050_000,True),  # Start included; frame ends after the operation.
+    (990_000,1_000_000,False),   # End excluded.
+    (1_000_001,1_050_000,False), # Frame starts before the operation.
+])
+def test_operation_contains_frame_start_only(tmp_path,side,windowed,start_us,end_us,matched):
+    desc,stamp=source(tmp_path,'a',side=side)
+    row=operation(desc,stamp)
+    row.update(start_us=start_us,end_us=end_us,time_domain='trace')
+    analysis=execute(tmp_path,[desc],[row],windowed=windowed)['analysis']
+    finding=next(row for row in analysis['findings'] if row.get('metric_kind')=='jank')
+    assert finding['start_ns']==1_000_000_000
+    if matched:assert finding['end_ns']>end_us*1000
+    assert finding['operation_alignment']['status']==('matched' if matched else 'unmatched')
+    assert finding['scope'].get('operation_name')==('点击播放' if matched else None)
+    if not matched:
+        assert finding['operation_alignment']['reason']=='frame_outside_operation_intervals'
+
+
+@pytest.mark.parametrize('side',['target','baseline'])
+def test_unix_operation_allows_frame_to_finish_after_operation(tmp_path,side):
+    desc,stamp=source(tmp_path,'a',side=side)
+    row=operation(desc,stamp)
+    row['end_us']=stamp+50_000
+    finding=execute(tmp_path,[desc],[row])['analysis']['findings'][0]
+    assert finding['operation_alignment']['status']=='matched'
+    assert finding['scope']['operation_name']=='点击播放'
 
 
 def test_operation_tie_uses_latest_start_like_python_and_deduplicates_records(tmp_path):
@@ -72,6 +103,17 @@ def test_operation_tie_uses_latest_start_like_python_and_deduplicates_records(tm
     assert analysis['findings'][0]['operation_alignment']['status']=='matched'
     assert analysis['findings'][0]['scope']['operation_name']=='更近的操作'
     assert 'operation_frame_inventory' not in analysis
+
+
+def test_shorter_operation_wins_even_when_frame_finishes_in_next_operation(tmp_path):
+    desc,stamp=source(tmp_path,'a')
+    outer=operation(desc,stamp)
+    outer.update(start_us=990_000,end_us=1_200_000,time_domain='trace')
+    short=dict(outer,operation_name='短操作',operation_index=2,start_us=1_000_000,end_us=1_050_000)
+    following=dict(outer,operation_name='后续操作',operation_index=3,start_us=1_050_000,end_us=1_200_000)
+    finding=execute(tmp_path,[desc],[outer,short,following])['analysis']['findings'][0]
+    assert finding['operation_alignment']['status']=='matched'
+    assert finding['scope']['operation_name']=='短操作'
 
 
 def test_opaque_acquired_path_reuses_existing_python_directory_identity(tmp_path):

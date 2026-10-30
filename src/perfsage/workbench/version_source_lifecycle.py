@@ -30,6 +30,7 @@ class VersionSourceLifecycle:
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         self.prefetcher=None
         self.file_allocations=[]
+        self.admitted_units=set()
         allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
         self.download_workers=max(1,int(allocation))
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
@@ -101,7 +102,8 @@ class VersionSourceLifecycle:
                     assets={row['id']:dict(row) for row in db.execute('SELECT * FROM assets WHERE dataset_id=? AND available=1',(key,))}
                     for object_key,asset_id in prior.items():
                         if asset_id in assets:legacy[key].setdefault(object_key,assets[asset_id])
-            limits=[json.loads(row['request']).get('limits',{}).get('max_project_bytes',2*1024**3) for row in datasets]
+            current_limits=json.loads(self.job['projection'] or '{}').get('input_limits',{})
+            limits=[current_limits.get('max_project_bytes',json.loads(row['request']).get('limits',{}).get('max_project_bytes',2*1024**3)) for row in datasets]
             owned={row['id'] for row in datasets if json.loads(row['request']).get('version_groups')}
             occupied=sum(project_asset_sizes(db,self.job['project_id'],exclude_trace_datasets=owned).values())
         self.residency_limit=min(limits)-occupied
@@ -110,6 +112,7 @@ class VersionSourceLifecycle:
                 f'项目输入配额不足：数据集保存上限 {min(limits)} 字节，其他输入占用 {occupied} 字节；此值不是磁盘剩余空间。')
         for data in datasets:
             frozen=json.loads(data['request'])
+            frozen['limits']=dict(frozen.get('limits',{}),**current_limits)
             from .dataset_deletion import require_available
             with self.store.db() as db:require_available(db,{},data['id'])
             if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
@@ -145,7 +148,7 @@ class VersionSourceLifecycle:
                     auxiliary=attach_prepared_map(auxiliary,prepared_maps)
                     row=dict(source_id=source_id,path=str(planned),side=side,status='discovered',
                         size_bytes=item['size'],sha256=item.get('sha256'),format='unverified_trace',
-                        max_size_bytes=frozen['limits']['max_upload_bytes'],
+                        max_size_bytes=frozen['limits']['max_project_bytes'],
                         acquisition_ref=ref,business_identity_required=True)
                     row['acquisition_identity']=acquisition_identity
                     row.update(auxiliary,prepared_source_id=item['id'],capture_name=capture_name(item))
@@ -161,7 +164,16 @@ class VersionSourceLifecycle:
                     self.objects[ref]=entry
                     self.sources.append(row)
         if not any(row['side']=='target' for row in self.sources):raise WorkbenchError('test_case_unavailable',409)
-        if self.objects:self.file_allocations=version_trace_files.admit(self.store,self.job,list(self.objects.values()))
+
+    def _admit_batch(self,sources):
+        entries=[self.objects[row['acquisition_ref']] for row in sources if row.get('acquisition_ref')]
+        if not entries:return
+        unit_id=stable_id('version-unit-inputs',[row['source_id'] for row in sources])
+        with self.lock:
+            if unit_id in self.admitted_units:return
+            allocations=version_trace_files.admit(self.store,self.job,entries,unit_id=unit_id)
+            self.file_allocations.extend(allocations)
+            self.admitted_units.add(unit_id)
 
     def validate(self,sources):
         with self.store.db() as db:
@@ -205,6 +217,7 @@ class VersionSourceLifecycle:
 
     def _acquire_batch(self,sources,check):
         provider=self.validate(sources)
+        self._admit_batch(sources)
         def acquire_source(row):
             try:return self._acquire(row,provider,check)
             except WorkbenchError as error:
@@ -224,12 +237,29 @@ class VersionSourceLifecycle:
         return [future.result() if future else row for row,future in zip(sources,futures)]
 
     def release(self,sources):
-        # Preserve admitted-reference validation without opening the catalog.
+        entries=[]
         for source in sources:
             ref=source.get('acquired_ref') or source.get('acquisition_ref')
-            if ref:self.objects[ref]
-        # A checkpoint releases the case working set, not reusable inputs.
-        # Dataset/job admission owns occupancy; explicit release owns deletion.
+            if not ref:continue
+            entry=self.objects[ref]
+            # A resumed unit may reuse the previous attempt's verified raw
+            # assets without calling acquire again. Recover only its exact
+            # source-owned unit directory, never a path supplied by a caller.
+            if not entry.get('unit_directory') and entry.get('source') and source.get('path'):
+                from ..stage_cache_vnext import _native_path
+                actual_parent=Path(source['path']).parent
+                root=version_trace_files.cache_directory(self.store,self.job['project_id'],entry['dataset']['id'])
+                candidate=root/actual_parent.parent.name
+                recovered=dict(entry,unit_directory=str(candidate))
+                if candidate.name.startswith('unit-') and Path(_native_path(version_trace_files.object_directory(self.store,recovered)))==Path(_native_path(actual_parent)):
+                    entry=recovered
+            entries.append(entry)
+        version_trace_files.release(self.store,self.job,entries)
+        for entry in entries:
+            if entry.get('unit_directory'):continue
+            from .version_release import release_item
+            key=encode([entry['group']['selection_id'],entry['item']['id']])
+            release_item(self.store,entry['dataset']['id'],key,self.job)
         with self.lock:
             self.completed+=1
             self.progress('analysis',released_case_batches=self.completed,execution_progress=dict(stage='case_release',finished=self.completed,unit='cases'))
