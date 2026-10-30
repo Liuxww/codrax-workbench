@@ -199,8 +199,10 @@ target-root 必须显式选择目标版本的共享根目录，baseline-root 选
 
 目录发现先按名称过滤，仅接收 `<用例名>_stepinfo.txt` 和直接位于 `hitrace/`
 下的 `.sys`（兼容 `.ftrace/.systrace`）。无关普通文件不做 Path 元数据查询、
-绝对路径解析、内容读取或哈希。命名 StepInfo 允许集中在根目录任意层级，
-因此仍枚举非忽略目录，不宣称只访问 hitrace 目录。符号链接及 junction 不跟随。
+绝对路径解析、内容读取或哈希。`log/logs` 目录不进入；包含 `hitrace` 的采集目录
+只进入 `hitrace`、`casesteptime` 和 StepInfo 操作目录，其他附属目录直接跳过。
+`hitrace` 内不再递归子目录。上层结构目录仍用于定位采集目录和集中操作文件；
+不要把操作文件放在被跳过的日志或附属目录中。符号链接及 junction 不跟随。
 
 ## 输出与 Python API
 

@@ -10,23 +10,24 @@ from uuid import uuid4
 from perfsage.vnext.case_identity import from_trace_path
 from perfsage.vnext.configuration import _merge
 from perfsage.vnext.local_tools import collect, directory_scopes, _index_scope_records
-from perfsage.workbench.input_inventory import attach_inventory, shared_directory_kind
+from perfsage.workbench.input_inventory import attach_inventory, auxiliary_kind, shared_directory_kind
 
 from .native import execute
 from .workbook import read_janks
 
 IGNORED = {'.git', '.pytest_cache', '.codrax', '.venv', 'venv', '__pycache__',
            'node_modules', 'outputs', 'cache', 'stage-cache', 'trace_cache',
-           'trace-parse-cache', 'codrax-workspaces', 'converted-traces', 'codrax-text-traces'}
+           'trace-parse-cache', 'codrax-workspaces', 'converted-traces', 'codrax-text-traces',
+           'log', 'logs'}
 FORMATS = {'.sys': 'openharmony_sys', '.ftrace': 'text_ftrace', '.systrace': 'text_ftrace'}
 
 
 def walk_files(root, cancelled=None):
     """Enumerate directories, but inspect only named StepInfo / hitrace files.
 
-    Named StepInfo files may be centralized anywhere below the selected root,
-    so unknown directories cannot be pruned merely because they lack Traces.
-    No Path stat/resolve, content read or hashing is done for unrelated leaves.
+    Structural directories locate captures and centralized StepInfo. Capture
+    payload directories are terminal except for hitrace / operation folders;
+    log directories are never entered. Unrelated leaves have no Path IO.
     """
     pending = [Path(root)]
     while pending:
@@ -43,6 +44,8 @@ def walk_files(root, cancelled=None):
                 if name in IGNORED:
                     continue
                 if entry.is_dir(follow_symlinks=False):
+                    if in_hitrace:
+                        continue
                     if getattr(entry, 'is_junction', lambda: False)():
                         continue
                     if os.name == 'nt' and not hasattr(entry, 'is_junction'):
@@ -61,6 +64,10 @@ def walk_files(root, cancelled=None):
                 if entry.is_file(follow_symlinks=False):
                     candidates.append(path)
         yield from sorted(candidates)
+        if any(child.name.lower() == 'hitrace' for child in children):
+            children = [child for child in children if
+                        child.name.lower() in ('hitrace', 'casesteptime') or
+                        auxiliary_kind(child.name) == 'operations']
         pending.extend(reversed(sorted(children)))
 
 
