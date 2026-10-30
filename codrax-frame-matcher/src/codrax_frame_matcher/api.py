@@ -10,65 +10,29 @@ from uuid import uuid4
 from perfsage.vnext.case_identity import from_trace_path
 from perfsage.vnext.configuration import _merge
 from perfsage.vnext.local_tools import collect, directory_scopes, _index_scope_records
-from perfsage.workbench.input_inventory import attach_inventory, auxiliary_kind, shared_directory_kind
+from perfsage.workbench.input_inventory import attach_inventory, shared_directory_kind
+from perfsage.directory_scan import scan_input, DirectoryScanError
+from perfsage.vnext.input_formats import IGNORED, IGNORED_FILES
 
 from .native import execute
 from .workbook import read_janks
 
-IGNORED = {'.git', '.pytest_cache', '.codrax', '.venv', 'venv', '__pycache__',
-           'node_modules', 'outputs', 'cache', 'stage-cache', 'trace_cache',
-           'trace-parse-cache', 'codrax-workspaces', 'converted-traces', 'codrax-text-traces',
-           'log', 'logs'}
-FORMATS = {'.sys': 'openharmony_sys', '.ftrace': 'text_ftrace', '.systrace': 'text_ftrace'}
+FORMATS = {'.sys': 'openharmony_sys'}
 
 
 def walk_files(root, cancelled=None):
-    """Enumerate directories, but inspect only named StepInfo / hitrace files.
-
-    Structural directories locate captures and centralized StepInfo. Capture
-    payload directories are terminal except for hitrace / operation folders;
-    log directories are never entered. Unrelated leaves have no Path IO.
-    """
-    pending = [Path(root)]
-    while pending:
-        if cancelled and cancelled():
-            raise InterruptedError('cancelled during directory discovery')
-        directory = pending.pop()
-        children, candidates = [], []
-        in_hitrace = directory.name.lower() == 'hitrace'
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if cancelled and cancelled():
-                    raise InterruptedError('cancelled during directory discovery')
-                name = entry.name.lower()
-                if name in IGNORED:
-                    continue
-                if entry.is_dir(follow_symlinks=False):
-                    if in_hitrace:
-                        continue
-                    if getattr(entry, 'is_junction', lambda: False)():
-                        continue
-                    if os.name == 'nt' and not hasattr(entry, 'is_junction'):
-                        if getattr(entry.stat(follow_symlinks=False), 'st_file_attributes', 0) & 0x400:
-                            continue
-                    children.append(Path(entry.path))
-                    continue
-                # Name-only filtering precedes any leaf metadata/path lookup.
-                if not (name.endswith('_stepinfo.txt') or
-                        (in_hitrace and name.endswith(tuple(FORMATS)))):
-                    continue
-                path = Path(entry.path)
-                if shared_directory_kind(path) != 'operations' and not (
-                        in_hitrace and path.suffix.lower() in FORMATS):
-                    continue
-                if entry.is_file(follow_symlinks=False):
-                    candidates.append(path)
-        yield from sorted(candidates)
-        if any(child.name.lower() == 'hitrace' for child in children):
-            children = [child for child in children if
-                        child.name.lower() in ('hitrace', 'casesteptime') or
-                        auxiliary_kind(child.name) == 'operations']
-        pending.extend(reversed(sorted(children)))
+    """Use master's directory IO and shared intake rules, excluding inode."""
+    found=[]
+    try:
+        scan_input(root,1,cancelled or (lambda:False),lambda *args:None,
+            ignored_names=IGNORED|IGNORED_FILES,
+            select_leaf=lambda path:shared_directory_kind(path) in ('operations','trace'),
+            on_files=lambda rows:found.extend(path for path,_ in rows))
+    except DirectoryScanError as error:
+        if error.code=='cancelled':
+            raise InterruptedError('cancelled during directory discovery') from error
+        raise RuntimeError('directory discovery failed (%s): %s' % (error.code,root)) from error
+    yield from sorted(found,key=lambda path:path.parts)
 
 
 def digest(path):
@@ -141,8 +105,8 @@ def _match_versions(input_excel, baseline_root, work, *, target_root,
         identity = from_trace_path(row['trace_path'])
         if not identity:
             raise ValueError('cannot identify case/execution; expected <case>_<execution>/hitrace/: ' + row['trace_path'])
-        if Path(row['trace_path']).suffix.lower() not in FORMATS:
-            raise ValueError('v1 supports native .sys and text .ftrace/.systrace: ' + row['trace_path'])
+        if shared_directory_kind(row['trace_path']) != 'trace':
+            raise ValueError('master shared intake requires a .sys file directly under hitrace/: ' + row['trace_path'])
         identity_by_path[row['trace_path']] = (identity['test_case_name'], identity['test_case_execution_id'])
     identities = set(identity_by_path.values())
     paths = set(identity_by_path)

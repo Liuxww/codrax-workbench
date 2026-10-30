@@ -74,8 +74,9 @@ python run.py --input-excel D:/data/janks.xlsx --target-root D:/target --baselin
 
 Linux 输出名称为 `lib/codrax_matching.so`，macOS 为 `lib/codrax_matching.dylib`。
 也可通过 `--library-path` 指定配套库，通过 `--frame-platform aosp|harmony|auto`
-指定帧平台。V1 只支持原生 SYS `.sys` 及文本 `.ftrace/.systrace`；压缩包、HTML、
-Perfetto protobuf 尚未接入本独立入口。不要仅重命名文件扩展名。
+指定帧平台。共享目录找文件严格沿用 master，只接纳直接位于 `hitrace/` 下的
+原生 SYS `.sys` 和命名操作列表；不自动接纳 `.ftrace/.systrace`、压缩包、HTML、
+Perfetto protobuf。不要仅重命名文件扩展名；SYS 转文本是另一个独立接口。
 
 默认沿用现有 frame_duration 检测（默认阈值 33.3 ms）标注基线帧状态，目标待匹配
 集合始终由 Excel 决定。与已有任务严格对照时，通过 `--config-path` 传入同一分析
@@ -171,7 +172,7 @@ text = export_trace_text(
 
 | trace_path | frame_id | start_ns | end_ns |
 | --- | --- | --- | --- |
-| 首页滑动_A/hitrace/target.ftrace | 41 | 1000000000 | 1080000000 |
+| 首页滑动_A/hitrace/target.sys | 41 | 1000000000 | 1080000000 |
 
 路径可相对 target-root 或为其内部绝对路径。frame_id 是输入的开始帧 ID；V1
 要求 ID 和起止时间联合唯一定位一条现有应用帧，范围是该帧的完整 `[start,end)`。
@@ -216,12 +217,13 @@ SYS/Text 均在负载解码前跳过非选中线程的 Marker。身份定位和�
 逐匹配组内重新获取。实际操作文件、来源、准备状态与合格序列只保留在本次调用
 内存中；任一已选来源缺少适用操作目录明确报错。
 
-目录发现先按名称过滤，仅接收 `<用例名>_stepinfo.txt` 和直接位于 `hitrace/`
-下的 `.sys`（兼容 `.ftrace/.systrace`）。无关普通文件不做 Path 元数据查询、
-绝对路径解析、内容读取或哈希。`log/logs` 目录不进入；包含 `hitrace` 的采集目录
-只进入 `hitrace`、`casesteptime` 和 StepInfo 操作目录，其他附属目录直接跳过。
-`hitrace` 内不再递归子目录。上层结构目录仍用于定位采集目录和集中操作文件；
-不要把操作文件放在被跳过的日志或附属目录中。符号链接及 junction 不跟随。
+目录发现以 master `183454d0` 为基准，复用抽出的公共扫描核心、原忽略名单和
+`shared_directory_kind` 分类，唯一的输入类别差异是排除 inode/io_map。
+仅收集 `<用例名>_stepinfo.txt` 和直接位于任意 `hitrace/` 下的 `.sys`；不再增加
+log 黑名单、采集目录白名单或其他自定义剪枝。master 本身会枚举非忽略目录
+（包括 log），这不等于读取其中普通文件内容。非候选文件和 inode 在叶文件
+stat 前排除；候选文件复用一次 no-follow stat，目录枚举前后校验身份，不跟随
+符号链接/junction。集中操作文件的位置及按用例/执行绑定方式与 master 一致。
 
 ## 输出与 Python API
 
