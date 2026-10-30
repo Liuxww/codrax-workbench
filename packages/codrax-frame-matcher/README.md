@@ -39,12 +39,16 @@ bash run-linux.sh \
   --baseline-root /data/baseline
 ```
 
-安装脚本先检查源码摘要，再创建包内 `.venv`、安装 openpyxl、构建
+安装脚本先检查源码摘要，再创建包内 `.venv`、确保 pip >=21.3、安装 openpyxl、构建
 `lib/codrax_matching.so` 和配套摘要回执，最后检查 Python 依赖、动态库加载及 ABI。
 `source-manifest.json` 使用跨平台 `/` 路径，shell 脚本使用 LF 换行。
 `BUILD_JOBS=2 CXX=g++ PYTHON=python3 bash setup-linux.sh` 可控制构建并发和工具。
 离线环境可使用 pip 标准 `PIP_NO_INDEX`/`PIP_FIND_LINKS` 指定已有 wheel 目录。
 这些脚本不会安装系统包或修改系统服务。
+
+若旧压缩包安装时提示 `setup.py or setup.cfg not found` 或不支持 editable mode，
+在包目录执行 `.venv/bin/python -m pip install 'pip>=21.3'`，然后重新执行
+`bash setup-linux.sh`。本包使用 `pyproject.toml`，不需要手工新增 setup.py。
 
 ```bash
 .venv/bin/python -B check_install.py

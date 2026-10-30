@@ -18,6 +18,7 @@ else
 fi
 printf 'Building with %s\n' "$COMPILER"
 "$PYTHON" -m venv "$ROOT/.venv"
+"$ROOT/.venv/bin/python" -m pip install 'pip>=21.3'
 "$ROOT/.venv/bin/python" -m pip install -e "$ROOT"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$ROOT/lib" "$ROOT/.build-cache" "$ROOT/.tmp"
