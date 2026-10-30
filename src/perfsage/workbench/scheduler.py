@@ -2,7 +2,7 @@
 import json
 import os
 import shutil
-from threading import Event,Thread,RLock,Timer
+from threading import Event,Thread,RLock,Lock,Timer
 import weakref
 import time
 from .contracts import runtime_limits,WorkbenchError
@@ -32,6 +32,7 @@ class Scheduler:
         self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
+        self.tick_guard=Lock()
         self.observed_memory=0
         self.memory_sample_complete=True
         self.last_analysis_lane=None
@@ -401,16 +402,20 @@ class Scheduler:
                 if not bind_process(db,job['id'],attempt,tree.pid,tree.identity,authorized=authorized):
                     raise RuntimeError('worker launch cancelled or superseded before gate')
             workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
-            self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt,
-                                       delivery_policy=queue_projection.get('delivery_policy'))
-            tree.release(token)
+            with self.guard:
+                if self.stop_event.is_set():raise RuntimeError('dispatcher stopped before worker launch')
+                self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt,
+                                           delivery_policy=queue_projection.get('delivery_policy'))
+                tree.release(token)
         except Exception:
             if 'tree' in locals():tree.terminate();tree.close();self.active.pop(job['id'],None)
             with self.store.db(write=True) as db:
                 record_launch_failure(db,job['id'],attempt)
             raise
     def tick(self):
-        with self.guard:
+        # Only dispatcher turns serialize here. Control/OS-stop callbacks use
+        # guard and never queue behind filesystem work or database admission.
+        with self.tick_guard:
             if not self.started:return
             self.gap_collection.kick()
             self._poll()
@@ -473,17 +478,17 @@ class Scheduler:
         self.wake_event.set()
         for job_id,item in list(self.active.items()):self._arm_stop(item,job_id)
         if self.thread and self.thread is not __import__('threading').current_thread():self.thread.join(timeout=5)
-        with self.guard:
-            # Shutdown is an interruption requiring explicit resume, not a rerun.
-            for job_id,item in self.active.items():
-                with self.store.db(write=True) as db:
-                    job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
-                    if job['status'] in TERMINAL:continue
-                    request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True)
-                self._cancel_engine(job)
-                item['cancel_begin']=time.monotonic()
+        # Snapshot ownership briefly; database/engine waits are outside guard.
+        with self.guard:owners=list(self.active.items())
+        for job_id,item in owners:
+            with self.store.db(write=True) as db:
+                job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+                if job['status'] in TERMINAL:continue
+                request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True)
+            self._cancel_engine(job)
+            item['cancel_begin']=time.monotonic()
         deadline=time.monotonic()+self.limits['stop_grace_seconds']
         while self.active and time.monotonic()<deadline:self.tick();time.sleep(.1)
-        with self.guard:
+        with self.tick_guard:
             for item in self.active.values():item['tree'].terminate()
             self._poll();self.result_cleanup.close();self.output_sampler.close();self.gap_collection.close();self.lock.close();self.started=False

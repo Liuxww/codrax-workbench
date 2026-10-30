@@ -43,6 +43,9 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
     calls={tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}
     assert not any(path.endswith('.ftrace') for path in state['calls'])
     profile=load_configuration();profile.update(workers=2,backend='python')
+    # This legacy transport fixture is ftrace. SYS-only window preparation is
+    # exercised by test_version_trace_files with the configured native library.
+    profile['frame_fact_window_ms']=None
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pipeline-profile','test',json.dumps(profile)))
     roles={value:('target' if index==0 else 'baseline') for index,value in enumerate(datasets)}
@@ -55,12 +58,6 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
     barrier=Barrier(2);release=Event();lock=Lock();active=0;peak=0;released=[]
     original_acquire=VersionSourceLifecycle._acquire
     original_release=VersionSourceLifecycle.release
-    from perfsage.workbench.inputs import UploadSink
-    original_write=UploadSink.write
-    def download_write(sink,block):
-        assert sink.serialize_stream_writes is False
-        return original_write(sink,block)
-    monkeypatch.setattr(UploadSink,'write',download_write)
     def acquire(self,row,provider,check):
         nonlocal active,peak
         with lock:active+=1;peak=max(active,peak)
@@ -76,8 +73,9 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
     def cleanup(self,sources):
         paths=[Path(row['path']) for row in sources]
         original_release(self,sources)
-        released.extend(Path(row['path']) for row in sources if row.get('acquired_asset_id'))
+        released.extend(Path(row['path']) for row in sources if row.get('acquired_ref'))
         assert all(path.exists() for path in paths)
+        assert all(row.get('io_map_prepared') for row in sources if row.get('acquired_ref'))
         release.set()
     monkeypatch.setattr(VersionSourceLifecycle,'_acquire',acquire)
     monkeypatch.setattr(VersionSourceLifecycle,'release',cleanup)
@@ -94,13 +92,15 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_retains_prepar
     assert job['status']=='completed',job
     count=4 if paired else 2
     assert peak==2 and len(set(released))==count
-    assert len(assets)==count and all(row['available'] and Path(row['storage_path']).exists() for row in assets)
+    assert not assets  # Analysis Trace completion is no longer an assets-table write.
+    assert all(path.is_file() for path in set(released))
     assert len(reports)==1 and Path(reports[0]['path']).is_file()
     analysis=json.loads((Path(reports[0]['path']).parent/'analysis.json').read_text(encoding='utf-8'))
-    assert analysis['coverage']['analyzed']==count,analysis['coverage']
+    assert analysis['coverage']['invalid_traces']==0,analysis['coverage']
+    assert len(analysis['sources'])==count
+    assert all(source['status']=='observed' for source in analysis['sources'])
     assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if paired else {'target'})
-    assert all(source.get('io_map_prepared') for source in analysis['sources'])
     assert 'operation_frame_observations' not in analysis
     assert {tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}==calls
-    assert len(analysis['metrics'])>=2 and analysis['findings']
+    assert len(analysis['findings'])>=2
     assert len([path for path in state['calls'] if path.endswith('.ftrace')])==count

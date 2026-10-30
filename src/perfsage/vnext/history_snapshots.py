@@ -245,10 +245,10 @@ def freeze_marker_history(run, *, require_existing=False):
     atomic_json(path,snapshot,ensure_ascii=False)
     return snapshot
 
-def record_marker_profiles(result):
-    from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
+def prepare_marker_profiles(result):
+    from perfsage.frame_marker_statistics import FrameMarkerStatistics
     profiles=((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('marker_profiles') or []
-    statistics=FrameMarkerStatistics(default_statistics_path())
+    prepared=[]
     for profile in profiles:
         frames=[]
         role=profile.get('role')
@@ -256,7 +256,13 @@ def record_marker_profiles(result):
         for row in profile['frames']:
             frames.append(dict(row,app_name=profile['app'],**{
                 '_behavior_profile' if role=='main' else '_render_behavior_profile':dict.fromkeys(row['names'],1)}))
-        if frames:statistics.observe(frames)
+        if frames:prepared.extend(FrameMarkerStatistics.prepare(frames))
+    return prepared
+
+
+def record_marker_profiles(result):
+    from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
+    FrameMarkerStatistics(default_statistics_path()).observe_prepared(prepare_marker_profiles(result))
 
 def freeze_history(run, fingerprint, selected_run_ids, read_revisions, guard, *, require_existing=False, result_refs=None, read_revision_catalog=None, comparison_pairs=None):
     """Freeze explicitly selected revisions once; resume never reselects history."""

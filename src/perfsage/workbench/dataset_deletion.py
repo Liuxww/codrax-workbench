@@ -74,6 +74,9 @@ def _plan(store,db,data):
     if request.get('version_groups') or request.get('download_links'):
         from .version_lifecycle import temporary_prefix
         for path in (project/'uploads').glob(temporary_prefix(data['id'])+'*.part'):add(path)
+        from .version_trace_files import cache_directory
+        directory=cache_directory(store,data['project_id'],data['id'])
+        if directory.exists():add(directory)
     protected=[Path(row[0]).absolute() for row in db.execute(
         'SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(data['id'],))]
     protected.extend(Path(row[0]).absolute() for row in db.execute('SELECT path FROM artifacts') if row[0])

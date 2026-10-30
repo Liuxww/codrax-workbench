@@ -62,7 +62,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
     policy=delivery_policy()
     acquire_check=computation_check(lambda:_check(cancelled),run,workers,policy)
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
-    with gate.hold():
+    with gate.hold(timeout_seconds=0):
         prepared=acquire_traces(input_rows, run/'trace-downloads', workers=workers if download_workers is None else download_workers,
                                 max_bytes=int(config['budgets']['max_trace_bytes']),
                                 cancelled=(lambda:(acquire_check() or False)) if allow_partial else cancelled,
@@ -180,7 +180,7 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
     run=Path(workspace).resolve();run.mkdir(parents=True,exist_ok=True)
     configuration=configuration if configuration is not None else load_configuration()
     gate=PublicationGate(run.parent,run.name,filename='native-execution.lock')
-    with gate.hold():
+    with gate.hold(timeout_seconds=0):
         imported=run/'native-startup-import'
         identity=stable_id('native-startup-import',dict(inputs=[str(value) for value in inputs],
             baselines=[str(value) for value in baselines],configuration=configuration))

@@ -41,26 +41,38 @@ def _catalog_snapshot(db,project):
         ('SELECT id,path,state FROM artifacts ORDER BY id',())))
 
 
+def _engine_snapshot(db):
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    columns={'window_task':'run_id,status,cancel_requested,lease_until','run':'run_id,status'}
+    return tuple((name,tuple(tuple(row) for row in db.execute('SELECT '+fields+' FROM '+name+' ORDER BY run_id')))
+                 for name,fields in columns.items() if name in tables)
+
+
 def _detach_verified_shared(store,plan,protected_snapshot=None):
     candidate=shared_cache_plan(store,plan)
     if not candidate:return
     parent=candidate['parent']
+    catalogs={}
+    for directory in (parent,parent.parent):
+        path=safe_target(directory/'catalog.sqlite',store.root)
+        if path.is_file():
+            with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+                catalogs[path]=_engine_snapshot(db)
+    with store.db() as db:snapshot=_catalog_snapshot(db,plan['project_id'])
+    current=next((item for item in completed_run_plans(store,plan['job_id'],protected_snapshot=protected_snapshot) if item['run']==plan['run']),None)
+    if not current:return
+    verified=shared_cache_plan(store,current)
+    if not verified:return
+    trash=safe_target(store.root/'tmp'/'result-retention',store.root)
+    trash.mkdir(parents=True,exist_ok=True)
+    destination=trash/uuid4().hex;destination.mkdir()
     # Service submission/resume and both engine catalogs are fenced only for
     # final verification and atomic rename, never for the actual recursive delete.
     with ExitStack() as stack:
-        for directory in (parent,parent.parent):
-            path=safe_target(directory/'catalog.sqlite',store.root)
-            if not path.is_file():continue
+        for path,expected in catalogs.items():
             catalog=stack.enter_context(closing(sqlite3.connect(str(path),timeout=.1)))
             catalog.execute('BEGIN IMMEDIATE')
-        with store.db() as db:snapshot=_catalog_snapshot(db,plan['project_id'])
-        current=next((item for item in completed_run_plans(store,plan['job_id'],protected_snapshot=protected_snapshot) if item['run']==plan['run']),None)
-        if not current:return
-        verified=shared_cache_plan(store,current)
-        if not verified:return
-        trash=safe_target(store.root/'tmp'/'result-retention',store.root)
-        trash.mkdir(parents=True,exist_ok=True)
-        destination=trash/uuid4().hex;destination.mkdir()
+            if _engine_snapshot(catalog)!=expected:return
         # Expensive ownership proof and catalog lock admission precede the
         # service writer. A SQL-only comparison rejects stale plans atomically.
         with store.db(write=True) as db:
@@ -76,6 +88,11 @@ def _detach_verified_shared(store,plan,protected_snapshot=None):
 
 def cleanup_completed(store,*,stopped=None):
     if stopped and stopped():return
+    # Shared maintenance is idle work. It must not contend with live tasks'
+    # catalogs, lease renewals, downloads or final publication.
+    with store.db() as db:
+        if db.execute("SELECT 1 FROM jobs WHERE status IN ('accepted','queued','ready','preparing','running','stopping') LIMIT 1").fetchone():
+            return
     # Explicit input release shares this one maintenance worker. A slow unlink
     # or dataset publication gate must never hold the dispatcher guard.
     from .version_lifecycle import cleanup_finished
@@ -99,10 +116,13 @@ def cleanup_completed(store,*,stopped=None):
                     if not current:continue
                     clean_completed_run(current['run'],'completed',protected_paths=current['protected'])
                 if not stopped or not stopped():_detach_verified_shared(store,current,protected)
-            except Exception:
+            except Exception as error:
                 # A filesystem/ownership problem is retryable maintenance, never a
                 # failed or downgraded analysis result.
-                LOG.exception('stage=result_retention status=cleanup_pending job=%s',plan['job_id'])
+                from .contracts import WorkbenchError
+                if isinstance(error,WorkbenchError) and error.code=='cleanup_catalog_changed':
+                    LOG.info('stage=result_retention status=busy job=%s',plan['job_id'])
+                else:LOG.exception('stage=result_retention status=cleanup_pending job=%s',plan['job_id'])
 
 
 class ResultCleanup:

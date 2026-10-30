@@ -5,7 +5,7 @@ operations, decide causes, validate mechanisms or calculate population impacts.
 """
 from pathlib import Path
 from contextlib import ExitStack
-from threading import Event
+from threading import Event,Lock
 from time import perf_counter
 from uuid import uuid4
 import hashlib
@@ -21,7 +21,7 @@ from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
 from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom
 from .execution_control import check_cancelled as _check
-from .history_snapshots import freeze_marker_history, record_marker_profiles
+from .history_snapshots import freeze_marker_history, record_marker_profiles,prepare_marker_profiles
 from .frame_card_report import compose as compose_frame_report
 
 LOG=logging.getLogger('perfsage.vnext')
@@ -49,7 +49,7 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
-                  parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False):
+                  parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None):
     from .case_scheduler import prepared_batches
     window=config.get('frame_fact_window_ms')
     for job in jobs:
@@ -200,7 +200,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             from . import completed_frames as frame_store
             if request.get('frame_cards_only'):
                 from .frame_card_records import prepare
-                record_marker_profiles(outcome['analysis'])
+                (marker_profiles or record_marker_profiles)(outcome['analysis'])
                 with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                     outcome=prepare(outcome,request['manifest'])
             with timing.phase('completed_frames_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
@@ -426,9 +426,13 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         for batch in batches:
             check()
             resident_batch_bytes(batch['sources'],context.source_lifecycle.residency_limit)
-    jobs=[]; references=[]
+    jobs=[]; references=[];marker_counts={};marker_mutex=Lock()
+    def collect_markers(analysis):
+        prepared=prepare_marker_profiles(analysis)
+        with marker_mutex:
+            for row in prepared:marker_counts[row[0]]=row
     gate=PublicationGate(run.parent, run.name, filename='native-execution.lock')
-    with gate.hold(),check_compute:
+    with gate.hold(timeout_seconds=0),check_compute:
         marker_history=freeze_marker_history(run)
         fragment_plan=None;planning_assets={};planning_metrics=[];stage_metrics=[]
         try:
@@ -476,7 +480,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             stage_metrics=list(planning_metrics)
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
                 lambda: (check_compute() or False),resume=resume,lifecycle=context.source_lifecycle,
-                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True)
+                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers)
             check_compute.finish()
         except DeliveryCutoffReached as stop:
             check()
@@ -513,6 +517,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
                 boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
             record_marker_profiles(result)
+            from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
+            FrameMarkerStatistics(default_statistics_path()).observe_prepared(list(marker_counts.values()))
             # Embedded callbacks may retain the independently owned rows. The
             # formal publisher replaces them with saved references and closes.
             return publish(result,None)

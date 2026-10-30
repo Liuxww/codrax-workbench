@@ -27,6 +27,17 @@ def _retry_pause(cancelled,attempt):
         time.sleep(min(0.1,remaining))
 
 
+def transfer_into(provider,group,item,sink,cancelled):
+    """Shared transport selection for registered attachments and Trace files."""
+    direct=provider.settings.get('download')
+    if direct:
+        from .version_path_downloads import download_path
+        return download_path(direct,item['file_path'],sink,cancelled,provider.settings['download_seconds'],item['size'],item['sha256'])
+    result=dict(schema='perfsage-version-source/1',status='found',snapshot_id=group['snapshot_id'],
+                version_id=group['version_id'],items=[item],next_cursor=None)
+    return provider.transfer(download_request(result,item['id']),sink,cancelled)
+
+
 def acquire_item(store,job,dataset,request,provider,group,item,context,kind,cancelled,*,version_trace=False):
     key=encode([group['selection_id'],item['id']])
     if version_trace and kind!='trace':raise ValueError('analysis acquisition receipt requires a trace')
@@ -66,14 +77,7 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
         sink.capacity_cancelled=cancelled
         try:
             if item.get('size'):sink.reserve(item['size'])
-            direct=provider.settings.get('download')
-            if direct:
-                from .version_path_downloads import download_path
-                download_path(direct,item['file_path'],sink,cancelled,provider.settings['download_seconds'],item['size'],item['sha256'])
-            else:
-                result=dict(schema='perfsage-version-source/1',status='found',snapshot_id=group['snapshot_id'],
-                    version_id=group['version_id'],items=[item],next_cursor=None)
-                provider.transfer(download_request(result,item['id']),sink,cancelled)
+            transfer_into(provider,group,item,sink,cancelled)
             if cancelled():raise WorkbenchError('cancelled',409)
             observed=frozen.get('version_observed_content',{}).get(key)
             if observed and observed!=[sink.size,sink.digest.hexdigest()]:raise WorkbenchError('version_content_changed',409)

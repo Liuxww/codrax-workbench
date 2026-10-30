@@ -3,6 +3,9 @@ import hashlib
 import json
 import re
 import sqlite3
+import os
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -79,15 +82,12 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
     """Publication is atomic with cancellation/permission revalidation."""
     if not isinstance(job_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',job_id):
         raise WorkbenchError('invalid_job')
-    from ..vnext.task_publication import PublicationGate
-    # Share exclusion with archive/restore and explicit index backfill; source
-    # hashing and index construction still never hold the catalog writer.
-    with PublicationGate(store.root/'result-transfers',job_id).hold():
+    with ExitStack() as cleanup:
         return _publish_job(store,job_id,engine_status,attempt=attempt,
-                            outcome_status=outcome_status,outcome_progress=outcome_progress)
+                            outcome_status=outcome_status,outcome_progress=outcome_progress,cleanup=cleanup)
 
 
-def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress):
+def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress,cleanup):
     from .worker import authorized
     if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
     with store.db() as db:
@@ -112,11 +112,17 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         names={row[0] for row in prepared}
         if 'report.html' not in names or not names.intersection(('analysis.json','result.json')):
             raise WorkbenchError('publication_incomplete')
-    from .report_index import NAME as INDEX_NAME, build as build_query_index
+    from .report_index import NAME as INDEX_NAME, build as build_query_index,file_identity
     index_identities=None
     source_rows={name:(Path(path),digest) for name,path,_,digest in prepared
                  if name in ('report.html','analysis.json','result.json')}
     if 'report.html' in source_rows:
+        report=source_rows['report.html'][0]
+        index_path=report.parent/(report.stem+'-query')/INDEX_NAME
+        index_path.parent.mkdir(parents=True,exist_ok=True)
+        descriptor,temporary=tempfile.mkstemp(prefix='publication-',suffix='.sqlite',dir=index_path.parent)
+        os.close(descriptor);index_candidate=Path(temporary)
+        cleanup.callback(index_candidate.unlink,missing_ok=True)
         last_check=[0.]
         def check_index():
             import time
@@ -129,9 +135,9 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                         or active['attempt']!=attempt or active['status']!='running'):
                     raise WorkbenchError('publication_cancelled',409)
         try:
-            index_path,index_digest,index_identities=build_query_index(
+            _,index_digest,index_identities=build_query_index(
                 {name:item[0] for name,item in source_rows.items()},
-                {name:item[1] for name,item in source_rows.items()},check=check_index)
+                {name:item[1] for name,item in source_rows.items()},check=check_index,destination=index_candidate)
         except WorkbenchError as error:
             if error.code=='publication_cancelled':return
             raise
@@ -154,11 +160,17 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             scope=dict(saved,capture_id=entry['asset_id'],side=entry['side'])
             evidence_rows.append((identity('ev'),job_id,job['project_id'],entry['asset_id'],
                                   saved.get('source_id'),encode(scope),entry['name']))
-    with store.db(write=True) as db:
+    from ..vnext.task_publication import PublicationGate
+    # Hashing and index generation precede exclusion. A running job cannot be
+    # archived; the fresh owner/status checks below reject late preparation.
+    with PublicationGate(store.root/'result-transfers',job_id).hold(),store.db(write=True) as db:
         current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
         if not current or current['cancel_requested'] or not authorized(db,current):return
         if current['attempt']!=attempt or current['status']!='running' or current['engine_run_id']!=engine_status['run_id']:return
         if current['request']!=job['request']:return
+        if index_identities is not None:
+            os.replace(index_candidate,index_path)
+            index_identities[INDEX_NAME]=file_identity(index_path)
         db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
         if index_identities is not None:
             index_row=db.execute('SELECT id,sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,INDEX_NAME)).fetchone()

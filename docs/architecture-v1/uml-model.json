@@ -308,7 +308,7 @@
     "VersionSourceLifecycle": {
       "kind": "service",
       "members": [
-        "before plan: reconcile project local inputs excluding own job protection; occupied via shared project_asset_sizes excluding selected version traces; retain actual unrelated local quota, exclude all shared refs",
+        "task plan: read frozen selections and legacy assets; task-level directory budget admission; no project-wide input reconciliation",
         "residency_limit: int",
         "validate(sources): void",
         "acquire(sources, check): SourceList",
@@ -316,10 +316,10 @@
         "close(): void",
         "prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, shared resident bytes through ordered retire; checkpoint recovery acquires on demand",
         "download_workers: allocated Trace workers (no fixed cap)",
-        "analysis trace acquisition: indexed version_trace_receipts completion; frozen dataset request is never appended per trace",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
         "release retires case occupancy only; prepared bytes remain reusable until explicit dataset release",
-        "published analysis Trace: reuse asset SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain"
+        "published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain",
+        "analysis Trace: .part -> atomic complete file; per-Trace acquisition writes no service SQL; task admission/exit settle directory budget"
       ]
     },
     "PublicationService": {
@@ -2280,6 +2280,14 @@
         "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
         "prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged"
       ]
+    },
+    "TraceFileSink": {
+      "kind": "service",
+      "members": [
+        "write(block): stream bytes and SHA256; no SQL",
+        "finish(): fsync and atomic rename; complete files are reusable",
+        "abort(): remove only the owned partial file"
+      ]
     }
   },
   "views": [
@@ -2719,7 +2727,8 @@
         "UploadSessions",
         "ComputationGuard",
         "InputCapacityLedger",
-        "WorkingSetPrefetch"
+        "WorkingSetPrefetch",
+        "TraceFileSink"
       ],
       "edges": [
         [
@@ -2931,6 +2940,12 @@
           "ResourceScheduler",
           "dependency",
           "ready / retire admission; independent file copy pool"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "TraceFileSink",
+          "dependency",
+          "task-admitted, independent Trace files"
         ]
       ]
     },

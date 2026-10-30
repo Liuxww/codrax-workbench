@@ -116,3 +116,15 @@ def test_failed_batch_rolls_back_receipt_and_counts(tmp_path):
         con.close()
     store.observe(rows())
     assert store.snapshot(rows())[('app','main')]['']==40
+
+
+def test_compact_task_flush_preserves_per_unit_counts_and_deduplication(tmp_path):
+    sequential=FrameMarkerStatistics(tmp_path/'sequential.sqlite')
+    batched=FrameMarkerStatistics(tmp_path/'batched.sqlite')
+    pending={}
+    for frames in (rows(12),rows(40),rows(12)):
+        sequential.observe(frames)
+        for prepared in batched.prepare(frames):pending[prepared[0]]=prepared
+    assert not batched.path.exists()
+    batched.observe_prepared(list(pending.values()))
+    assert sequential.snapshot_for_matching()==batched.snapshot_for_matching()

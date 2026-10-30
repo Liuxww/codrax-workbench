@@ -45,6 +45,28 @@ def test_artifact_hashing_does_not_hold_writer_and_cancel_is_revalidated(service
     with store.db() as db:assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==0
 
 
+def test_concurrent_preparation_publishes_one_index_with_valid_file_seal(service,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from pathlib import Path
+    from perfsage.workbench import report_index
+    store,result=registered(service)
+    original=report_index.build;ready=Barrier(2)
+    def build(*args,**kwargs):
+        candidate=original(*args,**kwargs)
+        ready.wait(timeout=10)
+        return candidate
+    monkeypatch.setattr(report_index,'build',build)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(publish_job,store,'job',result,attempt=1,outcome_status='completed') for _ in range(2)]
+        assert sum(future.result(timeout=15) is True for future in futures)==1
+    with store.db() as db:
+        paths={row['name']:Path(row['path']) for row in db.execute("SELECT name,path FROM artifacts WHERE job_id='job'")}
+        receipt=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
+    assert report_index.seal(paths)==receipt
+    assert not list(paths[report_index.NAME].parent.glob('publication-*'))
+
+
 def registered(service):
     app,client,headers,project,_=service
     store=app.state.store

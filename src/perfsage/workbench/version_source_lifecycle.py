@@ -10,7 +10,8 @@ from .version_provider import create_provider
 from .version_units import execution_identity,capture_name
 from .input_inventory import input_kind
 from .prepared_metadata import contexts,attach_prepared_map
-from .version_transfer import acquire_item,source_failure
+from .version_transfer import source_failure
+from . import version_trace_files
 from ..vnext.contracts import stable_id
 from ..vnext.importer import scan
 
@@ -28,6 +29,7 @@ class VersionSourceLifecycle:
         self.cases=selected_cases(request)
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         self.prefetcher=None
+        self.file_allocations=[]
         allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
         self.download_workers=max(1,int(allocation))
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
@@ -43,6 +45,15 @@ class VersionSourceLifecycle:
 
     def close(self):
         self.stop.set();self.pool.shutdown(wait=True)
+        if getattr(self,'file_allocations',None):
+            import sqlite3
+            from .storage import is_write_admission_timeout
+            try:version_trace_files.settle(self.store,self.file_allocations)
+            except sqlite3.OperationalError as error:
+                if not is_write_admission_timeout(error):raise
+                import logging
+                logging.getLogger(__name__).warning('stage=version_files status=settlement_deferred job=%s',self.job['id'])
+            self.file_allocations=[]
 
     def _cancelled(self):
         return (self.stop.is_set() or self.cancelled() or
@@ -73,14 +84,23 @@ class VersionSourceLifecycle:
     def _plan(self):
         from .dataset_roles import apply_role
         from .worker import frozen_inputs
-        from .local_input_inventory import reconcile_local_inputs,project_asset_sizes
-        reconcile_local_inputs(self.store,project_id=self.job['project_id'],owner_job_id=self.job['id'])
+        from .local_input_inventory import project_asset_sizes
         with self.store.db() as db:
             datasets=[]
+            legacy={}
             for key in self.request['dataset_ids']:
                 data=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(key,self.job['project_id'])).fetchone()
                 if data is None:raise WorkbenchError('input_changed',409)
                 datasets.append(dict(data))
+                legacy[key]={row['object_key']:dict(row) for row in db.execute(
+                    'SELECT r.object_key,a.* FROM version_trace_receipts r JOIN assets a ON a.id=r.asset_id '
+                    'WHERE r.dataset_id=? AND a.available=1',(key,))}
+                frozen=json.loads(data['request'])
+                prior=frozen.get('version_completed',{})
+                if prior:
+                    assets={row['id']:dict(row) for row in db.execute('SELECT * FROM assets WHERE dataset_id=? AND available=1',(key,))}
+                    for object_key,asset_id in prior.items():
+                        if asset_id in assets:legacy[key].setdefault(object_key,assets[asset_id])
             limits=[json.loads(row['request']).get('limits',{}).get('max_project_bytes',2*1024**3) for row in datasets]
             owned={row['id'] for row in datasets if json.loads(row['request']).get('version_groups')}
             occupied=sum(project_asset_sizes(db,self.job['project_id'],exclude_trace_datasets=owned).values())
@@ -132,9 +152,16 @@ class VersionSourceLifecycle:
                     if identity:row.update(identity)
                     row['acquisition_group']=dict(dataset_id=data['id'],selection_id=group['selection_id'])
                     row['plan_identity']=stable_id('source-plan',row)
-                    self.objects[ref]=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)
+                    entry=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)
+                    asset=legacy[data['id']].get(key)
+                    if asset and Path(asset['storage_path']).is_file():
+                        if ((item['size'] and asset['size']!=item['size']) or (item['sha256'] and asset['sha256']!=item['sha256'])):
+                            raise WorkbenchError('version_content_changed',409)
+                        entry['legacy_file']=asset
+                    self.objects[ref]=entry
                     self.sources.append(row)
         if not any(row['side']=='target' for row in self.sources):raise WorkbenchError('test_case_unavailable',409)
+        if self.objects:self.file_allocations=version_trace_files.admit(self.store,self.job,list(self.objects.values()))
 
     def validate(self,sources):
         with self.store.db() as db:
@@ -159,12 +186,12 @@ class VersionSourceLifecycle:
         check()
         if self._cancelled():raise WorkbenchError('cancelled',409)
         entry=self.objects[row['acquisition_ref']]
-        asset=acquire_item(self.store,self.job,entry['dataset'],entry['request'],provider,entry['group'],entry['item'],entry['context'],'trace',self._cancelled,version_trace=True)
+        asset=version_trace_files.acquire(self.store,entry,provider,self._cancelled)
         check()
         scanned=self._scan(asset['storage_path'],row['side'],verified_sha256=asset['sha256'])
         actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})
         actual.pop('acquisition_ref',None)
-        actual['acquired_ref']=row['acquisition_ref'];actual['acquired_asset_id']=asset['id']
+        actual['acquired_ref']=row['acquisition_ref']
         with self.lock:
             self.done+=1
             self.progress('download',downloaded_files=self.done,total_files=len(self.objects))

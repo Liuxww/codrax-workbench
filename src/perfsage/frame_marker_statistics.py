@@ -77,7 +77,8 @@ class FrameMarkerStatistics:
                 result[(app, role)] = dict(con.execute('SELECT name,n FROM counts WHERE app=? AND role=?', (app, role)))
         return result
 
-    def observe(self, frames):
+    @staticmethod
+    def prepare(frames):
         # Hash compact facts, not paths/task IDs: retries do not teach twice.
         prepared = []
         for (app, role), rows in population(frames).items():
@@ -86,6 +87,13 @@ class FrameMarkerStatistics:
             counts = Counter(name for names in values for name in names)
             counts[''] = len(values)
             prepared.append((digest, app, role, counts))
+        return prepared
+
+    def observe(self, frames):
+        self.observe_prepared(self.prepare(frames))
+
+    def observe_prepared(self,prepared):
+        if not prepared:return
         with self._connection('observe') as con:
             for digest, app, role, counts in prepared:
                 values=[(app, role, name, n) for name, n in counts.items()]

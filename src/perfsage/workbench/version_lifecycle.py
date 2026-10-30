@@ -252,6 +252,12 @@ def _cleanup_dataset(store,dataset_id,*,stopped=None):
                 raise ValueError('unmanaged temporary input')
             path.unlink()
             forget_removed(store,[path])
+        from .version_trace_files import cache_directory
+        from .deletion_safety import safe_target
+        import shutil
+        directory=safe_target(cache_directory(store,data['project_id'],dataset_id),root)
+        if directory.exists():shutil.rmtree(directory)
+        forget_removed(store,[directory])
         with store.db(write=True) as db:
             request['version_cleanup'] = {'status': 'released', 'job_id': last['id'], 'at': time.time(),
                                           'examined_at': request.get('version_cleanup', {}).get('examined_at', 0)}

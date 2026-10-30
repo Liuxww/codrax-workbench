@@ -43,7 +43,7 @@ def seal(paths):
     return {name: file_identity(path) for name, path in paths.items()}
 
 
-def build(paths, hashes, *, check=lambda: None):
+def build(paths, hashes, *, check=lambda: None,destination=None):
     """Build beside published artifacts, atomically, outside catalog transactions."""
     from .report_query_session import tokens
     from .artifacts import _digest
@@ -52,7 +52,7 @@ def build(paths, hashes, *, check=lambda: None):
     started = time.monotonic()
     before = seal(paths)
     report=Path(paths['report.html'])
-    target = report.parent/(report.stem+'-query')/NAME
+    target = Path(destination) if destination is not None else report.parent/(report.stem+'-query')/NAME
     target.parent.mkdir(parents=True,exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='report-query-', suffix='.tmp', dir=str(target.parent))
     os.close(fd)

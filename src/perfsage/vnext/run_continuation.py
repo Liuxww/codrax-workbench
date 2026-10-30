@@ -81,7 +81,7 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
     run=Path(run).resolve();native_unit.available_library();implementation=native_unit.implementation_identity()
     manifest=read_json(run/'import.json');cancelled=lambda:cancellation_requested(run)
     gate=PublicationGate(run.parent,run.name,filename='native-execution.lock')
-    with gate.hold():
+    with gate.hold(timeout_seconds=0):
         _check(cancelled)
         if not (run/'analysis.json').is_file():raise ValueError('analysis.json is required before investigation continuation')
         order_path=run/'native-unit-order.json'
