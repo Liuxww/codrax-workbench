@@ -1,8 +1,0 @@
-com.example.oh-200 ( 200) [000] .... 1.000000000: tracing_mark_write: B|200|H:HandleLaunchAbility##com.example.oh
-com.example.oh-200 ( 200) [000] .... 1.005000000: tracing_mark_write: E
-com.example.oh-200 ( 200) [000] .... 1.010000000: tracing_mark_write: B|200|H:JsUIAbility::OnStart
-com.example.oh-200 ( 200) [000] .... 1.015000000: tracing_mark_write: B|200|H:JsUIAbility::OnForeground
-com.example.oh-200 ( 200) [000] .... 1.020000000: tracing_mark_write: E
-com.example.oh-200 ( 200) [000] .... 1.030000000: tracing_mark_write: E
-com.example.oh-200 ( 200) [000] .... 1.040000000: tracing_mark_write: B|200|H:MarshRSTransactionData cmdCount: 1
-com.example.oh-200 ( 200) [000] .... 1.045000000: tracing_mark_write: E

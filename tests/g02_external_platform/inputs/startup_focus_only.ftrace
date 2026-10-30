@@ -1,4 +1,0 @@
-com.example.guest-100 ( 100) [000] .... 1.000000000: tracing_mark_write: B|100|MSG_WINDOW_FOCUS_CHANGED hasFocus=true
-com.example.guest-100 ( 100) [000] .... 1.005000000: tracing_mark_write: E
-com.example.guest-100 ( 100) [000] .... 1.010000000: tracing_mark_write: B|100|QueuedBuffer - com.example.guest
-com.example.guest-100 ( 100) [000] .... 1.015000000: tracing_mark_write: E
