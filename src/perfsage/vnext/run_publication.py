@@ -59,12 +59,16 @@ def _render_run(run_dir):
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
     return path
 
-def publish_trace(context,result,history):
+def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_version=True):
     """Persist native review receipts and publish; never recompute a review."""
     from .frame_card_records import SCHEMA
     if result.get('frame_card_schema')==SCHEMA:
         rows=result['findings']
-        try:return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows))
+        try:
+            if summarize_version:
+                from .version_summary import add_summary
+                result=add_summary(context,result,cancelled=cancelled)
+            return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows))
         finally:rows.close()
     reviews=result.get('history_reviews')
     if reviews is not None and not isinstance(reviews,dict):

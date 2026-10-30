@@ -1185,9 +1185,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db(write=True) as db:
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
             if not profile:raise WorkbenchError('not_found',404)
-            from ..analysis_execution_policy import deterministic_configuration
-            frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=deterministic_configuration(json.loads(profile['config']));frozen['profile_revision']=profile['revision']
-            frozen['execution_policy']='deterministic-native/1'
+            from ..analysis_execution_policy import deterministic_configuration,execution_policy
+            frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=deterministic_configuration(json.loads(profile['config']),kind=value.get('kind','trace'),analysis_intensity=value['analysis_intensity']);frozen['profile_revision']=profile['revision']
+            frozen['execution_policy']=execution_policy(value.get('kind','trace'),value['analysis_intensity'])
             if deferred_identity:frozen['submission_identity']='background-shared/1'
             frozen['configuration']['workers']=quota['workers']
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()

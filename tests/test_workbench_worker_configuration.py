@@ -11,7 +11,8 @@ from perfsage.workbench.scheduler import Scheduler
 
 
 @pytest.mark.parametrize('custom',[False,True])
-def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp_path,monkeypatch,custom):
+@pytest.mark.parametrize('level',['low','medium','high'])
+def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp_path,monkeypatch,custom,level):
     store=Store(tmp_path).initialize();basic_profile(store)
     app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),limits=dict(workers=32))
     actor=app.state.auth.create_user('tester','synthetic-password-1234')
@@ -34,13 +35,17 @@ def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp
     with TestClient(app) as client:
         login=client.post('/api/workbench/v1/login',json=dict(username='tester',password='synthetic-password-1234'),headers={'Origin':'http://testserver'}).json()
         headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
-        payload=dict(request_key='one',profile_id=selected['id'],dataset_ids=['data'],kind='trace',analysis_intensity='low')
+        payload=dict(request_key='one',profile_id=selected['id'],dataset_ids=['data'],kind='trace',analysis_intensity=level)
         endpoint='/api/workbench/v1/projects/'+project['id']+'/jobs'
         response=client.post(endpoint,json=payload,headers=headers)
         assert response.status_code==202,response.text
         job_id=response.json()['id']
         with store.db() as db:old=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
         assert json.loads(old['request'])['configuration']['workers']==32
+        frozen=json.loads(old['request'])
+        assert frozen['configuration']['codrax']['enabled']==(level in ('medium','high'))
+        assert frozen['configuration']['analysis_intensity']==level
+        assert (frozen['execution_policy']=='frame-codrax-agent/1')==(level=='high')
         reused=client.post(endpoint,json=dict(payload,request_key='two'),headers=headers)
         assert reused.status_code==202,reused.text
         assert reused.json()['id']==job_id and reused.json()['reused']

@@ -4,7 +4,7 @@ from perfsage.vnext import codrax_runner as runner
 from test_codrax_proportional_budget import execute_batch
 
 
-@pytest.mark.parametrize('level,ratio',[('low',0),('medium',.1),('high',.3)])
+@pytest.mark.parametrize('level,ratio',[('low',0),('medium',1),('high',1)])
 def test_task_policy_is_owned_and_keeps_profile_unchanged(level,ratio):
     profile={'codrax':{'enabled':True},'workers':4}
     config=apply_intensity(profile,level)
@@ -19,6 +19,19 @@ def test_default_and_unconfigured_service():
     assert not runner.validate_config(apply_intensity({})['codrax'])['enabled']
 
 
+@pytest.mark.parametrize('kind',['trace','startup','fence-gap'])
+@pytest.mark.parametrize('level',['low','medium','high'])
+def test_admission_enables_agent_for_high_frames_and_all_startups(kind,level):
+    from perfsage.analysis_execution_policy import deterministic_configuration,execution_policy
+    profile=dict(codrax=dict(enabled=False),llm=dict(enabled=True),window_llm=dict(enabled=True))
+    frozen=deterministic_configuration(profile,kind=kind,analysis_intensity=level)
+    assert frozen['codrax']['enabled']==(kind=='startup' or (kind=='trace' and level in ('medium','high')))
+    assert frozen['analysis_intensity']==level
+    assert not frozen['llm']['enabled'] and not frozen['window_llm']['enabled']
+    assert profile['codrax']['enabled'] is False
+    assert (execution_policy(kind,level)=='frame-codrax-agent/1')==(kind=='trace' and level=='high')
+
+
 @pytest.mark.parametrize('value',['urgent',None,1,True])
 def test_invalid_intensity(value):
     with pytest.raises(ValueError):validate_intensity(value)
@@ -31,7 +44,7 @@ def test_low_never_stages_trace(tmp_path,monkeypatch):
     assert summary['submitted']==0 and not decisions
 
 
-@pytest.mark.parametrize('level,total,quota',[('low',111,0),('medium',111,12),('high',111,34)])
+@pytest.mark.parametrize('level,total,quota',[('low',111,0),('medium',111,50),('high',111,50)])
 def test_execution_limits(tmp_path,monkeypatch,level,total,quota):
     summary,calls=execute_batch(tmp_path,monkeypatch,total,overrides=apply_intensity({},level)['codrax'])
     assert len(calls)==quota
@@ -42,7 +55,7 @@ def test_rounding_is_task_wide_across_batches(tmp_path,monkeypatch):
     assert summary['delegation_limit']==0 and not calls
 
 
-@pytest.mark.parametrize('level,ratio',[('low',0),('medium',.1),('high',.3)])
+@pytest.mark.parametrize('level,ratio',[('low',0),('medium',1),('high',1)])
 def test_frozen_task_override_reaches_worker(monkeypatch,tmp_path,level,ratio):
     from perfsage.workbench import worker
     from perfsage.workbench.storage import Store

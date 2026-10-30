@@ -31,8 +31,12 @@ def render_mode_report(run, result, kind):
     from perfsage.report_recovery import atomic_text
     from perfsage.trace_validity import annotate_report, save_notice
     if kind=='startup':
-        from perfsage.startup_report import render_startup_report
-        html=render_startup_report(result)
+        if result.get('schema_version')=='startup-agent-report/1':
+            from .startup_agent import render
+            html=render(result)
+        else:
+            from perfsage.startup_report import render_startup_report
+            html=render_startup_report(result)
     else:
         from .window_report import render_fence_window_report
         html=render_fence_window_report(result)

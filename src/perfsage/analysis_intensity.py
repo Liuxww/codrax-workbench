@@ -1,7 +1,7 @@
 """Task-owned analysis policy; presentation never exposes delegation quotas."""
 
 LEVELS = ('low', 'medium', 'high')
-_RATIOS = {'low': 0.0, 'medium': 0.1, 'high': 0.3}
+_RATIOS = {'low': 0.0, 'medium': 1.0, 'high': 1.0}
 
 
 def validate_intensity(value='medium'):
@@ -15,6 +15,8 @@ def apply_intensity(configuration, level=None):
     config = dict(configuration)
     codrax = dict(config.get('codrax') or {})
     codrax['max_delegation_ratio'] = _RATIOS[level]
+    if level in ('medium','high'):codrax['analysis_intensity']=level
+    else:codrax.pop('analysis_intensity',None)
     if level == 'low':
         codrax['enabled'] = False
     config.update(analysis_intensity=level, codrax=codrax)

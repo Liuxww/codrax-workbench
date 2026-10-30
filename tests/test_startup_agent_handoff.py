@@ -1,0 +1,208 @@
+"""Startup production handoff: native boundaries, bounded text, real CLI protocol."""
+import json
+from pathlib import Path
+import sys
+import time
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.native_trace_text import export_window
+from perfsage.vnext.startup_agent import _invoke,analyze,prompt,render
+from perfsage.vnext.mode_execution import run_startup_inputs
+from test_native_parallel_1_sources_scopes import _config,_source
+from perfsage.vnext.native_execution import _request
+
+FIXTURES=Path(__file__).parent/'fixtures/native_parallel/1'
+
+
+@pytest.fixture
+def agent_config(tmp_path):
+    script=tmp_path/'agent.py';counter=tmp_path/'calls'
+    script.write_text('''import argparse,json,html,time,subprocess,sys,os
+from pathlib import Path
+p=argparse.ArgumentParser()
+p.add_argument('--request');p.add_argument('--htrace',action='append');p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--counter');p.add_argument('--sleep',type=float,default=0);p.add_argument('--child')
+a=p.parse_args()
+if a.child:
+ c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)'])
+ Path(a.child).write_text(str(c.pid))
+time.sleep(a.sleep)
+packet=json.loads(a.request.rsplit('\\n',1)[1])
+assert packet['analysis_task']=='application_startup'
+assert len(a.htrace or [])==(1 if len(packet['startups'])==1 else 0)
+for row in packet['startups']:
+ path=row['trace_text_path']
+ assert path in a.request
+ assert Path(path).is_file() and row['thread_id']>0
+ assert row['context']['start_ns']==max(0,row['start_ns']-500000000)
+ assert row['context']['end_ns']==row['end_ns']+500000000
+if a.counter:
+ c=Path(a.counter);c.write_text(str(int(c.read_text())+1) if c.exists() else '1')
+Path(a.report_html).write_text('<!doctype html><h1>问题</h1><pre>'+html.escape(a.request)+'</pre><h1>回答</h1><h2>AGENT_REPORT_ONLY</h2>',encoding='utf-8')
+Path(a.report_md).write_text('# 问题\\n'+a.request+'\\n# 回答\\nAGENT_REPORT_ONLY',encoding='utf-8')
+''',encoding='utf-8')
+    config=_config();config['frame_platform']='all'
+    config['codrax']=dict(enabled=True,semantic_version='fixture-startup-agent/1',timeout_seconds=30,
+        executables=[dict(id='fixture',path=sys.executable,args=[str(script),'--counter',str(counter),
+            '--request','{request_prompt}','--htrace','{trace_path}','--root-causes-out','{output_json}'])])
+    return config,counter
+
+
+@pytest.mark.parametrize('platform',['aosp','harmony'])
+def test_native_startup_handoff_never_enters_root_analysis(tmp_path,platform):
+    source=_source('s',FIXTURES/('startup-'+platform+'.ftrace'))
+    config=_config();config['frame_platform']=platform
+    manifest=dict(run_id='ranges',config=config,sources=[source],metrics=[],local_scopes=[])
+    request=_request(manifest,'ranges','fp',native_unit.implementation_identity(),kind='startup')
+    request.update(planning_mode='startup_ranges',input_assets=[dict(source,cache_directory=str(tmp_path/'facts'))])
+    result=native_unit.execute(request)
+    assert result['diagnostics']['query_sessions']==0
+    analysis=result['analysis']
+    assert analysis['schema']=='native-startup-ranges/1' and analysis['root_analysis_executed'] is False
+    assert analysis['startup_ranges'] and 'findings' not in analysis and 'startup_calculations' not in analysis
+    for row in analysis['startup_ranges']:
+        assert row['start_ns']<row['end_ns'] and row['thread_id']>0 and row['thread_name']
+        assert row['context_start_ns']==max(0,row['start_ns']-500_000_000)
+        assert row['context_end_ns']==row['end_ns']+500_000_000
+        assert row['preanalysis']
+
+
+def test_text_export_is_half_open_and_always_scoped_even_for_small_inputs(tmp_path):
+    path=tmp_path/'full.ftrace'
+    rows=['# tracer: nop\n']+[f'app-10 (10) [000] .... {t}: print: C|10|point|1\n' for t in ('0.499999999','0.500000000','1.000000000','1.200000000','1.699999999','1.700000000','2.000000000')]
+    path.write_text(''.join(rows),encoding='utf-8')
+    output=tmp_path/'window.ftrace'
+    result=export_window(dict(path=str(path),format='text_ftrace'),output,500_000_000,1_700_000_000)
+    text=output.read_text()
+    assert result['event_count']==4
+    for value in ('0.500000000','1.000000000','1.200000000','1.699999999'):assert value in text
+    for value in ('0.499999999','1.700000000','2.000000000'):assert value not in text
+    assert path.read_text()==''.join(rows)
+    with pytest.raises(ValueError,match='overwrite'):export_window(dict(path=str(path),format='text_ftrace'),path,0,1)
+
+
+@pytest.mark.parametrize('platform',['aosp','harmony'])
+def test_startup_entry_returns_agent_report_and_reuses_completed_report(tmp_path,agent_config,monkeypatch,platform):
+    config,counter=agent_config
+    config['frame_platform']=platform
+    from perfsage.vnext import mode_execution
+    def forbidden(*args,**kwargs):raise AssertionError('startup entered native root analysis/reduction')
+    monkeypatch.setattr(mode_execution,'_execute_jobs',forbidden)
+    monkeypatch.setattr(mode_execution,'_reduce',forbidden)
+    target=FIXTURES/('startup-'+platform+'.ftrace')
+    baseline=tmp_path/'baseline.ftrace';baseline.write_bytes(target.read_bytes())
+    run=tmp_path/'run'
+    result=run_startup_inputs([str(target)],run,baselines=[str(baseline)],configuration=config,workers=2)
+    assert result['status']=='completed' and result['root_analysis_executed'] is False
+    assert {row['side'] for row in result['startups']}=={'target','baseline'}
+    assert all(row['preanalysis'] and row['thread_name'] for row in result['startups'])
+    from perfsage.output_branding import report_path
+    report=report_path(run).read_text(encoding='utf-8')
+    assert 'AGENT_REPORT_ONLY' in report and 'sandbox="allow-scripts"' in report
+    assert 'application_startup' not in report
+    assert '# 问题' not in Path(result['agent_reports'][0]['markdown_path']).read_text(encoding='utf-8')
+    assert not any(run.rglob('startup-context-*'))
+    calls=counter.read_text()
+    restored=run_startup_inputs([str(target)],run,baselines=[str(baseline)],configuration=config,workers=2)
+    assert restored==result and counter.read_text()==calls
+    Path(result['agent_reports'][0]['html_path']).write_text('changed')
+    with pytest.raises(ValueError,match='changed'):
+        run_startup_inputs([str(target)],run,baselines=[str(baseline)],configuration=config,workers=2)
+
+
+def test_prompt_contains_preanalysis_thread_and_exact_range():
+    packet=dict(unit_id='startup-1',analysis_task='application_startup',startups=[dict(thread_id=10,
+        thread_name='main',process_id=10,start_ns=1_000_000_000,end_ns=1_200_000_000,
+        preanalysis=dict(application='example',startup_milestones=[{'name':'first_frame'}]),
+        context=dict(start_ns=500_000_000,end_ns=1_700_000_000),trace_text_path='/context.ftrace')])
+    text=prompt(packet)
+    for value in ('main','thread_id','1000000000','1200000000','first_frame','example','application_startup','500ms'):
+        assert value in text
+
+
+def test_startup_admission_enables_startup_and_medium_frame_agent():
+    from perfsage.analysis_execution_policy import deterministic_configuration,execution_policy
+    original=dict(codrax=dict(enabled=True),llm=dict(enabled=True),window_llm=dict(enabled=True))
+    startup=deterministic_configuration(original,kind='startup')
+    trace=deterministic_configuration(original,kind='trace')
+    assert startup['codrax']['enabled'] is True and trace['codrax']['enabled'] is True
+    assert not startup['llm']['enabled'] and not startup['window_llm']['enabled']
+    assert execution_policy('startup')=='startup-codrax-agent/1'
+    assert execution_policy('trace')=='unresolved-frame-codrax-agent/1'
+    assert original['llm']['enabled'] is True
+
+
+def test_sys_export_only_publishes_requested_events(tmp_path):
+    from test_sys_native_facts import capture
+    base=1_000_000_000
+    source=capture(tmp_path/'source.sys',[(t,'print',1,dict(buf='B|1|draw-%d'%t)) for t in (1,10,20,30,40)])
+    output=tmp_path/'selected.ftrace'
+    result=export_window(dict(path=str(source),format='openharmony_sys'),output,base+10,base+30)
+    assert result['event_count']==2
+    text=output.read_text('utf-8')
+    assert 'draw-10' in text and 'draw-20' in text
+    assert 'draw-30' not in text and 'draw-40' not in text
+
+
+def test_failed_export_never_publishes_output(tmp_path):
+    path=tmp_path/'source.ftrace';path.write_text('app-10 (10) [000] .... 1.000000000: print: C|10|value|1\n')
+    output=tmp_path/'selected.ftrace'
+    with pytest.raises(RuntimeError,match='budget'):
+        export_window(dict(path=str(path),format='text_ftrace'),output,0,2_000_000_000,max_output_bytes=1)
+    assert not output.exists() and not list(tmp_path.glob('*.part'))
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        export_window(dict(path=str(path),format='text_ftrace'),output,0,2_000_000_000,cancelled=lambda:True)
+    assert not output.exists()
+
+
+def test_missing_agent_report_does_not_reuse_stale_output(tmp_path,agent_config):
+    config,_=agent_config;endpoint=dict(config['codrax']['executables'][0])
+    silent=tmp_path/'silent.py';silent.write_text('pass\n')
+    endpoint['args']=[str(silent),'--request','{request_prompt}','--root-causes-out','{output_json}']
+    directory=tmp_path/'invoke';directory.mkdir()
+    for name in ('report.html','report.md'):(directory/name).write_text('stale')
+    packet=dict(unit_id='missing',analysis_task='application_startup',startups=[dict(thread_id=1,
+        start_ns=1_000_000_000,end_ns=1_200_000_000,trace_text_path='unused')])
+    with pytest.raises(ValueError,match='missing'):_invoke(endpoint,directory,packet,30,lambda:False)
+    assert not (directory/'report.html').exists() and not (directory/'report.md').exists()
+
+
+def test_startup_requires_agent_and_has_no_native_fallback(tmp_path):
+    config=_config();config['codrax']=dict(semantic_version='fixture',executables=[])
+    with pytest.raises(ValueError,match='executable'):
+        analyze(dict(config=config,sources=[]),tmp_path,workers=1)
+
+
+@pytest.mark.parametrize('mode',['timeout','cancel'])
+def test_agent_timeout_or_cancel_cleans_process_tree(tmp_path,agent_config,mode):
+    import psutil
+    config,_=agent_config;endpoint=dict(config['codrax']['executables'][0]);child=tmp_path/'child.pid'
+    endpoint['args']=endpoint['args']+['--child',str(child),'--sleep','120']
+    packet=dict(unit_id='cancel',analysis_task='application_startup',startups=[dict(thread_id=1,
+        start_ns=1_000_000_000,end_ns=1_200_000_000,context=dict(start_ns=500_000_000,end_ns=1_700_000_000),trace_text_path='unused')])
+    cancelled=(lambda:child.exists()) if mode=='cancel' else (lambda:False)
+    error=native_unit.NativeUnitCancelled if mode=='cancel' else TimeoutError
+    directory=tmp_path/'invoke';directory.mkdir()
+    with pytest.raises(error):_invoke(endpoint,directory,packet,1 if mode=='timeout' else 30,cancelled)
+    if child.is_file():
+        process=psutil.Process(int(child.read_text())) if psutil.pid_exists(int(child.read_text())) else None
+        if process:
+            try:assert not process.is_running() or process.status()==psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:pass
+
+
+def test_startup_sys_text_export_uses_actual_native_decoder(tmp_path):
+    from test_sys_native_facts import capture
+    source=capture(tmp_path/'source.sys',[(t,'print',1,dict(buf='B|1|draw-%d'%t)) for t in (1,10,20)],
+        names={1:'app'},processes={1:1})
+    before=source.read_bytes();output=tmp_path/'window.ftrace'
+    result=export_window(dict(path=str(source),format='openharmony_sys'),output,1_000_000_001,1_000_000_020)
+    assert result['event_count']==2 and result['unknown_events']==0
+    text=output.read_text('utf-8')
+    assert 'B|1|draw-1' in text and 'B|1|draw-10' in text and 'B|1|draw-20' not in text
+    assert source.read_bytes()==before
+    with pytest.raises(RuntimeError,match='budget'):
+        export_window(dict(path=str(source),format='openharmony_sys'),tmp_path/'too-small.ftrace',
+            1_000_000_001,1_000_000_020,max_output_bytes=1)
+    assert not (tmp_path/'too-small.ftrace').exists()

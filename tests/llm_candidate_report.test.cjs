@@ -29,3 +29,9 @@ for (const matched of [true, false]) {
   assert(!html.includes('<script>候选'));
 }
 assert(!context.frameCard({target: {analysis_results: roots}}, 0).includes('模型候选解释'));
+const agentHtml=context.frameCard({target:{analysis_results:roots,agent_investigation:{status:'succeeded',result_status:'unknown'}},
+  baseline:{analysis_results:roots,agent_investigation:{status:'failed',error:'<timeout>'},llm_candidates:[candidate]},baseline_match:{matched:true}},0);
+assert(agentHtml.includes('目标帧 codrax agent：已完成调查，证据不足以确认原因'));
+assert(agentHtml.includes('基线帧 codrax agent：调查失败'));
+assert(agentHtml.includes('&lt;timeout&gt;') && !agentHtml.includes('<timeout>'));
+assert(agentHtml.includes('基线帧模型候选解释（待验证）'));

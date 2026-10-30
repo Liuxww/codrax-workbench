@@ -260,6 +260,7 @@ function stageLabel(stage,empty='等待执行') {
 const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
 Object.assign(errors,{provider_unavailable:'内部数据工具不可用，请检查 version_source 配置与服务连接。',snapshot_expired:'查询快照已变化，请重新选择产品和版本。',version_query_expired:'查询已过期，请重新加载产品和版本。',version_data_not_ready:'版本数据尚未全部准备成功，请查看下载准备任务。',version_content_changed:'下载内容与选择时的文件身份不符，已停止准备。',version_preparation_failed:'所选版本数据包含不能准备的文件，未作为完整测试发布。'});
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
+Object.assign(errors,{analysis_startup_empty:'启动分析未产出可用启动记录，报告为空。请核对 Trace 是否包含所选应用的启动过程，以及应用、平台和目标/基线选择。'});
 Object.assign(errors,{input_unavailable:'输入文件暂时不可用，请检查共享目录连接后重试。',file_limit_exceeded:'接入文件数量超过服务配置的上限，请清理不再使用的数据或调高 max_files。'});
 Object.assign(errors,{input_missing:'原始输入文件已缺失，请重新接入数据；历史报告仍保留。'});
 let noticeTimer;
@@ -859,7 +860,7 @@ async function showJob(id,{refresh=false}={}) {
     for(const error of progress.input_errors || []) $('job-detail-content').append(node('p',
       `${error.name || '输入文件'}：${error.message || errors[error.error_code] || error.error_code}`));
   }
-  if(job.error_code && job.error_code !== 'analysis_failed') $('job-detail-content').append(node('p',errors[job.error_code] || `任务信息：${job.error_code}`));
+  if(job.error_code) $('job-detail-content').append(node('p',errors[job.error_code] || `任务信息：${job.error_code}`));
   if(detail.analysis_diagnostic?.resource_limit_kind === 'memory') {
     const metric=detail.analysis_diagnostic.memory_metric === 'uss' ? '任务进程树独占内存（USS）' : '任务内存';
     $('job-detail-content').append(node('p',`${metric}超过服务配置的内存预算，分析已停止。`));
@@ -877,7 +878,7 @@ async function showJob(id,{refresh=false}={}) {
   if(job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status)) $('job-detail-content').append(node('p','停止请求已保存，等待后台确认进程退出。'));
   // Internal coverage and failure diagnostics stay in the backend, not the user-facing reply.
   const analysisError = detail.analysis_diagnostic?.analysis_error_code;
-  if(analysisError && analysisError !== 'analysis_failed' && !job.error_code) $('job-detail-content').append(node('p',errors[analysisError] || '部分分析未完成。'));
+  if(analysisError && !job.error_code) $('job-detail-content').append(node('p',errors[analysisError] || '部分分析未完成。'));
   if (job.status === 'partial') $('job-detail-content').append(node('p','部分来源未完成；已生成的结果不代表全部输入已检查。'));
   if (job.status === 'recovery_required') $('job-detail-content').append(node('p','任务失联，等待明确恢复。恢复沿用原任务和预算；重新分析会建立新任务。'));
   if((detail.attempts || []).length) {

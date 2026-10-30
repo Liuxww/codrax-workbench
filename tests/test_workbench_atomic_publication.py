@@ -54,3 +54,18 @@ def test_success_without_report_is_not_committed(service):
     with store.db() as db:
         assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='running'
         assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==0
+
+
+@pytest.mark.parametrize('code',['analysis_startup_empty',None])
+def test_failed_analysis_publication_keeps_error_code_and_attempt_reason(service,code):
+    store,result=registered(service)
+    result['status']='failed'
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO attempts(id,job_id,number,status,started) VALUES('a','job',1,'running',1)")
+    progress={'analysis_error_code':code} if code else {}
+    assert publish_job(store,'job',result,attempt=1,outcome_status='failed',outcome_progress=progress)
+    with store.db() as db:
+        job=db.execute("SELECT status,error_code FROM jobs WHERE id='job'").fetchone()
+        attempt=db.execute("SELECT status,reason FROM attempts WHERE job_id='job'").fetchone()
+    assert tuple(job)==('failed',code or 'analysis_failed')
+    assert tuple(attempt)==('failed',code or 'analysis_failed')

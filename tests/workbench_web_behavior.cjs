@@ -404,9 +404,13 @@ async function main() {
   current={...current,status:'failed',error_code:'analysis_failed',analysis_diagnostic:{analysis_error_code:'analysis_failed',analysis_coverage:{analyzed:0,failed:1,sources:1}},coverage:{analyzed:0,failed:1}};
   await run("showJob('job')");
   assert.match(text(get('job-detail-content')),/失败/);
-  assert.doesNotMatch(text(get('job-detail-content')),/分析未完成，请查看任务详情与诊断|analyzed|budget_exhausted|"failed"|"sources"/);
+  assert.match(text(get('job-detail-content')),/分析未完成/);
+  assert.doesNotMatch(text(get('job-detail-content')),/analyzed|budget_exhausted|"failed"|"sources"/);
   current={...current,error_code:null};await run("showJob('job')");
-  assert.doesNotMatch(text(get('job-detail-content')),/分析未完成，请查看任务详情与诊断|analyzed/);
+  assert.match(text(get('job-detail-content')),/分析未完成/);
+  assert.doesNotMatch(text(get('job-detail-content')),/analyzed/);
+  current={...current,error_code:'analysis_startup_empty'};await run("showJob('job')");
+  assert.match(text(get('job-detail-content')),/启动分析未产出可用启动记录/);
   current={...current,status:'completed',allowed_actions:['rerun']};artifacts=[{id:'art',name:'report.html',media_type:'text/html',allowed_actions:['download','online']}];
   await run('poll()');assert.match(text(get('job-detail-content')),/已完成/);assert.match(text(get('job-detail-content')),/未知不等于正常/);
   assert.equal(get('artifact-list').children[0].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/art/download');

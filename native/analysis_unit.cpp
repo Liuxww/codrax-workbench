@@ -19,6 +19,7 @@
 #include "unit_optional_evidence.h"
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
+#include "unit_startup_handoff.h"
 #include "unit_harmony_startup_phases.h"
 #include "unit_memory_observation.h"
 #include "value_array.h"
@@ -521,7 +522,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     memory.context(request.at("unit_identity"));
     const auto& planning_mode=field(request,"planning_mode");
     timing.context(request.at("unit_identity").json(),!planning_mode.null());
-    if(!planning_mode.null()&&
+    const bool startup_handoff=planning_mode.text()=="startup_ranges"&&request.at("kind").text()=="startup";
+    if(!planning_mode.null()&&!startup_handoff&&
        ((text(planning_mode,"planning_mode")!="fragment_inventory"&&planning_mode.text()!="source_probe")||request.at("kind").text()!="trace"))
         throw std::invalid_argument("unsupported native planning mode");
     enter("configuration");
@@ -622,6 +624,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         if(field(sources.entries.at(i).descriptor,"source_id").text()!=source_rows[i].at("source_id").text())
             throw std::runtime_error("native source result order/identity mismatch");
 
+    if(startup_handoff)return startup_range_handoff(request,sources,range_input,config,control);
     if(!planning_mode.null()) {
         // Coarse acquisition pass: summarize only this leased batch, retain
         // its durable fact assets and release all Store ownership on return.

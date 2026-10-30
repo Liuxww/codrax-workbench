@@ -18,6 +18,10 @@
 #include "fact_store.h"
 #include "trace_source_metadata.h"
 #include "event_decode_registry.h"
+#include "mapped_input.h"
+#include "sys_text_export.h"
+#include <fstream>
+#include <locale>
 #ifdef _WIN32
 #define SYS_API extern "C" __declspec(dllexport)
 #else
@@ -321,45 +325,34 @@ void sys_formats(Reader& reader,const std::string& data,std::unordered_map<std::
 }
 thread_local std::string sys_facts_error;
 struct FactsBudgetExceeded:std::runtime_error {using std::runtime_error::runtime_error;};
-}
-SYS_API const char* perfsage_sys_facts_error()noexcept{return sys_facts_error.c_str();}
-SYS_API int perfsage_sys_facts_abi()noexcept{return 1;}
-// The buffer is borrowed synchronously. No source event or Python callback crosses
-// the ABI; cancellation is a caller-owned flag checked between bounded batches.
-static int sys_facts_build(const unsigned char* data,std::uint64_t size,
-    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
-    const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
-    const char* const* present_fields,int present_continuous,void** output,int metadata_only,const std::int64_t* ranges=nullptr,std::size_t range_count=0)noexcept{
-    if(output)*output=nullptr;sys_facts_error.clear();
-    try{
-        if(!output||!data)throw std::runtime_error("invalid HiTrace fact build input");
-        if(size>max_bytes||size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
-            throw FactsBudgetExceeded("trace byte budget exceeded");
-        if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
-            throw FactsBudgetExceeded("trace event budget exceeds signed 64-bit fact limits");
-        Reader reader(data,size,max_events);if(size<12)throw std::runtime_error("truncated HiTrace file header");
-        const auto header_offset=sys_container_offset(data,size,cancelled);
-        const auto cpus=(reader.number(header_offset+8,4)>>1)&31;
-        if(!cpus)throw std::runtime_error("invalid HiTrace CPU count");
-        std::unordered_map<std::uint32_t,std::string> event_names;
-        std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
-        std::vector<SysSegment> segments;
-        perfsage::facts::Store captured_metadata;
-        perfsage::facts::Array section_inventory;
+std::uint64_t load_sys_metadata(Reader& reader,std::uint64_t max_bytes,std::uint64_t max_events,
+    const std::uint32_t* cancelled,std::unordered_map<std::uint32_t,std::string>& event_names,
+    std::map<std::int64_t,std::string>& names,std::map<std::int64_t,std::int64_t>& processes,
+    std::vector<SysSegment>& segments,perfsage::facts::Store& captured_metadata,
+    perfsage::facts::Array& section_inventory) {
+    const auto* data=reader.data;const auto size=reader.size;
+    if(size<12)throw std::runtime_error("truncated HiTrace file header");
+    const auto header_offset=sys_container_offset(data,size,cancelled);
+    const auto cpus=(reader.number(header_offset+8,4)>>1)&31;
+    if(!cpus)throw std::runtime_error("invalid HiTrace CPU count");
         const auto metadata_text=[&](std::uint64_t offset,std::uint64_t length) {
             // Annotation/header metadata is bounded independently of raw pages.
             if(length>1024*1024)return;
             const std::string text(reinterpret_cast<const char*>(data+offset),std::size_t(length));
             if(!perfsage::facts::valid_utf8(text)||text.find('\0')!=std::string::npos)return;
             std::istringstream lines(text);std::string line;std::int64_t position=0;
-            while(std::getline(lines,line))perfsage::facts::source_metadata_line(captured_metadata,line,++position);
+            while(std::getline(lines,line)) {
+                ++position;
+                perfsage::facts::source_metadata_line(captured_metadata,line,position);
+            }
         };
         if(header_offset)metadata_text(0,header_offset);
+        std::uint64_t section_count=0;
         for(std::uint64_t p=header_offset+12;p<size;){
             if(size-p<8)throw std::runtime_error("truncated HiTrace segment header");
             const auto type=reader.number(p,4),length=reader.number(p+4,4);p+=8;
             if(length>max_bytes||length>size-p)throw std::runtime_error("invalid HiTrace segment size");
-            if(section_inventory.size()>=max_events)throw FactsBudgetExceeded("HiTrace metadata section budget exceeded");
+            if(++section_count>max_events)throw FactsBudgetExceeded("HiTrace metadata section budget exceeded");
             section_inventory.emplace_back(perfsage::facts::Object{{"type",std::int64_t(type)},{"size",std::int64_t(length)}});
             if(type==33)metadata_text(p,length);
             if(type==1)sys_formats(reader,std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)),event_names);
@@ -374,6 +367,162 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             }else if(type>=4&&type<=4+cpus)segments.push_back({p,length});p+=length;
         }
         if(!reader.has_format_metadata)throw std::runtime_error("HiTrace contains no event format metadata");
+    return header_offset;
+}
+}
+SYS_API const char* perfsage_sys_facts_error()noexcept{return sys_facts_error.c_str();}
+SYS_API int perfsage_sys_facts_abi()noexcept{return 1;}
+namespace {
+thread_local std::string sys_export_error;
+struct ExportCancelled:std::runtime_error {using std::runtime_error::runtime_error;};
+struct ExportIO:std::runtime_error {using std::runtime_error::runtime_error;};
+std::pair<std::string,bool> export_single_line(const std::string& value) {
+    const bool invalid=!perfsage::facts::valid_utf8(value);
+    if(!invalid&&value.find_first_of("\r\n")==std::string::npos&&value.find('\0')==std::string::npos)
+        return {value,false};
+    std::string out;static constexpr char hex[]="0123456789abcdef";
+    for(const unsigned char c:value) {
+        if(c=='\\')out+="\\\\";
+        else if(c=='\n')out+="\\n";
+        else if(c=='\r')out+="\\r";
+        else if(c=='\0')out+="\\0";
+        else if(invalid&&c>=128){out+="\\x";out+=hex[c>>4];out+=hex[c&15];}
+        else out+=char(c);
+    }
+    return {std::move(out),true};
+}
+}
+int perfsage_sys_text_export_abi() noexcept{return 1;}
+const char* perfsage_sys_text_export_error() noexcept{return sys_export_error.c_str();}
+int perfsage_sys_export_text(const char* source,const char* destination,const std::int64_t* windows,
+    std::size_t count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
+    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+    sys_export_error.clear();if(stats)std::fill(stats,stats+6,0);
+    try {
+        if(!source||!destination||!windows||!count||count>100000||!stats||
+                !max_input||!max_events||!max_line||!max_output)
+            throw std::invalid_argument("invalid SYS text export arguments");
+        const auto check=[&](){if(cancelled&&*cancelled)throw ExportCancelled("SYS text export cancelled");};
+        check();
+        std::vector<std::pair<std::int64_t,std::int64_t>> ranges;
+        for(std::size_t i=0;i<count;++i) {
+            const auto start=windows[2*i],end=windows[2*i+1];
+            if(start<0||end<=start)throw std::invalid_argument("windows require 0 <= start_ns < end_ns");
+            ranges.emplace_back(start,end);
+        }
+        std::sort(ranges.begin(),ranges.end());
+        std::vector<std::pair<std::int64_t,std::int64_t>> merged;
+        for(const auto& range:ranges) {
+            if(!merged.empty()&&range.first<=merged.back().second)merged.back().second=std::max(merged.back().second,range.second);
+            else merged.push_back(range);
+        }
+        const auto input_path=perfsage::native_io_path(source),output_path=perfsage::native_io_path(destination);
+        if(input_path.lexically_normal()==output_path.lexically_normal()||
+            (std::filesystem::exists(output_path)&&std::filesystem::equivalent(input_path,output_path)))
+            throw std::invalid_argument("SYS source and destination must differ");
+        perfsage::MappedInput mapped(source,max_input);
+        Reader reader(mapped.data,mapped.size,max_events);
+        std::unordered_map<std::uint32_t,std::string> event_names;
+        std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
+        std::vector<SysSegment> segments;perfsage::facts::Store metadata;perfsage::facts::Array inventory;
+        const auto prefix=load_sys_metadata(reader,max_input,max_events,cancelled,event_names,names,processes,segments,metadata,inventory);
+        for(const auto& segment:segments) {
+            if(segment.size%4096)throw std::invalid_argument("SYS text export: incomplete raw page");
+            for(auto p=segment.offset;segment.size>=4096&&p<=segment.offset+segment.size-4096;p+=4096) {
+                check();const auto base=reader.number(p,8),cpu=reader.number(p+16,1);
+                const auto delta=reader.number(p+17,4),length=reader.number(p+21,2);
+                if(length)reader.pages.push_back({checked_stamp(base,delta),p,base,cpu});
+            }
+        }
+        std::sort(reader.pages.begin(),reader.pages.end(),[](const Page& a,const Page& b){
+            return std::tie(a.stamp,a.offset,a.base,a.cpu)<std::tie(b.stamp,b.offset,b.base,b.cpu);});
+        std::ofstream output(output_path,std::ios::binary|std::ios::trunc);
+        if(!output)throw ExportIO("SYS text export: cannot open output scratch file");
+        const auto write=[&](const std::string& text) {
+            if(text.size()>max_output-stats[4])throw FactsBudgetExceeded("SYS text export output byte budget exceeded");
+            output.write(text.data(),std::streamsize(text.size()));
+            if(!output)throw ExportIO("SYS text export: output write failed");stats[4]+=text.size();
+        };
+        write("# codrax native SYS text export; strict event-time windows [start_ns,end_ns)\n");
+        for(const auto& range:merged)write("# window_ns "+std::to_string(range.first)+" "+std::to_string(range.second)+"\n");
+        // Keep original textual clock/header annotations as comments, without
+        // copying binary sections or inventing boundary events.
+        if(prefix&&prefix<=1024*1024) {
+            const std::string annotation(reinterpret_cast<const char*>(mapped.data),std::size_t(prefix));
+            if(perfsage::facts::valid_utf8(annotation)&&annotation.find('\0')==std::string::npos) {
+                std::istringstream lines(annotation);std::string line;
+                while(std::getline(lines,line))write((line.rfind("#",0)==0?"":"# ")+line+"\n");
+            }
+        }
+        Cursor cursor;
+        while(reader.next(cursor)) {
+            if((stats[0]&4095u)==0)check();
+            if(++stats[0]>max_events)throw FactsBudgetExceeded("SYS text export event budget exceeded");
+            const auto stamp=std::get<0>(cursor);
+            if(stamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
+                throw std::invalid_argument("SYS timestamp exceeds int64 nanoseconds");
+            // Regressed timestamps inside damaged raw pages keep the existing
+            // decoder order. A monotone window cursor/early break would lose
+            // later records that return to an earlier requested interval.
+            auto range=std::upper_bound(merged.begin(),merged.end(),std::int64_t(stamp),
+                [](auto time,const auto& candidate){return time<candidate.first;});
+            if(range==merged.begin())continue;
+            --range;if(stamp>=std::uint64_t(range->second))continue;
+            const auto record=std::get<1>(cursor),length=std::get<2>(cursor);
+            if(length<2)throw std::invalid_argument("SYS selected event has no event ID");
+            const auto id=std::uint32_t(reader.number(record,2));
+            if(!reader.formats.count(id)){++stats[3];continue;}
+            ++stats[1];reader.text.clear();reader.scheduler_values.clear();SysRow row{};
+            reader.decode(cursor,id,row);
+            if(reader.text.size()>max_line)throw FactsBudgetExceeded("SYS decoded payload exceeds line byte budget");
+            const auto name=names.find(row.pid);
+            const auto thread=row.pid==0?std::string("<idle>"):name==names.end()?std::string("<...>"):name->second;
+            const auto body=export_single_line(reader.text),thread_text=export_single_line(thread);
+            if(body.second||thread_text.second) {
+                ++stats[5];
+                write("# codrax_byte_escaped_event ns="+std::to_string(stamp)+" id="+std::to_string(id)+
+                    " payload="+(body.second?"1":"0")+" thread="+(thread_text.second?"1":"0")+"\n");
+            }
+            const auto process=processes.find(row.pid);std::ostringstream line;line.imbue(std::locale::classic());
+            line<<thread_text.first<<'-'<<row.pid;
+            if(process!=processes.end())line<<" ("<<process->second<<')';
+            line<<" ["<<std::setw(3)<<std::setfill('0')<<std::get<5>(cursor)<<"] .... "<<stamp/1000000000ULL
+                <<'.'<<std::setw(9)<<std::setfill('0')<<stamp%1000000000ULL<<": "<<event_names.at(id)<<": "<<body.first<<'\n';
+            const auto rendered=line.str();if(rendered.size()>max_line)throw FactsBudgetExceeded("SYS rendered record exceeds line byte budget");
+            write(rendered);++stats[2];
+        }
+        check();write("# selected_unknown_event_ids "+std::to_string(stats[3])+"\n");
+        output.flush();if(!output)throw ExportIO("SYS text export: flush failed");
+        output.close();if(output.fail())throw ExportIO("SYS text export: close failed");return 0;
+    } catch(const ExportCancelled& error){sys_export_error=error.what();return 5;}
+      catch(const FactsBudgetExceeded& error){sys_export_error=error.what();return 3;}
+      catch(const perfsage::InputSizeLimitExceeded& error){sys_export_error=error.what();return 3;}
+      catch(const ExportIO& error){sys_export_error=error.what();return 6;}
+      catch(const std::bad_alloc&){sys_export_error="SYS text export allocation failed";return 4;}
+      catch(const std::exception& error){sys_export_error=error.what();return cancelled&&*cancelled?5:2;}
+      catch(...){sys_export_error="unknown native SYS export failure";return 2;}
+}
+// The buffer is borrowed synchronously. No source event or Python callback crosses
+// the ABI; cancellation is a caller-owned flag checked between bounded batches.
+static int sys_facts_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
+    const char* const* present_fields,int present_continuous,void** output,int metadata_only,const std::int64_t* ranges=nullptr,std::size_t range_count=0)noexcept{
+    if(output)*output=nullptr;sys_facts_error.clear();
+    try{
+        if(!output||!data)throw std::runtime_error("invalid HiTrace fact build input");
+        if(size>max_bytes||size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
+            throw FactsBudgetExceeded("trace byte budget exceeded");
+        if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
+            throw FactsBudgetExceeded("trace event budget exceeds signed 64-bit fact limits");
+        Reader reader(data,size,max_events);
+        std::unordered_map<std::uint32_t,std::string> event_names;
+        std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
+        std::vector<SysSegment> segments;
+        perfsage::facts::Store captured_metadata;
+        perfsage::facts::Array section_inventory;
+        const auto header_offset=load_sys_metadata(reader,max_bytes,max_events,cancelled,event_names,
+            names,processes,segments,captured_metadata,section_inventory);
         std::unordered_map<std::uint32_t,EventDecodePlan> decode_plans;
         decode_plans.reserve(reader.formats.size());
         for(const auto& item:reader.formats) {

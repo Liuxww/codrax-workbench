@@ -458,6 +458,8 @@ def build_fence_window_payload(result):
         report_subtitle='PresentFence 观测区间分析',report_kind='fence_window')
     payload['report_layout']['pages']=[page for page in payload['report_layout']['pages']
                                       if page in ('overview','frame')]
+    summary=(result.get('overview') or {}).get('agent_version_summary')
+    if summary:payload['overview']['agent_version_summary']=summary
     return payload
 
 

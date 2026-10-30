@@ -96,7 +96,7 @@ def test_actual_trace_task_publishes_final_cards_without_old_checkpoints(tmp_pat
     workspace=tmp_path/'workspace'
     from perfsage.vnext.configuration import load_configuration
     configuration=load_configuration()
-    configuration.update(trace_streamer=dict(enabled=False),llm=dict(enabled=False),codrax=dict(enabled=False))
+    configuration.update(analysis_intensity='low',trace_streamer=dict(enabled=False),llm=dict(enabled=False),codrax=dict(enabled=False))
     configuration['jank_detection']['mode']='frame_duration'
     task=window_tasks.submit_trace_task(workspace,'frame-card-task',[str(trace)],configuration=configuration)
     result=window_tasks.execute_window_task(workspace,task['run_id'],execution_workers=1)

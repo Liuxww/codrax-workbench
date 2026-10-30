@@ -181,7 +181,9 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if outcome_status is not None:
             from .job_authority import record_worker_outcome
             if outcome_status not in ('completed','partial','failed'):raise ValueError('invalid publication outcome')
-            if not record_worker_outcome(db,job_id,attempt,outcome_status,outcome_progress or {},authorized=authorized):
+            failure_code=((outcome_progress or {}).get('analysis_error_code') or 'analysis_failed') if outcome_status=='failed' else None
+            if not record_worker_outcome(db,job_id,attempt,outcome_status,outcome_progress or {},
+                    authorized=authorized,error_code=failure_code):
                 raise RuntimeError('publication owner changed inside transaction')
         if outcome_status in ('completed','partial'):
             from .evolution_collection import enqueue_publication
@@ -235,7 +237,8 @@ def artifact_response(store,row,operation,load_id=None):
     from .trace_links import report_projection
     prefix,link_projection=report_projection(store,row['job_id'])
     def projection(value):return _project(link_projection(value))
-    if operation=='download' and not (prefix and row['media_type']=='text/html'):
+    startup=json.loads(job['request']).get('kind')=='startup'
+    if operation=='download' and not ((prefix or startup) and row['media_type']=='text/html'):
         from ..output_branding import public_output_name
         if row['media_type']=='application/json':
             from ..vnext.result_store import read_result
@@ -267,14 +270,21 @@ def artifact_response(store,row,operation,load_id=None):
             gap_collection_status=gap_collection_status))
     else:
         from ..vnext.result_store import read_result
-        data=projection(read_result(source))
+        saved=read_result(source)
+        data=projection(saved)
         if kind=='fence-gap':
             from ..vnext.window_report import render_fence_window_report as render
             html=render(data)
+        elif saved.get('schema_version')=='startup-agent-report/1':
+            # Agent reports are self-contained published artifacts. Re-rendering
+            # projected JSON turns private report paths into basenames and also
+            # needlessly depends on the original agent workspace remaining live.
+            from ..startup_report_projection import without_request_html
+            html=without_request_html(path.read_text(encoding='utf-8-sig'))
         else:
             from ..startup_report import render_startup_report
             html=render_startup_report(data)
     if operation=='download':
         from ..output_branding import public_output_name
         return HTMLResponse(html,headers={'Content-Disposition':'attachment; filename="'+public_output_name(row['name'])+'"','Cache-Control':'private, no-store'})
-    return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})
+    return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})

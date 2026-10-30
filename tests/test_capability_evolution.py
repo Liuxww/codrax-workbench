@@ -113,4 +113,4 @@ def test_new_admission_policy_does_not_mutate_profile_or_intensity():
     assert original==saved and frozen['workers']==16
     for level in ('low','medium','high'):
         value=apply_intensity(frozen,level)
-        assert not value['codrax']['enabled'] and not value['llm']['enabled']
+        assert value['codrax']['enabled']==(level!='low') and not value['llm']['enabled']

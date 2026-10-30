@@ -25,7 +25,8 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
     value=dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status='succeeded',
         sources=[],report_layout=dict(pages=['overview','frame'],has_baseline=False,metric_kind='jank'),
         overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=0),
-            core_issues=[],root_cause_distribution=[],application_distribution=[],issue_list=[]),
+            core_issues=[],root_cause_distribution=[],application_distribution=[],issue_list=[],
+            agent_version_summary=dict(status='succeeded',html='<h1>STORED_VERSION_SUMMARY</h1>')),
         frame_page_overview=dict(target_frame_count=1,comparison_enabled=False),
         findings=[dict(observation_id='completed-frame',side='target',frame_card=card)])
     write_result(source,value)
@@ -41,6 +42,8 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
         if operation=='download':monkeypatch.setattr(external_report,'project_report',no_replay)
         response=service[1].get('/api/workbench/v1/artifacts/'+identity+'/'+operation)
         assert response.status_code==200,response.text
+        assert 'STORED_VERSION_SUMMARY' in response.text
+        assert 'sandbox="allow-scripts"' in response.text
         data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S)[1])
         assert data['overview']['version_comparison']['target_frame_count']==1
         assert data['frame']['overview']['target_frame_count']==1
@@ -51,3 +54,21 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
             assert shown['target']['trace_url']==prefix+'https://files.example/trace.sys'
             assert shown['local_trace']==''
     assert not frame_explanation_assets.asset_path(source).exists()
+
+
+def test_fence_online_and_download_keep_saved_overview_summary(service):
+    from perfsage.vnext.window_report import render_fence_window_report
+    store,status=registered(service)
+    value=dict(kind='fence-gap',status='succeeded',windows=[],trace_count=0,
+        overview=dict(agent_version_summary=dict(status='succeeded',html='<h1>HTTP_FENCE_SUMMARY</h1>')))
+    Path(status['artifacts']['analysis.json']).write_text(json.dumps(value),encoding='utf-8')
+    Path(status['artifacts']['report.html']).write_text(render_fence_window_report(value),encoding='utf-8')
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET request=? WHERE id='job'",(json.dumps(dict(kind='fence-gap')),))
+    publish_job(store,'job',status,attempt=1)
+    with store.db() as db:identity=db.execute("SELECT id FROM artifacts WHERE name='report.html'").fetchone()[0]
+    for operation in ('online','download'):
+        response=service[1].get('/api/workbench/v1/artifacts/'+identity+'/'+operation)
+        assert response.status_code==200,response.text
+        assert 'HTTP_FENCE_SUMMARY' in response.text
+        assert '窗口 Fence 丢帧总结' in response.text
+        assert 'sandbox="allow-scripts"' in response.text

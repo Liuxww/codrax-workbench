@@ -68,8 +68,9 @@ def validate_config(value):
     output.pop('max_tasks_per_run',None)
     output.setdefault('max_delegation_ratio',0.1)
     ratio=output['max_delegation_ratio']
-    if isinstance(ratio,bool) or not isinstance(ratio,(int,float)) or not 0<=ratio<=0.3:
-        raise ValueError('codrax.max_delegation_ratio: expected number from 0 to 0.3')
+    maximum=1.0 if output.get('analysis_intensity') in ('medium','high') else 0.3
+    if isinstance(ratio,bool) or not isinstance(ratio,(int,float)) or not 0<=ratio<=maximum:
+        raise ValueError('codrax.max_delegation_ratio: expected number from 0 to %s'%maximum)
     output.setdefault('max_deterministic_explained_ratio',0.30)
     output.setdefault('min_residual_duration_ms',5.0)
     if not isinstance(output['enabled'],bool):raise ValueError('codrax.enabled: expected boolean')

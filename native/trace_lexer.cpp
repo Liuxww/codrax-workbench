@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <stdexcept>
 
 #ifdef _WIN32
 #define EXPORT extern "C" __declspec(dllexport)
@@ -1042,4 +1043,55 @@ EXPORT int perfsage_extract_ftrace_alloc(const char* data,std::size_t size,std::
         std::memcpy(memory,functions.data(),bytes);*function_output=memory;*function_count=functions.size();
     }
     return 0;
+}
+
+static thread_local std::string ftrace_export_error;
+EXPORT int perfsage_ftrace_text_export_abi() noexcept {return 1;}
+EXPORT const char* perfsage_ftrace_text_export_error() noexcept {return ftrace_export_error.c_str();}
+EXPORT int perfsage_ftrace_export_text(const char* source,const char* destination,
+        const std::int64_t* windows,std::size_t count,std::uint64_t max_input,
+        std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
+        const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+    ftrace_export_error.clear();
+    try {
+        if(!source||!destination||!windows||!count||!stats||!max_input||!max_events||!max_line||!max_output)
+            throw std::invalid_argument("invalid ftrace text export request");
+        std::fill(stats,stats+6,0);
+        std::vector<std::pair<std::int64_t,std::int64_t>> ranges;
+        for(std::size_t i=0;i<count;++i) {
+            if(windows[i*2]<0||windows[i*2+1]<=windows[i*2])throw std::invalid_argument("invalid half-open export window");
+            ranges.emplace_back(windows[i*2],windows[i*2+1]);
+        }
+        std::sort(ranges.begin(),ranges.end());
+        const auto input_path=std::filesystem::u8path(source),output_path=std::filesystem::u8path(destination);
+        if(input_path.lexically_normal()==output_path.lexically_normal())throw std::invalid_argument("export cannot overwrite source");
+        if(std::filesystem::file_size(input_path)>max_input){ftrace_export_error="input byte budget exceeded";return 3;}
+        std::ifstream input(input_path,std::ios::binary);std::ofstream output(output_path,std::ios::binary|std::ios::trunc);
+        if(!input||!output){ftrace_export_error="cannot open ftrace export input/output";return 6;}
+        std::string line;bool header=true,last_selected=false;
+        while(std::getline(input,line)) {
+            if(cancelled&&*cancelled){ftrace_export_error="ftrace export cancelled";return 5;}
+            if(line.size()>max_line){ftrace_export_error="ftrace line budget exceeded";return 3;}
+            ++stats[0];PerfSageTraceLine row{};
+            const bool event=parse_header(line.data(),0,line.size(),row,false);
+            const bool comment=!line.empty()&&line.front()=='#';
+            bool selected=(header||last_selected)&&comment;
+            if(event) {
+                header=false;
+                selected=std::any_of(ranges.begin(),ranges.end(),[&](const auto& range){return range.first<=row.timestamp_ns&&row.timestamp_ns<range.second;});
+                last_selected=selected;
+                if(selected){++stats[1];if(stats[1]>max_events){ftrace_export_error="selected event budget exceeded";return 3;}}
+            } else if(!line.empty()&&!comment)++stats[3];
+            if(!selected)continue;
+            if(line.size()+1>max_output-stats[4]){ftrace_export_error="output byte budget exceeded";return 3;}
+            output.write(line.data(),static_cast<std::streamsize>(line.size()));output.put('\n');
+            if(!output){ftrace_export_error="ftrace output write failed";return 6;}
+            stats[4]+=line.size()+1;if(event)++stats[2];
+        }
+        if(input.bad()){ftrace_export_error="ftrace input read failed";return 6;}
+        output.flush();if(!output){ftrace_export_error="ftrace output flush failed";return 6;}
+        return 0;
+    } catch(const std::bad_alloc&) {ftrace_export_error="allocation failed";return 4;}
+      catch(const std::exception& error) {ftrace_export_error=error.what();return 2;}
+      catch(...) {ftrace_export_error="unknown ftrace export error";return 2;}
 }

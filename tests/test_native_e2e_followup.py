@@ -6,6 +6,7 @@ from pathlib import Path
 from perfsage.vnext import local_tools, tasks
 from perfsage.vnext.configuration import load_configuration
 from perfsage.vnext.contracts import stable_id
+from test_startup_agent_handoff import agent_config
 
 
 def test_prepared_scopes_accept_current_ids_but_reject_foreign_ids(tmp_path):
@@ -24,10 +25,11 @@ def test_prepared_scopes_accept_current_ids_but_reject_foreign_ids(tmp_path):
     assert not result['scopes'][0].get('_unresolved_source')
 
 
-def test_automatic_startup_runs_native_and_recovers_without_reanalysis(tmp_path,monkeypatch):
+def test_automatic_startup_runs_native_and_recovers_without_reanalysis(tmp_path,monkeypatch,agent_config):
     from perfsage import native_unit
     config=load_configuration()
     for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):config[key]['enabled']=False
+    config['codrax']=agent_config[0]['codrax']
     trace=Path(__file__).parent/'fixtures/native_parallel/1/startup-aosp.ftrace'
     submitted=tasks.submit_startup_task(tmp_path,'startup',[str(trace.resolve())],configuration=config)
     first=tasks.execute_task(tmp_path,submitted['run_id'],execution_workers=1,defer_retention=True)
@@ -38,16 +40,14 @@ def test_automatic_startup_runs_native_and_recovers_without_reanalysis(tmp_path,
     assert restored['status']==first['status']
     result=json.loads(Path(first['artifacts']['result.json']).read_text(encoding='utf-8'))
     assert result['execution_summary']['startup_count']==1
-    # This fixture has no scheduler events; missing investigation coverage
-    # must stay partial rather than becoming a fully established root cause.
-    assert result['status']=='PARTIAL'
+    # This verifies native bounds and report transport, not model root accuracy.
+    assert result['schema_version']=='startup-agent-report/1'
+    assert result['root_analysis_executed'] is False
+    assert result['startups'][0]['preanalysis']
     report=Path(first['artifacts']['report.html']).read_text(encoding='utf8')
-    assert '首帧绘制完成' in report
-    assert '启动流程统计' in report and '根因详情' in report
-    assert '<body class="startup-report">' in report
-    assert all('data-page-target="'+page+'"' in report for page in ('overview','issues','details'))
-    assert result['native_startup_schema']=='native-startup-calculations/1'
-    assert result['startups'][0]['first_frame_endpoint']['presentation_claim'] is False
+    assert 'AGENT_REPORT_ONLY' in report and 'sandbox="allow-scripts"' in report
+    assert agent_config[1].read_text()=='1'
+
 
 
 def test_two_target_two_baseline_groups_keep_all_execution_operations(tmp_path):
@@ -99,16 +99,17 @@ com.demo.app-10 ( 10) [000] .... 1.300000000: sched_switch: prev_pid=10 prev_pri
 
 
 
-def test_legacy_window_snapshot_binds_exact_source_without_recomputing_or_accepting_changed_input(tmp_path,monkeypatch):
+def test_legacy_window_snapshot_binds_exact_source_without_recomputing_or_accepting_changed_input(tmp_path,monkeypatch,agent_config):
     import pytest
     from perfsage import native_unit
-    from perfsage.vnext import native_execution
+    from perfsage.vnext import mode_execution as native_execution
     config=load_configuration()
     for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):config[key]['enabled']=False
+    config['codrax']=agent_config[0]['codrax']
     trace=Path(__file__).parent/'fixtures/native_parallel/1/startup-aosp.ftrace'
     rows=[dict(trace=str(trace.resolve()),application_name='显示名称',start_ms=1900,end_ms=2600)]
     first=native_execution.run_rows(rows,tmp_path/'window',kind='startup',configuration=config,workers=1)
-    assert first['startups'] and first['windows'][0]['status']=='matched'
+    assert first['startups'] and first['agent_reports'] and first['root_analysis_executed'] is False
     frozen_path=tmp_path/'window'/'native-mode-import.json'
     original=json.loads(frozen_path.read_text(encoding='utf8'))
     legacy=json.loads(json.dumps(original))

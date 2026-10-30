@@ -18,6 +18,10 @@ class CardRecords:
             for row in self.source.iter_records(index):
                 if row.get('side')=='target' and row.get('frame_card') is not None:yield row
     def close(self):self.source.__exit__(None,None,None)
+    def summary_records(self):
+        """All finalized target/baseline records, excluding large Trace evidence."""
+        for index in range(len(self.source.references)):
+            yield from self.source.iter_records(index,summary=True)
 
 
 class SavedFrameCards(JsonRows):

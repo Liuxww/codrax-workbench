@@ -43,7 +43,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
              publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
              download_workers=None, allow_partial=False):
-    """Input acquisition is Python; all window/startup analysis is one native unit."""
+    """Acquire and freeze inputs; route startup analysis to the configured agent."""
     from .window_inputs import validate_window_rows, acquire_traces
     from .importer import scan
     from .configuration import load_configuration
@@ -95,6 +95,14 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                              **({'optimization_evidence':evidence} if evidence else {}),
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)
+        if kind=='startup':
+            _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard)
+            from .startup_agent import analyze
+            result=analyze(manifest,run,workers=workers,cancelled=cancelled,
+                publication_guard=publication_guard,resume=resume)
+            result=publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('analysis.json','result.json'))
+            if on_result is not None:on_result(result)
+            return result
         history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
         root=run/'native-unit-checkpoints';jobs=[]
         for source in sources:
@@ -112,27 +120,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                 legacy['startup_decisions']={key:encode_decision(value) for key,value in completed_records.items()}
             if legacy:request['continuation']={'legacy_checkpoint':legacy}
             jobs.append(dict(batch=dict(sources=[source]),request=request,saved=_saved(root,request,resume=resume)))
-        frozen_path=run/'native-mode-import.json'
-        frozen=dict(schema='native-mode-import/1',kind=kind,input_rows=input_rows,manifest=manifest,
-            analysis_fingerprint=fingerprint)
-        if frozen_path.is_file():
-            prior=_document(frozen_path)
-            if prior!=frozen:
-                # Older snapshots omitted only this derived source binding.
-                # Upgrade it only if every other frozen field is identical;
-                # an explicit foreign identity is never rewritten.
-                previous=prior.get('manifest',{}) if isinstance(prior,dict) else {}
-                legacy_rows=previous.get('window_rows') if isinstance(previous,dict) else None
-                if isinstance(legacy_rows,list) and all(isinstance(row,dict) for row in legacy_rows):
-                    rebound=[dict(row,source_id=identities[row['local_trace']])
-                             if 'source_id' not in row and row.get('local_trace') in identities else row
-                             for row in legacy_rows]
-                    prior=dict(prior,manifest=dict(previous,window_rows=rebound))
-                if prior!=frozen:
-                    raise native_unit.NativeUnitRejected('window/startup workspace belongs to different frozen inputs')
-                with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
-        else:
-            with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
+        _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard)
         finished=[0];progress_lock=Lock()
         def committed(job,outcome):
             if on_batch is not None and on_batch_checkpoint is None:
@@ -167,6 +155,11 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                 **history_order_identity(history_input)),ensure_ascii=False)
         result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
             **({'history_summary':history_input['history_summary_input']} if history_input else {}))
+        if kind=='fence-gap':
+            from types import SimpleNamespace
+            from .version_summary import add_summary
+            result=add_summary(SimpleNamespace(run=run,manifest=manifest,analysis_fingerprint=fingerprint,
+                publication_guard=publication_guard),result,cancelled=cancelled)
         publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('result.json','analysis.json') if kind=='startup' else ('result.json',))
         if on_result is not None: on_result(result)
     return result
@@ -174,63 +167,16 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
 def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,workers=4,
                        cancelled=lambda:False,publication_guard=nullcontext,resume=True,
                        completed_records=None,on_record=None):
-    """Automatic startup ingestion shares the same native execution boundary."""
+    """Keep native launch discovery; delegate startup analysis and reports."""
     from .configuration import load_configuration
-    native_unit.available_library();implementation=native_unit.implementation_identity()
-    run=Path(workspace).resolve();run.mkdir(parents=True,exist_ok=True)
-    configuration=configuration if configuration is not None else load_configuration()
-    gate=PublicationGate(run.parent,run.name,filename='native-execution.lock')
-    with gate.hold(timeout_seconds=0):
-        imported=run/'native-startup-import'
-        identity=stable_id('native-startup-import',dict(inputs=[str(value) for value in inputs],
-            baselines=[str(value) for value in baselines],configuration=configuration))
-        marker=run/'native-startup-import-identity.json'
-        if marker.is_file():
-            if _document(marker).get('identity')!=identity:raise ValueError('startup import input/configuration changed')
-        elif imported.exists():
-            raise ValueError('startup import has no frozen input identity')
-        else:atomic_json(marker,dict(identity=identity),ensure_ascii=False)
-        if not (imported/'import.json').is_file():
-            # create_run performs only input discovery/configuration/local-tool IO.
-            create_run(inputs,run,run_id=imported.name,baseline=list(baselines),
-                       analysis_config=configuration,workers=workers,resume_import=imported.exists())
-        manifest=read_json(imported/'import.json');manifest['run_id']=run.name
-        config=manifest['config']
-        fingerprint=stable_id('native-startup-input',manifest)
-        from .case_batches import source_batches
-        history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
-        root=run/'native-unit-checkpoints';jobs=[]
-        for batch in source_batches(manifest['sources'],manifest.get('local_scopes') or [],config.get('trace_conversion')):
-            unit_id=stable_id('startup-case',[fingerprint,[source['source_id'] for source in batch['sources']]])
-            request=_request(dict(manifest,sources=batch['sources']),unit_id,fingerprint,implementation,kind='startup')
-            if completed_records:
-                from perfsage.startup_checkpoint import encode_decision
-                request['continuation']={'legacy_checkpoint':{'startup_decisions':{
-                    key:encode_decision(value) for key,value in completed_records.items()}}}
-            jobs.append(dict(batch=batch,request=request,saved=_saved(root,request,resume=resume)))
-        def committed(job,outcome):
-            if on_record is not None:
-                from perfsage.startup_checkpoint import decode_decision
-                for item in outcome['receipt']['payload'].get('startup_decisions',[]):
-                    on_record(item['record'],decode_decision(item['decision']))
-        policy=delivery_policy();delivery_excluded=[]
-        compute_check=computation_check(lambda:_check(cancelled),run,workers,policy)
-        def compute_cancelled():
-            compute_check();return False
-        try:
-            references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
-                resume=resume,on_unit=committed,checkpoint_stream=True)
-        except DeliveryCutoffReached as stop:
-            _check(cancelled)
-            references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
-        with publication_guard():
-            _check(cancelled)
-            atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
-                analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
-                **history_order_identity(history_input)),ensure_ascii=False)
-        result=_reduce(manifest,references,fingerprint,implementation,kind='startup',cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
-            **({'history_summary':history_input['history_summary_input']} if history_input else {}))
-        publish_mode_result(run,result,'startup',publication_guard,cancelled,result_names=('analysis.json','result.json'))
+    from .startup_agent import analyze_inputs
+    if completed_records:
+        raise ValueError('legacy native startup decisions cannot resume an agent-owned startup task')
+    result=analyze_inputs(inputs,workspace,baselines=baselines,
+        configuration=configuration if configuration is not None else load_configuration(),workers=workers,
+        cancelled=cancelled,publication_guard=publication_guard,resume=resume)
+    if on_record is not None:
+        for row in result['startups']:on_record(row,{'agent_report_id':row.get('agent_report_id')})
     return result
 
 
@@ -248,3 +194,27 @@ def _freeze_mode_history(run, manifest, fingerprint, guard):
     if history or 'selected_history_catalog' in frozen:manifest['selected_history']=history
     if 'selected_history_catalog' in frozen:manifest['selected_history_catalog']=frozen['selected_history_catalog']
     return frozen
+
+
+def _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard):
+    frozen_path=run/'native-mode-import.json'
+    frozen=dict(schema='native-mode-import/1',kind=kind,input_rows=input_rows,manifest=manifest,
+        analysis_fingerprint=fingerprint)
+    if frozen_path.is_file():
+        prior=_document(frozen_path)
+        if prior!=frozen:
+            # Older snapshots omitted only this derived source binding.
+            # Upgrade it only if every other frozen field is identical;
+            # an explicit foreign identity is never rewritten.
+            previous=prior.get('manifest',{}) if isinstance(prior,dict) else {}
+            legacy_rows=previous.get('window_rows') if isinstance(previous,dict) else None
+            if isinstance(legacy_rows,list) and all(isinstance(row,dict) for row in legacy_rows):
+                rebound=[dict(row,source_id=identities[row['local_trace']])
+                         if 'source_id' not in row and row.get('local_trace') in identities else row
+                         for row in legacy_rows]
+                prior=dict(prior,manifest=dict(previous,window_rows=rebound))
+            if prior!=frozen:
+                raise native_unit.NativeUnitRejected('window/startup workspace belongs to different frozen inputs')
+            with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
+    else:
+        with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)

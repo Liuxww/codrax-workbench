@@ -460,6 +460,9 @@ def _single_report(result):
 
 
 def render_startup_report(result):
+    if result.get('schema_version')=='startup-agent-report/1':
+        from .vnext.startup_agent import render
+        return render(result)
     native = result.get('native_startup_schema')=='native-startup-calculations/1'
     if native:
         from .startup_native_report import project

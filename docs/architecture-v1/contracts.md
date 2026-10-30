@@ -1,5 +1,101 @@
 # codrax 接口契约与验收 V1
 
+## 2026-10-31 版本总览 agent 总结
+
+仅版本级（能选测试用例）及窗口 Fence 丢帧任务在最终发布前调用一次 codrax agent
+生成总结，结果保存至 overview.agent_version_summary（version-jank-summary/2）。低强度只有
+这一次汇总调用，不做逐帧 agent 调查；中、高保留既有逐帧策略并各汇总一次。
+普通单 Trace、普通目标/基线对比及启动任务不新增此总结。case-receipt 子任务跳过总结，由父级
+聚合报告统一生成，避免每个批次分别调用。业务入口将已选测试用例冻结为
+config.report_summary_scope=version；已有版本 prepared_local_tools.source_kind 或版本接入回执
+也标识版本任务，不以 analysis_mode=comparison 判定。窗口入口以 kind=fence-gap 判定，
+复用既有窗口报告投影的统计，并交接已保存的窗口结论、状态和时间，不重新执行根因规则。
+
+Python 负责已保存报告事实的流式交接、受控 LLM 调用及发布，不增加 C++ 决策。
+CardRecords.summary_records() 提供全部已完成目标/基线记录，不携带大型 Trace
+证据；JSONL header 使用原有总览统计、覆盖/失败/截止信息，其余逐帧条目只携带
+原生结论、模型候选、来源身份与原始窗口，不重新计算数值。CLI 使用 --log 附件
+和 --report-html/--report-md，移除 --htrace/--root-causes-out，禁止重新分析 Trace
+或提升候选证据等级。复用共享 agent_report 的容量槽、进程树、超时/取消和报告
+校验；启动调用委托同一传输，原有边界与报告语义保持不变。
+
+总结按输入内容、配置及 agent 二进制身份保存检查点，同一事实代次成功或失败
+均不自动重复调用；显式恢复产生新的完整事实时使用新代次。报告摘要变更拒绝
+复用；取消向上传播，不把取消记录成总结成功。总结生成失败时保留已完成分析，
+总览明确展示失败原因。总结 HTML 自包含嵌入总览的隔离 iframe，在线阅读和
+下载读取相同已保存内容，不依赖原始 Trace 或运行目录路径，不展示原始提问。
+
+## 2026-10-31 中强度调查未明确丢帧
+
+新 trace 任务：low 关闭 codrax；medium 使用 unresolved-frame-codrax-agent/1，
+将原因未明确的目标/基线有效帧全部交给 agent；high 继续全帧调查。Fence 与启动
+策略保持不变，历史任务快照不改写。
+
+Python 把 medium/high 作为 codrax.analysis_intensity 交给既有原生工具契约，
+两档均不进行比例抽样。C++ medium 准入复用 cause_identity::supported_root：
+原生第一根因没有非模型 supported 根、机制缺失/unknown，或未满足影响准入
+（below_threshold/not_quantified）时交给 agent；已明确根因保留不提交。
+无有效线程或区间仍保留不可调查原因，已完成帧按冻结身份恢复。
+策略标记 unresolved-frames-delegation-eligibility/1，既有无强度字段的兼容工具
+请求继续原残差策略，不新增 Python 根因判定。reserve 对 medium/high 预留全部
+有效候选并继续去重；报告展示、第一根因顺序和模型候选证据等级保持不变。
+
+空证据比较范围的深度升级失败沿用已有 attempt_receipts 诊断通道：即使前置浅层
+查询没有状态时长，也保留其冻结记录，不生成同一基线帧的冲突 finding；不补造
+调度事实、不提升根因等级、不改变调查预算。
+
+## 2026-10-31 高强度丢帧全部交给 codrax agent
+
+新丢帧任务的 analysis_intensity=high 使用 frame-codrax-agent/1，准入强制开启
+codrax；低强度及 Fence 任务仍使用原生确定性策略，中强度按上节未明确帧策略；
+启动任务不受此修订影响。
+Python 仅冻结强度和执行器配置，apply_intensity 将 codrax.analysis_intensity=high
+和 max_delegation_ratio=1 装配到既有配置；普通比例配置的验证范围保持不变。
+C++ build_candidate_facts 对高强度的目标/基线 jank 逐条准入，不以原生已解释比例、
+残差时长、selection 或深度抽样排除；无有效线程或时间窗保留明确不可调查原因。
+已完成帧仍按冻结身份恢复，不能把相同帧重复提交。
+
+ToolAdmissionInput.codrax 新增可选 analysis_intensity，reserve 在 high 时按本批
+全部有效候选预留，仍按 observation_id 去重并保持持久化日志/重放约定；旧强度的
+全任务比例预算保持不变。传输复用 ToolSession、已有 CLI 和结果契约，不改变
+根因名称、原始第一根因及排序；agent 结果仍为待验证候选，不自动提升确定性。
+最终帧卡片保留目标/匹配基线的 agent_investigation 状态与 llm_candidates 展示字段，
+包括失败和证据不足；codrax 来源候选在报告投影中独立展示，不计入确定性统计。
+缺配置在准入校验阶段失败，单帧调用失败、未知和成功保留各自状态，不声称全帧
+准确性已经验收。此业务变化需配套重建原生库，与高强度历史关闭 agent 的任务分开。
+
+启动 agent 报告展示约定（2026-10-31）：返回前只移除 transcript 首部“问题”
+输入段及附件描述，保留“回答”正文。新 HTML/Markdown 在记录摘要前完成处理；
+已有 HTML 在线阅读及下载使用相同展示投影，不改历史文件和检查点身份。
+
+## 2026-10-30 应用启动交给 codrax agent（有意业务变化）
+
+新启动任务使用 `startup-codrax-agent/1`。C++ `startup_ranges` 模式复用已有
+启动范围识别，只返回 `native-startup-ranges/1`，不创建根因查询会话或运行启动
+根因计算。每条范围含来源/目标基线身份、实际线程及进程标识、启动起止 Trace ns、
+完整 observation，以及边界证据、识别诊断和已观测指标；缺失身份保留 null。
+C++ 同时产出 context_start_ns=max(0,start_ns-500000000)、
+context_end_ns=min(INT64_MAX,end_ns+500000000)，均为半开区间。
+
+Python 仅编排上述事实的交接。SYS 复用原生 SYS 导出；ftrace 新增对应 text export
+ABI 1，共用原生 parse_header，流式过滤指定区间，不先生成整份文本、不补造边界
+事件。两种 ABI 参数、预算、取消与 stats[6] 一致；ftrace 的 unknown_events 记录
+无法解析的非空非注释行，未知/转义事件令 complete=false。准备输入所需的既有
+解压和格式转换保留，启动交接不再另转整份文本。
+
+`startup-agent-handoff/1` 提示词包含分析任务、完整预分析事实、目标/基线来源、
+PID/TID/线程名称、启动本体/上下文原始时间、文本摘要及完整性说明。使用已配置的
+codrax agent CLI，单文件传 `--htrace`；多文件在提示词逐个列出原始完整路径及
+目标/基线、来源和启动身份，不重复传 `--htrace`，不拼接独立时间线。最终报告用 `--report-html` 和
+`--report-md` 接收。启动分析不调用本地根因 reduce；agent 未配置、失败、超时、
+缺报告时直接失败，不回退本地启动归因。普通丢帧仍使用原原生确定性分析策略。
+
+发布 `startup-agent-report/1`，前端展示 agent 原始 HTML 的隔离 iframe；本项目
+不二次生成启动结论。复用 endpoint_slot、ProcessTree、PublicationGate 和原子
+检查点，完成报告校验摘要后方可提交；恢复校验来源/配置/原生库/agent 二进制身份
+及报告摘要。取消或超时终止进程树，临时窗口文本在调用结束后清理，诊断与报告保留。
+旧启动报告仍可读取，但不作为新交接任务的检查点复用。
+
 ## 2026-10-30 版本 Trace 按 unit 下载与清理（demo 简化）
 
 用户明确自行监控磁盘空间。版本分析的临时 Trace 不做空间预留、项目字节配额、

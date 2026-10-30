@@ -96,6 +96,36 @@ def test_only_confirmed_current_authorized_attempt_publishes(service):
         assert db.execute('SELECT COUNT(*) FROM report_indexes').fetchone()[0]==1
 
 
+def test_online_startup_agent_uses_published_report_without_local_report_files(service):
+    from pathlib import Path
+    from html import escape
+    store,result=registered(service)
+    inner='<h1>问题</h1><pre class="user-request">PRIVATE_HANDOFF_JSON</pre><h1>回答</h1><h2>实际问题</h2><p>AGENT_RESULT</p>'
+    html='<!doctype html><h1>启动分析</h1><iframe sandbox="allow-scripts" srcdoc="'+escape(inner,quote=True)+'"></iframe>'
+    Path(result['artifacts']['report.html']).write_text(html,encoding='utf-8')
+    Path(result['artifacts']['analysis.json']).write_text(encode(dict(
+        schema_version='startup-agent-report/1',startups=[],agent_reports=[dict(
+            html_path='G:/removed-agent-workspace/report.html',html_sha256='unused')]
+    )),encoding='utf-8')
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET request=? WHERE id=?',(encode(dict(kind='startup')),'job'))
+    publish_job(store,'job',result,attempt=1)
+    _,client,_,_,_=service
+    items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+    artifact=next(row for row in items if row['media_type']=='text/html')
+    response=client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/online')
+    assert response.status_code==200
+    assert 'PRIVATE_HANDOFF_JSON' not in response.text
+    assert 'AGENT_RESULT' in response.text and '实际问题' in response.text
+    download=client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/download')
+    assert download.status_code==200 and 'PRIVATE_HANDOFF_JSON' not in download.text
+    assert 'AGENT_RESULT' in download.text
+    assert 'frame-src about:' in response.headers['content-security-policy']
+    assert 'allow-same-origin' not in response.headers['content-security-policy']
+    Path(result['artifacts']['report.html']).write_text('tampered',encoding='utf-8')
+    assert client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/online').status_code==409
+
+
 def test_direct_online_sandbox_and_download_is_attachment(service):
     store,result=registered(service);publish_job(store,'job',result,attempt=1)
     app,client,headers,project,_=service

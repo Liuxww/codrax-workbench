@@ -179,12 +179,25 @@ def analysis_failure_summary(workspace,result):
     """Project stable failure classifications, never parser text or file paths."""
     if result.get('status') not in ('failed','partial'):return {}
     summary=dict(analysis_error_code='analysis_failed')
-    path=result.get('artifacts',{}).get('analysis.json')
-    expected=Path(workspace).resolve()/'e'/result['run_id']/'analysis.json'
+    startup=result.get('kind')=='startup'
+    name='result.json' if startup else 'analysis.json'
+    path=result.get('artifacts',{}).get(name)
+    root=Path(workspace).resolve()
+    expected=(root/result['run_id'] if startup else root/'e'/result['run_id'])/name
     if not path or Path(path).resolve()!=expected:return summary
     from ..vnext.result_store import read_result
-    try:payload=read_result(expected,('stage_metrics','coverage'))
+    try:payload=read_result(expected,('stage_metrics','coverage','schema_version',
+        'execution_status','execution_summary','errors') if startup else ('stage_metrics','coverage'))
     except (OSError,ValueError):return summary
+    # Describe saved native facts only; do not change the engine's outcome or
+    # reinterpret an acquisition/compute failure as missing startup evidence.
+    startup_empty_errors=(payload.get('errors')==[] or
+        (payload.get('schema_version')=='startup-agent-report/1' and
+         all(row.get('code')=='startup_not_detected' for row in payload.get('errors',[]))))
+    if (startup and result['status']=='failed' and payload.get('schema_version') in ('startup-preview-1','startup-agent-report/1')
+            and payload.get('execution_status')=='succeeded' and startup_empty_errors
+            and payload.get('execution_summary',{}).get('startup_count')==0):
+        summary['analysis_error_code']='analysis_startup_empty'
     stages=payload.get('stage_metrics',[])
     # MemoryError often has an empty message. Its type remains authoritative;
     # sampled RSS need not reach the OS commit-memory cap before allocation fails.
@@ -217,6 +230,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         raise ValueError('跨平台对比需要目标和基线 Trace')
     from ..analysis_intensity import apply_intensity
     config=apply_intensity(request['configuration'],request.get('analysis_intensity','medium'))
+    config.pop('report_summary_scope',None)
+    if cases and request.get('kind','trace')=='trace':config['report_summary_scope']='version'
     allocation=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}').get('allocated_workers')
     if allocation is not None:
         config['workers']=int(allocation)
@@ -530,6 +545,8 @@ def execute_job(store,job_id,attempt):
                 progress('analysis',input_notice=result['input_notice'])
             if failure:
                 progress('analysis',**failure)
+                print('stage=analysis_outcome status=%s error_code=%s' %
+                    (status,failure['analysis_error_code']),flush=True)
                 if status=='failed':error_code=failure['analysis_error_code']
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,result['run_id']);status='cancelled'
@@ -540,13 +557,19 @@ def execute_job(store,job_id,attempt):
                 summary=optional_input_summary(store,request)
                 if request.get('application_name'):
                     summary['application_checks']=application_check_summary(store,job,result)
-                progress('publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
+                progress('publication',**summary)
                 if status in ('completed','partial') and summary.get('input_error_count'):status='partial'
                 progress.flush()
                 from .job_progress import read_progress
+                # Persist completion with artifact registration, without announcing
+                # 100% while validation/indexing is still running or may fail.
+                done=dict(stage='publication',finished=1,total=1,unit='reports')
+                outcome=dict(read_progress(store.root,job_id,attempt),execution_progress=done)
                 published=publish_job(store,job_id,result,attempt=attempt,outcome_status=status,
-                    outcome_progress=read_progress(store.root,job_id,attempt))
+                    outcome_progress=outcome)
                 if not published:raise WorkbenchError('publication_rejected')
+                progress('publication',execution_progress=done)
+                print('stage=report_publication status=completed analysis_status=%s' % status,flush=True)
         complete(status,error_code)
     except Exception as exc:
         failure=exc

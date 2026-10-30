@@ -86,7 +86,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                 result_refs=context.config.get('history_result_refs'),
                 read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
                 comparison_pairs=context.config.get('history_comparison_pairs')),
-            publish=partial(publish_trace,context))
+            publish=partial(publish_trace,context,cancelled=cancelled or (lambda:False),
+                summarize_version=not capture_case_receipt))
     except NativeUnitCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
 

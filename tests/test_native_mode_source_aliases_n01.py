@@ -1,7 +1,7 @@
 """N01 input assembly, with real acquisition/scan/evidence freezing.
 
 The explicit stop at _execute_jobs is a test boundary, not native acceptance.
-Only HTTP transport and native availability/identity are faked; no analysis is
+Startup stops at the agent handoff instead. Only HTTP transport and native availability/identity are faked; no analysis is
 generated. Independent A16 tests exercise the actual native modes separately.
 """
 from copy import deepcopy
@@ -46,6 +46,11 @@ def assembled(monkeypatch):
         captured.append(dict(run=run, jobs=jobs, config=config, workers=workers, kwargs=kwargs))
         raise AtNativeBoundary()
     monkeypatch.setattr(execution, '_execute_jobs', stop)
+    from perfsage.vnext import startup_agent
+    def stop_startup(manifest,run,**kwargs):
+        jobs=[dict(request=dict(manifest=dict(sources=[source]))) for source in manifest['sources']]
+        return stop(run,jobs,manifest['config'],kwargs['workers'],None,None)
+    monkeypatch.setattr(startup_agent,'analyze',stop_startup)
     return captured
 
 

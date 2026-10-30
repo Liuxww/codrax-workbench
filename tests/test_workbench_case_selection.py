@@ -54,6 +54,7 @@ def test_platform_case_filter_at_submission(environment,monkeypatch,platform,exp
     with store.db(write=True) as db:
         db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) VALUES('synthetic','project','user','analysis','platform','digest','{}','running',1,0,0)")
     request=dict(dataset_ids=[dataset],frame_platform=platform,configuration=load_configuration())
+    request['configuration']['report_summary_scope']='version'  # A stale profile cannot widen task scope.
     if excel:
         from perfsage.workbench.inputs import UploadSink
         from test_workbench_excel_windows import filled_template
@@ -71,6 +72,7 @@ def test_platform_case_filter_at_submission(environment,monkeypatch,platform,exp
     captured=[]
     def submit(*args,**kwargs):
         captured.append((args[2],kwargs['configuration']['prepared_local_tools']['scopes']))
+        assert (kwargs['configuration'].get('report_summary_scope')=='version')==(explicit and kind=='trace')
         return {}
     for name in ('submit_trace_task','submit_startup_task','submit_window_task'):
         monkeypatch.setattr(worker.tasks,name,submit)

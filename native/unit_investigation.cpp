@@ -11,6 +11,7 @@
 #include "unit_json.h"
 #include "unit_business.h"
 #include "unit_finding_projection.h"
+#include "unit_cause_identity.h"
 
 #include "analysis_core.h"
 #include "analysis_dependencies.h"
@@ -2208,6 +2209,9 @@ Array scope_lifecycle_evidence(const facts::Store& store,const ScopeDescriptor& 
 }
 Value build_candidate_facts(const Array& findings,const Value& resolved_policy) {
     const auto& configured=member(resolved_policy,"_model_candidate_policy");
+    const bool all_frames=value_text(member(configured,"analysis_intensity"))=="high";
+    const bool unresolved_frames=value_text(member(configured,"analysis_intensity"))=="medium";
+    const bool task_intensity=all_frames||unresolved_frames;
     if(!configured.null()&&!std::holds_alternative<Object>(configured.data))
         throw std::invalid_argument("codrax: expected object");
     double explained_ratio=0.30,residual_ms=5.0;
@@ -2227,7 +2231,7 @@ Value build_candidate_facts(const Array& findings,const Value& resolved_policy) 
     for(const auto& finding:findings) {
         if(requested&&!*requested)break;
         if(value_bool(member(finding,"frame_result_complete")))continue;
-        if(value_text(finding.at("side"))!="target"||value_text(finding.at("metric_kind"))!="jank")continue;
+        if((!task_intensity&&value_text(finding.at("side"))!="target")||value_text(finding.at("metric_kind"))!="jank")continue;
         const auto observation_id=value_text(finding.at("observation_id"));
         const auto source_id=value_text(finding.at("source_id"));
         if(observation_id.empty()||source_id.empty())throw std::invalid_argument("candidate facts require observation and source identities");
@@ -2238,8 +2242,8 @@ Value build_candidate_facts(const Array& findings,const Value& resolved_policy) 
         if(purpose!="frame_root_cause")audit["reason"]="not_frame_root_cause_analysis";
         else if(value_int(finding.at("thread_id"),0)<=0||value_int(finding.at("end_ns"),0)<=value_int(finding.at("start_ns"),0))
             audit["reason"]="thread_or_frame_window_unavailable";
-        else if(!value_bool(finding.at("selection").at("selected"),false))audit["reason"]="not_selected_for_investigation";
-        else if(value_text(finding.at("analysis_depth"))!="deep")audit["reason"]="deep_analysis_not_completed";
+        else if(!task_intensity&&!value_bool(finding.at("selection").at("selected"),false))audit["reason"]="not_selected_for_investigation";
+        else if(!task_intensity&&value_text(finding.at("analysis_depth"))!="deep")audit["reason"]="deep_analysis_not_completed";
         else {
             const auto gap=evidence_coverage_gap(finding);
             const I required=required_candidate_explanation_ns(finding);
@@ -2261,7 +2265,17 @@ Value build_candidate_facts(const Array& findings,const Value& resolved_policy) 
             audit["explained_ratio"]=std::round(ratio*1000000.0)/1000000.0;audit["residual_ns"]=residual;
             audit["local_evidence_complete"]=gap.null();audit["local_coverage_gap"]=gap;
             std::string reason;
-            if(ratio>explained_ratio)reason="deterministic_contribution_not_small";
+            if(all_frames){reason="high_intensity_all_frames";audit["eligible"]=true;}
+            else if(unresolved_frames){
+                const auto& primary=finding.at("primary_conclusion");
+                const auto root=cause_identity::supported_root(primary);
+                const auto admission=value_text(primary.at("impact_admission"));
+                const bool confirmed=root.root&&!cause_identity::mechanism(*root.root).empty()&&
+                    cause_identity::mechanism(*root.root)!="unknown"&&admission!="below_threshold"&&admission!="not_quantified";
+                reason=confirmed?"deterministic_root_confirmed":"medium_intensity_unresolved_frame";
+                audit["eligible"]=!confirmed;
+            }
+            else if(ratio>explained_ratio)reason="deterministic_contribution_not_small";
             else if(double(residual)<residual_ms*1000000.0)reason="residual_below_minimum";
             else {reason="large_unexplained_single_frame_residual";audit["eligible"]=true;}
             audit["reason"]=reason;
@@ -2277,7 +2291,7 @@ Value build_candidate_facts(const Array& findings,const Value& resolved_policy) 
             {"audit",std::move(audit)}});
     }
     Value result=Object{{"schema","codrax-candidate-facts/1"},{"status","complete"},
-        {"policy_version","single-frame-delegation-eligibility/1"},{"policy",std::move(rules)},
+        {"policy_version",all_frames?"all-frames-delegation-eligibility/1":unresolved_frames?"unresolved-frames-delegation-eligibility/1":"single-frame-delegation-eligibility/1"},{"policy",std::move(rules)},
         {"source_readiness","requires_source_validation"},{"records",std::move(records)}};
     if(result.json().size()>7*1024*1024) {
         result["status"]="unavailable";result["records"]=Value();result["reason"]="candidate_metadata_limit";
@@ -4102,10 +4116,11 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                     prior.ranges[range].end_ns==request.ranges[range].end_ns;
             if(same_ranges){
                 scope.ordinal=original_plan.scopes.size()+position;
-                const auto& previous=evidence.additional[position].evidence;
+                // Even an empty/unavailable shallow query is a prior immutable
+                // attempt. A failed deep upgrade belongs in diagnostics, not
+                // a second conflicting finding for the same reference frame.
                 preserve_existing_shallow=(purpose=="normal_control"||purpose=="baseline_frame_reference")&&
-                    (request.profile=="all"||request.profile=="deep")&&prior.profile=="shallow"&&previous&&
-                    std::accumulate(previous->states_ns.begin(),previous->states_ns.end(),I(0))>0;
+                    (request.profile=="all"||request.profile=="deep")&&prior.profile=="shallow";
                 break;
             }
         }

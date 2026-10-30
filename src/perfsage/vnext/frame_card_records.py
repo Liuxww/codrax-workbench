@@ -127,6 +127,18 @@ def prepare(outcome,manifest):
                 page['baseline']=baseline
         if page and row.get('side')=='target' and 'frame_card' not in row:
             _finish_names([page],by_id,analysis.get('sources') or [])
+        if page:
+            from ..analysis.model_candidates import llm_candidates
+            baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
+            for name,finding in (('target',row),('baseline',by_id.get(baseline_id,{}))):
+                if not isinstance(page.get(name),dict):continue
+                agent=finding.get('codrax')
+                if agent:
+                    page[name]['agent_investigation']={key:agent[key] for key in
+                        ('status','error_type','error','endpoint_id') if key in agent}
+                    page[name]['agent_investigation']['result_status']=(agent.get('result') or {}).get('status')
+                candidates=llm_candidates(finding)
+                if candidates:page[name]['llm_candidates']=candidates
         record={key:row[key] for key in ('observation_id','source_id','trace_id','metric_id','side','thread_id','start_ns','end_ns',
             'metric_kind','count','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()

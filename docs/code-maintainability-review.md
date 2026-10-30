@@ -1,5 +1,158 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-31 四类 agent 改动独立提交验收
+
+在远端 cleanup 的5454f436上仅合入启动agent、强度分流、限定总览总结及报告修复。
+不携带独立帧匹配SDK、目录扫描重构和匹配专用采集接口；启动必需的SYS/ftrace
+窗口导出复用原生解码器，保留原有事实构建路径。重新构建配套C++库，71个缓存
+命中、10个对象编译。新增实际SYS启动窗口导出检查，并将旧启动E2E断言更新为
+明确授权的agent报告契约，没有重建冻结输出基线。190项相关Python回归与两组
+前端检查通过；此为实际原生与模型协议替身验证，不代表真实模型准确率验收。
+证据位于 G:/codrax_test/outputs/agent-routing-push-20261031/validation.json。
+部署须使用本次源码及重新构建的成套原生库；回退同步恢复前一源码/运行包和原生库，
+保留已发布报告、输入和SQLite/WAL。本次推送不替换本机正在运行的混合工作区运行包。
+
+## 2026-10-31 启动对比多 Trace 交接修复
+
+现场任务 e9f954fc 在目标/基线启动窗口均提取成功后，codrax agent 约1.7秒退出，
+原因为多个 --htrace 附件被拒绝：独立物理 Trace 不允许扁平合并为因果时间线。
+按 agent 现有协议及用户确认，多文件改为在提示词逐个写明完整路径、side、
+source_id 和 startup_id，要求逐来源取证再比较；不再重复传 --htrace。单文件
+附件方式和启动本体/前后500ms范围保持不变，不拼接 Trace 或改动原生发现规则。
+协议替身现在拒绝多附件并验证路径在提示词原文中，13项启动原生/协议回归和
+21项契约/投影检查通过。已部署 startup-multipath-20261031，health正常；配对
+原生库未更换。通过现有队列意图重跑原始冻结请求，新任务尾号67f5d4c3，保留
+原失败记录；实际数据结果以运行状态为准，回归通过不代表实际报告已完成。
+现场重跑已越过原失败点：agent识别两个独立路径，并对目标/基线执行trace_query；
+两条Trace里程碑核对完成，因索引事件上限正在按小窗口继续取证，最终报告尚未验收。
+证据：G:/codrax_test/outputs/version-summary-20261031/startup-multi.xml、
+startup-multi-contract.xml 和 startup-rerun.json。回退恢复运行包内
+previous-service-environment.json 后用 G:/codrax_test/start-service.py 重启。
+
+## 2026-10-31 总览总结范围修正
+
+以本节为准：仅能选择测试用例的版本级分析和 kind=fence-gap 的窗口 Fence 丢帧
+生成总览总结；普通单 Trace、普通目标/基线对比、启动不新增此总结。不再用
+analysis_mode=comparison 推断版本任务。业务入口冻结选中用例对应的报告范围，
+清除配置继承的旧范围；版本接入回执及既有版本元数据可标识版本任务。低强度在
+上述两类任务仅汇总一次，中/高沿用既有逐帧策略。启动报告原有 agent 调用不变。
+窗口入口复用已保存窗口结果与现有统计投影，在最终发布时使用同一受控 agent
+传输和去重检查点；仅 Python 编排/发布修改，无原生根因或统计决策迁移。
+
+范围及兼容回归66项通过；补充入口/恢复检查20项通过（含重复验证），窗口/普通
+报告HTTP检查3项通过，覆盖在线与下载。窗口检查运行了真实原生调用链，agent
+输出使用协议替身，真实窗口总结内容准确率未验收。扩展共享目录检查存在
+dataset_not_ready，在部署前运行包同样复现；未扩展本次修复范围。
+证据位于 G:/codrax_test/outputs/version-summary-20261031/ 的 scope-*.xml。
+已部署 version-summary-scope-20261031-r2，health正常；回退恢复该包内
+previous-service-environment.json 后使用 G:/codrax_test/start-service.py 重启。
+历史报告与检查点保留，不自动重新调用或改写。
+
+## 2026-10-31 版本总览一次 agent 总结
+
+低强度不调用逐帧 agent，只在最终版本总览生成一次总结；中、高强度沿用逐帧策略，
+另生成一次总览总结。复用启动报告的进程、容量、超时和取消实现，不新增进程管理机制。
+全部已完成的目标/基线记录以 JSONL 流式交接，仅使用已保存事实；数字统计和原始根因
+不改写。子批次不生成总结，最终父报告生成并保存自包含 HTML，在线/下载直接使用。
+输入、配置、agent 身份及报告哈希校验保证恢复去重；失败明确展示且保留原生结果。
+
+126项相关回归通过；补充在线/下载及总结检查7项通过。本机真实 agent 协议调用完成，
+输入为合成报告事实，不代表真实 Trace 准确率验收。扩展检查5项批量测试失败：4项
+长路径回执读取失败、1项版本任务为partial；部署前运行包的代表性对照同样失败，
+另一个批量等待失败也在旧运行包复现，未改动冻结输出或扩展修复范围。
+证据位于 G:/codrax_test/outputs/version-summary-20261031/，包括 regression-final.xml、
+online-final.xml、previous-pair.xml、previous-runtime-pipeline.xml 和 real-cli-smoke/evidence.json。
+本机已切换 version-summary-20261031，health正常，复用已配对原生库（核对534份原生
+源码及二进制哈希），无 C++/ABI 改动。回退恢复运行包内 previous-service-environment.json
+并用 G:/codrax_test/start-service.py 重启；保留历史报告、检查点及SQLite/WAL。
+
+## 2026-10-31 中强度仅调查未明确帧，低强度零调用
+
+按用户要求，中强度 trace 任务开启 codrax agent，仅将原生原因未明确的目标/基线
+有效帧全部提交；低强度关闭，高强度仍全部提交。Python 冻结强度，C++ 复用
+supported_root 和影响准入判定，medium 不再使用残差比例或抽样配额；旧任务快照
+不改写，第一根因和报告中的模型候选等级保持不变。
+
+复现并修复阻塞未明确帧接线的既有空证据比较升级冲突：浅层查询没有状态时长，
+深度升级失败原先会生成同一基线帧的第二条 finding，导致 merge_requested_scopes
+抛出冲突。现在保留浅层冻结记录，通过原有 attempt_receipts 记失败升级；不补造
+事实或提升结论。修复前的低强度缺调度对比样例在前一原生库上同样失败，修复后
+低中高完整流程均通过。
+
+原生构建复用 G 盘已验证工具链环境/缓存，最终命中81个对象并重编译1个对象。
+产物与证据位于 G:/codrax_test/outputs/intensity-agent-20261031/。三档实际原生及
+协议 CLI 检查9项通过；122项相关回归通过，覆盖混合明确/未明确帧、目标/基线、
+恢复去重、失败继续、HTTP准入/复用/调度、启动兼容及报告。此为合成协议验证，
+真实模型批量时延和准确率仍未验收。
+
+扩展应用选择模块19项通过、7项一致性断言失败，已用变更前原生库复现相同7项；
+未重新生成冻结基线或扩大本次修复范围。证据为 regression-final.xml 和
+requested-app-old-native.xml。本机运行包 intensity-agent-20261031-r2 已加载并
+通过health与实际登记agent三档配置校验。回退恢复包内 previous-service-environment.json
+后重启；Python与原生库配对回退，历史结果及SQLite/WAL保留。
+
+## 2026-10-31 高强度丢帧全部交给 codrax agent
+
+按用户确认，新丢帧任务选择 high 时，C++ 对已识别的目标/基线有效帧全部准入，
+不以残差、已有解释比例、深度抽样或比例预算排除；无有效线程/窗口仍记录失败
+原因。Python 只冻结强度、装配现有执行器并调用既有 ToolSession；原生第一根因
+和排序保持，agent 状态及候选解释进入帧卡片。低、中强度与启动策略保持现状，
+不改已有任务快照。新原生候选标记 all-frames-delegation-eligibility/1。
+
+配套原生库完成全量构建，输出 G:/codrax_test/outputs/high-frame-agent-20261031/。
+105 项相关回归通过，覆盖多帧 CLI、目标/基线、原生行为对照、失败继续、恢复
+去重、HTTP 准入/复用/调度、启动兼容和架构检查；报告候选及双侧根因 Node 检查
+通过。合成样例识别目标3帧、基线3帧，CLI 实际执行6次且身份唯一，恢复后未追加
+调用；该小样例流水线 elapsed_ms=1747.216，模型为协议 fixture，不代表真实模型
+时延、准确率或大批量容量。真实模型全帧批量验收尚未执行。
+
+本机部署 high-frame-agent-20261031 并重启，health 返回同名运行包，已登记 agent
+通过高强度和启动配置校验。回退恢复该包 previous-service-environment.json 后
+重启，原生库与 Python 必须配对。扩展检查发现既有
+test_shared_submission_cost.py::test_worker_reuses_completed_mapping_and_recovers_it
+在终态调用 reconcile_mapping 期望返回结果、实际返回 None；本次未修改该逻辑。
+
+## 2026-10-31 启动报告隐藏原始提问
+
+按用户要求，启动 agent 返回的 HTML/Markdown 在摘要提交前去除 transcript 首部
+“问题”到“回答”之间的输入段（含原始提示词、交接 JSON 和附件描述），保留回答
+原文。使用标准库 HTMLParser 定位标题和 srcdoc，不重写分析结论、脚本和样式；
+正文中的问题标题保持原样。旧发布报告在在线阅读和 HTML 下载时执行相同投影，
+不修改历史产物或摘要；request.json 仍供内部诊断使用。
+
+## 2026-10-31 修复启动 agent 报告在线阅读
+
+本机已完成启动任务的在线阅读复现 FileNotFoundError：通用 JSON 投影将 agent
+报告绝对路径缩成 report.html，旧在线入口随后重新渲染并读取这个失效路径。
+启动 agent 报告改为读取已受控并校验发布摘要的自包含 HTML，不依赖原 agent
+工作目录；CSP 仅补充 frame-src about: 以允许 srcdoc 内嵌报告，保留 sandbox、
+禁止同源权限及网络连接。旧启动与普通帧的在线投影保持原路径。
+
+相关回归 29 项通过，覆盖无原始报告文件时的在线阅读及发布文件篡改拒绝；
+部署 startup-online-20261031 并重启本机服务后，在 Chrome 实际点击已完成任务
+6f943002 的在线阅读，确认报告正文可见。无需重跑分析。回退恢复该运行包内的
+previous-service-environment.json 并重启服务；修复不修改历史报告或任务结果。
+
+## 2026-10-30 启动分析交接 codrax agent
+
+按用户要求，新启动任务只在本地识别边界和准备事实；C++ startup_range_handoff
+绕过根因查询/计算，直接返回识别范围、完整 observation、线程身份及前后各500ms
+上下文。SYS 复用已有导出，ftrace 复用原生时间戳解析流式筛选，Python 不另写
+时间解析或启动归因规则。startup_agent 只承担 agent 调用、恢复与报告发布编排，
+复用已有容量槽、运行监控、进程树、发布锁、输入准备和任务分批。
+
+启动结果改为 agent HTML/Markdown，前端隔离展示原始报告；未配置/执行失败不回退
+旧启动分析。保留旧报告渲染和既有原生兼容入口，普通丢帧路径不改分析策略。
+原生库从稳定的 G 盘源快照构建，避免把并行修改期间的混合源码当成已验证产物。
+配套原生库构建成功，产物在 G:/codrax_test/outputs/startup-agent-20261030/；本次
+原生修改与构建快照摘要一致。最终统一回归 99 项全部通过（含静态架构检查），
+覆盖 AOSP/Harmony、自动/显式窗口、目标/基线、SYS/ftrace 半开边界、输入冻结、
+报告恢复与篡改拒绝、取消/超时进程清理和普通帧回归。协议 fixture 不等于真实
+Trace 准确率。实际 F:/codrax/codrax.exe 已接收合成启动窗口和预分析信息，但此次
+120 秒验证限时内未生成最终报告，按超时失败并清理；没有延长生产超时或重试掩盖。
+真实模型完整报告、真实 Trace 准确率及现场部署均未验收。证据：complete.xml、
+real-cli-smoke/evidence.json；前期显式入口遗漏冻结校验已修复，失败日志保留。
+
 ## 2026-10-30 修复版本任务容量准入与 unit Trace 清理
 
 用户要求版本下载按 unit 分析后删除，并指出 5 GiB 配置是压缩包上限。旧实现把目录

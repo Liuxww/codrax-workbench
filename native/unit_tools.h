@@ -79,7 +79,8 @@ inline V prepare(const V& outcome){
     return O{{"schema","native-tool-admission-input/1"},{"unit_identity",receipt.at("unit_identity")},
         {"analysis_fingerprint",receipt.at("analysis_fingerprint")},{"parent_binding",binding},
         {"metrics",std::move(metrics)},{"eligible",std::move(ranked)},
-        {"codrax",O{{"enabled",codrax.at("enabled")},{"max_delegation_ratio",codrax.at("max_delegation_ratio")}}}};
+        {"codrax",O{{"enabled",codrax.at("enabled")},{"analysis_intensity",codrax.at("analysis_intensity")},
+            {"max_delegation_ratio",codrax.at("max_delegation_ratio")}}}};
 }
 inline V reserve(const V& prepared,V state){
     require(prepared.at("schema").text()=="native-tool-admission-input/1","invalid native tool admission input");
@@ -105,10 +106,12 @@ inline V reserve(const V& prepared,V state){
         require(std::isfinite(count)&&count>=0,"invalid tool population count");population+=count;
     }
     const auto& codrax=prepared.at("codrax");double ratio=.1;
+    const bool all_frames=codrax.at("analysis_intensity").text()=="high"||codrax.at("analysis_intensity").text()=="medium";
     if(!codrax.at("max_delegation_ratio").null())ratio=std::holds_alternative<double>(codrax.at("max_delegation_ratio").data)?std::get<double>(codrax.at("max_delegation_ratio").data):double(codrax.at("max_delegation_ratio").integer());
-    require(std::isfinite(ratio)&&ratio>=0&&ratio<=.3,"invalid native delegation ratio");
+    require(std::isfinite(ratio)&&ratio>=0&&ratio<=(all_frames?1.0:.3),"invalid native delegation ratio");
     require(std::isfinite(population)&&population<=9007199254740991.,"tool population exceeds exact numeric range");
-    I quota=replay?I(reserved.size()):std::max<I>(0,I(std::ceil(population*ratio))-state.at("admitted").integer());
+    I quota=replay?I(reserved.size()):all_frames?I(rows(prepared.at("eligible")).size()):
+        std::max<I>(0,I(std::ceil(population*ratio))-state.at("admitted").integer());
     A admitted_ids,indices;I admitted=0;
     if(yes(codrax.at("enabled")))for(const auto& candidate:rows(prepared.at("eligible"))){
         if(admitted>=quota)break;
