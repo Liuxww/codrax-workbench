@@ -2,9 +2,12 @@
 from contextlib import contextmanager
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
 import time
+import threading
+import traceback
 import uuid
 
 WRITE_LOCK_WAIT_SECONDS = 30
@@ -19,7 +22,8 @@ def is_write_admission_timeout(error):
 
 def _acquire_write(db, cancelled,wait_seconds=None):
     """Bound admission waits; the transaction body is never replayed."""
-    deadline = time.monotonic() + (WRITE_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds)
+    started=time.monotonic()
+    deadline = started + (WRITE_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds)
     for statement in ('PRAGMA journal_mode=WAL', 'BEGIN IMMEDIATE'):
         while True:
             if cancelled is not None and cancelled():
@@ -46,7 +50,12 @@ def _acquire_write(db, cancelled,wait_seconds=None):
                     # Preserve the original SQLite exception/code for storage
                     # and worker callers. Only HTTP composition translates it.
                     error._perfsage_write_admission_timeout = True
-                    LOG.warning('stage=service_write status=lock_timeout', exc_info=True)
+                    databases=db.execute('PRAGMA database_list').fetchall()
+                    path=next((row[2] for row in databases if row[1]=='main'),'<unknown>')
+                    LOG.warning('stage=service_write status=lock_timeout path=%s statement=%s '
+                                'wait_seconds=%.3f pid=%s thread=%s caller=%s',
+                                path,statement,time.monotonic()-started,os.getpid(),threading.get_ident(),
+                                traceback.extract_stack(limit=6)[:-1],exc_info=True)
                     raise
                 time.sleep(min(.02, max(0, deadline - time.monotonic())))
     db.execute('PRAGMA busy_timeout=10000')
@@ -203,9 +212,9 @@ class Store:
             raise
         finally:
             if write and started is not None and time.monotonic()-started>=1:
-                import traceback
-                LOG.warning('stage=service_write status=long_transaction elapsed_seconds=%.3f caller=%s',
-                            time.monotonic()-started,traceback.extract_stack(limit=4)[:-1])
+                LOG.warning('stage=service_write status=long_transaction path=%s elapsed_seconds=%.3f '
+                            'pid=%s thread=%s caller=%s',self.path,
+                            time.monotonic()-started,os.getpid(),threading.get_ident(),traceback.extract_stack(limit=4)[:-1])
             db.close()
 
     def project_dir(self,project_id):

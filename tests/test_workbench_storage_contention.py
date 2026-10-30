@@ -61,7 +61,7 @@ def test_cancel_during_publication_lock_wait_leaves_no_asset(environment):
         assert db.execute('SELECT reserved_bytes FROM input_capacity_projects WHERE project_id=?',('project',)).fetchone()[0]==0
 
 
-def test_writer_deadline_does_not_enter_body_and_remains_usable(environment, monkeypatch):
+def test_writer_deadline_does_not_enter_body_and_remains_usable(environment, monkeypatch,caplog):
     store, _ = environment
     monkeypatch.setattr(storage, 'WRITE_LOCK_WAIT_SECONDS', .2)
     def blocked():
@@ -74,6 +74,10 @@ def test_writer_deadline_does_not_enter_body_and_remains_usable(environment, mon
         with store.db(write=True):
             elapsed = pool.submit(blocked).result(timeout=3)
     assert .15 <= elapsed < 2
+    message=next(record.getMessage() for record in caplog.records if 'status=lock_timeout' in record.getMessage())
+    assert str(store.path) in message
+    assert 'statement=BEGIN IMMEDIATE' in message
+    assert 'pid=' in message and 'thread=' in message and 'caller=' in message
     with store.db(write=True) as db:
         db.execute("INSERT INTO settings VALUES('after-timeout','ok')")
 
