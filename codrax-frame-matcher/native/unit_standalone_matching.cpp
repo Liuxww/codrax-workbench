@@ -39,7 +39,8 @@ V result_document(A results,V matching,V diagnostics) {
     matching["baseline_frame_preference"]="longer";
     matching["thread_selection_policy"]=thread_policy;
     matching["target_time_policy"]="source_tid_frame_id_nearest_start_union_window/1";
-    matching["target_feature_policy"]="trace_frame_duration_trace_jank/1";
+    matching["target_feature_policy"]="trace_jank_or_actual_duration/2";
+    matching["matching_priority_policy"]="key_event_first_near_1s_then_longest/1";
     return O{{"schema","codrax-standalone-frame-matches/1"},{"rows",std::move(results)},
         {"frame_matching",std::move(matching)},{"source_diagnostics",std::move(diagnostics)}};
 }
@@ -50,6 +51,7 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
     if(str(config.at("jank_detection"),"mode")=="external")config["jank_detection"]["mode"]="frame_duration";
     V input=manifest;input["kind"]="trace";input["metrics"]=A{};
     input["baseline_frame_preference"]="longer";input["frame_thread_name_matching"]=true;
+    input["_frame_matching_all_targets"]=true;input["_event_priority_longest_fallback"]=true;
     const auto* rows=array(get(request,"target_janks"));
     if(!rows)throw std::invalid_argument("target_janks must be an array");
     A results;std::set<std::pair<std::string,I>> keys;
@@ -121,14 +123,14 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         std::map<std::string,std::vector<std::pair<I,I>>> ranges;
         for(const auto& operation:operation_bindings.operations)if(required_operations.count(operation.identity)&&operation.start_ns&&operation.end_ns) {
             const auto sid=str(identities.entries.at(operation.source_index).descriptor,"source_id");
-            ranges[sid].emplace_back(std::max<I>(0,*operation.start_ns-200000000),*operation.end_ns);
+            ranges[sid].emplace_back(std::max<I>(0,*operation.start_ns-1000000000),*operation.end_ns);
         }
         // Preserve the requested union even when the estimate extends outside
         // the operation. Baseline acquisition still uses operation windows.
         for(std::size_t i=0;i<rows->size();++i)if(!target_names[i].empty()) {
             const auto& window=results[i].at("target_window");
             ranges[str((*rows)[i],"source_id")].emplace_back(
-                std::max<I>(0,*int_at(window,"start_ns")-200000000),*int_at(window,"end_ns"));
+                std::max<I>(0,*int_at(window,"start_ns")-1000000000),*int_at(window,"end_ns"));
         }
         for(auto& source:ranges) {
             auto& values=source.second;std::sort(values.begin(),values.end());std::vector<std::pair<I,I>> merged;
@@ -205,13 +207,15 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         scopes[i]=plan.scopes.size();plan.scopes.push_back(std::move(scope));selected_frames.push_back(*located);
     }
     // Project only shared marker facts from the selected-thread flat stores.
-    const auto jank_features=trace_target_jank_features(sources,config.at("jank_detection"),control);
+    const auto jank_features=trace_frame_jank_features(sources,config.at("jank_detection"),control);
+    input["_trace_jank_duration_features"]=jank_features;
     std::map<std::tuple<std::string,I,I,I,I>,const V*> feature_index;
     for(const auto& feature:jank_features.items())feature_index.emplace(std::make_tuple(str(feature,"source_id"),
         *int_at(feature,"thread_id"),*int_at(feature,"frame_id"),*int_at(feature,"frame_start_ns"),*int_at(feature,"frame_end_ns")),&feature);
     for(std::size_t i=0;i<results.size();++i)if(scopes[i]) {
         const auto& frame=plan.frames->rows[selected_frames[*scopes[i]]];
-        V features=O{{"frame_duration_ns",frame.end_ns-frame.start_ns},{"jank_frames",V()}};
+        V features=O{{"frame_duration_ns",frame.end_ns-frame.start_ns},{"jank_frames",V()},
+            {"matching_duration_ns",frame.end_ns-frame.start_ns},{"duration_source","actual_frame"},{"is_jank",frame.detection_state==1}};
         const auto feature=feature_index.find({str((*rows)[i],"source_id"),frame.tid,frame.frame_identity,frame.start_ns,frame.end_ns});
         if(frame.frame_platform==1&&feature!=feature_index.end())
             for(const auto& field:*object(feature->second))if(field.first!="source_id")features[field.first]=field.second;
@@ -231,7 +235,15 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         for(const auto& ref:matches.references)if(!reference.empty()&&str(ref.identity,"observation_id")==reference) {
             const auto& source=sources.entries.at(ref.source_index).descriptor;
             result["baseline"]=O{{"trace_path",source.at("path")},{"frame_id",ref.identity.at("frame_identity")},
-                {"start_ns",ref.identity.at("start_ns")},{"end_ns",ref.identity.at("end_ns")}};break;
+                {"start_ns",ref.identity.at("start_ns")},{"end_ns",ref.identity.at("end_ns")}};
+            const auto start=*int_at(ref.identity,"start_ns"),end=*int_at(ref.identity,"end_ns");
+            V features=O{{"frame_duration_ns",end-start},{"jank_frames",V()},
+                {"matching_duration_ns",end-start},{"duration_source","actual_frame"},{"is_jank",ref.identity.at("is_anomalous")}};
+            const auto feature=feature_index.find({str(source,"source_id"),*int_at(ref.identity,"thread_id"),
+                *int_at(ref.identity,"frame_identity"),start,end});
+            if(str(ref.identity.at("scope"),"platform")=="aosp"&&feature!=feature_index.end())
+                for(const auto& field:*object(feature->second))if(field.first!="source_id")features[field.first]=field.second;
+            result["baseline_features"]=std::move(features);break;
         }
     }
     A acquisition;for(std::size_t s=0;s<sources.entries.size();++s) {

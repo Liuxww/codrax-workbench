@@ -70,8 +70,10 @@ def execute(request, library_path, cancelled=None):
             raise RuntimeError('native library lacks required input thread_id matching; rebuild the supplied native sources')
         if body.get('frame_matching', {}).get('target_time_policy') != 'source_tid_frame_id_nearest_start_union_window/1':
             raise RuntimeError('native library lacks estimated-time union matching; rebuild the supplied native sources')
-        if body.get('frame_matching', {}).get('target_feature_policy') != 'trace_frame_duration_trace_jank/1':
-            raise RuntimeError('native library lacks Trace jank feature projection; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('target_feature_policy') != 'trace_jank_or_actual_duration/2':
+            raise RuntimeError('native library lacks bilateral jank-count duration matching; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('matching_priority_policy') != 'key_event_first_near_1s_then_longest/1':
+            raise RuntimeError('native library lacks key-event priority and longest fallback; rebuild the supplied native sources')
         return body
     finally:
         if result.owner:

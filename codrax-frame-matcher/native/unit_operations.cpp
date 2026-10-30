@@ -331,9 +331,10 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     const bool has_operation=std::any_of(result.operations.begin(),result.operations.end(),[](const auto& operation) {
         return operation.status=="observed";
     });
-    const bool comparison=has_operation&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source) {
-        return first_string(source.descriptor,{"side","role"})=="baseline";
-    });
+    const bool comparison=has_operation&&(truthy(get(comparison_input,"_frame_matching_all_targets"))||
+        std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source) {
+            return first_string(source.descriptor,{"side","role"})=="baseline";
+        }));
     for(std::size_t i=0;i<frame_count;++i)
         if(comparison||plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
     const auto selected_frame_count=frame_order.size();

@@ -4548,21 +4548,21 @@ Value locate_probe_metrics(const SourceSet& catalogue,const Value& metrics,const
 }
 
 
-Value trace_target_jank_features(const SourceSet& sources,const Value& detection,const ControlView& control) {
+Value trace_frame_jank_features(const SourceSet& sources,const Value& detection,const ControlView& control) {
     const auto period=jank_period_ms(detection);Array output;std::set<std::tuple<std::size_t,I,I,I,I>> seen;
     I threshold=6;
     if(const auto* value=integer(detection.at("jank_frames_gt")))threshold=*value;
     if(const auto* value=integer(detection.at("radar_frames_gt")))threshold=*value;
     for(std::size_t source_index=0;source_index<sources.entries.size();++source_index) {
         const auto source=sources.acquire(source_index);
-        if(text(source.descriptor.at("side"))!="target"||!source.store)continue;
+        if(!source.store)continue;
         for(const auto& thread:source.store->function_threads()) {
             const auto tid=thread.first;
             if(excluded_jank_thread(*source.store,tid))continue;
             const auto& rows=source.store->function_rows(tid);
             for(const auto& marker:rows) {
                 check_cancelled(control);const auto count=aosp_jank_count(marker);
-                if(!count||*count<=threshold)continue;
+                if(!count)continue;
                 const auto selected=containing_frame(rows,marker);if(!selected)continue;
                 const auto& frame=rows[selected->index];const auto vsync=aosp_frame_vsync(frame.name);
                 if(!vsync)continue;
@@ -4571,6 +4571,7 @@ Value trace_target_jank_features(const SourceSet& sources,const Value& detection
                 output.emplace_back(Object{{"source_id",source.descriptor.at("source_id")},{"thread_id",tid},
                     {"frame_start_ns",frame.start},{"frame_end_ns",frame.end},{"frame_id",*vsync},{"jank_frames",*count},
                     {"jank_frame_period_ms",period},{"severity_window_ns",severity},
+                    {"matching_duration_ns",severity},{"duration_source","jank_frames"},{"is_jank",*count>threshold},
                     {"severity_start_ns",frame.end-severity},{"severity_end_ns",frame.end},
                     {"frame_association",selected->association}});
             }
