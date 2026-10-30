@@ -1,4 +1,4 @@
-"""Version Trace unit admission, file-only completion, cleanup and quota refund."""
+"""Version Trace file-only preparation, download, completion and cleanup."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,6 +7,7 @@ import hashlib
 import pytest
 
 from test_workbench_inputs import environment
+from test_workbench_version_paths import download_server
 from perfsage.workbench import version_trace_files as files
 from perfsage.workbench.contracts import WorkbenchError,LIMITS
 from perfsage.workbench.storage import encode
@@ -45,7 +46,7 @@ def test_43_downloads_and_reuse_never_open_database_after_admission(environment,
     store,_=environment;job,entries=setup(store,43)
     files.admit(store,job,entries)
     with store.db() as db:
-        assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0]==1
+        assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0]==0
         original=db.execute("SELECT request FROM datasets WHERE id='dataset'").fetchone()[0]
     def forbidden(*args,**kwargs):raise AssertionError('per-Trace database access')
     with monkeypatch.context() as patch:
@@ -61,13 +62,14 @@ def test_43_downloads_and_reuse_never_open_database_after_admission(environment,
         assert db.execute("SELECT request FROM datasets WHERE id='dataset'").fetchone()[0]==original
 
 
-def test_repeated_admission_does_not_double_charge(environment):
+def test_repeated_unit_directory_setup_never_reserves_space(environment):
     store,_=environment;job,entries=setup(store,2)
-    files.admit(store,job,entries)
-    files.acquire(store,entries[0],provider(),lambda:False)
-    files.admit(store,job,entries)
+    files.admit(store,job,entries,unit_id='same')
+    paths=[entry['unit_directory'] for entry in entries]
+    files.admit(store,job,entries,unit_id='same')
+    assert [entry['unit_directory'] for entry in entries]==paths
     with store.db() as db:
-        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==sum(e['item']['size'] for e in entries)
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
 
 
 def test_selected_trace_count_is_checked_before_admission(environment):
@@ -78,19 +80,16 @@ def test_selected_trace_count_is_checked_before_admission(environment):
         assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0]==0
 
 
-def test_task_exit_settles_unused_budget_and_does_not_refund_new_owner(environment):
-    store,_=environment;job,entries=setup(store,2)
-    allocations=files.admit(store,job,entries)
-    files.acquire(store,entries[0],provider(),lambda:False)
-    files.settle(store,allocations)
-    with store.db() as db:
-        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==entries[0]['item']['size']
-    files.admit(store,job,entries)
-    with store.db(write=True) as db:
-        db.execute('UPDATE input_capacity_reservations SET owner_pid=owner_pid+1')
-    files.settle(store,allocations)
-    with store.db() as db:
-        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==sum(e['item']['size'] for e in entries)
+def test_lifecycle_close_does_not_write_capacity_sql(environment,monkeypatch):
+    from threading import Event
+    from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
+    store,_=environment
+    owner=VersionSourceLifecycle.__new__(VersionSourceLifecycle)
+    owner.stop=Event();owner.pool=ThreadPoolExecutor(max_workers=1);owner.store=store
+    def forbidden(*a,**k):raise AssertionError('close accessed capacity SQL')
+    monkeypatch.setattr(store,'db',forbidden)
+    owner.close()
+    assert owner.stop.is_set()
 
 
 @pytest.mark.parametrize('failure',['short','cancel','disk'])
@@ -109,7 +108,7 @@ def test_failed_download_never_becomes_completed_file(environment,monkeypatch,fa
     assert list(directory.iterdir())==[]
 
 
-def test_explicit_release_removes_cache_and_refunds_directory_budget(environment):
+def test_explicit_release_removes_cache_without_new_space_reservations(environment):
     from perfsage.workbench.version_lifecycle import cleanup_finished
     store,_=environment;job,entries=setup(store)
     files.admit(store,job,entries)
@@ -170,7 +169,7 @@ def test_unknown_trace_size_is_not_charged_as_five_gib(environment,monkeypatch):
     for entry in entries:
         entry['item']['size']=0
         entry['item'].update(sha256=None,file_path='capture/'+entry['item']['id']+'.ftrace',path_prefix='capture/')
-        entry['request']['limits'].update(max_upload_bytes=5*1024**3,max_project_bytes=16)
+        entry['request']['limits'].update(max_upload_bytes=5*1024**3,max_project_bytes=1024**3)
     files.admit(store,job,entries,unit_id='unknown')
     with store.db() as db:
         assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
@@ -179,27 +178,95 @@ def test_unknown_trace_size_is_not_charged_as_five_gib(environment,monkeypatch):
         remote=SimpleNamespace(settings={})
         results=list(pool.map(lambda entry:files.acquire(store,entry,remote,lambda:False),entries))
     with store.db() as db:
-        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==sum(row['size'] for row in results)
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
     files.release(store,job,entries)
     assert not any(Path(row['storage_path']).exists() for row in results)
     with store.db() as db:
         assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
 
 
-def test_units_reuse_capacity_instead_of_reserving_whole_catalog(environment):
+def test_32_unknown_downloads_do_not_write_sql_after_unit_admission(environment,monkeypatch):
+    store,_=environment;job,entries=setup(store,32)
+    for entry in entries:
+        entry['item'].update(size=0,sha256=None)
+        entry['request']['limits']['max_project_bytes']=16*1024**3
+    files.admit(store,job,entries,unit_id='unknown-parallel')
+    monkeypatch.setattr('perfsage.workbench.version_transfer.transfer_into',
+        lambda provider,group,item,sink,cancelled:sink.write(b'trace'))
+    with monkeypatch.context() as patch:
+        def forbidden(*args,**kwargs):raise AssertionError('unknown Trace download wrote service SQL')
+        patch.setattr(store,'db',forbidden)
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            results=list(pool.map(lambda entry:files.acquire(store,entry,SimpleNamespace(settings={}),lambda:False),entries))
+    assert len(results)==32
+    with store.db() as db:
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
+    files.release(store,job,entries)
+
+
+def test_unit_setup_and_unknown_stream_ignore_disk_quota_without_sql(environment,monkeypatch):
+    store,_=environment;job,entries=setup(store)
+    entry=entries[0];entry['item'].update(size=0,sha256=None)
+    entry['request']['limits'].update(max_project_bytes=1,max_upload_bytes=1)
+    monkeypatch.setattr('perfsage.workbench.version_transfer.transfer_into',
+        lambda provider,group,item,sink,cancelled:sink.write(b'larger than the old disk allowance'))
+    with monkeypatch.context() as patch:
+        def forbidden(*a,**k):raise AssertionError('temporary version Trace accessed service SQL')
+        patch.setattr(store,'db',forbidden)
+        files.admit(store,job,entries,unit_id='no-space-accounting')
+        result=files.acquire(store,entry,SimpleNamespace(settings={}),lambda:False)
+    assert Path(result['storage_path']).read_bytes()==b'larger than the old disk allowance'
+    files.release(store,job,entries)
+
+
+def test_unknown_http_trace_completes_while_service_writer_is_held(environment,download_server):
+    store,_=environment;job,entries=setup(store)
+    entry=entries[0];entry['item'].update(size=0,sha256=None,file_path='capture/trace.ftrace')
+    entry['request']['limits'].update(max_project_bytes=1,max_upload_bytes=1)
+    state,url=download_server
+    remote=SimpleNamespace(settings=dict(download=dict(base_url=url),download_seconds=10))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store.db(write=True):
+            files.admit(store,job,entries,unit_id='http')
+            result=pool.submit(files.acquire,store,entry,remote,lambda:False).result(timeout=5)
+    assert result['size']>1 and Path(result['storage_path']).is_file()
+    assert state['calls']==['/files/capture/trace.ftrace']
+    files.release(store,job,entries)
+
+
+@pytest.mark.parametrize('known',[True,False])
+def test_32_units_concurrently_admit_download_and_release(environment,monkeypatch,known):
+    store,_=environment;job,entries=setup(store,32)
+    if not known:
+        for entry in entries:
+            entry['item'].update(size=0,sha256=None)
+            entry['request']['limits']['max_project_bytes']=16*1024**3
+    monkeypatch.setattr('perfsage.workbench.version_transfer.transfer_into',
+        lambda provider,group,item,sink,cancelled:sink.write(('trace-'+item['id']).encode()))
+    def run(entry):
+        files.admit(store,job,[entry],unit_id=entry['item']['id'])
+        result=files.acquire(store,entry,SimpleNamespace(settings={}),lambda:False)
+        assert Path(result['storage_path']).read_bytes()==('trace-'+entry['item']['id']).encode()
+        files.release(store,job,[entry])
+        assert not Path(result['storage_path']).exists()
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        list(pool.map(run,entries))
+    with store.db() as db:
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
+        assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0]==0
+
+
+def test_unit_directory_setup_ignores_old_disk_quota(environment):
     store,_=environment;job,entries=setup(store,2)
-    for entry in entries:entry['request']['limits']['max_project_bytes']=10
-    assert sum(entry['item']['size'] for entry in entries)>10
-    files.admit(store,job,entries[:1],unit_id='first')
-    first=files.acquire(store,entries[0],provider(),lambda:False)
-    with pytest.raises(WorkbenchError,match='capacity_exceeded'):
-        files.admit(store,job,entries[1:],unit_id='second')
-    files.release(store,job,entries[:1])
-    assert not Path(first['storage_path']).exists()
-    files.admit(store,job,entries[1:],unit_id='second')
-    second=files.acquire(store,entries[1],provider(),lambda:False)
-    files.release(store,job,entries[1:])
-    assert not Path(second['storage_path']).exists()
+    for entry in entries:entry['request']['limits']['max_project_bytes']=1
+    for index,entry in enumerate(entries):
+        files.admit(store,job,[entry],unit_id=str(index))
+        result=files.acquire(store,entry,provider(),lambda:False)
+        assert result['size']>1
+        files.release(store,job,[entry])
+        assert not Path(result['storage_path']).exists()
+    with store.db() as db:
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
 
 
 def test_version_trace_does_not_inherit_archive_upload_ceiling(environment):
@@ -213,7 +280,7 @@ def test_version_trace_does_not_inherit_archive_upload_ceiling(environment):
     assert not Path(result['storage_path']).exists()
 
 
-def test_failed_unlink_keeps_quota_until_retry(environment,monkeypatch):
+def test_failed_unlink_preserves_inputs_until_retry(environment,monkeypatch):
     store,_=environment;job,entries=setup(store)
     files.admit(store,job,entries,unit_id='first')
     result=files.acquire(store,entries[0],provider(),lambda:False)
@@ -226,7 +293,7 @@ def test_failed_unlink_keeps_quota_until_retry(environment,monkeypatch):
         with pytest.raises(PermissionError,match='busy Trace'):files.release(store,job,entries)
     assert Path(result['storage_path']).exists()
     with store.db() as db:
-        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==result['size']
+        assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
     files.release(store,job,entries)
     with store.db() as db:
         assert db.execute('SELECT reserved_bytes FROM input_capacity_projects').fetchone()[0]==0
@@ -256,8 +323,7 @@ def test_lifecycle_plan_does_not_reserve_unknown_catalog_at_upload_ceiling(envir
     job['projection']=encode(dict(allocated_workers=1,input_limits=dict(limits,max_project_bytes=current_limit)))
     owner=VersionSourceLifecycle(store,job,dict(configuration=load_configuration(),dataset_ids=['dataset']),lambda:False,lambda *a,**k:None)
     try:
-        assert len(owner.sources)==2 and owner.residency_limit==current_limit
-        assert not owner.file_allocations
+        assert len(owner.sources)==2 and owner.residency_limit is None
         assert all(entry['request']['limits']['max_project_bytes']==current_limit for entry in owner.objects.values())
         with store.db() as db:
             assert db.execute('SELECT COUNT(*) FROM input_capacity_reservations').fetchone()[0]==0

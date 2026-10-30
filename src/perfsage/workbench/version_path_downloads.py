@@ -104,7 +104,8 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
             if declared is not None:
                 if not declared.isdigit():raise WorkbenchError('version_content_changed',409)
                 declared=int(declared)
-                if declared>getattr(sink,'max_bytes',sink.limits['max_upload_bytes']):
+                limit=getattr(sink,'max_bytes',sink.limits['max_upload_bytes'])
+                if limit is not None and declared>limit:
                     raise WorkbenchError('capacity_exceeded' if hasattr(sink,'max_bytes') else 'upload_too_large',507)
                 if expected_size and declared!=expected_size:raise WorkbenchError('version_content_changed',409)
                 if declared and hasattr(sink,'reserve'):sink.reserve(declared)

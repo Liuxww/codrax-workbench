@@ -1,5 +1,5 @@
 """Narrow, process-local acquisition port; plans contain metadata, never Trace bytes."""
-from typing import Protocol
+from typing import Optional,Protocol
 
 
 class SourceCapacityError(ValueError):
@@ -8,7 +8,7 @@ class SourceCapacityError(ValueError):
 
 
 class BatchSourceLifecycle(Protocol):
-    residency_limit: int
+    residency_limit: Optional[int]
     def validate(self, sources): ...
     def acquire(self, sources, check):
         """Return every source in input order, including explicit per-source failures.

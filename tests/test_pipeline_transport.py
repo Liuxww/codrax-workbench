@@ -159,6 +159,23 @@ def test_prefetch_bytes_remain_reserved_until_ordered_release():
             assert [result for _,result in completed]==[0,1,2]
 
 
+def test_prefetch_without_byte_budget_bounds_units_until_ordered_retirement():
+    planned=jobs(9);filled=Event();started=[]
+    def acquire(sources,check):
+        started.append(sources[0]['source_id'])
+        if len(started)==4:filled.set()
+        return sources
+    with SourcePrefetch(planned,2,None,acquire,lambda:None,lambda job:True) as prefetch:
+        assert filled.wait(5)
+        with prefetch.guard:
+            assert len(prefetch.futures)==4
+            assert not prefetch.ready(planned[4])
+        prefetch.release(planned[0])
+        with prefetch.guard:
+            assert prefetch.guard.wait_for(lambda:id(planned[4]) in prefetch.futures,timeout=5)
+            assert len(prefetch.futures)==4
+
+
 def test_prefetch_skips_completed_units_and_propagates_acquisition_failure():
     planned=jobs(2);started=[]
     def acquire(sources,check):started.append(sources[0]['source_id']);raise RuntimeError('acquisition')
@@ -255,6 +272,8 @@ def test_real_native_prefetch_matches_original_acquisition_and_resume_skips_down
     config['jank_detection']['mode']='frame_duration'
     monkeypatch.setattr(VersionSourceLifecycle,'_plan',lambda self:None)
     monkeypatch.setattr(VersionSourceLifecycle,'validate',lambda *args:None)
+    monkeypatch.setattr(VersionSourceLifecycle,'_admit_batch',lambda *args:None)
+    monkeypatch.setattr(VersionSourceLifecycle,'release',lambda *args:None)
     calls=[];traces={}
     # Hold verified staging files constant across both executions; fresh copies
     # intentionally have different OS identities. Cleanup is covered separately.
@@ -295,7 +314,8 @@ def test_real_native_prefetch_matches_original_acquisition_and_resume_skips_down
         original=[_load_outcome(ref) for ref in run(OriginalAcquisition(),False)]
         prefetched=run(owner,False)
         actual=[_load_outcome(ref) for ref in prefetched]
-        assert actual==original
+        from test_native_source_residency import business_result
+        assert [business_result(value) for value in actual]==[business_result(value) for value in original]
         assert sorted(calls)==['0','0','1','1']
         assert all(ref['reusable'] for ref in prefetched)
         assert run(owner,True)==prefetched

@@ -208,6 +208,7 @@ def lifecycle(pool,error):
     owner.pool=pool;owner.lock=Lock();owner.done=0;owner.objects={'bad':{},'good':{}};owner.prefetcher=None
     owner.progress=lambda *args,**kwargs:None
     owner.validate=lambda sources:object()
+    owner._admit_batch=lambda sources:None
     owner._cancelled=lambda:False
     def acquire(row,provider,check):
         check()

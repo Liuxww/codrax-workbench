@@ -29,13 +29,11 @@ class VersionSourceLifecycle:
         self.cases=selected_cases(request)
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         self.prefetcher=None
-        self.file_allocations=[]
-        self.admitted_units=set()
         allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
         self.download_workers=max(1,int(allocation))
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
         self.objects={};self.sources=[]
-        self.residency_limit=0
+        self.residency_limit=None
         try:
             self._plan()
             import logging
@@ -46,15 +44,6 @@ class VersionSourceLifecycle:
 
     def close(self):
         self.stop.set();self.pool.shutdown(wait=True)
-        if getattr(self,'file_allocations',None):
-            import sqlite3
-            from .storage import is_write_admission_timeout
-            try:version_trace_files.settle(self.store,self.file_allocations)
-            except sqlite3.OperationalError as error:
-                if not is_write_admission_timeout(error):raise
-                import logging
-                logging.getLogger(__name__).warning('stage=version_files status=settlement_deferred job=%s',self.job['id'])
-            self.file_allocations=[]
 
     def _cancelled(self):
         return (self.stop.is_set() or self.cancelled() or
@@ -85,7 +74,6 @@ class VersionSourceLifecycle:
     def _plan(self):
         from .dataset_roles import apply_role
         from .worker import frozen_inputs
-        from .local_input_inventory import project_asset_sizes
         with self.store.db() as db:
             datasets=[]
             legacy={}
@@ -103,13 +91,6 @@ class VersionSourceLifecycle:
                     for object_key,asset_id in prior.items():
                         if asset_id in assets:legacy[key].setdefault(object_key,assets[asset_id])
             current_limits=json.loads(self.job['projection'] or '{}').get('input_limits',{})
-            limits=[current_limits.get('max_project_bytes',json.loads(row['request']).get('limits',{}).get('max_project_bytes',2*1024**3)) for row in datasets]
-            owned={row['id'] for row in datasets if json.loads(row['request']).get('version_groups')}
-            occupied=sum(project_asset_sizes(db,self.job['project_id'],exclude_trace_datasets=owned).values())
-        self.residency_limit=min(limits)-occupied
-        if self.residency_limit<=0:
-            raise WorkbenchError('capacity_exceeded',507,message=
-                f'项目输入配额不足：数据集保存上限 {min(limits)} 字节，其他输入占用 {occupied} 字节；此值不是磁盘剩余空间。')
         for data in datasets:
             frozen=json.loads(data['request'])
             frozen['limits']=dict(frozen.get('limits',{}),**current_limits)
@@ -169,11 +150,7 @@ class VersionSourceLifecycle:
         entries=[self.objects[row['acquisition_ref']] for row in sources if row.get('acquisition_ref')]
         if not entries:return
         unit_id=stable_id('version-unit-inputs',[row['source_id'] for row in sources])
-        with self.lock:
-            if unit_id in self.admitted_units:return
-            allocations=version_trace_files.admit(self.store,self.job,entries,unit_id=unit_id)
-            self.file_allocations.extend(allocations)
-            self.admitted_units.add(unit_id)
+        version_trace_files.admit(self.store,self.job,entries,unit_id=unit_id)
 
     def validate(self,sources):
         with self.store.db() as db:

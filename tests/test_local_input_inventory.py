@@ -44,7 +44,7 @@ def test_missing_file_releases_all_aliases_but_keeps_history_and_blocks_reuse(en
     assert reconcile_local_inputs(store,project_id='project')==0
 
 
-def test_shared_references_and_duplicate_local_paths_do_not_inflate_version_budget(environment):
+def test_version_plan_does_not_census_other_local_inputs(environment):
     store,external=environment;result,path=uploaded(store)
     clone_asset(store,result)
     clone_asset(store,result,dataset='shared',root_id='root',size=2*1024**4,path=external/'remote.sys')
@@ -60,16 +60,16 @@ def test_shared_references_and_duplicate_local_paths_do_not_inflate_version_budg
     lifecycle=VersionSourceLifecycle(store,dict(id='job-own',project_id='project',projection='{}'),
         dict(dataset_ids=['version'],configuration=dict(workers=1)),lambda:False,lambda *args,**kwargs:None)
     try:
-        assert lifecycle.residency_limit==100-len(b'synthetic')
+        assert lifecycle.residency_limit is None
         assert len(lifecycle.sources)==1
     finally:lifecycle.close()
     with store.db() as db:
-        assert project_asset_sizes(db,'project')=={str(path):len(b'synthetic')}
-        assert db.execute("SELECT available FROM assets WHERE dataset_id='manually-removed'").fetchone()[0]==0
+        assert project_asset_sizes(db,'project')=={str(path):len(b'synthetic'),str(path.parent/'removed.ftrace'):1024**4}
+        assert db.execute("SELECT available FROM assets WHERE dataset_id='manually-removed'").fetchone()[0]==1
     assert not (external/'remote.sys').exists()
 
 
-def test_actual_retained_local_input_still_enforces_project_quota(environment):
+def test_empty_version_is_reported_without_project_quota_gate(environment):
     store,_=environment;uploaded(store)
     with store.db(write=True) as db:
         db.execute("INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES('version','project','user','registered',?,0)",
@@ -77,8 +77,7 @@ def test_actual_retained_local_input_still_enforces_project_quota(environment):
     with pytest.raises(WorkbenchError) as error:
         VersionSourceLifecycle(store,dict(id='own',project_id='project',projection='{}'),
             dict(dataset_ids=['version'],configuration=dict(workers=1)),lambda:False,lambda *a,**kw:None)
-    assert error.value.code=='capacity_exceeded'
-    assert '9' in error.value.message and '8' in error.value.message
+    assert error.value.code=='test_case_unavailable'
 
 
 def test_inaccessible_or_external_paths_are_not_marked_missing(environment,monkeypatch):

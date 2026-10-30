@@ -8757,3 +8757,20 @@ diagnostic attempt_receipts 保存，不与浅层正式收据冲突；成功深�
 G:/codrax_test/outputs/receipt-identity-fix-20261030 与 G:/codrax_test/tmp/receipt-identity-*，
 不提交真实 Trace；服务默认原生库未切换。部署须加载新编译库并重启 worker；
 回退保留原库及对应源码，不将新内核伪装成旧检查点身份。
+
+## 2026-10-30 demo 版本 Trace 删除空间记账
+
+按用户明确要求，磁盘空间由使用者监控。删除 UnitCapacity、unit 容量预留、
+下载扩容、退款和退出结算；规划不再扫描其他输入占用。版本临时 Trace 的 header/body
+下载、完成改名与受控删除均不写容量账本；普通上传、辅助文件和旧 assets 兼容路径不改。
+不改变根因、解析预算、缓存版本或 C++。Python 仍复用现有线程池与 SourcePrefetch，
+不按磁盘字节准入时最多保留 2×workers 个待消费 unit，防止预下载整个版本。
+
+修改前已复现：未知大小版本下载在 TraceFileSink.write -> UnitCapacity.reserve 进入
+SQL writer。修改后验证 32 路未知下载无 SQL、实际 HTTP 在服务 writer 持锁时完成、
+双版本连续两轮期间禁止 SQL 写入、队列有界、取消/短响应/磁盘错误和清理失败保留。
+现有 G 盘原生库执行及预取恢复对照通过；复用已有 business_result 排除查询秒表及
+既有运行来源字段，未重生成冻结基线。合成与本机原生验证不等于 Linux 现场验收。
+
+部署仅更新本次 Python 包并重启服务，无需重建原生库；回退恢复先前 Python 包。
+保留历史数据库及恢复文件，不手工删除 WAL 或清空历史预留记录。

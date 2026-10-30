@@ -1,4 +1,4 @@
-"""Byte-bounded raw acquisition, independent of native compute admission.
+"""Bounded raw acquisition, independent of native compute admission.
 
 Only source descriptors are retained here. Matching populations and parsed
 facts remain owned by the original native analysis units.
@@ -14,6 +14,7 @@ LOG=logging.getLogger('perfsage.vnext')
 class SourcePrefetch:
     def __init__(self,jobs,workers,byte_capacity,acquire,check,needed):
         self.jobs=jobs;self.capacity=byte_capacity;self.acquire=acquire
+        self.max_pending=2*max(1,workers)
         self.check=check;self.needed=needed;self.stop=Event();self.guard=Condition()
         self.pool=ThreadPoolExecutor(max_workers=max(1,workers),thread_name_prefix='source-prefetch')
         self.futures={};self.by_source={};self.weights={};self.resident=0;self.error=None
@@ -31,14 +32,18 @@ class SourcePrefetch:
                 if not self.needed(job):continue
                 sources=job['batch']['sources'];weight=resident_batch_bytes(sources,self.capacity)
                 with self.guard:
-                    if self.resident+weight>self.capacity:
-                        LOG.warning('stage=source_prefetch status=waiting reason=resident_storage unit=%s resident_bytes=%d required_bytes=%d limit_bytes=%d',
+                    def full():
+                        return (len(self.futures)>=self.max_pending if self.capacity is None else
+                                self.resident+weight>self.capacity)
+                    if full():
+                        LOG.warning('stage=source_prefetch status=waiting reason=%s unit=%s resident_bytes=%d required_bytes=%d limit_bytes=%s',
+                            'unit_slots' if self.capacity is None else 'resident_storage',
                             job.get('request',{}).get('unit_identity'),self.resident,weight,self.capacity)
-                    while self.resident+weight>self.capacity and not self.stop.is_set():
+                    while full() and not self.stop.is_set():
                         self.guard.wait(.1);self.check()
                     if self.stop.is_set():return
                     self.check();self.resident+=weight
-                    LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d limit_bytes=%d',
+                    LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d limit_bytes=%s',
                         job.get('request',{}).get('unit_identity'),len(sources),self.resident,self.capacity)
                     future=self.pool.submit(self.acquire,sources,self._check)
                     self.futures[id(job)]=future;self.weights[id(job)]=weight

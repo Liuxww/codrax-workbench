@@ -1,29 +1,27 @@
 # codrax 接口契约与验收 V1
 
-## 2026-10-30 版本 Trace 按 unit 驻留与清理
+## 2026-10-30 版本 Trace 按 unit 下载与清理（demo 简化）
 
-本节替代下文 2026-10-21 对版本分析原始 Trace 的长期留存约定。版本目录、操作与
-inode 辅助数据继续保留；版本分析下载的临时 Trace 在 unit 成功且检查点可靠提交后
-删除，删除成功才归还输入额度。失败、取消或尚未可靠提交的 unit 保留恢复输入。
-既有 source_batches 把共享来源合并到同一个 unit，不另建跨 unit 引用计数系统。
+用户明确自行监控磁盘空间。版本分析的临时 Trace 不做空间预留、项目字节配额、
+下载扩容、退款或退出结算；删除 UnitCapacity，不再写 input_capacity 账本。
+已知大小只用于内容完整性验证，未知大小不按上传上限或 250 MiB 建立容量预留。
+此约定替代此前对版本临时 Trace 的容量管理设计；普通上传及辅助文件接入保持原约定。
 
-规划阶段只保存来源元数据，不按整个版本预留容量。下载前按 job/unit 隔离目录
-准入并复用 input_capacity 的事务账本；已知大小使用目录字节数，未知大小起始为零，
-从 HTTP Content-Length 或实际写入按既有 GROWTH_BYTES 增长并在配额边界退到精确值。
-上传/压缩包 max_upload_bytes 不作为 Trace 大小估值或版本 Trace 的下载上限。
-版本临时输入受 unit 驻留预算、项目实际占用与磁盘写入错误约束。
+规划只保存来源元数据，不扫描其他项目输入占用。residency_limit=None 表示版本
+临时 Trace 不按磁盘字节准入；既有 SourcePrefetch 用标准库线程池和 Condition，
+最多保留 2×workers 个待消费 unit，完成后按原顺序 retire 补位，不能一次预下载整个版本。
+计算和下载线程仍服从既有 worker 配额，内存保护不变。
 
-unit 调度的驻留字节估算对每条带 acquisition_ref 的 Trace 使用已知 size_bytes；
-大小为 0、null 或缺失时，每条按 250 MiB（262144000 字节）累加，不占满整个
-byte_capacity。估算总量仍受驻留预算限制，实际下载沿用上述容量账本；估算不写回
-来源大小或实际占用。此为 Python 运行准入策略调整，原生 ABI 和分析规则不变。
+下载前只准备 job/unit 独占目录，不获取服务数据库写锁。TraceFileSink 的 header/body
+写入、摘要校验、fsync 和原子改名均不访问容量账本；HTTP Content-Length 不触发
+容量预留，不套用上传/项目空间上限。取消、短响应、声明大小/摘要不符和磁盘错误
+继续按原失败协议处理，失败文件不发布。分析解析预算与根因规则不变。
 
-Scheduler 在每次分析启动的 projection.input_limits 中冻结当前 max_project_bytes、
-max_upload_bytes、max_files；旧数据集的大小快照只作为旧直接调用者的兼容默认值。
-已知大小下载及完成发布仍不逐文件写服务 SQL；unit 准入、未知大小额度增长和
-unit 删除后退款使用既有短事务。删除复用 PublicationGate 和 remove_owned，拒绝
-过期 attempt、取消及越界路径，不能删除外部原件或其他 unit 的输入。目录在同一
-job 恢复时保持稳定，允许复用失败 unit 已下载且完整验证的文件，避免重复下载。
+临时 Trace 在 unit 成功且结果可靠提交后删除，失败/取消保留恢复需要的输入；
+版本登记、操作与 inode 辅助数据继续保留。删除复用现有 PublicationGate 和
+remove_owned，读取并校验当前 attempt、取消状态和受控路径，不退款、不写容量账本。
+旧已登记 assets 的可用性更新沿用原兼容路径，不自动清空历史数据库或预留记录。
+现有 source_batches 继续保证共享来源只属于一个 unit，不另建引用计数和调度系统。
 
 ## 2026-10-30 帧按开始时间归属操作（有意业务变化）
 
