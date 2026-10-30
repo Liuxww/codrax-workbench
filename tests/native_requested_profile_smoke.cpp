@@ -115,6 +115,43 @@ int main() {
         REQUIRE(stable_shallow.findings.items()[0].at("scope_identity").at("ordinal").integer()==1);
         REQUIRE(stable_shallow.findings.items()[0].at("scope_identity").json()==
             stable_deep.findings.items()[0].at("scope_identity").json());
+        // A mechanism first seen on an associated thread carries that child's
+        // scope, while the successful promotion authorizes its parent finding.
+        auto joined_scope=stable_shallow.findings.items()[0].at("scope_identity");
+        joined_scope["thread_id"]=I(11);joined_scope["start_ns"]=I(50000000);
+        Value joined_receipt=O{{"scope",joined_scope},{"id","joined-only"},
+            {"mechanism","synchronous_wait"},{"signature_key",Value()},
+            {"observation_id","stable-control"},{"status","not_applicable"},
+            {"budget",O{{"phase","shallow"}}}};
+        auto before_joined=stable_shallow;
+        before_joined.explanation_receipts.push(joined_receipt);
+        auto after_joined=stable_deep;
+        joined_receipt["budget"]["phase"]="deep";
+        after_joined.explanation_receipts.push(joined_receipt);
+        auto merged_joined=before_joined;
+        merge_investigation(merged_joined,after_joined,{stable});
+        REQUIRE(merged_joined.findings.items()[0].at("analysis_depth").text()=="deep");
+        I joined_count=0;
+        for(const auto& receipt:merged_joined.explanation_receipts.items())
+            if(receipt.at("id").text()=="joined-only") {
+                ++joined_count;REQUIRE(receipt.json()==joined_receipt.json());
+            }
+        REQUIRE(joined_count==1);
+        // A sibling parent's receipt is not authorized by the above promotion,
+        // even if it was accidentally stamped with the same observation label.
+        auto sibling_before=before_joined,sibling_after=after_joined;
+        sibling_before.explanation_receipts.items().back()["scope"]["ordinal"]=I(999);
+        sibling_after.explanation_receipts.items().back()["scope"]["ordinal"]=I(999);
+        bool rejected_sibling=false;
+        try {merge_investigation(sibling_before,sibling_after,{stable});}
+        catch(const std::runtime_error& error) {
+            rejected_sibling=std::string(error.what()).find("conflicting incremental explanation receipts identity")!=std::string::npos;
+        }
+        REQUIRE(rejected_sibling);
+        bool rejected_unauthorized=false;
+        try {auto unauthorized=before_joined;merge_investigation(unauthorized,after_joined,{});}
+        catch(const std::runtime_error&) {rejected_unauthorized=true;}
+        REQUIRE(rejected_unauthorized);
         auto prior_shallow=stable;prior_shallow.profile="shallow";
         EvidenceSet failed_upgrade_evidence;
         failed_upgrade_evidence.additional={{unrelated,nullptr},{prior_shallow,measured},{stable,nullptr}};
@@ -206,14 +243,37 @@ int main() {
         const auto failed=investigate_requested_scopes(sources,roots,unavailable_evidence,
             initial,*query,policy,unavailable_budget,{promotion},control);
         REQUIRE(failed.findings.items().empty());
-        REQUIRE(!failed.explanation_receipts.items().empty());
-        for(const auto& receipt:failed.explanation_receipts.items()) {
+        // Failed deep work must remain an attempt. These mechanism identities
+        // already have shallow receipts; publishing not_checked under the same
+        // key makes the production incremental merger reject the whole unit.
+        REQUIRE(failed.explanation_receipts.items().empty());
+        const auto& failed_attempt=failed.diagnostics.at("items").items().front();
+        REQUIRE(!failed_attempt.at("attempt_receipts").items().empty());
+        for(const auto& receipt:failed_attempt.at("attempt_receipts").items()) {
             REQUIRE(receipt.at("status").text()=="not_checked");
             REQUIRE(receipt.at("scope").json()==original_identity.json());
+            REQUIRE(receipt.at("observation_id").text()=="root-1");
+            REQUIRE(receipt.at("request_identity").json()==promotion.identity.json());
         }
         REQUIRE(failed.diagnostics.at("items").items().front().at("root_promotion")
             .at("status").text()=="attempted_unassessed");
         REQUIRE(std::get<O>(failed.continuation.at("dependency_queries").data).empty());
+        auto preserved=first;
+        merge_investigation(preserved,failed,{promotion});
+        REQUIRE(preserved.findings.json()==first.findings.json());
+        REQUIRE(preserved.explanation_receipts.json()==first.explanation_receipts.json());
+        auto partial_measurement=std::make_shared<ScopeEvidence>(*measured);
+        partial_measurement->metadata["coverage"]["complete"]=false;
+        partial_measurement->metadata["coverage"]["known_ns"]=I(50000000);
+        partial_measurement->metadata["coverage"]["unknown_ns"]=I(50000000);
+        auto partial_evidence=root_evidence;
+        partial_evidence.additional.push_back({promotion,partial_measurement});
+        Value partial_budget=Value::object();
+        const auto partial=investigate_requested_scopes(sources,roots,partial_evidence,
+            initial,*query,policy,partial_budget,{promotion},control);
+        REQUIRE(partial.findings.items().empty());
+        REQUIRE(partial.explanation_receipts.items().empty());
+        REQUIRE(!partial.diagnostics.at("items").items().front().at("attempt_receipts").items().empty());
         // The population planner does not own startup/explicit-window work.
         // Empty representative membership must not revoke that entry's deep
         // authorization simply because the same result contains a plan.

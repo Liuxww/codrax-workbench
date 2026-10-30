@@ -4248,7 +4248,6 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                     receipt["observation_id"]=observation_id;receipt["side"]=side;
                     receipt["metric_kind"]=metric_kind;receipt["purpose"]=purpose;
                     receipt["request_identity"]=request.identity;
-                    if(root_promotion)receipts.push_back(std::move(receipt));
                 }
                 Value attempt=Object{{"status","insufficient"},{"reason",reason},
                     {"observation_id",observation_id},{"request_identity",request.identity},
@@ -4258,7 +4257,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                         {"original_scope_identity",identity}}}};
                 // Failed deeper checks are separate attempts, not replacements
                 // for the shallow scope's existing positive mechanism receipts.
-                if(!root_promotion)attempt["attempt_receipts"]=std::move(unassessed_receipts);
+                attempt["attempt_receipts"]=std::move(unassessed_receipts);
                 diagnostics.push_back(std::move(attempt));
                 return;
             }

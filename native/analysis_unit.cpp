@@ -185,6 +185,7 @@ std::vector<ScopeRequest> materialize_requests(const std::vector<ScopeRequest>& 
         evidence.additional.push_back({request,std::move(result)});added.push_back(request);}
     return added;
 }
+} // namespace
 void merge_investigation(InvestigationResults& current,InvestigationResults incoming,
         const std::vector<ScopeRequest>& authorized_requests){
     // A deep request can replace its own earlier shallow measurement, never an
@@ -194,6 +195,16 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
     auto& existing_findings=std::get<Array>(current.findings.data);
     std::set<std::string> promoted_observations;
     std::set<std::string> promoted_scopes;
+    // Joined-thread receipts retain their parent's ordinal/source/observation,
+    // but have their own thread and interval. They belong to the SAME authorized
+    // promotion; their complete receipt key must still match before replacing.
+    const auto owner_key=[](const Value& scope){
+        const auto canonical=canonical_scope_identity(scope);
+        return Value(Object{{"ordinal",canonical.at("ordinal")},
+            {"source_index",canonical.at("source_index")},
+            {"observation",canonical.at("observation")}}).json();
+    };
+    std::set<std::string> promoted_receipt_owners;
     for(auto cursor=additions.begin();cursor!=additions.end();) {
         const auto& promotion=cursor->at("root_promotion");
         const bool root_promotion=std::holds_alternative<Object>(promotion.data)&&
@@ -223,6 +234,7 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
             throw std::runtime_error("incremental root promotion does not match an authorized shallow scope");
         promoted_observations.insert(cursor->at("observation_id").json());
         promoted_scopes.insert(canonical_scope_identity(cursor->at("scope_identity")).json());
+        promoted_receipt_owners.insert(owner_key(cursor->at("scope_identity")));
         *original=std::move(*cursor);cursor=additions.erase(cursor);
     }
     const auto append=[](Value& destination,Value& source,const char* name){
@@ -246,7 +258,12 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
         for(auto& row:rows){
             const auto key=key_for(row);const auto found=existing.find(key);
             if(found!=existing.end()){
-                if(target[found->second].json()!=row.json())throw std::runtime_error(std::string("conflicting incremental ")+name+" identity");
+                if(target[found->second].json()!=row.json()){
+                    const auto& previous=target[found->second];
+                    throw std::runtime_error(std::string("conflicting incremental ")+name+" identity: observation="+
+                        row.at("observation_id").text()+", id="+row.at("id").text()+
+                        ", previous_status="+previous.at("status").text()+", incoming_status="+row.at("status").text());
+                }
                 continue;
             }
             existing.emplace(key,target.size());target.push_back(std::move(row));
@@ -271,7 +288,8 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
     auto& incoming_receipts=std::get<Array>(incoming.explanation_receipts.data);
     auto& existing_receipts=std::get<Array>(current.explanation_receipts.data);
     for(auto cursor=incoming_receipts.begin();cursor!=incoming_receipts.end();) {
-        if(!promoted_scopes.count(canonical_scope_identity(cursor->at("scope")).json())){++cursor;continue;}
+        if(!promoted_scopes.count(canonical_scope_identity(cursor->at("scope")).json())&&
+           !promoted_receipt_owners.count(owner_key(cursor->at("scope")))){++cursor;continue;}
         const auto identity=receipt_key(*cursor);
         const auto old=std::find_if(existing_receipts.begin(),existing_receipts.end(),
             [&](const auto& row){return receipt_key(row)==identity;});
@@ -351,6 +369,7 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
         inserted.first->second.push(std::move(incoming.diagnostics));
     }
 }
+namespace {
 void require_trace_fields(const Value& result){
     for(const auto* key:{"schema","status","sources","metrics","findings","decisions","optimizations",
             "groups","formal_groups","scope_views","coverage","hypothesis_validation","impact_attribution",

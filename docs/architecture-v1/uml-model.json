@@ -546,6 +546,7 @@
         "plan_fragment_catalogues(verified refs, global budget): BoundedDiskMADPlan",
         "project_source_summary(compact inventories): ActualCapabilitiesAndApplications; unknown counts remain unknown",
         "promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt",
+        "merge_investigation(current, incoming, authorized requests): successful promotion replaces exact-key main/joined receipts with same parent ordinal/source/observation; failed checks stay in diagnostic attempt_receipts; unrelated conflicts rejected",
         "record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round",
         "source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots",
         "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication",

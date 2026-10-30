@@ -8679,3 +8679,23 @@ importer.scan 增加可选 verified_sha256 摘要映射，沿用共用格式选�
 ## 2026-10-30 单次任务文件执行与持锁范围简化
 
 版本 Trace 使用完整文件原子发布，取消逐份资产与完成回执写入；任务准入和退出集中处理目录容量，兼容读取旧登记。后台共享清理在任务空闲时执行，文件证明移出目录数据库写锁，调度控制锁不包围慢操作，历史标记统计在任务末尾集中提交。结果构建在发布锁外，最终登记仍校验所有者和取消状态。独立执行锁零等待，正常执行所需心跳保留；不扩展恢复，不声明旧源码等价。无 C++、原生 ABI、schema 或分析规则变化。接口、行为变化及部署回退见 [实施记录](task-file-execution-simplification-20261030.md)。
+
+## 2026-10-30 增量解释收据身份冲突
+
+修复现有 C++ 调查与编排的两个边界：失败根观测深化的 not_checked 收据仅作为
+diagnostic attempt_receipts 保存，不与浅层正式收据冲突；成功深化同时更新关联线程的
+同键收据，要求父范围 ordinal/source_index/完整 observation 一致，并继续校验收据的
+完整 scope/mechanism/id/signature_key。未授权和无关父范围的冲突继续拒绝。
+内部 merge_investigation 窄接口由生产入口与原生回归共用，没有 Python 规则副本。
+最终严格原生构建成功，31 组同生产对象 smoke 全部通过；新增行为覆盖关联线程成功
+替换、无关父范围与未授权拒绝、失败深化保留原结果、缺失与部分调度覆盖。UML JSON
+及本次 diff 检查通过。
+
+修复前原生失败深化回归实际失败；447 MB 本地文本以独立 target/baseline 身份进入
+生产 C ABI，复现 baseline_frame_reference 的 synchronous_wait 收据冲突，前后状态
+均为 not_applicable。相同样本及配置使用修复后生产对象完整成功，33 findings，
+含 Python 返回耗时 266.24 秒。该同内容自比较只验证执行回归，不代表不同版本匹配
+准确率、4000 份容量或现场验收。构建、缓存、复现脚本及日志位于
+G:/codrax_test/outputs/receipt-identity-fix-20261030 与 G:/codrax_test/tmp/receipt-identity-*，
+不提交真实 Trace；服务默认原生库未切换。部署须加载新编译库并重启 worker；
+回退保留原库及对应源码，不将新内核伪装成旧检查点身份。

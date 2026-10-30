@@ -6,6 +6,10 @@
 // header is the narrow module entry included by the production unit composer.
 
 namespace perfsage::unit {
+// Compose newly investigated work; only an authorized successful promotion may
+// replace existing findings and their exact-key main/joined-thread receipts.
+void merge_investigation(InvestigationResults&,InvestigationResults,
+    const std::vector<ScopeRequest>& authorized_requests);
 // Measurement-only view of the existing joint-frame responsibility planner.
 // Retains column owners; no root investigation or population admission occurs.
 struct ComparisonFrameWork {
