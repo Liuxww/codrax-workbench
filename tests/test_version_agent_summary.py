@@ -37,6 +37,9 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
     result['sources']=[dict(source_id='s',side='target',status='observed'),
         dict(source_id='missing',side='baseline',status='failed',analysis_skipped=True,error='fixture missing source')]
     result['status']='partial'
+    # Real overviews can contain thousands of issue/operation rows. They stay
+    # in the file, while the request must still carry usable header statistics.
+    result['overview']['issue_list']=[dict(detail='FILE_ONLY_FACT'*1000)]*100
     def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
         calls.append(packet)
         args=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
@@ -46,10 +49,17 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
         assert str(directory/'report.html') in args[args.index('--request')+1]
         assert str(directory/'report.md') in args[args.index('--request')+1]
         assert packet['evidence_path'] in args[args.index('--request')+1]
+        prompt=args[args.index('--request')+1]
+        bootstrap=json.loads(prompt.rsplit('\n',1)[1])
+        assert bootstrap['analysis_kind']=='version' and bootstrap['analysis_status']=='partial'
+        assert bootstrap['version_comparison']==dict(target_frame_count=2000,baseline_frame_count=2000)
+        assert 'FILE_ONLY_FACT' not in prompt and len(prompt)<6000
+        assert '只打印字节数' in prompt and '继续调用读取工具' in prompt
         assert packet['input_record_count']==4001 and packet['input_bytes']==Path(packet['evidence_path']).stat().st_size
         with Path(packet['evidence_path']).open(encoding='utf-8') as stream:records=[json.loads(line) for line in stream]
         assert len(records)==4001 and records[-1]['observation_id']=='frame-3999'
         assert records[0]['sources'][1]['status']=='failed' and records[0]['analysis_status']=='partial'
+        assert records[0]['overview']['issue_list']==result['overview']['issue_list']
         assert {row['side'] for row in records[1:]}=={'target','baseline'}
         html=directory/'report.html';markdown=directory/'report.md'
         html.write_text('<h1>总结</h1>',encoding='utf-8');markdown.write_text('总结',encoding='utf-8')
@@ -108,6 +118,10 @@ def test_fence_summary_runs_once_on_actual_native_window_path(tmp_path,monkeypat
         calls.append(packet)
         records=[json.loads(line) for line in Path(packet['evidence_path']).read_text('utf-8').splitlines()]
         assert records[0]['analysis_kind']=='fence-gap'
+        prompt=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
+        bootstrap=json.loads(prompt[prompt.index('--request')+1].rsplit('\n',1)[1])
+        assert bootstrap['analysis_kind']=='fence-gap'
+        assert bootstrap['version_comparison']['target_frame_count']==records[0]['overview']['version_comparison']['target_frame_count']
         assert records[1]['record_kind']=='window'
         html=directory/'report.html';md=directory/'report.md'
         html.write_text('<h1>FENCE_SUMMARY_RESULT</h1>',encoding='utf-8');md.write_text('fence summary',encoding='utf-8')

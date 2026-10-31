@@ -12,7 +12,15 @@ from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
 
-SCHEMA='version-jank-summary/3'
+SCHEMA='version-jank-summary/4'
+
+
+def _header_context(header):
+    """Expose fixed summary fields without putting unbounded report lists in argv."""
+    comparison=(header.get('overview') or {}).get('version_comparison') or {}
+    return dict({key:header[key] for key in ('analysis_kind','analysis_status','input_coverage')},
+        version_comparison={key:comparison[key] for key in ('target_frame_count','baseline_frame_count',
+            'frame_count_delta','frame_count_delta_ratio','count_comparison_available') if key in comparison})
 
 
 def _arguments(endpoint,packet,html_path,md_path,request_path):
@@ -24,6 +32,10 @@ def _arguments(endpoint,packet,html_path,md_path,request_path):
         '每个主要判断引用observation_id/source_id及原始时间窗；模型候选与已确认根因必须区分。'
         '缺失/失败/不可用输入不等于正常；部分覆盖不能称为完整版本结论。'
         '必须使用文件工具或标准库流式脚本逐行遍历到EOF，不一次性加载全部原文，核对实际字节数、记录数和SHA-256。'
+        '读取分两步：先读取首行header，将analysis_kind、overview、覆盖和失败信息作为工具结果输出到当前上下文；'
+        '再分块读取后续事实，将用于结论的目标/基线记录原文（含标识、时间窗和结论）输出到当前上下文。'
+        '脚本只打印字节数、记录数、哈希或校验通过，不代表模型已看到事实内容；'
+        '若工具结果只有校验值，必须继续调用读取工具输出header及相关事实，不能直接结束为“上下文未提供文本载荷”。'
         '工具显示头尾预览时，应继续读取中间记录；预览省略不等于源文件丢失，不得仅凭预览宣布数据丢失。'
         '较大文件可按已有标识分块检索并组织结论，不必将所有原文塞进单次上下文。'
         '遍历和校验仅用于输入完整性，不重新计算业务统计。区分程序遍历全部记录与实际逐条核查；'
@@ -34,6 +46,9 @@ def _arguments(endpoint,packet,html_path,md_path,request_path):
         '完整事实文件路径（直接读取，不是日志附件预览）：\n'+packet['evidence_path']+'\n'
         '完整性元数据：字节数=%d；记录数=%d（包含首行header）；SHA-256=%s。'%(
             packet['input_bytes'],packet['input_record_count'],packet['input_sha256']))
+    if packet.get('header_context'):
+        prompt+='\n以下是首行header的关键字段原值，仅作读取起点，不替代完整文件；未列出的字段不表示缺失：\n'+json.dumps(
+            packet['header_context'],ensure_ascii=False,allow_nan=False)
     values=dict(request_prompt=prompt,request_json=str(request_path),output_json=str(request_path.with_name('unused.json')),
         trace_path=packet['evidence_path'],observation_id=packet['run_id'],thread_id='',start_us=0,end_us=0)
     flags=('--request','--root-causes-out','--htrace','--atrace','--report-md','--report-html','--log','--log-text','--htrace-text','--atrace-text','--mode')
@@ -135,7 +150,7 @@ def add_summary(context,result,*,cancelled=lambda:False):
             from .phase_progress import PhaseProgress
             packet=dict(schema=SCHEMA,analysis_task='fence_window_summary' if fence else 'version_jank_summary',run_id=manifest['run_id'],
                 evidence_path=str(evidence),input_sha256=digest(evidence),input_coverage=coverage,
-                input_bytes=evidence.stat().st_size,input_record_count=input_record_count)
+                input_bytes=evidence.stat().st_size,input_record_count=input_record_count,header_context=_header_context(header))
             started=perf_counter()
             try:
                 with PhaseProgress('version_agent_summary',heartbeat_seconds=None,run_id=manifest['run_id']):
