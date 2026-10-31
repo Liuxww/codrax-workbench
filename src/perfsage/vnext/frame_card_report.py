@@ -229,6 +229,12 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     baseline_statistics_complete=False,
                     baseline_analyzed=any(row.get('side')=='baseline' and row.get('status')=='observed' for row in sources),
                     frame_count_delta=None,frame_count_delta_ratio=None)
+            if has_baseline:
+                from .operation_count_projection import operation_comparison
+                data['overview']['operation_comparison']=operation_comparison(
+                    by_id.values(),target,baseline,complete=not excluded and
+                    all(state in ('succeeded','completed','pass') for state in states) and
+                    not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
             status='succeeded' if references and all(state in ('succeeded','completed','pass') for state in states) and not excluded else 'partial' if references else 'failed'
             return dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status=status,
                 run_id=manifest['run_id'],analysis_fingerprint=fingerprint,sources=sources,
@@ -247,6 +253,12 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     frames=SavedFrameCards(reader,projection)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
+    if data['report_layout'].get('has_baseline') and 'operation_comparison' not in data['overview']:
+        from .operation_count_projection import operation_comparison
+        totals=data['overview']['version_comparison']
+        data['overview']=dict(data['overview'],operation_comparison=operation_comparison(
+            reader.iter_findings(),totals['target_frame_count'],totals['baseline_frame_count'],
+            complete=meta.get('status')=='succeeded' and totals.get('count_comparison_available',True)))
     if projection:
         data=projection(data)
         meta=projection(meta)

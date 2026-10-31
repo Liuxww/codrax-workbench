@@ -8963,3 +8963,17 @@ Version the analysis fingerprint; keep fallback references out of confirmed nume
 ## 2026-10-31 Original Trace viewer paths
 
 Reused task link mappings and frozen version catalogs to prefer trace_path/file_path over download proxy URLs, including read-time recovery for old reports. 82 relevant link, catalog, report and architecture regressions passed. This verifies synthetic source projection; private viewer and Linux field access remain unverified. Refresh online reports or download HTML again after deployment. Rollback uses the previous paired runtime. No C++ change or additional download.
+
+## 2026-10-31 总览操作数量差异表
+
+按已确认模板，在问题/应用分布下加入应用、用例、操作、目标/基线数量及差值表，每页5项。
+复用保存观察和现有C++ perfsage_project_counts完成去重整数投影，无C++源码/ABI/构建变更，
+无新增Trace读取或agent调用。仅基线存在的操作保留；数量不完整时差值null，不以缺失充0。
+旧frame-card报告可从保存观察补充同一投影。根因和原总览计数不变；未重写冻结输出。
+
+相关59项回归通过，包含实际原生计数/批量检查点/恢复、旧报告、架构及报告路径；
+Node分页/边界/转义检查通过，并用本地现有61384e4运行库完成12操作交互预览投影。
+批量CAS回执读取另有sqlite3.OperationalError（unable to open database file）：
+用HEAD原始compose函数单独复现同一错误，4个参数用例从最终相关集合中单独排除并记录，
+未修改回执/SQLite实现。4000条合成观察数量投影通过；不代表真实版本统计现场验收。
+本地使用已配对运行包部署，回退切换前一环境；没有真实Trace/私有配置提交。

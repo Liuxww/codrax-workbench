@@ -7224,3 +7224,9 @@ comparisons retain their previous policy. Analysis fingerprint becomes
 ## 2026-10-31 Original version Trace viewer locators
 
 Report links prefer frozen trace_path, then file_path, then download URL; no local cache path inference. Target, baseline and planned inputs share this policy. ZIP members without separate locators retain download URLs. Old report mappings recover original paths at read time when the frozen catalog and current download configuration match; no network requests, reanalysis or published artifact mutation. Existing prefix concatenation/encoding behavior remains. Viewer must accept original path parameters. No C++ or analysis policy changes.
+
+
+## 2026-10-31 总览操作丢帧数量对比
+
+overview.operation_comparison.rows按应用/用例/操作名归并全部已保存jank观察，包含仅基线存在的操作。复用既有C++ perfsage_project_counts按side/source/observation去重，输出目标、基线及有符号差值；Python仅装配、命名和展示排序，不做统计回退，不从匹配帧数量或问题TOP列表推算。
+完整性同时核对既有总览普查数量与输入状态；不完整时差值为null，显示已分析数量提示。内核不可用时显示统计不可用。总览按差值降序、同差值按名称稳定排列，每页5项；不改变原有总数/根因/统计口径。旧frame-card报告缺此投影时读取已保存观察，复用同一原生投影，不读取Trace或重跑agent。单侧/启动/Fence报告不展示此表。

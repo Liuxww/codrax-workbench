@@ -42,12 +42,19 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
         actual=[row['frame_card'] for row in result['findings']]
         assert actual==expected
         assert result['frame_page_overview']['target_frame_count']==len(expected)
+        operation=result['overview']['operation_comparison']
+        assert operation['status']=='available' and operation['rows']
+        assert {r['test_scene_name'] for r in operation['rows']}=={'first','second'}
         from perfsage.vnext.result_store import write_result
         from perfsage.vnext.frame_card_report import render_chunks
         write_result(tmp_path/'analysis.json',result)
         html=''.join(render_chunks(tmp_path/'analysis.json'))
         assert 'const REPORT_DATA =' in html
         assert actual[0]['frame_key'] in html
+        assert 'id="operationComparisonRows"' in html
+        legacy=dict(result,overview={k:v for k,v in result['overview'].items() if k!='operation_comparison'})
+        write_result(tmp_path/'legacy.json',legacy)
+        assert 'id="operationComparisonRows"' in ''.join(render_chunks(tmp_path/'legacy.json'))
     finally:result['findings'].close()
 
 

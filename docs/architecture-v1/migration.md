@@ -3620,3 +3620,8 @@ Evidence: G:/codrax_test/outputs/cleanup-frame-matching-sync-20261030/ (build re
 release-tests.xml, before/release controlled and invariant JSON). Linux runtime and real-Trace
 matching acceptance remain unperformed. Deployment requires the normal cleanup native rebuild
 and worker restart; this change does not deploy or replace the running service library.
+
+
+## 2026-10-31 操作数量对比展示
+
+确认模板后接入既有原生整数统计及保存观察，新增operation_count_projection.py窄展示装配，复用perfsage_project_counts，无新ABI/C++算法或Python统计副本。恢复、原总数、取证、预算和分析缓存不变；新增总览字段属于本次业务展示变化，冻结基线不重写。旧报告可从已保存frame-card观察补充投影。模板替换示意数据，分页每页5项。
