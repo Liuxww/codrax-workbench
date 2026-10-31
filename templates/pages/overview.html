@@ -67,10 +67,19 @@
     {% if operation_comparison.status | default('unavailable') == 'available' %}
     {% if not operation_comparison.count_comparison_available %}<p class="muted">操作明细或输入覆盖不完整，差值仅表示当前已分析数量之差，不代表完整版本变化。</p>{% endif %}
     <div class="table-wrap"><table class="data-table">
-      <thead><tr><th>应用</th><th>测试用例</th><th>操作</th><th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th><th style="min-width:360px">codrax agent 劣化对比结论</th></tr></thead>
+        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th><th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th><th>codrax agent 分析</th></tr></thead>
       <tbody id="operationComparisonRows"></tbody>
     </table></div>
     <div id="operationComparisonPager" class="core-issue-pager" aria-label="操作对比分页"></div>
+      <dialog id="operationAnalysisDialog" class="operation-analysis-dialog" aria-labelledby="operationAnalysisTitle">
+        <div class="operation-analysis-window">
+          <div class="operation-analysis-header">
+            <h2 id="operationAnalysisTitle">操作差异分析</h2>
+            <button id="operationAnalysisClose" type="button" class="pager-btn" aria-label="关闭操作分析">关闭</button>
+          </div>
+          <iframe id="operationAnalysisAnswer" title="操作差异分析回答" sandbox="allow-scripts"></iframe>
+        </div>
+      </dialog>
     {% else %}<p class="muted">暂无可用的操作数量统计。</p>{% endif %}
   </section>
   {% endif %}

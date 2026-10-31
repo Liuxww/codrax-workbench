@@ -1,4 +1,5 @@
 """Shared configured-agent report transport; no analysis decisions."""
+import logging
 import subprocess
 import time
 
@@ -6,6 +7,8 @@ from perfsage.report_recovery import atomic_json,atomic_text
 from perfsage.startup_report_projection import without_request_html,without_request_markdown
 from .execution_control import check_cancelled
 from .importer import digest
+
+LOG=logging.getLogger(__name__)
 
 
 def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name):
@@ -19,9 +22,18 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
     args=argument_builder(endpoint,packet,html_path,md_path,request_path)
     def check():check_cancelled(cancelled);return False
     check();failure=None;tree=None
+    started=time.monotonic()
+    identity=dict(run_id=packet.get('run_id'),task=packet.get('analysis_task') or task_name,
+        operation_id=(packet.get('operation') or {}).get('operation_id'),endpoint=endpoint['id'],
+        executable=endpoint['path'],timeout_seconds=timeout,log_path=str(directory/'agent.log'))
+    def log(status,**details):
+        fields=dict(identity,status=status,pid=tree.pid if tree is not None else None,
+            elapsed_s=round(time.monotonic()-started,3),**details)
+        LOG.warning('stage=codrax_report %s',' '.join('%s=%r'%(key,value) for key,value in fields.items()))
     with endpoint_slot(endpoint,ENDPOINT_CONCURRENCY,check):
         try:
             tree=ProcessTree([endpoint['path']]+args,log_path=directory/'agent.log',cwd=directory)
+            log('started')
             tree.process.stdin.close()
             with running(directory,endpoint,tree.pid):
                 deadline=time.monotonic()+timeout
@@ -41,9 +53,14 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                 text=path.read_text(encoding='utf-8-sig');cleaned=project(text)
                 if cleaned!=text:atomic_text(path,cleaned)
             check()
-            return dict(html_path=str(html_path),markdown_path=str(md_path),
+            report=dict(html_path=str(html_path),markdown_path=str(md_path),
                 html_sha256=digest(html_path),markdown_sha256=digest(md_path),endpoint_id=endpoint['id'])
-        except BaseException as exc:failure=exc;raise
+            log('report_ready',exit_code=tree.process.returncode)
+            return report
+        except BaseException as exc:
+            failure=exc
+            log('failed',error_type=type(exc).__name__,error=str(exc))
+            raise
         finally:
             if tree is not None:
                 try:

@@ -57,17 +57,35 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     rows.sort((a,b)=>(b.frame_count_delta??-Infinity)-(a.frame_count_delta??-Infinity)||a.baseline_count-b.baseline_count);
     const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
     let page=1;
+    const dialog=document.getElementById('operationAnalysisDialog');
+    const answer=document.getElementById('operationAnalysisAnswer');
+    const title=document.getElementById('operationAnalysisTitle');
+    const close=document.getElementById('operationAnalysisClose');
+    if(dialog&&answer&&title&&close){
+      body.addEventListener('click',event=>{
+        const button=event.target.closest('[data-operation-analysis]');
+        if(!button)return;
+        const row=rows[Number(button.dataset.operationAnalysis)];
+        if(row?.agent_analysis?.status!=='succeeded')return;
+        title.textContent=`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`;
+        answer.srcdoc=row.agent_analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(row.agent_analysis.conclusion)}</p>`;
+        dialog.showModal();
+      });
+      close.addEventListener('click',()=>dialog.close());
+      dialog.addEventListener('close',()=>answer.removeAttribute('srcdoc'));
+      dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+    }
     function render(){
-      body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map(row=>{
+      body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map((row,index)=>{
         const delta=row.frame_count_delta;
         const label=delta==null?'—':delta>0?'+'+delta:String(delta);
         const color=delta==null||delta===0?'diff-neutral':delta>0?'diff-positive':'';
         const style=delta!=null&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
         const analysis=agent?.status==='succeeded'
-          ? `<strong>劣化 TOP${esc(agent.rank)} · ${esc(agent.title)}</strong><div class="muted">${esc(agent.conclusion)}</div>`
+          ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`
           : `<span class="muted">${agent?'分析未生成':'—'}</span>`;
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td style="min-width:360px;max-width:520px;white-space:normal;line-height:1.65">${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td>${analysis}</td></tr>`;
       }).join('')||'<tr><td colspan="7">暂无操作记录</td></tr>';
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});

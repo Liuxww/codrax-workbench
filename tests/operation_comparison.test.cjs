@@ -4,12 +4,14 @@ const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  con
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
 function fixture(rows,available=true){
- const body={innerHTML:''},buttons={};
+ const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
+ const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
+ const answer={srcdoc:'',removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
  const pager={innerHTML:'',querySelector(selector){return {addEventListener(event,fn){buttons[selector]=fn;}}}};
  const context={ov:{operation_comparison:{rows,count_comparison_available:available}},
-   document:{getElementById(id){return id==='operationComparisonRows'?body:id==='operationComparisonPager'?pager:null;}}};
+   document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+functionCode+'initOperationComparison();',context);
- return {body,pager,click(action){buttons['[data-operation-page="'+action+'"]']();}};
+ return {body,pager,dialog,answer,title,close,open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
 const f=fixture(rows);
@@ -26,9 +28,19 @@ const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.bo
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
 const analyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',rank:1,title:'<title>',conclusion:'<script>evil()</script>'}},{...rows[1],agent_analysis:{status:'failed',rank:2,error:'/srv/private/report.html'}}]);
-assert(analyzed.body.innerHTML.includes('劣化 TOP1'));
-assert(analyzed.body.innerHTML.includes('&lt;script&gt;evil()&lt;/script&gt;')&&!analyzed.body.innerHTML.includes('<script>'));
+assert(analyzed.body.innerHTML.includes('查看分析'));
+assert(!analyzed.body.innerHTML.includes('evil()')&&!analyzed.body.innerHTML.includes('&lt;title&gt;'));
 assert(analyzed.body.innerHTML.includes('分析未生成')&&!analyzed.body.innerHTML.includes('/srv/private'));
+assert(!analyzed.dialog.open&&!analyzed.answer.srcdoc);
+analyzed.open(0);
+assert(analyzed.dialog.open&&analyzed.answer.srcdoc.includes('&lt;script&gt;evil()&lt;/script&gt;'));
+assert.equal(analyzed.title.textContent,'App · Case · <img src=x>');
+analyzed.close.click();assert(!analyzed.dialog.open&&!analyzed.answer.srcdoc);
+const detailedRows=rows.map((row,i)=>({...row,agent_analysis:{status:'succeeded',html:`<h1>回答${i}</h1><p>${'完整回答'.repeat(600)}</p>`}}));
+const detailed=fixture(detailedRows);detailed.click('next');
+assert(detailed.body.innerHTML.includes('data-operation-analysis="5"'));
+detailed.open(5);assert.equal(detailed.answer.srcdoc,detailedRows[5].agent_analysis.html);
+assert(detailed.answer.srcdoc.length>1600&&!detailed.body.innerHTML.includes('完整回答'));
 
 const mixed=[
  {atom_scene_operation:'tie-high',frame_count_delta:3,baseline_count:9},

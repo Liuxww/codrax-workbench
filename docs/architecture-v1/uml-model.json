@@ -2330,7 +2330,7 @@
         "add_summary(context, result, cancelled): only case-selectable version or kind=fence-gap tasks; ordinary comparison/single Trace/startup excluded; no Trace IO or native root/statistic changes",
         "stream all saved target/baseline frame records and existing overview to JSONL; explicit file path + bytes/records/SHA256; /4 fixed header context in request; checksum-only output requires further header/fact content reads; code mode + CLI final-answer reports, no --log/--htrace preview",
         "checkpoint by input/config/agent identity; reuse success/failure per generation, reject changed reports; cancellation propagates",
-        "overview plus up to five independent operation calls; ThreadPoolExecutor and configured executable round-robin; independent operation /1 checkpoints, overview /4 checkpoint",
+        "overview plus up to five independent operation calls; ThreadPoolExecutor and configured executable round-robin; operation /2 checkpoints share full-file reading instructions with overview /4; no answer character rejection; answer-only HTML opens in a right-side native dialog sandbox, table has a view button only",
         "case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML"
       ],
       "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/run_publication.py; src/perfsage/vnext/mode_execution.py; src/perfsage/vnext/window_report.py; src/perfsage/workbench/worker.py; templates/pages/overview.html"

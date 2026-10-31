@@ -53,6 +53,11 @@ def transport(monkeypatch,*,failure=None,barrier=None):
                 assert all(row['operation']==operation for row in records[1:])
                 args=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
                 assert args[args.index('--mode')+1]=='code' and '--htrace' not in args
+                prompt=args[args.index('--request')+1]
+                assert version_summary.FACT_READING_INSTRUCTIONS in prompt
+                assert 'header.operation' in prompt and '不要求版本总结的analysis_kind' in prompt
+                assert '120汉字' not in prompt and '不设字符数要求' in prompt
+                assert packet['input_sha256'] in prompt and packet['evidence_path'] in prompt
             html=directory/'report.html';markdown=directory/'report.md'
             html.write_text('<h1>回答</h1><p>'+(operation or 'Overall')+' saved-evidence comparison.</p>','utf-8')
             markdown.write_text('Saved evidence comparison.','utf-8')
@@ -79,6 +84,17 @@ def test_each_summary_is_an_independent_call_with_replay(tmp_path,monkeypatch,de
     assert result['overview']==original
     assert ops.add_summaries(context,output)['overview']==output['overview']
     assert len(calls)==expected+1
+
+
+def test_operation_and_version_calls_receive_thirty_minute_timeout(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[3,2]);context.manifest['config']['codrax']['timeout_seconds']=1800
+    calls,_=transport(monkeypatch);invoke=ops.invoke_report;timeouts=[]
+    def capture(endpoint,directory,packet,timeout,*args,**kwargs):
+        timeouts.append(timeout)
+        return invoke(endpoint,directory,packet,timeout,*args,**kwargs)
+    monkeypatch.setattr(ops,'invoke_report',capture);monkeypatch.setattr(version_summary,'invoke_report',capture)
+    ops.add_summaries(context,result)
+    assert len(calls)==3 and timeouts==[1800]*3
 
 
 def test_multiple_executables_receive_different_calls_concurrently(tmp_path,monkeypatch):
@@ -120,3 +136,27 @@ def test_tampered_saved_operation_is_rejected_without_extra_call(tmp_path,monkey
     replay=ops.add_summaries(context,output)
     assert replay['overview']['operation_comparison']['rows'][0]['agent_analysis']['status']=='failed'
     assert len(calls)==2
+
+
+@pytest.mark.parametrize('length',[1601,8000])
+def test_full_operation_answer_keeps_long_text_and_omits_question(tmp_path,length):
+    path=tmp_path/'report.html';answer='证'*length
+    path.write_text('<html><body><h1>问题</h1><p>PRIVATE_REQUEST</p><h1>回答</h1><p>'+answer+
+        '</p><h2>逐帧证据</h2><p>TAIL_EVIDENCE</p></body></html>',encoding='utf-8')
+    analysis=ops._analysis(dict(html_path=str(path)),tmp_path/'invocation')
+    assert analysis['status']=='succeeded' and analysis['conclusion']==answer
+    assert answer in analysis['html'] and 'TAIL_EVIDENCE' in analysis['html']
+    assert 'PRIVATE_REQUEST' not in analysis['html'] and '<h1>问题</h1>' not in analysis['html']
+
+
+def test_reading_fix_does_not_reuse_prior_operation_checkpoint(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[3]);calls,_=transport(monkeypatch)
+    current=ops.SCHEMA
+    monkeypatch.setattr(ops,'SCHEMA','operation-agent-summary/1')
+    ops.add_summaries(context,result)
+    monkeypatch.setattr(ops,'SCHEMA',current)
+    output=ops.add_summaries(context,result)
+    assert len(calls)==3  # Same version summary; new operation generation.
+    analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
+    assert analysis['status']=='succeeded' and 'saved-evidence comparison' in analysis['html']
+    assert len(list((context.run/'operation-summaries').rglob('completed.json')))==2

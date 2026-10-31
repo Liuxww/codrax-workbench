@@ -1200,3 +1200,11 @@ button,input,select{font:inherit}
 [data-root-distribution-kind="operation"] .data-table th:nth-child(3),[data-root-distribution-kind="operation"] .data-table td:nth-child(3){width:45%;min-width:240px;overflow-wrap:anywhere}
 .lens-tables>.system-details{margin:0;padding:0;border:0}
 .system-details>summary{padding:10px 14px 14px}
+
+/* Native dialog supplies modal focus and Escape handling for the answer drawer. */
+.operation-analysis-dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(960px,94vw);max-width:none;height:100vh;height:100dvh;max-height:none;padding:0;border:0;border-left:1px solid var(--border);background:var(--surface,#fff);color:var(--text-strong);box-shadow:-12px 0 40px #0002}
+.operation-analysis-dialog::backdrop{background:#0f172a66}
+.operation-analysis-window{height:100%;display:flex;flex-direction:column;min-height:0}
+.operation-analysis-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;border-bottom:1px solid var(--border)}
+.operation-analysis-header h2{margin:0;font-size:16px;overflow-wrap:anywhere}
+#operationAnalysisAnswer{flex:1;min-height:0;width:100%;border:0;background:#fff}
