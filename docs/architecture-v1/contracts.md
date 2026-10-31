@@ -3,7 +3,7 @@
 ## 2026-10-31 版本总览 agent 总结
 
 仅版本级（能选测试用例）及窗口 Fence 丢帧任务在最终发布前调用一次 codrax agent
-生成总结，结果保存至 overview.agent_version_summary（version-jank-summary/2）。低强度只有
+生成总结，结果保存至 overview.agent_version_summary（version-jank-summary/3）。低强度只有
 这一次汇总调用，不做逐帧 agent 调查；中、高保留既有逐帧策略并各汇总一次。
 普通单 Trace、普通目标/基线对比及启动任务不新增此总结。case-receipt 子任务跳过总结，由父级
 聚合报告统一生成，避免每个批次分别调用。业务入口将已选测试用例冻结为
@@ -14,8 +14,11 @@ config.report_summary_scope=version；已有版本 prepared_local_tools.source_k
 Python 负责已保存报告事实的流式交接、受控 LLM 调用及发布，不增加 C++ 决策。
 CardRecords.summary_records() 提供全部已完成目标/基线记录，不携带大型 Trace
 证据；JSONL header 使用原有总览统计、覆盖/失败/截止信息，其余逐帧条目只携带
-原生结论、模型候选、来源身份与原始窗口，不重新计算数值。CLI 使用 --log 附件
-和 --report-html/--report-md，移除 --htrace/--root-causes-out，禁止重新分析 Trace
+原生结论、模型候选、来源身份与原始窗口，不重新计算数值。CLI 在 --request 中
+直接指明完整JSONL路径、字节数、含header的记录数及SHA-256，使用 --mode code
+避免误入数据对账工作流；移除 --log/--log-text 预览入口以及 --htrace/--root-causes-out，
+最终回答通过CLI --report-html/--report-md 导出总结，不委托模型写文件。要求流式读取到EOF并核对输入完整性；
+不能把工具头尾预览省略当成源文件丢失，不能把程序遍历当成逐条证据核实。禁止重新分析 Trace
 或提升候选证据等级。复用共享 agent_report 的容量槽、进程树、超时/取消和报告
 校验；启动调用委托同一传输，原有边界与报告语义保持不变。
 

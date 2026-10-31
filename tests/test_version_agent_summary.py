@@ -33,11 +33,20 @@ def sample(tmp_path,count=4,level='low'):
 
 def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp_path,monkeypatch):
     context,result=sample(tmp_path,count=4000);calls=[]
+    context.manifest['config']['codrax']['executables'][0]['args']+=['--mode=data','--log-text','old preview']
     result['sources']=[dict(source_id='s',side='target',status='observed'),
         dict(source_id='missing',side='baseline',status='failed',analysis_skipped=True,error='fixture missing source')]
     result['status']='partial'
     def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
         calls.append(packet)
+        args=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
+        assert not any(arg in ('--log','--log-text','--htrace','--atrace') for arg in args)
+        assert args.count('--mode')==1 and args[args.index('--mode')+1]=='code'
+        assert '--mode=data' not in args and 'old preview' not in args
+        assert str(directory/'report.html') in args[args.index('--request')+1]
+        assert str(directory/'report.md') in args[args.index('--request')+1]
+        assert packet['evidence_path'] in args[args.index('--request')+1]
+        assert packet['input_record_count']==4001 and packet['input_bytes']==Path(packet['evidence_path']).stat().st_size
         with Path(packet['evidence_path']).open(encoding='utf-8') as stream:records=[json.loads(line) for line in stream]
         assert len(records)==4001 and records[-1]['observation_id']=='frame-3999'
         assert records[0]['sources'][1]['status']=='failed' and records[0]['analysis_status']=='partial'

@@ -27,7 +27,7 @@ from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--request');p.add_argument('--request-json',required=True)
 p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-causes-out')
-p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log');p.add_argument('--calls',required=True)
+p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log');p.add_argument('--mode');p.add_argument('--calls',required=True)
 a=p.parse_args();packet=json.loads(Path(a.request_json).read_text('utf-8'))
 kind=packet.get('analysis_task');mode='frame'
 if kind=='application_startup':
@@ -41,11 +41,13 @@ if kind=='application_startup':
   assert row['context_end_ns']==row['end_ns']+500000000
 elif kind in ('version_jank_summary','fence_window_summary'):
  mode='summary'
- assert a.log and not a.htrace and not a.root_causes_out
- with Path(a.log).open(encoding='utf-8') as stream:
+ assert not a.log and not a.htrace and not a.root_causes_out and a.mode=='code'
+ path=Path(packet['evidence_path']);assert str(path) in a.request
+ assert path.stat().st_size==packet['input_bytes']
+ with path.open(encoding='utf-8') as stream:
   header=json.loads(next(stream));assert header['record_kind']=='header'
   assert header['analysis_kind'] in ('version','fence-gap')
-  assert sum(1 for line in stream if json.loads(line))>0
+  count=sum(1 for line in stream if json.loads(line));assert count>0 and count+1==packet['input_record_count']
 else:
  assert a.root_causes_out and len(a.htrace)==1 and Path(a.htrace[0]).is_file()
  # Explicitly unknown: protocol acceptance must never invent a confirmed cause.

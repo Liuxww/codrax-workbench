@@ -2326,7 +2326,7 @@
       "kind": "orchestrator",
       "members": [
         "add_summary(context, result, cancelled): only case-selectable version or kind=fence-gap tasks; ordinary comparison/single Trace/startup excluded; no Trace IO or native root/statistic changes",
-        "stream all saved target/baseline frame records and existing overview to JSONL; --log only, no --htrace",
+        "stream all saved target/baseline frame records and existing overview to JSONL; explicit file path + bytes/records/SHA256; code mode + CLI final-answer reports, no --log/--htrace preview",
         "checkpoint by input/config/agent identity; reuse success/failure per generation, reject changed reports; cancellation propagates",
         "case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML"
       ],

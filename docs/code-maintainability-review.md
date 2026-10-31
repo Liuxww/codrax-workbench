@@ -8942,3 +8942,19 @@ SQL writer。修改后验证 32 路未知下载无 SQL、实际 HTTP 在服务 w
 select matching features by operation and exact thread/type before enrichment. Valid low counters
 refine matching metadata only. Preserve independent baseline investigation and window hydration.
 Version the analysis fingerprint; keep fallback references out of confirmed numerical comparisons.
+
+## 2026-10-31 总览总结头尾预览误判修复
+
+- 复现链路：--log附件仅向模型展示有界头尾预览；这不代表input.jsonl中间数据丢失。
+  改为完整文件路径、字节数、含header记录数及SHA-256交接，模型按只读文件工具分块
+  检索/遍历；保持原生第一根因、排序和业务统计。使用现有code外部观测分析入口及
+  CLI最终回答导出，避免自动进入数据对账或operation写报告脚本触发手动审批。
+- Python仅修改受控调用、流式交接元数据和总结代次version-jank-summary/3，无原生
+  ABI变化、无新增agent调用或生产超时调整。旧/2缓存不复用，历史报告需重新生成。
+- 实证：真实本机codrax agent读取334028字节、257行合成JSONL，中段fixture-0128的
+  MIDFILE_PROOF_128出现在CLI生成的HTML/Markdown中；耗时64.109秒。首次自动路由
+  数据对账超时及operation输出不稳定均在切换服务前被校验拦截，未放宽审批。
+  相关总结、高强度调用、在线报告、架构及部署验收回归85项通过（135.14秒）。
+  此验收证明文件交接和报告产物，不证明真实Trace结论准确性或Linux现场可用性。
+- 回退使用此前成套本机运行包；deploy/workbench-linux/release_probe_service.py同步
+  核对文件路径、长度、记录数及CLI模式，保持16种部署验收场景。

@@ -83,10 +83,11 @@ def test_task_facade_runs_cli_for_every_target_and_baseline_frame(tmp_path,level
     counter=tmp_path/'calls.jsonl';script=tmp_path/'agent.py'
     script.write_text('''import argparse,json
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--request-json');p.add_argument('--root-causes-out');p.add_argument('--htrace');p.add_argument('--counter');p.add_argument('--request');p.add_argument('--log');p.add_argument('--report-html');p.add_argument('--report-md')
+p=argparse.ArgumentParser();p.add_argument('--request-json');p.add_argument('--root-causes-out');p.add_argument('--htrace');p.add_argument('--counter');p.add_argument('--request');p.add_argument('--log');p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--mode')
 a=p.parse_args();request=json.loads(Path(a.request_json).read_text(encoding='utf-8'))
 if a.report_html:
- assert request['analysis_task']=='version_jank_summary' and Path(a.log).is_file()
+ assert request['analysis_task']=='version_jank_summary' and not a.log and a.mode=='code'
+ assert Path(request['evidence_path']).is_file() and request['evidence_path'] in a.request
  assert not a.htrace and not a.root_causes_out
  c=Path(a.counter).with_suffix('.summary');c.write_text(str(int(c.read_text())+1) if c.exists() else '1')
  Path(a.report_html).write_text('<h1>问题</h1><pre>PRIVATE_REQUEST</pre><h1>回答</h1><p>VERSION_SUMMARY_RESULT</p>',encoding='utf-8')
