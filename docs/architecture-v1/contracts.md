@@ -7257,3 +7257,33 @@ count_comparison_available 仍严格表示完整版本数量可比性；为 fals
 新结果复用既有 perfsage_project_counts 的差值；旧结果差值为 null 时，报告读取阶段通过同一
 原生接口从保存的双侧数量恢复，仅修改展示投影，不修改保存结果、不读 Trace、不追加 agent。
 无新字段、ABI、类关系或内核算法变化，不引入 Python 统计回退。旧静态 HTML 需要重新生成。
+
+## 2026-10-31 同操作帧匹配无置信度准入（有意业务变化）
+
+本节优先于历史 /3、/4 的置信度及同分拒配约定。目标/基线仍按应用、用例、
+执行和操作分组；同一已执行操作的候选即使帧内行为不同或相似度为零也参与匹配。
+操作内生命周期/行为分段只提供评分证据，不再作为拒配条件；双侧已观测输入的
+类型和序次仍是执行边界。基线只观测到第一次滑动而目标有三次时，不以第一次的
+帧兜底后两次；单侧缺失输入采集本身不证明执行失败。
+
+先保留一对一、单调顺序约束下可实现的匹配数量，再按目标时间顺序逐帧择优，
+不优化跨目标帧的相似度总和，不再给基线异常帧额外优先级。同分选真实帧长最长者；
+全部候选分数低于既有 0.45 排序分界时，以最长基线帧兜底。0.45 只决定排序方式，
+不拒绝任何低分/零分候选；完全同分同长按稳定候选顺序裁决。独立入口显式 longer
+偏好继续优先帧长，但共用无门槛准入与覆盖约束。低分匹配标记 longest_baseline_fallback，
+保留原始分数、候选及低质量说明，不把兜底当成已证明的行为等价。
+
+算法更新为 dual_route_frame_correspondence/5-no-gate（显式 longer 为
+/5-longer-no-gate）；非 cleanup 兼容路径的上层 exact_operation_frame_correspondence 同步 /5。
+ABI 与入参/返回结构不变；审计新增 assignment_policy、duration_fallback_below，
+minimum_similarity=0 表示无置信度门槛。分析指纹 frame_comparison_scope 更新为
+exact-operation-thread-event-duration/6-no-confidence-gate，旧结果不原地改写。后缀匹配数量表
+复用既有紧凑帧事实，不复制 Trace；原评分矩阵及总分对齐不再用于此路径。
+
+
+本轮是在 `5454f436` 已同步能力上增量修订：保留配对关键事件的首帧/附近帧优先级、
+精确线程/帧类型选择及 trace_jank_or_actual_duration/2 帧长事实；同一优先层内采用
+本节的分数/同分帧长/低分兜底顺序。执行边界适用于任意操作名称和实例序次，不只
+适用于滑动；输入事件仅提供已有取证支持的子步骤序次。缺失记录不宣称已证明执行失败。
+正式 cleanup 外层继续保留 exact_operation_frame_correspondence/6-thread-event-duration
+结构标识，本次语义由内层 /5-no-gate 和分析指纹 /6-no-confidence-gate 区分。

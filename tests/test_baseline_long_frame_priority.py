@@ -1,4 +1,4 @@
-"""Baseline priority through raw ftrace and the production C++ entry point."""
+"""Per-target score/length preferences through the production C++ entry point."""
 import pytest
 
 from test_native_frame_matching_m02 import run_raw
@@ -10,31 +10,31 @@ def marker_history(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('operations', [False, True])
-def test_admitted_long_baseline_beats_better_scoring_normal(tmp_path, operations, capfd):
+def test_better_scoring_normal_is_not_displaced_by_anomaly_bonus(tmp_path, operations, capfd):
     _, _, matching = run_raw(tmp_path, [
         ('target', 'target', [(41, 1.01, .08, ('BusinessPaint', 'BusinessLayout'))]),
         ('baseline', 'baseline', [
             (901, 1.01, .01, ('BusinessPaint', 'BusinessLayout')),
             (902, 1.20, .04, ('BusinessPaint',))])], operations=operations)
     row, = matching['rows']
-    assert row['status'] == 'baseline_jank'
-    assert row['baseline_frame_ref']['start_ns'] == 1200000000
+    assert row['status'] == 'baseline_normal'
+    assert row['baseline_frame_ref']['start_ns'] == 1010000000
     control = tmp_path / 'normal-only'
     control.mkdir()
     _, _, normal = run_raw(control, [
         ('target', 'target', [(41, 1.01, .08, ('BusinessPaint', 'BusinessLayout'))]),
         ('baseline', 'baseline', [(901, 1.01, .01, ('BusinessPaint', 'BusinessLayout'))])],
         operations=operations)
-    assert row['score'] < normal['rows'][0]['score']
-    assert 0 <= row['score'] <= 1  # Ordering gain must never leak into similarity.
-    assert any('优先匹配' in reason for reason in row['reasons'])
+    assert row['score'] > 0 and normal['rows'][0]['score'] > 0
+    assert 0 <= row['score'] <= 1
+    assert any('不优化跨帧总分' in reason for reason in row['reasons'])
     logs = capfd.readouterr().err
     for phase in ('load_sources', 'plan_comparisons', 'comparison_evidence',
                   'comparison_measurements', 'investigate_scopes'):
         assert 'phase=' + phase + ' status=completed elapsed_ms=' in logs
 
 
-def test_incompatible_long_frame_does_not_displace_normal(tmp_path):
+def test_low_scoring_long_frame_does_not_displace_stronger_normal(tmp_path):
     _, _, matching = run_raw(tmp_path, [
         ('target', 'target', [(41, 1.01, .08, ('BusinessPaint',))]),
         ('baseline', 'baseline', [(901, 1.01, .01, ('BusinessPaint',)),

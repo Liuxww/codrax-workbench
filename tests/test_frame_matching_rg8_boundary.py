@@ -7,7 +7,9 @@ an authorization or trigger rule; the shared C++ matcher and the operation
 directory stay the only decision points.
 
 Each test feeds real synthetic raw text input into the formal native path
-(run admission -> native unit -> persisted analysis document). Two harness
+(run admission -> native unit -> persisted matching document). The compact
+frame-card report no longer retains the full matching audit; inspect the
+actual native result rather than asserting against that report projection. Two harness
 seams are environmental: HTML rendering is skipped (jinja2 2.11 lacks
 `pass_eval_context`) and `tempfile.mkdtemp` keeps inherited permissions because
 this sandbox cannot write inside mode-0700 directories.
@@ -112,7 +114,8 @@ def _operation_scopes(manifest, *, start_us=800000, end_us=1800000, name='open')
 
 def analyze(tmp_path, target_frames, baseline_frames, *, target_extra=(), baseline_extra=(),
             operation=True, patch=None, run_id='rg8'):
-    from perfsage.vnext.engine import create_run, analyze_run
+    from perfsage.vnext.engine import create_run
+    from perfsage.vnext.native_result_projection import trace_result
     root = tmp_path / run_id
     root.mkdir(parents=True, exist_ok=True)
     target = trace(root / 'target.ftrace', target_frames, target_extra)
@@ -127,8 +130,15 @@ def analyze(tmp_path, target_frames, baseline_frames, *, target_extra=(), baseli
     if patch is not None:
         patch(manifest)
     path.write_text(json.dumps(manifest), encoding='utf-8')
-    analyze_run(run, workers=1)
-    return json.loads((run / 'analysis.json').read_text(encoding='utf-8'))
+    request = _request(manifest, run_id, 'rg8-native-matching',
+                       native_unit.implementation_identity())
+    request['input_assets'] = [dict(source, cache_directory=str(root / 'facts' / source['source_id']))
+                               for source in manifest['sources']]
+    outcome = native_unit.execute(request)
+    document = trace_result(outcome['analysis'], manifest)
+    result_path = run / 'native-matching.json'
+    result_path.write_text(json.dumps(document), encoding='utf-8')
+    return json.loads(result_path.read_text(encoding='utf-8'))
 
 
 def matching(analysis):
@@ -214,8 +224,8 @@ def test_stopped_activity_does_not_rewrite_the_operation_window(tmp_path):
     analysis = analyze(tmp_path, target_frames, baseline_frames,
                        target_extra=lifecycle, baseline_extra=lifecycle)
     document = matching(analysis)
-    observations = analysis.get('operation_frame_observations') or {}
-    assert observations.get('unscoped') == 0
+    # The compact report retired operation_frame_observations. Exact matching
+    # scope membership below is the current native evidence for both frames.
     assert document['target_jank_frames'] == 2
     assert len(document['rows']) == 2
     # Current facts cannot name the Activity/window instance; the document must
@@ -266,6 +276,24 @@ def test_missing_input_capture_does_not_reject_or_invent_a_trigger(tmp_path):
     # anchor, no rejection), and nothing claims the input triggered it.
     assert len(matched) == 1
     assert not any('交互' in reason for reason in matched[0].get('reasons') or [])
+
+
+def test_dispatcher_gesture_and_application_swipe_share_only_the_same_ordinal(tmp_path):
+    target_extra = []
+    for start in (.95, 1.2, 1.5):
+        target_extra.extend((start + i * .0002, 'ACTION_' + action, FIXTURE_THREAD, APP)
+                            for i, action in enumerate(('DOWN', 'MOVE', 'UP')))
+    baseline_extra = [( .95 + i * .0002,
+        'publishMotionEvent(inputChannel=%s, action=%d)' % (APP, action),
+        FIXTURE_THREAD + 1, 'InputDispatcher') for i, action in enumerate((0, 2, 1))]
+    analysis = analyze(tmp_path,
+        [(41, 1., JANK, ('TargetA',)), (42, 1.25, JANK, ('TargetB',)),
+         (43, 1.55, JANK, ('TargetC',))],
+        [(901, 1., NORMAL, ('BaselineA',)), (902, 1.25, NORMAL, ('BaselineB',)),
+         (903, 1.55, NORMAL, ('BaselineC',))],
+        target_extra=target_extra, baseline_extra=baseline_extra)
+    assert len(rows(analysis, 'baseline_normal')) == 1
+    assert len(rows(analysis, 'unmatched')) == 2
 
 
 def test_input_ordinal_mismatch_rejects_an_otherwise_identical_frame_today(tmp_path):

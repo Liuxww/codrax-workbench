@@ -145,8 +145,8 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     group, = document['matching_audit']['groups']
     assert row['match_audit_group_id'] == group['group_id']
     method = group['algorithm_detail']
-    assert method['name'] == 'dual_route_frame_correspondence/3'
-    assert method['minimum_similarity'] > 0 and method['time_sigma_us'] > 0
+    assert method['name'] == 'dual_route_frame_correspondence/5-no-gate'
+    assert method['minimum_similarity'] == 0 and method['time_sigma_us'] > 0
     assert method['population_model']['supervised_pair_count'] == 0
     reference, = document['baseline_references']
     assert reference['count'] == 0 and reference['is_anomalous'] is False
@@ -161,21 +161,16 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     assert 'analysis' not in outcome['receipt']['payload']  # no invented alternate receipt schema
 
 
-def test_no_shared_behavior_rejects_without_fabricating_correspondence(tmp_path):
+def test_no_shared_behavior_uses_explicit_longest_fallback(tmp_path):
     _, analysis, document = one_pair(tmp_path,
         target=[(41, 1., .08, ('TargetOnly',))], baseline=[(901, 1., .01, ('BaselineOnly',))])
     row, = document['rows']
-    assert row['reason'] == 'frame_matcher_no_reliable_pair'
-    assert row['sub_reason'] == 'insufficient_identity_or_position_evidence'
-    detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['target_observation_id'] == row['target_observation_id']
-    # A scored/valid candidate is not necessarily admitted or causally proved.
-    assert detail['candidate_count'] == 1 and len(detail['candidates']) == 1
-    candidate, = detail['candidates']
-    assert candidate['admitted'] is False and candidate['components']['identity_score'] == 0
-    assert candidate['sub_reason'] == 'insufficient_identity_or_position_evidence'
-    assert detail['truncated'] is False and document['baseline_references'] == []
-    assert analysis['comparison_contract']['frame_matches'] == []
+    assert row['status'] == 'baseline_normal'
+    assert row['match_basis'] == 'longest_baseline_fallback'
+    assert row['similarity_components']['identity_score'] == 0
+    assert document['matching_audit']['unmatched_evidence'] == []
+    assert len(document['baseline_references']) == 1
+    assert len(analysis['comparison_contract']['frame_matches']) == 1
 
 
 def test_inserted_normal_frame_changes_neither_formal_cardinality_nor_detector_population(tmp_path):
@@ -196,9 +191,10 @@ def test_missing_frame_is_unmatched_and_never_reuses_a_baseline(tmp_path):
     paired = [row for row in document['rows'] if row['status'] != 'unmatched']
     assert len({row['baseline_observation_id'] for row in paired}) == 1
     rejected, = document['matching_audit']['unmatched_evidence']
-    # The second target is outside the existing compatible time neighborhood.
-    assert rejected['reason'] == 'no_compatible_candidates'
-    assert rejected['candidate_count'] == 0 and rejected['candidates'] == []
+    # Both targets are eligible; one-to-one baseline capacity is exhausted.
+    assert rejected['reason'] == 'order_or_candidate_ambiguity'
+    assert rejected['candidate_count'] == 1
+    assert rejected['candidates'][0]['admitted'] is True
 
 
 def test_main_thread_near_candidates_lower_quality_without_adding_pairs(tmp_path):
@@ -240,19 +236,17 @@ def test_anchor_cap_keeps_real_refs_and_explicit_omission_count(tmp_path):
     assert all(row['source_id'] == 'target' and row['thread_id'] == 100 for row in anchors['rows'])
 
 
-def test_exact_tie_uses_low_confidence_reference_without_claiming_equivalence(tmp_path):
-    _, analysis, document = run_raw(tmp_path, operation_candidates(7, exact_tie=True), operations=True)
+def test_exact_tie_is_reported_without_rejecting_the_pair(tmp_path):
+    _, _, document = run_raw(tmp_path, operation_candidates(7, exact_tie=True), operations=True)
     row, = document['rows']
-    assert row['status'] == 'baseline_normal' and row['quality'] == 'low'
-    assert row['selection_tier'] == 'longest_fallback'
-    reference, = document['baseline_references']
-    assert reference['correspondence_use'] == 'reference_only'
+    assert row['status'] == 'baseline_normal'
+    assert row['ambiguous'] is True and row['quality'] == 'low'
+    assert row['near_candidate_count'] == 7
+    assert len(row['near_candidate_frame_keys']) == 5
+    assert row['near_candidates_omitted'] == 2 and row['near_candidates_truncated'] is True
+    assert document['matching_audit']['unmatched_evidence'] == []
+    assert len(document['baseline_references']) == 1
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 14
-    finding=next(f for f in analysis['findings'] if f.get('observation_id')==row['target_observation_id'])
-    assert finding['comparison']['status']=='reference_only'
-    assert finding['comparison']['state_delta_ns'] is None
-    assert finding['comparison']['trusted_metric_delta'] is False
-    assert finding['comparison']['causal_claim'] is False
 
 
 def test_normal_target_keeps_baseline_anomaly_inventory_without_false_full_check(tmp_path):
@@ -427,7 +421,7 @@ def test_ordered_shortage_is_distinct_from_missing_evidence(tmp_path):
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
     assert len(document['baseline_references']) == 1
     detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['reason'] == 'baseline_candidate_capacity_insufficient'
+    assert detail['reason'] == 'order_or_candidate_ambiguity'
     assert detail['candidate_count'] == 1 and detail['candidates'][0]['admitted'] is True
     assert detail['candidates'][0]['sub_reason'] == 'candidate_admitted'
 
@@ -440,27 +434,26 @@ def test_numeric_suffixes_do_not_fabricate_distinct_anchor_templates(tmp_path):
     assert anchors['omitted'] == 0 and anchors['truncated'] is False
 
 
-def test_ubiquitous_marker_uses_reference_fallback_without_inventing_confidence(tmp_path):
+def test_ubiquitous_marker_without_distinctive_control_uses_fallback(tmp_path):
     _, _, document = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         *[('baseline-%d' % index, 'baseline', [(901, 1., .01, ('BusinessPaint',))]) for index in range(7)]],
         operations=True)
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=0)
-    row,=document['rows']
-    assert row['selection_tier']=='longest_fallback' and row['quality']=='low'
-    assert document['baseline_references'][0]['correspondence_use']=='reference_only'
+    row, = document['rows']
+    assert row['match_basis'] == 'longest_baseline_fallback'
+    assert document['matching_audit']['unmatched_evidence'] == []
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 7
     assert len(document['matching_audit']['population']['sources']) == 8
+    assert document['matching_audit']['mechanism_check_complete'] is None
 
 
-def test_many_far_ubiquitous_frames_do_not_force_a_pair(tmp_path):
-    # Original failed >5-near fixture remains as a rejection control.
+def test_many_far_ubiquitous_frames_remain_eligible_for_fallback(tmp_path):
     _, _, document = one_pair(tmp_path, baseline=[
         (901 + index, 1. + index * .2, .01, ('BusinessPaint',)) for index in range(9)])
     row, = document['rows']
-    assert row['status'] == 'unmatched' and row['reason'] == 'frame_matcher_no_reliable_pair'
-    assert document['baseline_references'] == []
+    assert row['status'] == 'baseline_normal'
+    assert row['match_basis'] == 'longest_baseline_fallback'
+    assert len(document['baseline_references']) == 1
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 9
-    detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['reason'] == 'insufficient_identity_or_position_evidence'
-    assert all(not candidate['admitted'] for candidate in detail['candidates'])
+    assert document['matching_audit']['unmatched_evidence'] == []

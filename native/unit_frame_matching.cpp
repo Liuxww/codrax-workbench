@@ -72,11 +72,19 @@ bool phase_compatible(const V& a,const V& b) {
     const auto* aa=array(get(a,"_lifecycle_anchor"));const auto* bb=array(get(b,"_lifecycle_anchor"));
     return !aa||!bb||aa->empty()||bb->empty()||aa->front().json()==bb->front().json();
 }
+std::string interaction_key(const V& interaction) {
+    const auto* anchor=get(interaction,"anchor");const auto* items=array(anchor);
+    if(!items||items->size()!=2)return tuple_key(anchor);
+    const auto kind=string(&items->front());
+    // InputDispatcher calls a MOVE gesture generic "gesture"; application
+    // ACTION_MOVE calls it "swipe". Keep their ordinal, not the spelling.
+    return V(A{kind=="gesture"?"swipe":kind,(*items)[1]}).json();
+}
 bool interaction_compatible(const V& a,const V& b) {
     const auto* aa=get(a,"_interaction_v2");const auto* bb=get(b,"_interaction_v2");if(!aa||!bb)return true;
     const auto* ai=array(get(*aa,"anchor"));const auto* bi=array(get(*bb,"anchor"));
     if(!ai||!bi||ai->empty()||bi->empty())return true;
-    return aa->at("anchor").json()==bb->at("anchor").json()||string(&ai->front())=="gesture"||string(&bi->front())=="gesture";
+    return interaction_key(*aa)==interaction_key(*bb);
 }
 Weights prepare(std::vector<Prepared>& rows,const V& history) {
     Weights weights;for(const auto* role:{"main","render"}) {
@@ -363,6 +371,48 @@ V audit_boundary(const Segments& segments,std::size_t index) {
 
 } // namespace
 
+// First retain every possible ordered one-to-one correspondence. Then choose
+// each target's best remaining candidate, without summing similarities across
+// targets. Suffix cardinalities prevent a late longest frame starving later
+// targets when an equally complete assignment exists.
+static std::vector<std::pair<std::size_t,std::size_t>> select_frame_pairs(
+    std::vector<std::vector<Similarity>>& facts,const std::vector<I>& durations,
+    bool prefer_longer,bool event_priority,double fallback_below,const ControlView& control) {
+    const auto n=facts.size(),m=n?facts.front().size():0;
+    if(!n||!m)return {};
+    if(n>std::numeric_limits<std::uint32_t>::max()||m==SIZE_MAX||
+       n==SIZE_MAX||(n+1)>SIZE_MAX/(m+1))throw std::length_error("frame matching population too large");
+    std::vector<std::uint32_t> remaining((n+1)*(m+1),0);
+    const auto count=[&](std::size_t i,std::size_t j)->std::uint32_t&{return remaining[i*(m+1)+j];};
+    for(auto i=n;i-->0;) {
+        check_cancelled(control);
+        for(auto j=m;j-->0;)count(i,j)=std::max({count(i+1,j),count(i,j+1),
+            facts[i][j].valid?std::uint32_t(1+count(i+1,j+1)):std::uint32_t(0)});
+    }
+    std::vector<std::pair<std::size_t,std::size_t>> pairs;std::size_t next=0;
+    for(std::size_t i=0;i<n&&next<m;++i) {
+        check_cancelled(control);const auto needed=count(i,next);
+        if(!needed)break;
+        const auto available=[&](std::size_t j){return facts[i][j].valid&&1+count(i+1,j+1)==needed;};
+        double best_score=0.;
+        for(auto j=next;j<m;++j)if(available(j))best_score=std::max(best_score,facts[i][j].score);
+        const bool fallback=best_score<fallback_below;
+        const auto rank=[&](std::size_t j) {
+            const I score=I(std::llround(facts[i][j].score*1e8));
+            const I tier=event_priority?I(facts[i][j].components.at("selection_tier")):0;
+            return prefer_longer||fallback?std::make_tuple(-tier,-durations[j],-score,j):
+                std::make_tuple(-tier,-score,-durations[j],j);
+        };
+        std::optional<std::size_t> best;
+        for(auto j=next;j<m;++j)if(available(j)&&(!best||rank(j)<rank(*best)))best=j;
+        if(best) {
+            facts[i][*best].components["duration_fallback"]=fallback?1.:0.;
+            pairs.emplace_back(i,*best);next=*best+1;
+        }
+    }
+    return pairs;
+}
+
 static V match_frame_population_impl(const V& target,const V& baseline,const V& selected,const V& history,const ControlView& control,AuditBudget& audit_budget,bool prefer_longer=false,bool event_priority=false) {
     std::vector<Prepared> all;const auto* aa=array(&target);const auto* bb=array(&baseline);if(!aa||!bb)throw std::invalid_argument("frame populations must be arrays");for(const auto& r:*aa)all.push_back({r,{},{},{},{},false,0.});for(const auto& r:*bb)all.push_back({r,{},{},{},{},false,0.});const auto weights=prepare(all,history);
     // Partition the prepared rows by transferring ownership, not by cloning
@@ -376,88 +426,74 @@ static V match_frame_population_impl(const V& target,const V& baseline,const V& 
     auto model=fit(a,b,weights,sigma);std::set<std::string> selected_keys;if(const auto* items=array(&selected))for(const auto& r:*items)selected_keys.insert(string(&r));std::set<std::size_t> indices;for(std::size_t i=0;i<a.size();++i)if(selected_keys.count(key(a[i].frame)))indices.insert(i);const auto proposed=positions(a,b,partition,indices,model.coefficients,sigma,tau/8);
     const bool operation=!a.empty()&&!b.empty()&&std::all_of(a.begin(),a.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));})&&std::all_of(b.begin(),b.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));});Anchors operation_anchors=roots;for(const auto& boundary:partition.boundaries)operation_anchors[boundary.name]={boundary.target,boundary.baseline};
     if(operation){const auto input_catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)if(const auto* input=get(r.frame,"_interaction_v2"))out[tuple_key(get(*input,"anchor"))].insert(std::nearbyint(value(r.frame,"_operation_offset_us")-value(*input,"offset_us")));return out;};const auto x=input_catalog(a),y=input_catalog(b);for(const auto& p:x){const auto it=y.find(p.first);if(p.second.size()==1&&it!=y.end()&&it->second.size()==1)operation_anchors["input:"+python_tuple(parse_json(p.first))]={*p.second.begin(),*it->second.begin()};}for(auto& r:a)r.frame["_matching_has_shared_anchors"]=!operation_anchors.empty();for(auto& r:b)r.frame["_matching_has_shared_anchors"]=!operation_anchors.empty();}
-    // A single observed baseline anomaly must outweigh every possible change
-    // in summed similarity. Only admitted edges receive this ordering gain;
-    // published similarities remain unchanged. The shared monotone alignment
-    // still owns ordering and one-to-one assignment.
-    const double long_frame_gain=double(indices.size()+1)*2.;
-    const auto long_frame=[&](std::size_t j){return truthy(get(b[j].frame,"_observed_jank"));};
-    std::vector<I> durations(b.size());std::vector<double> duration_ranks(b.size(),0.);
-    double coverage_gain=0.;
-    if(prefer_longer) {
-        for(std::size_t j=0;j<b.size();++j) {
-            const auto start=int_at(b[j].frame,"_vnext_start_ns"),end=int_at(b[j].frame,"_vnext_end_ns");
-            const auto matching_duration=int_at(b[j].frame,"_matching_duration_ns");
-            if(matching_duration&&*matching_duration>=0)durations[j]=*matching_duration;
-            else if(start&&end&&*start>=0&&*end>=*start)durations[j]=*end-*start;
-        }
-        auto levels=durations;std::sort(levels.begin(),levels.end());
-        levels.erase(std::unique(levels.begin(),levels.end()),levels.end());
-        for(std::size_t j=0;j<b.size();++j)
-            duration_ranks[j]=double(std::lower_bound(levels.begin(),levels.end(),durations[j])-levels.begin());
-        // Coverage first, then aggregate duration ranks, then original scores.
-        // Only admitted edges receive gains; published similarity stays raw.
-        coverage_gain=long_frame_gain*double(std::max<std::size_t>(1,levels.size()))*double(indices.size()+1);
+    // Similarity is a preference, never a confidence admission gate. The
+    // existing .45 boundary only selects duration fallback when all scores are
+    // weak; even a zero-score candidate remains matchable.
+    constexpr double duration_fallback_below=.45;
+    std::vector<I> durations(b.size());
+    std::set<std::string> baseline_interactions;
+    for(std::size_t j=0;j<b.size();++j) {
+        const auto start=int_at(b[j].frame,"_vnext_start_ns"),end=int_at(b[j].frame,"_vnext_end_ns");
+        const auto matching_duration=int_at(b[j].frame,"_matching_duration_ns");
+        durations[j]=matching_duration&&*matching_duration>=0?*matching_duration:
+            start&&end&&*end>=*start?*end-*start:I(std::max(0.,value(b[j].frame,"function_cost"))*1000000.);
+        if(const auto* interaction=get(b[j].frame,"_interaction_v2"))
+            baseline_interactions.insert(interaction_key(*interaction));
     }
-
-    std::vector<std::vector<Similarity>> facts;std::vector<double> scores,secondary;A candidates;const double unavailable=-std::numeric_limits<double>::infinity();
-    for(const auto i:indices){check_cancelled(control);std::vector<Similarity> row(b.size());std::vector<bool> compatible(b.size()),admitted(b.size());for(std::size_t j=0;j<b.size();++j){compatible[j]=partition.target[i]==partition.baseline[j]&&semantic_compatible(a[i].frame,b[j].frame)&&phase_compatible(a[i].frame,b[j].frame)&&interaction_compatible(a[i].frame,b[j].frame);if(!compatible[j])continue;row[j]=similarity(a[i],b[j],weights,sigma);if(!row[j].valid)continue;auto& v=row[j];const auto identity=aggregate(v.components,model.coefficients);v.components["identity_score"]=identity;std::vector<std::tuple<double,std::string,double>> timing;const auto* ia=get(a[i].frame,"_interaction_v2");const auto* ib=get(b[j].frame,"_interaction_v2");if(ia&&ib&&tuple_key(get(*ia,"anchor"))==tuple_key(get(*ib,"anchor")))timing.emplace_back(value(*ia,"offset_us"),"interaction:"+python_tuple(ia->at("anchor")),value(*ib,"offset_us"));if(tuple_key(get(a[i].frame,"_lifecycle_anchor"))==tuple_key(get(b[j].frame,"_lifecycle_anchor"))&&get(a[i].frame,"_lifecycle_offset_us")&&get(b[j].frame,"_lifecycle_offset_us"))timing.emplace_back(value(a[i].frame,"_lifecycle_offset_us"),"lifecycle:"+python_tuple(a[i].frame.at("_lifecycle_anchor")),value(b[j].frame,"_lifecycle_offset_us"));for(const auto& root:roots)timing.emplace_back(value(a[i].frame,"_operation_offset_us")-root.second.first,root.first,value(b[j].frame,"_operation_offset_us")-root.second.second);timing.erase(std::remove_if(timing.begin(),timing.end(),[](const auto& t){return std::get<0>(t)<0;}),timing.end());double confidence=0.,time_similarity=0.;if(!timing.empty()){const auto t=*std::min_element(timing.begin(),timing.end());const auto da=std::get<0>(t),db=std::get<2>(t);confidence=std::exp(-da*da/(2*tau*tau));time_similarity=db>=0?std::exp(-(da-db)*(da-db)/(2*sigma*sigma)):0.;}v.score=(1-.2*confidence)*identity+.2*confidence*time_similarity;if(identity>0&&v.components.count("animation_context"))v.score+=.05*(1-v.score)*v.components.at("animation_context");v.components["anchor_time_similarity"]=time_similarity;v.components["anchor_time_confidence"]=confidence;double path_confidence=0.;if(partition.target[i]&&v.components.count("event_sequence")){path_confidence=std::max(0.,std::min(1.,std::min(a[i].coverage,b[j].coverage)));v.score*=1-path_confidence+path_confidence*v.components["event_sequence"];}v.components["event_path_confidence"]=path_confidence;v.reasons.insert(v.reasons.begin(),V("行为身份 "+fixed(identity,3)+"；时间及事件链融合 "+fixed(v.score,3)+"（非准确率）"));if(!timing.empty()){const auto selected=*std::min_element(timing.begin(),timing.end());v.reasons.emplace_back("时间参照 "+std::get<1>(selected)+"：目标距事件 "+fixed(std::get<0>(selected)/1000.,2)+" ms，基线 "+fixed(std::get<2>(selected)/1000.,2)+" ms，衰减置信度 "+fixed(confidence,3));}if(v.components.count("event_sequence"))v.reasons.emplace_back("事件后前序行为加权LCS "+fixed(v.components.at("event_sequence"),3)+"；序列约束权重 "+fixed(path_confidence,3)+"，允许短帧增删，不按事件后第几帧硬配");}
+    std::vector<std::vector<Similarity>> facts;
+    A candidates;
+    for(const auto i:indices){check_cancelled(control);std::vector<Similarity> row(b.size());std::vector<bool> compatible(b.size()),admitted(b.size());for(std::size_t j=0;j<b.size();++j){const auto* interaction=get(a[i].frame,"_interaction_v2");
+        const bool executed=!interaction||baseline_interactions.empty()||baseline_interactions.count(interaction_key(*interaction));
+        compatible[j]=executed&&interaction_compatible(a[i].frame,b[j].frame)&&
+            (operation||(partition.target[i]==partition.baseline[j]&&semantic_compatible(a[i].frame,b[j].frame)&&phase_compatible(a[i].frame,b[j].frame)));
+        if(!compatible[j])continue;row[j]=similarity(a[i],b[j],weights,sigma);if(!row[j].valid)continue;auto& v=row[j];const auto identity=aggregate(v.components,model.coefficients);v.components["identity_score"]=identity;std::vector<std::tuple<double,std::string,double>> timing;const auto* ia=get(a[i].frame,"_interaction_v2");const auto* ib=get(b[j].frame,"_interaction_v2");if(ia&&ib&&tuple_key(get(*ia,"anchor"))==tuple_key(get(*ib,"anchor")))timing.emplace_back(value(*ia,"offset_us"),"interaction:"+python_tuple(ia->at("anchor")),value(*ib,"offset_us"));if(tuple_key(get(a[i].frame,"_lifecycle_anchor"))==tuple_key(get(b[j].frame,"_lifecycle_anchor"))&&get(a[i].frame,"_lifecycle_offset_us")&&get(b[j].frame,"_lifecycle_offset_us"))timing.emplace_back(value(a[i].frame,"_lifecycle_offset_us"),"lifecycle:"+python_tuple(a[i].frame.at("_lifecycle_anchor")),value(b[j].frame,"_lifecycle_offset_us"));for(const auto& root:roots)timing.emplace_back(value(a[i].frame,"_operation_offset_us")-root.second.first,root.first,value(b[j].frame,"_operation_offset_us")-root.second.second);timing.erase(std::remove_if(timing.begin(),timing.end(),[](const auto& t){return std::get<0>(t)<0;}),timing.end());double confidence=0.,time_similarity=0.;if(!timing.empty()){const auto t=*std::min_element(timing.begin(),timing.end());const auto da=std::get<0>(t),db=std::get<2>(t);confidence=std::exp(-da*da/(2*tau*tau));time_similarity=db>=0?std::exp(-(da-db)*(da-db)/(2*sigma*sigma)):0.;}v.score=(1-.2*confidence)*identity+.2*confidence*time_similarity;if(identity>0&&v.components.count("animation_context"))v.score+=.05*(1-v.score)*v.components.at("animation_context");v.components["anchor_time_similarity"]=time_similarity;v.components["anchor_time_confidence"]=confidence;double path_confidence=0.;if(partition.target[i]&&v.components.count("event_sequence")){path_confidence=std::max(0.,std::min(1.,std::min(a[i].coverage,b[j].coverage)));v.score*=1-path_confidence+path_confidence*v.components["event_sequence"];}v.components["event_path_confidence"]=path_confidence;v.reasons.insert(v.reasons.begin(),V("行为身份 "+fixed(identity,3)+"；时间及事件链融合 "+fixed(v.score,3)+"（非准确率）"));if(!timing.empty()){const auto selected=*std::min_element(timing.begin(),timing.end());v.reasons.emplace_back("时间参照 "+std::get<1>(selected)+"：目标距事件 "+fixed(std::get<0>(selected)/1000.,2)+" ms，基线 "+fixed(std::get<2>(selected)/1000.,2)+" ms，衰减置信度 "+fixed(confidence,3));}if(v.components.count("event_sequence"))v.reasons.emplace_back("事件后前序行为加权LCS "+fixed(v.components.at("event_sequence"),3)+"；序列约束权重 "+fixed(path_confidence,3)+"，允许短帧增删，不按事件后第几帧硬配");}
         const auto position=proposed.find(i);if(position!=proposed.end()&&semantic_compatible(a[i].frame,b[position->second.baseline].frame)){auto& v=row[position->second.baseline];if(!v.valid){v.valid=true;v.components["identity_score"]=0.;v.components["time"]=0.;v.score=.45;}else v.score=std::max(.45,v.score);v.components["position_correspondence"]=1.;const auto basis=str(position->second.evidence,"basis");const auto reason=basis=="near_paired_event"?"紧邻双侧可信事件且事件时间偏移接近、候选明确":basis=="first_main_frame"?"对应同一输入／resume事件后的首个主线程帧（非送显判定）":basis=="first_drawing_frame"?"对应同一输入／resume事件后的首个有绘制证据帧（非送显判定）":"前后独特行为帧夹定位置对应";v.reasons.emplace_back(std::string(reason)+"；允许当前帧新增逻辑，不要求帧内相似");}
-        if(operation){std::vector<std::pair<std::string,std::pair<double,double>>> anchors(operation_anchors.begin(),operation_anchors.end());std::sort(anchors.begin(),anchors.end(),[](const auto& x,const auto& y){return std::make_pair(x.second.first,x.first)<std::make_pair(y.second.first,y.first);});const auto stamp=value(a[i].frame,"_operation_offset_us");const std::pair<std::string,std::pair<double,double>> *before=nullptr,*after=nullptr;for(const auto& anchor:anchors){if(anchor.second.first<=stamp)before=&anchor;if(!after&&anchor.second.first>=stamp)after=&anchor;}std::vector<double> packed,decisions(b.size()*5);for(std::size_t j=0;j<b.size();++j){const auto& v=row[j];packed.insert(packed.end(),{v.valid?v.score:0.,v.valid?v.components.at("identity_score"):0.,double(v.valid&&(v.components.at("identity_score")>=model.minimum||v.components.count("position_correspondence"))),double(compatible[j]),value(a[i].frame,"function_cost"),value(b[j].frame,"function_cost"),truthy(get(b[j].frame,"_observed_jank"))?1.:0.});for(const auto d:{1,-1}){const auto* anchor=d==1?before:after;packed.push_back(anchor?d*(stamp-anchor->second.first):std::numeric_limits<double>::quiet_NaN());packed.push_back(anchor?d*(value(b[j].frame,"_operation_offset_us")-anchor->second.second):std::numeric_limits<double>::quiet_NaN());}packed.push_back(sigma);}if(perfsage_operation_candidates(packed.data(),b.size(),decisions.data()))throw std::runtime_error("operation candidate kernel rejected frame population");for(std::size_t j=0;j<b.size();++j){admitted[j]=decisions[j*5+1]>0;if(!row[j].valid&&!admitted[j])continue;auto& v=row[j];if(!v.valid){v.valid=true;v.components["identity_score"]=0.;v.components["time"]=0.;}v.score=decisions[j*5];v.components["operation_anchor_similarity"]=decisions[j*5+3];v.components["duration_similarity"]=decisions[j*5+2];v.components["baseline_risk_prior"]=decisions[j*5+4];std::vector<std::string> anchor_names;if(before)anchor_names.push_back(before->first);if(after)anchor_names.push_back(after->first);v.reasons.emplace_back("同用例、执行和操作内跨 Trace 汇总；前后锚点："+(anchor_names.empty()?std::string("未提供"):join(anchor_names)));v.reasons.emplace_back("帧长相似度 "+fixed(decisions[j*5+2],3)+"；基线丢帧／较长帧仅作辅助，不能单独建立对应关系");}}
-        const auto preferred=[&](std::size_t j){const auto& v=row[j];return long_frame(j)&&v.valid&&(operation?admitted[j]:(v.components.at("identity_score")>=model.minimum||v.components.count("position_correspondence")));};
-        const auto eligible=[&](std::size_t j){const auto& v=row[j];return v.valid&&(operation?admitted[j]:(v.components.at("identity_score")>=model.minimum||v.components.count("position_correspondence")));};
-        std::vector<std::size_t> ranked;for(std::size_t j=0;j<row.size();++j)if(row[j].valid)ranked.push_back(j);std::sort(ranked.begin(),ranked.end(),[&](auto x,auto y){if(prefer_longer)return std::make_tuple(!eligible(x),-duration_ranks[x],-row[x].score,-row[x].components["time"],x)<std::make_tuple(!eligible(y),-duration_ranks[y],-row[y].score,-row[y].components["time"],y);return std::make_tuple(!preferred(x),-row[x].score,-row[x].components["time"],x)<std::make_tuple(!preferred(y),-row[y].score,-row[y].components["time"],y);});const bool ambiguous=ranked.size()>1&&(!prefer_longer||(eligible(ranked[0])&&eligible(ranked[1])&&durations[ranked[0]]==durations[ranked[1]]))&&preferred(ranked[0])==preferred(ranked[1])&&std::abs(row[ranked[0]].score-row[ranked[1]].score)<1e-8&&std::abs(row[ranked[0]].components["time"]-row[ranked[1]].components["time"])<1e-8&&!render(a[i].frame);
-        if(event_priority) {
-            for(std::size_t j=0;j<row.size();++j) {
-                auto& candidate=row[j];const bool trusted=candidate.valid&&!ambiguous&&
-                    (operation?admitted[j]:(candidate.components["identity_score"]>=model.minimum||candidate.components.count("position_correspondence")));
-                const int tier=std::max(trusted?1:0,key_event_priority(a[i].frame,b[j].frame));
-                candidate.components["selection_tier"]=tier;
-                if(!candidate.valid){candidate.score=0.;candidate.components["identity_score"]=0.;candidate.components["time"]=0.;}
-                candidate.valid=true;admitted[j]=true;
-            }
-            ranked.clear();for(std::size_t j=0;j<row.size();++j)ranked.push_back(j);
-            std::stable_sort(ranked.begin(),ranked.end(),[&](auto x,auto y){
-                return std::make_tuple(-row[x].components["selection_tier"],-duration_ranks[x],-row[x].score,x)<
-                       std::make_tuple(-row[y].components["selection_tier"],-duration_ranks[y],-row[y].score,y);
-            });
+        if(operation){std::vector<std::pair<std::string,std::pair<double,double>>> anchors(operation_anchors.begin(),operation_anchors.end());std::sort(anchors.begin(),anchors.end(),[](const auto& x,const auto& y){return std::make_pair(x.second.first,x.first)<std::make_pair(y.second.first,y.first);});const auto stamp=value(a[i].frame,"_operation_offset_us");const std::pair<std::string,std::pair<double,double>> *before=nullptr,*after=nullptr;for(const auto& anchor:anchors){if(anchor.second.first<=stamp)before=&anchor;if(!after&&anchor.second.first>=stamp)after=&anchor;}std::vector<double> packed,decisions(b.size()*5);for(std::size_t j=0;j<b.size();++j){const auto& v=row[j];packed.insert(packed.end(),{v.valid?v.score:0.,v.valid?v.components.at("identity_score"):0.,double(v.valid&&(v.components.at("identity_score")>=model.minimum||v.components.count("position_correspondence"))),double(compatible[j]),value(a[i].frame,"function_cost"),value(b[j].frame,"function_cost"),truthy(get(b[j].frame,"_observed_jank"))?1.:0.});for(const auto d:{1,-1}){const auto* anchor=d==1?before:after;packed.push_back(anchor?d*(stamp-anchor->second.first):std::numeric_limits<double>::quiet_NaN());packed.push_back(anchor?d*(value(b[j].frame,"_operation_offset_us")-anchor->second.second):std::numeric_limits<double>::quiet_NaN());}packed.push_back(sigma);}if(perfsage_operation_candidates(packed.data(),b.size(),decisions.data()))throw std::runtime_error("operation candidate kernel rejected frame population");for(std::size_t j=0;j<b.size();++j){admitted[j]=decisions[j*5+1]>0;if(!row[j].valid&&!admitted[j])continue;auto& v=row[j];if(!v.valid){v.valid=true;v.components["identity_score"]=0.;v.components["time"]=0.;}v.score=decisions[j*5];v.components["operation_anchor_similarity"]=decisions[j*5+3];v.components["duration_similarity"]=decisions[j*5+2];v.components["baseline_risk_prior"]=decisions[j*5+4];std::vector<std::string> anchor_names;if(before)anchor_names.push_back(before->first);if(after)anchor_names.push_back(after->first);v.reasons.emplace_back("同用例、执行和操作内跨 Trace 汇总；前后锚点："+(anchor_names.empty()?std::string("未提供"):join(anchor_names)));v.reasons.emplace_back("帧长相似度 "+fixed(decisions[j*5+2],3)+"；低分时按最长基线帧兜底");}}
+        for(std::size_t j=0;j<row.size();++j) {
+            admitted[j]=compatible[j];
+            auto& v=row[j];
+            if(!admitted[j]){v.valid=false;continue;}
+            if(!v.valid){v.valid=true;v.score=0.;v.components["identity_score"]=0.;v.components["time"]=0.;}
+            if(event_priority)v.components["selection_tier"]=std::max(v.score>=duration_fallback_below?1:0,key_event_priority(a[i].frame,b[j].frame));
         }
+        double best_score=0.;
+        for(const auto& v:row)if(v.valid)best_score=std::max(best_score,v.score);
+        const bool duration_fallback=best_score<duration_fallback_below;
+        std::vector<std::size_t> ranked;
+        for(std::size_t j=0;j<row.size();++j)if(row[j].valid)ranked.push_back(j);
+        const auto score_rank=[&](std::size_t j){return std::llround(row[j].score*1e8);};
+        std::sort(ranked.begin(),ranked.end(),[&](auto x,auto y){
+            const auto tx=event_priority?I(row[x].components.at("selection_tier")):0,ty=event_priority?I(row[y].components.at("selection_tier")):0;
+            if(prefer_longer||duration_fallback)
+                return std::make_tuple(-tx,-durations[x],-score_rank(x),x)<std::make_tuple(-ty,-durations[y],-score_rank(y),y);
+            return std::make_tuple(-tx,-score_rank(x),-durations[x],x)<std::make_tuple(-ty,-score_rank(y),-durations[y],y);
+        });
+        const bool ambiguous=ranked.size()>1&&score_rank(ranked[0])==score_rank(ranked[1]);
         A ranked_rows;for(std::size_t k=0;k<std::min<std::size_t>(5,ranked.size());++k){const auto j=ranked[k];O components;for(const auto& c:row[j].components)components[c.first]=c.second;ranked_rows.emplace_back(O{{"baseline_frame_key",key(b[j].frame)},{"score",row[j].score},{"components",std::move(components)}});
             auto candidate_cost=audit_object_cost({"admitted","sub_reason","baseline_frame_ref"});
             candidate_cost.add(audit_frame_cost(b[j].frame));candidate_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
             if(audit_budget.admit(candidate_cost,4)) {
-                const auto& candidate=row[j];const bool accepted=event_priority||(candidate.valid&&(operation?(!ambiguous&&admitted[j]):
-                    ((!ambiguous&&candidate.components.at("identity_score")>=model.minimum)||candidate.components.count("position_correspondence"))));
-                ranked_rows.back()["admitted"]=accepted;ranked_rows.back()["sub_reason"]=accepted?"candidate_admitted":ambiguous?"candidate_score_tie":"insufficient_identity_or_position_evidence";
+                const bool accepted=row[j].valid;
+                ranked_rows.back()["admitted"]=accepted;ranked_rows.back()["sub_reason"]="candidate_admitted";
                 ranked_rows.back()["baseline_frame_ref"]=audit_frame_ref(b[j].frame,"baseline");
             }}candidates.emplace_back(O{{"target_frame_key",key(a[i].frame)},{"candidates",std::move(ranked_rows)}});
         if(audit_budget.admit(audit_object_cost({"candidate_count","omitted_candidates","truncated","ambiguous"}),4)){
             auto& item=candidates.back();item["candidate_count"]=I(ranked.size());item["omitted_candidates"]=I(ranked.size()-std::min<std::size_t>(5,ranked.size()));
             item["truncated"]=ranked.size()>5;item["ambiguous"]=ambiguous;
         }
-        for(std::size_t j=0;j<b.size();++j){auto& v=row[j];const bool valid=v.valid&&(operation?(!ambiguous&&admitted[j]):((!ambiguous&&v.components["identity_score"]>=model.minimum)||v.components.count("position_correspondence")));if(event_priority) {
-                const double count=double(indices.size()+1),width=double(b.size()+1);
-                const double length_gain=count,coverage=(width*length_gain+2)*count;
-                const double trusted_gain=(coverage+width*length_gain+2)*count;
-                const double near_gain=(trusted_gain+coverage+width*length_gain+2)*count;
-                const double first_gain=(near_gain+trusted_gain+coverage+width*length_gain+2)*count;
-                const auto tier=int(v.components["selection_tier"]);
-                scores.push_back(coverage+(tier==3?first_gain:tier==2?near_gain:tier==1?trusted_gain:0.)+
-                    (tier<=1?length_gain*duration_ranks[j]:0.)+v.score);
-            } else scores.push_back(valid?v.score+(prefer_longer?coverage_gain+long_frame_gain*duration_ranks[j]:(long_frame(j)?long_frame_gain:0.)):unavailable);secondary.push_back(v.valid?v.components["time"]:0.);}facts.push_back(std::move(row));
+        facts.push_back(std::move(row));
     }
-    std::vector<std::int64_t> ordered(indices.size()*2);std::size_t written=0;if(perfsage_ordered_pairs(scores.data(),secondary.data(),indices.size(),b.size(),0.,ordered.data(),&written))throw std::runtime_error("frame order kernel rejected population");std::vector<std::size_t> selected_indices(indices.begin(),indices.end());A matches,unmatched;std::set<std::size_t> used;
-    for(std::size_t n=0;n<written;++n){const auto k=std::size_t(ordered[n*2]),j=std::size_t(ordered[n*2+1]),i=selected_indices[k];const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;const bool position=v.components.count("position_correspondence");const auto basis=position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(prefer_longer)reasons.emplace_back("合格候选内优先较长基线帧；保持整组覆盖与顺序约束，相似度不含时长排序加分");else if(long_frame(j))reasons.emplace_back("合格基线候选优先匹配已观测异常帧；相似度不含优先级加分");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable"))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
-            const int tier=int(v.components.at("selection_tier"));
-            match["selection_tier"]=tier==3?"key_event_first_frame":tier==2?"near_key_event_1s":tier==1?"confident_candidate":"longest_fallback";
-            match["quality"]=tier>=2?"high":tier==0?"low":str(match,"quality");
-            if(tier==0)match["match_basis"]="longest_fallback";
+    const auto ordered=select_frame_pairs(facts,durations,prefer_longer,event_priority,duration_fallback_below,control);
+    std::vector<std::size_t> selected_indices(indices.begin(),indices.end());A matches,unmatched;std::set<std::size_t> used;
+    for(const auto& pair:ordered){const auto k=pair.first,j=pair.second,i=selected_indices[k];const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;const bool position=v.components.count("position_correspondence");const auto basis=v.components.at("duration_fallback")>0?"longest_baseline_fallback":position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(prefer_longer||v.components.at("duration_fallback")>0)reasons.emplace_back("同操作候选按最长基线帧兜底；不设置信度准入门槛，保持一对一顺序和可达覆盖");else reasons.emplace_back("逐目标按相似度择优，同分选择最长基线帧；不优化跨帧总分");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",v.components.at("duration_fallback")>0||(value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable")))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
+            const auto tier=int(v.components.at("selection_tier"));
+            match["selection_tier"]=tier==3?"key_event_first_frame":tier==2?"near_key_event_1s":tier==1?"score_preferred":"longest_fallback";
+            if(tier>=2)match["quality"]="high";
         }
         if(const auto proposal=proposed.find(i);proposal!=proposed.end()&&(!event_priority||v.components.at("selection_tier")<2||proposal->second.baseline==j)){match["position_evidence"]=proposal->second.evidence;if(proposal->second.baseline!=j){match["position_conflict_baseline_frame_key"]=key(b[proposal->second.baseline].frame);match["quality"]="low";std::get<A>(match["reasons"].data).emplace_back("位置路径与行为路径存在分歧，保留候选供核对，不声称唯一对应");}}A alternatives;for(std::size_t c=0;c<b.size();++c)if(facts[k][c].valid&&std::abs(facts[k][c].score-v.score)<=.03&&(render(b[c].frame)||str(b[c].frame,"_frame_platform")=="harmony"))alternatives.emplace_back(key(b[c].frame));if(alternatives.size()>1){match["equivalent_baseline_frame_keys"]=std::move(alternatives);std::get<A>(match["reasons"].data).emplace_back("存在近似绘制候选，不声称唯一对应帧");}
         std::size_t near_count=0;std::array<std::size_t,5> near{};std::size_t retained=0;
         auto near_cost=audit_object_cost({"near_candidate_count","near_candidates_omitted","near_candidates_truncated","ambiguous","near_candidate_frame_keys"});
-        for(std::size_t c=0;c<b.size();++c)if(facts[k][c].valid&&std::abs(facts[k][c].score-v.score)<=.03&&
-                std::isfinite(scores[k*b.size()+c])) {
+        for(std::size_t c=0;c<b.size();++c)if(facts[k][c].valid&&std::abs(facts[k][c].score-v.score)<=.03) {
             ++near_count;
             if(retained<near.size()) {const auto* sid=audit_borrow_text(get(b[c].frame,"trace_path_id"));const auto* fn=audit_borrow_text(get(b[c].frame,"function_name"));
                 if(sid&&fn&&sid->size()+fn->size()+2<=audit_scalar_limit){near[retained++]=c;const auto length=sid->size()+fn->size()+2;
@@ -472,12 +508,11 @@ static V match_frame_population_impl(const V& target,const V& baseline,const V& 
             match["near_candidate_frame_keys"]=std::move(near_keys);
         }
         const auto* position_evidence=get(match,"position_evidence");const bool conflict=has(match,"position_conflict_baseline_frame_key");std::string event=position_evidence?str(*position_evidence,"event"):std::string();if(partition.target[i]){const auto& boundary=partition.boundaries[partition.target[i]-1];event=boundary.name;if(boundary.semantic){const auto* identity=array(&boundary.identity);if(identity&&!identity->empty())event=string(&identity->front())+"（"+(boundary.meaning.empty()?"同一事件":boundary.meaning)+"）";}}
-        const auto position_basis=position_evidence?str(*position_evidence,"basis"):std::string();std::string summary;if(!conflict&&(position_basis=="first_main_frame"||position_basis=="first_drawing_frame"))summary="相同"+(event.empty()?std::string("输入／resume事件"):event)+"后的"+(position_basis=="first_drawing_frame"?"首个绘制帧":"首帧");else if(!conflict&&position_basis=="near_paired_event")summary="基于共同"+(event.empty()?std::string("关键"):event)+"事件附近的位置";else{std::string shared;bool lifecycle=false;for(const auto& r:std::get<A>(match["reasons"].data)){const auto text=string(&r);const std::string prefix="双侧局部共有点位：";if(shared.empty()&&text.compare(0,prefix.size(),prefix)==0)shared=text.substr(prefix.size());if(text.find("生命周期阶段及顺序一致")!=std::string::npos)lifecycle=true;}if(!shared.empty()){const auto first=shared.find("、");const auto second=first==std::string::npos?std::string::npos:shared.find("、",first+std::string("、").size());if(second!=std::string::npos)shared.resize(second);summary="基于共同"+shared+"点位";}else if(!event.empty())summary="同一"+event+"事件区间内的行为对应";else if(lifecycle)summary="生命周期阶段及顺序一致，绘制行为对应";else summary="绘制行为与前后事件顺序对应";if(conflict||has(match,"equivalent_baseline_frame_keys"))summary+="（存在近似候选）";}match["reason_summary"]=summary;
+        const auto position_basis=position_evidence?str(*position_evidence,"basis"):std::string();std::string summary;if(!conflict&&(position_basis=="first_main_frame"||position_basis=="first_drawing_frame"))summary="相同"+(event.empty()?std::string("输入／resume事件"):event)+"后的"+(position_basis=="first_drawing_frame"?"首个绘制帧":"首帧");else if(!conflict&&position_basis=="near_paired_event")summary="基于共同"+(event.empty()?std::string("关键"):event)+"事件附近的位置";else{std::string shared;bool lifecycle=false;for(const auto& r:std::get<A>(match["reasons"].data)){const auto text=string(&r);const std::string prefix="双侧局部共有点位：";if(shared.empty()&&text.compare(0,prefix.size(),prefix)==0)shared=text.substr(prefix.size());if(text.find("生命周期阶段及顺序一致")!=std::string::npos)lifecycle=true;}if(!shared.empty()){const auto first=shared.find("、");const auto second=first==std::string::npos?std::string::npos:shared.find("、",first+std::string("、").size());if(second!=std::string::npos)shared.resize(second);summary="基于共同"+shared+"点位";}else if(!event.empty())summary="同一"+event+"事件区间内的行为对应";else if(lifecycle)summary="生命周期阶段及顺序一致，绘制行为对应";else summary="绘制行为与前后事件顺序对应";if(conflict||has(match,"equivalent_baseline_frame_keys"))summary+="（存在近似候选）";}if(v.components.at("duration_fallback")>0)summary="同操作内低分候选按最长基线帧兜底";match["reason_summary"]=summary;
         if(event_priority) {
             const auto tier=int(v.components.at("selection_tier"));
             if(tier==3)match["reason_summary"]="Same key event: first subsequent frame";
             else if(tier==2)match["reason_summary"]="Paired key event: corresponding frame within one second";
-            else if(tier==0)match["reason_summary"]="Longest candidate in the same operation; low-confidence fallback";
         }
         auto event_cost=audit_object_cost({"segment_basis","sequence_coverage","target","baseline"});
         event_cost.add(audit_object_cost({"coverage","truncated","prior_frame_count","event_token_count"}));
@@ -488,10 +523,10 @@ static V match_frame_population_impl(const V& target,const V& baseline,const V& 
         if(audit_budget.admit(event_cost,4)){match["segment_basis"]=audit_boundary(partition,partition.target[i]);
             match["sequence_coverage"]=O{{"target",audit_sequence(a[i])},{"baseline",audit_sequence(b[j])}};}
         matches.push_back(std::move(match));}
-    for(std::size_t k=0;k<selected_indices.size();++k){const auto i=selected_indices[k];if(used.count(i))continue;const auto* ranked=array(get(candidates[k],"candidates"));bool admitted=false;for(std::size_t j=0;j<b.size();++j)if(std::isfinite(scores[k*b.size()+j]))admitted=true;unmatched.emplace_back(O{{"target_frame_key",key(a[i].frame)},{"reason",event_priority?(b.empty()?"baseline_population_empty":b.size()<selected_indices.size()?"baseline_candidate_capacity_insufficient":"one_to_one_or_order_conflict"):b.empty()?"baseline_population_empty":!ranked||ranked->empty()?"no_compatible_candidates":admitted?"order_or_candidate_ambiguity":"insufficient_identity_or_position_evidence"},{"candidates",ranked?V(*ranked):V::array()}});
+    for(std::size_t k=0;k<selected_indices.size();++k){const auto i=selected_indices[k];if(used.count(i))continue;const auto* ranked=array(get(candidates[k],"candidates"));bool admitted=false;for(std::size_t j=0;j<b.size();++j)if(facts[k][j].valid)admitted=true;unmatched.emplace_back(O{{"target_frame_key",key(a[i].frame)},{"reason",b.empty()?"baseline_population_empty":!ranked||ranked->empty()?"no_compatible_candidates":admitted?"order_or_candidate_ambiguity":"insufficient_identity_or_position_evidence"},{"candidates",ranked?V(*ranked):V::array()}});
         if(audit_budget.admit(audit_object_cost({"candidate_count","omitted_candidates","truncated","ambiguous"}),4))
             for(const auto* field:{"candidate_count","omitted_candidates","truncated","ambiguous"})unmatched.back()[field]=copy(get(candidates[k],field));}
-    V result=O{{"matches",std::move(matches)},{"candidates",std::move(candidates)},{"unmatched_evidence",std::move(unmatched)},{"target_frame_count",std::int64_t(a.size())},{"baseline_frame_count",std::int64_t(b.size())},{"algorithm",O{{"name",prefer_longer?"dual_route_frame_correspondence/4-longer-baseline":"dual_route_frame_correspondence/3"},{"time_sigma_us",sigma},{"time_decay_us",tau},{"minimum_similarity",model.minimum},{"population_model",model.diagnostics}}}};
+    V result=O{{"matches",std::move(matches)},{"candidates",std::move(candidates)},{"unmatched_evidence",std::move(unmatched)},{"target_frame_count",std::int64_t(a.size())},{"baseline_frame_count",std::int64_t(b.size())},{"algorithm",O{{"name",prefer_longer?"dual_route_frame_correspondence/5-longer-no-gate":"dual_route_frame_correspondence/5-no-gate"},{"time_sigma_us",sigma},{"time_decay_us",tau},{"minimum_similarity",0.},{"duration_fallback_below",duration_fallback_below},{"assignment_policy","maximum_cardinality_then_target_preference"},{"population_model",model.diagnostics}}}};
     if(prefer_longer)result["algorithm"]["baseline_frame_preference"]="longer";
     return result;
 }
@@ -726,11 +761,11 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         std::any_of(operations.operations.begin(),operations.operations.end(),[](const auto& operation){return operation.status=="observed";})&&
         std::any_of(plan.scopes.begin(),plan.scopes.end(),[&](const auto& scope){return scope.source_index<sources.entries.size()&&
             first_string(sources.entries[scope.source_index].descriptor,{"side","role"})=="target"&&observation_metric_kind(scope.observation,scope.purpose)=="jank";});
-    const bool prefer_longer=cleanup_policy||str(input,"baseline_frame_preference")=="longer";
+    const bool prefer_longer=str(input,"baseline_frame_preference")=="longer";
     const bool event_priority=cleanup_policy||truthy(get(input,"_event_priority_longest_fallback"));
     const auto finish_audit=[&](){
         if(prefer_longer) {
-            output.document["algorithm"]="exact_operation_frame_correspondence/4-longer-baseline";
+            output.document["algorithm"]="exact_operation_frame_correspondence/5-longer-no-gate";
             output.document["baseline_frame_preference"]="longer";
         }
         if(cleanup_policy) {
@@ -758,7 +793,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     // candidates, so do not build profiles or per-frame Value objects at all.
     if(!plan.frames||!has_target_jank) {
         output.document=O{{"schema","perfsage-vnext-frame-matching/1"},
-            {"marker_profiles",A{}},{"algorithm","exact_operation_frame_correspondence/3"},
+            {"marker_profiles",A{}},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},
             {"rows",A{}},{"baseline_references",A{}},{"counts",std::move(counts)},
             {"target_jank_frames",0},{"all_target_janks_attempted",true},{"aligned_groups",0},
             {"limitations",A{V("candidate_population_is_exact_operation_or_explicit_source_pair")}}};
@@ -767,7 +802,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         return output;
     }
     const bool has_baseline=std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source){return first_string(source.descriptor,{"side","role"})=="baseline";});
-    if(!has_baseline){for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target")continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason","trusted_execution_pair_unavailable"}};rows.push_back(row);output.by_target_scope[s]=row;}counts["unmatched"]=std::int64_t(rows.size());output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"algorithm","exact_operation_frame_correspondence/3"},{"rows",std::move(rows)},{"counts",std::move(counts)},{"target_jank_frames",std::int64_t(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",0},{"baseline_references",A{}}};finish_audit();return output;}
+    if(!has_baseline){for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target")continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason","trusted_execution_pair_unavailable"}};rows.push_back(row);output.by_target_scope[s]=row;}counts["unmatched"]=std::int64_t(rows.size());output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},{"rows",std::move(rows)},{"counts",std::move(counts)},{"target_jank_frames",std::int64_t(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",0},{"baseline_references",A{}}};finish_audit();return output;}
     bool baseline_observed=false,baseline_frames_observed=false;
     const auto* source_counts=array(get(plan.frame_inventory,"source_counts"));
     for(std::size_t source=0;source<sources.entries.size();++source){
@@ -956,6 +991,6 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(found!=rejected_indices.begin()+std::ptrdiff_t(rejected_index_count)&&found->first==s)diagnostic=str(rejected_audits[found->second],"reason");
         row["sub_reason"]=diagnostic;}else ++omitted_rows;
         rows.push_back(row);output.by_target_scope[s]=matching_business_row(row);counts["unmatched"]=counts.at("unmatched").integer()+1;}
-    output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"marker_profiles",std::move(marker_profiles)},{"algorithm","exact_operation_frame_correspondence/3"},{"rows",std::move(rows)},{"baseline_references",std::move(references)},{"counts",std::move(counts)},{"target_jank_frames",std::int64_t(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",std::int64_t(aligned)},{"limitations",A{V("candidate_population_is_exact_operation_or_explicit_source_pair")}}};finish_audit();return output;
+    output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"marker_profiles",std::move(marker_profiles)},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},{"rows",std::move(rows)},{"baseline_references",std::move(references)},{"counts",std::move(counts)},{"target_jank_frames",std::int64_t(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",std::int64_t(aligned)},{"limitations",A{V("candidate_population_is_exact_operation_or_explicit_source_pair")}}};finish_audit();return output;
 }
 }
