@@ -65,7 +65,7 @@
     </div>
     {% if operation_comparison.agent_analysis_enabled | default(false) %}<p class="muted">仅对丢帧数量增加的 TOP5 操作生成对比解释，不足 5 项按实际项数分析；不改变原有根因和统计。</p>{% endif %}
     {% if operation_comparison.status | default('unavailable') == 'available' %}
-    {% if not operation_comparison.count_comparison_available %}<p class="muted">操作明细或输入覆盖不完整，仅展示已分析数量，不展示差值。</p>{% endif %}
+    {% if not operation_comparison.count_comparison_available %}<p class="muted">操作明细或输入覆盖不完整，差值仅表示当前已分析数量之差，不代表完整版本变化。</p>{% endif %}
     <div class="table-wrap"><table class="data-table">
       <thead><tr><th>应用</th><th>测试用例</th><th>操作</th><th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th><th style="min-width:360px">codrax agent 劣化对比结论</th></tr></thead>
       <tbody id="operationComparisonRows"></tbody>

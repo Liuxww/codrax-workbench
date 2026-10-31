@@ -259,6 +259,9 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         data['overview']=dict(data['overview'],operation_comparison=operation_comparison(
             reader.iter_findings(),totals['target_frame_count'],totals['baseline_frame_count'],
             complete=meta.get('status')=='succeeded' and totals.get('count_comparison_available',True)))
+    if 'operation_comparison' in data['overview']:
+        from .operation_count_projection import restore_count_deltas
+        data['overview']=dict(data['overview'],operation_comparison=restore_count_deltas(data['overview']['operation_comparison']))
     if projection:
         data=projection(data)
         meta=projection(meta)

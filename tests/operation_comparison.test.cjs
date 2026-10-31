@@ -21,7 +21,7 @@ f.click('next');assert(f.pager.innerHTML.includes('2 / 3')&&f.body.innerHTML.inc
 f.click('next');assert(f.pager.innerHTML.includes('3 / 3')&&f.body.innerHTML.includes('Op11'));
 f.click('next');assert(f.pager.innerHTML.includes('3 / 3'));
 f.click('prev');assert(f.pager.innerHTML.includes('2 / 3'));
-const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('—')&&!partial.body.innerHTML.includes('+12'));
+const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('+12'));
 const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.body.innerHTML.includes('暂无操作记录'));
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
@@ -44,5 +44,7 @@ assert.deepEqual(names,['largest','tie-low','tie-mid','tie-high','zero']);
 ordered.click('next');assert(ordered.body.innerHTML.includes('negative'));
 assert.equal(mixed[0].atom_scene_operation,'tie-high');
 const incomplete=fixture(mixed,false);
-assert(incomplete.body.innerHTML.indexOf('tie-high')<incomplete.body.innerHTML.indexOf('negative'));
+assert(incomplete.body.innerHTML.indexOf('tie-low')<incomplete.body.innerHTML.indexOf('tie-high'));
+const unknown=fixture([{...rows[0],frame_count_delta:null}],false);
+assert(unknown.body.innerHTML.includes('—')&&!unknown.body.innerHTML.includes('>null<'));
 console.log('delta ordering, baseline tie-break and pagination boundary passed');

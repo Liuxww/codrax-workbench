@@ -3633,3 +3633,12 @@ and worker restart; this change does not deploy or replace the running service l
 （最多5项）。多入口轮转并发、既有容量限制、独立缓存/失败/取消，替换未交付的合并
 结果协议；没有一次请求返回多操作的要求。总览/3缓存保留，操作缓存独立/1。
 新任务生效，旧报告不因阅读而追加agent调用。统计与C++不变。
+
+## 2026-10-31 操作已分析数量差值修复
+
+操作表的 frame_count_delta 表示该行已统计目标数量减基线数量，即使整批覆盖不完整也保留。
+count_comparison_available 仍严格表示完整版本数量可比性；为 false 时明确标注仅已分析范围，
+不作为完整版本劣化判断，操作 agent 的完整性准入保持不变。排序为差值降序、同差值基线数量升序。
+新结果复用既有 perfsage_project_counts 的差值；旧结果差值为 null 时，报告读取阶段通过同一
+原生接口从保存的双侧数量恢复，仅修改展示投影，不修改保存结果、不读 Trace、不追加 agent。
+无新字段、ABI、类关系或内核算法变化，不引入 Python 统计回退。旧静态 HTML 需要重新生成。

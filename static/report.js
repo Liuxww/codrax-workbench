@@ -54,16 +54,15 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(!body||!pager)return;
     const comparison=ov.operation_comparison||{};
     const rows=[...(comparison.rows||[])];
-    if(comparison.count_comparison_available)rows.sort((a,b)=>
-      b.frame_count_delta-a.frame_count_delta||a.baseline_count-b.baseline_count);
+    rows.sort((a,b)=>(b.frame_count_delta??-Infinity)-(a.frame_count_delta??-Infinity)||a.baseline_count-b.baseline_count);
     const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
     let page=1;
     function render(){
       body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map(row=>{
         const delta=row.frame_count_delta;
-        const label=!comparison.count_comparison_available?'—':delta>0?'+'+delta:String(delta);
-        const color=!comparison.count_comparison_available||delta===0?'diff-neutral':delta>0?'diff-positive':'';
-        const style=comparison.count_comparison_available&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
+        const label=delta==null?'—':delta>0?'+'+delta:String(delta);
+        const color=delta==null||delta===0?'diff-neutral':delta>0?'diff-positive':'';
+        const style=delta!=null&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
         const analysis=agent?.status==='succeeded'
           ? `<strong>劣化 TOP${esc(agent.rank)} · ${esc(agent.title)}</strong><div class="muted">${esc(agent.conclusion)}</div>`

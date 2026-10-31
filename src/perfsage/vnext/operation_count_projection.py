@@ -41,7 +41,20 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
                            for i,r in enumerate(rows)],1,0)
     if totals is None:return unavailable
     available=complete and int(totals[0])==target_total and int(totals[1])==baseline_total
-    rows.sort(key=lambda r:(-r['frame_count_delta'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
-    if not available:
-        for row in rows:row['frame_count_delta']=None
+    rows.sort(key=lambda r:(-r['frame_count_delta'],r['baseline_count'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
     return dict(status='available',rows=rows,count_comparison_available=bool(available))
+
+
+def restore_count_deltas(comparison):
+    """Recover old display deltas from saved counts; keep coverage and agent state."""
+    rows=comparison.get('rows') or []
+    if not any(row.get('frame_count_delta') is None for row in rows):return comparison
+    encoded=[]
+    for index,row in enumerate(rows):
+        target=row.get('target_count');baseline=row.get('baseline_count')
+        if any(type(value) is not int or value<0 for value in (target,baseline)):return comparison
+        encoded.extend(((index,index*2,target,0,target),(index,index*2+1,0,baseline,-baseline)))
+    values=project_counts(encoded,len(rows),1)
+    if values is None:return comparison
+    return dict(comparison,rows=[dict(row,frame_count_delta=int(values[index*3+2]))
+                                for index,row in enumerate(rows)])
