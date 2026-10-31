@@ -48,6 +48,37 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   renderSingleRootCauseChart();
   renderApplicationDonutChart();
 
+  function initOperationComparison(){
+    const body=document.getElementById('operationComparisonRows');
+    const pager=document.getElementById('operationComparisonPager');
+    if(!body||!pager)return;
+    const comparison=ov.operation_comparison||{};
+    const rows=[...(comparison.rows||[])];
+    if(comparison.count_comparison_available)rows.sort((a,b)=>
+      b.frame_count_delta-a.frame_count_delta||a.baseline_count-b.baseline_count);
+    const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
+    let page=1;
+    function render(){
+      body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map(row=>{
+        const delta=row.frame_count_delta;
+        const label=!comparison.count_comparison_available?'—':delta>0?'+'+delta:String(delta);
+        const color=!comparison.count_comparison_available||delta===0?'diff-neutral':delta>0?'diff-positive':'';
+        const style=comparison.count_comparison_available&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
+        const agent=row.agent_analysis;
+        const analysis=agent?.status==='succeeded'
+          ? `<strong>劣化 TOP${esc(agent.rank)} · ${esc(agent.title)}</strong><div class="muted">${esc(agent.conclusion)}</div>`
+          : `<span class="muted">${agent?'分析未生成':'—'}</span>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td style="min-width:360px;max-width:520px;white-space:normal;line-height:1.65">${analysis}</td></tr>`;
+      }).join('')||'<tr><td colspan="7">暂无操作记录</td></tr>';
+      pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
+      pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
+      pager.querySelector('[data-operation-page="next"]').addEventListener('click',()=>{if(page<totalPages){page++;render();}});
+    }
+    render();
+  }
+
+  initOperationComparison();
+
   // Frame page
   const frame=(REPORT_DATA.frame||{}),items=frame.items||[];
   const fra=document.getElementById("frFilterApplication"),frc=document.getElementById("frFilterTestCase"),
