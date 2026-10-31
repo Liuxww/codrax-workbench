@@ -54,7 +54,7 @@ def test_download_provenance_covers_version_plan_links_zip_and_baseline(service,
         db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(PREFIX),))
     save_download_links(store,dict(id='job',project_id=project['id']),dict(dataset_ids=['data']),entries,planned)
     _,project_links=report_projection(store,'job')
-    version_url=path_download_url(direct,item['file_path'])
+    version_url=item['file_path']
     payload=dict(trace_url=Path(entries[0]['path']).as_uri(),baseline_match=dict(trace_url=Path(entries[1]['path']).as_uri()),
                  items=[dict(trace_url=Path(planned[0]['path']).as_uri()),dict(trace_url=Path(entries[2]['path']).as_uri()),
                         dict(trace_url='https://files.example/excel.sys?x=1&y=2'),dict(trace_url='file:///local.sys')],
@@ -94,3 +94,34 @@ def test_online_and_download_html_share_the_link_projection(service,monkeypatch)
     assert 'attachment' in download.headers['content-disposition']
     assert 'sandbox allow-scripts' in online.headers['content-security-policy']
     assert all(row['local_trace']=='' for row in observed)
+
+
+@pytest.mark.parametrize('direct',[{},dict(base_url='https://download-proxy.example/root/')])
+def test_version_viewer_prefers_original_path_without_using_download_proxy(service,tmp_path,direct):
+    store,_=registered(service);project=service[3]
+    key=encode(['selection','v'])
+    locator=r'\\server\share\case 123\hitrace\original.sys'
+    frozen=dict(version_groups=[dict(selection_id='selection',items=[dict(id='v',kind='trace',
+        file_path='capture/case/original.sys',trace_path=locator)])],version_completed={key:'version'})
+    with store.db(write=True) as db:
+        creator=db.execute("SELECT creator FROM jobs WHERE id='job'").fetchone()[0]
+        db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                   ('data',project['id'],creator,'ready',encode(frozen),time.time()))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('version-provider',?)",(encode(dict(download=direct)),))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(PREFIX),))
+    local=tmp_path/'local-cache.sys'
+    save_download_links(store,dict(id='job',project_id=project['id']),dict(dataset_ids=['data']),
+                        [dict(asset_id='version',path=str(local),name='local-cache.sys')],
+                        [dict(path=str(tmp_path/'planned.sys'),acquisition_ref=encode(['data',key]))])
+    result=report_projection(store,'job')[1](dict(trace_url=local.as_uri(),
+        baseline_trace_url=str(local),base_trace_url=(tmp_path/'planned.sys').as_uri()))
+    assert set(result.values())=={PREFIX+locator}
+    assert frozen['version_groups'][0]['items'][0]['file_path']=='capture/case/original.sys'
+
+    if direct:
+        with store.db(write=True) as db:
+            db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(dataset_ids=['data'])),))
+            db.execute("INSERT OR REPLACE INTO settings VALUES('trace-download-links:job',?)",
+                       (encode({local.as_uri():path_download_url(direct,'capture/case/original.sys')}),))
+        # A previously published report upgrades at read time; no transfer or analysis.
+        assert report_projection(store,'job')[1](dict(trace_url=local.as_uri()))['trace_url']==PREFIX+locator

@@ -5940,7 +5940,7 @@ protection remains authoritative for every path.
 ## 2026-10-21 下载来源的 Trace 查看链接
 
 部署字段 `trace_open_url_prefix` 为可选 HTTP(S) URL 前缀，默认空字符串。报告发布层
-按原字符串拼接 `prefix + download_url`，不追加分隔符、不对整个下载 URL 再编码。
+按原字符串拼接 `prefix + original_locator_or_download_url`，不追加分隔符、不对整个下载 URL 再编码。
 下载地址仍由既有接入校验；版本路径链接共用实际下载的 URL 构造函数。
 workbench.trace_links 在提交时保存按输入路径／file URI 对应的下载地址小映射，
 覆盖直链、ZIP 成员与按版本 source plan；Excel 已保存的 HTTP(S) trace_url 走同一投影。
@@ -7219,3 +7219,8 @@ threads in the relevant operations. Original anomaly discovery, independent base
 root-cause decisions and catalogue-release/window-hydration order remain intact. Raw unscoped
 comparisons retain their previous policy. Analysis fingerprint becomes
 `exact-operation-thread-event-duration/5`; operation binding remains start-contained.
+
+
+## 2026-10-31 Original version Trace viewer locators
+
+Report links prefer frozen trace_path, then file_path, then download URL; no local cache path inference. Target, baseline and planned inputs share this policy. ZIP members without separate locators retain download URLs. Old report mappings recover original paths at read time when the frozen catalog and current download configuration match; no network requests, reanalysis or published artifact mutation. Existing prefix concatenation/encoding behavior remains. Viewer must accept original path parameters. No C++ or analysis policy changes.

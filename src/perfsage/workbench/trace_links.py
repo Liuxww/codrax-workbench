@@ -1,4 +1,4 @@
-"""Download provenance and viewer links for report publication only."""
+"""Original source locators and viewer links for report publication only."""
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +18,26 @@ def validate_prefix(value):
     return value
 
 
+def _version_links(frozen,direct):
+    versions={};archives=set();originals={}
+    for group in frozen.get('version_groups',[]):
+        for item in group['items']:
+            locator=item.get('trace_path') or item.get('file_path')
+            if not locator or item['kind']!='trace':continue
+            key=encode([group['selection_id'],item['id']])
+            archive=(item.get('file_path') or item.get('name','')).lower().endswith('.zip')
+            if archive:
+                if not direct or not item.get('file_path'):continue
+                from .version_path_downloads import path_download_url
+                versions[key]=path_download_url(direct,item['file_path']);archives.add(key)
+            else:
+                versions[key]=locator
+                if direct and item.get('file_path'):
+                    from .version_path_downloads import path_download_url
+                    originals[path_download_url(direct,item['file_path'])]=locator
+    return versions,archives,originals
+
+
 def save_download_links(store,job,request,entries,planned_sources=None):
     """Save small URL references before version residency cleanup releases files."""
     links={}
@@ -33,24 +53,16 @@ def save_download_links(store,job,request,entries,planned_sources=None):
                 assets[asset]=link['url']
                 if (link.get('name') or urlsplit(link['url']).path).lower().endswith('.zip'):
                     archives[asset]=link['url']
-            versions={};version_archives=set()
-            if direct:
-                from .version_path_downloads import path_download_url
-                for group in frozen.get('version_groups',[]):
-                    for item in group['items']:
-                        if item.get('file_path') and item['kind']=='trace':
-                            key=encode([group['selection_id'],item['id']])
-                            versions[key]=path_download_url(direct,item['file_path'])
-                            if item['file_path'].lower().endswith('.zip'):version_archives.add(key)
-                for key,asset in frozen.get('version_completed',{}).items():
-                    if key in versions:
-                        assets[asset]=versions[key]
-                        if key in version_archives:archives[asset]=versions[key]
-                for receipt in db.execute('SELECT object_key,asset_id FROM version_trace_receipts WHERE dataset_id=?',(dataset_id,)):
-                    key,asset=receipt
-                    if key in versions:
-                        assets[asset]=versions[key]
-                        if key in version_archives:archives[asset]=versions[key]
+            versions,version_archives,_=_version_links(frozen,direct)
+            for key,asset in frozen.get('version_completed',{}).items():
+                if key in versions:
+                    assets[asset]=versions[key]
+                    if key in version_archives:archives[asset]=versions[key]
+            for receipt in db.execute('SELECT object_key,asset_id FROM version_trace_receipts WHERE dataset_id=?',(dataset_id,)):
+                key,asset=receipt
+                if key in versions:
+                    assets[asset]=versions[key]
+                    if key in version_archives:archives[asset]=versions[key]
             for entry in entries:
                 asset=entry.get('asset_id')
                 if asset in assets:links[entry['path']]=assets[asset]
@@ -76,6 +88,19 @@ def report_projection(store,job_id):
     prefix=json.loads(prefix[0]) if prefix else ''
     if not prefix:return '',lambda value:value
     links=json.loads(saved[0]) if saved else {}
+    # Old reports retain download URLs; recover their original locators from
+    # the job's frozen catalog without downloading or rerunning analysis.
+    originals={}
+    with store.db() as db:
+        job=db.execute('SELECT project_id,request FROM jobs WHERE id=?',(job_id,)).fetchone()
+        provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+        direct=(json.loads(provider[0]).get('download') or {}) if provider else {}
+        if job and direct:
+            for dataset_id in json.loads(job['request']).get('dataset_ids',[]):
+                dataset=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
+                                   (dataset_id,job['project_id'])).fetchone()
+                if dataset:originals.update(_version_links(json.loads(dataset[0]),direct)[2])
+    links={key:originals.get(value,value) for key,value in links.items()}
     def project(value):
         if isinstance(value,list):return [project(item) for item in value]
         if not isinstance(value,dict):return value
@@ -86,7 +111,7 @@ def report_projection(store,job_id):
                 if not isinstance(original,str):continue
                 download=links.get(original)
                 if download is None and original.startswith(('http://','https://')):download=original
-                if download:result[key]=prefix+download
+                if download:result[key]=prefix+originals.get(download,download)
         return result
     return prefix,project
 

@@ -8958,3 +8958,8 @@ Version the analysis fingerprint; keep fallback references out of confirmed nume
   此验收证明文件交接和报告产物，不证明真实Trace结论准确性或Linux现场可用性。
 - 回退使用此前成套本机运行包；deploy/workbench-linux/release_probe_service.py同步
   核对文件路径、长度、记录数及CLI模式，保持16种部署验收场景。
+
+
+## 2026-10-31 Original Trace viewer paths
+
+Reused task link mappings and frozen version catalogs to prefer trace_path/file_path over download proxy URLs, including read-time recovery for old reports. 82 relevant link, catalog, report and architecture regressions passed. This verifies synthetic source projection; private viewer and Linux field access remain unverified. Refresh online reports or download HTML again after deployment. Rollback uses the previous paired runtime. No C++ change or additional download.
