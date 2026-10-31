@@ -229,6 +229,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if request.get('frame_platform_by_side') and not {'target','baseline'}.issubset(sides):
         raise ValueError('跨平台对比需要目标和基线 Trace')
     from ..analysis_intensity import apply_intensity
+    # New tasks freeze their strength; legacy snapshots without it retain medium.
     config=apply_intensity(request['configuration'],request.get('analysis_intensity','medium'))
     config.pop('report_summary_scope',None)
     if cases and request.get('kind','trace')=='trace':config['report_summary_scope']='version'

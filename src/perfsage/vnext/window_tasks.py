@@ -216,7 +216,7 @@ def _submit(workspace,request_id,request):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     from ..analysis_execution_policy import deterministic_configuration,execution_policy
     kind=request.get('kind','trace')
-    level=request['configuration'].get('analysis_intensity','medium')
+    level=request['configuration'].get('analysis_intensity','low')
     request=dict(request,configuration=deterministic_configuration(request['configuration'],kind=kind),
                  execution_policy=execution_policy(kind,level))
     encoded=json.dumps(request,sort_keys=True,ensure_ascii=False,allow_nan=False)

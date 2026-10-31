@@ -215,7 +215,7 @@ def validate_parameters(action, value, message, context):
     for key, allowed in (('analysis_kind', TASK_KINDS), ('mode', MODES), ('frame_platform', ('all', 'aosp', 'harmony', 'guest')), ('side', ('target', 'baseline')), ('kind', ('trace', 'metrics', 'windows'))):
         if key in value and value[key] not in allowed:raise ValueError('invalid form option')
     from ..analysis_intensity import validate_intensity
-    validate_intensity(value.get('analysis_intensity','medium'))
+    validate_intensity(value.get('analysis_intensity','low'))
     if 'frame_platform_by_side' in value:
         from ..vnext.platform_scope import validate_side_platforms
         validate_side_platforms(value['frame_platform_by_side'])

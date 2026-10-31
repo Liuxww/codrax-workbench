@@ -1302,7 +1302,7 @@ function assistantAnalysisSummary(draft) {
   const lines=['将按以下设置分析，点击“确认提交分析”后提交：'];
   if(draft.application_name) lines.push(`指定应用：${draft.application_name}；未发现对应问题时保留默认结果并注明`);
   if(draft.test_case_names?.length || draft.test_case_name)lines.push(`测试用例：${(draft.test_case_names || [draft.test_case_name]).join('、')}（全部执行）`);
-  lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
+  lines.push(`分析强度：${{low:'低（推荐）',medium:'中',high:'高'}[draft.analysis_intensity || 'low']}；强度越高，分析速度可能越慢`);
   if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
   for(const [index,id] of draft.dataset_ids.entries()) {
     const data=state.datasets.find(item=>item.id===id);
@@ -1318,7 +1318,7 @@ function assistantAnalysisSummary(draft) {
   const profile=state.profiles.find(item=>item.id===draft.profile_id);
   if(profile?.name) lines.push(`分析配置：${profileDisplayName(profile)}`);
   if(draft.history_ids.length) lines.push(`历史结果：对照 ${draft.history_ids.length} 份已选择的结果`);
-  lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'medium']}`);
+  lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'low']}`);
   if(draft.mode==='frame_duration' && draft.duration_threshold_ms)lines.push(`帧耗时阈值：${draft.duration_threshold_ms} ms`);
   if(draft.kind==='trace' && draft.mode==='jank_event_sync') {
     const profile=state.profiles.find(item=>item.id===draft.profile_id);
@@ -1373,7 +1373,7 @@ async function fillAssistantAnalysis(parameters) {
     const selected=[...$('dataset-selection').querySelectorAll('input:checked')].map(x=>x.value).sort();
     if(!parameters.dataset_ids || JSON.stringify(selected)===JSON.stringify([...parameters.dataset_ids].sort())) return;
   }
-  $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
+  $('analysis-intensity').value=parameters.analysis_intensity || 'low';
   setDurationThreshold(33.3);
   $('radar-frames-threshold-number').value='';
   for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
@@ -2250,7 +2250,7 @@ function analysisDraft() {
     if(!dataset_ids.every(id=>names.every(name=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name))))throw new Error('所选用例已不属于当前数据，请重新选择。');
     payload.test_case_names=names.sort();
   }
-  payload.analysis_intensity=$('analysis-intensity').value || 'medium';
+  payload.analysis_intensity=$('analysis-intensity').value || 'low';
   if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');
   if($('analysis-scheduled-at').value) {
     const date=new Date($('analysis-scheduled-at').value);

@@ -126,10 +126,10 @@ def test_startup_admission_enables_startup_and_medium_frame_agent():
     original=dict(codrax=dict(enabled=True),llm=dict(enabled=True),window_llm=dict(enabled=True))
     startup=deterministic_configuration(original,kind='startup')
     trace=deterministic_configuration(original,kind='trace')
-    assert startup['codrax']['enabled'] is True and trace['codrax']['enabled'] is True
+    assert startup['codrax']['enabled'] is True and trace['codrax']['enabled'] is False
     assert not startup['llm']['enabled'] and not startup['window_llm']['enabled']
     assert execution_policy('startup')=='startup-codrax-agent/1'
-    assert execution_policy('trace')=='unresolved-frame-codrax-agent/1'
+    assert execution_policy('trace')=='deterministic-native/1'
     assert original['llm']['enabled'] is True
 
 

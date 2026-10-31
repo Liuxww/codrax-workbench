@@ -15,7 +15,10 @@ def test_task_policy_is_owned_and_keeps_profile_unchanged(level,ratio):
 
 
 def test_default_and_unconfigured_service():
-    assert apply_intensity({})['analysis_intensity']=='medium'
+    assert validate_intensity()=='low'
+    assert apply_intensity({})['analysis_intensity']=='low'
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    assert deterministic_configuration({})['analysis_intensity']=='low'
     assert not runner.validate_config(apply_intensity({})['codrax'])['enabled']
 
 
@@ -55,7 +58,7 @@ def test_rounding_is_task_wide_across_batches(tmp_path,monkeypatch):
     assert summary['delegation_limit']==0 and not calls
 
 
-@pytest.mark.parametrize('level,ratio',[('low',0),('medium',1),('high',1)])
+@pytest.mark.parametrize('level,ratio',[('low',0),('medium',1),('high',1),(None,1)])
 def test_frozen_task_override_reaches_worker(monkeypatch,tmp_path,level,ratio):
     from perfsage.workbench import worker
     from perfsage.workbench.storage import Store
@@ -66,8 +69,9 @@ def test_frozen_task_override_reaches_worker(monkeypatch,tmp_path,level,ratio):
     monkeypatch.setattr(worker,'cancellation_requested',lambda *args:False)
     monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *args,**kwargs:kwargs['configuration'])
     profile={'workers':2,'codrax':{'enabled':True}}
-    config=worker.submit_analysis(store,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},
-        dict(dataset_ids=[],configuration=profile,kind='trace',analysis_intensity=level))
+    request=dict(dataset_ids=[],configuration=profile,kind='trace')
+    if level is not None:request['analysis_intensity']=level
+    config=worker.submit_analysis(store,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},request)
     assert config['codrax']['max_delegation_ratio']==ratio
     assert profile=={'workers':2,'codrax':{'enabled':True}}
 

@@ -6,8 +6,8 @@ from .analysis_intensity import validate_intensity
 def deterministic_configuration(configuration,*,kind='trace',analysis_intensity=None):
     if not isinstance(configuration,dict):raise ValueError('analysis configuration must be an object')
     value=deepcopy(configuration)
-    level=validate_intensity(configuration.get('analysis_intensity','medium') if analysis_intensity is None else analysis_intensity)
-    if analysis_intensity is not None:value['analysis_intensity']=level
+    level=validate_intensity(configuration.get('analysis_intensity','low') if analysis_intensity is None else analysis_intensity)
+    value['analysis_intensity']=level
     value.setdefault('frame_fact_window_ms',500)
     # New console/window admissions use the same native SYS default as CLI.
     # Existing immutable task snapshots are never rewritten.
@@ -19,7 +19,7 @@ def deterministic_configuration(configuration,*,kind='trace',analysis_intensity=
     return value
 
 
-def execution_policy(kind,analysis_intensity='medium'):
+def execution_policy(kind,analysis_intensity='low'):
     if kind=='startup':return 'startup-codrax-agent/1'
     if kind=='trace' and validate_intensity(analysis_intensity)=='high':return 'frame-codrax-agent/1'
     if kind=='trace' and analysis_intensity=='medium':return 'unresolved-frame-codrax-agent/1'

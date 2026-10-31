@@ -312,7 +312,7 @@ async function main() {
   assert.equal(get('duration-threshold-field').hidden,true);
   get('fence-gap-threshold-number').value='45';
   assert.equal(run('analysisDraft().fence_gap_threshold_ms'),45);
-  assert.equal(run('analysisDraft().analysis_intensity'),'medium');
+  assert.equal(run('analysisDraft().analysis_intensity'),'low');
   get('analysis-intensity').value='high';assert.equal(run('analysisDraft().analysis_intensity'),'high');
   assert.match(run('assistantAnalysisSummary(analysisDraft())'),/分析强度：高/);
   assert.doesNotMatch(run('assistantAnalysisSummary(analysisDraft())'),/10%|30%|参与度/);

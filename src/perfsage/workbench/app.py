@@ -1114,7 +1114,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             value['application_name']=name.strip()
         if 'test_case_names' in value:value['test_case_names']=list(cases)
         from ..analysis_intensity import validate_intensity
-        try:value['analysis_intensity']=validate_intensity(value.get('analysis_intensity','medium'))
+        try:value['analysis_intensity']=validate_intensity(value.get('analysis_intensity','low'))
         except ValueError:raise WorkbenchError('invalid_analysis_intensity',400,'请选择低、中或高分析强度。')
         from .reservations import execution_time
         schedule_value=value.pop('scheduled_at',None)

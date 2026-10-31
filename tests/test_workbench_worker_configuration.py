@@ -11,7 +11,7 @@ from perfsage.workbench.scheduler import Scheduler
 
 
 @pytest.mark.parametrize('custom',[False,True])
-@pytest.mark.parametrize('level',['low','medium','high'])
+@pytest.mark.parametrize('level',['low','medium','high',None])
 def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp_path,monkeypatch,custom,level):
     store=Store(tmp_path).initialize();basic_profile(store)
     app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),limits=dict(workers=32))
@@ -36,6 +36,7 @@ def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp
         login=client.post('/api/workbench/v1/login',json=dict(username='tester',password='synthetic-password-1234'),headers={'Origin':'http://testserver'}).json()
         headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
         payload=dict(request_key='one',profile_id=selected['id'],dataset_ids=['data'],kind='trace',analysis_intensity=level)
+        if level is None:payload.pop('analysis_intensity');level='low'
         endpoint='/api/workbench/v1/projects/'+project['id']+'/jobs'
         response=client.post(endpoint,json=payload,headers=headers)
         assert response.status_code==202,response.text

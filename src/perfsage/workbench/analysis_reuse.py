@@ -70,7 +70,7 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
         if not profile:
             return None, None, None
         from ..analysis_execution_policy import deterministic_configuration
-        configuration = deterministic_configuration(json.loads(profile['config']),kind=value.get('kind','trace'),analysis_intensity=value.get('analysis_intensity','medium'))
+        configuration = deterministic_configuration(json.loads(profile['config']),kind=value.get('kind','trace'),analysis_intensity=value.get('analysis_intensity','low'))
         if workers is not None:configuration['workers']=workers
         # Shared preparation already froze exact observations. A new submission
         # needs no mount IO or legacy history search unless the reuse index hits.
@@ -92,7 +92,7 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                 if request.get('configuration') != configuration:
                     continue
                 selectors=('kind','application_name','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','frame_platform_by_side')
-                if request.get('analysis_intensity','medium')!=value.get('analysis_intensity','medium'):
+                if request.get('analysis_intensity','medium')!=value.get('analysis_intensity','low'):
                     continue
                 if any(request.get(field)!=value.get(field) for field in selectors):
                     continue
