@@ -4,6 +4,23 @@ import json
 from pathlib import Path
 
 from release_probe import probe_owned_tools,tool_request
+from test_workbench_app import service
+
+
+def test_service_probe_failure_keeps_original_worker_error(service,monkeypatch):
+    import sys
+    from perfsage.workbench import worker
+    from release_probe_service import ServiceProbe
+    from test_workbench_artifacts import registered
+    store,_=registered(service)
+    probe=object.__new__(ServiceProbe);probe.store=store
+    def fail(store,identity,attempt):
+        print('RuntimeError: original-agent-step: missing executable',file=sys.stderr)
+        with store.db(write=True) as db:
+            db.execute("UPDATE jobs SET status='failed',error_code='worker_failed' WHERE id=?",(identity,))
+    monkeypatch.setattr(worker,'execute_job',fail)
+    with pytest.raises(ValueError,match='worker_error=.*original-agent-step: missing executable'):
+        probe.execute('job')
 
 
 @pytest.mark.parametrize('fault',[None,'coverage','source','complete','duration','baseline','matching','root','count'])
@@ -65,6 +82,10 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     import release_runtime
     from release_probe import probe
 
+    # Version-transfer identities are long; keep the synthetic root short on
+    # Windows too, so this Linux probe test reaches the native analysis path.
+    tmp_path=tmp_path.parent/'probe';tmp_path.mkdir()
+
     # Source-tree execution has no sealed Linux release. Only its packaging
     # gates are replaced; all service, task and native operations remain real.
     monkeypatch.setattr(release_runtime,'verify_release',lambda root:None)
@@ -74,6 +95,11 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert report['status']=='passed'
     assert [row['name'] for row in report['scenarios']]==list(REQUIRED_SCENARIOS)
     assert all(row['status']=='passed' for row in report['scenarios'])
+    scenarios={row['name']:row for row in report['scenarios']}
+    for name,modes in (('agent_low',[]),('agent_medium',['frame']),('agent_high',['frame']),
+                       ('startup_window',['startup']),('startup_discovery',['startup']),
+                       ('fence_window',['summary']),('version_target',['summary']),('version_comparison',['summary'])):
+        assert scenarios[name]['evidence']['agent_modes']==modes
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store

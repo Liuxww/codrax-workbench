@@ -1,19 +1,70 @@
 """Small, real service scenarios against isolated synthetic inputs."""
-from contextlib import contextmanager
+from contextlib import contextmanager,redirect_stderr
 from copy import deepcopy
 import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
+from io import StringIO
 import os
 from pathlib import Path
+import sys
 from threading import Thread
 import time
 from unittest.mock import patch
 
 
 SERVICE_SCENARIOS=('single_trace','multiple_traces','trace_comparison','marker_analysis','fence_window',
-                   'startup_window','startup_discovery','version_target','version_comparison','sys_trace_comparison')
+                   'startup_window','startup_discovery','version_target','version_comparison','sys_trace_comparison',
+                   'agent_low','agent_medium','agent_high')
+
+
+def synthetic_agent(scratch):
+    """Exercise the configured CLI boundary without production tools or a model."""
+    scratch=Path(scratch);script=scratch/'acceptance-agent.py';calls=scratch/'agent-calls.jsonl'
+    script.write_text(r'''import argparse,json
+from pathlib import Path
+p=argparse.ArgumentParser()
+p.add_argument('--request');p.add_argument('--request-json',required=True)
+p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-causes-out')
+p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log');p.add_argument('--calls',required=True)
+a=p.parse_args();packet=json.loads(Path(a.request_json).read_text('utf-8'))
+kind=packet.get('analysis_task');mode='frame'
+if kind=='application_startup':
+ mode='startup'
+ assert len(a.htrace)<=1
+ assert packet['startup_analysis_owner']=='codrax_agent'
+ for row in packet['startups']:
+  assert Path(row['trace_text_path']).is_file() and row['trace_text_path'] in a.request
+  assert row['start_ns']<row['end_ns'] and row['thread_id']>0
+  assert row['context_start_ns']==max(0,row['start_ns']-500000000)
+  assert row['context_end_ns']==row['end_ns']+500000000
+elif kind in ('version_jank_summary','fence_window_summary'):
+ mode='summary'
+ assert a.log and not a.htrace and not a.root_causes_out
+ with Path(a.log).open(encoding='utf-8') as stream:
+  header=json.loads(next(stream));assert header['record_kind']=='header'
+  assert header['analysis_kind'] in ('version','fence-gap')
+  assert sum(1 for line in stream if json.loads(line))>0
+else:
+ assert a.root_causes_out and len(a.htrace)==1 and Path(a.htrace[0]).is_file()
+ # Explicitly unknown: protocol acceptance must never invent a confirmed cause.
+ Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')),encoding='utf-8')
+if mode!='frame':
+ text='SYNTHETIC_AGENT_'+mode.upper()
+ Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1></body></html>',encoding='utf-8')
+ Path(a.report_md).write_text('# '+text,encoding='utf-8')
+with Path(a.calls).open('a',encoding='utf-8') as stream:
+ stream.write(json.dumps(dict(mode=mode,request=a.request_json))+chr(10))
+''',encoding='utf-8')
+    return dict(enabled=False,semantic_version='deployment-acceptance-agent/1',timeout_seconds=30,
+        executables=[dict(id='acceptance',path=sys.executable,args=[str(script),'--request','{request_prompt}',
+            '--request-json','{request_json}','--htrace','{trace_path}','--root-causes-out','{output_json}',
+            '--calls',str(calls)])]),calls
+
+
+def read_agent_calls(path):
+    return [json.loads(line) for line in path.read_text('utf-8').splitlines()] if path and path.is_file() else []
 
 
 def baseline_trace(raw):
@@ -151,8 +202,9 @@ def version_provider(raw):
 
 
 class ServiceProbe:
-    def __init__(self,app,client,config):
+    def __init__(self,app,client,config,agent_calls=None):
         self.app,self.client,self.store=app,client,app.state.store
+        self.agent_calls=agent_calls
         actor=app.state.auth.create_user('acceptance','acceptance-password-1234')
         self.actor=actor['id']
         self.project=app.state.auth.create_project(actor,'acceptance',self.actor)['id']
@@ -178,11 +230,16 @@ class ServiceProbe:
             db.execute("UPDATE jobs SET status='running',attempt=1 WHERE id=? AND status='queued'",(identity,))
             db.execute('INSERT INTO attempts(id,job_id,number,status,started) VALUES(?,?,?,?,?)',
                        ('attempt-'+identity,identity,1,'running',time.time()))
-        worker.execute_job(self.store,identity,1)
+        diagnostic=StringIO()
+        try:
+            with redirect_stderr(diagnostic):worker.execute_job(self.store,identity,1)
+        finally:
+            detail=diagnostic.getvalue()
+            if detail:sys.stderr.write(detail)
         with self.store.db() as db:saved=dict(db.execute('SELECT * FROM jobs WHERE id=?',(identity,)).fetchone())
         if saved['status']!='completed':
             raise ValueError('job '+identity+' status='+saved['status']+' error='+str(saved['error_code'])+
-                             ' projection='+str(saved['projection']))
+                             ' worker_error='+detail[-6000:]+' projection='+str(saved['projection']))
         return saved
 
     def upload(self,name,raw):
@@ -198,6 +255,7 @@ class ServiceProbe:
         from perfsage.workbench.artifacts import artifact_response
         request=dict(request_key=name,dataset_ids=[data['id'] for data in datasets],profile_id='probe',kind=kind)
         request.update(options)
+        before=len(read_agent_calls(self.agent_calls))
         ack=self.post('/jobs',request)
         from perfsage import native_unit
         observed=[];native_formats=set()
@@ -223,10 +281,14 @@ class ServiceProbe:
             artifact=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(ack['id'],)).fetchone())
         response=artifact_response(self.store,artifact,'online')
         assert response.status_code==200 and b'<html' in response.body.lower()
+        agent_modes=[row['mode'] for row in read_agent_calls(self.agent_calls)[before:]]
+        for mode in ('startup','summary'):
+            if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in response.body
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
         payload=Path(result['artifacts']['analysis.json' if kind=='trace' else 'result.json'])
         from perfsage.vnext.result_store import read_result
         return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
+            agent_modes=agent_modes,
             native_window_units=len(set(observed)),frame_fact_window_ms=500 if observed else None,
             native_formats=sorted(native_formats),
             report=artifact['path'],result=str(payload))
@@ -239,13 +301,13 @@ class ServiceProbe:
         return self.post('/version-import',dict(request_key=name,groups=[group]))
 
 
-def probe_service_scenarios(scratch,config,raw,run):
+def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
     from fastapi.testclient import TestClient
     from perfsage.workbench.app import create_app
     with version_provider(raw) as (provider,calls):
         app=create_app(scratch,hosts=('testserver',),origins=('http://testserver',),version_source=provider)
         with TestClient(app) as client:
-            service=ServiceProbe(app,client,config)
+            service=ServiceProbe(app,client,config,agent_calls)
             inputs={}
             def trace_case(name,count,paired=False):
                 if not inputs:
@@ -274,14 +336,19 @@ def probe_service_scenarios(scratch,config,raw,run):
                 result,evidence=service.analyze(kind+('-auto' if automatic else ''),[data],kind,**options)
                 if kind=='startup':
                     assert result['startups'],result
+                    assert result['schema_version']=='startup-agent-report/1' and result['root_analysis_executed'] is False
+                    assert evidence['agent_modes']==['startup']
                     if automatic:
-                        assert result['startups'][0]['first_frame_endpoint']['draw']['frame_identity']==91
+                        assert result['startups'][0]['start_ns']==1970000000
+                        assert result['startups'][0]['preanalysis']
                     else:
-                        assert result['startups'][0]['durations_ms']['complete']==500
-                        assert result['startups'][0]['complete_basis']=='external_Excel_interval_end'
+                        assert result['startups'][0]['end_ns']-result['startups'][0]['start_ns']==500000000
                 else:
                     assert result['windows'] and result['windows'][0]['conclusion']
                     assert result['windows'][0]['frame_count']>0
+                    summary=result['overview']['agent_version_summary']
+                    assert summary['status']=='succeeded',summary
+                    assert evidence['agent_modes']==['summary']
                 return evidence
             run('fence_window',lambda:window_case('fence-gap'))
             run('startup_window',lambda:window_case('startup'))
@@ -296,6 +363,9 @@ def probe_service_scenarios(scratch,config,raw,run):
                     test_case_names=['music','scroll'])
                 count=4 if paired else 2
                 verify_trace_result(analysis,2,2 if paired else 0)
+                summary=analysis['overview']['agent_version_summary']
+                assert summary['status']=='succeeded',summary
+                assert evidence['agent_modes']==['summary']
                 assert {row['frame_card']['test_scene_name'] for row in analysis['findings']}=={'music','scroll'}
                 if paired:
                     for row in analysis['findings']:
@@ -322,3 +392,15 @@ def probe_service_scenarios(scratch,config,raw,run):
                 assert evidence['native_window_units']>0
                 return dict(evidence,analyzed=2,sides=['baseline','target'])
             run('sys_trace_comparison',sys_case)
+            def intensity_case(level):
+                data=service.upload('agent-'+level+'.ftrace',raw.replace(b'sched_switch:',b'unused_event:'))
+                result,evidence=service.analyze('agent-'+level,[data],analysis_intensity=level)
+                assert evidence['agent_modes']==([] if level=='low' else ['frame'])
+                assert 'agent_version_summary' not in result['overview']
+                assert result['findings']
+                agent=result['findings'][0]['frame_card']['target'].get('agent_investigation')
+                if level=='low':assert agent is None
+                else:assert agent['status']=='succeeded' and agent['result_status']=='unknown'
+                return dict(evidence,analysis_intensity=level)
+            for level in ('low','medium','high'):
+                run('agent_'+level,lambda level=level:intensity_case(level))

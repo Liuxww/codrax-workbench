@@ -88,6 +88,10 @@ tail -f runtime/logs/service.log
 
 ## 已有 systemd 部署更新
 
+codrax agent 接线后的候选验收使用私有的 CLI 协议替身，验证三档分流、启动及版本/Fence
+总结，并核对实际原生分析和在线报告；不调用生产模型或改写 deployment 配置。
+失败详情包含场景名称和 worker 原始异常，保存在本次更新的 acceptance.json 中。
+
 等待任务结束，保留整个runtime、内部脚本及私人配置，覆盖替换源码，然后：
 
 ```bash

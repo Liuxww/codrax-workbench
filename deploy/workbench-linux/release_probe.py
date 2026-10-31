@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import time
 from unittest.mock import patch
-from release_probe_service import SERVICE_SCENARIOS,probe_service_scenarios
+from release_probe_service import SERVICE_SCENARIOS,probe_service_scenarios,synthetic_agent
 
 
 REQUIRED_SCENARIOS=SERVICE_SCENARIOS+('cancel_resume','owned_empty','owned_nonempty')
@@ -145,12 +145,13 @@ def _probe(scratch):
     config.update(workers=1,backend='python',codrax={'enabled':False},llm={'enabled':False},history_runs=[])
     config['jank_detection']['mode']='frame_duration'
     config['thresholds']['frame_duration_ms']=33.3
+    config['codrax'],agent_calls=synthetic_agent(scratch)
     raw=ACCEPTANCE_TRACE
     trace=scratch/'acceptance.ftrace';trace.write_bytes(raw)
     report=dict(schema='codrax-release-acceptance/2',status='running',source=str(root),python=sys.executable,
                 native=str(library),implementation=native_unit.implementation_identity(),scenarios=[])
     def run(name,action):return run_check(report,scratch,name,action)
-    probe_service_scenarios(scratch/'s',config,raw,run)
+    probe_service_scenarios(scratch/'s',config,raw,run,agent_calls)
     # Real claim/cancel/explicit resume, with the public run identity preserved.
     def cancel_resume():
         pending=tasks.submit_trace_task(scratch/'resume','resume',[str(trace)],configuration=config)

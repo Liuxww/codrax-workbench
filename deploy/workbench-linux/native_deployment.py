@@ -76,7 +76,8 @@ library=ctypes.CDLL(sys.argv[1])
 for name in ('perfsage_interval_abi','perfsage_analysis_unit_abi',
              'perfsage_analysis_unit_transport_abi','perfsage_analysis_unit_stream_abi',
              'perfsage_analysis_unit_stream64_abi','perfsage_analysis_unit_tool_pipeline_abi',
-             'perfsage_analysis_unit_io_mapping_abi'):
+             'perfsage_analysis_unit_io_mapping_abi','perfsage_sys_text_export_abi',
+             'perfsage_ftrace_text_export_abi'):
     capability=getattr(library,name,None)
     if capability is None:raise RuntimeError('native validation missing '+name+' in '+sys.argv[1])
     capability.argtypes=();capability.restype=ctypes.c_int
@@ -87,7 +88,9 @@ for name in ('perfsage_execute_analysis_unit','perfsage_reduce_analysis_units',
              'perfsage_reduce_analysis_units_stream','perfsage_reduce_analysis_units_observed',
              'perfsage_execute_analysis_unit_stream64','perfsage_reduce_analysis_units_stream64',
              'perfsage_execute_analysis_unit_owned','perfsage_native_outcome_tools',
-             'perfsage_native_outcome_checkpoint','perfsage_native_outcome_checkpoint64','perfsage_native_outcome_free'):
+             'perfsage_native_outcome_checkpoint','perfsage_native_outcome_checkpoint64','perfsage_native_outcome_free',
+             'perfsage_sys_export_text','perfsage_sys_text_export_error',
+             'perfsage_ftrace_export_text','perfsage_ftrace_text_export_error'):
     if not hasattr(library,name):raise RuntimeError('native validation missing '+name+' in '+sys.argv[1])
 print('native_validation '+json.dumps(dict(library=str(Path(sys.argv[1]).resolve()),
     source=str(Path(sys.argv[2]).resolve()),artifact_sha256=receipt['artifact_sha256'],stream64_abi=1)),flush=True)
