@@ -48,13 +48,22 @@ elif kind in ('version_jank_summary','fence_window_summary'):
   header=json.loads(next(stream));assert header['record_kind']=='header'
   assert header['analysis_kind'] in ('version','fence-gap')
   count=sum(1 for line in stream if json.loads(line));assert count>0 and count+1==packet['input_record_count']
+elif kind=='operation_degradation_comparison':
+ mode='operation'
+ assert a.mode=='code' and not a.htrace and not a.root_causes_out
+ path=Path(packet['evidence_path']);assert str(path) in a.request
+ records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+ assert len(records)==packet['input_record_count'] and path.stat().st_size==packet['input_bytes']
+ assert records[0]['operation']==packet['operation']
+ assert all(row['operation_id']==packet['operation']['operation_id'] for row in records[1:])
+
 else:
  assert a.root_causes_out and len(a.htrace)==1 and Path(a.htrace[0]).is_file()
  # Explicitly unknown: protocol acceptance must never invent a confirmed cause.
  Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')),encoding='utf-8')
 if mode!='frame':
  text='SYNTHETIC_AGENT_'+mode.upper()
- Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1></body></html>',encoding='utf-8')
+ Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1><p>'+text+' saved evidence comparison.</p></body></html>',encoding='utf-8')
  Path(a.report_md).write_text('# '+text,encoding='utf-8')
 with Path(a.calls).open('a',encoding='utf-8') as stream:
  stream.write(json.dumps(dict(mode=mode,request=a.request_json))+chr(10))
@@ -284,7 +293,7 @@ class ServiceProbe:
         response=artifact_response(self.store,artifact,'online')
         assert response.status_code==200 and b'<html' in response.body.lower()
         agent_modes=[row['mode'] for row in read_agent_calls(self.agent_calls)[before:]]
-        for mode in ('startup','summary'):
+        for mode in ('startup','summary','operation'):
             if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in response.body
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
         payload=Path(result['artifacts']['analysis.json' if kind=='trace' else 'result.json'])
@@ -350,7 +359,8 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert result['windows'][0]['frame_count']>0
                     summary=result['overview']['agent_version_summary']
                     assert summary['status']=='succeeded',summary
-                    assert evidence['agent_modes']==['summary']
+                    assert evidence['agent_modes'].count('summary')==1
+                    assert all(mode in ('summary','operation') for mode in evidence['agent_modes'])
                 return evidence
             run('fence_window',lambda:window_case('fence-gap'))
             run('startup_window',lambda:window_case('startup'))
@@ -367,7 +377,8 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 verify_trace_result(analysis,2,2 if paired else 0)
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
-                assert evidence['agent_modes']==['summary']
+                assert evidence['agent_modes'].count('summary')==1
+                assert all(mode in ('summary','operation') for mode in evidence['agent_modes'])
                 assert {row['frame_card']['test_scene_name'] for row in analysis['findings']}=={'music','scroll'}
                 if paired:
                     for row in analysis['findings']:

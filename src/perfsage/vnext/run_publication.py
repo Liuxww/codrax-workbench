@@ -66,8 +66,8 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         rows=result['findings']
         try:
             if summarize_version:
-                from .version_summary import add_summary
-                result=add_summary(context,result,cancelled=cancelled)
+                from .operation_agent_summary import add_summaries
+                result=add_summaries(context,result,cancelled=cancelled)
             return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows))
         finally:rows.close()
     reviews=result.get('history_reviews')

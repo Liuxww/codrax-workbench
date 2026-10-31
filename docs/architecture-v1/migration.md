@@ -3625,3 +3625,11 @@ and worker restart; this change does not deploy or replace the running service l
 ## 2026-10-31 操作数量对比展示
 
 确认模板后接入既有原生整数统计及保存观察，新增operation_count_projection.py窄展示装配，复用perfsage_project_counts，无新ABI/C++算法或Python统计副本。恢复、原总数、取证、预算和分析缓存不变；新增总览字段属于本次业务展示变化，冻结基线不重写。旧报告可从已保存frame-card观察补充投影。模板替换示意数据，分页每页5项。
+
+
+## 2026-10-31 TOP5操作解释接线
+
+按用户最终确认采用一条汇总一次独立agent调用：总览1次、每个正差值TOP操作各1次
+（最多5项）。多入口轮转并发、既有容量限制、独立缓存/失败/取消，替换未交付的合并
+结果协议；没有一次请求返回多操作的要求。总览/3缓存保留，操作缓存独立/1。
+新任务生效，旧报告不因阅读而追加agent调用。统计与C++不变。

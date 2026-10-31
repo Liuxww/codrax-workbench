@@ -24,3 +24,8 @@ f.click('prev');assert(f.pager.innerHTML.includes('2 / 3'));
 const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('—')&&!partial.body.innerHTML.includes('+12'));
 const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.body.innerHTML.includes('暂无操作记录'));
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
+
+const analyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',rank:1,title:'<title>',conclusion:'<script>evil()</script>'}},{...rows[1],agent_analysis:{status:'failed',rank:2,error:'/srv/private/report.html'}}]);
+assert(analyzed.body.innerHTML.includes('劣化 TOP1'));
+assert(analyzed.body.innerHTML.includes('&lt;script&gt;evil()&lt;/script&gt;')&&!analyzed.body.innerHTML.includes('<script>'));
+assert(analyzed.body.innerHTML.includes('分析未生成')&&!analyzed.body.innerHTML.includes('/srv/private'));

@@ -61,8 +61,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const label=!comparison.count_comparison_available?'—':delta>0?'+'+delta:String(delta);
         const color=!comparison.count_comparison_available||delta===0?'diff-neutral':delta>0?'diff-positive':'';
         const style=comparison.count_comparison_available&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td></tr>`;
-      }).join('')||'<tr><td colspan="6">暂无操作记录</td></tr>';
+        const agent=row.agent_analysis;
+        const analysis=agent?.status==='succeeded'
+          ? `<strong>劣化 TOP${esc(agent.rank)} · ${esc(agent.title)}</strong><div class="muted">${esc(agent.conclusion)}</div>`
+          : `<span class="muted">${agent?'分析未生成':'—'}</span>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td style="min-width:360px;max-width:520px;white-space:normal;line-height:1.65">${analysis}</td></tr>`;
+      }).join('')||'<tr><td colspan="7">暂无操作记录</td></tr>';
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
       pager.querySelector('[data-operation-page="next"]').addEventListener('click',()=>{if(page<totalPages){page++;render();}});

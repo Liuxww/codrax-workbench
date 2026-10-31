@@ -2,8 +2,15 @@
 from ..analysis.decision_kernel import project_counts
 
 
-def operation_comparison(records, target_total, baseline_total, *, complete=True):
+def operation_key(row):
     from .legacy_report_adapter import _scope
+    scope=_scope(row);card=row.get('frame_card') or {}
+    return (scope['app_name'] or card.get('app_name') or '未提供应用',
+            scope['test_scene_name'] or card.get('test_scene_name') or '未提供用例',
+            scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
+
+
+def operation_comparison(records, target_total, baseline_total, *, complete=True):
     groups={};identities={};encoded=[]
     unavailable=dict(status='unavailable',rows=[],count_comparison_available=False)
     for row in records:
@@ -13,10 +20,7 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
         identity=row.get('observation_id')
         if not identity or type(count) is not int or count<0:return unavailable
         if not count:continue
-        scope=_scope(row);card=row.get('frame_card') or {}
-        key=(scope['app_name'] or card.get('app_name') or '未提供应用',
-             scope['test_scene_name'] or card.get('test_scene_name') or '未提供用例',
-             scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
+        key=operation_key(row)
         group=groups.setdefault(key,len(groups))
         event=identities.setdefault((side,row.get('source_id'),identity),len(identities))
         encoded.append((group,event,count if side=='target' else 0,
