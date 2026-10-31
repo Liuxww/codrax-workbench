@@ -137,6 +137,17 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped():
     assert '版本丢帧总结 · codrax agent' in html
     assert 'sandbox="allow-scripts"' in html and '&lt;h1&gt;SUMMARY&lt;/h1&gt;' in html
 
+    private_error=r'version summary agent report missing: /srv/private/report.html C:\private\report.html'
+    for kind in ('version','fence_window'):
+        data['report_layout']['report_kind']=kind
+        data['overview']['agent_version_summary']=dict(status='failed',error=private_error,
+            error_type='RuntimeError',html=private_error)
+        failed_html=ReportRenderer().render(data)
+        assert '<p role="status">总结未生成</p>' in failed_html
+        assert 'version summary agent report missing' not in failed_html
+        assert '/srv/private' not in failed_html and 'private' not in failed_html
+        assert data['overview']['agent_version_summary']['error']==private_error
+
 
 def test_case_receipt_child_does_not_generate_parent_version_summary(tmp_path,monkeypatch):
     from perfsage.vnext import tasks

@@ -120,6 +120,13 @@ class ReportRenderer:
         from markupsafe import Markup
         self._validate_data(report_data)
         LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
+        # Failure diagnostics stay in the saved result, never in public HTML
+        # or its embedded REPORT_DATA payload.
+        overview=report_data.get('overview') or {}
+        summary=overview.get('agent_version_summary')
+        if isinstance(summary,dict) and summary.get('status')!='succeeded':
+            report_data=dict(report_data,overview=dict(overview,
+                agent_version_summary=dict(status=summary.get('status','failed'))))
         sidecars=[]
         items=(report_data.get('frame') or {}).get('items') or []
         if lazy_evidence and len(items)>=256:

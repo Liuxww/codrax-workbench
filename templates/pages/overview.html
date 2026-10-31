@@ -17,7 +17,7 @@
       <p>基于已保存分析结果生成；逐帧根因与统计保持原有口径。</p></div></div>
     {% if agent_summary.status == 'succeeded' %}
     <iframe title="{{ summary_title }}" sandbox="allow-scripts" srcdoc="{{ agent_summary.html }}" style="width:100%;height:540px;border:0"></iframe>
-    {% else %}<p role="status">总结未生成：{{ agent_summary.error | default('生成失败') }}。已完成的分析结果保留如下。</p>{% endif %}
+    {% else %}<p role="status">总结未生成</p>{% endif %}
   </section>
   {% endif %}
 
