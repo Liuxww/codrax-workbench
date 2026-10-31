@@ -52,7 +52,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const body=document.getElementById('operationComparisonRows');
     const pager=document.getElementById('operationComparisonPager');
     if(!body||!pager)return;
-    const comparison=ov.operation_comparison||{},rows=comparison.rows||[];
+    const comparison=ov.operation_comparison||{};
+    const rows=[...(comparison.rows||[])];
+    if(comparison.count_comparison_available)rows.sort((a,b)=>
+      b.frame_count_delta-a.frame_count_delta||a.baseline_count-b.baseline_count);
     const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
     let page=1;
     function render(){

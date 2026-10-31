@@ -29,3 +29,20 @@ const analyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',rank:1,ti
 assert(analyzed.body.innerHTML.includes('劣化 TOP1'));
 assert(analyzed.body.innerHTML.includes('&lt;script&gt;evil()&lt;/script&gt;')&&!analyzed.body.innerHTML.includes('<script>'));
 assert(analyzed.body.innerHTML.includes('分析未生成')&&!analyzed.body.innerHTML.includes('/srv/private'));
+
+const mixed=[
+ {atom_scene_operation:'tie-high',frame_count_delta:3,baseline_count:9},
+ {atom_scene_operation:'negative',frame_count_delta:-2,baseline_count:0},
+ {atom_scene_operation:'tie-low',frame_count_delta:3,baseline_count:1},
+ {atom_scene_operation:'largest',frame_count_delta:8,baseline_count:20},
+ {atom_scene_operation:'zero',frame_count_delta:0,baseline_count:2},
+ {atom_scene_operation:'tie-mid',frame_count_delta:3,baseline_count:5}
+];
+const ordered=fixture(mixed);
+const names=ordered.body.innerHTML.split('<tr>').slice(1).map(x=>x.split('</td>')[2].replace('<td>',''));
+assert.deepEqual(names,['largest','tie-low','tie-mid','tie-high','zero']);
+ordered.click('next');assert(ordered.body.innerHTML.includes('negative'));
+assert.equal(mixed[0].atom_scene_operation,'tie-high');
+const incomplete=fixture(mixed,false);
+assert(incomplete.body.innerHTML.indexOf('tie-high')<incomplete.body.innerHTML.indexOf('negative'));
+console.log('delta ordering, baseline tie-break and pagination boundary passed');
