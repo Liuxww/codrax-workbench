@@ -41,8 +41,10 @@ if kind=='application_startup':
   assert row['context_end_ns']==row['end_ns']+500000000
 elif kind in ('version_jank_summary','fence_window_summary'):
  mode='summary'
- assert not a.log and not a.htrace and not a.root_causes_out and a.mode=='code'
+ assert not a.htrace and not a.root_causes_out and a.mode=='code'
  path=Path(packet['evidence_path']);assert str(path) in a.request
+ assert a.log==str(path) and packet['input_delivery']=='attached_log_catalog'
+ assert packet['input_integrity']['status']=='verified'
  assert path.stat().st_size==packet['input_bytes']
  with path.open(encoding='utf-8') as stream:
   header=json.loads(next(stream));assert header['record_kind']=='header'
@@ -52,6 +54,7 @@ elif kind=='operation_degradation_comparison':
  mode='operation'
  assert a.mode=='code' and not a.htrace and not a.root_causes_out
  path=Path(packet['evidence_path']);assert str(path) in a.request
+ assert a.log==str(path) and packet['input_integrity']['status']=='verified'
  records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
  assert len(records)==packet['input_record_count'] and path.stat().st_size==packet['input_bytes']
  assert records[0]['operation']==packet['operation']

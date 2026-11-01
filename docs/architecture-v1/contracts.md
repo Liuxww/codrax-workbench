@@ -2,12 +2,13 @@
 
 ## 2026-10-31 版本总览 agent 总结
 
-codrax.timeout_seconds 默认值及上限为 1800 秒（30 分钟），版本总结和各操作差异
-分析共用此配置，明确配置的较短值保留。单次子进程执行计时不含线程池/容量槽排队，
+codrax.timeout_seconds 默认值及上限为 1800 秒（30 分钟）。版本、Fence和各操作差异
+报告执行明确的1800秒策略，不继承冻结配置中的1200秒或其他较短值；逐帧和启动调用
+仍遵循自身配置，不改写历史任务快照。单次子进程执行计时不含线程池/容量槽排队，
 超时后清理进程树并保存失败结果；其他独立任务继续。既有长超时熔断阈值不变。
 
 仅版本级（能选测试用例）及窗口 Fence 丢帧任务在最终发布前调用一次 codrax agent
-生成总结，结果保存至 overview.agent_version_summary（version-jank-summary/5）。低强度只有
+生成总结，结果保存至 overview.agent_version_summary（version-jank-summary/6）。低强度只有
 这一次汇总调用，不做逐帧 agent 调查；中、高保留既有逐帧策略并各汇总一次。
 普通单 Trace、普通目标/基线对比及启动任务不新增此总结。case-receipt 子任务跳过总结，由父级
 聚合报告统一生成，避免每个批次分别调用。业务入口将已选测试用例冻结为
@@ -19,14 +20,21 @@ Python 负责已保存报告事实的流式交接、受控 LLM 调用及发布�
 CardRecords.summary_records() 提供全部已完成目标/基线记录，不携带大型 Trace
 证据；JSONL header 使用原有总览统计、覆盖/失败/截止信息，其余逐帧条目只携带
 原生结论、模型候选、已有耗时/状态/函数与优化建议、来源身份和原始窗口，不重新计算数值。CLI 在 --request 中
-直接指明完整JSONL路径、字节数、含header的记录数及SHA-256，使用 --mode code
-避免误入数据对账工作流；移除 --log/--log-text 预览入口以及 --htrace/--root-causes-out，
-最终回答通过CLI --report-html/--report-md 导出总结，不委托模型写文件。要求流式读取到EOF并核对输入完整性；
+直接指明完整JSONL路径、字节数、含header的记录数及SHA-256；另以--log正式附加完整
+文件，复用codrax已有完整日志源catalog及log_query，不把预览当完整内容。使用--mode code
+避免误入数据对账工作流，移除--log-text及--htrace/--root-causes-out；最终回答由CLI
+--report-html/--report-md导出，不委托模型写文件。主机启动前流式核对大小、记录数和哈希，
+保存request.json.input_integrity；不一致则不启动子进程，不新增默认静默回退或重试。
+同次读取按原顺序记录含非空优化建议/代码指导和已有supported字段的物理行，每类最多
+8个定位点写入请求；仅为输入导航，不排序问题、不升级证据、不重新计算业务统计，
+不代替完整源或改变取证范围。优先读取这些行的原文，不能漏读后声称建议或根因全部缺失。
+模型通过log_query定位header及重点操作/函数/优化建议，使用raw_call及next_call读取完整
+记录和分页。查询匹配数只代表过滤范围，不替换业务统计；模型不重复shell对账。
 不能把工具头尾预览省略当成源文件丢失，不能把程序遍历当成逐条证据核实。禁止重新分析 Trace
 或提升候选证据等级。复用共享 agent_report 的容量槽、进程树、超时/取消和报告
 校验；启动调用委托同一传输，原有边界与报告语义保持不变。
 
-/5 请求直接携带 header 的 analysis_kind、analysis_status、input_coverage 及已有版本
+/6 请求直接携带 header 的 analysis_kind、analysis_status、input_coverage 及已有版本
 对比关键计数原值；不内联无界问题列表或逐帧事实。缺省字段不能解释为源文件缺失。
 读取分为完整性校验与业务内容读取：必须将 header 统计/覆盖信息和用于结论的双侧
 事实原文输出为工具结果；仅输出哈希、字节数或记录数不代表模型读到了业务内容，
@@ -7262,8 +7270,8 @@ ThreadPoolExecutor按codrax.executables轮转分配，总览使用首入口，�
 
 操作输入仅含该操作目标/基线已保存事实、既有数量与紧凑耗时/状态，单次遍历分流写出，
 不重新读Trace，不重算根因/统计。每项按自身输入、配置、指定入口及二进制身份冻结
-operation-agent-summary/3缓存；验证原报告哈希，恢复逐项复用，失败项不自动重试。
-总览使用version-jank-summary/5，不再要求一次交付多个操作或结构化结果表。
+operation-agent-summary/4缓存；验证原报告哈希，恢复逐项复用，失败项不自动重试。
+总览使用version-jank-summary/6，不再要求一次交付多个操作或结构化结果表。
 普通单Trace/启动不增加调用，Fence仍只有原总览总结；case-receipt只在最终父级发布调用。
 
 操作与版本共用完整文件读取要求：流式校验到EOF后继续输出header及结论使用的双侧

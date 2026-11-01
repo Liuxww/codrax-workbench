@@ -86,8 +86,9 @@ def test_each_summary_is_an_independent_call_with_replay(tmp_path,monkeypatch,de
     assert len(calls)==expected+1
 
 
-def test_operation_and_version_calls_receive_thirty_minute_timeout(tmp_path,monkeypatch):
-    context,result=setup(tmp_path,[3,2]);context.manifest['config']['codrax']['timeout_seconds']=1800
+@pytest.mark.parametrize('configured_timeout',[1200,1800])
+def test_operation_and_version_calls_receive_thirty_minute_timeout(tmp_path,monkeypatch,configured_timeout):
+    context,result=setup(tmp_path,[3,2]);context.manifest['config']['codrax']['timeout_seconds']=configured_timeout
     calls,_=transport(monkeypatch);invoke=ops.invoke_report;timeouts=[]
     def capture(endpoint,directory,packet,timeout,*args,**kwargs):
         timeouts.append(timeout)

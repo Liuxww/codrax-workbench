@@ -1,5 +1,8 @@
 """Shared configured-agent report transport; no analysis decisions."""
 import logging
+import hashlib
+import json
+from pathlib import Path
 import subprocess
 import time
 
@@ -9,6 +12,33 @@ from .execution_control import check_cancelled
 from .importer import digest
 
 LOG=logging.getLogger(__name__)
+REPORT_TIMEOUT_SECONDS=1800
+
+
+def _verified_fact_packet(packet,cancelled):
+    """Verify the complete saved input before registering it with the CLI."""
+    if packet.get('input_delivery')!='attached_log_catalog':return packet
+    path=Path(packet['evidence_path']);checksum=hashlib.sha256();size=count=0;guidance_lines=[];supported_lines=[]
+    with path.open('rb') as stream:
+        for line in stream:
+            check_cancelled(cancelled);checksum.update(line);size+=len(line);count+=1
+            # Bounded navigation only: preserve source order, never rank causes
+            # or recompute report statistics. The full source remains attached.
+            if count>1 and (len(guidance_lines)<8 or len(supported_lines)<8):
+                row=json.loads(line)
+                causes=row.get('conclusions',row.get('explanations',[]))
+                if len(guidance_lines)<8 and (row.get('optimization_proposals') or
+                    any(cause.get('code_guidance') for cause in causes)):
+                    guidance_lines.append(count)
+                if len(supported_lines)<8 and any(cause.get('status')=='supported' for cause in causes):
+                    supported_lines.append(count)
+    actual=dict(input_bytes=size,input_record_count=count,input_sha256=checksum.hexdigest())
+    for key,value in actual.items():
+        if value!=packet[key]:
+            raise ValueError('fact input verification failed: %s expected=%r actual=%r path=%s'%(
+                key,packet[key],value,path))
+    return dict(packet,input_integrity=dict(status='verified',**actual),saved_guidance_lines=guidance_lines,
+        saved_supported_lines=supported_lines)
 
 
 def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name):
@@ -18,14 +48,20 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
     from perfsage.failure_diagnostics import preserve_failure
     request_path=directory/'request.json';html_path=directory/'report.html';md_path=directory/'report.md'
     for path in (html_path,md_path):path.unlink(missing_ok=True)
+    packet=_verified_fact_packet(packet,cancelled)
     atomic_json(request_path,packet,ensure_ascii=False,allow_nan=False)
     args=argument_builder(endpoint,packet,html_path,md_path,request_path)
     def check():check_cancelled(cancelled);return False
     check();failure=None;tree=None
     started=time.monotonic()
-    identity=dict(run_id=packet.get('run_id'),task=packet.get('analysis_task') or task_name,
+    identity=dict(run_id=packet.get('run_id'),task=packet.get('analysis_task') or task_name,schema=packet.get('schema'),
         operation_id=(packet.get('operation') or {}).get('operation_id'),endpoint=endpoint['id'],
-        executable=endpoint['path'],timeout_seconds=timeout,log_path=str(directory/'agent.log'))
+        executable=endpoint['path'],timeout_seconds=timeout,
+        configured_timeout_seconds=packet.get('configured_timeout_seconds'),
+        input_delivery=packet.get('input_delivery'),input_record_count=packet.get('input_record_count'),
+        input_integrity=(packet.get('input_integrity') or {}).get('status'),
+        saved_guidance_lines=packet.get('saved_guidance_lines'),
+        log_path=str(directory/'agent.log'))
     def log(status,**details):
         fields=dict(identity,status=status,pid=tree.pid if tree is not None else None,
             elapsed_s=round(time.monotonic()-started,3),**details)

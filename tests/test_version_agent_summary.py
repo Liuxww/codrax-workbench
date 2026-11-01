@@ -64,7 +64,9 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
     def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
         calls.append(packet)
         args=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
-        assert not any(arg in ('--log','--log-text','--htrace','--atrace') for arg in args)
+        assert not any(arg in ('--log-text','--htrace','--atrace') for arg in args)
+        assert args.count('--log')==1 and args[args.index('--log')+1]==packet['evidence_path']
+        assert packet['input_delivery']=='attached_log_catalog'
         assert args.count('--mode')==1 and args[args.index('--mode')+1]=='code'
         assert '--mode=data' not in args and 'old preview' not in args
         assert str(directory/'report.html') in args[args.index('--request')+1]
@@ -75,7 +77,8 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
         assert bootstrap['analysis_kind']=='version' and bootstrap['analysis_status']=='partial'
         assert bootstrap['version_comparison']==dict(target_frame_count=2000,baseline_frame_count=2000)
         assert 'FILE_ONLY_FACT' not in prompt and len(prompt)<6000
-        assert '只打印字节数' in prompt and '继续调用读取工具' in prompt
+        assert '只打印字节数' in prompt and '必须继续读取' in prompt
+        assert 'log_query' in prompt and 'raw_call' in prompt
         assert '不是复述统计表' in prompt and '建议改动的位置和具体措施' in prompt
         assert '禁止仅凭header统计就结束回答' in prompt
         assert '时间戳相同不证明逐帧配对' in prompt

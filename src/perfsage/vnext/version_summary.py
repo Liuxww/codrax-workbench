@@ -6,23 +6,30 @@ from time import perf_counter
 
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
-from .agent_report import invoke_report
+from .agent_report import REPORT_TIMEOUT_SECONDS,invoke_report
 from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
 
-SCHEMA='version-jank-summary/5'
+SCHEMA='version-jank-summary/6'
 
 FACT_READING_INSTRUCTIONS=(
-    '必须使用文件工具或标准库流式脚本逐行遍历到EOF，不一次性加载全部原文，核对实际字节数、记录数和SHA-256。'
-    '读取分两步：先读取首行header，将其中已有统计、覆盖和失败信息（如有）作为工具结果输出到当前上下文；'
-    '再分块读取后续事实，将用于结论的目标/基线记录原文（含标识、时间窗和结论）输出到当前上下文。'
-    '脚本只打印字节数、记录数、哈希或校验通过，不代表模型已看到事实内容；'
-    '若工具结果只有校验值，必须继续调用读取工具输出header及相关事实，不能直接结束为“上下文未提供文本载荷”。'
-    '工具显示头尾预览时，应继续读取中间记录；预览省略不等于源文件丢失，不得仅凭预览宣布数据丢失。'
-    '较大文件可按已有标识分块检索并组织结论，不必将所有原文塞进单次上下文。'
-    '遍历和校验仅用于输入完整性，不重新计算业务统计。区分程序遍历全部记录与实际逐条核查；'
+    '完整事实文件已通过--log正式附加，完整源由log_query管理，不是只有头尾预览或路径引用。'
+    '主机已在启动前逐行校验字节数、记录数和SHA-256，request.json.input_integrity保存校验回执；'
+    '不要执行shell或脚本重复算哈希、对账或扫描源码，把工具调用用于读取业务事实。'
+    '先用log_query(first_line=1,last_line=1,limit=1)定位header；随后优先按已有重点操作、code_guidance或非空优化建议检索事实，'
+    '再读取该操作的目标/基线对照。需要枚举时用log_query(first_line=2,limit=50)，按返回next_call继续分页。'
+    '每条record的raw_call用于取得完整原文，长记录按其next_call继续读取字节分块；'
+    '用于主要判断的时间窗、调度、函数和优化建议必须从完整记录读取，不能仅凭preview_text。'
+    '可用contains按已有操作名或observation_id检索；若log_query不可用，明确说明工具失败步骤，'
+    '仍可用read_file的line_offset/limit读取同一物理文件，不把工具缺失当作源文件丢失。'
+    '读取后将header已有统计及结论所用双侧事实原文输出到上下文。只有校验值不代表模型已看到内容；'
+    '若工具只打印字节数或哈希，必须继续读取，不能结束为“上下文未提供文本载荷”。'
+    '头尾预览省略不等于中间记录丢失，禁止仅凭预览声称其余逐帧事实缺失。'
+    '完整性校验不重新计算业务统计。区分枚举全部记录与实际逐条核查；'
+    'log_query的匹配条目数只表示本次过滤查询范围，不能替换header中的版本/操作统计或推算完整版本收益；'
+    '同操作名或相同时间戳不证明逐帧配对，只有comparison明确确认匹配才能称为对应帧，否则仅作操作内现象对照。'
     '若未检阅全部记录必须明确实际检阅范围，不能声称全部已验证；读取或校验失败须明确报告。')
 
 
@@ -32,6 +39,17 @@ def _header_context(header):
     return dict({key:header[key] for key in ('analysis_kind','analysis_status','input_coverage')},
         version_comparison={key:comparison[key] for key in ('target_frame_count','baseline_frame_count',
             'frame_count_delta','frame_count_delta_ratio','count_comparison_available') if key in comparison})
+
+
+def fact_navigation(packet):
+    lines=packet.get('saved_guidance_lines') or []
+    supported=packet.get('saved_supported_lines') or []
+    if not lines and not supported:return ''
+    return ('\n主机已在完整源中定位到含非空已保存优化建议/代码指导的物理行：'+json.dumps(lines)+
+        '；含已有status=supported字段的物理行：'+json.dumps(supported)+
+        '。每类最多8条，这是输入定位索引，不是问题排名、证据等级升级或完整覆盖。必须先对这些行调用log_query'
+        '（first_line与last_line均设为对应行号），随后用raw_call读取完整原文，再对照同操作基线。'
+        '未读这些原文前，不能声称优化建议全部为空或缺少函数证据。\n')
 
 
 def _arguments(endpoint,packet,html_path,md_path,request_path):
@@ -62,6 +80,7 @@ def _arguments(endpoint,packet,html_path,md_path,request_path):
         '完整事实文件路径（直接读取，不是日志附件预览）：\n'+packet['evidence_path']+'\n'
         '完整性元数据：字节数=%d；记录数=%d（包含首行header）；SHA-256=%s。'%(
             packet['input_bytes'],packet['input_record_count'],packet['input_sha256']))
+    prompt+=fact_navigation(packet)
     if packet.get('header_context'):
         prompt+='\n以下是首行header的关键字段原值，仅作读取起点，不替代完整文件；未列出的字段不表示缺失：\n'+json.dumps(
             packet['header_context'],ensure_ascii=False,allow_nan=False)
@@ -76,7 +95,8 @@ def _arguments(endpoint,packet,html_path,md_path,request_path):
             index+=2;continue
         if any(arg.startswith(flag+'=') for flag in flags):index+=1;continue
         args.append(arg.format(**values));index+=1
-    return args+['--mode','code','--request',prompt,'--report-html',str(html_path),'--report-md',str(md_path)]
+    return args+['--mode','code','--log',packet['evidence_path'],'--request',prompt,
+        '--report-html',str(html_path),'--report-md',str(md_path)]
 
 
 def _frame(row):
@@ -171,16 +191,18 @@ def add_summary(context,result,*,cancelled=lambda:False):
             from .phase_progress import PhaseProgress
             packet=dict(schema=SCHEMA,analysis_task='fence_window_summary' if fence else 'version_jank_summary',run_id=manifest['run_id'],
                 evidence_path=str(evidence),input_sha256=digest(evidence),input_coverage=coverage,
+                input_delivery='attached_log_catalog',configured_timeout_seconds=config['timeout_seconds'],
+                effective_timeout_seconds=REPORT_TIMEOUT_SECONDS,
                 input_bytes=evidence.stat().st_size,input_record_count=input_record_count,header_context=_header_context(header))
             started=perf_counter()
             try:
                 with PhaseProgress('version_agent_summary',heartbeat_seconds=None,run_id=manifest['run_id']):
-                    report=invoke_report(endpoint,directory,packet,config['timeout_seconds'],stopped,
+                    report=invoke_report(endpoint,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,
                         argument_builder=_arguments,task_name='Fence summary' if fence else 'version summary')
                 if digest(evidence)!=packet['input_sha256']:raise ValueError('version summary input changed during agent execution')
                 summary=dict(status='succeeded',html=Path(report['html_path']).read_text(encoding='utf-8-sig'),
                     input_sha256=packet['input_sha256'],input_coverage=coverage,endpoint_id=endpoint['id'],
-                    input_bytes=packet['input_bytes'],input_record_count=packet['input_record_count'],input_delivery='file_reference',
+                    input_bytes=packet['input_bytes'],input_record_count=packet['input_record_count'],input_delivery=packet['input_delivery'],
                     elapsed_ms=round((perf_counter()-started)*1000,3))
             except native_unit.NativeUnitCancelled:raise
             except Exception as error:

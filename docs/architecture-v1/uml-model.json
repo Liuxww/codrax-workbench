@@ -2320,7 +2320,7 @@
       "kind": "adapter",
       "members": [
         "invoke_report(endpoint, directory, packet, timeout, cancelled, argument_builder, task_name)",
-        "reuse endpoint_slot, ProcessTree and runtime telemetry; validate HTML/Markdown, strip request transcript and clean process tree"
+        "reuse endpoint_slot, ProcessTree and telemetry; verify attached fact bytes/records/SHA256 before spawn and persist receipt; log configured/effective timeout and schema; validate HTML/Markdown, strip request transcript and clean process tree"
       ],
       "implementation": "src/perfsage/vnext/agent_report.py"
     },
@@ -2328,9 +2328,9 @@
       "kind": "orchestrator",
       "members": [
         "add_summary(context, result, cancelled): only case-selectable version or kind=fence-gap tasks; ordinary comparison/single Trace/startup excluded; no Trace IO or native root/statistic changes",
-        "stream all saved target/baseline frame records with scope labels, saved timing/states/functions and existing optimization guidance; overview /5 prioritizes evidence-backed problems, operations and concrete actions; fixed header context, full-file content reads, code mode + CLI reports, no Trace IO or business-statistic recomputation",
+        "stream all saved target/baseline frame records and existing guidance; overview /6 registers complete JSONL via --log catalog + log_query raw_call/next_call; host integrity receipt, fixed header context, code mode + CLI reports; no Trace IO or business-statistic recomputation",
         "checkpoint by input/config/agent identity; reuse success/failure per generation, reject changed reports; cancellation propagates",
-        "overview plus up to five independent operation calls; table-aligned delta/baseline/name order; operation /3 allows observed positive deltas with explicit observed_records_only scope when full version comparison is unavailable; shared reading instructions, no answer character rejection; right-side dialog, view button or explicit absent-analysis reason",
+        "overview plus up to five independent operation calls; table-aligned order; operation /4 uses full-source catalog and observed_records_only scope when needed; report timeout is explicitly 1800 even with frozen 1200 config; answer-only right-side dialog, no character rejection",
         "case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML"
       ],
       "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/run_publication.py; src/perfsage/vnext/mode_execution.py; src/perfsage/vnext/window_report.py; src/perfsage/workbench/worker.py; templates/pages/overview.html"
