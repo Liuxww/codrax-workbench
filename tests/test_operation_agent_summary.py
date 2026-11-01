@@ -97,6 +97,31 @@ def test_operation_and_version_calls_receive_thirty_minute_timeout(tmp_path,monk
     assert len(calls)==3 and timeouts==[1800]*3
 
 
+def test_partial_observed_deltas_still_trigger_scoped_operation_analysis(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[3,2,0,-1])
+    result['status']='partial'
+    result['overview']['operation_comparison']['count_comparison_available']=False
+    calls,_=transport(monkeypatch)
+    output=ops.add_summaries(context,result)
+    assert len(calls)==3  # One version summary and both positive observed deltas.
+    comparison=output['overview']['operation_comparison']
+    assert comparison['count_comparison_available'] is False
+    assert [row['agent_analysis']['status'] for row in comparison['rows'][:2]]==['succeeded']*2
+    inputs=list((context.run/'operation-summaries').rglob('input.jsonl'))
+    assert len(inputs)==2
+    for path in inputs:
+        with path.open(encoding='utf-8') as stream:header=json.loads(next(stream))
+        assert header['operation']['comparison_scope']=='observed_records_only'
+
+
+def test_operation_top_five_order_matches_table_baseline_tie_break():
+    comparison=dict(status='available',count_comparison_available=True,rows=[dict(
+        app_name='App',test_scene_name='Case',atom_scene_operation='Op'+str(i),
+        target_count=12-i,baseline_count=9-i,frame_count_delta=3) for i in range(6)])
+    selected=ops.select(dict(operation_comparison=comparison))
+    assert [row['atom_scene_operation'] for row in selected]==['Op5','Op4','Op3','Op2','Op1']
+
+
 def test_multiple_executables_receive_different_calls_concurrently(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[6,5,4,3,2,1],3)
     calls,state=transport(monkeypatch,barrier=Barrier(3))

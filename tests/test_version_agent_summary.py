@@ -10,6 +10,27 @@ from perfsage import native_unit
 from perfsage.vnext.version_summary import add_summary
 
 
+def test_version_facts_keep_operation_timing_and_existing_optimization_evidence():
+    from copy import deepcopy
+    from perfsage.vnext.version_summary import _frame
+    guidance=dict(change_target='CatalogLoader.load',action='Move saved index read off UI thread')
+    proposal=dict(title='异步读取',change_target='CatalogLoader.load',verification_plan=['同操作验证阻塞消失'])
+    row=dict(observation_id='frame-actionable',source_id='target-source',side='target',thread_id=10,
+        start_ns=100,end_ns=200,scope=dict(application='App',test_case_name='List',operation_name='Scroll'),
+        frame_card=dict(target=dict(frame_duration_ms=52,function_name='CatalogLoader.load',
+            scheduler_states=[dict(name='Sleep',duration_ms=30)],optimization_proposals=[proposal],
+            analysis_results=[dict(root_cause='IO阻塞',rank=1,status='supported',impact_duration_ns=30_000_000,
+                evidence='saved synchronous read',code_guidance=guidance)]),trace_evidence={'large_series':[1]*1000}))
+    before=deepcopy(row);fact=_frame(row)
+    assert row==before
+    assert (fact['application'],fact['test_case'],fact['operation'])==('App','List','Scroll')
+    assert fact['frame_metrics']['frame_duration_ms']==52
+    assert fact['frame_metrics']['scheduler_states']==row['frame_card']['target']['scheduler_states']
+    assert fact['conclusions'][0]['root_cause']=='IO阻塞' and fact['conclusions'][0]['rank']==1
+    assert fact['conclusions'][0]['code_guidance']==guidance and fact['optimization_proposals']==[proposal]
+    assert 'large_series' not in json.dumps(fact)
+
+
 class Records:
     def __init__(self,count):self.count=count
     def summary_records(self):
@@ -55,6 +76,9 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
         assert bootstrap['version_comparison']==dict(target_frame_count=2000,baseline_frame_count=2000)
         assert 'FILE_ONLY_FACT' not in prompt and len(prompt)<6000
         assert '只打印字节数' in prompt and '继续调用读取工具' in prompt
+        assert '不是复述统计表' in prompt and '建议改动的位置和具体措施' in prompt
+        assert '禁止仅凭header统计就结束回答' in prompt
+        assert '时间戳相同不证明逐帧配对' in prompt
         assert packet['input_record_count']==4001 and packet['input_bytes']==Path(packet['evidence_path']).stat().st_size
         with Path(packet['evidence_path']).open(encoding='utf-8') as stream:records=[json.loads(line) for line in stream]
         assert len(records)==4001 and records[-1]['observation_id']=='frame-3999'

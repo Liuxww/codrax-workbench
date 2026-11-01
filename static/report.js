@@ -82,9 +82,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const color=delta==null||delta===0?'diff-neutral':delta>0?'diff-positive':'';
         const style=delta!=null&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
+        const missingAnalysis=delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
+          (page-1)*pageSize+index>=5?'未纳入 TOP5':'未生成分析';
         const analysis=agent?.status==='succeeded'
           ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`
-          : `<span class="muted">${agent?'分析未生成':'—'}</span>`;
+          : `<span class="muted">${agent?'分析未生成':missingAnalysis}</span>`;
         return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td>${analysis}</td></tr>`;
       }).join('')||'<tr><td colspan="7">暂无操作记录</td></tr>';
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
