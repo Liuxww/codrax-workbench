@@ -498,7 +498,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const singleDataset=Boolean(i?.baseline_match?.not_applicable);
     const matched=Boolean(i?.baseline_match?.matched);
     const score=i?.baseline_match?.score;
-    const matchReason=matched?String(i?.baseline_match?.reason||"").trim():"";
 
     const badge=singleDataset?"":matched
       ? `<span class="status-badge status-matched">已匹配${score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
@@ -509,7 +508,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <div>
           <div class="frame-title">
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
-              ${matchReason?`<span class="frame-match-reason">匹配原因：${esc(matchReason)}</span>`:""}
               ${badge}
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
           </div>

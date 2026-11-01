@@ -93,12 +93,10 @@ class ReportingTest(unittest.TestCase):
         self.assertIn('data?.frame_display_name || data?.function_name', script)
         self.assertIn('`帧 ID：${esc(frameDisplayName(i,idx))}`', script)
 
-    def test_match_reason_is_shown_beside_frame_title_not_inside_detail_panel(self):
+    def test_only_unmatched_reason_is_shown(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn(
-            '<span class="frame-match-reason">匹配原因：${esc(matchReason)}</span>',
-            script,
-        )
+        self.assertNotIn('匹配原因：', script)
+        self.assertIn('${esc(match?.reason||"没有满足匹配条件的基线帧")}', script)
         self.assertNotIn('kv("匹配原因",data?.match_reason)', script)
 
     def test_frame_key_evidence_is_enabled(self):
