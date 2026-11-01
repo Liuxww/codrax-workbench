@@ -389,6 +389,7 @@ async function busy(form, action) {
   try {return await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  clearDirectorySelection();
   state.assistantProvider='langchain';
   if(analysisDialogContext) closeAnalysisDialog();
   for(const item of assistantConversations) {clearTimeout(item.saveTimer);if(item.provider==='langchain') item.controller?.abort();}
@@ -571,7 +572,9 @@ function renderDatasetManager() {
   for(const data of state.datasets.filter(item=>item.status!=='deleted')) {
     const row=node('tr');const name=node('td');name.append(node('strong',datasetName(data)),node('p',datasetDescription(data),'muted'));
     if(data.error_code)name.append(node('p',errors[data.error_code] || data.error_code,'muted'));
+    if(data.trace_selection?.missing_names?.length){const details=node('details');details.append(node('summary',`未找到 ${data.trace_selection.missing_names.length} 个文件名（已跳过）`),node('p',data.trace_selection.missing_names.join('、')));name.append(details);}
     const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
+    if(data.trace_selection?.mode==='excel'){const link=node('a','下载筛选明细');link.href=API+'/datasets/'+encodeURIComponent(data.id)+'/trace-selection';link.download='trace-selection.json';actions.append(link);}
     actions.append(remove);row.append(name,node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',datasetStatusLabel(data)),actions);body.append(row);
   }
   table.append(body);container.append(table);
@@ -654,7 +657,9 @@ function renderDatasetManager() {
     for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
     select.disabled=!cases.length;
     $('analysis-test-case-help').textContent=!ids.length?'选择数据后，如有可选用例，必须至少选择一个。':
-      cases.length?'测试用例为必选，请至少选择一个；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+      cases.length?'测试用例为必选，请至少选择一个；多份数据展示共同用例。':
+      ids.some(id=>state.datasetRoles?.[id]==='baseline')?'目标与基线没有共同用例，不能创建对比分析。':'当前数据未提供共同的用例身份，按全部用例分析。';
+    $('analysis-submit').disabled=!capability('analyze') || Boolean(ids.some(id=>state.datasetRoles?.[id]==='baseline') && !cases.length);
     updateTestCaseSummary();
   }
   function datasetName(data) {
@@ -662,7 +667,9 @@ function renderDatasetManager() {
   }
   function datasetDescription(data) {
     const created=data.created ? new Date(data.created*1000).toLocaleString('zh-CN') : '';
-    return [created,data.id.slice(-8),...(data.preparation_warnings || []).map(row=>row.message)].filter(Boolean).join(' · ');
+    const selection=data.trace_selection;
+    const summary=selection?.mode==='excel' && selection.unique_count!==undefined ? `清单 ${selection.unique_count} 项，命中 ${selection.matched_count}，未找到 ${selection.missing_names?.length || 0}，跳过 ${selection.skipped_traces || 0} 份 Trace` : '';
+    return [created,data.id.slice(-8),data.trace_count!==undefined?`${data.trace_count} 份 Trace`:'',summary,...(data.preparation_warnings || []).map(row=>row.message)].filter(Boolean).join(' · ');
   }
   function chooseDatasetForAnalysis(id) {
     const data=state.datasets.find(item=>item.id===id);
@@ -694,7 +701,7 @@ function renderDatasetManager() {
     label.hidden=Math.floor(index/pageSize)!==state.datasetPage;
     const role=node('select');role.dataset.id=data.id;role.setAttribute('aria-label',datasetName(data)+'在本次分析中的角色');
     for(const [value,title] of [['target','目标'],['baseline','基线']]) {const option=node('option',title);option.value=value;role.append(option);}
-    role.value=state.datasetRoles[data.id] || 'target';role.addEventListener('change',()=>{state.datasetRoles[data.id]=role.value;});
+    role.value=state.datasetRoles[data.id] || 'target';role.addEventListener('change',()=>{state.datasetRoles[data.id]=role.value;updateTestCases();});
       label.append(input,node('span',datasetName(data)+' · '+datasetDescription(data)+(state.recentDatasetIds?.has(data.id)?' · 本次接入':'')),role); $('dataset-selection').append(label);
   }
     if (!ready.length) $('dataset-selection').append(node('p','尚无可分析的数据，请先上传 Trace 或创建版本数据。'));
@@ -2166,6 +2173,31 @@ async function submitLinks() {
 }
 $('link-form').addEventListener('submit',event=>{event.preventDefault();guarded(submitLinks);});
 let directoryBrowseRevision=0;
+Object.assign(errors,{no_matching_traces:'未找到清单中的有效 Trace，请查看筛选明细。',no_common_test_cases:'目标与基线没有共同用例，请重新选择数据。'});
+let directoryTraceSelection=null,directorySelectionRevision=0;
+function clearDirectorySelection(){
+  directorySelectionRevision++;directoryTraceSelection=null;
+  $('directory-selection-file').value='';$('directory-selection-status').textContent='';
+  $('directory-selection-summary').textContent='未提供 Excel，按现有逻辑准备全部数据。';
+}
+$('directory-selection-open').addEventListener('click',()=>$('directory-selection-dialog').showModal());
+$('directory-selection-close').addEventListener('click',()=>$('directory-selection-dialog').close());
+$('directory-selection-clear').addEventListener('click',clearDirectorySelection);
+$('directory-selection-parse').addEventListener('click',()=>guarded(()=>busy($('directory-selection-parse'),async()=>{
+  const file=$('directory-selection-file').files?.[0];
+  if(!file || !/\.xlsx$/i.test(file.name))throw new Error('请选择 .xlsx 清单。');
+  if(file.size>4*1024*1024)throw new Error('Excel 清单不能超过 4 MiB。');
+  const draft=directoryDraft(),generation=state.generation,revision=++directorySelectionRevision;
+  $('directory-selection-status').textContent='正在校验清单…';
+  let result;
+  try {result=await request(`/projects/${encodeURIComponent(draft.projectId)}/trace-selection/parse?`+new URLSearchParams({name:file.name}),{method:'POST',body:file});}
+  catch(error){if(generation===state.generation && revision===directorySelectionRevision)$('directory-selection-status').textContent=error.message;throw error;}
+  if(generation!==state.generation || revision!==directorySelectionRevision)return;
+  directoryTraceSelection={selection:result.selection,projectId:draft.projectId,generation};
+  $('directory-selection-summary').textContent=`${file.name}：有效 ${result.row_count} 行，去重后 ${result.unique_count} 项，重复 ${result.duplicate_count} 行。`;
+  $('directory-selection-status').textContent='校验完成；提交后台准备后扫描目录并匹配。';
+  $('directory-selection-dialog').close();
+})));
 async function browseDirectory(relative='.',cursor='') {
   const root=$('root-select').value,generation=state.generation,revision=++directoryBrowseRevision;
   if(!root) throw new Error('请先选择共享目录。');
@@ -2191,10 +2223,13 @@ function directoryDraft() {
   const relative=$('relative-path').value.trim();
   if(/^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative) || relative.replace(/\\/g,'/').split('/').includes('..')) throw new Error('请填写来源根内的相对路径，开头不要加 / 或 \\，也不要填写盘符或 ..。例如 global/trace/用例目录。');
   if(root.available === false) throw new Error('共享目录不可访问，请检查服务器挂载和服务账号的读取权限。');
-  return {projectId:root.project_id || state.project.id,sources:[{root_id:root.id,relative_path:$('relative-path').value,kind:'trace'}]};
+  const projectId=root.project_id || state.project.id;
+  if(directoryTraceSelection && (directoryTraceSelection.projectId!==projectId || directoryTraceSelection.generation!==state.generation))clearDirectorySelection();
+  return {projectId,sources:[{root_id:root.id,relative_path:$('relative-path').value,kind:'trace'}],...(directoryTraceSelection?{trace_selection:directoryTraceSelection.selection}:{})};
 }
 async function submitDirectory() {
-  return busy($('directory-form'),async () => {const draft=directoryDraft();const admitted=await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources}});if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);await loadDatasets();await loadJobs();return admitted;});
+  if($('directory-selection-parse').dataset.busy)throw new Error('清单正在校验，请等待完成或移除清单后提交。');
+  return busy($('directory-form'),async () => {const draft=directoryDraft();const admitted=await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources,...(draft.trace_selection?{trace_selection:draft.trace_selection}:{})}});if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);await loadDatasets();await loadJobs();return admitted;});
 }
 $('directory-form').addEventListener('submit',event => {event.preventDefault();guarded(submitDirectory);});
 function renderHistoryChoices() {
@@ -2244,6 +2279,7 @@ function analysisDraft() {
   const application=$('analysis-application').value.trim();
   if(application) payload.application_name=application;
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
+  if(Object.values(payload.dataset_roles).includes('baseline') && !$('analysis-test-case').options.length)throw new Error('目标与基线没有共同用例，请重新选择数据。');
   const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
   if($('analysis-test-case').options.length && !names.length)throw new Error('请至少选择一个测试用例。');
   if(names.length){

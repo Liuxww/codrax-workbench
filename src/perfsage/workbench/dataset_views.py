@@ -18,6 +18,7 @@ def public_dataset(db, row):
         saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(row['id'],)).fetchone()
         manifest=json.loads(saved[0] or '{}') if saved else {}
     value['test_cases']=choices(request,manifest)
+    value['trace_count']=sum(entry['kind']=='trace' for entry in manifest.get('entries',[]))
     sources=request.get('sources', [])
     assets=[dict(asset) for asset in db.execute(
         'SELECT id,name,side,kind,available FROM assets WHERE dataset_id=? ORDER BY id LIMIT 20', (row['id'],))]
@@ -35,6 +36,12 @@ def public_dataset(db, row):
     links=request.get('download_links',[])
     if links:names=[link['name'] for link in links[:3]]
     if not names:names=[asset['name'] for asset in assets[:3]]
+    shared=any(source.get('root_id') for source in sources)
+    selection=request.get('trace_selection')
+    value['trace_selection']=dict(mode='excel' if selection else 'all',
+        source_name=selection['source_name'] if selection else None,**manifest.get('trace_selection',{})) if shared else None
+    if shared:
+        names=[name+(' · Excel筛选 · '+selection['source_name'] if selection else ' · 全量') for name in names]
     sides={source.get('side','target') for source in (groups or sources)}
     if links:sides={link['side'] for link in links}
     if not sides:sides={asset['side'] for asset in assets}

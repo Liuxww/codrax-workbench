@@ -66,7 +66,7 @@ def test_configured_mount_catalog_browse_and_prepare(tmp_path):
     response=client.post('/api/workbench/v1/projects/'+root['project_id']+'/datasets',headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']},json=dict(sources=[dict(root_id=root['id'],relative_path='music_01',kind='trace',side='target')]))
     assert response.status_code==202
     data=client.get('/api/workbench/v1/datasets').json()['items'][0]
-    assert data['id']==response.json()['id'] and data['name']=='Lab host · music_01'
+    assert data['id']==response.json()['id'] and data['name']=='Lab host · music_01 · 全量'
     assert data['sides']==['target'] and data['prepare_job_id']==response.json()['job']['id']
     assert data['has_excel_windows'] is False
     assert 'request' not in data and str(mount) not in json.dumps(data)

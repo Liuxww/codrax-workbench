@@ -14,12 +14,7 @@ from .trace_converter import supports as supports_external_conversion
 from perfsage.sys_trace import probe as probe_sys_trace,SysTraceError
 
 
-IGNORED={'.git','.pytest_cache','.codrax','__pycache__','node_modules','outputs','cache',
-         'stage-cache','trace_cache','trace-parse-cache','codrax-workspaces',
-         'converted-traces','codrax-text-traces','.venv','venv'}
-IGNORED_FILES={'manifest.json','metadata.json'}
-TRACE_EXTENSIONS=('.ftrace','.systrace','.trace','.sys','.html','.gz','.zip',
-                  '.perfetto-trace','.pftrace','.htrace')
+from .input_formats import IGNORED, IGNORED_FILES, TRACE_EXTENSIONS
 SUPPORTED_FORMATS=('text_ftrace','gzip_text_ftrace','html_systrace','zip_text_ftrace',
                    'zip_html_systrace','external_binary','openharmony_sys')
 

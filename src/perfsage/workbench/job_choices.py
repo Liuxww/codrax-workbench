@@ -31,6 +31,9 @@ def creation_choices(db, request, kind, dataset_id=None, profile_name=None, sche
         label='数据 %d'%index
         if analysis:label+=' · '+{'target':'目标','baseline':'基线'}.get(role,'用途按数据来源')
         add(label,'、'.join(names)+suffix if names else '版本或目录数据（文件名称未记录）')
+        if any(entry.get('root_id') for entry in source.get('sources',[])):
+            selection=source.get('trace_selection')
+            add(label+' · Trace范围',('Excel筛选：'+selection['source_name']+'；去重后 '+str(len(selection['filenames']))+' 项') if selection else '全量')
         for group in source.get('version_selection',source.get('version_groups',[])):
             add('版本选择','产品：%s；版本：%s；%s'%(group.get('product_id','未记录'),group.get('version_id','未记录'),{'target':'目标','baseline':'基线'}.get(roles.get(identity) or group.get('side'),'用途按数据来源')))
         for entry in source.get('sources',[]):

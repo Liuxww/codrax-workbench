@@ -9026,3 +9026,26 @@ reference_only 语义。与本地初始版本相比，正式 cleanup 保留原�
 证据为 G:/codrax_test/outputs/frame-matching-audit-20261031/push-verified.xml。
 操作执行边界不限于滑动；缺少同名同序次实例时禁止跨实例借配，单侧无输入取证
 不凭空宣称执行失败。未更新本机服务、未重跑用户原始约 50% 覆盖任务。
+## 2026-11-01 共享目录可选 Excel Trace 筛选
+
+- 在 `codex/core-only-cleanup` 实现可选 XLSX 提交窗口与动态模板，复用 openpyxl；
+  Windows/Linux/UNC/混合路径仅取末级文件名，区分大小写、稳定去重，未找到项跳过。
+  清单解析只返回预览，不创建任务；正式提交分别创建独立 dataset/prepare。
+- 接入当前工作树已提取的 directory_scan/select_leaf，不覆盖该提取的既有未提交修改。
+  白名单只过滤 Trace、在未命中叶文件 stat 前跳过；辅助输入及现有安全/取消/配额机制不变。
+  请求保存清单与有效行数；manifest 保存摘要、重复/命中/跳过/缺失统计，冻结后重试不重扫。
+  全部未命中或全部 Trace 准备失败不会因有辅助文件而发布 ready。
+- 数据列表和任务创建快照区分全量/Excel筛选，明细支持授权 JSON 下载。
+  两侧数据任意组合，沿用已有共同用例口径；空交集前后端均拒绝创建对比任务。
+  已同步 contracts/migration、UML 权威模型和用户指南，无内核规则、ABI 或缓存版本变更。
+- 验证：相关七组回归初跑 112 passed / 7 failed；独立进程以 git show HEAD 载入
+  inputs/dataset_views/job_choices/app 原逻辑，不改工作树，7 项失败全部复现。
+  包括旧共享 .ftrace 夹具不符合 hitrace/*.sys 接入规则、两项旧版本报告断言、旧强度标签断言。
+  未修改冻结基线或修复无关失败。最终相关范围 113 passed / 7 deselected；
+  清单专项（包含补充的批量/取消测试）9 passed，前端真实事件处理器行为检查通过，
+  git diff --check 通过。测试和缓存全部使用 G:/codrax_test，原生相关路径使用 G 盘现有 DLL。
+- 覆盖四种全量/筛选对比组合、实际 frozen_inputs 双侧范围、用例交集拒绝、辅助发现一致、
+  重复名称、未找到项、冻结后新增命中文件不扩大范围，以及 260 文件仅选一份时的 stat 防护。
+  这是合成输入及接口回归，不代表真实共享挂载、真实 Trace 性能或现场部署验收。
+  未部署、未重启服务、未提交或推送。部署同步 Python/web 后重启并刷新；回退恢复上一成套包，
+  保留数据库与已冻结清单，不用旧版重新发现筛选数据集。

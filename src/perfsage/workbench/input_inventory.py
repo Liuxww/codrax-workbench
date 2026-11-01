@@ -1,7 +1,7 @@
 """Preparation-time input roles and scoped auxiliary inventories."""
 from pathlib import Path, PurePosixPath
 
-from ..vnext.importer import TRACE_EXTENSIONS
+from ..vnext.input_formats import TRACE_EXTENSIONS
 
 
 def _raw_operation_file(path):

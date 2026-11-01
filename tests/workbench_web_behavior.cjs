@@ -442,12 +442,16 @@ async function main() {
   const baselineChecked=new Element('input');baselineChecked.checked=true;baselineChecked.value='baseline-dataset';
   get('dataset-selection').children=[checked,baselineChecked];
   run("state.datasetRoles={'dataset':'target','baseline-dataset':'baseline'}");
+  assert.throws(()=>run('analysisDraft()'),/目标与基线没有共同用例/);
+  run("state.datasets=[{id:'dataset',test_cases:['music']},{id:'baseline-dataset',test_cases:['music']}];updateTestCases()");
+  get('analysis-test-case').children[0].selected=true;
   get('platform-select').value='guest_vs_aosp';
   assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().frame_platform_by_side)')),{target:'guest',baseline:'aosp'});
   assert.equal(run('analysisDraft().frame_platform'),'all');
   get('platform-select').value='aosp_vs_guest';
   assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().frame_platform_by_side)')),{target:'aosp',baseline:'guest'});
   get('dataset-selection').children=[checked];get('platform-select').value='harmony';
+  get('analysis-test-case').replaceChildren();
   route=async()=>({body:{items:[],id:'submitted'}});
   const form=get('analysis-form');const event={preventDefault(){},target:form};await form.listeners.submit(event);
   // The event wrapper doesn't return the guarded promise; drain microtasks.
@@ -643,6 +647,29 @@ async function main() {
   assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports+1);
   run("state.roots=[{id:'root',project_id:'p',available:false}]");
   assert.throws(()=>run('directoryDraft()'),/共享目录不可访问/);
+  // Excel parsing creates no task; filtered and full submissions remain separate.
+  run("state.roots=[{id:'root',project_id:'p',available:true}];clearDirectorySelection()");
+  const selectionFile=new Blob(['synthetic xlsx']);selectionFile.name='list.xlsx';
+  get('directory-selection-file').files=[selectionFile];
+  let directoryCreates=0;
+  route=async(path,options)=>({body:path.includes('/trace-selection/parse?')
+    ?{selection:{schema:1,source_name:'list.xlsx',filenames:['one.sys']},row_count:2,unique_count:1,duplicate_count:1}
+    :path==='/projects/p/datasets'&&options.method==='POST'?{id:'separate-'+(++directoryCreates)}:{items:[]}});
+  get('directory-selection-open').listeners.click();assert.equal(get('directory-selection-dialog').open,true);
+  await get('directory-selection-parse').listeners.click();
+  assert.equal(directoryCreates,0);assert.match(get('directory-selection-summary').textContent,/去重后 1 项，重复 1 行/);
+  await run('submitDirectory()');
+  let directoryPayload=JSON.parse(calls.findLast(call=>call.path==='/projects/p/datasets'&&call.method==='POST').body);
+  assert.deepEqual(directoryPayload.trace_selection.filenames,['one.sys']);
+  get('directory-selection-clear').listeners.click();await run('submitDirectory()');
+  directoryPayload=JSON.parse(calls.findLast(call=>call.path==='/projects/p/datasets'&&call.method==='POST').body);
+  assert.equal(directoryPayload.trace_selection,undefined);assert.equal(directoryCreates,2);
+  // Removing a selection while parsing prevents the late response from restoring it.
+  let finishSelection;
+  route=async()=>await new Promise(resolve=>finishSelection=resolve);
+  const parsingSelection=get('directory-selection-parse').listeners.click();await new Promise(setImmediate);
+  get('directory-selection-clear').listeners.click();finishSelection({body:{selection:{filenames:['stale.sys']},row_count:1,unique_count:1,duplicate_count:0}});
+  await parsingSelection;assert.equal(run('directoryTraceSelection'),null);
   route=async path=>({body:path==='/admin/users'?{items:[{id:'usr-other',username:'other',enabled:true}]}:{}});
   const beforeDisable=calls.filter(x=>x.path.endsWith('/disable')).length;
   await run("applyAssistantPlan({action:'disable_account',parameters:{account_id:'usr-other'}},state.generation)");

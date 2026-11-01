@@ -652,11 +652,15 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
     if not isinstance(sources, list) or not sources:
         raise WorkbenchError('invalid_input_sources')
     candidates, errors, total = [], [], 0
+    selection=request.get('trace_selection')
+    trace_names=set(selection['filenames']) if selection else None
+    matched_names=set()
     scanned_directories=scanned_files=0
     found_counts=dict(found_operations=0,found_inode=0,found_sys=0)
     found=set()
     selected={}
     scan_diagnostics=dict(ignored_names=0,filtered_files=0,repeated_selection=0)
+    if selection:scan_diagnostics['skipped_traces']=0
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
         registered_roots=[row[0] for row in db.execute('SELECT id FROM import_roots WHERE project_id=?',(dataset['project_id'],))] if not setting else []
@@ -704,7 +708,8 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                 scan_counts=[0,0]
                 observations=scan_input(path,workers,cancelled,scan_progress,
                     filter_trace_entries=filter_trace_entries,shared_trace_directory=shared_trace_directory,
-                    on_files=discovered_files if shared_trace_directory else None,diagnostics=scan_metrics)
+                    on_files=discovered_files if shared_trace_directory else None,diagnostics=scan_metrics,
+                    **({'trace_names':trace_names} if trace_names is not None and filter_trace_entries else {}))
                 for key,count in scan_metrics.items():scan_diagnostics[key]+=count
                 scanned_directories+=scan_counts[0]
                 scanned_files+=scan_counts[1]
@@ -719,6 +724,9 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                         if not selected_kind:continue
                         if selected_kind=='trace' and directory_input and not directory_trace_candidate(current):continue
                     else:selected_kind=kind
+                    if selected_kind=='trace' and trace_names is not None:
+                        if current.name not in trace_names:continue
+                        matched_names.add(current.name)
                     if not stat.S_ISREG(info.st_mode):
                         errors.append(dict(name=current.name, error_code='input_not_regular'))
                         continue
@@ -762,7 +770,14 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                 raise WorkbenchError('input_unavailable',503,retryable=True) from None
         reporter.report('input_discovery',len(candidates),len(candidates),force=True,
             scanned_directories=scanned_directories,scanned_files=scanned_files,found_counts=found_counts,diagnostics=scan_diagnostics)
-        return dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
+        manifest=dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
+        if selection:
+            from .trace_selection import digest
+            manifest['trace_selection']=dict(unique_count=len(trace_names),matched_count=len(matched_names),
+                row_count=selection.get('row_count',len(trace_names)),
+                duplicate_count=selection.get('row_count',len(trace_names))-len(trace_names),
+                missing_names=sorted(trace_names-matched_names),skipped_traces=scan_diagnostics.get('skipped_traces',0),digest=digest(selection))
+        return manifest
 
 
 def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
@@ -894,6 +909,9 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                         db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
             entries, errors = [], list(manifest['errors'])
             candidates=manifest['candidates']
+            if request.get('trace_selection'):
+                if not any(item['kind']=='trace' for item in candidates):
+                    raise WorkbenchError('no_matching_traces',message='未找到清单中的 Trace，辅助文件不构成可分析数据。')
             if candidates:
                 reporter.report('input_identity' if candidates[0].get('immutable_source') else 'input_hash',0,len(candidates),candidates[0]['name'],force=True)
             checked=_input_results(candidates,lambda candidate:_prepare_candidate(store,dataset,candidate,limits,cancelled),workers,cancelled)
@@ -904,6 +922,13 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                 reporter.report(stage,position,len(candidates),candidate['name'],force=position==len(candidates))
             _check_cancel(cancelled)
             reporter.finish()
+            if request.get('trace_selection') and not any(entry['kind']=='trace' for entry in entries):
+                failed=dict(manifest,errors=errors)
+                with store.db(write=True) as db:
+                    db.execute('UPDATE datasets SET manifest=? WHERE id=? AND manifest=?',
+                        (encode(failed),dataset_id,encode(manifest)))
+                reason='；'.join(error.get('name','')+': '+error['error_code'] for error in errors[:3])
+                raise WorkbenchError('no_matching_traces',message='清单命中的 Trace 均未准备成功。'+reason)
             from .input_inventory import attach_inventory
             manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
             from .prepared_metadata import prepare

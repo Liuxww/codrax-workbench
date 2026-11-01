@@ -8,6 +8,20 @@ from perfsage.workbench import input_scan
 from perfsage.workbench.contracts import WorkbenchError
 
 
+@pytest.mark.parametrize('filtered,shared,names',[
+    (False,False,['notes.txt','plain.ftrace','inode.txt','case_stepinfo.txt','hitrace/a.sys','outputs/hitrace/hidden.sys']),
+    (False,True,['inode.txt','case_stepinfo.txt','hitrace/a.sys','outputs/hitrace/hidden.sys']),
+    (True,False,['plain.ftrace','inode.txt','hitrace/a.sys']),
+    (True,True,['inode.txt','case_stepinfo.txt','hitrace/a.sys']),
+])
+def test_workbench_scan_flag_combinations_keep_master_semantics(tmp_path,filtered,shared,names):
+    for name in ('notes.txt','plain.ftrace','inode.txt','case_stepinfo.txt','hitrace/a.sys','outputs/hitrace/hidden.sys'):
+        path=tmp_path/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'fixture')
+    rows=input_scan.scan_input(tmp_path,1,lambda:False,lambda *args:None,
+        filter_trace_entries=filtered,shared_trace_directory=shared)
+    assert [path for path,_ in rows]==sorted([tmp_path/name for name in names],key=lambda path:path.parts)
+
+
 def test_directory_scan_overlaps_io_and_preserves_order_and_counts(tmp_path,monkeypatch):
     for name in ('a','b'):
         directory=tmp_path/name

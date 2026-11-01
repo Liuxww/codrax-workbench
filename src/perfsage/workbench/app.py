@@ -916,10 +916,44 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
+    @app.get(API+'/templates/trace-selection.xlsx')
+    async def trace_selection_template(request:Request):
+        user(request)
+        from .trace_selection import template_bytes
+        content=await run_in_threadpool(template_bytes)
+        return Response(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        headers={'Content-Disposition':'attachment; filename="codrax-trace-selection.xlsx"'})
+
+    @app.post(API+'/projects/{project}/trace-selection/parse')
+    async def trace_selection_parse(project:str,request:Request):
+        actor=user(request,True);auth.authorize(actor,project,'dataset.write')
+        from .trace_selection import parse,MAX_BYTES
+        content=bytearray()
+        async for part in request.stream():
+            if len(content)+len(part)>MAX_BYTES:raise WorkbenchError('request_too_large',413)
+            content.extend(part)
+        return await run_in_threadpool(parse,bytes(content),request.query_params.get('name',''))
+
+    @app.get(API+'/datasets/{dataset_id}/trace-selection')
+    def trace_selection_details(dataset_id:str,request:Request):
+        _,data=resource(request,'datasets',dataset_id,'raw_trace.read')
+        selection=json.loads(data['request']).get('trace_selection')
+        if not selection:raise WorkbenchError('not_found',404)
+        manifest=json.loads(data['manifest'] or '{}')
+        result=dict(dataset_id=dataset_id,selection=selection,summary=manifest.get('trace_selection'),
+            prepared=[dict(name=entry['name'],relative_path=entry.get('relative_path'))
+                      for entry in manifest.get('entries',[]) if entry['kind']=='trace'],
+            errors=manifest.get('errors',[]))
+        return Response(json.dumps(result,ensure_ascii=False),media_type='application/json',
+                        headers={'Content-Disposition':'attachment; filename="trace-selection.json"'})
+
     @app.post(API+'/projects/{project}/datasets',status_code=202)
     async def dataset_create(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'dataset.write')
-        value=await body(request,('sources',),('sources',))
+        value=await body(request,('sources','trace_selection'),('sources',))
+        if 'trace_selection' in value:
+            from .trace_selection import validate
+            value['trace_selection']=validate(value['trace_selection'])
         if not isinstance(value['sources'],list) or not 1<=len(value['sources'])<=quota['max_files']:raise WorkbenchError('invalid_sources')
         with store.db(write=True) as db:
             for source in value['sources']:
@@ -1229,6 +1263,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     raise WorkbenchError('version_data_not_ready',409)
                 if dataset_request.get('version_groups') and not deferred and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():
                     raise WorkbenchError('version_data_not_ready',409)
+            if 'baseline' in value.get('dataset_roles',{}).values() and not available_cases:
+                raise WorkbenchError('no_common_test_cases',400,message='目标与基线没有共同用例，请重新选择数据。')
             if available_cases and not cases:
                 raise WorkbenchError('test_case_required',400,message='请至少选择一个测试用例。')
             for prior in value.get('history_ids',[]):

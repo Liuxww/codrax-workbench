@@ -7325,3 +7325,27 @@ exact-operation-thread-event-duration/6-no-confidence-gate，旧结果不原地�
 适用于滑动；输入事件仅提供已有取证支持的子步骤序次。缺失记录不宣称已证明执行失败。
 正式 cleanup 外层继续保留 exact_operation_frame_correspondence/6-thread-event-duration
 结构标识，本次语义由内层 /5-no-gate 和分析指纹 /6-no-confidence-gate 区分。
+## 2026-11-01 共享目录可选 Excel Trace 清单
+
+共享目录接入的 `POST /projects/{project}/datasets` 保留仅 sources 的旧请求，
+可选 trace_selection={schema:1,source_name,filenames:string[],row_count?:int}。只对 Trace 过滤，
+辅助输入发现、准备、归属不变。名称先去首尾空白，再把反斜杠视为斜杠，取末段，
+包含扩展名、区分大小写精确匹配，按末段去重；前缀永不作为服务器路径。
+每次提交独立 dataset/prepare，不以根目录或清单摘要合并，不修改已有数据集。
+
+GET /templates/trace-selection.xlsx 提供空数据页 Trace清单（列 Trace文件名）与说明页。
+POST /projects/{project}/trace-selection/parse?name=... 接收原始 XLSX 请求体，
+校验 dataset.write、CSRF；只解析并返回 selection/row_count/unique_count/duplicate_count，
+不创建数据集、资产或准备任务。使用既有 openpyxl，只读解析，上限 4 MiB / 20000 行，
+ZIP 解压总量 32 MiB / 128 成员。正式创建再次校验，不信任浏览器的名称列表。
+
+输入扫描按既有角色判定组合白名单，未命中 Trace 在叶文件 stat 前跳过；
+保留目录枚举、别名防护、取消及现有身份/配额规则。首次发现冻结候选及匹配摘要，
+重试不重新扫描；未找到名称记入 manifest.trace_selection.missing_names，不算输入错误。
+筛选后没有有效 Trace 则 no_matching_traces，不能因辅助文件存在而发布 ready。
+数据集投影区分全量/Excel筛选、清单名称、匹配数、跳过数及缺失名称。
+
+分析沿用 dataset_ids/dataset_roles，允许目标/基线任意组合筛选与全量数据集。
+用例来自保留 Trace 的既有业务身份，沿用所有所选数据集共同用例的口径。
+存在 baseline 且交集为空时前后端拒绝创建（no_common_test_cases），不回退全部分析。
+各数据集清单和角色独立，任务创建快照展示各自范围；不变更原生根因、统计、ABI 或缓存版本。
