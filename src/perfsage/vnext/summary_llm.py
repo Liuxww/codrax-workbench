@@ -53,6 +53,7 @@ def model_identity(settings):
 
 def operation_prompt():
     prompt=PROMPT.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
+    prompt+='\n本操作汇总的每项影响时长按其包含根因的时长累计，允许包含重叠，不是整帧墙钟或可节省时长；该累计由主机填入，模型不计算。\n'
     return prompt+'''\n操作summary只简述重点问题及配对变化，不重复丢帧总数和匹配计数，这些由主机填入。每项issues增加root_cause_refs数组，引用conclusions中的root_cause_ref；同一问题涉及多个根因时全部列出。不能把不同函数的function_load合并。分批和合并保留这些引用。每个根因都要引用至少一条具有该根因的证据帧。root_cause_ref和evidence_refs仅为主机绑定键，不在summary/highlights/title/detail/recommendation等正文中输出内部ID。证据和例帧只使用已提供的真实vsync_id并注明目标/基线及Trace名称，缺失明确未提供，不从observation_id推算。标题只写问题名，不自行填写影响帧数或累计时长；主机会依据完整保存事实填入去重帧数和各根因同口径影响时长。正文不要重新推算这些统计，不把未量化或未观测写成0，不把根因帧数差解释为独自造成的新增丢帧数。\n'''
 
 
@@ -374,7 +375,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             issue['evidence_labels']=[evidence_label(known[ref]) for ref in issue['evidence_refs']]
             issue.pop('evidence_refs',None);issue.pop('root_cause_refs',None)
             for root in issue['statistics']['roots']:root.pop('ref',None)
-        display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；各问题关联帧可能重叠，帧数和重叠时长不直接相加，未量化不等于0。'
+        display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；每项时长为其包含根因时长的累计值，可含重叠，不代表整帧墙钟时长或可节省时长。问题帧数仍去重，未量化不等于0。'
     html=REPORT.render(answer=display,evidence=evidence,operation=statistics is not None,
         evidence_label=evidence_label,impact_label=impact_label,ms=ms)
     rendered=display

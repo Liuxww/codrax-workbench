@@ -20,7 +20,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/8-root-statistics-vsync'
+SCHEMA='operation-agent-summary/9-root-duration-total'
 LOG=logging.getLogger(__name__)
 
 

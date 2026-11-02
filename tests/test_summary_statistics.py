@@ -32,16 +32,25 @@ def test_native_counts_deduplicate_baseline_references_and_keep_duration_caliber
     assert stats.impact_label(result)=='影响 2 帧（影响 85 ms）' and rows==before
 
 
-def test_multi_root_union_is_not_sum_and_missing_duration_is_not_zero():
+def test_root_durations_sum_while_frame_counts_remain_union():
     row=frame('target',0);second=frame('other',0,function='other')['conclusions'][0]
     row['conclusions'].append(second);saved=stats.SavedStatistics();saved.add(row)
     refs=[cause['root_cause_ref'] for cause in row['conclusions']]
     result=saved.statistics(refs)
-    assert result['target_frames']==1 and result['target_ns'] is None and len(result['roots'])==2
+    assert result['target_frames']==1 and result['target_ns']==40_000_000 and len(result['roots'])==2
     assert result['baseline_frames'] is None and result['roots'][0]['baseline_ns'] is None
-    assert stats.impact_label(result)=='影响 1 帧（时长未量化）'
+    assert stats.impact_label(result)=='影响 1 帧（影响 40 ms）'
     saved.add(frame('missing',1,impact=None));result=saved.statistics(refs[:1])
     assert result['target_frames']==2 and result['target_ns'] is None
+
+
+def test_root_duration_total_deduplicates_refs_and_marks_missing_roots():
+    row=frame('target',0);missing=frame('other',0,impact=None,function='missing')['conclusions'][0]
+    row['conclusions'].append(missing);saved=stats.SavedStatistics();saved.add(row)
+    refs=[cause['root_cause_ref'] for cause in row['conclusions']]
+    result=saved.statistics(refs+refs[:1])
+    assert result['target_ns']==20_000_000 and result['target_frames']==1 and result['unquantified_roots']==1
+    assert stats.impact_label(result)=='影响 1 帧（影响 20 ms，另 1 项根因时长未量化）'
 
 
 def test_vsync_identity_does_not_fall_back_to_internal_id():

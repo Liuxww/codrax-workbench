@@ -116,10 +116,16 @@ class SavedStatistics:
                 target=member['side']=='target'
                 union.append((0,member['index'],member['count'] if target else 0,0 if target else member['count'],0))
         totals=_project(union,1) if roots else []
+        duration_rows=[(0,index,root['target_ns'] or 0,
+            1 if root['target_ns'] is None and root['target_frames'] else 0,
+            1 if root['target_ns'] is not None else 0)
+            for index,root in enumerate(output)]
+        duration_total=_project(duration_rows,1) if roots else []
         self.check()
         return dict(target_frames=int(totals[0]) if len(totals) else None,
             baseline_frames=int(totals[1]) if len(totals) and self.baseline_observed else None,
-            target_ns=output[0]['target_ns'] if len(output)==1 else None,roots=output)
+            target_ns=int(duration_total[0]) if len(duration_total) and int(duration_total[2]) else None,
+            unquantified_roots=int(duration_total[1]) if len(duration_total) else 0,roots=output)
 
 
 def ms(value):
@@ -130,4 +136,7 @@ def impact_label(statistics):
     count=statistics.get('target_frames')
     frames='影响 %s 帧'%count if count is not None else '影响帧数未量化'
     duration=statistics.get('target_ns')
-    return frames+'（'+('影响 '+ms(duration) if duration is not None else '时长未量化')+'）'
+    missing=statistics.get('unquantified_roots',0)
+    detail='影响 '+ms(duration) if duration is not None else '时长未量化'
+    if duration is not None and missing:detail+='，另 %s 项根因时长未量化'%missing
+    return frames+'（'+detail+'）'

@@ -46,7 +46,7 @@ def _operation_summary(result,cancelled):
         operations.append(dict(row,issues=issues[:3]))
     html=OPERATION_REPORT.render(totals=overview.get('version_comparison') or {},comparison=comparison,operations=operations,impact_label=impact_label,ms=ms)
     check_cancelled(cancelled)
-    summary=dict(status='succeeded',schema='version-operation-summary/2-top3-statistics',transport='operation_results',html=html,
+    summary=dict(status='succeeded',schema='version-operation-summary/3-root-duration-total',transport='operation_results',html=html,
         input_coverage='selected_operation_summaries',operation_count=len(operations),
         elapsed_ms=round((perf_counter()-started)*1000,3))
     return dict(result,overview=dict(overview,agent_version_summary=summary))
