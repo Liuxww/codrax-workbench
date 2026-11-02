@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 from .api import match_versions
+from .workbook import read_janks
 
 
 def main():
@@ -14,6 +15,7 @@ def main():
     parser.add_argument('--input-excel', required=True, type=Path)
     parser.add_argument('--baseline-root', required=True, type=Path)
     parser.add_argument('--target-root', type=Path, required=True, help='selected shared version root containing Traces and named StepInfo files')
+    parser.add_argument('--workers', type=int, default=1, help='maximum concurrent case/execution groups (1..64)')
     parser.add_argument('--work-dir', type=Path, help='parent for private temporary files; cleaned after return')
     parser.add_argument('--library-path', type=Path)
     parser.add_argument('--tool-dir', type=Path)
@@ -22,7 +24,10 @@ def main():
     parser.add_argument('--tool-timeout-seconds', type=float, default=120)
     args = parser.parse_args()
     try:
-        result = match_versions(**vars(args))
+        options = vars(args).copy()
+        input_excel = options.pop('input_excel')
+        frames = read_janks(input_excel, args.target_root)
+        result = match_versions(target_frames=frames, **options)
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(2, 'frame matching failed: %s\n' % error)
     print(json.dumps({json.dumps(key, ensure_ascii=False, separators=(',', ':')): value

@@ -1,10 +1,12 @@
-"""Excel/version intake only. All frame/operation decisions live in C++."""
+"""In-memory batch intake. All frame/operation decisions live in C++."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import time
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from threading import Event
 from uuid import uuid4
 
 from perfsage.vnext.case_identity import from_trace_path
@@ -15,7 +17,7 @@ from perfsage.directory_scan import scan_input, DirectoryScanError
 from perfsage.vnext.input_formats import IGNORED, IGNORED_FILES
 
 from .native import execute
-from .workbook import read_janks
+from .inputs import validate_target_frames
 
 FORMATS = {'.sys': 'openharmony_sys'}
 
@@ -35,10 +37,12 @@ def walk_files(root, cancelled=None):
     yield from sorted(found,key=lambda path:path.parts)
 
 
-def digest(path):
+def digest(path, cancelled=None):
     value = hashlib.sha256()
     with Path(path).open('rb') as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b''):
+            if cancelled and cancelled():
+                raise InterruptedError("frame matching cancelled while hashing: " + str(path))
             value.update(block)
     return value.hexdigest()
 
@@ -67,27 +71,33 @@ def discover(root, side, target_paths, identities, cancelled):
     return attach_inventory(entries)
 
 
-def match_versions(input_excel, baseline_root, *, target_root=None,
+def match_versions(target_frames, baseline_root, *, target_root=None, workers=1,
                    library_path=None, tool_dir=None, frame_platform='auto',
                    tool_timeout_seconds=120, config_path=None, cancelled=None,
                    work_dir=None, on_diagnostics=None):
     """Return an in-memory {(target path, frame ID): baseline dict | None}.
 
+    target_frames contains all target Traces as frame dictionaries. workers
+    bounds concurrent (case name, execution ID) groups; each group remains whole.
     No result/diagnostic files are published. The existing operation-tool
     protocol uses private temporary JSON files, removed on success or failure.
     work_dir optionally selects their parent. on_diagnostics receives a dict
     in memory after successful matching; it is never serialized by the SDK.
     """
+    if type(workers) is not int or not 1 <= workers <= 64:
+        raise ValueError('workers must be an integer in 1..64')
+    if cancelled and cancelled():
+        raise InterruptedError('frame matching cancelled before preparation')
     if work_dir is not None:
         Path(work_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='codrax-frame-match-', dir=work_dir) as scratch:
-        return _match_versions(input_excel, baseline_root, Path(scratch), target_root=target_root,
+        return _match_versions(target_frames, baseline_root, Path(scratch), target_root=target_root, workers=workers,
             library_path=library_path, tool_dir=tool_dir, frame_platform=frame_platform,
             tool_timeout_seconds=tool_timeout_seconds, config_path=config_path,
             cancelled=cancelled, on_diagnostics=on_diagnostics)
 
 
-def _match_versions(input_excel, baseline_root, work, *, target_root,
+def _match_versions(target_frames, baseline_root, work, *, target_root, workers,
                     library_path, tool_dir, frame_platform, tool_timeout_seconds,
                     config_path, cancelled, on_diagnostics):
     started = time.perf_counter()
@@ -99,7 +109,7 @@ def _match_versions(input_excel, baseline_root, work, *, target_root,
         raise NotADirectoryError('target_root and baseline_root must be existing directories')
     if frame_platform not in ('auto', 'aosp', 'harmony'):
         raise ValueError('frame_platform must be auto, aosp or harmony')
-    targets = read_janks(input_excel, target_root)
+    targets = validate_target_frames(target_frames, target_root)
     identity_by_path = {}
     for row in targets:
         identity = from_trace_path(row['trace_path'])
@@ -129,6 +139,7 @@ def _match_versions(input_excel, baseline_root, work, *, target_root,
         raise ValueError('standalone matching requires frame_duration or jank_event_sync detection')
     for name in ('llm', 'codrax', 'trace_streamer', 'trace_conversion', 'io_conversion'):
         config[name] = {'enabled': False}
+    config['workers'] = 1  # Concurrency belongs to whole execution groups.
     sources = []
     for entry in entries:
         if entry['kind'] != 'trace':
@@ -167,25 +178,39 @@ def _match_versions(input_excel, baseline_root, work, *, target_root,
                                   'test_case_name','test_case_execution_id')} for s in sources])
     mapping = {(r['trace_path'], str(r['frame_id'])): None for r in targets}
     documents = []
-    for group_index, (case, execution_id) in enumerate(sorted(identities)):
-        if cancelled and cancelled():
+    grouped_sources = {}
+    grouped_rows = {}
+    grouped_scopes = {}
+    for source in sources:
+        key = (source['test_case_name'], source['test_case_execution_id'])
+        grouped_sources.setdefault(key, []).append(source)
+    for row in targets:
+        grouped_rows.setdefault(identity_by_path[row['trace_path']], []).append(row)
+    for scope in facts['scopes']:
+        key = (scope['test_case_name'], scope['test_case_execution_id'])
+        grouped_scopes.setdefault(key, []).append(scope)
+    stopped = Event()
+
+    def is_cancelled():
+        return stopped.is_set() or bool(cancelled and cancelled())
+
+    def run_group(group_index, case, execution_id):
+        if is_cancelled():
             raise InterruptedError('frame matching cancelled between execution groups')
-        group = [s for s in sources if (s['test_case_name'], s['test_case_execution_id']) == (case, execution_id)]
-        rows = [r for r in targets if identity_by_path[r['trace_path']] == (case, execution_id)]
+        key = (case, execution_id)
+        group = [dict(s) for s in grouped_sources.get(key, [])]
+        rows = grouped_rows[key]
         if not any(s['side'] == 'baseline' for s in group):
-            if on_diagnostics is not None:
-                documents.append(dict(test_case=case, execution_id=execution_id, status='unmatched',
-                                      reason='baseline_execution_not_found', targets=rows))
-            continue
+            return dict(test_case=case, execution_id=execution_id, status='unmatched',
+                        reason='baseline_execution_not_found', targets=rows, rows=[])
         group_dir = work / str(group_index)
         group_dir.mkdir()
         for source in group:
             before = Path(source['path']).stat()
-            source['sha256'] = digest(source['path'])
+            source['sha256'] = digest(source['path'], is_cancelled)
             if (before.st_size, before.st_mtime_ns) != (Path(source['path']).stat().st_size, Path(source['path']).stat().st_mtime_ns):
                 raise RuntimeError('Trace changed while hashing: ' + source['path'])
-        group_scopes = [r for r in facts['scopes'] if
-                        (r['test_case_name'], r['test_case_execution_id']) == (case, execution_id)]
+        group_scopes = grouped_scopes.get(key, [])
         manifest = dict(run_id=group_dir.name, config=config, sources=group, metrics=[],
                         local_scopes=group_scopes, comparison_context={})
         request = dict(schema='native-analysis-unit-request/1', kind='trace', planning_mode='frame_matching',
@@ -193,8 +218,21 @@ def _match_versions(input_excel, baseline_root, work, *, target_root,
                        attempt=uuid4().hex, manifest=manifest, continuation={}, budget_receipt={},
                        input_assets=[dict(s, cache_directory=str(group_dir / s['source_id'])) for s in group],
                        target_janks=[dict(r, source_id=by_path[r['trace_path']]['source_id']) for r in rows])
-        document = execute(request, library_path, cancelled)
+        document = execute(request, library_path, is_cancelled)
         document.update(test_case=case, execution_id=execution_id)
+        return document
+
+    def checked_group(index, identity):
+        case, execution_id = identity
+        try:
+            return run_group(index, case, execution_id)
+        except InterruptedError:
+            raise
+        except Exception as error:
+            raise RuntimeError('frame matching failed: case=%r execution_id=%r: %s' %
+                               (case, execution_id, error)) from error
+
+    def merge_document(document):
         if on_diagnostics is not None:
             documents.append(document)
         for row in document['rows']:
@@ -203,7 +241,43 @@ def _match_versions(input_excel, baseline_root, work, *, target_root,
             if value is not None:
                 value = dict(value, frame_id=str(value['frame_id']))
             mapping[key] = value
+
+    groups = iter(enumerate(sorted(identities)))
+    # Bound both active tasks and queued work. The executor joins all native calls
+    # before TemporaryDirectory can clean their files, including on failure.
+    with ThreadPoolExecutor(max_workers=min(workers, len(identities)),
+                            thread_name_prefix='codrax-frame-match') as pool:
+        pending = {}
+
+        def submit_next():
+            if is_cancelled():
+                raise InterruptedError('frame matching cancelled between execution groups')
+            item = next(groups, None)
+            if item is not None:
+                index, identity = item
+                pending[pool.submit(checked_group, index, identity)] = index
+
+        try:
+            for _ in range(min(workers, len(identities))):
+                submit_next()
+            while pending:
+                done, _ = wait(pending, timeout=.05, return_when=FIRST_COMPLETED)
+                if is_cancelled():
+                    raise InterruptedError('frame matching cancelled')
+                # Read all completed outcomes before scheduling further work.
+                completed = [(future, future.result()) for future in done]
+                for future, document in completed:
+                    pending.pop(future)
+                    merge_document(document)
+                for _ in completed:
+                    submit_next()
+        except BaseException:
+            stopped.set()
+            for future in pending:
+                future.cancel()
+            raise
     if on_diagnostics is not None:
+        documents.sort(key=lambda document: (document['test_case'], document['execution_id']))
         on_diagnostics(dict(schema='codrax-frame-matcher-diagnostics/1',
             elapsed_s=time.perf_counter()-started, target_count=len(targets),
             matched_count=sum(v is not None for v in mapping.values()),

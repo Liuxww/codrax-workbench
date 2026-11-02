@@ -1,5 +1,37 @@
 # codrax 独立版本帧匹配 V1
 
+## 正式内存接口与 Excel 调试入口
+
+`match_versions(target_frames, baseline_root, *, target_root, workers=1, ...)`
+一次接收全部目标 Trace 的待匹配帧，不接收 Excel 路径。target_frames 为非空
+list/tuple，每项包含 trace_path、frame_id、thread_id、start_ns、end_ns。
+路径为目标根目录内的绝对路径或相对该根目录的路径；四个数字字段为非负 int64
+Python 整数，纳秒区间为半开区间，end_ns 必须大于 start_ns。不接受 bool、float
+或数字字符串；Python 整数不受 Excel 的 15 位限制。调用方输入不会被修改。
+
+`workers` 限制同时执行的“完整用例名 + 执行 ID”组数，范围 1..64，默认 1。
+两侧目录发现及操作准备在分组前统一执行，仍沿用现有串行操作工具调用。
+每组全部目标/基线 Trace 和目标帧整体送入原生入口，不拆开同组的一对一匹配。
+使用标准库 ThreadPoolExecutor，有界提交，无额外进程或组内线程池。
+
+`python run.py --input-excel ... --target-root ... --baseline-root ... --workers 4`
+保留 Excel 调试方式；命令行读取 Excel 后转换为同一 target_frames 结构并调用
+正式接口，JSON 仍仅输出标准输出。旧的 Python `input_excel=` 参数不再支持。
+
+返回内存 dict，key 为 (目标绝对路径, 帧 ID 字符串)，value 为基线帧字典或 None。
+字典顺序保持目标输入顺序，诊断回调在所有组成功结束后于调用线程执行一次，组按
+用例名/执行 ID 排序。没有 output_dir，也不生成匹配结果或诊断文件。
+
+任一组失败则停止后续提交，协作取消其他活动组并等待退出、清理临时目录，再抛出
+包含用例和执行 ID 的异常（保留 cause），不返回部分结果。调用方取消沿用
+InterruptedError。cancelled() 必须线程安全；外部操作工具仍需等待返回或超时。
+work_dir 仅为临时交换文件父目录。基线不存在等未匹配条件仍正常返回 None。
+
+提供方更新整个工具目录；C++ 算法和 ABI 未改变。调用方将原 input_excel 参数
+迁为 target_frames；仅需 Excel 调试的用户继续使用原 run.py 命令。
+回退时停止调用并换回旧完整目录及旧 API 调用方式，不涉及服务或数据库迁移。
+契约与职责图见 [集成契约](docs/integration-contract.md)。
+
 ## 下载后构建一次，交付整个文件夹
 
 ```bash
@@ -79,7 +111,7 @@ Linux 输出名称为 `lib/codrax_matching.so`，macOS 为 `lib/codrax_matching.
 Perfetto protobuf。不要仅重命名文件扩展名；SYS 转文本是另一个独立接口。
 
 默认沿用现有 frame_duration 检测（默认阈值 33.3 ms）标注基线帧状态，目标待匹配
-集合始终由 Excel 决定。与已有任务严格对照时，通过 `--config-path` 传入同一分析
+集合始终由 target_frames 决定（Excel 仅供 run.py 调试入口转换）。与已有任务严格对照时，通过 `--config-path` 传入同一分析
 配置快照，尤其保持 jank_detection、阈值及平台一致；支持 frame_duration 和
 jank_event_sync。配置对象沿用项目递归合并规则，外部工具、LLM 与报告仍不启用。
 
@@ -157,8 +189,10 @@ max_output_bytes 对应预算（CLI 使用连字符）。Linux 需要重新构�
 from codrax_frame_matcher import match_versions, export_trace_text
 
 matches = match_versions(
-    input_excel='/data/janks.xlsx',
-    target_root='/data/target', baseline_root='/data/baseline',
+    target_frames=[dict(trace_path='/mnt/share/target/case_A/hitrace/target.sys',
+                        frame_id=41, thread_id=100,
+                        start_ns=1000000000, end_ns=1080000000)],
+    target_root='/mnt/share/target', baseline_root='/mnt/share/baseline', workers=4,
 )
 text = export_trace_text(
     trace_path='/data/capture.sys', windows_ns=[(1000000000,1100000000),(2000000000,2200000000)],
@@ -270,13 +304,14 @@ C++ 通过可靠边覆盖增益、基线时长等级增益及原分数实现整�
 
 ```python
 from codrax_frame_matcher import match_versions
-mapping = match_versions('janks.xlsx', '/baseline', target_root='/target')
+mapping = match_versions(target_frames, '/baseline', target_root='/target', workers=4)
 # mapping[(absolute_trace_path, frame_id_string)] -> baseline dict | None
 ```
 
 API 可传入线程安全的 cancelled()，在扫描、组间和原生计算中协作取消。外部操作
 工具正在运行时，取消要等该工具返回或达到工具超时；V1 不宣称可中断外部工具。
-各次用例执行串行处理，不同时驻留整个版本。既有 scope_catalog.py 协议仍需要临时
+按用例名和执行 ID 有界并发；workers 默认为 1，允许 1..64，
+同时只驻留活动组的原生数据，不同时驻留整个版本。既有 scope_catalog.py 协议仍需要临时
 JSON 文件；SDK 使用 TemporaryDirectory，成功、失败和取消均清理，默认不留下运行
 目录。可选 work_dir 只指定临时目录的父目录，不是结果目录；未指定时使用系统临时
 目录（受 TMPDIR/TEMP 等环境变量影响）。默认不积累各组的诊断文档，除非指定回调。
