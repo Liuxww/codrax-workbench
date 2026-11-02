@@ -2332,19 +2332,19 @@
       "members": [
         "invoke_summary(settings, directory, packet, timeout, cancelled, task_name): direct deployment assistant_model API; runtime stdin capability, excluded from snapshots and NativeRun",
         "verify complete saved facts; bounded 160000-byte map/merge; /2 fragments oversized JSON subtrees and strings losslessly with typed paths, character offsets, source context and original SHA256; bounded repeated header with complete remainder; never count fragments as frames",
-        "retain paired baseline/differences; validate observation/window references; operation map/merge issues <=10, version/Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline",
+        "retain paired baseline/differences; validate observation/window references; operation map/merge issues <=10, Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline",
         "httpx async cancellation; shared endpoint_slot capacity 2; Tenacity max 3 transient retries after first attempt, 1/2/4 second wait; one 1800-second deadline including queue and merge; no agent fallback",
-        "content/model/schema checkpoints, resumable successful parts and report integrity checks; no Trace IO or native decision changes"
+        "content/model/schema checkpoints, resumable successful parts and report integrity checks; return validated structured answer for operation issue projection; no Trace IO or native decision changes"
       ],
       "implementation": "src/perfsage/vnext/summary_llm.py"
     },
     "VersionAgentSummary": {
       "kind": "orchestrator",
       "members": [
-        "add_summary(context, result, cancelled): only case-selectable version or kind=fence-gap tasks; ordinary comparison/single Trace/startup excluded; no Trace IO or native root/statistic changes",
-        "stream all saved target/baseline frame records, existing guidance and paired differences; overview /7 and operation /7 use DirectReportSummaryTransport, no CLI or Trace IO",
-        "checkpoint by input/schema/public model identity; reuse success/failure per generation, reject changed reports; cancellation propagates; deployment secrets only in AnalysisContext.summary_model, not execution_input NativeRun",
-        "overview plus up to five independent operation calls; table-aligned order and observed_records_only boundary retained; one deployment API, bounded two concurrent calls; count/match summary then prominent priorities and actionable advice",
+        "add_summary(context, result, cancelled): version-operation-summary/1 locally composes saved operation issues without LLM or frame scans; Fence alone uses direct synthesis; ordinary comparison/single Trace/startup excluded",
+        "up to five operation /7 direct summaries use all saved target/baseline facts, guidance and paired differences; local version report orders operations by saved frame_count_delta and each TOP10 issue list by P1/P2/P3, preserving references and coverage boundaries",
+        "operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun",
+        "operations use one deployment API with at most two concurrent calls; version waits for results and composes without an extra model call; missing/failed operations remain visible; no native decision or statistic changes",
         "case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML"
       ],
       "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/run_publication.py; src/perfsage/vnext/mode_execution.py; src/perfsage/vnext/window_report.py; src/perfsage/workbench/worker.py; templates/pages/overview.html"
@@ -4236,7 +4236,7 @@
     },
     {
       "id": "version-agent-summary-20261031",
-      "title": "Saved version facts to direct LLM summaries",
+      "title": "Local version composition and direct operation/Fence summaries",
       "nodes": [
         "VersionAgentSummary",
         "DirectReportSummaryTransport",
@@ -4248,7 +4248,7 @@
           "VersionAgentSummary",
           "DirectReportSummaryTransport",
           "dependency",
-          "direct deployment assistant_model; report-only saved facts, all intensities once per generation"
+          "Fence and operation summaries only use deployment API; version locally composes operation results"
         ],
         [
           "StartupAgentHandoff",

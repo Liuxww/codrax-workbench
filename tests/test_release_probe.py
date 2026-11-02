@@ -125,8 +125,10 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
                        ('startup_window',['startup']),('startup_discovery',['startup']),
                        ('fence_window',[]),('version_target',[]),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
-    for name in ('fence_window','version_target','version_comparison'):
-        assert scenarios[name]['evidence']['summary_model_calls']>=1
+    assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
+    # Both synthetic version cases have no selected positive-delta operations.
+    for name in ('version_target','version_comparison'):
+        assert scenarios[name]['evidence']['summary_model_calls']==0
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store

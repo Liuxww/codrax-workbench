@@ -1,4 +1,4 @@
-"""Independent, bounded direct LLM overview and operation summaries."""
+"""Bounded direct operation summaries followed by local version composition."""
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from contextlib import ExitStack
 from html.parser import HTMLParser
@@ -107,7 +107,12 @@ def _analysis(report,directory):
     text=next(iter(parser.paragraphs),re.sub(r'\s+',' ',''.join(parser.text)).strip())
     if not text or str(directory.parent).replace('\\','/').casefold() in text.replace('\\','/').casefold():
         raise ValueError('operation agent did not produce a public answer')
-    return dict(status='succeeded',title='操作劣化对比',conclusion=text,html=html)
+    answer=report.get('answer')
+    # Older completed direct reports already have a structured response receipt.
+    # Reproject it without another model request; legacy HTML keeps its conclusion.
+    response=directory/'response.json'
+    if answer is None and response.is_file():answer=json.loads(response.read_text('utf-8'))['answer']
+    return dict(status='succeeded',title='操作劣化对比',conclusion=text,html=html,issues=(answer or {}).get('issues') or [])
 
 
 def _run(context,operation,path,count,config,stopped):
@@ -124,7 +129,9 @@ def _run(context,operation,path,count,config,stopped):
         report=saved.get('report')
         if report and any(digest(report[key+'_path'])!=report[key+'_sha256'] for key in ('html','markdown')):
             raise ValueError('operation saved report changed')
-        return saved['analysis']
+        analysis=saved['analysis']
+        if report and 'issues' not in analysis:analysis=dict(analysis,**_analysis(report,directory))
+        return analysis
     packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison',run_id=context.manifest['run_id'],
         operation={key:value for key,value in operation.items() if key!='rank'},evidence_path=str(frozen),
         input_delivery='inline_jsonl',
@@ -154,33 +161,29 @@ def add_summaries(context,result,*,cancelled=lambda:False):
     if not selected:return version_summary.add_summary(context,base,cancelled=cancelled)
     try:config=model_settings(context)
     except Exception:
-        return _attach(version_summary.add_summary(context,base,cancelled=cancelled),selected,{})
+        return version_summary.add_summary(context,_attach(base,selected,{}),cancelled=cancelled)
     stop=Event()
     from .run_control import cancellation_requested
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
     paths=_prepare(context,base,selected,check)
-    analyses={};output=base
+    analyses={}
     pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='report-summary')
     futures={}
     try:
-        futures[pool.submit(version_summary.add_summary,context,base,cancelled=stopped)]=None
         for operation in selected:
             path,count=paths[operation['operation_id']]
             futures[pool.submit(_run,context,operation,path,count,config,stopped)]=operation
         for future in as_completed(futures):
             operation=futures[future]
             try:
-                value=future.result()
-                if operation is None:output=value
-                else:analyses[operation['operation_id']]=value
+                analyses[operation['operation_id']]=future.result()
             except native_unit.NativeUnitCancelled:
                 stop.set();raise
             except Exception as exc:
-                if operation is None:stop.set();raise
                 LOG.warning('operation summary unavailable: %s',exc);analyses[operation['operation_id']]=dict(status='failed')
         check()
-        return _attach(output,selected,analyses)
+        return version_summary.add_summary(context,_attach(base,selected,analyses),cancelled=stopped)
     finally:
         stop.set()
         for future in futures:future.cancel()

@@ -1,9 +1,11 @@
-"""Direct LLM summary over saved version facts, without Trace IO."""
+"""Compose version operation results; direct LLM synthesis remains for Fence."""
 from pathlib import Path
 import json
 import logging
 import os
 from time import perf_counter
+
+from jinja2 import Template
 
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
@@ -15,6 +17,36 @@ from .importer import digest
 
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
+
+OPERATION_REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#243247}h2{font-size:19px;margin-top:28px}h3{font-size:16px}.counts{background:#f1f5fa;padding:12px}.priority{color:#ae3c20}code{overflow-wrap:anywhere}.scope{color:#53657a}</style>
+<p class="counts">目标丢帧 {{ totals.target_frame_count | default('未提供') }}；基线 {{ totals.baseline_frame_count | default('未提供') }}；增量 {{ totals.frame_count_delta | default('未提供') }}。</p>
+<p class="scope">以下拼接已生成的正增量TOP5操作总结，操作按丢帧增量降序，组内问题按P1/P2/P3排序。未纳入或未生成总结不代表没有问题。</p>
+{% if comparison.count_comparison_available is defined and not comparison.count_comparison_available %}<p class="scope">仅限已分析范围，不代表完整版本对比。</p>{% endif %}
+{% for row in operations %}<section><h2>{{ row.app_name }} / {{ row.test_scene_name }} / {{ row.atom_scene_operation }}</h2>
+<p class="counts">目标 {{ row.target_count }} 帧，基线 {{ row.baseline_count }} 帧，增加 {{ row.frame_count_delta }} 帧。</p>
+{% if row.agent_analysis.status != 'succeeded' %}<p>操作总结未生成。</p>
+{% elif row.issues %}{% for issue in row.issues %}<h3><span class="priority">{{ issue.priority }}</span> {{ issue.title }}</h3><p><strong>问题：</strong>{{ issue.detail }}</p><p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="scope">证据：{{ issue.evidence_refs | join('、') }}</p>{% endfor %}
+{% else %}<p>{{ row.agent_analysis.conclusion | default('暂无可展示的问题详情。') }}</p>{% endif %}</section>
+{% else %}<p>暂无可拼接的操作总结。</p>{% endfor %}</html>''',autoescape=True)
+
+
+def _operation_summary(result,cancelled):
+    started=perf_counter();check_cancelled(cancelled)
+    overview=result['overview'];comparison=overview.get('operation_comparison') or {}
+    rows=[row for row in comparison.get('rows',[]) if 'agent_analysis' in row]
+    rows.sort(key=lambda row:(-row['frame_count_delta'],row['baseline_count'],row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+    operations=[]
+    for row in rows:
+        check_cancelled(cancelled)
+        issues=sorted(row['agent_analysis'].get('issues') or [],key=lambda issue:{'P1':1,'P2':2,'P3':3}.get(issue.get('priority'),4))
+        operations.append(dict(row,issues=issues[:10]))
+    html=OPERATION_REPORT.render(totals=overview.get('version_comparison') or {},comparison=comparison,operations=operations)
+    check_cancelled(cancelled)
+    summary=dict(status='succeeded',schema='version-operation-summary/1',transport='operation_results',html=html,
+        input_coverage='selected_operation_summaries',operation_count=len(operations),
+        elapsed_ms=round((perf_counter()-started)*1000,3))
+    return dict(result,overview=dict(overview,agent_version_summary=summary))
 
 def _header_context(header):
     """Fixed metadata for the saved request receipt, without large issue lists."""
@@ -78,6 +110,9 @@ def add_summary(context,result,*,cancelled=lambda:False):
     """Preserve numerical/native results even if optional narrative generation fails."""
     manifest=context.manifest
     if not _eligible(manifest,result):return result
+    if result.get('kind')!='fence-gap':
+        from .run_control import cancellation_requested
+        return _operation_summary(result,lambda:cancelled() or cancellation_requested(context.run))
     fence=result.get('kind')=='fence-gap'
     if fence:
         from .window_report import build_fence_window_payload

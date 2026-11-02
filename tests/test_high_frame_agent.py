@@ -118,9 +118,10 @@ Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,sta
     calls=[json.loads(line) for line in counter.read_text('utf-8').splitlines()] if counter.exists() else []
     result=read_result(completed['artifacts']['analysis.json'])
     if version:
-        assert summaries==['console'] and not counter.with_suffix('.summary').exists()
+        assert summaries==[] and not counter.with_suffix('.summary').exists()
         assert result['overview']['agent_version_summary']['status']=='succeeded'
-        assert 'VERSION_SUMMARY_RESULT' in Path(completed['artifacts']['report.html']).read_text(encoding='utf-8')
+        assert result['overview']['agent_version_summary']['transport']=='operation_results'
+        assert '暂无可拼接的操作总结' in Path(completed['artifacts']['report.html']).read_text(encoding='utf-8')
         assert 'PRIVATE_REQUEST' not in result['overview']['agent_version_summary']['html']
     else:
         assert not counter.with_suffix('.summary').exists()
@@ -148,4 +149,4 @@ Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,sta
         assert 'agent_investigation' in html and 'codrax agent' in html
         tasks.execute_task(workspace,submitted['run_id'],resume=True)
         assert len(counter.read_text('utf-8').splitlines())==expected
-        if version:assert summaries==['console']
+        if version:assert summaries==[]

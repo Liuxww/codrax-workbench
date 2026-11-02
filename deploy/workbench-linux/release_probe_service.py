@@ -411,7 +411,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 verify_trace_result(analysis,2,2 if paired else 0)
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
-                assert evidence['summary_model_calls']>=1 and summary['transport']=='direct_llm'
+                assert summary['transport']=='operation_results'
+                operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
+                assert evidence['summary_model_calls']==len([row for row in operation_rows if row.get('agent_analysis',{}).get('status')=='succeeded'])
                 assert not evidence['agent_modes']
                 assert {row['frame_card']['test_scene_name'] for row in analysis['findings']}=={'music','scroll'}
                 if paired:

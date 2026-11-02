@@ -53,51 +53,37 @@ def sample(tmp_path,count=4,level='low'):
     return context,result
 
 
-def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp_path,monkeypatch):
-    context,result=sample(tmp_path,count=4000);calls=[]
-    result['sources']=[dict(source_id='s',side='target',status='observed'),
-        dict(source_id='missing',side='baseline',status='failed',analysis_skipped=True,error='fixture missing source')]
-    result['status']='partial'
-    # Real overviews can contain thousands of issue/operation rows. They stay
-    # in the file, while the request must still carry usable header statistics.
-    result['overview']['issue_list']=[dict(detail='FILE_ONLY_FACT'*1000)]*100
-    def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
-        calls.append(packet)
-        assert endpoint['endpoints'][0]['id']=='fixture'
-        assert packet['input_delivery']=='inline_jsonl'
-        assert packet['input_record_count']==4001 and packet['input_bytes']==Path(packet['evidence_path']).stat().st_size
-        with Path(packet['evidence_path']).open(encoding='utf-8') as stream:records=[json.loads(line) for line in stream]
-        assert len(records)==4001 and records[-1]['observation_id']=='frame-3999'
-        assert records[0]['sources'][1]['status']=='failed' and records[0]['analysis_status']=='partial'
-        assert records[0]['overview']['issue_list']==result['overview']['issue_list']
-        assert {row['side'] for row in records[1:]}=={'target','baseline'}
-        html=directory/'report.html';markdown=directory/'report.md'
-        html.write_text('<h1>总结</h1>',encoding='utf-8');markdown.write_text('总结',encoding='utf-8')
-        from perfsage.vnext.importer import digest
-        return dict(html_path=str(html),markdown_path=str(markdown),html_sha256=digest(html),markdown_sha256=digest(markdown),endpoint_id='fixture')
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',invoke)
-    first=add_summary(context,result)
-    assert first['overview']['agent_version_summary']['status']=='succeeded'
-    assert first['findings'] is result['findings']
-    assert context.manifest['config']['codrax']['enabled'] is False
-    assert 'agent_version_summary' not in result['overview']
-    assert add_summary(context,result)['overview']==first['overview'] and len(calls)==1
-    Path(calls[0]['evidence_path']).with_name('report.html').write_text('changed',encoding='utf-8')
-    with pytest.raises(ValueError,match='changed'):add_summary(context,result)
-    assert len(calls)==1
-
-
-def test_summary_failure_is_visible_without_discarding_analysis_or_retrying(tmp_path,monkeypatch,caplog):
-    context,result=sample(tmp_path);calls=[]
-    def fail(*args,**kwargs):calls.append(1);raise TimeoutError('fixture summary timeout')
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',fail)
+def test_version_composition_never_reads_frame_facts_or_requests_model(tmp_path,monkeypatch):
+    context,result=sample(tmp_path,count=4000);context.summary_model=None
+    def forbidden(*args,**kwargs):pytest.fail('local version composition read facts or called a model')
+    result['findings'].summary_records=forbidden
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',forbidden)
     output=add_summary(context,result)
-    assert output['status']=='succeeded' and output['findings'] is result['findings']
-    assert output['overview']['agent_version_summary']['status']=='failed'
-    assert 'timeout' in output['overview']['agent_version_summary']['error']
-    assert 'phase=generate' in caplog.text and 'fixture summary timeout' in caplog.text
-    add_summary(context,result)
-    assert len(calls)==1
+    summary=output['overview']['agent_version_summary']
+    assert summary['status']=='succeeded' and summary['transport']=='operation_results'
+    assert '暂无可拼接的操作总结' in summary['html']
+    assert output['findings'] is result['findings'] and 'agent_version_summary' not in result['overview']
+    assert not (tmp_path/'version-summary').exists()
+
+
+def test_version_composition_orders_operations_and_issues_and_preserves_boundaries(tmp_path,monkeypatch):
+    context,result=sample(tmp_path)
+    def issue(priority,index):return dict(priority=priority,title='问题'+str(index),detail='<script>unsafe()</script>',
+        recommendation='已有建议'+str(index),evidence_refs=['frame-'+str(index)])
+    def operation(name,delta,analysis):return dict(app_name='App',test_scene_name='Case',atom_scene_operation=name,
+        target_count=delta+1,baseline_count=1,frame_count_delta=delta,agent_analysis=analysis)
+    result['overview']['operation_comparison']=dict(count_comparison_available=False,rows=[
+        operation('低增量操作',1,dict(status='succeeded',issues=[issue('P1',99)])),
+        operation('高增量操作',9,dict(status='succeeded',issues=[issue('P3',i) for i in range(9)]+[issue('P1',9)])),
+        operation('失败操作',5,dict(status='failed',error='/srv/private/failed.log'))])
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',lambda *a,**k:pytest.fail('version model call'))
+    output=add_summary(context,result);html=output['overview']['agent_version_summary']['html']
+    assert html.index('高增量操作')<html.index('失败操作')<html.index('低增量操作')
+    assert html.index('问题9')<html.index('问题0')
+    assert html.count('<h3>')==11 and '已有建议9' in html and 'frame-99' in html
+    assert '操作总结未生成' in html and '不代表完整版本对比' in html
+    assert '/srv/private' not in html and '<script>' not in html and '&lt;script&gt;' in html
+    assert 'agent_version_summary' not in result['overview']
 
 
 def test_summary_cancellation_propagates_and_single_trace_does_not_call_agent(tmp_path,monkeypatch):

@@ -84,6 +84,7 @@ def test_operation_top10_survives_map_merge_render_and_replay(tmp_path,monkeypat
         return value,{}
     monkeypatch.setattr(llm,'_request',request)
     report=llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='operation')
+    assert len(report['answer']['issues'])==10
     assert 'facts' in phases and 'merge' in phases
     assert Path(report['html_path']).read_text('utf-8').count('<section>')==10
     assert Path(report['markdown_path']).read_text('utf-8').count('## P1 ')==10

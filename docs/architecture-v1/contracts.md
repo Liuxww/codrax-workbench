@@ -1,10 +1,22 @@
 # codrax 接口契约与验收 V1
 
-## 2026-11-02 直连 LLM 汇总（优先于下文 agent 汇总协议）
+## 2026-11-02 版本总结本地拼接（优先于下文旧版本汇总协议）
 
-版本总览 version-jank-summary/7-direct-llm、操作解释 operation-agent-summary/6-direct-llm
-和 Fence 总结通过同一 summary_llm.invoke_summary 直连，不启动 codrax agent。
-范围、三档强度下的汇总次数、正差值 TOP5 选择和原生根因/统计不变；启动、逐帧调查
+版本总览使用version-operation-summary/1、transport=operation_results，不调用LLM、
+不生成版本全帧JSONL，不额外读取逐帧事实。操作总结完成后，复用正增量TOP5操作的
+已有TOP10结构化问题；操作按frame_count_delta降序及既有表格同分顺序排列，组内
+按P1/P2/P3稳定排序。直接拼接问题、建议及证据引用，不累计跨帧影响时长或重新统计。
+已生成版本报告不再有全局三问题上限，每个操作最多十项；范围限定为已生成的操作总结。
+缺失/失败明确展示，部分覆盖不冒充完整版本对比，没有操作则展示空态，不额外请求模型。
+summary_llm.invoke_summary返回已验证answer供操作投影保存issues；兼容从旧完成操作
+response.json重建问题投影，复用前仍校验原报告哈希，无结构化旧结果显示已有结论。
+本地拼接保留取消检查、HTML自动转义及既有发布边界，不需要模型配置；失败操作不妨碍
+其余操作展示。agent_version_summary字段及“版本丢帧总结 · codrax agent”标题保持。
+
+## 2026-11-02 操作/Fence直连 LLM 汇总（优先于下文 agent 汇总协议）
+
+操作解释operation-agent-summary/7-top10-issues和Fence总结通过同一
+summary_llm.invoke_summary直连，不启动codrax agent。正差值TOP5选择和原生根因/统计不变；启动、逐帧调查
 仍使用现有 agent 协议。保存结果继续使用 agent_version_summary/agent_analysis 字段兼容
 既有报告读取，新增 transport=direct_llm；展示标题保持“版本丢帧总结 · codrax agent”，
 不随内部调用方式变化。总结失败日志须记录run_id、失败步骤、原始异常类型与原因。
@@ -23,7 +35,7 @@ difference_results、comparison_measurements及调查状态，排除大型Trace/
 已匹配差异和未匹配问题；缺少已有数量则说明未提供。未匹配不等于新增，匹配到normal
 基线才可按已保存配对称新增丢帧；局部机制变差不等于整帧变慢。醒目重点最多三条；
 操作总结/7按优先级展开TOP10问题，分批和合并均允许最多十项，正文约2400字以内；
-版本/Fence仍最多三项、正文约900字以内。操作选择仍为正差值TOP5。各项
+Fence仍最多三项、正文约900字以内。操作选择仍为正差值TOP5。各项
 分别写问题与优化建议（含适用前提），不单列“验证：”行；结构化回答不再要求verification字段，
 兼容读取带该字段的旧收据。没有保存方案时建议标为待验证，不虚构收益或源码位置。
 

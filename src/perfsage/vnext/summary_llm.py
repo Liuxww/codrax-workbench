@@ -338,4 +338,4 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         task_name,monotonic()-started,calls[0],count)
     return dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'),
         html_sha256=digest(directory/'report.html'),markdown_sha256=digest(directory/'report.md'),
-        endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm')
+        endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm',answer=answer)
