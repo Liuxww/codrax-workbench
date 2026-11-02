@@ -87,7 +87,7 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
     assert len(calls)==1
 
 
-def test_summary_failure_is_visible_without_discarding_analysis_or_retrying(tmp_path,monkeypatch):
+def test_summary_failure_is_visible_without_discarding_analysis_or_retrying(tmp_path,monkeypatch,caplog):
     context,result=sample(tmp_path);calls=[]
     def fail(*args,**kwargs):calls.append(1);raise TimeoutError('fixture summary timeout')
     monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',fail)
@@ -95,6 +95,7 @@ def test_summary_failure_is_visible_without_discarding_analysis_or_retrying(tmp_
     assert output['status']=='succeeded' and output['findings'] is result['findings']
     assert output['overview']['agent_version_summary']['status']=='failed'
     assert 'timeout' in output['overview']['agent_version_summary']['error']
+    assert 'phase=generate' in caplog.text and 'fixture summary timeout' in caplog.text
     add_summary(context,result)
     assert len(calls)==1
 
@@ -146,13 +147,14 @@ def test_fence_summary_runs_once_on_actual_native_window_path(tmp_path,monkeypat
     assert len(calls)==1
 
 
-def test_summary_online_and_download_projection_is_self_contained_and_escaped():
+@pytest.mark.parametrize('transport',['direct_llm',''])
+def test_summary_online_and_download_projection_is_self_contained_and_escaped(transport):
     from perfsage.reporting import ReportRenderer
     from perfsage.vnext.legacy_report_adapter import _assemble_report
     from perfsage.vnext.report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
     data=_assemble_report(result={},profile=dict(pages=['overview'],has_baseline=True),comparison_summary={},
         totals=ReportTotals(1,1,1,0),frames=[],group_cases=GroupCases([],{}),roots=FrameCauseSummary([],[]),accounting=ReportAccounting([]))
-    data['overview']['agent_version_summary']=dict(status='succeeded',html='<h1>SUMMARY</h1><script>untrusted()</script>')
+    data['overview']['agent_version_summary']=dict(status='succeeded',transport=transport,html='<h1>SUMMARY</h1><script>untrusted()</script>')
     html=ReportRenderer().render(data)
     assert '版本丢帧总结 · codrax agent' in html
     assert 'sandbox="allow-scripts"' in html and '&lt;h1&gt;SUMMARY&lt;/h1&gt;' in html
@@ -160,10 +162,11 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped():
     private_error=r'version summary agent report missing: /srv/private/report.html C:\private\report.html'
     for kind in ('version','fence_window'):
         data['report_layout']['report_kind']=kind
-        data['overview']['agent_version_summary']=dict(status='failed',error=private_error,
+        data['overview']['agent_version_summary']=dict(status='failed',transport=transport,error=private_error,
             error_type='RuntimeError',html=private_error)
         failed_html=ReportRenderer().render(data)
         assert '<p role="status">总结未生成</p>' in failed_html
+        assert '丢帧总结 · codrax agent' in failed_html
         assert 'version summary agent report missing' not in failed_html
         assert '/srv/private' not in failed_html and 'private' not in failed_html
         assert data['overview']['agent_version_summary']['error']==private_error

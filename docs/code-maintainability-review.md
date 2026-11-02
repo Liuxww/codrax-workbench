@@ -9112,3 +9112,13 @@ reference_only 语义。与本地初始版本相比，正式 cleanup 保留原�
   或Linux现场验收。没有自动打开报告，未重启服务、提交或推送；原有未提交测试改动保留。
   部署需更新Python/templates与workbench依赖并重启；回退恢复前一成套运行包，
   保留数据库及各代次产物，详见architecture-v1/migration.md本日期条目。
+
+## 2026-11-02 保持汇总标题与失败原因日志
+
+- 按用户要求，直连LLM仍显示“版本丢帧总结 · codrax agent”，Fence标题后缀同样保留，
+  不以transport切换展示名称。成功、失败及历史transport的渲染均覆盖。
+- 版本汇总生成失败和准备/检查点失败记录run_id、步骤、异常类型、原始原因及因果堆栈，
+  不再只有PhaseProgress的failed和耗时；公开报告仍不暴露内部错误。
+- 10项版本汇总回归通过（14.39秒，G盘title-regression.xml）。用户报告Linux约1.9秒失败，
+  本机日志无该现场调用，实际原因仍待现场summary.error/error_type或任务日志确认；
+  本次不宣称已修复该现场故障，不扩大超时或改变重试分类。

@@ -6,7 +6,8 @@
 和 Fence 总结通过同一 summary_llm.invoke_summary 直连，不启动 codrax agent。
 范围、三档强度下的汇总次数、正差值 TOP5 选择和原生根因/统计不变；启动、逐帧调查
 仍使用现有 agent 协议。保存结果继续使用 agent_version_summary/agent_analysis 字段兼容
-既有报告读取，新增 transport=direct_llm；新报告标题显示 LLM，历史报告仍按原元数据展示。
+既有报告读取，新增 transport=direct_llm；展示标题保持“版本丢帧总结 · codrax agent”，
+不随内部调用方式变化。总结失败日志须记录run_id、失败步骤、原始异常类型与原因。
 
 模型唯一来源为 deployment.assistant_model，复用端点URL、model、api_key/api_key_env、thinking；
 不新增界面模型配置，不回退到分析配置的llm或codrax可执行文件。CLI装配Scheduler.summary_model，

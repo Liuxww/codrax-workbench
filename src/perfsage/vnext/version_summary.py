@@ -1,6 +1,7 @@
 """Direct LLM summary over saved version facts, without Trace IO."""
 from pathlib import Path
 import json
+import logging
 import os
 from time import perf_counter
 
@@ -13,6 +14,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 
 SCHEMA='version-jank-summary/7-direct-llm'
+LOG=logging.getLogger(__name__)
 
 def _header_context(header):
     """Fixed metadata for the saved request receipt, without large issue lists."""
@@ -142,6 +144,8 @@ def add_summary(context,result,*,cancelled=lambda:False):
                     elapsed_ms=round((perf_counter()-started)*1000,3))
             except native_unit.NativeUnitCancelled:raise
             except Exception as error:
+                LOG.warning('stage=version_agent_summary status=failed run_id=%s phase=generate error_type=%s reason=%s',
+                    manifest['run_id'],type(error).__name__,error,exc_info=True)
                 check();report=None
                 summary=dict(status='failed',error_type=type(error).__name__,error=str(error),
                     input_sha256=packet['input_sha256'],input_coverage=coverage,elapsed_ms=round((perf_counter()-started)*1000,3))
@@ -149,6 +153,8 @@ def add_summary(context,result,*,cancelled=lambda:False):
                 check();atomic_json(marker,dict(identity=identity,report=report,summary=summary),ensure_ascii=False,allow_nan=False)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
+        LOG.warning('stage=version_agent_summary status=failed run_id=%s phase=prepare_or_checkpoint error_type=%s reason=%s',
+            manifest['run_id'],type(error).__name__,error,exc_info=True)
         if marker is not None and marker.exists():raise  # Never overwrite or reuse a corrupted frozen summary.
         check();summary=dict(status='failed',error_type=type(error).__name__,error=str(error),input_coverage=coverage)
     return dict(result,overview=dict(overview,agent_version_summary=dict(summary,schema=SCHEMA,transport='direct_llm')))
