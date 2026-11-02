@@ -21,7 +21,7 @@ def settings():
 def answer(ref='frame-0'):
     return dict(summary='目标增加两帧；匹配一帧，未匹配不直接认定新增。',highlights=['重点锁等待'],
         issues=[dict(priority='P1',title='锁等待',detail='原生首根因保持。',recommendation='确认持锁路径后缩短临界区。',
-            verification='复测相同操作的等待与帧耗时。',evidence_refs=[ref])],other_issues='',limitations='仅已分析范围。')
+            evidence_refs=[ref])],other_issues='',limitations='仅已分析范围。')
 
 
 def packet(tmp_path,count=3,detail=100):
@@ -45,6 +45,7 @@ def test_inline_saved_facts_and_safe_prominent_answer(tmp_path,monkeypatch):
     html=Path(report['html_path']).read_text('utf-8')
     assert '<strong>&lt;script&gt;' in html and '<script>unsafe()' not in html
     assert 'class="summary"' in html and 'class="highlights"' in html
+    assert '验证：' not in html and '验证：' not in Path(report['markdown_path']).read_text('utf-8')
     assert 'frame-0' in html and 'source' in html and '99' in html
     assert 'PRIVATE_KEY' not in ''.join(p.read_text('utf-8') for p in tmp_path.glob('*.json'))
     assert len(seen)==1
