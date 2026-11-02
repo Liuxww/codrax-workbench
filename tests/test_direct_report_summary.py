@@ -54,6 +54,7 @@ def test_inline_saved_facts_and_safe_prominent_answer(tmp_path,monkeypatch):
 
 
 def test_large_input_keeps_middle_and_tail_and_reduces(tmp_path,monkeypatch):
+    monkeypatch.setattr(llm,'monotonic',lambda:0)  # Mocked transport: test batching, not filesystem wall time.
     p=packet(tmp_path,count=30,detail=1400);seen=[];phases=[]
     monkeypatch.setattr(llm,'INPUT_BYTES',12000)
     async def request(endpoint,messages,*args):
@@ -68,6 +69,7 @@ def test_large_input_keeps_middle_and_tail_and_reduces(tmp_path,monkeypatch):
 
 
 def test_operation_top10_survives_map_merge_render_and_replay(tmp_path,monkeypatch):
+    monkeypatch.setattr(llm,'monotonic',lambda:0)
     p=packet(tmp_path,count=8,detail=6000)
     p['analysis_task']='operation_degradation_comparison'
     monkeypatch.setattr(llm,'INPUT_BYTES',18000)
@@ -157,6 +159,7 @@ def test_oversized_single_record_delivers_complete_unicode_text_and_identity(tmp
 
 
 def test_oversized_nested_record_reaches_summary_and_replays_without_new_requests(tmp_path,monkeypatch):
+    monkeypatch.setattr(llm,'monotonic',lambda:0)
     p=packet(tmp_path,count=1);path=Path(p['evidence_path'])
     rows=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
     evidence='起点'+('超长解释\\"🙂\n'*18000)+'最终证据'

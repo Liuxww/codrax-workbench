@@ -223,8 +223,9 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
         payload=json.loads(messages[1]['content']);calls.append(payload)
         assert 'operation' in payload['header']
         ref=next(row['observation_id'] for row in payload['records'] if row.get('side')=='target')
+        root=next(row['conclusions'][0]['root_cause_ref'] for row in payload['records'] if row.get('side')=='target' and row.get('conclusions'))
         return dict(summary='已有操作问题',highlights=['重点问题'],issues=[dict(priority=p,title='已有问题'+p,
-            detail='已有证据',recommendation='已有建议',evidence_refs=[ref]) for p in ('P2','P1')],other_issues='',limitations=''),{}
+            detail='已有证据',recommendation='已有建议',evidence_refs=[ref],root_cause_refs=[root]) for p in ('P2','P1')],other_issues='',limitations=''),{}
     monkeypatch.setattr(summary_llm,'_request',request)
     workspace=tmp_path/'engine'
     task=tasks.submit_trace_task(workspace,'native-compose',[str(target)],baseline=[str(baseline)],configuration=config)

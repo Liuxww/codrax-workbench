@@ -80,7 +80,7 @@ def test_version_composition_orders_operations_and_issues_and_preserves_boundari
     output=add_summary(context,result);html=output['overview']['agent_version_summary']['html']
     assert html.index('高增量操作')<html.index('失败操作')<html.index('低增量操作')
     assert html.index('问题9')<html.index('问题0')
-    assert html.count('<h3>')==11 and '已有建议9' in html and 'frame-99' in html
+    assert html.count('<h3>')==4 and '已有建议9' in html and 'frame-99' not in html
     assert '操作总结未生成' in html and '不代表完整版本对比' in html
     assert '/srv/private' not in html and '<script>' not in html and '&lt;script&gt;' in html
     assert 'agent_version_summary' not in result['overview']

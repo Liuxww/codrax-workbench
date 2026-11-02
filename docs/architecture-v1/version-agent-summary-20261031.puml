@@ -6,8 +6,8 @@ skinparam classAttributeIconSize 0
 skinparam defaultFontName Microsoft YaHei
 left to right direction
 class VersionAgentSummary <<orchestrator>> {
-  +add_summary(context, result, cancelled): version-operation-summary/1 locally composes saved operation issues without LLM or frame scans; Fence alone uses direct synthesis; ordinary comparison/single Trace/startup excluded
-  +up to five operation /7 direct summaries use all saved target/baseline facts, guidance and paired differences; local version report orders operations by saved frame_count_delta and each TOP10 issue list by P1/P2/P3, preserving references and coverage boundaries
+  +add_summary(context, result, cancelled): version-operation-summary/2 locally composes saved operation issues without LLM or frame scans; Fence alone uses direct synthesis; ordinary comparison/single Trace/startup excluded
+  +up to five operation /8 direct summaries retain TOP10 with full-fact root impact statistics and real Vsync evidence; local version /2 orders by frame_count_delta and shows TOP3 issues per operation by P1/P2/P3; no extra LLM call
   +operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun
   +operations use one deployment API with at most two concurrent calls; version waits for results and composes without an extra model call; missing/failed operations remain visible; no native decision or statistic changes
   +case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML
@@ -17,7 +17,12 @@ class DirectReportSummaryTransport <<adapter>> {
   +verify complete saved facts; bounded 160000-byte map/merge; /2 fragments oversized JSON subtrees and strings losslessly with typed paths, character offsets, source context and original SHA256; bounded repeated header with complete remainder; never count fragments as frames
   +retain paired baseline/differences; validate observation/window references; operation map/merge issues <=10, Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline
   +httpx async cancellation; shared endpoint_slot capacity 2; Tenacity max 3 transient retries after first attempt, 1/2/4 second wait; one 1800-second deadline including queue and merge; no agent fallback
-  +content/model/schema checkpoints, resumable successful parts and report integrity checks; return validated structured answer for operation issue projection; no Trace IO or native decision changes
+  +content/model/schema checkpoints, resumable successful parts and report integrity checks; validate root/frame bindings and project full-input SavedStatistics into display_answer; only real Vsync IDs in operation HTML/Markdown; no Trace IO or native decision changes
+}
+class SavedStatistics <<adapter>> {
+  +add(saved frame): index exact source/thread/window identity and existing root/function/resource/caliber/status membership; retain real Vsync IDs and Trace labels, no root decisions
+  +statistics(root refs), matching(): existing C++ perfsage_project_counts group dedup, integer nanosecond sums and saved matching flags; baseline references dedup, multi-root frame union; no Python arithmetic fallback or overlap-duration sum
+  +unknown or incomplete durations remain unquantified; unknown baseline is not zero; compare only explicit common caliber; cancellation and report deadline retained
 }
 class ConfiguredAgentReportTransport <<adapter>> {
   +invoke_report(endpoint, directory, packet, timeout, cancelled, argument_builder, task_name)
@@ -30,6 +35,7 @@ class StartupAgentHandoff <<orchestrator>> {
   +reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports
   +startup-agent-report/1: agent HTML/Markdown; no local root reduce
 }
+DirectReportSummaryTransport ..> SavedStatistics : bind saved roots and frame membership; native integer projection, human Vsync evidence
 VersionAgentSummary ..> DirectReportSummaryTransport : Fence and operation summaries only use deployment API; version locally composes operation results
 StartupAgentHandoff ..> ConfiguredAgentReportTransport : shared process/report lifecycle
 @enduml

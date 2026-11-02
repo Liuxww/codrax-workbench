@@ -20,7 +20,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/7-top10-issues'
+SCHEMA='operation-agent-summary/8-root-statistics-vsync'
 LOG=logging.getLogger(__name__)
 
 
@@ -60,6 +60,8 @@ def _attach(result,selected,analyses):
 def _prepare(context,result,selected,check):
     root=context.run/'operation-summaries';root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
+    names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
+        for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
         streams={row['operation_id']:stack.enter_context(tempfile.TemporaryFile(mode='w+t',encoding='utf-8',newline='\n',dir=root)) for row in selected}
         counts={key:1 for key in streams}
@@ -73,6 +75,7 @@ def _prepare(context,result,selected,check):
             key=stable_id('operation',operation_key(row))
             if key not in streams:continue
             value=version_summary._frame(row);app,case,operation=operation_key(row)
+            if names.get(row.get('source_id')):value['trace_name']=names[row['source_id']]
             value.update(application=app,test_case=case,operation=operation,operation_id=key)
             streams[key].write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');counts[key]+=1
         paths={}
@@ -112,13 +115,13 @@ def _analysis(report,directory):
     # Reproject it without another model request; legacy HTML keeps its conclusion.
     response=directory/'response.json'
     if answer is None and response.is_file():answer=json.loads(response.read_text('utf-8'))['answer']
-    return dict(status='succeeded',title='操作劣化对比',conclusion=text,html=html,issues=(answer or {}).get('issues') or [])
+    return dict(status='succeeded',title='操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
 
 
 def _run(context,operation,path,count,config,stopped):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
-    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity()))
+    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity(operation=True)))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')

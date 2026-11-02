@@ -1,0 +1,133 @@
+"""Saved-fact report projections using the existing native integer projector."""
+from ..analysis.decision_kernel import project_counts
+from .contracts import stable_id
+
+
+def cause_ref(cause):
+    return stable_id('summary-cause',tuple(cause.get(key) for key in (
+        'root_cause_id','root_cause','function','primary_function','resource_name',
+        'thread_name','impact_caliber','impact_kind','causal_qualifier','status')))
+
+
+def evidence_scope(row):
+    frame=row.get('frame_metrics') or {}
+    baseline=row.get('baseline') or {}
+    def identity(value):
+        if type(value) is int and value>=0:return value
+        if isinstance(value,str) and value.isdigit():return value
+        return None
+    return dict(side=row.get('side'),vsync_id=identity(frame.get('vsync_id')),trace_name=row.get('trace_name'),
+        baseline_vsync_id=identity(baseline.get('vsync_id')),baseline_trace_name=baseline.get('trace_name'))
+
+
+def evidence_label(scope):
+    side='基线' if scope.get('side')=='baseline' else '目标'
+    value=scope.get('vsync_id')
+    label=side+' Vsync ID '+(str(value) if value is not None else '未提供')
+    if scope.get('trace_name'):label+=' · Trace '+str(scope['trace_name'])
+    if scope.get('baseline_vsync_id') is not None:
+        label+=' ↔ 基线 Vsync ID '+str(scope['baseline_vsync_id'])
+        if scope.get('baseline_trace_name'):label+=' · Trace '+str(scope['baseline_trace_name'])
+    return label
+
+
+def _project(rows,groups):
+    if not groups:return []
+    result=project_counts(rows,groups,2)
+    if result is None:raise RuntimeError('summary statistics native integer projection unavailable')
+    return result
+
+
+class SavedStatistics:
+    """Index saved root memberships; do not choose roots or infer impacts."""
+    def __init__(self,check=lambda:None):
+        self.frames={};self.roots={};self.known={};self.observations={};self.baseline_observed=False;self.check=check
+
+    def add(self,row):
+        identity=row.get('observation_id')
+        if not identity:return
+        self.known[identity]=evidence_scope(row)
+        side=row.get('side')
+        if side not in ('target','baseline'):return
+        if side=='baseline':self.baseline_observed=True
+        if row.get('metric_kind') not in ('jank','jank_reference'):return
+        count=row.get('count',1)
+        if type(count) is not int or count<0:raise ValueError('summary saved frame count must be a nonnegative integer')
+        if not count:return
+        physical=(side,row.get('source_id'),row.get('thread_id'),row.get('start_ns'),row.get('end_ns'))
+        if any(value is None for value in physical):physical=(side,'saved_observation',identity)
+        matched=(row.get('comparison') or {}).get('matched')
+        frame=self.frames.setdefault(physical,dict(index=len(self.frames),count=count,side=side,matched=matched))
+        self.observations[identity]=frame['index']
+        if frame['count']!=count:raise ValueError('summary duplicate frame has conflicting saved count')
+        for cause in row.get('conclusions') or []:
+            ref=cause_ref(cause)
+            root=self.roots.setdefault(ref,dict(ref=ref,name=cause.get('root_cause') or '原因未明确',
+                function=cause.get('function') or cause.get('primary_function'),
+                caliber=cause.get('impact_caliber') or '保存的影响时长（口径未注明）',
+                comparable=bool(cause.get('impact_caliber')),
+                status=cause.get('status'),qualifier=cause.get('causal_qualifier'),members={}))
+            impact=cause.get('impact_duration_ns')
+            if cause.get('impact_kind') in ('estimated','upper_bound') or cause.get('impact_admission') in ('not_quantified','frequency_source_model'):
+                impact=None
+            if type(impact) is not int or impact<0 or count!=1:impact=None
+            root['members'].setdefault(frame['index'],dict(frame,impact_ns=impact))
+
+    def matching(self):
+        self.check()
+        rows=[]
+        for frame in self.frames.values():
+            if frame['side']!='target':continue
+            matched=frame['matched'];count=frame['count']
+            rows.append((0,frame['index'],count if matched is True else 0,count if matched is False else 0,
+                count if matched is not True and matched is not False else 0))
+        if not rows:return dict(matched_frames=0,unmatched_frames=0,unknown_frames=0)
+        values=_project(rows,1)
+        return dict(matched_frames=int(values[0]),unmatched_frames=int(values[1]),unknown_frames=int(values[2]))
+
+    def statistics(self,refs):
+        self.check()
+        roots=[self.roots[ref] for ref in dict.fromkeys(refs) if ref in self.roots]
+        rows=[];quantified=[];durations=[]
+        for index,root in enumerate(roots):
+            self.check()
+            for member in root['members'].values():
+                target=member['side']=='target';count=member['count'];impact=member['impact_ns']
+                rows.append((index,member['index'],count if target else 0,0 if target else count,count if target else -count))
+                quantified.append((index,member['index'],count if target and impact is not None else 0,
+                    count if not target and impact is not None else 0,0))
+                durations.append((index,member['index'],(impact or 0) if target else 0,
+                    0 if target else (impact or 0),(impact or 0) if target else -(impact or 0)))
+        counts=_project(rows,len(roots));known=_project(quantified,len(roots));times=_project(durations,len(roots))
+        output=[]
+        for index,root in enumerate(roots):
+            offset=index*3;target=int(counts[offset]);baseline=int(counts[offset+1])
+            target_ns=int(times[offset]) if int(known[offset])==target else None
+            baseline_ns=int(times[offset+1]) if self.baseline_observed and int(known[offset+1])==baseline else None
+            output.append(dict(ref=root['ref'],name=root['name'],function=root['function'],caliber=root['caliber'],
+                status=root['status'],qualifier=root['qualifier'],target_frames=target,
+                frame_delta=int(counts[offset+2]) if self.baseline_observed else None,
+                baseline_frames=baseline if self.baseline_observed else None,target_ns=target_ns,baseline_ns=baseline_ns,
+                delta_ns=int(times[offset+2]) if root['comparable'] and target_ns is not None and baseline_ns is not None else None))
+        union=[]
+        for root in roots:
+            self.check()
+            for member in root['members'].values():
+                target=member['side']=='target'
+                union.append((0,member['index'],member['count'] if target else 0,0 if target else member['count'],0))
+        totals=_project(union,1) if roots else []
+        self.check()
+        return dict(target_frames=int(totals[0]) if len(totals) else None,
+            baseline_frames=int(totals[1]) if len(totals) and self.baseline_observed else None,
+            target_ns=output[0]['target_ns'] if len(output)==1 else None,roots=output)
+
+
+def ms(value):
+    return '未量化' if value is None else ('%.3f'%(value/1_000_000)).rstrip('0').rstrip('.')+' ms'
+
+
+def impact_label(statistics):
+    count=statistics.get('target_frames')
+    frames='影响 %s 帧'%count if count is not None else '影响帧数未量化'
+    duration=statistics.get('target_ns')
+    return frames+'（'+('影响 '+ms(duration) if duration is not None else '时长未量化')+'）'

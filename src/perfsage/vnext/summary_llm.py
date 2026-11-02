@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from time import monotonic
 
@@ -50,14 +51,19 @@ def model_identity(settings):
     return {key:endpoint[key] for key in ('id','url','model','thinking') if key in endpoint}
 
 
-def policy_identity():
-    return hashlib.sha256((SCHEMA+PROMPT+str((INPUT_BYTES,MAX_RETRIES))).encode('utf-8')).hexdigest()
+def operation_prompt():
+    prompt=PROMPT.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
+    return prompt+'''\n操作summary只简述重点问题及配对变化，不重复丢帧总数和匹配计数，这些由主机填入。每项issues增加root_cause_refs数组，引用conclusions中的root_cause_ref；同一问题涉及多个根因时全部列出。不能把不同函数的function_load合并。分批和合并保留这些引用。每个根因都要引用至少一条具有该根因的证据帧。root_cause_ref和evidence_refs仅为主机绑定键，不在summary/highlights/title/detail/recommendation等正文中输出内部ID。证据和例帧只使用已提供的真实vsync_id并注明目标/基线及Trace名称，缺失明确未提供，不从observation_id推算。标题只写问题名，不自行填写影响帧数或累计时长；主机会依据完整保存事实填入去重帧数和各根因同口径影响时长。正文不要重新推算这些统计，不把未量化或未观测写成0，不把根因帧数差解释为独自造成的新增丢帧数。\n'''
+
+
+def policy_identity(*,operation=False):
+    return hashlib.sha256((SCHEMA+(operation_prompt() if operation else PROMPT)+str((INPUT_BYTES,MAX_RETRIES))).encode('utf-8')).hexdigest()
 
 
 def _json(value):return json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
 
 
-def _validate(value,known,issue_limit=3):
+def _validate(value,known,issue_limit=3,statistics=None):
     if not isinstance(value,dict):raise ValueError('summary response must be an object')
     for key in ('summary','other_issues','limitations'):
         if not isinstance(value.get(key),str):raise ValueError('summary response missing text field: '+key)
@@ -73,6 +79,13 @@ def _validate(value,known,issue_limit=3):
         refs=issue.get('evidence_refs')
         if not isinstance(refs,list) or not refs or any(not isinstance(ref,str) or ref not in known for ref in refs):
             raise ValueError('summary issue cites an unavailable fact')
+        if statistics is not None and statistics.roots:
+            roots=issue.get('root_cause_refs')
+            if not isinstance(roots,list) or not roots or any(not isinstance(ref,str) or ref not in statistics.roots for ref in roots):
+                raise ValueError('summary issue cites an unavailable root cause')
+            for root in roots:
+                if not any(statistics.observations.get(ref) in statistics.roots[root]['members'] for ref in refs):
+                    raise ValueError('summary root cause does not belong to cited frames')
     return value
 
 
@@ -179,7 +192,7 @@ def _records(path,known,header):
             if identity:
                 scope={k:row[k] for k in ('source_id','start_ns','end_ns') if k in row}
                 if row.get('window'):scope['window']=row['window']
-                known[identity]=scope
+                known.setdefault(identity,{}).update(scope)
             yield row
 
 
@@ -191,6 +204,8 @@ def _fragments(row,budget,cancelled):
     context={k:row[k] for k in ('record_kind','observation_id','window_id','source_id','side',
         'thread_id','start_ns','end_ns','metric_kind','application','test_case','operation','section') if k in row and
         len(_json(row[k]).encode('utf-8'))<=1024}
+    roots=[cause['root_cause_ref'] for cause in row.get('conclusions') or [] if cause.get('root_cause_ref')]
+    if roots and len(_json(roots).encode('utf-8'))<=1024:context['root_cause_refs']=roots
     comparison=row.get('comparison')
     if isinstance(comparison,dict):
         context['comparison']={k:comparison[k] for k in ('matched','not_applicable','score','reason')
@@ -198,7 +213,7 @@ def _fragments(row,budget,cancelled):
     for field in ('frame_metrics','baseline'):
         value=row.get(field)
         if isinstance(value,dict):
-            context[field]={k:value[k] for k in ('frame_duration_ms','frame_status','function_name')
+            context[field]={k:value[k] for k in ('vsync_id','frame_duration_ms','frame_status','function_name')
                 if k in value and len(_json(value[k]).encode('utf-8'))<=512}
     checksum=hashlib.sha256(encoded.encode('utf-8')).hexdigest();index=0
     LOG.warning('stage=direct_summary phase=fragment record_kind=%s observation=%s input_bytes=%d budget_bytes=%d',
@@ -257,34 +272,39 @@ def _batches(records,header,cancelled=lambda:False,*,prompt=None):
 REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>丢帧总结</title><style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;color:#243247;margin:24px}p{margin:10px 0}.summary{font-size:17px;background:#f1f5fa;padding:18px;border-radius:8px}.highlights{border-left:4px solid #d46426;background:#fff7eb;padding:12px 20px}h2{font-size:18px;margin:26px 0 8px}.priority{color:#ae3c20;margin-right:8px}strong{color:#17283e}details{margin-top:24px;color:#52647b}code{overflow-wrap:anywhere}.boundary{color:#53657a;font-size:13px}</style>
 <p class="summary">{{ answer.summary }}</p><div class="highlights"><strong>重点问题</strong>{% for item in answer.highlights %}<p><strong>{{ item }}</strong></p>{% endfor %}</div>
-{% for issue in answer.issues %}<section><h2><span class="priority">{{ issue.priority }}</span>{{ issue.title }}</h2><p><strong>问题：</strong>{{ issue.detail }}</p><p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="boundary">证据：{{ issue.evidence_refs|join('、') }}</p></section>{% endfor %}
+{% for issue in answer.issues %}<section><h2><span class="priority">{{ issue.priority }}</span>{{ issue.title }}{% if issue.statistics is defined %}——{{ impact_label(issue.statistics) }}{% endif %}</h2><p><strong>问题：</strong>{{ issue.detail }}</p>
+{% if issue.statistics is defined %}<table><thead><tr><th>根因</th><th>目标影响</th><th>基线影响</th><th>时长差值</th><th>时长口径 / 证据状态</th></tr></thead><tbody>{% for root in issue.statistics.roots %}<tr><td>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}</td><td>{{ root.target_frames }} 帧（{{ ms(root.target_ns) }}）</td><td>{{ root.baseline_frames if root.baseline_frames is not none else '未观测' }} 帧（{{ ms(root.baseline_ns) }}）</td><td>{{ ms(root.delta_ns) }}</td><td>{{ root.caliber }} / {{ root.status }} / {{ root.qualifier | default('未提供', true) }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+<p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="boundary">证据：{{ (issue.evidence_labels if issue.evidence_labels is defined else issue.evidence_refs)|join('；') }}</p></section>{% endfor %}
 {% if answer.other_issues %}<p>{{ answer.other_issues }}</p>{% endif %}{% if answer.limitations %}<p class="boundary">{{ answer.limitations }}</p>{% endif %}
-<details><summary>证据来源与原始时间窗</summary>{% for ref,scope in evidence.items() %}<p><code>{{ ref }}</code> · {{ scope }}</p>{% endfor %}</details></html>''',autoescape=True)
+<details><summary>证据来源与原始时间窗</summary>{% for ref,scope in evidence.items() %}<p>{% if operation %}{{ evidence_label(scope) }}{% else %}<code>{{ ref }}</code> · {{ scope }}{% endif %}</p>{% endfor %}</details></html>''',autoescape=True)
 
 
 def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     check_cancelled(cancelled);started=monotonic();deadline=started+timeout
     issue_limit=10 if packet.get('analysis_task')=='operation_degradation_comparison' else 3
-    prompt=PROMPT
-    if issue_limit==10:
-        prompt=prompt.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
+    prompt=operation_prompt() if issue_limit==10 else PROMPT
     def check():
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
         return False
     path=Path(packet['evidence_path']);directory=Path(directory)
     checksum=hashlib.sha256();size=count=0;known={}
+    from .summary_statistics import SavedStatistics,evidence_scope,evidence_label,impact_label,ms
+    statistics=SavedStatistics(check) if issue_limit==10 else None
     with path.open('rb') as stream:
         for line in stream:
             check();checksum.update(line);size+=len(line);count+=1
             if count>1:
                 row=json.loads(line);identity=row.get('observation_id') or row.get('window_id')
+                if statistics is not None:statistics.add(row)
                 if identity:
                     known[identity]={k:row[k] for k in ('source_id','start_ns','end_ns','window') if k in row}
+                    if statistics is not None:known[identity].update(evidence_scope(row))
     for key,actual in dict(input_sha256=checksum.hexdigest(),input_bytes=size,input_record_count=count).items():
         if packet[key]!=actual:raise ValueError('summary fact integrity failed: '+key)
     atomic_json(directory/'request.json',dict(packet,input_delivery='inline_jsonl',transport=SCHEMA),ensure_ascii=False)
     endpoint=settings['endpoints'][0];header={};usages=[];calls=[0]
+    if statistics is not None:header['operation_matching']=statistics.matching()
     def call(records,level):
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
@@ -297,7 +317,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             saved=json.loads(receipt.read_text('utf-8'))
             if saved.get('identity')!=identity or saved.get('answer_sha256')!=hashlib.sha256(_json(saved['answer']).encode('utf-8')).hexdigest():
                 raise ValueError('saved summary part changed')
-            return _validate(saved['answer'],known,issue_limit)
+            return _validate(saved['answer'],known,issue_limit,statistics)
         LOG.warning('stage=direct_summary task=%s endpoint=%s model=%s phase=%s call=%d input_bytes=%d',
             task_name,endpoint['id'],endpoint['model'],level,calls[0]+1,len(_json(payload).encode('utf-8')))
         def check():
@@ -313,7 +333,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             LOG.warning('stage=direct_summary task=%s endpoint=%s phase=%s error_type=%s elapsed_s=%.3f',
                 task_name,endpoint['id'],level,type(exc).__name__,monotonic()-started,exc_info=True)
             raise RuntimeError('summary model request failed after bounded retries: '+type(exc).__name__) from exc
-        value=_validate(value,known,issue_limit);calls[0]+=1;usages.append(usage)
+        value=_validate(value,known,issue_limit,statistics);calls[0]+=1;usages.append(usage)
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
             answer_sha256=hashlib.sha256(_json(value).encode('utf-8')).hexdigest()),ensure_ascii=False)
         return value
@@ -327,15 +347,50 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     if digest(path)!=packet['input_sha256']:raise ValueError('summary facts changed during model execution')
     refs=dict.fromkeys(ref for issue in answer['issues'] for ref in issue['evidence_refs'])
     evidence={ref:known[ref] for ref in refs}
-    html=REPORT.render(answer=answer,evidence=evidence)
-    markdown=answer['summary']+'\n\n'+'\n'.join('**'+x+'**' for x in answer['highlights'])
-    for issue in answer['issues']:
-        markdown+='\n\n## '+issue['priority']+' '+issue['title']+'\n\n问题：'+issue['detail']+'\n\n优化建议：'+issue['recommendation']+'\n\n证据：'+'、'.join(issue['evidence_refs'])
-    markdown+='\n\n'+answer['other_issues']+'\n\n'+answer['limitations']+'\n\n'+_json(evidence)
+    display=json.loads(_json(answer))
+    if statistics is not None:
+        replacements={ref:evidence_label(scope) for ref,scope in known.items()}
+        for scope in known.values():
+            source=scope.get('source_id')
+            if source:replacements[source]='Trace '+str(scope.get('trace_name') or '未提供')
+        replacements.update({ref:'已保存根因' for ref in statistics.roots})
+        pattern=re.compile(r'(?<![A-Za-z0-9_.-])(?:'+'|'.join(re.escape(ref) for ref in sorted(replacements,key=len,reverse=True))+r')(?![A-Za-z0-9_.-])') if replacements else None
+        def human(text):
+            return pattern.sub(lambda match:replacements[match.group(0)],text) if pattern else text
+        for key in ('summary','other_issues','limitations'):display[key]=human(display[key])
+        operation=packet.get('operation')
+        if operation:
+            matching=header['operation_matching']
+            prefix='%s：目标 %s 帧，基线 %s 帧，增量 %s 帧；匹配 %s 帧，未匹配 %s 帧。'%(
+                operation.get('atom_scene_operation','本操作'),operation.get('target_count','未提供'),
+                operation.get('baseline_count','未提供'),operation.get('frame_count_delta','未提供'),
+                matching['matched_frames'],matching['unmatched_frames'])
+            if matching['unknown_frames']:prefix+='另有 %s 帧匹配状态未提供。'%matching['unknown_frames']
+            display['summary']=prefix+display['summary']
+        display['highlights']=[human(text) for text in display['highlights']]
+        for issue in display['issues']:
+            for key in ('title','detail','recommendation'):issue[key]=human(issue[key])
+            issue['statistics']=statistics.statistics(issue.get('root_cause_refs') or [])
+            issue['evidence_labels']=[evidence_label(known[ref]) for ref in issue['evidence_refs']]
+            issue.pop('evidence_refs',None);issue.pop('root_cause_refs',None)
+            for root in issue['statistics']['roots']:root.pop('ref',None)
+        display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；各问题关联帧可能重叠，帧数和重叠时长不直接相加，未量化不等于0。'
+    html=REPORT.render(answer=display,evidence=evidence,operation=statistics is not None,
+        evidence_label=evidence_label,impact_label=impact_label,ms=ms)
+    rendered=display
+    markdown=rendered['summary']+'\n\n'+'\n'.join('**'+x+'**' for x in rendered['highlights'])
+    for issue in rendered['issues']:
+        suffix='——'+impact_label(issue['statistics']) if 'statistics' in issue else ''
+        markdown+='\n\n## '+issue['priority']+' '+issue['title']+suffix+'\n\n问题：'+issue['detail']
+        for root in (issue.get('statistics') or {}).get('roots',[]):
+            markdown+='\n\n'+root['name']+'：目标 '+str(root['target_frames'])+' 帧（'+ms(root['target_ns'])+'）；基线 '+str(root['baseline_frames'] if root['baseline_frames'] is not None else '未观测')+' 帧（'+ms(root['baseline_ns'])+'）；帧数差 '+str(root['frame_delta'] if root['frame_delta'] is not None else '未量化')+'；时长差值 '+ms(root['delta_ns'])+'；口径 '+root['caliber']
+        markdown+='\n\n优化建议：'+issue['recommendation']+'\n\n证据：'+'；'.join(issue.get('evidence_labels') or issue.get('evidence_refs') or [])
+    markdown+='\n\n'+rendered['other_issues']+'\n\n'+rendered['limitations']
+    if statistics is None:markdown+='\n\n'+_json(evidence)
     atomic_text(directory/'report.html',html);atomic_text(directory/'report.md',markdown)
     atomic_json(directory/'response.json',dict(answer=answer,usage=usages,model_calls=calls[0]),ensure_ascii=False)
     LOG.warning('stage=direct_summary task=%s status=succeeded elapsed_s=%.3f model_calls=%d records=%d',
         task_name,monotonic()-started,calls[0],count)
     return dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'),
         html_sha256=digest(directory/'report.html'),markdown_sha256=digest(directory/'report.md'),
-        endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm',answer=answer)
+        endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm',answer=answer,display_answer=display)

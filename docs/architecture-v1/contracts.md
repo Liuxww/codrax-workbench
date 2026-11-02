@@ -1,5 +1,21 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-02 汇总影响统计与真实Vsync证据（当前方案）
+
+版本本地拼接仍不调用LLM：按操作增量降序，各操作最多TOP3；操作详情最多TOP10。
+标题显示“影响X帧（影响X ms）”，各根因列目标/基线帧数、时长及可比较差值。
+SavedStatistics仅装配已保存帧及根因的身份/成员关系；计数、去重与纳秒累计全部复用
+C++ perfsage_project_counts（组内去重），不新增根因选择、配对或Python算术回退。
+同一source/thread/半开窗口的基线丢帧与reference去重；正常reference不计问题帧。
+根因引用包括函数、资源、状态、时长口径等既有身份，不把不同function_load函数合并。
+多根因问题帧数取成员并集；没有区间去重证据时不合计根因时长。任一成员时长缺失则
+总时长标未量化；未知基线不写0，未注明时长口径不比较差值，聚合count>1不推算时长。
+LLM返回root_cause_refs/evidence_refs作为内部绑定键，验证根因及证据成员对应关系；
+完整事实的统计由主机填入display_answer，不能用例帧数代替整个问题的影响帧数。
+HTML/Markdown及版本拼接只展示保存的真实Vsync ID、目标/基线与Trace名，缺失写
+未提供，不从内部身份或帧序号推算；内部ID不进入证据正文。原始绑定键仍留内部收据。
+操作schema升级/8，旧三项/无统计格式不复用；原生ABI、超时、重试和分析缓存不变。
+
 ## 2026-11-02 版本总结本地拼接（优先于下文旧版本汇总协议）
 
 版本总览使用version-operation-summary/1、transport=operation_results，不调用LLM、
