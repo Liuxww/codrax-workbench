@@ -9067,3 +9067,20 @@ reference_only 语义。与本地初始版本相比，正式 cleanup 保留原�
   前端真实事件处理器行为检查通过，git diff --check 通过；临时目录、缓存和原生 DLL 都来自 G 盘。
   本轮为合成数据与接口验证，未做真实共享目录/真实 Trace 现场验收，未部署、提交或推送。
   部署与回退方法见 architecture-v1/migration.md 对应日期条目。
+## 2026-11-02 update 的 no_common_test_cases 验收失败
+
+- 实际复现 test_probe_runs_service_cancel_resume_and_owned_native_checks 在
+  trace_comparison 的 POST /jobs 返回 400/no_common_test_cases：旧样例上传裸 Trace，
+  缺少用例目录身份，与新共同用例门禁不兼容。SYS 对比样例存在相同问题。
+- release_probe_service 新增仅供合成验收的 upload_case，调用既有公开 ZIP 上传/准备入口，
+  保留 acceptance_001/hitrace/<filename>。两种对比场景显式选择 acceptance，
+  未伪造数据库字段、放宽生产校验、替换原生计算或跳过验收场景。
+- 完整服务验收测试通过（62.77s），包含 13 个服务场景、取消恢复及两种 owned 原生检查，
+  共 16 场景。使用 G 盘现有 DLL 和合成 agent；单 Trace、多 Trace、窗口、启动、版本
+  仍走原入口，普通和 SYS 对比保留真实结果校验。新增断言验证两侧准备清单确有共同身份。
+- 相关回归其余 100 项通过；新增公开接入测试因复用已有账号环境而首次 unauthenticated，
+  改为独立空服务后通过（7.59s），同时证明 ZIP 对比可提交、裸上传仍被空交集门禁拒绝。
+  git diff --check 通过；所有测试产物和缓存在 G:/codrax_test，不含真实 Trace 或生产配置。
+- 仅修改验收及测试、维护文档，无原生 ABI、缓存版本或业务规则变化。未重启本机服务，
+  未执行 Linux 安装态/现场验收。部署目录拉取 cleanup 后重跑原 update.py（update 不自动拉 Git），
+  不删除数据库/runtime；回退使用原有成套发布代次，候选失败仍保留验收前缀证据。

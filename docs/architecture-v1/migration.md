@@ -3725,3 +3725,10 @@ Python case_selection.common_cases 负责按侧并集、两侧交集，HTTP 与 
 不涉及 C++ 计算职责迁移。结果复用区分所选用例及旧共享身份映射，原生事实缓存不变。
 部署同步 Python/web 并重启、刷新；旧在途任务不自动变更选择。回退恢复前一成套程序，
 保留数据库；新创建的按侧并集任务需当前版本继续执行，旧版可能拒绝分散用例范围。
+## 2026-11-02 update 对比验收保留目录身份
+
+release_probe_service 的普通和 SYS 对比样例通过既有 ZIP 接入保留
+acceptance_001/hitrace 业务身份并显式选择共同用例，修复候选验收
+no_common_test_cases。生产 HTTP/worker 空交集规则不变，不引入数据库补丁、
+额外回退或原生改动。完整 16 场景合成验收使用 G 盘原生库通过；
+拉取 cleanup 后重跑 update.py，保留数据库/runtime，Linux 安装态仍需现场验证。

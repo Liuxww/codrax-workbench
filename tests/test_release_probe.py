@@ -7,6 +7,31 @@ from release_probe import probe_owned_tools,tool_request
 from test_workbench_app import service
 
 
+def test_comparison_probe_uses_public_intake_case_identity(tmp_path):
+    from release_probe import ACCEPTANCE_TRACE
+    from release_probe_service import ServiceProbe,baseline_trace
+    from perfsage.vnext.configuration import load_configuration
+    from perfsage.workbench.app import create_app
+    from fastapi.testclient import TestClient
+    app=create_app(tmp_path/'service',hosts=('testserver',),origins=('http://testserver',))
+    client=TestClient(app)
+    probe=ServiceProbe(app,client,load_configuration())
+    data=[probe.upload_case('target.ftrace',ACCEPTANCE_TRACE),
+          probe.upload_case('baseline.ftrace',baseline_trace(ACCEPTANCE_TRACE))]
+    request=dict(request_key='case-probe',dataset_ids=[row['id'] for row in data],
+        profile_id='probe',kind='trace',test_case_names=['acceptance'],
+        dataset_roles={data[0]['id']:'target',data[1]['id']:'baseline'})
+    assert probe.post('/jobs',request)['status']=='queued'
+    # Bare uploads still cannot bypass the production common-case requirement.
+    bare=[probe.upload('plain-target.ftrace',ACCEPTANCE_TRACE),
+          probe.upload('plain-baseline.ftrace',baseline_trace(ACCEPTANCE_TRACE))]
+    request.update(request_key='bare-probe',dataset_ids=[row['id'] for row in bare],
+        dataset_roles={bare[0]['id']:'target',bare[1]['id']:'baseline'})
+    request.pop('test_case_names')
+    response=client.post(probe.base+'/jobs',headers=probe.headers,json=request)
+    assert response.status_code==400 and response.json()['error_code']=='no_common_test_cases'
+
+
 def test_service_probe_failure_keeps_original_worker_error(service,monkeypatch):
     import sys
     from perfsage.workbench import worker
@@ -104,6 +129,14 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store
     with Store(tmp_path/'s').db() as db:
+        for name in ('trace_comparison','sys_trace_comparison'):
+            saved=db.execute('SELECT request FROM jobs WHERE id=?',(scenarios[name]['evidence']['job_id'],)).fetchone()
+            request=json.loads(saved['request'])
+            assert request['test_case_names']==['acceptance']
+            from perfsage.workbench.case_selection import choices
+            for identity in request['dataset_ids']:
+                dataset=db.execute('SELECT request,manifest FROM datasets WHERE id=?',(identity,)).fetchone()
+                assert choices(json.loads(dataset['request']),json.loads(dataset['manifest']))==['acceptance']
         for row in report['scenarios']:
             if row['name'] not in ('version_target','version_comparison'):continue
             saved=db.execute('SELECT request FROM jobs WHERE id=?',(row['evidence']['job_id'],)).fetchone()

@@ -5,13 +5,14 @@ import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
-from io import StringIO
+from io import BytesIO,StringIO
 import os
 from pathlib import Path
 import sys
 from threading import Thread
 import time
 from unittest.mock import patch
+from zipfile import ZipFile
 
 
 SERVICE_SCENARIOS=('single_trace','multiple_traces','trace_comparison','marker_analysis','fence_window',
@@ -263,6 +264,13 @@ class ServiceProbe:
         self.execute(data['job']['id'])
         return data
 
+    def upload_case(self,name,raw):
+        """Preserve real directory identity through the public ZIP intake path."""
+        archive=BytesIO()
+        with ZipFile(archive,'w') as bundle:
+            bundle.writestr('acceptance_001/hitrace/'+name,raw)
+        return self.upload(name+'.zip',archive.getvalue())
+
     def analyze(self,name,datasets,kind='trace',**options):
         from perfsage.workbench import worker
         from perfsage.vnext import tasks
@@ -328,8 +336,12 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     for key in ('target','second','baseline'):
                         inputs[key]=service.upload(key+'.ftrace',baseline_trace(raw) if key=='baseline' else raw)
                 selected=[inputs['target']]+([inputs['baseline' if paired else 'second']] if count==2 else [])
+                if paired:
+                    selected=[service.upload_case('target.ftrace',raw),
+                              service.upload_case('baseline.ftrace',baseline_trace(raw))]
                 roles={data['id']:('baseline' if paired and index else 'target') for index,data in enumerate(selected)}
-                analysis,evidence=service.analyze(name,selected,dataset_roles=roles)
+                analysis,evidence=service.analyze(name,selected,dataset_roles=roles,
+                    **({'test_case_names':['acceptance']} if paired else {}))
                 verify_trace_result(analysis,1 if paired else count,1 if paired else 0)
                 return dict(evidence,analyzed=count,sides=sorted(set(roles.values())))
             run('single_trace',lambda:trace_case('single',1))
@@ -401,8 +413,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 for side in ('target','baseline'):
                     item=fixture['traces'][side];payload=base64.b64decode(item['base64'],validate=True)
                     assert hashlib.sha256(payload).hexdigest()==item['sha256']
-                    data=service.upload('acceptance-'+side+'.sys',payload);selected.append(data);roles[data['id']]=side
-                analysis,evidence=service.analyze('sys-comparison',selected,dataset_roles=roles)
+                    data=service.upload_case('acceptance-'+side+'.sys',payload);selected.append(data);roles[data['id']]=side
+                analysis,evidence=service.analyze('sys-comparison',selected,dataset_roles=roles,
+                    test_case_names=['acceptance'])
                 assert evidence['native_formats']==['openharmony_sys']
                 verify_trace_result(analysis,1,1)
                 assert evidence['native_window_units']>0
