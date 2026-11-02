@@ -57,6 +57,9 @@ def transport(monkeypatch,*,failure=None,barrier=None):
                 assert version_summary.FACT_READING_INSTRUCTIONS in prompt
                 assert 'header.operation' in prompt and '不要求版本总结的analysis_kind' in prompt
                 assert '120汉字' not in prompt and '不设字符数要求' in prompt
+                assert '基线是否存在对应丢帧' in prompt
+                assert '新增丢帧' in prompt and '未匹配不等于新增丢帧' in prompt
+                assert '目标比基线耗时更长在哪' in prompt
                 assert packet['input_sha256'] in prompt and packet['evidence_path'] in prompt
             html=directory/'report.html';markdown=directory/'report.md'
             html.write_text('<h1>回答</h1><p>'+(operation or 'Overall')+' saved-evidence comparison.</p>','utf-8')
@@ -123,6 +126,27 @@ def test_operation_top_five_order_matches_table_baseline_tie_break():
     assert [row['atom_scene_operation'] for row in selected]==['Op5','Op4','Op3','Op2','Op1']
 
 
+@pytest.mark.parametrize('baseline_status',['normal','jank'])
+def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp_path,baseline_status):
+    context,result=setup(tmp_path,[3])
+    card=result['findings'].rows[0]['frame_card']
+    card.update(baseline_match=dict(matched=True),baseline=dict(frame_status=baseline_status,
+        frame_duration_ms=12,scheduler_states=[dict(name='Running',duration_ms=8)]),
+        difference_results=[dict(root_cause='执行增量',status='supported',evidence='saved delta')],
+        difference_investigation=dict(status='partial',unexplained_ns=1000),
+        comparison_measurements=[dict(evidence='saved state comparison')],
+        trace_evidence=dict(private_large_trace='excluded'))
+    paths=ops._prepare(context,result,ops.select(result['overview']),lambda:None)
+    path,count=next(iter(paths.values()))
+    records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+    saved=records[1]
+    for key in ('baseline','difference_results','difference_investigation','comparison_measurements'):
+        assert saved[key]==card[key]
+    assert saved['comparison']==card['baseline_match']
+    assert 'trace_evidence' not in saved
+    assert count==len(records)
+
+
 def test_multiple_executables_receive_different_calls_concurrently(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[6,5,4,3,2,1],3)
     calls,state=transport(monkeypatch,barrier=Barrier(3))
@@ -178,7 +202,7 @@ def test_full_operation_answer_keeps_long_text_and_omits_question(tmp_path,lengt
 def test_reading_fix_does_not_reuse_prior_operation_checkpoint(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3]);calls,_=transport(monkeypatch)
     current=ops.SCHEMA
-    monkeypatch.setattr(ops,'SCHEMA','operation-agent-summary/1')
+    monkeypatch.setattr(ops,'SCHEMA','operation-agent-summary/4')
     ops.add_summaries(context,result)
     monkeypatch.setattr(ops,'SCHEMA',current)
     output=ops.add_summaries(context,result)
