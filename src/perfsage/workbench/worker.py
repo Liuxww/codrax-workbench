@@ -129,6 +129,14 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
         excel_windows=request.get('kind','trace')!='trace' and any(
             entry.get('kind')=='windows' for _,row in datasets if row
             for entry in json.loads(row['manifest'] or '{}').get('entries',[]))
+        if cases and not auxiliary_only:
+            from .case_selection import choices,common_cases
+            available=common_cases((request.get('dataset_roles',{}).get(dataset_id,'target'),
+                choices(json.loads(row['request']),json.loads(row['manifest'] or '{}')))
+                for dataset_id,row in datasets if row)
+            if not set(cases)<=set(available):
+                from .contracts import WorkbenchError
+                raise WorkbenchError('test_case_unavailable',409,message='所选用例不属于当前可分析范围，请重新选择数据或用例。')
         for dataset_id,row in datasets:
             if auxiliary_only and row:
                 frozen=json.loads(row['request'])
@@ -146,7 +154,7 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
                 sides={request.get('dataset_roles',{}).get(dataset_id,entry.get('side'))
                        for entry in selected if entry['kind']=='trace'} or {None}
                 required=[name for name in cases if any(platform_allows_case(request,name,side,excel_windows=excel_windows) for side in sides)]
-                selected=(select_entries(selected,json.loads(row['request']),required) if required else
+                selected=(select_entries(selected,json.loads(row['request']),required,require_all=False) if required else
                           [entry for entry in selected if entry['kind']!='trace'])
             assets=asset_cases(json.loads(row['request']))
             selected=[entry for entry in selected if entry['kind']!='trace' or

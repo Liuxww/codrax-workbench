@@ -156,3 +156,56 @@ def test_bulk_whitelist_skips_trace_stat_and_honors_cancel(tmp_path,monkeypatch)
         input_scan.scan_input(folder,2,lambda:True,lambda *args:None,filter_trace_entries=True,
             shared_trace_directory=True,trace_names={'0.sys'})
     assert caught.value.code=='cancelled'
+
+
+def test_comparison_unions_each_side_before_intersection(shared):
+    from perfsage.vnext.configuration import load_configuration
+    from perfsage.workbench.worker import frozen_inputs
+    from perfsage.workbench.worker_capacity import analysis_trace_count
+    app,client,headers,root,base,mount=shared
+    for case,name in (('music_02','base-one.sys'),('camera_02','base-two.sys')):
+        folder=mount/case/'hitrace';folder.mkdir(parents=True)
+        (folder/name).write_bytes(TRACE)
+    groups=[admit(shared,[name]) for name in ('one.sys','two.sys','base-one.sys','base-two.sys')]
+    for data in groups:prepare_dataset(app.state.store,data['id'],workers=1)
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('union-profile','union',json.dumps(load_configuration())))
+    ids=[data['id'] for data in groups]
+    payload=dict(request_key='side-unions',kind='trace',dataset_ids=ids,
+        dataset_roles={key:'target' if i<2 else 'baseline' for i,key in enumerate(ids)},
+        profile_id='union-profile',test_case_names=['music','camera'])
+    reply=client.post(base+'/jobs',headers=headers,json=payload)
+    assert reply.status_code==202,reply.text
+    with app.state.store.db() as db:
+        job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(reply.json()['id'],)).fetchone())
+    request=json.loads(job['request'])
+    entries=frozen_inputs(app.state.store,job,request)
+    assert sorted((entry['side'],entry['name']) for entry in entries)==[
+        ('baseline','base-one.sys'),('baseline','base-two.sys'),('target','one.sys'),('target','two.sys')]
+    assert analysis_trace_count(app.state.store,request)==4
+    # One selected case may be absent from an entire dataset, which contributes no Trace.
+    subset=dict(request,test_case_names=['music'])
+    assert sorted((entry['side'],entry['name']) for entry in frozen_inputs(app.state.store,job,subset))==[
+        ('baseline','base-one.sys'),('target','one.sys')]
+    assert analysis_trace_count(app.state.store,subset)==2
+    from perfsage.workbench.analysis_reuse import analysis_identity
+    with app.state.store.db() as db:
+        assert analysis_identity(db,root['project_id'],request,'test',verify_files=False)!=analysis_identity(
+            db,root['project_id'],subset,'test',verify_files=False)
+    # camera remains in the target union but disappears from the baseline union.
+    payload.update(request_key='target-only',dataset_ids=ids[:3],
+        dataset_roles={key:payload['dataset_roles'][key] for key in ids[:3]})
+    rejected=client.post(base+'/jobs',headers=headers,json=payload)
+    assert rejected.status_code==409 and rejected.json()['error_code']=='test_case_unavailable'
+
+
+@pytest.mark.parametrize('groups,expected',[
+    ([],[]),([('target',['A']),('target',['B'])],['A','B']),
+    ([('target',['A']),('target',['B','target-only']),('baseline',['A']),('baseline',['B','base-only'])],['A','B']),
+    ([('target',['A']),('baseline',[])],[]),
+    ([('target',['A']),('baseline',['B'])],[]),
+    ([('target',[]),('target',['A']),('baseline',['A'])],['A']),
+])
+def test_common_cases_side_unions(groups,expected):
+    from perfsage.workbench.case_selection import common_cases
+    assert common_cases(groups)==expected

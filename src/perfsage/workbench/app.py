@@ -1239,7 +1239,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if remembered['digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
                 previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
                 if previous:return dict(public_job(previous,job_actions(previous,actions(actor,project),actor)),reused=True)
-            available_cases=None
+            case_groups=[]
             for dataset in value['dataset_ids']:
                 from .dataset_deletion import require_available
                 require_available(db,{},dataset)
@@ -1250,21 +1250,21 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         any(source.get('kind')=='windows' for source in dataset_request.get('sources',[])) or
                         db.execute("SELECT 1 FROM assets WHERE dataset_id=? AND kind='windows' LIMIT 1",(dataset,)).fetchone()):
                     raise WorkbenchError('invalid_radar_threshold',message='Excel 时间窗不使用雷达丢帧阈值。')
-                from .case_selection import choices
+                from .case_selection import choices,common_cases
                 saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_cases=set(choices(dataset_request,json.loads(saved[0] or '{}')))
-                available_cases=dataset_cases if available_cases is None else available_cases & dataset_cases
-                if cases:
-                    if not set(cases)<=dataset_cases:
-                        raise WorkbenchError('test_case_unavailable',409,message='所选用例不属于当前数据，请重新选择用例。')
+                case_groups.append((value.get('dataset_roles',{}).get(dataset,'target'),dataset_cases))
                 from .version_registration import is_deferred_version
                 deferred=is_deferred_version(dataset_request) and not dataset_request.get('version_auxiliary_prepare')
                 if dataset_request.get('version_groups') and not deferred and (data['status']!='ready' or data['error_code']):
                     raise WorkbenchError('version_data_not_ready',409)
                 if dataset_request.get('version_groups') and not deferred and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():
                     raise WorkbenchError('version_data_not_ready',409)
+            available_cases=common_cases(case_groups)
             if 'baseline' in value.get('dataset_roles',{}).values() and not available_cases:
                 raise WorkbenchError('no_common_test_cases',400,message='目标与基线没有共同用例，请重新选择数据。')
+            if cases and not set(cases)<=set(available_cases):
+                raise WorkbenchError('test_case_unavailable',409,message='所选用例不属于当前可分析范围，请重新选择用例。')
             if available_cases and not cases:
                 raise WorkbenchError('test_case_required',400,message='请至少选择一个测试用例。')
             for prior in value.get('history_ids',[]):

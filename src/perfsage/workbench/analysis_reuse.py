@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .contracts import request_digest
 from .storage import encode
-from .case_selection import has_platform_case_filter
+from .case_selection import has_platform_case_filter,selected_cases
 
 
 def compatible_resume_run(store,job):
@@ -49,6 +49,7 @@ def background_shared_identity(store, job, request, engine_revision):
         identity=[job['project_id'],engine_revision,request,
             [(row['revision'],request_digest(row['manifest'] or '')) for row in rows]]
         if has_platform_case_filter(request):identity.insert(0,'case-platform-dh/1')
+        if selected_cases(request):identity.insert(0,'case-selection-by-side/1')
         cache='shared-manifest-identity:'+request_digest(identity)
         saved=db.execute('SELECT value FROM settings WHERE key=?',(cache,)).fetchone()
         key=json.loads(saved[0]) if saved else analysis_identity(db,job['project_id'],request,engine_revision,verify_files=False)
@@ -176,6 +177,8 @@ def analysis_identity(db, project, request, engine_revision, *, verify_files=Tru
                     inputs=inputs, engine_revision=engine_revision)
     if has_platform_case_filter(request):
         semantic['case_platform_policy']='case-platform-dh/1'
+    if selected_cases(request):
+        semantic['test_case_names']=selected_cases(request)
     if 'radar_frames_gt' in request:
         semantic['radar_frames_gt']=request['radar_frames_gt']
     if 'history_comparison_pairs' in request:

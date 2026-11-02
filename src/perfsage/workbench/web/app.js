@@ -647,17 +647,25 @@ function renderDatasetManager() {
     for(const option of $('analysis-test-case').options)option.selected=casePickerDraft.has(option.value);
     updateTestCaseSummary();$('case-picker-dialog').close();
   });
+  function availableTestCases(ids){
+    const sides={target:new Set(),baseline:new Set()};let comparison=false;
+    for(const id of ids){
+      const role=state.datasetRoles?.[id] || 'target';
+      if(role==='baseline')comparison=true;
+      for(const name of state.datasets.find(data=>data.id===id)?.test_cases || [])sides[role].add(name);
+    }
+    return [...sides.target].filter(name=>!comparison || sides.baseline.has(name)).sort();
+  }
   function updateTestCases(){
     const select=$('analysis-test-case'),previous=[...select.options].filter(option=>option.selected).map(option=>option.value);
     const ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
-    const datasets=ids.map(id=>state.datasets.find(data=>data.id===id));
-    const cases=datasets.length?[...new Set(datasets[0]?.test_cases || [])].filter(name=>datasets.every(data=>(data?.test_cases || []).includes(name))).sort():[];
+    const cases=availableTestCases(ids);
     if($('case-picker-dialog').open && casePickerContext!==testCasePickerContext(ids,cases)){$('case-picker-dialog').close();casePickerDraft=null;casePickerContext=null;}
     select.replaceChildren();
     for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
     select.disabled=!cases.length;
     $('analysis-test-case-help').textContent=!ids.length?'选择数据后，如有可选用例，必须至少选择一个。':
-      cases.length?'测试用例为必选，请至少选择一个；多份数据展示共同用例。':
+      cases.length?'测试用例为必选；每侧数据先合并用例，对比时只展示两侧共同用例。':
       ids.some(id=>state.datasetRoles?.[id]==='baseline')?'目标与基线没有共同用例，不能创建对比分析。':'当前数据未提供共同的用例身份，按全部用例分析。';
     $('analysis-submit').disabled=!capability('analyze') || Boolean(ids.some(id=>state.datasetRoles?.[id]==='baseline') && !cases.length);
     updateTestCaseSummary();
@@ -2283,7 +2291,8 @@ function analysisDraft() {
   const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
   if($('analysis-test-case').options.length && !names.length)throw new Error('请至少选择一个测试用例。');
   if(names.length){
-    if(!dataset_ids.every(id=>names.every(name=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name))))throw new Error('所选用例已不属于当前数据，请重新选择。');
+    const available=new Set(availableTestCases(dataset_ids));
+    if(!names.every(name=>available.has(name)))throw new Error('所选用例已不属于当前数据，请重新选择。');
     payload.test_case_names=names.sort();
   }
   payload.analysis_intensity=$('analysis-intensity').value || 'low';

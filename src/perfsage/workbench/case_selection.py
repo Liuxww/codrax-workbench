@@ -68,12 +68,21 @@ def choices(request,manifest):
     return sorted(name for name in names if name)
 
 
-def select_entries(entries,request,case):
+def common_cases(datasets):
+    """Union datasets within each task role, then intersect target and baseline."""
+    sides={}
+    for role,names in datasets:
+        sides.setdefault(role,set()).update(names)
+    target=sides.get('target',set())
+    return sorted(target & sides['baseline'] if 'baseline' in sides else target)
+
+
+def select_entries(entries,request,case,*,require_all=True):
     names=selected_cases({'test_case_name':case} if isinstance(case,str) else {'test_case_names':case})
     assets=asset_cases(request)
     selected=[entry for entry in entries if entry['kind']!='trace' or entry_case(entry,assets) in names]
     found={entry_case(entry,assets) for entry in selected if entry['kind']=='trace'}
-    if not set(names)<=found:
+    if require_all and not set(names)<=found:
         raise WorkbenchError('test_case_unavailable',409,message='所选用例没有可分析的 Trace，请重新选择数据或用例。')
     if any(entry['kind']=='metrics' for entry in selected):
         raise WorkbenchError('test_case_unavailable',409,message='整批指标文件不能用于指定用例分析，请选择 Trace 数据。')

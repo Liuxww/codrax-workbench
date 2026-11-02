@@ -9049,3 +9049,21 @@ reference_only 语义。与本地初始版本相比，正式 cleanup 保留原�
   这是合成输入及接口回归，不代表真实共享挂载、真实 Trace 性能或现场部署验收。
   未部署、未重启服务、未提交或推送。部署同步 Python/web 后重启并刷新；回退恢复上一成套包，
   保留数据库与已冻结清单，不用旧版重新发现筛选数据集。
+## 2026-11-02 对比用例先按侧合并
+
+- 按用户修订，目标 A/B、基线 C/D 的可选用例改为 `(A ∪ B) ∩ (C ∪ D)`。
+  单侧任务为同侧用例并集；不要求每份数据都包含全部所选用例，仍保留每个用例的所有执行。
+- 先新增四组分散用例回归，旧逻辑实际返回 test_case_unavailable/409，复现后再修改。
+  case_selection.common_cases 供 HTTP 和 worker 共用，网页 availableTestCases 同时用于列表与提交。
+  worker 先校验整体范围，再逐数据集过滤本身拥有的 Trace；辅助资源、版本逐记录筛选和容量口径不变。
+  新回归验证四组不同物理来源、只选一个用例时无关数据贡献零份 Trace、单侧独有用例拒绝、
+  双侧输入/容量数量，以及切换角色后立即收缩选择范围。
+- 结果复用身份纳入所选用例；有指定用例的共享身份映射加策略标记，避免旧无用例区分的映射。
+  这是输入范围业务变化，未修改 C++ 内核、原生 ABI、根因、统计或 Trace 事实缓存。
+  已同步 contracts/migration、UML 权威模型与用户指南。
+- 最终六组回归 105 passed / 1 failed / 3 deselected；3 项为前次已证实的旧夹具/版本断言失败。
+  新发现的 test_worker_reuses_completed_mapping_and_recovers_it 在独立进程以 HEAD 原版
+  analysis_reuse/worker 复验仍同样失败（返回 None），未修复无关问题或修改冻结基线。
+  前端真实事件处理器行为检查通过，git diff --check 通过；临时目录、缓存和原生 DLL 都来自 G 盘。
+  本轮为合成数据与接口验证，未做真实共享目录/真实 Trace 现场验收，未部署、提交或推送。
+  部署与回退方法见 architecture-v1/migration.md 对应日期条目。

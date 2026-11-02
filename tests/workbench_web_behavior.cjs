@@ -270,14 +270,14 @@ async function main() {
   get('case-picker-cancel').listeners.click();
   get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();get('case-picker-confirm').listeners.click();
   get('analysis-test-case-open').listeners.click();
-  run("document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
+  run("state.datasetRoles['data-old']='baseline';document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
   assert.equal(get('case-picker-dialog').open,false); // a different dataset invalidates only the draft
   assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['music']);
   assert.equal(get('analysis-test-case').children[0].selected,true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
   run("state.datasets.find(data=>data.id==='data-old').test_cases=['other'];updateTestCases()");
   assert.equal(get('analysis-test-case').children.length,0);assert.equal(get('analysis-test-case').disabled,true);
-  assert.equal(run('analysisDraft().test_case_names'),undefined);
+  assert.throws(()=>run('analysisDraft()'),/目标与基线没有共同用例/);
   run("chooseDatasetForAnalysis('data-new');state.datasets.find(data=>data.id==='data-new').test_cases=Array.from({length:21},(_,i)=>'case'+i);updateTestCases()");
   assert.throws(()=>run('analysisDraft()'),/请至少选择一个测试用例/);
   get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();
@@ -1029,6 +1029,17 @@ async function main() {
   assert.equal(run("datasetCanAnalyze({status:'ready'})"),true);
   run("state.datasets=[{id:'missing-input',name:'Synthetic missing input',status:'ready',input_availability:'missing',source_type:'upload'}];renderDatasetManager()");
   assert.match(text(get('data-manager')),/原始输入缺失/);
+  // Per-side unions precede the intersection; no case occurs in all four datasets.
+  run("state.project={id:'p',allowed_actions:['task.submit']};state.datasets=[{id:'A',test_cases:['music']},{id:'B',test_cases:['camera','target-only']},{id:'C',test_cases:['music']},{id:'D',test_cases:['camera','baseline-only']}];state.datasetRoles={A:'target',B:'target',C:'baseline',D:'baseline'}");
+  get('dataset-selection').replaceChildren(...['A','B','C','D'].map(id=>Object.assign(new Element('input'),{value:id,checked:true})));
+  run('updateTestCases()');
+  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['camera','music']);
+  get('analysis-test-case').children.forEach(option=>option.selected=true);
+  get('profile-select').value='profile';get('kind-select').value='trace';get('platform-select').value='all';
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
+  run("state.datasetRoles.D='target';updateTestCases()");
+  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['music']);
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
   console.log('UI behavior checks passed: restart recovery, release fencing and existing flows');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
