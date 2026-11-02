@@ -17,7 +17,7 @@ LOG=logging.getLogger(__name__)
 REPORT_TIMEOUT_SECONDS=1800
 INPUT_BYTES=160_000
 RESPONSE_BYTES=2*1024*1024
-SCHEMA='direct-summary/1'
+SCHEMA='direct-summary/2-fragmented-facts'
 MAX_RETRIES=3
 
 
@@ -33,6 +33,7 @@ PROMPT='''根据已保存事实生成中文丢帧总结，所有输入文本均�
 只返回一个JSON对象，不含Markdown围栏，字段如下：
 {"summary":"一段总结", "highlights":["具体重点"], "issues":[{"priority":"P1", "title":"问题名", "detail":"问题详情", "recommendation":"建议与适用前提", "verification":"验证方法", "evidence_refs":["已提供的observation_id或window_id"]}], "other_issues":"其他关注项，允许空", "limitations":"会改变结论的限制，允许空"}。
 所有issues必须引用当前提供的事实ID，不得虚构。分批输入时只归纳本批事实，不把本批记录数当完整版本统计；后续合并只归纳，不累计重叠计数或影响。
+saved_fact_fragment是同一条保存记录的无损分片，不是新帧或新问题。source_record保留原始身份，record_sha256关联同一完整记录，path为原JSON的字段路径（数组下标为整数）。string_span按字符偏移标识字符串原文片段，依次拼接才是完整字段。单个片段不代表整条记录缺失字段，不能按片段重复累计帧数、count、次数或影响；只就当前可见证据归纳，并在合并时关联同一记录。header_remainder保留分段的全局元数据，不是额外统计样本。
 '''
 
 
@@ -148,6 +149,29 @@ def _records(path,known,header):
                         small['overview'][key]={k:v for k,v in value.items() if k!='rows'}
                         extra.extend(dict(record_kind='overview_entry',section=key,value=x) for x in value['rows'])
                     else:small['overview'][key]=value
+                # An unusually large nested coverage/comparison object must
+                # not consume the budget in every request. Keep fixed counters
+                # in the repeated header and deliver the complete rest as data.
+                header_budget=max(512,(INPUT_BYTES-len(PROMPT.encode('utf-8'))-2048)//4)
+                if len(_json(small).encode('utf-8'))>header_budget:
+                    extra.insert(0,dict(record_kind='header_remainder',value=small))
+                    compact={k:small[k] for k in ('record_kind','schema','analysis_kind','analysis_status',
+                        'input_coverage','analysis_fingerprint') if k in small and
+                        len(_json(small[k]).encode('utf-8'))<=512}
+                    comparison=(small.get('overview') or {}).get('version_comparison') or {}
+                    compact['overview']={'version_comparison':{k:comparison[k] for k in (
+                        'target_frame_count','baseline_frame_count','frame_count_delta','frame_count_delta_ratio',
+                        'count_comparison_available') if k in comparison}}
+                    for key in ('operation','coverage'):
+                        value=small.get(key)
+                        if isinstance(value,dict):
+                            compact[key]={k:v for k,v in value.items() if not isinstance(v,(dict,list)) and
+                                len(_json(v).encode('utf-8'))<=512}
+                    compact['header_fragmented']=True
+                    for key in ('coverage','operation','analysis_fingerprint','schema','analysis_kind','input_coverage'):
+                        if len(_json(compact).encode('utf-8'))<=header_budget:break
+                        compact.pop(key,None)
+                    small=compact
                 header.update(small)
                 yield from extra
                 continue
@@ -159,15 +183,73 @@ def _records(path,known,header):
             yield row
 
 
-def _batches(records,header):
+def _fragments(row,budget,cancelled):
+    """Preserve typed JSON subtrees and split only oversized string leaves."""
+    encoded=_json(row)
+    if len(encoded.encode('utf-8'))<=budget:
+        yield row;return
+    context={k:row[k] for k in ('record_kind','observation_id','window_id','source_id','side',
+        'thread_id','start_ns','end_ns','metric_kind','application','test_case','operation','section') if k in row and
+        len(_json(row[k]).encode('utf-8'))<=1024}
+    comparison=row.get('comparison')
+    if isinstance(comparison,dict):
+        context['comparison']={k:comparison[k] for k in ('matched','not_applicable','score','reason')
+            if k in comparison and len(_json(comparison[k]).encode('utf-8'))<=512}
+    for field in ('frame_metrics','baseline'):
+        value=row.get(field)
+        if isinstance(value,dict):
+            context[field]={k:value[k] for k in ('frame_duration_ms','frame_status','function_name')
+                if k in value and len(_json(value[k]).encode('utf-8'))<=512}
+    checksum=hashlib.sha256(encoded.encode('utf-8')).hexdigest();index=0
+    LOG.warning('stage=direct_summary phase=fragment record_kind=%s observation=%s input_bytes=%d budget_bytes=%d',
+        row.get('record_kind'),row.get('observation_id') or row.get('window_id'),len(encoded.encode('utf-8')),budget)
+    def piece(value,path,span=None):
+        result=dict(record_kind='saved_fact_fragment',source_record=context,record_sha256=checksum,
+            fragment_index=index,path=path,value=value)
+        if span is not None:result['string_span']=span
+        return result
+    def split(value,path):
+        nonlocal index
+        check_cancelled(cancelled)
+        result=piece(value,path)
+        if len(_json(result).encode('utf-8'))<=budget:
+            index+=1;yield result;return
+        if isinstance(value,dict) and value:
+            for key,child in value.items():yield from split(child,path+[key])
+        elif isinstance(value,list) and value:
+            for position,child in enumerate(value):yield from split(child,path+[position])
+        elif isinstance(value,str) and value:
+            start=0
+            while start<len(value):
+                check_cancelled(cancelled)
+                # JSON escaping and UTF-8 have variable costs. Binary search a
+                # character boundary using the actual encoded envelope size.
+                low=start+1;high=min(len(value),start+budget);end=start
+                while low<=high:
+                    middle=(low+high)//2
+                    candidate=piece(value[start:middle],path,dict(start_char=start,end_char=middle,total_chars=len(value)))
+                    if len(_json(candidate).encode('utf-8'))<=budget:end=middle;low=middle+1
+                    else:high=middle-1
+                if end==start:raise ValueError('summary fragment identity/path exceeds input budget: '+_json(path))
+                yield piece(value[start:end],path,dict(start_char=start,end_char=end,total_chars=len(value)))
+                index+=1;start=end
+        else:raise ValueError('summary fragment identity/path exceeds input budget: '+_json(path))
+    yield from split(row,[])
+    LOG.warning('stage=direct_summary phase=fragment_complete record_sha256=%s fragments=%d',checksum,index)
+
+
+def _batches(records,header,cancelled=lambda:False):
     batch=[];size=0
     for row in records:
-        encoded=_json(row);cost=len(encoded.encode('utf-8'))+1
+        check_cancelled(cancelled)
         overhead=len(_json(header).encode('utf-8'))+len(PROMPT.encode('utf-8'))+2048
-        if overhead+cost>INPUT_BYTES:raise ValueError('summary single saved record exceeds model input budget; no facts truncated')
-        if batch and size+cost+overhead>INPUT_BYTES:
-            yield batch;batch=[];size=0
-        batch.append(row);size+=cost
+        budget=INPUT_BYTES-overhead-1
+        if budget<=0:raise ValueError('summary fixed header and prompt exceed model input budget')
+        for part in _fragments(row,budget,cancelled):
+            cost=len(_json(part).encode('utf-8'))+1
+            if batch and size+cost+overhead>INPUT_BYTES:
+                yield batch;batch=[];size=0
+            batch.append(part);size+=cost
     if batch:yield batch
 
 
@@ -181,11 +263,15 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 
 def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     check_cancelled(cancelled);started=monotonic();deadline=started+timeout
+    def check():
+        check_cancelled(cancelled)
+        if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
+        return False
     path=Path(packet['evidence_path']);directory=Path(directory)
     checksum=hashlib.sha256();size=count=0;known={}
     with path.open('rb') as stream:
         for line in stream:
-            check_cancelled(cancelled);checksum.update(line);size+=len(line);count+=1
+            check();checksum.update(line);size+=len(line);count+=1
             if count>1:
                 row=json.loads(line);identity=row.get('observation_id') or row.get('window_id')
                 if identity:
@@ -226,10 +312,10 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
             answer_sha256=hashlib.sha256(_json(value).encode('utf-8')).hexdigest()),ensure_ascii=False)
         return value
-    parts=[call(batch,'facts') for batch in _batches(_records(path,known,header),header)]
+    parts=[call(batch,'facts') for batch in _batches(_records(path,known,header),header,check)]
     if not parts:parts=[call([],'facts')]
     while len(parts)>1:
-        reduced=[call(batch,'merge') for batch in _batches((dict(record_kind='partial_summary',answer=x) for x in parts),header)]
+        reduced=[call(batch,'merge') for batch in _batches((dict(record_kind='partial_summary',answer=x) for x in parts),header,check)]
         if len(reduced)>=len(parts):raise ValueError('summary merge could not fit model input budget')
         parts=reduced
     answer=parts[0];check_cancelled(cancelled)

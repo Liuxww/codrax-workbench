@@ -54,7 +54,7 @@ def test_inline_saved_facts_and_safe_prominent_answer(tmp_path,monkeypatch):
 
 def test_large_input_keeps_middle_and_tail_and_reduces(tmp_path,monkeypatch):
     p=packet(tmp_path,count=30,detail=1400);seen=[];phases=[]
-    monkeypatch.setattr(llm,'INPUT_BYTES',8500)
+    monkeypatch.setattr(llm,'INPUT_BYTES',12000)
     async def request(endpoint,messages,*args):
         value=json.loads(messages[1]['content']);phases.append(value['stage'])
         ids=[r['observation_id'] for r in value['records'] if 'observation_id' in r];seen.extend(ids)
@@ -79,9 +79,9 @@ def test_large_header_source_list_is_preserved_as_bounded_records(tmp_path,monke
     assert set(known)=={'frame-0','frame-1'}
 
 
-@pytest.mark.parametrize('problem',['hash','oversized','bad_ref','truncated'])
+@pytest.mark.parametrize('problem',['hash','bad_ref','truncated'])
 def test_invalid_or_incomplete_input_never_publishes_success(tmp_path,monkeypatch,problem):
-    p=packet(tmp_path,detail=200000 if problem=='oversized' else 100);calls=[]
+    p=packet(tmp_path);calls=[]
     if problem=='hash':p['input_sha256']='0'*64
     async def request(*args):
         calls.append(1)
@@ -90,7 +90,79 @@ def test_invalid_or_incomplete_input_never_publishes_success(tmp_path,monkeypatc
     monkeypatch.setattr(llm,'_request',request)
     with pytest.raises(ValueError):llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='bad')
     assert not (tmp_path/'report.html').exists()
-    if problem in ('hash','oversized'):assert not calls
+    if problem=='hash':assert not calls
+
+
+def test_oversized_single_record_delivers_complete_unicode_text_and_identity(tmp_path,monkeypatch):
+    p=packet(tmp_path,count=1);path=Path(p['evidence_path'])
+    header,row=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+    text='开头证据'+('中文🙂"\\\n'*12000)+'末尾原文'
+    row['evidence']=text
+    before=json.dumps(row,ensure_ascii=False)
+    batches=list(llm._batches(iter([row]),header));parts=[r for batch in batches for r in batch]
+    assert len(parts)>1
+    strings=[r for r in parts if r.get('path')==['evidence']]
+    assert ''.join(r['value'] for r in strings)==text
+    assert strings[0]['string_span']['start_char']==0
+    assert strings[-1]['string_span']['end_char']==len(text)
+    assert all(r['source_record']['observation_id']=='frame-0' and
+        r['source_record']['source_id']=='source' for r in parts)
+    assert len({r['record_sha256'] for r in parts})==1
+    assert parts[0]['record_sha256']==hashlib.sha256(llm._json(row).encode('utf-8')).hexdigest()
+    assert json.dumps(row,ensure_ascii=False)==before
+    assert all(len(llm._json(dict(header=header,records=b,stage='facts')).encode('utf-8'))+
+        len(llm.PROMPT.encode('utf-8'))<llm.INPUT_BYTES for b in batches)
+
+
+def test_oversized_nested_record_reaches_summary_and_replays_without_new_requests(tmp_path,monkeypatch):
+    p=packet(tmp_path,count=1);path=Path(p['evidence_path'])
+    rows=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+    evidence='起点'+('超长解释\\"🙂\n'*18000)+'最终证据'
+    rows[1].update(comparison={'matched':False},conclusions=[{'rank':1,'evidence':evidence,
+        'empty':{},'missing':None,'confirmed':False}],details=[[],{'rank':2}])
+    path.write_text(''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in rows),'utf-8')
+    p.update(input_bytes=path.stat().st_size,input_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    seen=[];phases=[]
+    async def request(endpoint,messages,*args):
+        payload=json.loads(messages[1]['content']);phases.append(payload['stage'])
+        assert payload['header']['overview']['version_comparison']['target_frame_count']==1
+        if payload['stage']=='facts':seen.extend(payload['records'])
+        return answer(),{}
+    monkeypatch.setattr(llm,'_request',request)
+    report=llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='oversized')
+    assert Path(report['html_path']).is_file() and 'merge' in phases
+    strings=[r for r in seen if r.get('path')==['conclusions',0,'evidence']]
+    assert ''.join(r['value'] for r in strings)==evidence
+    assert all(r['source_record']['comparison']=={'matched':False} for r in strings)
+    values={tuple(r['path']):r['value'] for r in seen if 'path' in r and 'string_span' not in r}
+    assert values[('conclusions',0,'rank')]==1
+    assert values[('conclusions',0,'empty')]=={} and values[('conclusions',0,'missing')] is None
+    assert values[('conclusions',0,'confirmed')] is False
+    assert values[('details',)]==[[],{'rank':2}]
+    calls=len(phases)
+    llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='oversized')
+    assert len(phases)==calls and hashlib.sha256(path.read_bytes()).hexdigest()==p['input_sha256']
+
+
+def test_large_nested_header_keeps_full_remainder_and_global_counters(tmp_path):
+    p=packet(tmp_path,count=1);path=Path(p['evidence_path'])
+    rows=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+    text='范围说明'*60000;rows[0]['coverage']={'detail':text,'failed':1}
+    path.write_text(''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in rows),'utf-8')
+    header={};known={};parts=[r for b in llm._batches(llm._records(path,known,header),header) for r in b]
+    assert header['header_fragmented'] is True
+    assert header['overview']['version_comparison']['target_frame_count']==1
+    assert header['coverage']['failed']==1
+    chunks=[r for r in parts if r.get('path')==['value','coverage','detail']]
+    assert ''.join(r['value'] for r in chunks)==text
+
+
+def test_cancel_during_large_record_fragmentation_stops_before_delivery():
+    stopped=[False];record={'observation_id':'frame-0','evidence':'中文'*300000}
+    batches=llm._batches(iter([record]),{},lambda:stopped[0])
+    assert next(batches)
+    stopped[0]=True
+    with pytest.raises(native_unit.NativeUnitCancelled):list(batches)
 
 
 def test_cancel_slow_request_closes_async_transport(tmp_path,monkeypatch):
