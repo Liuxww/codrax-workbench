@@ -123,8 +123,10 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     scenarios={row['name']:row for row in report['scenarios']}
     for name,modes in (('agent_low',[]),('agent_medium',['frame']),('agent_high',['frame']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
-                       ('fence_window',['summary']),('version_target',['summary']),('version_comparison',['summary'])):
+                       ('fence_window',[]),('version_target',[]),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
+    for name in ('fence_window','version_target','version_comparison'):
+        assert scenarios[name]['evidence']['summary_model_calls']>=1
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store

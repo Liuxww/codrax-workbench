@@ -447,7 +447,7 @@ def application_check_summary(store,job,result):
     return application_checks(read_result(_controlled(store,job['project_id'],artifacts[name]),('frame_inventory',)))
 
 
-def execute_job(store,job_id,attempt):
+def execute_job(store,job_id,attempt,*,summary_model=None):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
     from .input_capacity import recover_stopped_writers
@@ -543,6 +543,7 @@ def execute_job(store,job_id,attempt):
                 tasks.cancel_task(workspace,status['run_id']);complete('cancelled');return
             progress('analysis')
             options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
+            if summary_model is not None:options['summary_model']=summary_model
             result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
             if result['status'] in ('completed','partial','failed'):
                 # The facade may return a minimal ack. Read its authoritative
@@ -634,7 +635,7 @@ def main():
     if projection.get('delivery_policy'):
         os.environ['CODRAX_DELIVERY_POLICY']=json.dumps(projection['delivery_policy'])
     else:os.environ.pop('CODRAX_DELIVERY_POLICY',None)
-    execute_job(store,job_id,int(number))
+    execute_job(store,job_id,int(number),summary_model=gate.get('summary_model'))
 
 
 if __name__=='__main__':main()

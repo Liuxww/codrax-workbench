@@ -1,0 +1,34 @@
+@startuml
+title Saved version facts to direct LLM summaries
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class VersionAgentSummary <<orchestrator>> {
+  +add_summary(context, result, cancelled): only case-selectable version or kind=fence-gap tasks; ordinary comparison/single Trace/startup excluded; no Trace IO or native root/statistic changes
+  +stream all saved target/baseline frame records, existing guidance and paired differences; overview /7 and operation /6 use DirectReportSummaryTransport, no CLI or Trace IO
+  +checkpoint by input/schema/public model identity; reuse success/failure per generation, reject changed reports; cancellation propagates; deployment secrets only in AnalysisContext.summary_model, not execution_input NativeRun
+  +overview plus up to five independent operation calls; table-aligned order and observed_records_only boundary retained; one deployment API, bounded two concurrent calls; count/match summary then prominent priorities and actionable advice
+  +case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML
+}
+class DirectReportSummaryTransport <<adapter>> {
+  +invoke_summary(settings, directory, packet, timeout, cancelled, task_name): direct deployment assistant_model API; runtime stdin capability, excluded from snapshots and NativeRun
+  +verify complete saved facts; bounded 160000-byte map/merge; retain paired baseline/differences; validate observation/window references; Jinja autoescape and prominent priorities
+  +httpx async cancellation; shared endpoint_slot capacity 2; Tenacity max 3 transient retries after first attempt, 1/2/4 second wait; one 1800-second deadline including queue and merge; no agent fallback
+  +content/model/schema checkpoints, resumable successful parts and report integrity checks; no Trace IO or native decision changes
+}
+class ConfiguredAgentReportTransport <<adapter>> {
+  +invoke_report(endpoint, directory, packet, timeout, cancelled, argument_builder, task_name)
+  +reuse endpoint_slot, ProcessTree and telemetry; verify attached fact bytes/records/SHA256 before spawn and persist receipt; log configured/effective timeout and schema; validate HTML/Markdown, strip request transcript and clean process tree
+}
+class StartupAgentHandoff <<orchestrator>> {
+  +native startup discovery -> bounded text -> configured codrax agent
+  +prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics
+  +single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments
+  +reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports
+  +startup-agent-report/1: agent HTML/Markdown; no local root reduce
+}
+VersionAgentSummary ..> DirectReportSummaryTransport : direct deployment assistant_model; report-only saved facts, all intensities once per generation
+StartupAgentHandoff ..> ConfiguredAgentReportTransport : shared process/report lifecycle
+@enduml

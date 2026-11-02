@@ -36,6 +36,28 @@ def test_platform_selection_reaches_task_facade(service,monkeypatch,kind,platfor
     assert captured==[platform]
 
 
+def test_deployment_model_reaches_native_fence_summary_without_snapshot_secrets(service,monkeypatch):
+    from perfsage.vnext import summary_llm
+    request,_=prepared_request(service,'fence-gap')
+    job=create_job(service,'direct-summary-runtime',request);calls=[]
+    model=dict(enabled=True,endpoints=[dict(id='console',url='https://model.invalid/chat/completions',
+        model='console-model',api_key='RUNTIME_ONLY_SECRET')])
+    async def respond(endpoint,messages,*args):
+        calls.append(endpoint)
+        return dict(summary='本次窗口总结。',highlights=['关键问题'],issues=[],other_issues='',limitations=''),{}
+    monkeypatch.setattr(summary_llm,'_request',respond)
+    worker.execute_job(service,job['id'],1,summary_model=model)
+    with service.db() as db:saved=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone())
+    assert saved['status']=='completed',saved
+    assert len(calls)==1 and calls[0]['model']=='console-model'
+    assert 'RUNTIME_ONLY_SECRET' not in saved['request']
+    for path in service.root.rglob('import.json'):
+        assert 'RUNTIME_ONLY_SECRET' not in path.read_text('utf-8')
+    status=tasks.task_status(worker.execution_workspace(service,saved),saved['engine_run_id'])
+    summary=result_payload(status,'fence-gap')['overview']['agent_version_summary']
+    assert summary['transport']=='direct_llm' and summary['status']=='succeeded'
+
+
 def synthetic_trace(kind='trace'):
     events=[]
     def marker(tid,pid,name,stamp,tag,payload):

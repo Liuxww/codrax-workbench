@@ -181,6 +181,18 @@ def version_provider(raw):
         def log_message(self,*args):pass
         def do_POST(self):
             message=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path=='/chat/completions':
+                assert message['model']=='synthetic-summary' and message['stream'] is True
+                facts=json.loads(message['messages'][-1]['content'])
+                assert isinstance(facts['header'],dict) and facts['records']
+                calls.append(dict(action='summary_model',records=len(facts['records'])))
+                answer=dict(summary='SYNTHETIC_DIRECT_SUMMARY saved evidence comparison.',
+                    highlights=['SYNTHETIC_DIRECT_SUMMARY'],issues=[],other_issues='',limitations='')
+                chunk=dict(choices=[dict(delta=dict(content=json.dumps(answer)),finish_reason='stop')])
+                data=('data: '+json.dumps(chunk)+'\n\ndata: [DONE]\n\n').encode()
+                self.send_response(200);self.send_header('Content-Type','text/event-stream')
+                self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+                return
             action=message['action'];calls.append(message)
             payload=baseline_trace(raw) if message.get('version_id')=='baseline' else raw
             receipt=None
@@ -217,9 +229,10 @@ def version_provider(raw):
 
 
 class ServiceProbe:
-    def __init__(self,app,client,config,agent_calls=None):
+    def __init__(self,app,client,config,agent_calls=None,*,summary_model=None,summary_calls=None):
         self.app,self.client,self.store=app,client,app.state.store
         self.agent_calls=agent_calls
+        self.summary_model=summary_model;self.summary_calls=summary_calls if summary_calls is not None else []
         actor=app.state.auth.create_user('acceptance','acceptance-password-1234')
         self.actor=actor['id']
         self.project=app.state.auth.create_project(actor,'acceptance',self.actor)['id']
@@ -247,7 +260,8 @@ class ServiceProbe:
                        ('attempt-'+identity,identity,1,'running',time.time()))
         diagnostic=StringIO()
         try:
-            with redirect_stderr(diagnostic):worker.execute_job(self.store,identity,1)
+            options={'summary_model':self.summary_model} if getattr(self,'summary_model',None) is not None else {}
+            with redirect_stderr(diagnostic):worker.execute_job(self.store,identity,1,**options)
         finally:
             detail=diagnostic.getvalue()
             if detail:sys.stderr.write(detail)
@@ -278,6 +292,7 @@ class ServiceProbe:
         request=dict(request_key=name,dataset_ids=[data['id'] for data in datasets],profile_id='probe',kind=kind)
         request.update(options)
         before=len(read_agent_calls(self.agent_calls))
+        model_before=sum(row.get('action')=='summary_model' for row in self.summary_calls)
         ack=self.post('/jobs',request)
         from perfsage import native_unit
         observed=[];native_formats=set()
@@ -304,13 +319,15 @@ class ServiceProbe:
         response=artifact_response(self.store,artifact,'online')
         assert response.status_code==200 and b'<html' in response.body.lower()
         agent_modes=[row['mode'] for row in read_agent_calls(self.agent_calls)[before:]]
+        model_calls=sum(row.get('action')=='summary_model' for row in self.summary_calls)-model_before
+        if model_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body
         for mode in ('startup','summary','operation'):
             if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in response.body
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
         payload=Path(result['artifacts']['analysis.json' if kind=='trace' else 'result.json'])
         from perfsage.vnext.result_store import read_result
         return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
-            agent_modes=agent_modes,
+            agent_modes=agent_modes,summary_model_calls=model_calls,
             native_window_units=len(set(observed)),frame_fact_window_ms=500 if observed else None,
             native_formats=sorted(native_formats),
             report=artifact['path'],result=str(payload))
@@ -327,9 +344,11 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
     from fastapi.testclient import TestClient
     from perfsage.workbench.app import create_app
     with version_provider(raw) as (provider,calls):
-        app=create_app(scratch,hosts=('testserver',),origins=('http://testserver',),version_source=provider)
+        model=dict(enabled=True,endpoints=[dict(id='console',url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions',
+            model='synthetic-summary',api_key='synthetic')])
+        app=create_app(scratch,hosts=('testserver',),origins=('http://testserver',),version_source=provider,assistant_model=model)
         with TestClient(app) as client:
-            service=ServiceProbe(app,client,config,agent_calls)
+            service=ServiceProbe(app,client,config,agent_calls,summary_model=model,summary_calls=calls)
             inputs={}
             def trace_case(name,count,paired=False):
                 if not inputs:
@@ -374,8 +393,8 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert result['windows'][0]['frame_count']>0
                     summary=result['overview']['agent_version_summary']
                     assert summary['status']=='succeeded',summary
-                    assert evidence['agent_modes'].count('summary')==1
-                    assert all(mode in ('summary','operation') for mode in evidence['agent_modes'])
+                    assert evidence['summary_model_calls']==1 and summary['transport']=='direct_llm'
+                    assert not evidence['agent_modes']
                 return evidence
             run('fence_window',lambda:window_case('fence-gap'))
             run('startup_window',lambda:window_case('startup'))
@@ -392,8 +411,8 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 verify_trace_result(analysis,2,2 if paired else 0)
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
-                assert evidence['agent_modes'].count('summary')==1
-                assert all(mode in ('summary','operation') for mode in evidence['agent_modes'])
+                assert evidence['summary_model_calls']>=1 and summary['transport']=='direct_llm'
+                assert not evidence['agent_modes']
                 assert {row['frame_card']['test_scene_name'] for row in analysis['findings']}=={'music','scroll'}
                 if paired:
                     for row in analysis['findings']:

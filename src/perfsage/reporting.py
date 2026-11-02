@@ -126,7 +126,8 @@ class ReportRenderer:
         summary=overview.get('agent_version_summary')
         if isinstance(summary,dict) and summary.get('status')!='succeeded':
             report_data=dict(report_data,overview=dict(overview,
-                agent_version_summary=dict(status=summary.get('status','failed'))))
+                agent_version_summary=dict(status=summary.get('status','failed'),
+                    transport='direct_llm' if summary.get('transport')=='direct_llm' else '')))
         sidecars=[]
         items=(report_data.get('frame') or {}).get('items') or []
         if lazy_evidence and len(items)>=256:

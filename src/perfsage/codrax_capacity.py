@@ -25,7 +25,9 @@ def endpoint_slot(endpoint,capacity=2,cancel_check=None):
         yield
         return
     directory=Path(root);directory.mkdir(parents=True,exist_ok=True)
-    key=hashlib.sha256(os.path.normcase(os.path.abspath(endpoint['path'])).encode()).hexdigest()
+    identity=endpoint.get('capacity_key')
+    if identity is None:identity=os.path.normcase(os.path.abspath(endpoint['path']))
+    key=hashlib.sha256(identity.encode()).hexdigest()
     held=None
     try:
         while held is None:

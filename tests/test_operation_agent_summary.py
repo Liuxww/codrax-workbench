@@ -42,7 +42,7 @@ def transport(monkeypatch,*,failure=None,barrier=None):
     def invoke(endpoint,directory,packet,*args,**kwargs):
         kind=packet['analysis_task'];operation=packet.get('operation',{}).get('atom_scene_operation')
         with guard:
-            calls.append((kind,operation,endpoint['id']));state['active']+=1;state['peak']=max(state['peak'],state['active'])
+            calls.append((kind,operation,endpoint['endpoints'][0]['id']));state['active']+=1;state['peak']=max(state['peak'],state['active'])
         try:
             if barrier:barrier.wait(5)
             time.sleep(.01)
@@ -51,24 +51,14 @@ def transport(monkeypatch,*,failure=None,barrier=None):
                 records=[json.loads(line) for line in open(packet['evidence_path'],encoding='utf-8')]
                 assert records[0]['operation']['atom_scene_operation']==operation
                 assert all(row['operation']==operation for row in records[1:])
-                args=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
-                assert args[args.index('--mode')+1]=='code' and '--htrace' not in args
-                prompt=args[args.index('--request')+1]
-                assert version_summary.FACT_READING_INSTRUCTIONS in prompt
-                assert 'header.operation' in prompt and '不要求版本总结的analysis_kind' in prompt
-                assert '120汉字' not in prompt and '不设字符数要求' in prompt
-                assert '基线是否存在对应丢帧' in prompt
-                assert '新增丢帧' in prompt and '未匹配不等于新增丢帧' in prompt
-                assert '目标比基线耗时更长在哪' in prompt
-                assert packet['input_sha256'] in prompt and packet['evidence_path'] in prompt
             html=directory/'report.html';markdown=directory/'report.md'
             html.write_text('<h1>回答</h1><p>'+(operation or 'Overall')+' saved-evidence comparison.</p>','utf-8')
             markdown.write_text('Saved evidence comparison.','utf-8')
             from perfsage.vnext.importer import digest
-            return dict(html_path=str(html),markdown_path=str(markdown),html_sha256=digest(html),markdown_sha256=digest(markdown))
+            return dict(html_path=str(html),markdown_path=str(markdown),html_sha256=digest(html),markdown_sha256=digest(markdown),endpoint_id='fixture')
         finally:
             with guard:state['active']-=1
-    monkeypatch.setattr(ops,'invoke_report',invoke);monkeypatch.setattr(version_summary,'invoke_report',invoke)
+    monkeypatch.setattr(ops,'invoke_summary',invoke);monkeypatch.setattr(version_summary,'invoke_summary',invoke)
     return calls,state
 
 
@@ -92,11 +82,11 @@ def test_each_summary_is_an_independent_call_with_replay(tmp_path,monkeypatch,de
 @pytest.mark.parametrize('configured_timeout',[1200,1800])
 def test_operation_and_version_calls_receive_thirty_minute_timeout(tmp_path,monkeypatch,configured_timeout):
     context,result=setup(tmp_path,[3,2]);context.manifest['config']['codrax']['timeout_seconds']=configured_timeout
-    calls,_=transport(monkeypatch);invoke=ops.invoke_report;timeouts=[]
+    calls,_=transport(monkeypatch);invoke=ops.invoke_summary;timeouts=[]
     def capture(endpoint,directory,packet,timeout,*args,**kwargs):
         timeouts.append(timeout)
         return invoke(endpoint,directory,packet,timeout,*args,**kwargs)
-    monkeypatch.setattr(ops,'invoke_report',capture);monkeypatch.setattr(version_summary,'invoke_report',capture)
+    monkeypatch.setattr(ops,'invoke_summary',capture);monkeypatch.setattr(version_summary,'invoke_summary',capture)
     ops.add_summaries(context,result)
     assert len(calls)==3 and timeouts==[1800]*3
 
@@ -141,20 +131,20 @@ def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp
     records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
     saved=records[1]
     for key in ('baseline','difference_results','difference_investigation','comparison_measurements'):
-        assert saved[key]==card[key]
+        assert all(saved[key].get(k)==v for k,v in card[key].items()) if isinstance(card[key],dict) else saved[key]==card[key]
     assert saved['comparison']==card['baseline_match']
     assert 'trace_evidence' not in saved
     assert count==len(records)
 
 
-def test_multiple_executables_receive_different_calls_concurrently(tmp_path,monkeypatch):
+def test_single_deployment_api_runs_at_most_two_calls_concurrently(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[6,5,4,3,2,1],3)
-    calls,state=transport(monkeypatch,barrier=Barrier(3))
+    calls,state=transport(monkeypatch,barrier=Barrier(2))
     ops.add_summaries(context,result)
-    assert len(calls)==6 and state['peak']>=3
+    assert len(calls)==6 and state['peak']==2
     assignment={operation:endpoint for kind,operation,endpoint in calls}
-    assert assignment[None]=='agent0'
-    assert [assignment['Op'+str(i)] for i in range(5)]==['agent1','agent2','agent0','agent1','agent2']
+    assert assignment[None]=='fixture'
+    assert [assignment['Op'+str(i)] for i in range(5)]==['fixture']*5
 
 
 def test_failed_operation_does_not_affect_other_results_or_retry(tmp_path,monkeypatch):
@@ -172,7 +162,7 @@ def test_cancelled_independent_operation_stops_publication(tmp_path,monkeypatch)
     context,result=setup(tmp_path,[3])
     transport(monkeypatch)
     def cancel(*args,**kwargs):raise native_unit.NativeUnitCancelled('cancelled')
-    monkeypatch.setattr(ops,'invoke_report',cancel)
+    monkeypatch.setattr(ops,'invoke_summary',cancel)
     with pytest.raises(native_unit.NativeUnitCancelled):ops.add_summaries(context,result)
 
 

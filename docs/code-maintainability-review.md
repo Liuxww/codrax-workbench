@@ -9084,3 +9084,31 @@ reference_only 语义。与本地初始版本相比，正式 cleanup 保留原�
 - 仅修改验收及测试、维护文档，无原生 ABI、缓存版本或业务规则变化。未重启本机服务，
   未执行 Linux 安装态/现场验收。部署目录拉取 cleanup 后重跑原 update.py（update 不自动拉 Git），
   不删除数据库/runtime；回退使用原有成套发布代次，候选失败仍保留验收前缀证据。
+
+## 2026-11-02 版本、操作与Fence总结直连deployment API
+
+- 复用deployment.assistant_model，通过Scheduler→stdin门禁→worker→任务/报告上下文显式传递，
+  不把凭据写入命令行、任务快照、原生输入或缓存身份；上下文repr隐藏运行时模型设置。
+  版本/7、操作/6及Fence总结不再启动agent；启动和逐帧调查保留原路径，旧结果字段兼容。
+- 共用summary_llm：已有httpx/Jinja2/endpoint_slot处理HTTP、取消、转义与容量；Tenacity
+  最多3次临时失败重试（首次之外），排队、退避、分批与合并共用1800秒预算。
+  完整事实按字节预算分批/合并并校验引用，保留中间与尾部；成功分批收据可恢复，
+  原始SHA256/输入/输出篡改拒绝复用，未配置API或失败不静默回退。修复实际集成测试
+  发现的Windows长路径临时文件失败：收据文件名缩短，完整身份仍存储并验证。
+- 补交已保存的匹配基线、耗时/调度和原生差异字段，不重跑Trace或重新计算业务统计。
+  首段为数量/基线同类问题/配对变化/未配对问题，随后最多3个醒目重点及问题、建议、验证；
+  引用与原始窗口折叠展示。契约、迁移和权威UML模型已同步，类图生成校验通过。
+- G盘服务环境与现有G盘原生DLL执行最终120项针对性回归全部通过（149.81秒，
+  outputs/direct-summary-20261102/verified-regression.xml）；含原生任务、逐帧调查兼容、
+  本地HTTP完整发布探针、startup及取消恢复，不是Python回退测试。最后repr/超时边界小修
+  后14项传输定向测试通过（2.75秒，transport-final.xml）。未修改或重建C++。
+- 扩展test_workbench_execution的8项失败，在同环境未改动HEAD快照也全部复现
+  （baseline-execution.xml：13通过/8失败）：主要为已有配置缺少codrax.semantic_version、
+  启动配置及数值对照差异；不改冻结基线，不修复无关问题。
+- 两个指定真实文件trace.ftrace/qqmusic_trace.ftrace已用SHA256对应到既有分析快照，
+  正式汇总调用deployment的internal-model/deepseek-flash成功；最终精简样例约783字，
+  一次请求约46.2秒，产物在G:/codrax_test/outputs/direct-summary-20261102。
+  这仅验证真实已保存事实到模型/报告的链路，不等于重跑Trace、根因准确率、4000份规模
+  或Linux现场验收。没有自动打开报告，未重启服务、提交或推送；原有未提交测试改动保留。
+  部署需更新Python/templates与workbench依赖并重启；回退恢复前一成套运行包，
+  保留数据库及各代次产物，详见architecture-v1/migration.md本日期条目。

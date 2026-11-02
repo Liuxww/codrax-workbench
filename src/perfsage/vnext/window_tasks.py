@@ -286,16 +286,16 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None):
     """Execute a fenced task with lease renewal independent of analysis's GIL."""
     from .task_heartbeat import TaskHeartbeat
     with TaskHeartbeat() as heartbeat:
         return _execute_window_task(workspace,run_id,resume=resume,defer_retention=defer_retention,
             source_lifecycle=source_lifecycle,execution_workers=execution_workers,
-            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat)
+            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model)
 
 
-def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat):
+def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Complete native units commit ordered durable receipts. The cancellation
@@ -413,6 +413,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
                 if execution_workers is not None:options['workers']=execution_workers
                 if capture_case_receipt:options['capture_case_receipt']=True
+                if summary_model is not None:options['summary_model']=summary_model
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs
@@ -432,6 +433,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
                     for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
                 result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
+                    summary_model=summary_model,
                     workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
                     resume=resume,completed_batches=completed,completed_records=completed_records,
                     on_batch=commit if request['kind']=='fence-gap' else None,

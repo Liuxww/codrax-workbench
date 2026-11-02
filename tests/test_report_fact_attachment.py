@@ -7,7 +7,20 @@ import pytest
 
 from perfsage.vnext.agent_report import invoke_report
 from perfsage.vnext.importer import digest
-from perfsage.vnext.version_summary import _arguments
+# CLI attachment transport remains available to agent-owned callers. Version
+# summaries now use direct HTTP, so the CLI protocol fixture belongs here.
+def _arguments(endpoint,packet,html_path,md_path,request_path):
+    prompt='完整事实：'+packet['evidence_path']+'\n'+json.dumps({key:packet.get(key)
+        for key in ('saved_guidance_lines','saved_supported_lines')})
+    flags={'--request','--root-causes-out','--htrace','--atrace','--report-md','--report-html','--log','--mode'}
+    args=[];index=0
+    while index<len(endpoint['args']):
+        arg=endpoint['args'][index]
+        if arg in flags:index+=2;continue
+        args.append(arg.format(request_json=str(request_path),output_json=str(request_path.with_name('unused.json')),
+            request_prompt=prompt,trace_path=packet['evidence_path']));index+=1
+    return args+['--mode','code','--log',packet['evidence_path'],'--request',prompt,
+        '--report-html',str(html_path),'--report-md',str(md_path)]
 
 
 def packet_for(path):

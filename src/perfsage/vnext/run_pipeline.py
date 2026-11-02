@@ -1,6 +1,6 @@
 """Console task identity and native-result publication boundaries."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING
@@ -41,6 +41,7 @@ class AnalysisContext:
     started: float
     publication_guard: Callable = nullcontext
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
+    summary_model: Optional[Dict[str, Any]] = field(default=None,repr=False,compare=False)
 
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""

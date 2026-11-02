@@ -23,7 +23,7 @@ from .history_snapshots import freeze_history
 LOG=logging.getLogger('perfsage.vnext')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None):
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
@@ -73,6 +73,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         started=started,
         publication_guard=publication_guard,
         source_lifecycle=source_lifecycle,
+        summary_model=summary_model,
     )
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
@@ -103,7 +104,7 @@ def _has_single_case_receipt(run,fingerprint):
     return False
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
@@ -111,7 +112,7 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
         result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
-            capture_case_receipt=capture_case_receipt,cancelled=cancelled)
+            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:

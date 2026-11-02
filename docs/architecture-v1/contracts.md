@@ -1,5 +1,42 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-02 直连 LLM 汇总（优先于下文 agent 汇总协议）
+
+版本总览 version-jank-summary/7-direct-llm、操作解释 operation-agent-summary/6-direct-llm
+和 Fence 总结通过同一 summary_llm.invoke_summary 直连，不启动 codrax agent。
+范围、三档强度下的汇总次数、正差值 TOP5 选择和原生根因/统计不变；启动、逐帧调查
+仍使用现有 agent 协议。保存结果继续使用 agent_version_summary/agent_analysis 字段兼容
+既有报告读取，新增 transport=direct_llm；新报告标题显示 LLM，历史报告仍按原元数据展示。
+
+模型唯一来源为 deployment.assistant_model，复用端点URL、model、api_key/api_key_env、thinking；
+不新增界面模型配置，不回退到分析配置的llm或codrax可执行文件。CLI装配Scheduler.summary_model，
+经ProcessTree.release的stdin门禁传给worker.execute_job，再显式传入tasks.execute_task、
+analyze_run/run_rows和AnalysisContext.summary_model；execution_input产生的NativeRun不携带它。
+密钥不进入命令行、任务请求、import.json、原生输入、缓存身份或报告。未配置/禁用时总结
+明确失败，原生结果仍正常发布。后台CLI/派生入口若需总结，也须显式注入运行时模型，
+不从全局环境或其他配置搜索凭据。
+
+JSONL逐行核验字节数、记录数和SHA-256。帧投影保留已有baseline状态/耗时/调度与结论、
+difference_results、comparison_measurements及调查状态，排除大型Trace/原生调查树。
+不新增配对或重新计算业务统计。摘要开头说明目标/基线数量与差值、基线同类问题、
+已匹配差异和未匹配问题；缺少已有数量则说明未提供。未匹配不等于新增，匹配到normal
+基线才可按已保存配对称新增丢帧；局部机制变差不等于整帧变慢。后续最多三项重点，
+分别写问题、建议前提与验证。没有保存方案时建议标为待验证，不虚构收益或源码位置。
+
+单次模型输入按160000 UTF-8字节预算（含提示和余量）完整分批；header中的长来源/
+问题/操作列表作为条目交接，统计小header在各批保留。各批结构化归纳后有界合并，
+禁止截断中间或尾部事实；单条事实超过预算明确失败。结构化回答中的每项问题须引用
+已有observation_id/window_id；主机填入对应来源/原始时间窗并用Jinja自动转义展示，
+重点加粗，证据折叠。完整读取不代表逐条因果验证或原生结论独立验收。
+
+汇总复用现有跨进程endpoint_slot，按API URL+model最多2个并发；httpx管理HTTP、连接和
+异步取消，Tenacity仅对HTTP 408/429/5xx和网络传输失败最多重试3次（首次之外，共至多4次）。
+等待1/2/4秒，日志保留尝试次数、失败类型或HTTP状态；不记录正文/凭据。鉴权、事实完整性、
+响应截断/结构错误和取消不重试。不重置超时：排队、请求、退避、分批和合并共用1800秒，
+不继承控制台短对话超时。取消结束在途请求并关闭连接；远端已产生的用量不保证撤回。
+按输入/schema/公开模型身份/提示与重试策略版本缓存最终结果，分批成功收据可恢复；失败不伪装成功、不静默
+回退agent。最终报告或分批收据被改动时拒绝复用，历史代次不自动改写。
+
 ## 2026-10-31 版本总览 agent 总结
 
 codrax.timeout_seconds 默认值及上限为 1800 秒（30 分钟）。版本、Fence和各操作差异

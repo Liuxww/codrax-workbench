@@ -163,8 +163,10 @@ class ProcessTree:
             self.close();raise
     @property
     def pid(self):return self.process.pid
-    def release(self,token):
-        self.process.stdin.write((json.dumps({'gate':token})+'\n').encode());self.process.stdin.flush()
+    def release(self,token,*,summary_model=None):
+        payload={'gate':token}
+        if summary_model is not None:payload['summary_model']=summary_model
+        self.process.stdin.write((json.dumps(payload)+'\n').encode());self.process.stdin.flush()
         self.process.stdin.close()
     def sample(self):
         from ..process_resources import sample_tree

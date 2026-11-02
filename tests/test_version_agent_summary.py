@@ -45,6 +45,7 @@ def sample(tmp_path,count=4,level='low'):
         executables=[dict(id='fixture',path=sys.executable,args=['--request','{request_prompt}','--htrace','{trace_path}',
             '--root-causes-out','{output_json}'])],timeout_seconds=1))
     context=SimpleNamespace(run=tmp_path,publication_guard=nullcontext,
+        summary_model=dict(enabled=True,endpoints=[dict(id='fixture',url='https://model.invalid/chat/completions',model='fixture',api_key='private')]),
         manifest=dict(run_id='summary-test',config=config,sources=[dict(source_id='s',side='target',status='observed')]))
     result=dict(frame_card_schema='frame-card-checkpoint/1',analysis_mode='comparison',
         analysis_fingerprint='native-fingerprint',status='succeeded',coverage={},
@@ -54,7 +55,6 @@ def sample(tmp_path,count=4,level='low'):
 
 def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp_path,monkeypatch):
     context,result=sample(tmp_path,count=4000);calls=[]
-    context.manifest['config']['codrax']['executables'][0]['args']+=['--mode=data','--log-text','old preview']
     result['sources']=[dict(source_id='s',side='target',status='observed'),
         dict(source_id='missing',side='baseline',status='failed',analysis_skipped=True,error='fixture missing source')]
     result['status']='partial'
@@ -63,25 +63,8 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
     result['overview']['issue_list']=[dict(detail='FILE_ONLY_FACT'*1000)]*100
     def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
         calls.append(packet)
-        args=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
-        assert not any(arg in ('--log-text','--htrace','--atrace') for arg in args)
-        assert args.count('--log')==1 and args[args.index('--log')+1]==packet['evidence_path']
-        assert packet['input_delivery']=='attached_log_catalog'
-        assert args.count('--mode')==1 and args[args.index('--mode')+1]=='code'
-        assert '--mode=data' not in args and 'old preview' not in args
-        assert str(directory/'report.html') in args[args.index('--request')+1]
-        assert str(directory/'report.md') in args[args.index('--request')+1]
-        assert packet['evidence_path'] in args[args.index('--request')+1]
-        prompt=args[args.index('--request')+1]
-        bootstrap=json.loads(prompt.rsplit('\n',1)[1])
-        assert bootstrap['analysis_kind']=='version' and bootstrap['analysis_status']=='partial'
-        assert bootstrap['version_comparison']==dict(target_frame_count=2000,baseline_frame_count=2000)
-        assert 'FILE_ONLY_FACT' not in prompt and len(prompt)<6000
-        assert '只打印字节数' in prompt and '必须继续读取' in prompt
-        assert 'log_query' in prompt and 'raw_call' in prompt
-        assert '不是复述统计表' in prompt and '建议改动的位置和具体措施' in prompt
-        assert '禁止仅凭header统计就结束回答' in prompt
-        assert '时间戳相同不证明逐帧配对' in prompt
+        assert endpoint['endpoints'][0]['id']=='fixture'
+        assert packet['input_delivery']=='inline_jsonl'
         assert packet['input_record_count']==4001 and packet['input_bytes']==Path(packet['evidence_path']).stat().st_size
         with Path(packet['evidence_path']).open(encoding='utf-8') as stream:records=[json.loads(line) for line in stream]
         assert len(records)==4001 and records[-1]['observation_id']=='frame-3999'
@@ -92,7 +75,7 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
         html.write_text('<h1>总结</h1>',encoding='utf-8');markdown.write_text('总结',encoding='utf-8')
         from perfsage.vnext.importer import digest
         return dict(html_path=str(html),markdown_path=str(markdown),html_sha256=digest(html),markdown_sha256=digest(markdown),endpoint_id='fixture')
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_report',invoke)
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',invoke)
     first=add_summary(context,result)
     assert first['overview']['agent_version_summary']['status']=='succeeded'
     assert first['findings'] is result['findings']
@@ -107,7 +90,7 @@ def test_low_version_summary_streams_all_saved_frames_once_and_reuses_report(tmp
 def test_summary_failure_is_visible_without_discarding_analysis_or_retrying(tmp_path,monkeypatch):
     context,result=sample(tmp_path);calls=[]
     def fail(*args,**kwargs):calls.append(1);raise TimeoutError('fixture summary timeout')
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_report',fail)
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',fail)
     output=add_summary(context,result)
     assert output['status']=='succeeded' and output['findings'] is result['findings']
     assert output['overview']['agent_version_summary']['status']=='failed'
@@ -121,7 +104,7 @@ def test_summary_cancellation_propagates_and_single_trace_does_not_call_agent(tm
     with pytest.raises(native_unit.NativeUnitCancelled):add_summary(context,result,cancelled=lambda:True)
     result['analysis_mode']='single_dataset'
     context.manifest['config'].pop('report_summary_scope')
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_report',lambda *a,**k:pytest.fail('not a version task'))
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',lambda *a,**k:pytest.fail('not a version task'))
     assert add_summary(context,result) is result
 
 
@@ -130,7 +113,7 @@ def test_unversioned_trace_never_generates_summary(tmp_path,monkeypatch,mode):
     context,result=sample(tmp_path)
     context.manifest['config'].pop('report_summary_scope')
     result['analysis_mode']=mode
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_report',lambda *a,**k:pytest.fail('ordinary trace summary'))
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',lambda *a,**k:pytest.fail('ordinary trace summary'))
     assert add_summary(context,result) is result
     assert not (tmp_path/'version-summary').exists()
 
@@ -145,25 +128,21 @@ def test_fence_summary_runs_once_on_actual_native_window_path(tmp_path,monkeypat
         calls.append(packet)
         records=[json.loads(line) for line in Path(packet['evidence_path']).read_text('utf-8').splitlines()]
         assert records[0]['analysis_kind']=='fence-gap'
-        prompt=kwargs['argument_builder'](endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
-        bootstrap=json.loads(prompt[prompt.index('--request')+1].rsplit('\n',1)[1])
-        assert bootstrap['analysis_kind']=='fence-gap'
-        assert bootstrap['version_comparison']['target_frame_count']==records[0]['overview']['version_comparison']['target_frame_count']
         assert records[1]['record_kind']=='window'
         html=directory/'report.html';md=directory/'report.md'
         html.write_text('<h1>FENCE_SUMMARY_RESULT</h1>',encoding='utf-8');md.write_text('fence summary',encoding='utf-8')
-        return dict(html_path=str(html),markdown_path=str(md),html_sha256=digest(html),markdown_sha256=digest(md))
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_report',invoke)
+        return dict(html_path=str(html),markdown_path=str(md),html_sha256=digest(html),markdown_sha256=digest(md),endpoint_id='fixture')
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',invoke)
     config=explicit_configuration();config['analysis_intensity']='low'
     config['codrax']=dict(enabled=False,semantic_version='fence-summary-fixture',executables=[dict(id='fixture',path=sys.executable,args=['--root-causes-out','{output_json}'])])
     trace=joint_trace(tmp_path/'window.ftrace');workspace=tmp_path/'engine'
     task=tasks.submit_window_task(workspace,'fence-summary',[dict(row=2,trace=str(trace),
         start_ms=1000,end_ms=1100,application_name='com.example.app',platform='guest')],kind='fence-gap',configuration=config)
-    completed=tasks.execute_task(workspace,task['run_id'])
+    completed=tasks.execute_task(workspace,task['run_id'],summary_model=dict(enabled=True,endpoints=[dict(id='fixture',url='https://model.invalid/chat/completions',model='fixture')]))
     assert completed['status']=='completed',completed
     html=Path(completed['artifacts']['report.html']).read_text('utf-8')
     assert 'FENCE_SUMMARY_RESULT' in html and '窗口 Fence 丢帧总结' in html
-    tasks.execute_task(workspace,task['run_id'],resume=True)
+    tasks.execute_task(workspace,task['run_id'],resume=True,summary_model=dict(enabled=True,endpoints=[dict(id='fixture',url='https://model.invalid/chat/completions',model='fixture')]))
     assert len(calls)==1
 
 
@@ -198,7 +177,7 @@ def test_case_receipt_child_does_not_generate_parent_version_summary(tmp_path,mo
     target=tmp_path/'target.ftrace';target.write_text(frames(2),encoding='utf-8')
     baseline=tmp_path/'baseline.ftrace';baseline.write_bytes(target.read_bytes())
     config=explicit_configuration();config['analysis_intensity']='low'
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_report',lambda *a,**k:pytest.fail('case child generated a summary'))
+    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',lambda *a,**k:pytest.fail('case child generated a summary'))
     workspace=tmp_path/'engine'
     task=tasks.submit_trace_task(workspace,'child',[str(target)],baseline=[str(baseline)],configuration=config)
     result=tasks.execute_task(workspace,task['run_id'],capture_case_receipt=True)

@@ -27,8 +27,9 @@ def _output_size(roots):
 
 
 class Scheduler:
-    def __init__(self,store,limits=None):
+    def __init__(self,store,limits=None,*,summary_model=None):
         self.store=store;self.limits=runtime_limits(limits);self.active={}
+        self.summary_model=summary_model
         self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
@@ -407,7 +408,8 @@ class Scheduler:
                 if self.stop_event.is_set():raise RuntimeError('dispatcher stopped before worker launch')
                 self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt,
                                            delivery_policy=queue_projection.get('delivery_policy'))
-                tree.release(token)
+                if self.summary_model is None:tree.release(token)
+                else:tree.release(token,summary_model=self.summary_model)
         except Exception:
             if 'tree' in locals():tree.terminate();tree.close();self.active.pop(job['id'],None)
             with self.store.db(write=True) as db:

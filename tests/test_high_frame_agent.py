@@ -75,7 +75,13 @@ def test_medium_native_admission_only_unresolved_frames_without_sampling(tmp_pat
 @pytest.mark.parametrize('level,unresolved,expected',[
     ('low',False,0),('low',True,0),('medium',False,None),('medium',True,6),('high',False,6),('high',True,6)])
 @pytest.mark.parametrize('version',[False,True])
-def test_task_facade_runs_cli_for_every_target_and_baseline_frame(tmp_path,level,unresolved,expected,version):
+def test_task_facade_runs_cli_for_every_target_and_baseline_frame(tmp_path,monkeypatch,level,unresolved,expected,version):
+    from perfsage.vnext import summary_llm
+    summaries=[]
+    async def summary(endpoint,*args):
+        summaries.append(endpoint['model'])
+        return dict(summary='VERSION_SUMMARY_RESULT',highlights=[],issues=[],other_issues='',limitations=''),{}
+    monkeypatch.setattr(summary_llm,'_request',summary)
     text=frames(3)
     if unresolved:text=text.replace('sched_switch:','unused_event:')
     trace=tmp_path/'target.ftrace';trace.write_text(text,encoding='utf-8')
@@ -106,12 +112,13 @@ Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,sta
             '--root-causes-out','{output_json}','--htrace','{trace_path}','--counter',str(counter)])])
     workspace=tmp_path/'engine'
     submitted=tasks.submit_trace_task(workspace,'all-frames', [str(trace)],baseline=[str(baseline)],configuration=config)
-    completed=tasks.execute_task(workspace,submitted['run_id'])
+    completed=tasks.execute_task(workspace,submitted['run_id'],summary_model=dict(enabled=True,
+        endpoints=[dict(id='console',url='https://model.invalid/chat/completions',model='console')]))
     assert completed['status']=='completed',completed
     calls=[json.loads(line) for line in counter.read_text('utf-8').splitlines()] if counter.exists() else []
     result=read_result(completed['artifacts']['analysis.json'])
     if version:
-        assert counter.with_suffix('.summary').read_text()=='1'
+        assert summaries==['console'] and not counter.with_suffix('.summary').exists()
         assert result['overview']['agent_version_summary']['status']=='succeeded'
         assert 'VERSION_SUMMARY_RESULT' in Path(completed['artifacts']['report.html']).read_text(encoding='utf-8')
         assert 'PRIVATE_REQUEST' not in result['overview']['agent_version_summary']['html']
@@ -141,4 +148,4 @@ Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,sta
         assert 'agent_investigation' in html and 'codrax agent' in html
         tasks.execute_task(workspace,submitted['run_id'],resume=True)
         assert len(counter.read_text('utf-8').splitlines())==expected
-        if version:assert counter.with_suffix('.summary').read_text()=='1'
+        if version:assert summaries==['console']

@@ -42,7 +42,7 @@ def _window_source_aliases(input_rows, prepared):
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
              publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
-             download_workers=None, allow_partial=False):
+             download_workers=None, allow_partial=False,summary_model=None):
     """Acquire and freeze inputs; route startup analysis to the configured agent."""
     from .window_inputs import validate_window_rows, acquire_traces
     from .importer import scan
@@ -159,7 +159,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             from types import SimpleNamespace
             from .version_summary import add_summary
             result=add_summary(SimpleNamespace(run=run,manifest=manifest,analysis_fingerprint=fingerprint,
-                publication_guard=publication_guard),result,cancelled=cancelled)
+                publication_guard=publication_guard,summary_model=summary_model),result,cancelled=cancelled)
         publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('result.json','analysis.json') if kind=='startup' else ('result.json',))
         if on_result is not None: on_result(result)
     return result
