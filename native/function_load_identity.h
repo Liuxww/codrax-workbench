@@ -11,6 +11,16 @@ namespace perfsage::analysis {
 // Statistical identity only. Raw Trace names, node/parent IDs and call trees
 // remain authoritative evidence; a numeric variant is not a repeated node.
 inline std::string function_load_key(std::string_view name) {
+    const auto starts_with_ascii_casefold=[&](std::string_view prefix) {
+        if(name.size()<prefix.size())return false;
+        for(std::size_t i=0;i<prefix.size();++i) {
+            const char c=name[i]>='A'&&name[i]<='Z'?char(name[i]-'A'+'a'):name[i];
+            if(c!=prefix[i])return false;
+        }
+        return true;
+    };
+    if(starts_with_ascii_casefold("lcom/"))return "lcom";
+    if(starts_with_ascii_casefold("lx/"))return "lx";
     const auto digit=[](char c){return c>='0'&&c<='9';};
     const auto hex=[&](char c){return digit(c)||(c>='a'&&c<='f')||(c>='A'&&c<='F');};
     std::string key;key.reserve(name.size());
@@ -35,6 +45,10 @@ inline std::string function_load_key(std::string_view name) {
         key+="<number>";
     }
     return key;
+}
+
+inline const char* function_load_grouping(std::string_view key) {
+    return key=="lcom"||key=="lx"?"case-insensitive-prefix/1":"ignore-numeric-values/1";
 }
 
 // Borrow this scratch for the whole decision call (including dependency

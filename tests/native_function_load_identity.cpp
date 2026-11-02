@@ -14,6 +14,15 @@ int main() {
     assert(function_load_key("HTTP2") == function_load_key("HTTP3"));
     assert(function_load_key("workX1") != function_load_key("workY1"));
     assert(function_load_key("tail+") == "tail+");
+    assert(function_load_key("Lcom/abc") == "lcom");
+    assert(function_load_key("lCoM/bcd42") == "lcom");
+    assert(function_load_key("LX/abc") == "lx");
+    assert(function_load_key("lX/bcd") == "lx");
+    assert(function_load_key("Lcom/") == "lcom");
+    assert(function_load_key("lx/") == "lx");
+    assert(function_load_key("lcomX/abc") == "lcomX/abc");
+    assert(function_load_key("prefix Lcom/abc") == "prefix Lcom/abc");
+    assert(function_load_key("lcom/abc") != function_load_key("lx/abc"));
 
     const std::vector<std::string> names{"work[1]", "work[2]", "other3"};
     const std::array<int64_t, 27> calls{
@@ -45,6 +54,15 @@ int main() {
     FunctionLoadGroups unchanged;unchanged.apply(independent,{"first1","second2","third3"});
     assert(independent.calls==original.calls && independent.deltas==original.deltas);
     assert(independent.measured_loads==original.measured_loads);
+
+    for(const auto& prefix_names:std::vector<std::vector<std::string>>{
+            {"Lcom/abc", "lCOM/bcd", "other3"}, {"LX/abc", "lx/bcd", "other3"}}) {
+        auto prefix_scope=original;
+        FunctionLoadGroups prefixes;prefixes.apply(prefix_scope,prefix_names);
+        for(std::size_t i=0;i<6;++i)assert(prefix_scope.measured_loads[i]==expected[i]);
+        for(std::size_t i=0;i<calls.size();++i)
+            assert(prefix_scope.calls[i]==(i==15?0:calls[i]));
+    }
 
     auto excessive=loads;excessive[0]=9007199254740991LL;excessive[6]=1;
     auto invalid=original;invalid.measured_loads=excessive.data();

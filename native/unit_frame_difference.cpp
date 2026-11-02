@@ -78,7 +78,7 @@ Array function_work_groups(const Array& functions,bool eligible_only) {
         const auto [at,inserted]=positions.emplace(key,grouped.size());
         if(inserted) {
             grouped.push_back(fn);auto& group=grouped.back();group["name"]=key;
-            if(key!=raw){group["grouping"]="ignore-numeric-values/1";group["raw_function_names"]=Array{raw};group["raw_function_name_count"]=I(1);}
+            if(key!=raw){group["grouping"]=perfsage::analysis::function_load_grouping(key);group["raw_function_names"]=Array{raw};group["raw_function_name_count"]=I(1);}
             continue;
         }
         auto& group=grouped[at->second];

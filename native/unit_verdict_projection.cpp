@@ -249,7 +249,7 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
             if(perfsage::analysis::function_load_key(evidence.names.data[i])==key) {
                 ++count;if(raw_names.size()<16)raw_names.emplace_back(evidence.names.data[i]);
             }
-        detail["name"]=key;detail["grouping"]="ignore-numeric-values/1";
+        detail["name"]=key;detail["grouping"]=perfsage::analysis::function_load_grouping(key);
         detail["representative_raw_name"]=evidence.names.data[index];
         detail["raw_function_names"]=std::move(raw_names);
         detail["raw_function_name_count"]=count;
