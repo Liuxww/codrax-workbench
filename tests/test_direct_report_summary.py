@@ -67,6 +67,46 @@ def test_large_input_keeps_middle_and_tail_and_reduces(tmp_path,monkeypatch):
     assert json.loads((tmp_path/'response.json').read_text('utf-8'))['model_calls']>1
 
 
+def test_operation_top10_survives_map_merge_render_and_replay(tmp_path,monkeypatch):
+    p=packet(tmp_path,count=8,detail=6000)
+    p['analysis_task']='operation_degradation_comparison'
+    monkeypatch.setattr(llm,'INPUT_BYTES',18000)
+    phases=[]
+    async def request(endpoint,messages,*args):
+        prompt=messages[0]['content'];payload=json.loads(messages[1]['content'])
+        assert '最多10项' in prompt and '最多3个重点' in prompt and '正文约2400字以内' in prompt
+        assert len((prompt+messages[1]['content']).encode('utf-8'))<llm.INPUT_BYTES
+        phases.append(payload['stage'])
+        ref=next((row['observation_id'] for row in payload['records'] if 'observation_id' in row),None)
+        if ref is None:ref=payload['records'][0]['answer']['issues'][0]['evidence_refs'][0]
+        value=answer(ref);issue=value['issues'][0]
+        value['issues']=[dict(issue,title='问题%d'%i) for i in range(10)]
+        return value,{}
+    monkeypatch.setattr(llm,'_request',request)
+    report=llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='operation')
+    assert 'facts' in phases and 'merge' in phases
+    assert Path(report['html_path']).read_text('utf-8').count('<section>')==10
+    assert Path(report['markdown_path']).read_text('utf-8').count('## P1 ')==10
+    calls=len(phases)
+    llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='operation')
+    assert len(phases)==calls
+
+
+@pytest.mark.parametrize('task,count',[
+    ('operation_degradation_comparison',11),('version_jank_summary',4),('fence_gap_summary',4)])
+def test_issue_limits_reject_excess_without_publishing(tmp_path,monkeypatch,task,count):
+    p=packet(tmp_path);p['analysis_task']=task
+    async def request(endpoint,messages,*args):
+        if task!='operation_degradation_comparison':
+            assert '最多3项' in messages[0]['content'] and '正文约900字以内' in messages[0]['content']
+        value=answer();value['issues']*=count
+        return value,{}
+    monkeypatch.setattr(llm,'_request',request)
+    with pytest.raises(ValueError,match='invalid summary issues'):
+        llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name=task)
+    assert not (tmp_path/'report.html').exists()
+
+
 def test_large_header_source_list_is_preserved_as_bounded_records(tmp_path,monkeypatch):
     p=packet(tmp_path,count=2);path=Path(p['evidence_path'])
     rows=[json.loads(line) for line in path.read_text('utf-8').splitlines()]

@@ -57,14 +57,14 @@ def policy_identity():
 def _json(value):return json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
 
 
-def _validate(value,known):
+def _validate(value,known,issue_limit=3):
     if not isinstance(value,dict):raise ValueError('summary response must be an object')
     for key in ('summary','other_issues','limitations'):
         if not isinstance(value.get(key),str):raise ValueError('summary response missing text field: '+key)
     if not value['summary'].strip():raise ValueError('summary response is empty')
     if not isinstance(value.get('highlights'),list) or len(value['highlights'])>3 or any(
             not isinstance(item,str) for item in value['highlights']):raise ValueError('invalid summary highlights')
-    if not isinstance(value.get('issues'),list) or len(value['issues'])>3:raise ValueError('invalid summary issues')
+    if not isinstance(value.get('issues'),list) or len(value['issues'])>issue_limit:raise ValueError('invalid summary issues')
     for issue in value['issues']:
         if not isinstance(issue,dict) or issue.get('priority') not in ('P1','P2','P3'):
             raise ValueError('invalid summary issue priority')
@@ -238,11 +238,12 @@ def _fragments(row,budget,cancelled):
     LOG.warning('stage=direct_summary phase=fragment_complete record_sha256=%s fragments=%d',checksum,index)
 
 
-def _batches(records,header,cancelled=lambda:False):
+def _batches(records,header,cancelled=lambda:False,*,prompt=None):
+    prompt=PROMPT if prompt is None else prompt
     batch=[];size=0
     for row in records:
         check_cancelled(cancelled)
-        overhead=len(_json(header).encode('utf-8'))+len(PROMPT.encode('utf-8'))+2048
+        overhead=len(_json(header).encode('utf-8'))+len(prompt.encode('utf-8'))+2048
         budget=INPUT_BYTES-overhead-1
         if budget<=0:raise ValueError('summary fixed header and prompt exceed model input budget')
         for part in _fragments(row,budget,cancelled):
@@ -263,6 +264,10 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 
 def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     check_cancelled(cancelled);started=monotonic();deadline=started+timeout
+    issue_limit=10 if packet.get('analysis_task')=='operation_degradation_comparison' else 3
+    prompt=PROMPT
+    if issue_limit==10:
+        prompt=prompt.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
     def check():
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
@@ -284,7 +289,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
         payload=dict(header=header,records=records,stage=level)
-        identity=hashlib.sha256((_json(model_identity(settings))+_json(payload)+PROMPT).encode('utf-8')).hexdigest()
+        identity=hashlib.sha256((_json(model_identity(settings))+_json(payload)+prompt).encode('utf-8')).hexdigest()
         # Keep atomic temporary filenames below Win32's path limit. The full
         # identity remains in the receipt and is checked before reuse.
         receipt=directory/('p-'+identity[:16]+'.json')
@@ -292,7 +297,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             saved=json.loads(receipt.read_text('utf-8'))
             if saved.get('identity')!=identity or saved.get('answer_sha256')!=hashlib.sha256(_json(saved['answer']).encode('utf-8')).hexdigest():
                 raise ValueError('saved summary part changed')
-            return _validate(saved['answer'],known)
+            return _validate(saved['answer'],known,issue_limit)
         LOG.warning('stage=direct_summary task=%s endpoint=%s model=%s phase=%s call=%d input_bytes=%d',
             task_name,endpoint['id'],endpoint['model'],level,calls[0]+1,len(_json(payload).encode('utf-8')))
         def check():
@@ -302,20 +307,20 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         try:
             from perfsage.codrax_capacity import endpoint_slot
             with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,check):
-                value,usage=asyncio.run(_request(endpoint,[dict(role='system',content=PROMPT),dict(role='user',content=_json(payload))],deadline,cancelled))
+                value,usage=asyncio.run(_request(endpoint,[dict(role='system',content=prompt),dict(role='user',content=_json(payload))],deadline,cancelled))
         except (NativeUnitCancelled,TimeoutError,ValueError,RetryableSummaryError):raise
         except Exception as exc:
             LOG.warning('stage=direct_summary task=%s endpoint=%s phase=%s error_type=%s elapsed_s=%.3f',
                 task_name,endpoint['id'],level,type(exc).__name__,monotonic()-started,exc_info=True)
             raise RuntimeError('summary model request failed after bounded retries: '+type(exc).__name__) from exc
-        value=_validate(value,known);calls[0]+=1;usages.append(usage)
+        value=_validate(value,known,issue_limit);calls[0]+=1;usages.append(usage)
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
             answer_sha256=hashlib.sha256(_json(value).encode('utf-8')).hexdigest()),ensure_ascii=False)
         return value
-    parts=[call(batch,'facts') for batch in _batches(_records(path,known,header),header,check)]
+    parts=[call(batch,'facts') for batch in _batches(_records(path,known,header),header,check,prompt=prompt)]
     if not parts:parts=[call([],'facts')]
     while len(parts)>1:
-        reduced=[call(batch,'merge') for batch in _batches((dict(record_kind='partial_summary',answer=x) for x in parts),header,check)]
+        reduced=[call(batch,'merge') for batch in _batches((dict(record_kind='partial_summary',answer=x) for x in parts),header,check,prompt=prompt)]
         if len(reduced)>=len(parts):raise ValueError('summary merge could not fit model input budget')
         parts=reduced
     answer=parts[0];check_cancelled(cancelled)

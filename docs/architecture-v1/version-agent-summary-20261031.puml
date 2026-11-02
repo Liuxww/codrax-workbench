@@ -7,7 +7,7 @@ skinparam defaultFontName Microsoft YaHei
 left to right direction
 class VersionAgentSummary <<orchestrator>> {
   +add_summary(context, result, cancelled): only case-selectable version or kind=fence-gap tasks; ordinary comparison/single Trace/startup excluded; no Trace IO or native root/statistic changes
-  +stream all saved target/baseline frame records, existing guidance and paired differences; overview /7 and operation /6 use DirectReportSummaryTransport, no CLI or Trace IO
+  +stream all saved target/baseline frame records, existing guidance and paired differences; overview /7 and operation /7 use DirectReportSummaryTransport, no CLI or Trace IO
   +checkpoint by input/schema/public model identity; reuse success/failure per generation, reject changed reports; cancellation propagates; deployment secrets only in AnalysisContext.summary_model, not execution_input NativeRun
   +overview plus up to five independent operation calls; table-aligned order and observed_records_only boundary retained; one deployment API, bounded two concurrent calls; count/match summary then prominent priorities and actionable advice
   +case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML
@@ -15,7 +15,7 @@ class VersionAgentSummary <<orchestrator>> {
 class DirectReportSummaryTransport <<adapter>> {
   +invoke_summary(settings, directory, packet, timeout, cancelled, task_name): direct deployment assistant_model API; runtime stdin capability, excluded from snapshots and NativeRun
   +verify complete saved facts; bounded 160000-byte map/merge; /2 fragments oversized JSON subtrees and strings losslessly with typed paths, character offsets, source context and original SHA256; bounded repeated header with complete remainder; never count fragments as frames
-  +retain paired baseline/differences; validate observation/window references; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline
+  +retain paired baseline/differences; validate observation/window references; operation map/merge issues <=10, version/Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline
   +httpx async cancellation; shared endpoint_slot capacity 2; Tenacity max 3 transient retries after first attempt, 1/2/4 second wait; one 1800-second deadline including queue and merge; no agent fallback
   +content/model/schema checkpoints, resumable successful parts and report integrity checks; no Trace IO or native decision changes
 }
