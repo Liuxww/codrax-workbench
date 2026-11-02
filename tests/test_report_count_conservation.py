@@ -1,0 +1,97 @@
+"""Complete report counts use saved target observations, without reanalysis."""
+from copy import deepcopy
+
+import pytest
+
+from perfsage.vnext.problem_overview import aggregate
+from perfsage.vnext.report_issue_projection import issues_from_core
+
+
+def population(kinds,weight=1):
+    frames=[];by_id={}
+    for index,kind in enumerate(kinds):
+        key=str(index)
+        by_id[key]=dict(observation_id=key,source_id='s',trace_id='t',thread_id=1,
+            start_ns=0,end_ns=100,count=weight,side='target',metric_kind='jank')
+        cause=dict(key=kind,label=kind,mechanism='function_load',
+            impact_ns=10 if kind=='measured' else 0 if kind=='zero' else None,
+            spans=[],exact_attribution=False,evidence='saved')
+        frames.append(dict(frame_key=key,app_name='app',target=dict(
+            analysis_results=[],problem_causes=[] if kind=='unresolved' else [cause],
+            displayed_primary_problem=None if kind=='unresolved' else cause)))
+    return frames,by_id
+
+
+@pytest.mark.parametrize('displayed_first',[False,True])
+def test_hundred_cards_keep_unresolved_unmeasured_and_zero_counts(displayed_first):
+    frames,by_id=population(['measured']*50+['unmeasured']*20+['zero']*10+['unresolved']*20)
+    before=deepcopy((frames,by_id))
+    core,distribution=aggregate(frames,by_id,100,displayed_first=displayed_first,complete_counts=True)
+    assert sum(row['affected_frames'] for row in core)==100
+    assert sum(row['affected_frames'] for row in distribution)==100
+    assert sum(row['affected_frames'] for row in issues_from_core(core))==100
+    assert next(row for row in core if row['root_cause']=='原因待确认')['affected_frames']==20
+    assert (frames,by_id)==before
+
+
+def test_weighted_records_and_duplicate_projection_use_observation_identity():
+    frames,by_id=population(['measured']*50,weight=2)
+    core,distribution=aggregate(frames+[deepcopy(frames[0])],by_id,100,complete_counts=True)
+    assert core[0]['affected_frames']==distribution[0]['affected_frames']==100
+    assert sum(row['affected_frames'] for row in core[0]['main_atom_operations'])==100
+
+
+def test_mismatch_is_logged_without_blocking_report(caplog):
+    frames,by_id=population(['measured'])
+    core,distribution=aggregate(frames,by_id,100,complete_counts=True)
+    assert core[0]['affected_frames']==distribution[0]['affected_frames']==1
+    assert 'expected=100' in caplog.text and 'actual=1' in caplog.text
+
+
+def test_unavailable_count_projection_keeps_report_and_diagnostic(monkeypatch,caplog):
+    monkeypatch.setattr('perfsage.analysis.decision_kernel.project_counts',lambda *a:None)
+    frames,by_id=population(['measured'])
+    core,distribution=aggregate(frames,by_id,100,complete_counts=True)
+    assert core and distribution
+    assert 'native_count_projection=unavailable' in caplog.text and 'expected=100' in caplog.text
+
+
+def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    import json
+    from perfsage import native_unit
+    from perfsage.vnext import completed_frames
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.frame_card_report import compose,render_chunks
+    from perfsage.vnext.result_store import write_result
+    frames,by_id=population(['measured']*50+['unmeasured']*20+['zero']*10+['unresolved']*20)
+    for page in frames:
+        page.update(baseline_match=dict(matched=False))
+        page['target']['function_name']='doFrame '+page['frame_key']
+        by_id[page['frame_key']].update(frame_card=page,frame_result_complete=True)
+    sources=[dict(source_id='s',side='target',sha256='frozen',status='observed')]
+    manifest=dict(run_id='counts',sources=sources,config={})
+    request=dict(unit_identity='unit',analysis_fingerprint='fp',implementation={},manifest=manifest)
+    outcome=dict(unit_identity='unit',analysis_fingerprint='fp',analysis=dict(status='succeeded',
+        frame_result_schema='completed-frame-results/1',frame_card_schema=SCHEMA,sources=sources,
+        findings=list(by_id.values()),frame_count_summary=[dict(side='target',source_id='s',application='app',count=100)]),
+        receipt=dict(source_identities=sources))
+    before=deepcopy(outcome)
+    ref=completed_frames.save(tmp_path,request,outcome,nullcontext,lambda:False)
+    def forbidden(*a,**kw):raise AssertionError('report statistics must not analyse')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    monkeypatch.setattr(native_unit,'reduce_streamed',forbidden)
+    report=compose(manifest,[ref],'fp',{},cancelled=lambda:False)
+    try:
+        overview=report['overview']
+        assert overview['version_comparison']['target_frame_count']==100
+        assert sum(row['target_count'] for row in overview['application_distribution'])==100
+        for section in ('core_issues','issue_list','root_cause_distribution'):
+            assert sum(row['affected_frames'] for row in overview[section])==100
+        assert len(list(report['findings']))==100
+        path=tmp_path/'analysis.json';write_result(path,report)
+        rendered,_=json.JSONDecoder().raw_decode(''.join(render_chunks(path)).split('const REPORT_DATA = ',1)[1])
+        assert len(rendered['frame']['items'])==100
+        assert sum(row['affected_frames'] for row in rendered['overview']['root_cause_distribution'])==100
+        assert outcome==before
+    finally:report['findings'].close()

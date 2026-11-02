@@ -1443,7 +1443,8 @@ def _frame_members(findings,groups):
     return frame_members,display_members
 
 
-def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None, frame_projector=None):
+def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None, frame_projector=None,
+          align_issue_list=True):
     """Compose report projections without changing the native analysis."""
     from .report_io_projection import project_io_files
     findings = result.get('findings', [])
@@ -1515,13 +1516,17 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     if profile['metric_kind']=='jank' and profile.get('problem_overview_enabled'):
         from .problem_overview import aggregate
         displayed_first=profile.get('overview_conclusion_basis')=='displayed_first_conclusion'
-        core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first)
+        core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first,
+                                    complete_counts=align_issue_list)
         report['overview']['primary_core_issues']=report['overview']['core_issues']
         report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         report['overview']['core_issues']=core
         report['overview']['root_cause_distribution']=distribution
         report['overview']['problem_aggregation_basis']='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
         report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
+        if align_issue_list:
+            from .report_issue_projection import issues_from_core
+            report['overview']['issue_list']=issues_from_core(core)
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution
         pages=page_distribution(result.get('metrics') or [],findings)

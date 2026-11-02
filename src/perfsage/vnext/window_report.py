@@ -410,7 +410,7 @@ def _report_windows(windows):
         else:yield row
 
 
-def build_fence_window_payload(result):
+def build_fence_window_payload(result, *, align_issue_list=True):
     """Project interval findings onto the established report data contract."""
     findings=[];groups=[];metrics=[];window_keys={};seen_display_ids=set()
     row_counts=Counter((row.get('window') or {}).get('row') for row in result['windows'] if not row.get('skipped_invalid'))
@@ -450,7 +450,7 @@ def build_fence_window_payload(result):
     # _project_frames consumes them through hypotheses/window_evidence; report
     # generation must not send native result packets back to legacy analysis.
     saved_explanations=(lambda findings,**kwargs:{}) if result.get('schema')=='native-analysis-unit-analysis/1' else None
-    payload=adapt(native,explanation_source=saved_explanations)
+    payload=adapt(native,explanation_source=saved_explanations,align_issue_list=align_issue_list)
     chain_mode=any('reverse_chains' in (row.get('frame_decision') or {}) for row in result['windows'])
     # The window entry is explicit: case/operation fields remain contextual
     # facts on each item, not separate window-analysis pages.

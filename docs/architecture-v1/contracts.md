@@ -7462,3 +7462,26 @@ TOP5选择、数量、首因、原生接口及类关系不变；旧总结不会�
 “lcom高负载”或“lx高负载”，次数和时长仍放详情，不保证该组必为第一根因。
 这是有意的统计身份与归因候选变化，不改变计时算法、预算、原生 ABI 或类关系。
 原生构建摘要继续进入实现身份，旧分析结果不原地重写；事实缓存版本不变。
+
+## 2026-11-02 总览问题清单展示对齐
+
+启用 supported-mechanism-overview/1 的丢帧报告及 frame-card 汇总，issue_list
+通过 report_issue_projection.issues_from_core 从现有 core_issues 按序投影。
+名称、问题身份、影响帧数、占比及典型帧直接复用，不按显示标题再次合并或计数。
+应用/用例/操作取既有 main_atom_operations，证据取该聚合问题的 summary；缺失时明确展示。
+普通帧与 Fence 各自既有主要问题口径、原始首条根因、全局计数及原生 ABI 保持不变。
+adapt/build_fence_window_payload 的 align_issue_list 仅控制清单展示，默认开启；
+Fence version_summary 显式传 False 保持原模型输入，调用条件、次数及缓存身份不变。
+启动和未启用该聚合版本的兼容报告不变；不新增 Trace 查询、调查、调度或分析阶段。
+
+### 2026-11-02 报告统计完整计数修订
+
+frame-card compose 与启用主要问题聚合的展示 adapter 显式启用 complete_counts。
+保留原主要根因选择；无可用主要根因时仅在统计中归入“原因待确认”，不改帧内结论。
+复用现有 C++ perfsage_project_counts，以 observation_id 为身份、保存的 count 为权重，
+全局去重重复投影；同时间范围的不同观察不合并。主要问题、问题清单与根因图共用计数，
+未量化及零影响时长不排除；位置影响帧数同步使用保存权重。
+未启用 complete_counts 的既有聚合调用保持原语义，Fence 总结的 align_issue_list=False
+显式保留原统计输入。应用计数、帧卡片、原生根因/时长计算、调度和缓存身份均不变。
+总数差额、缺少观察及通用计数不可用仅记录诊断，计数不可用时保留既有原生统计并明确记录；
+不抛出新的对账失败、不阻止报告发布、不虚构差额对应的帧或根因。

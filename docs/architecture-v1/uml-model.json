@@ -2266,6 +2266,8 @@
         "worker-local SQLite caches; at most workers pending summaries; ordered overview projection and atomic publication",
         "use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots",
         "stream final cards into indexed analysis.json, then existing HTML renderer",
+        "report_issue_projection.issues_from_core: copy ordered core issue identities, labels, counts, locations, evidence and frame examples into issue_list; no cause selection or recount; Fence summary explicitly retains its original issue-list input",
+        "problem_overview complete_counts: existing native project_counts counts saved observation IDs and weights once; unresolved classification is report-only; core/issue/distribution share counts; mismatches log without blocking publication; application and frame production unchanged",
         "operation_count_projection: saved observations -> existing native perfsage_project_counts; union sides, validate census coverage, stable delta order; no Python count fallback",
         "no global native report reduction, population regrouping, history consumption or temporary result JSON"
       ]

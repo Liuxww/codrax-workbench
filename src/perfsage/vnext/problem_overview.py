@@ -1,5 +1,6 @@
 """Project supported mechanism identities separately from the original primary."""
 import math
+import logging
 from ..analysis.impact import conclusion_impact_ms,measured_impact_order
 from ..analysis.model_candidates import is_llm_candidate
 from ..analysis.mechanisms import mechanism_label,identified_mechanism
@@ -7,6 +8,7 @@ from ..analysis.problem_statistics import impacts,totals
 from ..report_cause_identity import cause_cluster_key
 
 _TRUSTED={'trace_mechanism','deterministic_explanation','trace_network'}
+LOG=logging.getLogger(__name__)
 
 
 def normalize_supplementary(results):
@@ -124,18 +126,23 @@ def displayed_problem(target):
         source=cause.get('source','deterministic_primary'),source_rank=cause.get('rank'))
 
 
-def aggregate(frames,by_id,target_total,*,displayed_first=False):
-    buckets={};observations={};measurements=[]
+def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=False):
+    buckets={};observations={};measurements=[];count_rows=[]
     iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
     for frame in iterator:
         finding=by_id.get(frame['frame_key'])
-        if not finding:continue
+        if not finding:
+            if complete_counts:LOG.warning('stage=report_counts missing_finding=%s',frame['frame_key'])
+            continue
         # Only the frame's leading problem is a batch problem. Secondary
         # mechanisms stay in the frame record and the root-cause page.
         target=frame.get('target') or {}
         cause=(target.get('displayed_primary_problem') or displayed_problem(target)) if displayed_first else primary_problem(target.get('problem_causes') or [])
-        if cause is None:continue
-        identity=(finding['observation_id'],) if displayed_first else observation_identity(finding)
+        if cause is None:
+            if not complete_counts:continue
+            cause=dict(key='unresolved',label='原因待确认',mechanism='unknown',impact_ns=None,
+                       spans=[],exact_attribution=False,evidence='当前帧尚无已确认的主要根因')
+        identity=(finding['observation_id'],) if displayed_first or complete_counts else observation_identity(finding)
         obs=observations.setdefault(identity,len(observations))
         rows=[]
         amount=cause['impact_ns'] if cause['impact_ns'] is not None else -1
@@ -149,7 +156,8 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False):
         bucket['members'].setdefault(identity,dict(
             app_name=frame.get('app_name') or scope.get('application') or scope.get('app_name') or '全部数据',
             test_scene_name=frame.get('test_scene_name') or scope.get('test_case') or '未提供用例',
-            atom_scene_operation=frame.get('atom_scene_operation') or scope.get('operation') or '未提供操作'))
+            atom_scene_operation=frame.get('atom_scene_operation') or scope.get('operation') or '未提供操作',
+            count=finding.get('count',1) if complete_counts else 1))
         if displayed_first:
             # The displayed cause already contains the admitted native amount,
             # which can belong to a pipeline stage longer than the main frame.
@@ -158,18 +166,35 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False):
             values,_=impacts(rows,1,max(0,int(finding.get('end_ns',0))-int(finding.get('start_ns',0))))
             measured,exact,_=map(int,values[0])
         measurements.append((bucket['code'],obs,measured,exact))
-    if not buckets:return [],[]
+        if complete_counts:
+            weight=finding.get('count',1)
+            count_rows.append((bucket['code'],obs,weight,weight if measured<0 else 0,0))
+    if not buckets:
+        if complete_counts and target_total:LOG.warning('stage=report_counts expected=%s actual=0 delta=%s',target_total,-target_total)
+        return [],[]
     values,order=totals(measurements,len(buckets))
-    dominant_values=values if displayed_first else totals(measurements,len(buckets),exclusive=True)[0]
+    counts=None
+    if complete_counts:
+        from ..analysis.decision_kernel import project_counts
+        counts=project_counts(count_rows,len(buckets),1)
+        if counts is None:
+            LOG.warning('stage=report_counts native_count_projection=unavailable retaining_existing_statistics=true')
+        else:
+            order=sorted(range(len(buckets)),key=lambda index:-int(counts[index*3]))
+    dominant_values=values if displayed_first or complete_counts else totals(measurements,len(buckets),exclusive=True)[0]
     basis='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
     ordered=list(buckets.values());bucket_keys=list(buckets);core=[];distribution=[]
     for position in order:
         bucket=ordered[int(position)];duration,count,unknown,exact=map(int,values[int(position)])
+        if counts is not None:
+            count,unknown=map(int,counts[int(position)*3:int(position)*3+2])
+            if not count:continue
         locations_by_scope={}
         for scope in bucket['members'].values():
             key=(scope['app_name'],scope['test_scene_name'],scope['atom_scene_operation'])
-            location=locations_by_scope.setdefault(key,dict(scope,affected_frames=0))
-            location['affected_frames']+=1
+            location=locations_by_scope.setdefault(key,dict(zip(
+                ('app_name','test_scene_name','atom_scene_operation'),key),affected_frames=0))
+            location['affected_frames']+=scope['count']
         # Stable ties retain first observed order; only location rows change.
         locations=sorted(locations_by_scope.values(),key=lambda row:-row['affected_frames'])
         location=locations[0]
@@ -180,7 +205,10 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False):
             representative_frame_keys=sorted(bucket['frame_keys'])[:3],main_app_name=location['app_name'],
             main_test_scene_name=location['test_scene_name'],main_atom_scene_operation=location['atom_scene_operation'],
             main_atom_operations=locations,aggregation_basis=basis))
-        dominant_count=int(dominant_values[int(position),1])
+        dominant_count=count if complete_counts else int(dominant_values[int(position),1])
         if dominant_count:distribution.append(dict(root_cause=bucket['label'],affected_frames=dominant_count,
-            total_frame_ratio=round(dominant_count/max(1,target_total)*100,1),aggregation_basis=basis if displayed_first else 'largest_measured_mechanism'))
+            total_frame_ratio=round(dominant_count/max(1,target_total)*100,1),aggregation_basis=basis if displayed_first or complete_counts else 'largest_measured_mechanism'))
+    if complete_counts:
+        actual=sum(row['affected_frames'] for row in core)
+        if actual!=target_total:LOG.warning('stage=report_counts expected=%s actual=%s delta=%s',target_total,actual,actual-target_total)
     return core,distribution

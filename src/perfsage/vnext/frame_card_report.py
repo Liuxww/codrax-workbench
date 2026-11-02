@@ -203,11 +203,12 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 show_application_distribution=True,show_case_distribution=False,problem_overview_enabled=True,
                 overview_conclusion_basis=meta.get('overview_conclusion_basis') if references else None)
             core,distribution=aggregate(summaries,by_id,target,
-                displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion')
+                displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion',complete_counts=True)
             apps=applications
             app_rows=[dict(app_name=app,target_count=value[0],baseline_count=value[1])
                 for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]
-            issues=_issue_list(list(by_id.values()),target)
+            from .report_issue_projection import issues_from_core
+            issues=issues_from_core(core)
             data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {}),
                 profile=profile,comparison_summary={},totals=ReportTotals(target,baseline,target,0),frames=summaries,
                 group_cases=GroupCases(issues,{}),roots=FrameCauseSummary(core,distribution),

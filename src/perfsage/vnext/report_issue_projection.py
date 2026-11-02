@@ -2,6 +2,25 @@
 from ..analysis.decision_kernel import project_counts
 
 
+def issues_from_core(core):
+    """Project existing batch problems verbatim; never select or count causes."""
+    output=[]
+    for problem in core:
+        locations=problem.get('main_atom_operations') or []
+        def location_values(name,fallback):
+            return '、'.join(dict.fromkeys(row[name] for row in locations if row.get(name))) or problem.get(fallback) or ''
+        output.append(dict(
+            issue_id='core-issue-'+problem['mechanism_key'],
+            root_cause=problem['root_cause'],affected_frames=problem['affected_frames'],
+            total_frame_ratio=problem['total_frame_ratio'],
+            app_name=location_values('app_name','main_app_name'),
+            test_scene_name=location_values('test_scene_name','main_test_scene_name'),
+            atom_scene_operation=location_values('atom_scene_operation','main_atom_scene_operation'),
+            owner_domain='待确认',evidence_summary=problem.get('summary') or '暂无关键证据',
+            representative_frame_keys=list(problem.get('representative_frame_keys') or [])))
+    return output
+
+
 def merge_named_issues(entries):
     """Entries contain a projected issue, saved findings and its denominator."""
     groups={};identities={};records=[];buckets=[]

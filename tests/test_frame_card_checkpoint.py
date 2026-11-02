@@ -41,6 +41,8 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
     try:
         actual=[row['frame_card'] for row in result['findings']]
         assert actual==expected
+        from perfsage.vnext.report_issue_projection import issues_from_core
+        assert result['overview']['issue_list']==issues_from_core(result['overview']['core_issues'])
         assert result['frame_page_overview']['target_frame_count']==len(expected)
         operation=result['overview']['operation_comparison']
         assert operation['status']=='available' and operation['rows']

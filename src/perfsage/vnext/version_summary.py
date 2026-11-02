@@ -120,7 +120,8 @@ def add_summary(context,result,*,cancelled=lambda:False):
     fence=result.get('kind')=='fence-gap'
     if fence:
         from .window_report import build_fence_window_payload
-        overview=build_fence_window_payload(result)['overview']
+        # Preserve the established model input; alignment is a UI projection.
+        overview=build_fence_window_payload(result,align_issue_list=False)['overview']
     else:overview=result['overview']
     from .run_control import cancellation_requested
     def stopped():return cancelled() or cancellation_requested(context.run)

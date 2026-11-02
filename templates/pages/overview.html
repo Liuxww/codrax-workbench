@@ -119,7 +119,9 @@
       <div>
         <div class="panel-kicker">问题传递</div>
         <h2>问题清单</h2>
-        <p>同名问题合并展示，汇总涉及应用、操作与关键证据。</p>
+        {% if report_data.overview.problem_aggregation_version | default("") == "supported-mechanism-overview/1" %}
+        <p>与本批次主要问题一致，补充涉及应用、操作与关键证据。</p>
+        {% else %}<p>同名问题合并展示，汇总涉及应用、操作与关键证据。</p>{% endif %}
       </div>
       <div class="issue-toolbar">
         <input id="issueSearch" type="search" placeholder="搜索应用 / 场景 / 根因 / 领域">
