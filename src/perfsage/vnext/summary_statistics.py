@@ -1,4 +1,5 @@
 """Saved-fact report projections using the existing native integer projector."""
+from decimal import Decimal,InvalidOperation
 from ..analysis.decision_kernel import project_counts
 from .contracts import stable_id
 
@@ -7,6 +8,24 @@ def cause_ref(cause):
     return stable_id('summary-cause',tuple(cause.get(key) for key in (
         'root_cause_id','root_cause','function','primary_function','resource_name',
         'thread_name','impact_caliber','impact_kind','causal_qualifier','status')))
+
+
+def root_group_ref(cause):
+    """Reuse the saved native type, retaining concrete function-load identity."""
+    kind=cause.get('root_cause_id')
+    name=cause.get('root_cause') or '原因未明确'
+    subject=(cause.get('function') or cause.get('primary_function') or name) if not kind or kind=='function_load' else None
+    return stable_id('summary-root-group',(kind or name,subject))
+
+
+def saved_impact_ns(cause):
+    value=cause.get('impact_duration_ns')
+    if value is None and type(cause.get('impact_duration_ms')) in (int,float):
+        try:
+            scaled=Decimal(str(cause['impact_duration_ms']))*1_000_000
+            if scaled.is_finite() and 0<=scaled<=2**63-1 and scaled==scaled.to_integral_value():value=int(scaled)
+        except InvalidOperation:pass
+    return value if type(value) is int and value>=0 else None
 
 
 def evidence_scope(row):
@@ -41,7 +60,7 @@ def _project(rows,groups):
 class SavedStatistics:
     """Index saved root memberships; do not choose roots or infer impacts."""
     def __init__(self,check=lambda:None):
-        self.frames={};self.roots={};self.known={};self.observations={};self.baseline_observed=False;self.check=check
+        self.frames={};self.roots={};self.groups={};self.known={};self.observations={};self.baseline_observed=False;self.check=check
 
     def add(self,row):
         identity=row.get('observation_id')
@@ -62,16 +81,48 @@ class SavedStatistics:
         if frame['count']!=count:raise ValueError('summary duplicate frame has conflicting saved count')
         for cause in row.get('conclusions') or []:
             ref=cause_ref(cause)
-            root=self.roots.setdefault(ref,dict(ref=ref,name=cause.get('root_cause') or '原因未明确',
+            group=root_group_ref(cause)
+            root=self.roots.setdefault(ref,dict(ref=ref,group_ref=group,name=cause.get('root_cause') or '原因未明确',
                 function=cause.get('function') or cause.get('primary_function'),
                 caliber=cause.get('impact_caliber') or '保存的影响时长（口径未注明）',
                 comparable=bool(cause.get('impact_caliber')),
                 status=cause.get('status'),qualifier=cause.get('causal_qualifier'),members={}))
-            impact=cause.get('impact_duration_ns')
+            self.groups.setdefault(group,{})[ref]=None
+            impact=saved_impact_ns(cause)
             if cause.get('impact_kind') in ('estimated','upper_bound') or cause.get('impact_admission') in ('not_quantified','frequency_source_model'):
                 impact=None
             if type(impact) is not int or impact<0 or count!=1:impact=None
             root['members'].setdefault(frame['index'],dict(frame,impact_ns=impact))
+
+    def group_refs(self,refs):
+        """Expand one saved type across all target frames, including non-TOP1 roots."""
+        groups={self.roots[ref]['group_ref'] for ref in refs}
+        if len(groups)!=1:raise ValueError('summary issue mixes different saved root types')
+        group=next(iter(groups))
+        return [ref for ref in self.groups[group] if any(member['side']=='target' for member in self.roots[ref]['members'].values())]
+
+    def group_title(self,refs):
+        return '；'.join(dict.fromkeys(self.roots[ref]['name'] for ref in self.group_refs(refs)))
+
+    def group_evidence(self,refs,limit=3):
+        members={index for ref in self.group_refs(refs) for index,member in self.roots[ref]['members'].items() if member['side']=='target'}
+        seen=set();result=[]
+        for observation,index in self.observations.items():
+            if index in members and index not in seen:
+                seen.add(index);result.append(observation)
+                if len(result)>=limit:break
+        return result
+
+    def display_group(self,refs):
+        refs=self.group_refs(refs);value=display_statistics(self.statistics(refs));names={}
+        for ref in refs:
+            root=self.roots[ref];names.setdefault((root['name'],root['function']),[]).append(ref)
+        value['roots']=[]
+        for (name,function),members in names.items():
+            part=self.statistics(members)
+            value['roots'].append(dict(name=name,function=function,target_frames=part['target_frames'],
+                target_ns=part['target_ns'],unquantified_roots=part['unquantified_roots']))
+        return value
 
     def matching(self):
         self.check()
@@ -95,20 +146,21 @@ class SavedStatistics:
                 target=member['side']=='target';count=member['count'];impact=member['impact_ns']
                 rows.append((index,member['index'],count if target else 0,0 if target else count,count if target else -count))
                 quantified.append((index,member['index'],count if target and impact is not None else 0,
-                    count if not target and impact is not None else 0,0))
+                    count if not target and impact is not None else 0,count if target and impact is None else 0))
                 durations.append((index,member['index'],(impact or 0) if target else 0,
                     0 if target else (impact or 0),(impact or 0) if target else -(impact or 0)))
         counts=_project(rows,len(roots));known=_project(quantified,len(roots));times=_project(durations,len(roots))
         output=[]
         for index,root in enumerate(roots):
             offset=index*3;target=int(counts[offset]);baseline=int(counts[offset+1])
-            target_ns=int(times[offset]) if int(known[offset])==target else None
+            target_ns=int(times[offset]) if int(known[offset]) or target==0 else None
             baseline_ns=int(times[offset+1]) if self.baseline_observed and int(known[offset+1])==baseline else None
             output.append(dict(ref=root['ref'],name=root['name'],function=root['function'],caliber=root['caliber'],
                 status=root['status'],qualifier=root['qualifier'],target_frames=target,
+                unquantified_records=int(known[offset+2]),
                 frame_delta=int(counts[offset+2]) if self.baseline_observed else None,
                 baseline_frames=baseline if self.baseline_observed else None,target_ns=target_ns,baseline_ns=baseline_ns,
-                delta_ns=int(times[offset+2]) if root['comparable'] and target_ns is not None and baseline_ns is not None else None))
+                delta_ns=int(times[offset+2]) if root['comparable'] and int(known[offset])==target and baseline_ns is not None else None))
         union=[]
         for root in roots:
             self.check()
@@ -117,7 +169,7 @@ class SavedStatistics:
                 union.append((0,member['index'],member['count'] if target else 0,0 if target else member['count'],0))
         totals=_project(union,1) if roots else []
         duration_rows=[(0,index,root['target_ns'] or 0,
-            1 if root['target_ns'] is None and root['target_frames'] else 0,
+            1 if root['unquantified_records'] else 0,
             1 if root['target_ns'] is not None else 0)
             for index,root in enumerate(output)]
         duration_total=_project(duration_rows,1) if roots else []
@@ -138,5 +190,11 @@ def impact_label(statistics):
     duration=statistics.get('target_ns')
     missing=statistics.get('unquantified_roots',0)
     detail='影响 '+ms(duration) if duration is not None else '时长未量化'
-    if duration is not None and missing:detail+='，另 %s 项根因时长未量化'%missing
+    if duration is not None and missing:detail='已知影响 '+ms(duration)+'，部分记录时长未量化'
     return frames+'（'+detail+'）'
+
+
+def display_statistics(value):
+    return dict(target_frames=value['target_frames'],target_ns=value['target_ns'],
+        unquantified_roots=value.get('unquantified_roots',0),
+        roots=[{key:root[key] for key in ('name','function','target_frames','target_ns')} for root in value['roots']])

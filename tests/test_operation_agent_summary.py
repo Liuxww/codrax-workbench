@@ -235,8 +235,10 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     result=read_result(completed['artifacts']['analysis.json'])
     summary=result['overview']['agent_version_summary']
     assert summary['transport']=='operation_results' and summary['operation_count']==1 and len(calls)==1
-    assert summary['html'].index('已有问题P1')<summary['html'].index('已有问题P2')
-    assert '已有建议' in summary['html'] and '已有问题P1' in Path(completed['artifacts']['report.html']).read_text('utf-8')
+    issues=result['overview']['operation_comparison']['rows'][0]['agent_analysis']['issues']
+    assert len(issues)==1 and issues[0]['priority']=='P1' and issues[0]['statistics']['target_frames']==3
+    assert '已有问题P1' not in summary['html'] and '已有问题P2' not in summary['html']
+    assert '已有建议' in summary['html'] and issues[0]['title'] in Path(completed['artifacts']['report.html']).read_text('utf-8')
 
 
 @pytest.mark.parametrize('length',[1601,8000])

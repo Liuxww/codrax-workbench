@@ -41,7 +41,8 @@ def test_root_durations_sum_while_frame_counts_remain_union():
     assert result['baseline_frames'] is None and result['roots'][0]['baseline_ns'] is None
     assert stats.impact_label(result)=='影响 1 帧（影响 40 ms）'
     saved.add(frame('missing',1,impact=None));result=saved.statistics(refs[:1])
-    assert result['target_frames']==2 and result['target_ns'] is None
+    assert result['target_frames']==2 and result['target_ns']==20_000_000
+    assert '部分记录时长未量化' in stats.impact_label(result)
 
 
 def test_root_duration_total_deduplicates_refs_and_marks_missing_roots():
@@ -50,7 +51,7 @@ def test_root_duration_total_deduplicates_refs_and_marks_missing_roots():
     refs=[cause['root_cause_ref'] for cause in row['conclusions']]
     result=saved.statistics(refs+refs[:1])
     assert result['target_ns']==20_000_000 and result['target_frames']==1 and result['unquantified_roots']==1
-    assert stats.impact_label(result)=='影响 1 帧（影响 20 ms，另 1 项根因时长未量化）'
+    assert stats.impact_label(result)=='影响 1 帧（已知影响 20 ms，部分记录时长未量化）'
 
 
 def test_vsync_identity_does_not_fall_back_to_internal_id():
@@ -97,9 +98,12 @@ def test_full_operation_counts_survive_batches_and_only_vsync_ids_are_rendered(t
         assert '影响 12 帧（影响 12 ms）' in text and 'Vsync ID 9007199254740993' in text
         assert 'Vsync ID 9007199254741003' in text
         assert '1 ms' in text
-        assert '滑动列表：目标 12 帧，基线 1 帧，增量 11 帧；匹配 0 帧，未匹配 0 帧' in text
+        assert '滑动列表：丢帧 12 帧，增量 11 帧；匹配 0 帧，未匹配 0 帧' in text
         assert '另有 12 帧匹配状态未提供' in text
         assert 'PRIVATE-FRAME-' not in text and root not in text
+        assert '目标影响' not in text and '基线影响' not in text and '时长口径' not in text and '证据状态' not in text
+    assert report['display_answer']['issues'][0]['title']=='函数执行'
+    assert '锁等待' not in report['display_answer']['summary']
 
 
 def test_unknown_model_root_binding_is_rejected():
@@ -154,3 +158,48 @@ def test_estimates_are_not_accumulated_as_measured_impact(field,value):
     row=frame('target',0);row['conclusions'][0][field]=value
     saved=stats.SavedStatistics();saved.add(row)
     assert saved.statistics([stats.cause_ref(row['conclusions'][0])])['target_ns'] is None
+
+
+def test_same_type_spans_all_frames_including_secondary_roots():
+    saved=stats.SavedStatistics();refs=[]
+    for i,status in enumerate(('supported',None)):
+        row=frame('frame-%d'%i,i,function='different-primary-%d'%i)
+        row['conclusions'][0]['rank']=1
+        gc=dict(root_cause_id='gc_pause',root_cause='等待GC完成',rank=2,status=status,impact_duration_ms=10.125+i)
+        row['conclusions'].append(gc);refs.append(stats.cause_ref(gc));saved.add(row)
+    expanded=saved.group_refs(refs[:1])
+    assert set(expanded)==set(refs)
+    value=saved.statistics(expanded)
+    assert value['target_frames']==2 and value['target_ns']==21_250_000
+    assert saved.group_title(refs[:1])=='等待GC完成'
+    visible=saved.display_group(refs[:1])
+    assert len(visible['roots'])==1 and visible['roots'][0]['target_frames']==2
+    assert saved.group_evidence(refs[:1])==['frame-0','frame-1']
+
+
+def test_same_frame_different_types_cannot_be_merged():
+    row=frame('frame',0,function='ProcessMarkStack')
+    gc=dict(root_cause_id='gc_execution',root_cause='依赖线程GC执行耗时',rank=2,impact_duration_ms=12)
+    row['conclusions'].append(gc);saved=stats.SavedStatistics();saved.add(row)
+    value=answer('frame');value['issues'][0]['root_cause_refs']=[stats.cause_ref(cause) for cause in row['conclusions']]
+    with pytest.raises(ValueError,match='different saved root types'):
+        llm._validate(value,{'frame':{}},10,saved)
+
+
+def test_duplicate_model_rows_for_one_type_become_one_original_named_issue():
+    row=frame('frame',0);saved=stats.SavedStatistics();saved.add(row);ref=stats.cause_ref(row['conclusions'][0])
+    first=answer('frame')['issues'][0];first.update(priority='P2',root_cause_refs=[ref])
+    second=dict(first,priority='P1')
+    grouped=llm._group_issues([first,second],saved)
+    assert len(grouped)==1 and grouped[0]['priority']=='P1'
+    assert saved.group_title(grouped[0]['root_cause_refs'])=='函数执行'
+
+
+@pytest.mark.parametrize('typed',[True,False])
+def test_different_function_loads_remain_separate(typed):
+    saved=stats.SavedStatistics();one=frame('one',0,function='measure');two=frame('two',1,function='layout')
+    if not typed:
+        one['conclusions'][0].pop('root_cause_id');two['conclusions'][0].pop('root_cause_id')
+    saved.add(one);saved.add(two)
+    with pytest.raises(ValueError,match='different saved root types'):
+        saved.group_refs([stats.cause_ref(one['conclusions'][0]),stats.cause_ref(two['conclusions'][0])])

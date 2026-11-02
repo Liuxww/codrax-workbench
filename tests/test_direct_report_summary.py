@@ -24,6 +24,20 @@ def answer(ref='frame-0'):
             evidence_refs=[ref])],other_issues='',limitations='仅已分析范围。')
 
 
+def test_non_operation_prompt_and_html_match_previous_contract():
+    import ast,subprocess
+    from jinja2 import Template
+    source=subprocess.check_output(['git','show','HEAD:src/perfsage/vnext/summary_llm.py']).decode('utf-8')
+    values={}
+    for node in ast.parse(source).body:
+        if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
+            if node.targets[0].id=='PROMPT':values['PROMPT']=ast.literal_eval(node.value)
+            if node.targets[0].id=='REPORT':values['REPORT']=ast.literal_eval(node.value.args[0])
+    assert llm.PROMPT==values['PROMPT']
+    arguments=dict(answer=answer(),evidence={'frame-0':dict(source_id='source',start_ns=0,end_ns=99)},operation=False)
+    assert llm.REPORT.render(**arguments)==Template(values['REPORT'],autoescape=True).render(**arguments)
+
+
 def packet(tmp_path,count=3,detail=100):
     rows=[dict(record_kind='header',overview=dict(version_comparison=dict(target_frame_count=count,baseline_frame_count=1)))]
     rows += [dict(record_kind='frame',observation_id='frame-%d'%i,source_id='source',start_ns=i*100,end_ns=i*100+99,
@@ -72,7 +86,14 @@ def test_operation_top10_survives_map_merge_render_and_replay(tmp_path,monkeypat
     monkeypatch.setattr(llm,'monotonic',lambda:0)
     p=packet(tmp_path,count=8,detail=6000)
     p['analysis_task']='operation_degradation_comparison'
-    monkeypatch.setattr(llm,'INPUT_BYTES',18000)
+    from perfsage.vnext.summary_statistics import cause_ref,root_group_ref
+    rows=[json.loads(line) for line in Path(p['evidence_path']).read_text('utf-8').splitlines()]
+    causes=[dict(root_cause_id='type-%d'%i,root_cause='原生根因%d'%i,impact_duration_ns=1_000_000) for i in range(10)]
+    for cause in causes:cause.update(root_cause_ref=cause_ref(cause),root_group_ref=root_group_ref(cause))
+    for row in rows[1:]:row.update(metric_kind='jank',count=1,conclusions=causes)
+    Path(p['evidence_path']).write_text(''.join(llm._json(row)+'\n' for row in rows),'utf-8')
+    p.update(input_bytes=Path(p['evidence_path']).stat().st_size,input_sha256=hashlib.sha256(Path(p['evidence_path']).read_bytes()).hexdigest())
+    monkeypatch.setattr(llm,'INPUT_BYTES',40000)
     phases=[]
     async def request(endpoint,messages,*args):
         prompt=messages[0]['content'];payload=json.loads(messages[1]['content'])
@@ -82,13 +103,15 @@ def test_operation_top10_survives_map_merge_render_and_replay(tmp_path,monkeypat
         ref=next((row['observation_id'] for row in payload['records'] if 'observation_id' in row),None)
         if ref is None:ref=payload['records'][0]['answer']['issues'][0]['evidence_refs'][0]
         value=answer(ref);issue=value['issues'][0]
-        value['issues']=[dict(issue,title='问题%d'%i) for i in range(10)]
+        value['issues']=[dict(issue,title='模型另起的名字%d'%i,root_cause_refs=[causes[i]['root_cause_ref']]) for i in range(10)]
         return value,{}
     monkeypatch.setattr(llm,'_request',request)
     report=llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='operation')
     assert len(report['answer']['issues'])==10
     assert 'facts' in phases and 'merge' in phases
     assert Path(report['html_path']).read_text('utf-8').count('<section>')==10
+    assert '模型另起的名字' not in Path(report['html_path']).read_text('utf-8')
+    assert '原生根因9' in Path(report['html_path']).read_text('utf-8')
     assert Path(report['markdown_path']).read_text('utf-8').count('## P1 ')==10
     calls=len(phases)
     llm.invoke_summary(settings(),tmp_path,p,10,lambda:False,task_name='operation')

@@ -14,21 +14,21 @@ from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
-from .summary_statistics import cause_ref,impact_label,ms
+from .summary_statistics import cause_ref,root_group_ref,impact_label,ms
 
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 
 OPERATION_REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#243247}h2{font-size:19px;margin-top:28px}h3{font-size:16px}.counts{background:#f1f5fa;padding:12px}.priority{color:#ae3c20}code{overflow-wrap:anywhere}.scope{color:#53657a}</style>
-<p class="counts">目标丢帧 {{ totals.target_frame_count | default('未提供') }}；基线 {{ totals.baseline_frame_count | default('未提供') }}；增量 {{ totals.frame_count_delta | default('未提供') }}。</p>
+<p class="counts">丢帧 {{ totals.target_frame_count | default('未提供') }} 帧；增量 {{ totals.frame_count_delta | default('未提供') }} 帧。</p>
 <p class="scope">以下为正增量TOP5操作，每个操作最多展示3个问题；操作按丢帧增量降序，组内按P1/P2/P3排序。未纳入或未生成总结不代表没有问题。</p>
 {% if comparison.count_comparison_available is defined and not comparison.count_comparison_available %}<p class="scope">仅限已分析范围，不代表完整版本对比。</p>{% endif %}
 {% for row in operations %}<section><h2>{{ row.app_name }} / {{ row.test_scene_name }} / {{ row.atom_scene_operation }}</h2>
-<p class="counts">目标 {{ row.target_count }} 帧，基线 {{ row.baseline_count }} 帧，增加 {{ row.frame_count_delta }} 帧。</p>
+<p class="counts">丢帧 {{ row.target_count }} 帧，增加 {{ row.frame_count_delta }} 帧。</p>
 {% if row.agent_analysis.status != 'succeeded' %}<p>操作总结未生成。</p>
 {% elif row.issues %}{% for issue in row.issues %}<h3><span class="priority">{{ issue.priority }}</span> {{ issue.title }}——{{ impact_label(issue.statistics | default({})) }}</h3><p><strong>问题：</strong>{{ issue.detail }}</p>
-{% for root in (issue.statistics | default({})).roots | default([]) %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：目标 {{ root.target_frames }} 帧（{{ ms(root.target_ns) }}），基线 {{ root.baseline_frames if root.baseline_frames is not none else '未观测' }} 帧（{{ ms(root.baseline_ns) }}），帧数差 {{ root.frame_delta if root.frame_delta is not none else '未量化' }}，时长差值 {{ ms(root.delta_ns) }}；口径 {{ root.caliber }}。</p>{% endfor %}
+{% for root in (issue.statistics | default({})).roots | default([]) %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}。</p>{% endfor %}
 <p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="scope">证据：{{ issue.evidence_labels | default(['真实 Vsync ID 未提供']) | join('；') }}</p>{% endfor %}
 {% else %}<p>{{ row.agent_analysis.conclusion | default('暂无可展示的问题详情。') }}</p>{% endif %}</section>
 {% else %}<p>暂无可拼接的操作总结。</p>{% endfor %}</html>''',autoescape=True)
@@ -46,7 +46,7 @@ def _operation_summary(result,cancelled):
         operations.append(dict(row,issues=issues[:3]))
     html=OPERATION_REPORT.render(totals=overview.get('version_comparison') or {},comparison=comparison,operations=operations,impact_label=impact_label,ms=ms)
     check_cancelled(cancelled)
-    summary=dict(status='succeeded',schema='version-operation-summary/3-root-duration-total',transport='operation_results',html=html,
+    summary=dict(status='succeeded',schema='version-operation-summary/4-same-type-roots',transport='operation_results',html=html,
         input_coverage='selected_operation_summaries',operation_count=len(operations),
         elapsed_ms=round((perf_counter()-started)*1000,3))
     return dict(result,overview=dict(overview,agent_version_summary=summary))
@@ -68,7 +68,7 @@ def _frame(row):
         operation=operation,comparison=page.get('baseline_match'),
         frame_metrics={key:frame[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','metrics','function_name') if key in frame},
         optimization_proposals=frame.get('optimization_proposals') or [],
-        conclusions=[{key:cause[key] for key in ('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns',
+        conclusions=[{key:cause[key] for key in ('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns','impact_duration_ms',
                       'scheduler_state','impact_admission','impact_kind','causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name','thread_name')
                       if key in cause} for cause in frame.get('analysis_results') or []],
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
@@ -86,7 +86,8 @@ def _frame(row):
     for field in ('difference_results','comparison_measurements'):
         value[field]=[{key:c[key] for key in cause_keys if key in c} for c in page.get(field) or []]
     value['difference_investigation']=page.get('difference_investigation')
-    for cause in value['conclusions']:cause['root_cause_ref']=cause_ref(cause)
+    for cause in value['conclusions']:
+        cause['root_cause_ref']=cause_ref(cause);cause['root_group_ref']=root_group_ref(cause)
     return value
 
 
