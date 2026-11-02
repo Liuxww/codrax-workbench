@@ -35,7 +35,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   function showPage(name) {
     pages.forEach(p => p.classList.toggle("active", p.id === `page-${name}`));
     tabs.forEach(t => t.classList.toggle("active", t.dataset.pageTarget === name));
-    if (history.replaceState) history.replaceState(null, "", `#${name}`);
+    // Online reports run in an opaque-origin sandbox where URL updates may
+    // throw. Navigation and control initialization must still complete.
+    try {
+      if (history.replaceState) history.replaceState(null, "", `#${name}`);
+    } catch (error) {
+      if (error.name !== 'SecurityError') throw error;
+    }
     if(name==='frame'&&frameUiReady)renderFrames();
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
