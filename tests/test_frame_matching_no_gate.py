@@ -31,8 +31,8 @@ def test_one_unrelated_candidate_still_matches(tmp_path, operations):
     assert len(document['baseline_references']) == 1
 
 
-def test_equal_scores_choose_longest_instead_of_rejecting_row(tmp_path):
-    # Both durations have the same ratio (.8) to the target; both are jank.
+def test_uncalibrated_equal_scores_do_not_prefer_longest_reference(tmp_path):
+    # Reference selection uses behavior/position; duration is not identity.
     _, _, document = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .08, ('TargetOnly',))]),
         ('baseline-short', 'baseline', [(901, 1., .064, ('BaselineOnly',))]),
@@ -40,8 +40,9 @@ def test_equal_scores_choose_longest_instead_of_rejecting_row(tmp_path):
     ], operations=True)
     row, = document['rows']
     assert row['status'] == 'baseline_jank'
-    assert row['baseline_frame_ref']['source_id'] == 'baseline-long'
-    assert row['baseline_frame_ref']['end_ns'] - row['baseline_frame_ref']['start_ns'] == 100000000
+    assert row['baseline_frame_ref']['source_id'] == 'baseline-short'
+    assert row['baseline_frame_ref']['end_ns'] - row['baseline_frame_ref']['start_ns'] == 64000000
+    assert row['correspondence_use'] == 'reference_only'
     assert document['counts']['unmatched'] == 0
 
 
@@ -68,7 +69,7 @@ def test_longest_fallback_does_not_starve_later_target(tmp_path):
     assert len({r['baseline_observation_id'] for r in document['rows']}) == 2
 
 
-def test_three_swipes_against_one_does_not_reuse_first_swipe(tmp_path):
+def test_missing_swipe_calibration_is_reference_only(tmp_path):
     swipe = ('ACTION_DOWN', 'ACTION_MOVE', 'ACTION_UP')
     _, _, document = one_pair(tmp_path, operations=True,
         target=[(1, .95, .001, swipe), (41, 1., .08, ('TargetA',)),
@@ -76,10 +77,12 @@ def test_three_swipes_against_one_does_not_reuse_first_swipe(tmp_path):
                 (3, 1.5, .001, swipe), (43, 1.55, .08, ('TargetC',))],
         baseline=[(900, .95, .001, swipe), (901, 1., .01, ('BaselineA',)),
                   (902, 1.25, .01, ('BaselineB',)), (903, 1.55, .01, ('BaselineC',))])
-    assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=2)
-    matched = [r for r in document['rows'] if r['status'] != 'unmatched']
-    assert len(matched) == 1 and matched[0]['target_frame_ref']['start_ns'] == 1000000000
-    assert all(not r['candidates'] for r in document['matching_audit']['unmatched_evidence'])
+    assert document['counts'] == dict(baseline_jank=0, baseline_normal=3, unmatched=0)
+    strict = [r for r in document['rows'] if r['matching_route'] == 'strict']
+    references = [r for r in document['rows'] if r['matching_route'] == 'fallback']
+    assert len(strict) == 1 and strict[0]['selection_tier'] == 'key_event_first_frame'
+    assert len(references) == 2
+    assert all(r['correspondence_use'] == 'reference_only' for r in references)
 
 
 def test_missing_input_capture_is_not_proof_of_failed_execution(tmp_path):

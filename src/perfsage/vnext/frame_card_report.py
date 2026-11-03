@@ -85,7 +85,8 @@ def _project_case(source,index):
         page=row.get('frame_card')
         if page:
             summary=_frame_summary(page)
-            summary['baseline_match']={'matched':bool((page.get('baseline_match') or {}).get('matched'))}
+            summary['baseline_match']={key:bool((page.get('baseline_match') or {}).get(key))
+                                       for key in ('matched','reference_only')}
             row=dict(row,frame_card=summary)
         rows.append(row)
     return meta,rows

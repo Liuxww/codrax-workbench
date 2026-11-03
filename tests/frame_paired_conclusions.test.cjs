@@ -36,6 +36,13 @@ assert(!difference.includes('frame-analysis-columns')&&!difference.includes('bas
 const observations=ctx.frameCard({...item,difference_results:[{root_cause:'observed duration delta',causal_claim:false}]},0);
 assert(observations.includes('frame-analysis-columns')&&observations.includes('baseline cause'));
 assert(!observations.includes('observed duration delta'));
+const reference=ctx.frameCard({...item,
+  baseline_match:{matched:false,reference_only:true,score:.9},
+  baseline:{...item.baseline,correspondence_use:'reference_only'},
+  difference_investigation:{status:'reference_only'}},0);
+assert(reference.includes('同操作参考'));
+assert(reference.includes('target cause')&&reference.includes('baseline cause'));
+assert(!reference.includes('已匹配')&&!reference.includes('90.0%'));
 // Legacy cards must not reintroduce the retired section or change other output.
 for(const card of [item,{...item,conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]}]){
   assert.equal(ctx.frameCard({...card,comparison_measurements:[{root_cause:'retired delta',evidence:'retired evidence'}]},0),ctx.frameCard(card,0));

@@ -855,7 +855,7 @@ void complete_frame_comparisons(ComparisonPlan& comparisons,const EvidenceSet& e
         // evidence; retaining cohort indices would count unrelated frames too.
         item.baseline_scopes.clear();
         auto& out=item.comparison;
-        if(str(*match,"selection_tier")=="longest_fallback") {
+        if(str(*match,"correspondence_use")=="reference_only"||str(*match,"selection_tier")=="longest_fallback") {
             out["status"]="reference_only";out["basis"]="unconfirmed_frame_correspondence";
             out["paired_frames"]=false;out["baseline_observation_ids"]=A{V(found->first)};
             out["causal_claim"]=false;out["trusted_metric_delta"]=false;
@@ -1149,10 +1149,10 @@ V compare_rows(const V* target,const V* baseline,const SourceSet& sources,const 
  {"comparability",O{{"status","unknown"},{"reasons",A{V("measurement_detail_unavailable")}}}},
  {"state_delta_ns",V()},{"work_differences",A{}},{"causal_claim",false}};
  if(has(match,"selection_tier"))comparison["matching"]["selection_tier"]=match.at("selection_tier");
- if(str(match,"selection_tier")=="longest_fallback") {
+ if(str(match,"correspondence_use")=="reference_only"||str(match,"selection_tier")=="longest_fallback") {
   comparison["status"]="reference_only";
   comparison["comparability"]=O{{"status","unconfirmed_frame_correspondence"},
-   {"reasons",A{V("longest_frame_fallback_is_not_confirmed_equivalence")}}};
+   {"reasons",A{V(str(match,"correspondence_use")=="reference_only"?"operation_reference_is_not_confirmed_equivalence":"longest_frame_fallback_is_not_confirmed_equivalence")}}};
   return comparison;
  }
  if(!target||!baseline)return comparison;

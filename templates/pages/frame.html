@@ -18,6 +18,11 @@
       <div class="metric-footnote">{{ "%.1f%%"|format(report_data.frame.overview.match_ratio) }}</div>
     </article>
     <article class="metric-card" data-target-frame-only>
+      <div class="metric-label">同操作参考</div>
+      <div class="metric-value">{{ report_data.frame.overview.reference_frame_count | default(0) }}</div>
+      <div class="metric-footnote">{{ "%.1f%%"|format(report_data.frame.overview.reference_ratio | default(0)) }}；不计入匹配率</div>
+    </article>
+    <article class="metric-card" data-target-frame-only>
       <div class="metric-label">未匹配</div>
       <div class="metric-value">{{ report_data.frame.overview.unmatched_frame_count }}</div>
       <div class="metric-footnote">{{ "%.1f%%"|format(report_data.frame.overview.unmatched_ratio) }}</div>
@@ -31,7 +36,7 @@
       <label><span>测试用例</span><select id="frFilterTestCase"></select></label>
       <label><span>原子操作</span><select id="frFilterAtomicOperation"></select></label>
       <label><span>根因</span><select id="frFilterRootCause"></select></label>
-      {% if layout.has_baseline | default(true) %}<label data-target-frame-only><span>基线匹配状态</span><select id="frFilterMatchStatus"><option value="">全部</option><option value="matched">已匹配</option><option value="unmatched">未匹配</option></select></label>
+      {% if layout.has_baseline | default(true) %}<label data-target-frame-only><span>基线匹配状态</span><select id="frFilterMatchStatus"><option value="">全部</option><option value="matched">已匹配</option><option value="reference">同操作参考</option><option value="unmatched">未匹配</option></select></label>
       <label data-target-frame-only><span>基线帧状态</span><select id="frFilterBaselineStatus"><option value="">全部</option><option value="jank">基线丢帧</option><option value="normal">基线未丢帧</option></select></label>{% endif %}
       <label><span>搜索</span><input id="frSearch" type="search" placeholder="Frame ID / 应用 / 用例 / 原子操作"></label>
     </div>

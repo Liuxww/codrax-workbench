@@ -4037,7 +4037,7 @@ void append_frame_differences(const SourceSet& sources,const ScopePlan& plan,con
             if(value_text(member(extra.request.identity,"observation_id"))==baseline_id&&
                value_text(member(extra.request.identity,"purpose"))=="baseline_frame_reference") {reference=&extra;break;}
         Value investigation=Object{{"schema","native-frame-difference/1"},{"status","baseline_scope_unavailable"},{"causes",Array{}}};
-        const bool reference_only=value_text(member(match,"selection_tier"))=="longest_fallback";
+        const bool reference_only=value_text(member(match,"correspondence_use"))=="reference_only"||value_text(member(match,"selection_tier"))=="longest_fallback";
         if(status=="baseline_jank")investigation["status"]="baseline_jank_not_compared";
         else if(reference_only)investigation["status"]="reference_only";
         if(status=="baseline_normal"&&!reference_only&&reference&&reference->evidence&&evidence.scopes[item.target_scope]) {

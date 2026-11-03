@@ -292,30 +292,22 @@ def test_dispatcher_gesture_and_application_swipe_share_only_the_same_ordinal(tm
         [(901, 1., NORMAL, ('BaselineA',)), (902, 1.25, NORMAL, ('BaselineB',)),
          (903, 1.55, NORMAL, ('BaselineC',))],
         target_extra=target_extra, baseline_extra=baseline_extra)
-    assert len(rows(analysis, 'baseline_normal')) == 1
-    assert len(rows(analysis, 'unmatched')) == 2
+    assert len(rows(analysis, 'baseline_normal')) == 3
+    assert rows(analysis, 'unmatched') == []
+    assert any(row.get('matching_route') == 'fallback' for row in rows(analysis, 'baseline_normal'))
 
 
-def test_input_ordinal_mismatch_rejects_an_otherwise_identical_frame_today(tmp_path):
-    """Current result, recorded as the RG8 F02 gap.
-
-    Two gestures are captured on the target before the frame, one on the
-    baseline. The anchor is the per-kind capture ordinal, so a missing input
-    shifts identity and the pair is rejected even when behavior is identical.
-    """
+def test_input_ordinal_mismatch_uses_reference_without_inventing_identity(tmp_path):
+    """Capture ordinal mismatch cannot calibrate a frame, but permits reference."""
     target_extra = click_at(.90) + click_at(.95)
     baseline_extra = click_at(.95)
     analysis = analyze(tmp_path, [(41, 1.0, JANK, ('PaintA',))],
                        [(901, 1.0, NORMAL, ('PaintA',))],
                        target_extra=target_extra, baseline_extra=baseline_extra)
-    assert rows(analysis, 'baseline_normal') == []
-    unmatched = rows(analysis, 'unmatched')
-    assert unmatched
-    assert unmatched[0]['reason'] in ('frame_matcher_no_reliable_pair',
-                                      'insufficient_identity_or_position_evidence')
-    # The capture-count difference is not published as the reason; only a
-    # generic bucket (and at most a coarse sub_reason) is. Fixing this needs an
-    # explicit input identity source, not a bigger ordinal heuristic.
+    row, = rows(analysis, 'baseline_normal')
+    assert row['matching_route'] == 'fallback'
+    assert row['correspondence_use'] == 'reference_only'
+    assert rows(analysis, 'unmatched') == []
     assert 'input_event_id' not in json.dumps(matching(analysis))
 
 
@@ -343,9 +335,11 @@ def test_two_inputs_before_one_frame_keep_only_the_last(tmp_path):
                       target_extra=click_at(.90) + click_at(.95),
                       baseline_extra=click_at(.95), run_id='doubled')
     assert rows(single, 'baseline_normal')
-    # The extra earlier gesture changes the anchor ordinal and therefore the
-    # candidate outcome; no row publishes a second input for the frame.
-    assert rows(doubled, 'baseline_normal') == []
+    # The extra gesture prevents strict calibration. Reference does not
+    # fabricate another captured input or a confirmed correspondence.
+    doubled_row, = rows(doubled, 'baseline_normal')
+    assert doubled_row['matching_route'] == 'fallback'
+    assert doubled_row['correspondence_use'] == 'reference_only'
     for row in matching(doubled).get('rows') or []:
         assert 'input_count' not in row and 'inputs' not in row
 

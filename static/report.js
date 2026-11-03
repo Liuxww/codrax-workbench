@@ -529,10 +529,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function frameCard(i,idx,side='target'){
     const singleDataset=Boolean(i?.baseline_match?.not_applicable);
-    const matched=Boolean(i?.baseline_match?.matched);
+    const matched=Boolean(i?.baseline_match?.matched||i?.baseline_match?.reference_only);
     const score=i?.baseline_match?.score;
 
-    const badge=singleDataset?"":matched
+    const referenceOnly=i?.baseline?.correspondence_use==='reference_only';
+    const badge=singleDataset?"":referenceOnly
+      ? `<span class="status-badge status-matched">同操作参考</span>`
+      : matched
       ? `<span class="status-badge status-matched">已匹配${score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 
@@ -562,7 +565,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
-            : '<p class="muted">'+(i.difference_investigation?.status==='baseline_jank_not_compared'
+            : '<p class="muted">'+(referenceOnly
+                ? '仅提供同操作参考，未确认两帧对应关系；以下分别展示两帧自身的分析结论。'
+                : i.difference_investigation?.status==='baseline_jank_not_compared'
                 ? '基线帧也丢帧，不进行两帧差异根因分析；以下分别展示两帧自身的分析结论。'
                 : i.difference_investigation?.status==='no_regression'
                 ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'
@@ -599,9 +604,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
       if(frr.value&&causeClusterKey(getFrameFirstConclusion(i))!==causeClusterKey(frr.value))return false;
       if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
-      if(frm?.value==="unmatched"&&(i.baseline_match?.matched||i.baseline_match?.not_applicable))return false;
+      if(frm?.value==="reference"&&!i.baseline_match?.reference_only)return false;
+      if(frm?.value==="unmatched"&&(i.baseline_match?.matched||i.baseline_match?.reference_only||i.baseline_match?.not_applicable))return false;
       if(frb?.value){
-        if(!i.baseline_match?.matched || !i.baseline) return false;
+        if(!(i.baseline_match?.matched||i.baseline_match?.reference_only) || !i.baseline) return false;
         if(i.baseline.frame_status !== frb.value) return false;
       }
       return true;

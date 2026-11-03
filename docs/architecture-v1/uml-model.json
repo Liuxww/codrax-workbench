@@ -723,7 +723,7 @@
         "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
         "candidate scope: application + case + execution + operation; source is provenance",
         "plan_frame_matches(compact frame directory, frozen marker counts/batches): References",
-        "frame matching /5-no-gate: exact-operation candidates have no identity/anchor confidence gate; maximum feasible ordered one-to-one coverage, preserve paired key-event tiers then per-target score, duration on ties; all weak scores use longest baseline fallback; observed interaction type/ordinal bounds incomplete executions",
+        "frame matching routing /7: existing key-event positions or bracketed semantic boundaries freeze strict route before assignment; uncalibrated rows use same-operation reference_only from existing demand features, never consume strict capacity; cross-execution references preserve original identities and use one already-admitted source; no extraction expansion; report reference coverage separately",
         "OH shared marker parser: JsUIAbility lifecycle -> existing phases; application DispatchTouchEvent DOWN/MOVE/UP/CANCEL -> per-thread/pointer interaction anchors; provider precedence unchanged",
         "cleanup observed-operation matching: target TID -> exact baseline thread name/type; event first > vicinity 1s > trusted > longest; ordered one-to-one",
         "trace_frame_jank_features(selected source/TID): bilateral count x period including subthreshold; actual bounds and independent anomaly population preserved",

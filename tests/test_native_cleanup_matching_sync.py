@@ -111,7 +111,8 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
     result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=9'))],
         [frame(901,1.5,.005,('BusinessPaint',f'jank_event_sync: jank_frames={baseline_count}'))],
         mode='jank_event_sync',windowed=windowed,period_ms=period_ms,
-        baseline_calls=[(100,'BeforeDoFrameWork',1.48,1.49),
+        target_calls=[(100,'ActivityResume',.9,.901)],
+        baseline_calls=[(100,'ActivityResume',.9,.901),(100,'BeforeDoFrameWork',1.48,1.49),
                         (100,'AcrossWindowStart',1.505-baseline_count*period_ms/1000-.001,
                          1.505-baseline_count*period_ms/1000+.001),
                         (100,'OutsideSeverityWindow',1.2,1.3),
@@ -231,12 +232,12 @@ def test_wrong_thread_is_not_used_and_its_own_anomaly_remains(tmp_path):
     assert scope['candidate_frames']<scope['directory_frames']
 
 
-def test_longest_fallback_is_low_confidence_reference_only(tmp_path):
+def test_uncalibrated_reference_uses_position_not_longest(tmp_path):
     result=execute(tmp_path,[frame(41,1.5,.15,('TargetOnly',))],
         [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,1.8,.2,('UnrelatedLong',))])
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==902
-    assert row['selection_tier']=='longest_fallback' and row['quality']=='low'
+    assert reference['frame_identity']==901
+    assert row['selection_tier']=='operation_reference' and row['quality']=='low'
     assert reference['correspondence_use']=='reference_only'
 
 
@@ -245,8 +246,9 @@ def test_harmony_does_not_use_aosp_jank_count_for_duration(tmp_path):
         [frame(901,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=99'),platform='harmony'),
          frame(902,1.8,.2,('BusinessPaint','jank_event_sync: jank_frames=1'),platform='harmony')])
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==902
+    assert reference['frame_identity']==901
     assert row['frame_duration_features']['baseline']['duration_source']=='actual_frame'
+    assert row['frame_duration_features']['baseline']['matching_duration_ns']==10000000
 
 
 def test_different_operation_does_not_receive_fallback(tmp_path):
@@ -276,9 +278,11 @@ def test_missing_platform_or_unambiguous_thread_stays_unmatched(tmp_path,baselin
     assert row['sub_reason']=='baseline_thread_or_frame_type_unavailable_or_ambiguous'
 
 
-def test_batch_does_not_reuse_insufficient_baseline(tmp_path):
+def test_uncalibrated_batch_reuses_reference_without_duplicate_observation(tmp_path):
     result=execute(tmp_path,[frame(41,1.3,.15),frame(42,1.6,.15)], [frame(901,1.5,.2)])
     matching=result['analysis']['comparison_contract']['frame_matching']
     matched=[row for row in matching['rows'] if row['status']!='unmatched']
-    assert len(matching['rows'])==2 and len(matched)==1
+    assert len(matching['rows'])==2 and len(matched)==2
+    assert all(row['matching_route']=='fallback' for row in matched)
+    assert len(matching['baseline_references'])==1
     assert len({row['baseline_observation_id'] for row in matched})==1

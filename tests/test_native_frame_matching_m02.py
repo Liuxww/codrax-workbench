@@ -413,17 +413,15 @@ def test_far_repeated_marker_is_not_an_admitted_near_candidate(tmp_path):
     assert row['equivalent_baseline_frame_keys'] == []
 
 
-def test_ordered_shortage_is_distinct_from_missing_evidence(tmp_path):
+def test_uncalibrated_multi_source_rows_share_one_reference(tmp_path):
     _, _, document = run_raw(tmp_path, [
         ('target-a', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         ('target-b', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         ('baseline', 'baseline', [(901, 1., .01, ('BusinessPaint',))])], operations=True)
-    assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
+    assert document['counts'] == dict(baseline_jank=0, baseline_normal=2, unmatched=0)
     assert len(document['baseline_references']) == 1
-    detail, = document['matching_audit']['unmatched_evidence']
-    assert detail['reason'] == 'order_or_candidate_ambiguity'
-    assert detail['candidate_count'] == 1 and detail['candidates'][0]['admitted'] is True
-    assert detail['candidates'][0]['sub_reason'] == 'candidate_admitted'
+    assert all(row['matching_route'] == 'fallback' for row in document['rows'])
+    assert document['matching_audit']['unmatched_evidence'] == []
 
 
 def test_numeric_suffixes_do_not_fabricate_distinct_anchor_templates(tmp_path):
@@ -441,7 +439,7 @@ def test_ubiquitous_marker_without_distinctive_control_uses_fallback(tmp_path):
         operations=True)
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=0)
     row, = document['rows']
-    assert row['match_basis'] == 'longest_baseline_fallback'
+    assert row['match_basis'] == 'same_operation_reference'
     assert document['matching_audit']['unmatched_evidence'] == []
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 7
     assert len(document['matching_audit']['population']['sources']) == 8

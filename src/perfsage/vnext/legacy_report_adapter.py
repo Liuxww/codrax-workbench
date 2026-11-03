@@ -1211,6 +1211,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                if match_status == 'baseline_normal' else
                                                'jank' if _number(baseline.get('count')) > 0 else 'normal'),
                                  match_reason=short_reason,
+                                 matching_route=comparison.get('frame_matching_route'),
+                                 correspondence_use=comparison.get('frame_correspondence_use'),
+                                 reference_scope=comparison.get('frame_reference_scope'),
                                  trace_url=_trace_url(baseline),
                                  metrics=[dict(name=name, value=value/1e6, unit=' ms')
                                           for name, value in baseline_states.items()],
@@ -1254,7 +1257,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            **({'oh_frame_diagnosis':finding['oh_frame_diagnosis']}
                               if isinstance(finding.get('oh_frame_diagnosis'),dict) else {}),
                            interval_label=interval.get('interval_label') if interval else None,
-                           baseline_match=(dict(matched=bool(baseline),
+                           baseline_match=(dict(matched=bool(baseline) and comparison.get('frame_correspondence_use')!='reference_only',
+                                                reference_only=bool(baseline) and comparison.get('frame_correspondence_use')=='reference_only',
                                                 reason=short_reason if baseline else
                                                 ('基线 Trace 采集未覆盖该时段'
                                                  if unmatched_frame_reasons.get(finding['observation_id']) == 'baseline_capture_not_covered'
@@ -1414,10 +1418,13 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
     delta = totals.target - totals.baseline if has_baseline else None
     compact=frames.iter_summaries if hasattr(frames,'iter_summaries') else lambda:iter(frames)
     matched = sum(bool(row['baseline_match'].get('matched')) for row in compact()) if has_baseline else 0
-    unmatched = sum(not row['baseline_match'].get('matched') for row in compact()) if has_baseline else 0
+    referenced = sum(bool(row['baseline_match'].get('reference_only')) for row in compact()) if has_baseline else 0
+    unmatched = sum(not row['baseline_match'].get('matched') and not row['baseline_match'].get('reference_only') for row in compact()) if has_baseline else 0
     frame_overview = dict(
         comparison_enabled=has_baseline, target_frame_count=len(frames),
         matched_frame_count=matched, unmatched_frame_count=unmatched,
+        reference_frame_count=referenced,
+        reference_ratio=round(referenced / max(1, len(frames)) * 100, 1) if has_baseline else 0,
         match_ratio=round(matched / max(1, len(frames)) * 100, 1) if has_baseline else 0,
         unmatched_ratio=round(unmatched / max(1, len(frames)) * 100, 1) if has_baseline else 0)
     if (result.get('jank_detection') or {}).get('mode')=='jank_event_sync':

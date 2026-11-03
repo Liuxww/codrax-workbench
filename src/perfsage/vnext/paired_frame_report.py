@@ -37,7 +37,10 @@ def frame_comparison(comparison):
             raise ValueError('conflicting native frame correspondence identity')
         view.update(baseline_observation_id=identity,frame_match_status=match['status'],
             frame_match_score=match.get('score'),frame_match_reasons=match.get('reasons') or [],
-            frame_match_reason_summary=match.get('reason_summary'))
+            frame_match_reason_summary=match.get('reason_summary'),
+            frame_matching_route=match.get('matching_route'),
+            frame_correspondence_use=match.get('correspondence_use'),
+            frame_reference_scope=match.get('reference_scope'))
     return view
 
 
