@@ -7,6 +7,41 @@ from release_probe import probe_owned_tools,tool_request
 from test_workbench_app import service
 
 
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
+def test_acceptance_trace_has_native_frame_windows(tmp_path,windowed,format):
+    import base64
+    import hashlib
+    from release_probe import ACCEPTANCE_TRACE
+    from release_probe_service import baseline_trace
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    from test_native_parallel_1_sources_scopes import _config,_source
+    sources=[]
+    for side,raw in [('target',ACCEPTANCE_TRACE),('baseline',baseline_trace(ACCEPTANCE_TRACE))]:
+        if format=='openharmony_sys':
+            fixture=json.loads((Path(__file__).resolve().parents[1]/'deploy/workbench-linux/acceptance-sys.json').read_text('utf-8'))
+            item=fixture['traces'][side];raw=base64.b64decode(item['base64'],validate=True)
+            assert hashlib.sha256(raw).hexdigest()==item['sha256']
+        path=tmp_path/(side+('.sys' if format=='openharmony_sys' else '.ftrace'));path.write_bytes(raw)
+        sources.append(_source(side,path,side=side,format=format,sha256=hashlib.sha256(raw).hexdigest(),
+            test_case_name='acceptance',test_case_execution_id='A'))
+    config=_config('frame_duration')
+    request=_request(dict(run_id='probe-frame-window',config=config,sources=sources,metrics=[],local_scopes=[]),
+        'probe-frame-window','probe-frame-window',native_unit.implementation_identity(),output_profile='report')
+    request.update(final_frame_results=True,frame_cards_only=True,
+        input_assets=[dict(s,cache_directory=str(tmp_path/(s['source_id']+'-facts'))) for s in sources])
+    if windowed:request['frame_fact_window_ms']=500
+    analysis=native_unit.execute(request)['analysis']
+    rows=[row for row in analysis['findings'] if row['side']=='target' and row['metric_kind']=='jank']
+    assert len(rows)==1
+    from perfsage.vnext.legacy_report_adapter import adapt
+    card=adapt(analysis)['frame']['items'][0]
+    assert card['target']['frame_duration_ms']==90.0
+    assert card['baseline_match']['matched'] and card['baseline']['frame_duration_ms']==60.0
+    assert card['target']['analysis_results'][0]['status']=='supported'
+
+
 def test_comparison_probe_uses_public_intake_case_identity(tmp_path):
     from release_probe import ACCEPTANCE_TRACE
     from release_probe_service import ServiceProbe,baseline_trace

@@ -98,14 +98,19 @@ def verify_trace_result(analysis,targets,baselines):
     rows=analysis['findings']
     assert all(row['frame_result_complete'] for row in rows)
     assert len(rows)==targets
-    assert all(row['side']=='target' and row['frame_card']['target']['frame_duration_ms']==90.0 for row in rows)
+    assert all(row['side']=='target' and row['frame_card']['target']['frame_duration_ms']==90.0 for row in rows), dict(
+        step='target_frame_duration',expected_ms=90.0,observed=[dict(side=row['side'],
+            duration_ms=row['frame_card']['target'].get('frame_duration_ms'),
+            window_status=row['frame_card']['target'].get('frame_window_status')) for row in rows])
     counts=analysis['overview']['version_comparison']
     assert counts['target_frame_count']==targets and counts['baseline_frame_count']==baselines
     for row in rows:
         card=row['frame_card'];results=card['target']['analysis_results']
         assert results and results[0]['status']=='supported' and results[0]['evidence']
         if row['side']=='target' and baselines:
-            assert card['baseline_match']['matched'] and card['baseline']['frame_duration_ms']==60.0
+            assert card['baseline_match']['matched'] and card['baseline']['frame_duration_ms']==60.0, dict(
+                step='baseline_frame_duration',expected_ms=60.0,matched=card['baseline_match']['matched'],
+                duration_ms=card['baseline']['frame_duration_ms'])
 
 
 def startup_discovery_trace():

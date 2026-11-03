@@ -39,6 +39,10 @@ def run_check(report,scratch,name,action):
 
 ACCEPTANCE_TRACE=(
     'other-20 ( 20) [000] .... 0.990000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=42\n'
+    # A complete predecessor supplies the final frame-window fallback. Its end
+    # coincides with the tested frame start, preserving the 90/60 ms contract.
+    'com.example.app-42 ( 42) [000] .... 0.999000: print: B|42|Choreographer#doFrame 0\n'
+    'com.example.app-42 ( 42) [000] .... 1.000000: print: E|42|\n'
     'com.example.app-42 ( 42) [000] .... 1.000000: print: B|42|Choreographer#doFrame 1\n'
     'com.example.app-42 ( 42) [000] .... 1.001000: print: B|42|measure\n'
     'com.example.app-42 ( 42) [000] .... 1.080000: print: E|42|\n'
