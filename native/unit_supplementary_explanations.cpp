@@ -3583,12 +3583,91 @@ A investigated_causes(const V &finding, const V &policy,
   });
   return out;
 }
+// Use the ranking of the intersecting wait segment, never the frame-wide ranking.
+std::vector<Span> gc_wait_dependency_intervals(const V& wait,I worker,const V& finding) {
+  const I tid=integer(wait,"thread_id",-1);
+  const V* owner=integer(finding,"thread_id",-2)==tid?&finding:nullptr;
+  for(const auto& component:rows(f(finding,"frame_components")))
+    if(integer(component,"thread_id",-2)==tid)owner=&f(component,"finding");
+  if(!owner)return {};
+  const auto waits=intervals(f(f(wait,"investigation_detail"),"intervals"));
+  std::vector<Span> result;
+  for(const auto& segment:rows(f(f(facts(*owner),"sleep_investigation"),"segments"))) {
+    const auto& ranking=rows(f(segment,"blocker_ranking"));
+    if(std::none_of(ranking.begin(),ranking.end(),[&](const V& row){
+      return integer(row,"thread_id",-2)==worker;
+    }))continue;
+    auto matched=intersect(waits,{{integer(segment,"start_ns"),integer(segment,"end_ns")}});
+    result.insert(result.end(),matched.begin(),matched.end());
+  }
+  return unite(std::move(result));
+}
+void merge_gc_wait_workers(V& causes,const V& finding,const ControlView& control) {
+  const auto& rows_in=rows(causes);
+  if(std::none_of(rows_in.begin(),rows_in.end(),[](const V& row){
+    return text(row,"root_cause_id")=="gc_execution";
+  }))return;
+  A input=rows_in;std::vector<bool> absorbed(input.size(),false);
+  for(std::size_t i=0;i<input.size();++i) {
+    operation_analysis::check_cancelled(control);
+    const auto& worker=input[i];
+    const auto& parent=f(worker,"investigation_parent");
+    const I tid=integer(worker,"thread_id",-1);
+    if(text(worker,"root_cause_id")!="gc_execution"||
+       text(worker,"root_cause_scope")!="blocking_dependency"||tid<=0||
+       text(parent,"family")!="wakeup_dependency"||integer(parent,"worker_tid",-2)!=tid)
+      continue;
+    std::size_t owner=input.size();bool ambiguous=false;
+    for(std::size_t j=0;j<input.size();++j) {
+      operation_analysis::check_cancelled(control);
+      const auto& wait=input[j];
+      bool completion=text(wait,"root_cause_id")=="gc_completion_wait"||
+          text(wait,"original_root_cause_id")=="gc_completion_wait";
+      for(const auto& original:rows(f(wait,"original_root_cause_ids")))
+        completion=completion||original.text()=="gc_completion_wait";
+      if(!completion||text(wait,"root_cause_scope")!="frame_thread")continue;
+      const auto linked=gc_wait_dependency_intervals(wait,tid,finding);
+      if(intersect(linked,intervals(f(f(worker,"investigation_detail"),"intervals"))).empty())continue;
+      // One output item may contain several GC events. Absorb only when every
+      // original source call is linked; segmented markers retain source_call_id.
+      std::map<std::string,bool> calls;
+      for(const auto& marker:rows(f(worker,"trace_markers"))) {
+        const auto key=f(marker,"source_call_id").null()?marker.json():f(marker,"source_call_id").json();
+        const bool matches=integer(marker,"thread_id",-2)==tid&&
+          !intersect(linked,{{integer(marker,"start_ns"),integer(marker,"end_ns")}}).empty();
+        calls[key]=calls[key]||matches;
+      }
+      if(calls.empty()||std::any_of(calls.begin(),calls.end(),[](const auto& call){return !call.second;}))continue;
+      if(owner!=input.size()){ambiguous=true;break;}
+      owner=j;
+    }
+    if(owner==input.size()||ambiguous)continue;
+    auto& wait=input[owner];
+    A workers=rows(f(f(wait,"investigation_detail"),"gc_workers"));
+    const auto count=workers.size();append_unique(workers,worker);
+    wait["investigation_detail"]["gc_workers"]=std::move(workers);
+    A markers=rows(f(wait,"trace_markers"));
+    for(const auto& marker:rows(f(worker,"trace_markers")))append_unique(markers,marker);
+    wait["trace_markers"]=std::move(markers);
+    if(rows(f(f(wait,"investigation_detail"),"gc_workers")).size()!=count)
+      wait["evidence"]=text(wait,"evidence")+"；依赖线程 TID "+std::to_string(tid)+
+          " 执行GC，Running "+fixed(impact_ms(worker))+" ms";
+    // Keep the original wait identity, intervals and impact; Running is evidence
+    // for this wait, not another additive delay or another top-level root.
+    absorbed[i]=true;
+  }
+  A retained;
+  for(std::size_t i=0;i<input.size();++i)
+    if(!absorbed[i])retained.push_back(std::move(input[i]));
+  causes=std::move(retained);
+}
 } // namespace
 void project_blocking_evidence(Value& causes,Value& finding,const ControlView& control) {
   for(auto& cause:causes.items()) {
     operation_analysis::check_cancelled(control);
     blocking_evidence(cause,finding);
   }
+  merge_gc_wait_workers(causes,finding,control);
   // Dependency frequency sources explain the existing wait, not a second root.
   A sources, retained;
   for(auto cause:causes.items()) {

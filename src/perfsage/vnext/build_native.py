@@ -185,7 +185,7 @@ def main(argv=None):
             names=('native_value_array_ownership','native_execution_progress_smoke','native_oh_frame_diagnosis','native_source_residency','native_resource_measurement_index','native_cpu_frequency_domains','native_analysis_unit_query_smoke','native_analysis_unit_population_smoke',
                    'native_main_source_adaptation','native_parallel_2_investigation',
                    'native_parallel_3_continuation','native_parallel_4_population_history',
-                   'native_requested_profile_smoke','native_dirty_layout_running','native_grouping_oracle_smoke',
+                   'native_requested_profile_smoke','native_dirty_layout_running','native_gc_wait_workers','native_grouping_oracle_smoke',
                    'native_content_paths','native_record_merge','native_receipt_io','native_global_finding_rows','native_analysis_dependencies_smoke','native_optimization_advisor',
                    'native_list_solution_rs2','native_io_solution_rs2_index','native_render_ui_rt_r12',
                    'native_frame_experience','native_window_pre_frame','native_checkpoint_subtrees','native_frame_difference','native_stream_capacity_limits','native_function_load_identity','native_harmony_startup_phases')

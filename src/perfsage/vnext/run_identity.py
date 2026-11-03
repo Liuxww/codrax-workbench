@@ -35,6 +35,7 @@ def _analysis_fingerprint(manifest,backend):
             completed_batch_reports='frame-card-checkpoint/1',
             frame_card_projection='native-final-frame-card/1',
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
+            gc_wait_explanations='scoped-worker-evidence/1',
             oh_radar_association='recorded-receive-ancestor/2',
             oh_frame_events='arkui-touch-ability/1',
             frame_population='application-only-no-independent-rs/1',
