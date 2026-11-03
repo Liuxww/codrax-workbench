@@ -26,6 +26,8 @@ def request(tmp_path,paired,baseline_duration=20_000_000):
                            (stamp+50_000,'print',1,dict(buf='E'))])
         events.extend([(800_000_000,'sched_switch',1,sw(1,1)),
             (810_000_000,'cpu_frequency',1,dict(state=1000000,cpu_id=0)),
+            (999_000_000,'print',1,dict(buf='B|1|Choreographer#doFrame 41')),
+            (1_000_000_000,'print',1,dict(buf='E')),
             (1_000_000_000,'print',1,dict(buf='B|1|Choreographer#doFrame 42')),
             (1_001_000_000,'print',1,dict(buf='B|1|Work')),
             (1_000_000_000+duration-1_000_000,'print',1,dict(buf='E')),

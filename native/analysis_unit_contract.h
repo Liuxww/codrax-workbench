@@ -126,8 +126,15 @@ struct FrameDirectoryRow {
     I detection_state=-1; // -1 unmeasured/unknown, 0 normal, 1 observed anomaly.
     std::uint8_t frame_platform=0; // Actual directory row: 0 unknown, 1 AOSP, 2 Harmony.
 };
+enum class AospFrameWindowBasis : std::uint8_t {jank_counter,on_vsync,previous_do_frame_end};
+struct AospFrameWindow {
+    I start_ns=-1,jank_frames=-1;
+    AospFrameWindowBasis basis=AospFrameWindowBasis::previous_do_frame_end;
+};
 struct FrameDirectory {
     std::vector<FrameDirectoryRow> rows; // All required frames, not just problem operations.
+    // Raw directory bounds stay unchanged; sparse exact AOSP callback links.
+    std::map<std::size_t,AospFrameWindow> aosp_windows;
     std::vector<std::string> applications;
     Value diagnostics=Value::object();
 };

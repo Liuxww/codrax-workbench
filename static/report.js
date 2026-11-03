@@ -213,7 +213,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="version-panel-content">
         <div class="kv-grid">
           ${kv("帧 ID",frameIdentityLabel(data))}
-          ${kv(data?.duration_label||"帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
+          ${kv(data?.duration_label||"帧时长",data?.frame_window_status==='unavailable'?"无法确定":data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
           ${Number.isFinite(data?.pipeline_selection?.duration_ns)?kv("同帧有效时长",displayNumber(data.pipeline_selection.duration_ns/1e6)+" ms"):''}
         </div>
 

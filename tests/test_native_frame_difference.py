@@ -12,6 +12,10 @@ def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), 
             'com.example.app' if tid == 100 else 'Worker', tid, t, text)))
     event(.9, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> '
           'next_comm=com.example.app next_pid=100 next_prio=120')
+    # Supply a real predecessor boundary so this suite isolates difference
+    # rules; the analysis window is still exactly [1., 1.+duration).
+    event(.999, 'print: B|100|Choreographer#doFrame 40')
+    event(1., 'print: E')
     event(1., 'print: B|100|Choreographer#doFrame 41')
     event(1.0001, 'print: B|100|SharedBusiness')
     event(1.00015, 'print: E')

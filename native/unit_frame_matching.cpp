@@ -25,31 +25,45 @@ using Token=std::pair<std::string,std::string>;
 using Vector=std::map<std::string,double>;
 using Weights=std::map<Token,double>;
 using Components=std::map<std::string,double>;
-// The directory frame remains the correspondence identity. Only an anomalous
-// reference with a recorded AOSP counter uses the severity window for evidence.
+// The directory frame remains the correspondence identity. A matched
+// reference with a recorded AOSP counter uses the severity window for evidence,
+// including valid counts that do not exceed the anomaly threshold.
 void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
-    if(str(request.identity,"match_status")!="baseline_jank"||
+    const auto status=str(request.identity,"match_status");
+    if((status!="baseline_jank"&&status!="baseline_normal")||
        str(frame,"_frame_platform")!="aosp")return;
-    const auto duration=int_at(frame,"_matching_duration_ns");
-    if(!duration)return;
-    const auto end=*int_at(frame,"_vnext_end_ns");
-    if(*duration<=0||end<std::numeric_limits<I>::min()+*duration)
-        throw std::runtime_error("matched baseline jank window outside int64 range");
-    const auto start=end-*duration;
     auto& scope=request.identity["scope"];
+    // This scope was seeded from the target's operation metadata. Its frame
+    // evidence bounds and markers must come from the baseline itself.
+    for(const auto* field:{"analysis_window_basis","on_vsync_start_ns","do_frame_start_ns",
+            "do_frame_end_ns","severity_window_ns","declared_jank_frames","jank_frame_period_ms",
+            "marker_start_ns","marker_end_ns","frame_association","appid","frame_window_status",
+            "frame_window_reason","previous_do_frame_end_ns"})
+        std::get<O>(scope.data).erase(field);
+    const auto duration=int_at(frame,"_matching_duration_ns");
+    const auto start=int_at(frame,"_frame_window_start_ns");
+    const auto end=*int_at(frame,"_vnext_end_ns");
     scope["do_frame_start_ns"]=frame.at("_vnext_start_ns");
     scope["do_frame_end_ns"]=end;
-    scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
-    scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
-    for(const auto* field:{"marker_start_ns","marker_end_ns","frame_association"})
-        scope[field]=frame.at("_matching_jank_marker").at(field);
-    // appid was inherited from the target; no baseline value is projected.
-    std::get<O>(scope.data).erase("appid");
-    scope["analysis_window_basis"]="severity_fixed_periods_ending_at_do_frame_end";
-    scope["severity_window_ns"]=*duration;
-    request.identity["analysis_window_basis"]="severity_fixed_periods_ending_at_do_frame_end";
-    request.identity["start_ns"]=start;request.identity["end_ns"]=end;
-    request.ranges={{request.tid,start,end}};
+    scope["frame_window_status"]=start?"available":"unavailable";
+    if(!start) {
+        scope["analysis_window_basis"]="unavailable";
+        scope["frame_window_reason"]="counter_callback_and_previous_frame_unavailable";
+        request.identity["frame_window_status"]="unavailable";
+        return;
+    }
+    const auto basis=str(frame,"_frame_window_basis");
+    if(basis=="severity_fixed_periods_ending_at_do_frame_end") {
+        scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
+        scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
+        for(const auto* field:{"marker_start_ns","marker_end_ns","frame_association"})
+            scope[field]=frame.at("_matching_jank_marker").at(field);
+        scope["severity_window_ns"]=*duration;
+    } else scope[basis=="on_vsync_to_do_frame_end"?"on_vsync_start_ns":"previous_do_frame_end_ns"]=*start;
+    scope["analysis_window_basis"]=basis;
+    request.identity["analysis_window_basis"]=basis;
+    request.identity["start_ns"]=*start;request.identity["end_ns"]=end;
+    request.ranges={{request.tid,*start,end}};
 }
 const std::map<std::string,double> priors{{"main",.2},{"render",.3},{"main_context",.15},
     {"render_context",.1},{"sequence",.15},{"event_sequence",.15},{"position",.2},
@@ -461,7 +475,8 @@ static V match_frame_population_impl(const V& target,const V& baseline,const V& 
     for(std::size_t j=0;j<b.size();++j) {
         const auto start=int_at(b[j].frame,"_vnext_start_ns"),end=int_at(b[j].frame,"_vnext_end_ns");
         const auto matching_duration=int_at(b[j].frame,"_matching_duration_ns");
-        durations[j]=matching_duration&&*matching_duration>=0?*matching_duration:
+        durations[j]=str(b[j].frame,"_frame_window_basis")=="unavailable"?I(-1):
+            matching_duration&&*matching_duration>=0?*matching_duration:
             start&&end&&*end>=*start?*end-*start:I(std::max(0.,value(b[j].frame,"function_cost"))*1000000.);
         if(const auto* interaction=get(b[j].frame,"_interaction_v2"))
             baseline_interactions.insert(interaction_key(*interaction));
@@ -635,6 +650,17 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     std::vector<V> result;if(!plan.frames)return result;result.reserve(plan.frames->rows.size());std::map<std::pair<std::size_t,std::int64_t>,std::vector<V*>> threads;
     std::map<std::tuple<std::size_t,std::int64_t,std::string>,std::size_t> names;
     for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start==frame.start_ns&&call.end==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,frame.tid,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});}
+    for(std::size_t i=0;i<result.size();++i)if(plan.frames->rows[i].frame_platform==1) {
+        auto& frame=result[i];const auto window=plan.frames->aosp_windows.find(i);
+        frame["_frame_window_basis"]="unavailable";
+        frame["function_cost"]=0.; // No observed duration: neutral numeric input, never raw doFrame cost.
+        if(window==plan.frames->aosp_windows.end())continue;
+        frame["_frame_window_start_ns"]=window->second.start_ns;
+        frame["_frame_window_basis"]=aosp_frame_window_basis(window->second.basis);
+        const auto duration=*int_at(frame,"_vnext_end_ns")-window->second.start_ns;
+        frame["_matching_duration_ns"]=duration;
+        frame["function_cost"]=double(duration)/1000000.;
+    }
     for(std::size_t i=0;i<result.size();++i){const auto& frame=plan.frames->rows[i];auto& f=result[i];const auto name=str(f,"function_name");if(names.at({frame.source_index,frame.tid,name})>1)f["function_name"]=name+" @"+std::to_string(frame.tid)+":"+std::to_string(frame.start_ns);if((plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i))))threads[{frame.source_index,frame.tid}].push_back(&f);}
     for(auto& group:threads){check_cancelled(control);const auto& source=sources.acquire(group.first.first);if(!source.store)continue;enrich(group.second,index_thread(*source.store,group.first.second));A templates;std::set<std::string> entries;for(const auto* f:group.second)entries.insert(str(*f,"_frame_entry_template"));for(const auto& n:entries)templates.emplace_back(n);for(auto* f:group.second)(*f)["_frame_entry_templates"]=templates;}
     static const std::regex draw("(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\\s+([0-9]+)\\b",std::regex::icase);
@@ -971,8 +997,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(cleanup_policy) {
                 const auto feature=[](const V& frame) {
                     const auto actual=*int_at(frame,"_vnext_end_ns")-*int_at(frame,"_vnext_start_ns");
-                    return O{{"actual_duration_ns",actual},{"matching_duration_ns",int_at(frame,"_matching_duration_ns").value_or(actual)},
-                        {"duration_source",has(frame,"_matching_duration_ns")?"jank_frames":"actual_frame"},
+                    const auto basis=str(frame,"_frame_window_basis");
+                    const auto duration=int_at(frame,"_matching_duration_ns");
+                    return O{{"actual_duration_ns",actual},{"matching_duration_ns",basis=="unavailable"?V():duration?V(*duration):V(actual)},
+                        {"duration_source",basis=="unavailable"?"unavailable":basis=="severity_fixed_periods_ending_at_do_frame_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
                         {"jank_frames",copy(get(frame,"_matching_jank_frames"))},
                         {"detection_state_origin",has(frame,"_matching_state_origin")?frame.at("_matching_state_origin"):V("catalogue")}};
                 };

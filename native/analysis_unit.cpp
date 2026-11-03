@@ -182,7 +182,8 @@ std::vector<ScopeRequest> materialize_requests(const std::vector<ScopeRequest>& 
         // Unavailable is also a completed query attempt. Repeating the same
         // immutable request cannot repair missing facts or replenish a budget.
         if(!requested.insert(key_for(request)).second)continue;
-        auto result=queries.query(request);check(control);
+        auto result=request.identity.at("scope").at("frame_window_status").text()=="unavailable"?
+            std::shared_ptr<const ScopeEvidence>{}:queries.query(request);check(control);
         evidence.additional.push_back({request,std::move(result)});added.push_back(request);}
     return added;
 }
@@ -595,11 +596,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             const auto& scope=plan.scopes[index];
             // Each side's own anomalies require investigation independently
             // of correspondence. Matched normal baselines are added below.
-            if(scope.end_ns>scope.start_ns)
+            if(scope.observation.at("frame_window_status").text()!="unavailable"&&scope.end_ns>scope.start_ns)
                 windows[scope.source_index].emplace_back(std::max(I(0),scope.start_ns-margin),
                     scope.end_ns>(std::numeric_limits<I>::max)()-margin?(std::numeric_limits<I>::max)():scope.end_ns+margin);
         }
-        for(const auto& request:catalogue_requests)for(const auto& range:request.ranges)if(range.end_ns>range.start_ns)
+        for(const auto& request:catalogue_requests)for(const auto& range:request.ranges)if(
+                request.identity.at("scope").at("frame_window_status").text()!="unavailable"&&range.end_ns>range.start_ns)
             windows[request.source_index].emplace_back(std::max(I(0),range.start_ns-margin),
                 range.end_ns>(std::numeric_limits<I>::max)()-margin?(std::numeric_limits<I>::max)():range.end_ns+margin);
         load_policy=config;load_policy["_frame_fact_ranges"]=Object{};

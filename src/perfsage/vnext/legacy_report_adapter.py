@@ -998,7 +998,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         io_other_files = _io_other_files(hypothesis)
         other_functions = _other_running_functions(hypothesis)
         result = finding.get('result') or {}
-        target_states = result.get('frame_display_states_ns', result.get('states_ns', {}))
+        target_states = result.get('frame_display_states_ns', result.get('states_ns', {})) or {}
         target = dict(vsync_id=_frame_vsync(finding),
                       function_name=finding.get('top_function') or (
             'thread '+str(finding.get('thread_id') or 'unknown')),
@@ -1013,6 +1013,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    rank=1, evidence=cause_detail,
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
+        if (finding.get('scope') or {}).get('frame_window_status')=='unavailable':
+            target['frame_duration_ms']=None
+            target['frame_window_status']='unavailable'
         if (finding.get('scope') or {}).get('platform'):
             target['platform']=(finding.get('scope') or {})['platform']
         target['frame_display_name']=_frame_display_name(finding)
@@ -1171,7 +1174,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}
-            baseline_states = baseline_result.get('frame_display_states_ns', baseline_result.get('states_ns', {}))
+            baseline_states = baseline_result.get('frame_display_states_ns', baseline_result.get('states_ns', {})) or {}
             match_status = comparison.get('frame_match_status')
             match_reasons = comparison.get('frame_match_reasons') or []
             from ..frame_match_reason import match_reason
@@ -1195,6 +1198,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
                                                        else 'joint_thread_time')
                 baseline_data['scheduler_threads']=_scheduler_threads(baseline)
+            if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
+                baseline_data['frame_duration_ms']=None
+                baseline_data['frame_window_status']='unavailable'
             if (baseline.get('scope') or {}).get('platform'):
                 baseline_data['platform']=(baseline.get('scope') or {})['platform']
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)

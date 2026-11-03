@@ -952,8 +952,10 @@ void append_reference_frame_link(ScopeDescriptor& scope,I frame_identity) {
     // A severity window is evidence time, not the recorded doFrame extent.
     // Keep render-thread association anchored to the original directory frame.
     const auto& metadata=member(scope.observation,"scope");
-    const bool severity=value_text(member(scope.observation,"analysis_window_basis"))==
-        "severity_fixed_periods_ending_at_do_frame_end";
+    auto basis=value_text(member(scope.observation,"analysis_window_basis"));
+    if(basis.empty())basis=value_text(member(metadata,"analysis_window_basis"));
+    const bool severity=basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="on_vsync_to_do_frame_end"||
+        basis=="previous_do_frame_end_to_do_frame_end";
     const auto start=severity?value_int(member(metadata,"do_frame_start_ns"),scope.start_ns):scope.start_ns;
     const auto end=severity?value_int(member(metadata,"do_frame_end_ns"),scope.end_ns):scope.end_ns;
     scope.frame_links.push_back({scope.tid,frame_identity,start,end,"main"});
@@ -2240,6 +2242,7 @@ Value build_candidate_facts(const Array& findings,const Value& resolved_policy) 
     Array records;
     const auto* requested=std::get_if<bool>(&member(member(resolved_policy,"_native_execution"),"model_candidates_requested").data);
     for(const auto& finding:findings) {
+        if(value_text(member(member(finding,"scope"),"frame_window_status"))=="unavailable")continue;
         if(requested&&!*requested)break;
         if(value_bool(member(finding,"frame_result_complete")))continue;
         if((!task_intensity&&value_text(finding.at("side"))!="target")||value_text(finding.at("metric_kind"))!="jank")continue;
@@ -2375,6 +2378,10 @@ EvidenceSet measure_scopes(const ScopePlan& plan,ScopeQueryPort& query,const Con
     for(std::size_t i=0;i<plan.scopes.size();++i) {
         ProgressItems::Item completed(progress,i+1);
         check_cancel(control);const auto& scope=plan.scopes[i];
+        if(value_text(member(scope.observation,"frame_window_status"))=="unavailable") {
+            ++missing;diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
+                {"status","unavailable"},{"reason","frame_window_unavailable"}});continue;
+        }
         if(scope.tid<=0||!valid_span(scope.start_ns,scope.end_ns))
             throw std::invalid_argument("invalid native scope descriptor");
         ScopeRequest request;request.source_index=scope.source_index;request.tid=scope.tid;
@@ -2607,6 +2614,29 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
     return finding;
 }
 
+static Value unavailable_frame_finding(const SourceEntry& source,const ScopeDescriptor& scope) {
+    const auto& wrapped=member(scope.observation,"metric");
+    const auto& metric=std::holds_alternative<Object>(wrapped.data)?wrapped:scope.observation;
+    Value finding=Object{{"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+        {"scope_identity",scope_identity(scope)},{"observation_id",member(scope.observation,"observation_id")},
+        {"source_id",source.descriptor.at("source_id")},{"side",source.descriptor.at("side")},
+        {"trace_id",member(scope.observation,"trace_id")},{"duration_ns",Value()},
+        {"analysis_status","unassessed"},{"analysis_depth","shallow"},{"mechanism_check_complete",false},
+        {"analysis_purpose","frame_root_cause"},{"states_ns",Object{}},{"unknown_ns",Value()},
+        {"functions",Array{}},{"hypotheses",Array{}},{"validation_hypotheses",Array{}},
+        {"decision_ids",Array{}},{"confirmed_impact_ns",Value()},{"causal_claim",false},
+        {"primary_conclusion",Object{{"mechanism","unknown"},{"root_cause_id","unknown"},
+            {"status","insufficient"},{"reason","frame_window_unavailable"},{"impact_ns",Value()}}},
+        {"query_coverage",Object{{"status","unavailable"},{"complete",false},{"reason","frame_window_unavailable"}}}};
+    for(const auto* key:{"metric_kind","metric_id","count","scope","sample_id","metric_definition_id","definition_revision"})
+        finding[key]=member(metric,key);
+    finding["selection"]=Object{{"observation_id",finding.at("observation_id")},{"thread_id",scope.tid},
+        {"source_id",source.descriptor.at("source_id")},{"side",source.descriptor.at("side")},
+        {"metric_kind",member(metric,"metric_kind")},{"purpose",scope.purpose},
+        {"selected",value_text(source.descriptor.at("side"))=="target"&&value_int(member(metric,"count"),0)>0}};
+    return finding;
+}
+
 static InvestigationResults investigate_scopes_impl(const SourceSet& sources,const ScopePlan& plan,
         const EvidenceSet& evidence,const ComparisonPlan& comparison,ScopeQueryPort& query,
         const Value& analysis_policy,Value& budget_state,const ControlView& control,
@@ -2717,6 +2747,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(const auto& row:value_array(saved.at("completed_evidence_checks")))receipts.push_back(row);
             ++completed_count;
             continue;
+        }
+        if(value_text(member(scope.observation,"frame_window_status"))=="unavailable") {
+            findings.push_back(unavailable_frame_finding(source,scope));continue;
         }
         if(!measured||!source.store) {
             diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
@@ -4360,6 +4393,12 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
             finding["selection"]["start_ns"]=scope.start_ns;
             finding["selection"]["end_ns"]=scope.end_ns;
             finding["selection"]["historical_revision_id"]=member(request.identity,"historical_revision_id");
+            if(reason=="frame_window_unavailable") {
+                finding["duration_ns"]=Value();finding["unknown_ns"]=Value();
+                finding["query_coverage"]=Object{{"status","unavailable"},{"complete",false},{"reason",reason}};
+                finding["frame_timeline"]=Object{{"status","unavailable"},{"reason",reason}};
+                finding["frame_trace_window"]=Object{{"status","unavailable"},{"reason",reason}};
+            }
             const auto make_result_envelope=[&](const Value& source_finding) {
                 Value envelope=Object{{"thread_id",scope.tid},{"start_time_us",scope.start_ns/1000},
                     {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},
@@ -4384,6 +4423,9 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
                 {"observation_id",observation_id},{"purpose",purpose},{"query_profile",request.profile}});
         };
 
+        if(value_text(member(member(request.identity,"scope"),"frame_window_status"))=="unavailable") {
+            unassessed("frame_window_unavailable",nullptr);continue;
+        }
         if(!source.store) {unassessed("incremental_source_unavailable",nullptr);continue;}
         if(!materialized) {unassessed("requested_scope_not_materialized",nullptr);continue;}
         if(!measured) {unassessed("incremental_scope_evidence_unavailable",nullptr);continue;}

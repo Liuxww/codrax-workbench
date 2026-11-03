@@ -40,11 +40,11 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 
 
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
-            baseline_calls=()):
+            baseline_calls=(),target_calls=()):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
-        write_trace(path,frames,baseline_calls if side=='baseline' else ())
+        write_trace(path,frames,baseline_calls if side=='baseline' else target_calls)
         source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id='A')
         source.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_directory=str(path.parent.parent))
         sources.append(source)
@@ -99,24 +99,25 @@ def test_low_jank_counts_are_valid_bilateral_duration_features(tmp_path):
     assert row['frame_duration_features']['baseline']['matching_duration_ns']==96000000
     assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
     assert row['status']=='baseline_normal'
-    assert reference['end_ns']-reference['start_ns']==5000000
+    assert reference['end_ns']-reference['start_ns']==96000000
 
 
 @pytest.mark.parametrize('windowed',[False,True])
 @pytest.mark.parametrize('period_ms',[16,10])
-def test_matched_jank_reference_uses_severity_window_end_to_end(tmp_path,windowed,period_ms):
+@pytest.mark.parametrize('baseline_count',[3,6,8])
+def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,period_ms,baseline_count):
     from perfsage.vnext.legacy_report_adapter import adapt
     result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=9'))],
-        [frame(901,1.5,.005,('BusinessPaint','jank_event_sync: jank_frames=8'))],
+        [frame(901,1.5,.005,('BusinessPaint',f'jank_event_sync: jank_frames={baseline_count}'))],
         mode='jank_event_sync',windowed=windowed,period_ms=period_ms,
-        baseline_calls=[(100,'BeforeDoFrameWork',1.47,1.49),
-                        (100,'AcrossWindowStart',1.505-8*period_ms/1000-.001,
-                         1.505-8*period_ms/1000+.001),
+        baseline_calls=[(100,'BeforeDoFrameWork',1.48,1.49),
+                        (100,'AcrossWindowStart',1.505-baseline_count*period_ms/1000-.001,
+                         1.505-baseline_count*period_ms/1000+.001),
                         (100,'OutsideSeverityWindow',1.2,1.3),
                         (100,'AtWindowEnd',1.505,1.506)])
     _,row,reference=match_for(result,41)
-    duration_ns=8*period_ms*1000000
-    assert row['status']=='baseline_jank'
+    duration_ns=baseline_count*period_ms*1000000
+    assert row['status']==('baseline_jank' if baseline_count>6 else 'baseline_normal')
     assert reference['end_ns']==1505000000
     assert reference['start_ns']==1505000000-duration_ns
     assert reference['scope']['do_frame_start_ns']==1500000000
@@ -127,39 +128,46 @@ def test_matched_jank_reference_uses_severity_window_end_to_end(tmp_path,windowe
     assert finding['scope_identity']['end_ns']==reference['end_ns']
     assert sum(finding['result']['states_ns'].values())==duration_ns
     target=next(f for f in result['analysis']['findings'] if f['observation_id']==row['target_observation_id'])
-    assert target['comparison']['investigation']['state_deltas_ns']['running']==period_ms*1000000
+    assert target['comparison']['investigation']['state_deltas_ns']['running']==(9-baseline_count)*period_ms*1000000
     function_deltas={f['function']:f for f in target['comparison']['function_deltas']}
-    assert function_deltas['BeforeDoFrameWork']['baseline_wall_ns']==20000000
+    assert function_deltas['BeforeDoFrameWork']['baseline_wall_ns']==10000000
     assert function_deltas['AcrossWindowStart']['baseline_wall_ns']==1000000
     assert 'OutsideSeverityWindow' not in function_deltas
     assert 'AtWindowEnd' not in function_deltas
     report=adapt(result['analysis'])
     card=next(f for f in report['frame']['items'] if f.get('baseline'))
-    assert card['baseline']['frame_duration_ms']==8*period_ms
+    assert card['baseline']['frame_duration_ms']==baseline_count*period_ms
+    assert card['baseline']['frame_status']==('jank' if baseline_count>6 else 'normal')
 
 
 @pytest.mark.parametrize('marker',['BusinessPaint','jank_event_sync: jank_frames=invalid'])
-def test_baseline_jank_without_valid_counter_keeps_actual_window(tmp_path,marker):
+@pytest.mark.parametrize('duration',[.006,.06])
+def test_baseline_without_counter_or_boundary_has_unavailable_window(tmp_path,marker,duration):
     result=execute(tmp_path,[frame(41,1.5,.08,('BusinessPaint',))],
-        [frame(901,1.5,.06,('BusinessPaint',marker))])
+        [frame(901,1.5,duration,('BusinessPaint',marker))])
     _,row,reference=match_for(result,41)
-    assert row['status']=='baseline_jank'
+    assert row['status']==('baseline_jank' if duration>.05 else 'baseline_normal')
     assert reference['start_ns']==1500000000
-    assert reference['end_ns']==1560000000
+    assert reference['end_ns']==round((1.5+duration)*1e9)
     assert 'analysis_window_basis' not in reference
+    assert reference['scope']['frame_window_status']=='unavailable'
+    assert row['frame_duration_features']['baseline']['matching_duration_ns'] is None
 
 
 @pytest.mark.parametrize('windowed',[False,True])
-def test_batch_jank_references_keep_individual_severity_windows(tmp_path,windowed):
+@pytest.mark.parametrize('baseline_count',[3,8])
+def test_batch_jank_references_keep_individual_severity_windows(tmp_path,windowed,baseline_count):
     markers=('BusinessPaint','jank_event_sync: jank_frames=8')
+    baseline_markers=('BusinessPaint',f'jank_event_sync: jank_frames={baseline_count}')
     result=execute(tmp_path,[frame(41+i,1+i*.3,.01,markers) for i in range(8)],
-        [frame(901+i,1+i*.3,.005,markers) for i in range(8)],
+        [frame(901+i,1+i*.3,.005,baseline_markers) for i in range(8)],
         mode='jank_event_sync',windowed=windowed)
     matching=result['analysis']['comparison_contract']['frame_matching']
-    assert matching['counts']==dict(baseline_jank=8,baseline_normal=0,unmatched=0)
+    assert matching['counts']==dict(baseline_jank=8 if baseline_count>6 else 0,
+                                   baseline_normal=0 if baseline_count>6 else 8,unmatched=0)
     assert len(matching['baseline_references'])==8
     for reference in matching['baseline_references']:
-        assert reference['end_ns']-reference['start_ns']==128000000
+        assert reference['end_ns']-reference['start_ns']==baseline_count*16000000
         assert reference['end_ns']==reference['scope']['do_frame_end_ns']
 
 

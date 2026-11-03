@@ -1,5 +1,52 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-03 AOSP 三级窗口与丢帧判定解耦
+
+本条替代下文 onVsync 修改中的检测扩展及单 doFrame 兜底。普通 AOSP 帧的匹配
+帧长、报告帧长和分析窗口统一按以下优先级，终点均为当前 doFrame.end：
+1. 有效 jank_frames × 配置周期（含未超过阈值的计数）；
+2. 唯一同 source/thread/process/frame-ID 的 onVsync.start；
+3. 同线程、同 marker process 的前一完整 doFrame.end。
+第三级不把当前 doFrame.start 用作起点，不跨线程/进程取前驱，不跨未闭合帧猜测。
+原始 doFrame 身份与边界继续用于关联，frame_duration 检测仍比较原始切片耗时，
+jank_event_sync 仍比较原计数阈值；目录 detection_state、指标数量与丢帧判定不变。
+先冻结原指标/判定，再投影分析范围；不能用较长的新窗口制造额外丢帧。
+三种边界均缺失时（如 Trace 首帧）保留观测与匹配身份，帧长为未知、分析未评估，
+不执行单 doFrame 取证，不显示该切片耗时为帧长。报告显示“无法确定”；匹配审计
+matching_duration_ns=null、duration_source=unavailable，不把未知时长记录为0。
+已有匹配算法不因未知时长新增置信度门槛；数值核中未知时长不提供时长相似度，
+最长候选排序使用低于所有已知时长的哨兵，实际帧时长与帧长未知状态保持独立。
+窗口表 FrameDirectory.aosp_windows 复用既有 marker/目录遍历，原生目录行布局与 ABI
+不变，不新增调度扫描。Fence、启动和 Harmony 仍保留自身语义。分析指纹更新为
+aosp_frame_window=counter-on-vsync-previous-end/detection-independent/2。
+
+## 2026-11-03 AOSP 无计数帧的 onVsync 起点
+
+普通帧的 AOSP 帧目录保留原始 doFrame 身份、起止及 source_call。复用已有 marker
+遍历，按同 source/thread、marker process 和帧 ID 关联闭合的
+Choreographer#onVsync <ID>（兼容 Choreographer.onVsync / onVsync）。上一完整
+doFrame 结束后、当前 doFrame 开始前（含当前起点）必须恰有一个对应回调；不按最近
+时间跨 ID、线程或进程猜配。有有效 jank_frames 的帧继续优先计数窗口；其他唯一关联
+的帧以 [onVsync.start,doFrame.end) 作为匹配时长和基线分析/报告范围。frame_duration
+检测也使用该范围，能发现 doFrame 很短但回调后延迟较长的目标帧。
+缺失、晚到或关联歧义保留原始 doFrame 范围，匹配审计 duration_source 分别为
+on_vsync / jank_frames / actual_frame；这表示观测区间，不证明区间内全部工作因该帧产生。
+Fence、启动和 Harmony 原有选帧边界不变；渲染关联仍用原始 doFrame 起止。
+稀疏原生 on_vsync_starts 保存目录行号到时间的关联，不增加调度解码或 Trace 扫描遍数，
+匹配前先规划范围并合并加载事实。原生 ABI 和目录行布局不变，分析指纹新增
+aosp_frame_window=counter-or-exact-on-vsync-to-do-frame-end/1，旧完成结果不跨语义复用。
+
+## 2026-11-03 正常匹配基线帧也使用计数窗口
+
+本条扩展下文“匹配基线丢帧的计数窗口”：有效 AOSP jank_frames 不再要求超过
+丢帧阈值，baseline_normal 和 baseline_jank 均使用
+[doFrame.end - jank_frames × jank_frame_period_ms, doFrame.end) 作为保存和分析范围，
+报告帧时长直接投影同一范围。复用既有计数解析、周期及最小1ns边界处理，
+不增加 Python 算法；丢帧判定仍严格按 count > threshold，原始帧身份与起止保留。
+无有效计数及 Harmony 帧保留原范围，匹配准入、预算和原生 ABI 不变。
+分析指纹 baseline_jank_window 升为 recorded-counter-ending-at-do-frame-end/2，
+旧分析结果不能复用为新窗口；历史报告不改写。
+
 ## 2026-11-03 Fence 前序窗口的帧结束时间准入
 
 同一 source 的显式 Fence 窗口按 Trace 本地起点排序，同起点按输入顺序。

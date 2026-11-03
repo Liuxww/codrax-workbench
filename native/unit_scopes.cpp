@@ -187,6 +187,11 @@ struct FrameRef {
     I tid=0,identity=-1,start=0,end=0,source_call=-1,process=-1;
     std::string name,platform;
 };
+struct ContainingFrame {std::size_t index=0;std::string association;};
+std::optional<ContainingFrame> containing_frame(const std::vector<Function>&,const Function&);
+std::optional<I> aosp_jank_count(const Function&);
+double jank_period_ms(const Value&);
+I jank_severity_ns(I,double);
 
 // Fence application inference is Trace-owned, rather than a side effect of
 // whichever callback happens to be nearest the observation window.
@@ -564,7 +569,9 @@ std::string python_string(const Value& value) {
 
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
-    std::vector<FrameDirectoryRow>& output,const std::string& requested={},Value* completeness=nullptr) {
+    std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
+    const Value& detection,
+    const std::string& requested={},Value* completeness=nullptr) {
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
     static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
@@ -573,6 +580,9 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     static const std::regex harmony_receive(R"(^\s*(?:H:)?ReceiveVsync\s+name:WM_.*?\bvsyncId:\s*([0-9]+)\b)",std::regex::icase);
     static const std::regex receive_now(R"(\bnow:([0-9]+))",std::regex::icase);
     static const std::regex receive_vsync_id(R"(\bvsyncId:([0-9]+))",std::regex::icase);
+    static const std::regex on_vsync(R"(^\s*(?:H:)?(?:Choreographer[#.]onVsync|onVsync)\s+([0-9]+)\b)",std::regex::icase);
+    std::map<std::tuple<I,I,I>,std::vector<I>> callbacks;
+    std::map<std::pair<I,I>,I> counted_frames;
     const auto aosp_prefix=[](std::string_view name) {
         name=perfsage::hitrace_name(name);
         while(!name.empty()&&std::isspace(static_cast<unsigned char>(name.front())))name.remove_prefix(1);
@@ -592,6 +602,15 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
         for(const auto& fn:thread.second) {
+            // Reuse the existing marker walk. No scheduler decoding or extra
+            // Trace pass is needed for exact same-thread/process/frame-ID links.
+            if(fn.closed&&fn.end>fn.start&&!fn.asynchronous&&
+               !perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+                if(fn.pid>0&&(fn.name.find("Vsync")!=std::string::npos||fn.name.find("vsync")!=std::string::npos))
+                    if(const auto id=capture(on_vsync,fn.name))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start);
+                if(const auto count=aosp_jank_count(fn))if(const auto frame=containing_frame(thread.second,fn))
+                    counted_frames.emplace(std::make_pair(thread.first,I(frame->index)),*count);
+            }
             if(fn.closed&&fn.end>fn.start&&!fn.asynchronous&&
                 !perfsage::non_stack_marker(fn.name,fn.asynchronous)&&capture(harmony_receive,fn.name))
                 receive_threads.insert(thread.first);
@@ -613,6 +632,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         if(std::find(applications.begin(),applications.end(),app)==applications.end())applications.push_back(app);
         const auto app_code=static_cast<I>(std::find(applications.begin(),applications.end(),app)-applications.begin());
         const bool has_receive=receive_threads.count(thread.first)!=0;
+        I previous_frame_end=-1;
+        I previous_process=-1;
         for(std::size_t index=0;index<thread.second.size();++index) {
             const auto& fn=thread.second[index];
             if(!fn.closed||fn.end<=fn.start||fn.asynchronous||perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
@@ -620,6 +641,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 // check. Valid rows reuse the established captures below.
                 const bool aosp_marker=completeness&&aosp_candidate&&aosp_platform(platform)&&
                     std::regex_search(fn.name.begin(),fn.name.end(),aosp_frame_marker);
+                if(aosp_marker&&!fn.closed){previous_frame_end=-1;previous_process=-1;}
                 const bool oh_marker=completeness&&pid&&harmony_platform(platform)&&
                     (capture(harmony_receive,fn.name)||std::regex_search(
                         perfsage::hitrace_name(fn.name).begin(),perfsage::hitrace_name(fn.name).end(),harmony_frame));
@@ -653,6 +675,23 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             }
             if(completeness&&identity<0)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
             const auto row_index=output.size();
+            if(kind=="aosp") {
+                using Basis=perfsage::unit::AospFrameWindowBasis;
+                std::optional<I> callback_start;
+                const auto callback=callbacks.find({thread.first,fn.pid,identity});
+                if(callback!=callbacks.end()) {
+                    const auto first=std::upper_bound(callback->second.begin(),callback->second.end(),previous_frame_end);
+                    const auto last=std::upper_bound(first,callback->second.end(),fn.start);
+                    if(last-first==1)callback_start=*first;
+                }
+                const auto count=counted_frames.find({thread.first,I(index)});
+                if(count!=counted_frames.end())windows.emplace(row_index,perfsage::unit::AospFrameWindow{
+                    fn.end-jank_severity_ns(count->second,jank_period_ms(detection)),count->second,Basis::jank_counter});
+                else if(callback_start)windows.emplace(row_index,perfsage::unit::AospFrameWindow{*callback_start,-1,Basis::on_vsync});
+                else if(fn.pid>0&&previous_process==fn.pid&&previous_frame_end>=0&&previous_frame_end<=fn.start)
+                    windows.emplace(row_index,perfsage::unit::AospFrameWindow{previous_frame_end,-1,Basis::previous_do_frame_end});
+            }
+            if(kind=="aosp"){previous_frame_end=fn.end;previous_process=fn.pid;}
             output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1,
                 std::uint8_t(kind=="aosp"?1:2)});
             found.push_back({row_index,thread.first,identity,fn.start,fn.end,std::int64_t(index),pid?*pid:-1,fn.name,kind});
@@ -784,8 +823,8 @@ Value metric_record(const SourceEntry& source,const FrameRef& frame,const std::s
     Object scope{{"detector",detector},{"platform",platform_value}};
     if(detector=="frame_duration") {
         scope["threshold_ms"]=threshold_ms;scope["refresh_hz"]=refresh_hz;
-        scope["missed_refresh_opportunities"]=std::max<I>(1,static_cast<I>(std::ceil((frame.end-frame.start)/period))-1);
-        scope["equivalent_refresh_periods"]=static_cast<double>((frame.end-frame.start)/period);
+        scope["missed_refresh_opportunities"]=std::max<I>(1,static_cast<I>(std::ceil((end-start)/period))-1);
+        scope["equivalent_refresh_periods"]=static_cast<double>((end-start)/period);
     }
     Object location{{"trace_id",id},{"unit","ns"},{"clock_domain","trace-local"},
         {"thread_id",frame.tid},{"start",start},{"end",end},
@@ -861,7 +900,6 @@ bool excluded_jank_thread(const Store& store,I tid) {
         [](unsigned char c){return char(std::tolower(c));});
     return normalized=="android.anim";
 }
-struct ContainingFrame {std::size_t index=0;std::string association;};
 std::optional<ContainingFrame> containing_frame(const std::vector<Function>& rows,const Function& marker) {
     std::optional<std::size_t> ancestor;
     auto parent=marker.parent;std::set<I> visited;
@@ -2539,7 +2577,8 @@ void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     for(std::size_t source=0;source<frame_refs.size();++source) {
         check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
         const auto harmony_details=harmony_frame_details(*sources.acquire(source).store,frame_refs[source],threshold,control);
-        for(const auto& frame:frame_refs[source])if(frame.end-frame.start>threshold) {
+        for(const auto& frame:frame_refs[source]) {
+            if(frame.end-frame.start<=threshold)continue;
             directory.rows[frame.row].detection_state=1;
             auto metric=metric_record(sources.acquire(source),frame,"frame_duration",frame.start,frame.end,
                 threshold,static_cast<double>(threshold_ms),static_cast<double>(refresh));
@@ -4650,7 +4689,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         for(const auto& thread:entry.store->function_threads())function_counts[source]+=thread.second.size();
         const auto platform=normalize_platform(entry.descriptor,range_policy);
         Value frame_completeness=Object{{"scan_complete",false},{"incomplete_threads",Object{}}};
-        frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows,
+        frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows,directory->aosp_windows,jank,
             text(range_policy.at("application_name")),&frame_completeness);
         frame_completeness["scan_complete"]=true;
         directory->diagnostics["source_frame_completeness"][std::to_string(source)]=std::move(frame_completeness);
@@ -4932,6 +4971,31 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             if(!index)index=std::make_shared<FrameExperienceIndex>(*sources.acquire(*source).store,control);
             resolution["experience_impact"]=index->classify(selected,start,end,control);
         }
+    }
+    // Detection metrics and directory states are already frozen. Change only
+    // the ordinary frame's evidence scope, never its anomaly admission/count.
+    if(kind.empty()||kind=="trace")for(const auto& association:plan.metric_associations.items()) {
+        const auto* ordinal=integer(association.at("scope_ordinal"));
+        const auto* frame_index=integer(association.at("frame_index"));
+        if(!ordinal||!frame_index||*ordinal<0||*frame_index<0||
+           std::uint64_t(*ordinal)>=plan.scopes.size()||std::uint64_t(*frame_index)>=directory->rows.size())continue;
+        auto& scope=plan.scopes[std::size_t(*ordinal)];
+        const auto& frame=directory->rows[std::size_t(*frame_index)];
+        if(scope.purpose!="jank"||frame.frame_platform!=1)continue;
+        const auto window=directory->aosp_windows.find(std::size_t(*frame_index));
+        const bool available=window!=directory->aosp_windows.end();
+        auto& metric=object(scope.observation.at("metric"))?scope.observation["metric"]:scope.observation;
+        if(!object(metric.at("scope")))metric["scope"]=Object{};
+        auto& metadata=metric["scope"];
+        metadata["frame_window_status"]=available?"available":"unavailable";
+        metadata["analysis_window_basis"]=available?aosp_frame_window_basis(window->second.basis):"unavailable";
+        metadata["do_frame_start_ns"]=frame.start_ns;metadata["do_frame_end_ns"]=frame.end_ns;
+        scope.observation["frame_window_status"]=metadata.at("frame_window_status");
+        if(available) {
+            scope.start_ns=window->second.start_ns;scope.end_ns=frame.end_ns;
+            if(window->second.basis==AospFrameWindowBasis::on_vsync)metadata["on_vsync_start_ns"]=scope.start_ns;
+            if(window->second.basis==AospFrameWindowBasis::previous_do_frame_end)metadata["previous_do_frame_end_ns"]=scope.start_ns;
+        } else metadata["frame_window_reason"]="counter_callback_and_previous_frame_unavailable";
     }
     plan.diagnostics["scope_count"]=std::int64_t(plan.scopes.size());
     plan.diagnostics["unresolved_count"]=std::int64_t(plan.external_frame_resolution.items().size());

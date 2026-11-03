@@ -59,7 +59,9 @@ def request(tmp_path,paired,container_names):
     sources=[]
     for side,duration in [('target',.08)]+([('baseline',.01)] if paired else []):
         path=tmp_path/(side+'.ftrace')
-        _trace(path,[(1,1.,duration,('Work',))])
+        # Keep a proven predecessor; distinct timestamps avoid the helper's
+        # lexical tie ordering of B/E records at the same timestamp.
+        _trace(path,[(0,.999,.000999999,()),(1,1.,duration,('Work',))])
         prefix='com.example.app-100 (100) [000] .... '
         noise=''.join(prefix+f'{.1+i*.001:.9f}: print: B|100|outside\n'+prefix+f'{.1005+i*.001:.9f}: print: E\n' for i in range(30))
         text=noise+path.read_text('utf8')
