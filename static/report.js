@@ -866,8 +866,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
     return [
       item?.frame_key,
-      item?.target?.function_name,
-      item?.baseline?.function_name,
+      item?.interval_label,
+      ...[item?.target,item?.baseline].filter(Boolean).flatMap(frame=>[
+        frame.frame_display_name,frame.function_name,frame.vsync_id
+      ]),
       item?.app_name,
       item?.test_scene_name,
       item?.atom_scene_operation,

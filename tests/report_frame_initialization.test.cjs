@@ -14,8 +14,10 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
     'frameResultCount','frTraceEvidenceOnly','frTraceEvidenceCount','framePager',
     'issueSearch','issueList'].map(id=>[id,new Element()]));
   const tab=new Element();tab.dataset.pageTarget='frame';
-  const item={frame_key:'saved-frame',app_name:'app',target:{frame_display_name:'42',frame_duration_ms:40,
-    analysis_results:[]},baseline:matched?{frame_duration_ms:20,analysis_results:[]}:null,
+  const item={frame_key:'saved-frame',app_name:'app',target:{frame_display_name:'doFrame 1234',
+    function_name:'Choreographer#doFrame',vsync_id:1234,frame_duration_ms:40,
+    analysis_results:[]},baseline:matched?{frame_display_name:'doFrame 5678',
+      function_name:'Choreographer#doFrame',vsync_id:5678,frame_duration_ms:20,analysis_results:[]}:null,
     baseline_match:{not_applicable:!matched,matched}};
   const domReady=[];
   const document={getElementById:id=>nodes.get(id)||null,querySelectorAll:q=>q==='[data-page-target]'?[tab]:[],
@@ -33,6 +35,18 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,1);
   assert.match(nodes.get('frameList').innerHTML,/40/);
   const search=(id,value)=>{const node=nodes.get(id);node.value=value;node.listeners.input({type:'input'});};
+  for(const query of ['1234','doFrame 1234','DOFRAME 1234']){
+    search('frSearch',query);
+    assert.equal(nodes.get('frameResultCount').textContent,1,`visible frame identity: ${query}`);
+    assert.match(nodes.get('frameList').innerHTML,/doFrame 1234/);
+  }
+  search('frSearch','5678');
+  assert.equal(nodes.get('frameResultCount').textContent,matched?1:0);
+  // Saved reports can have a numeric Vsync ID without a preformatted display name.
+  delete item.target.frame_display_name;
+  search('frSearch','1234');
+  assert.equal(nodes.get('frameResultCount').textContent,1,'raw numeric Vsync ID');
+  item.target.frame_display_name='doFrame 1234';
   search('frSearch','missing');
   assert.equal(nodes.get('frameResultCount').textContent,0);
   search('frSearch','APP');
