@@ -158,6 +158,10 @@ cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；mast
 在真实原生调用边界检查窗口参数并输出 `Acceptance facts: ... native_window_margin_ms=500`。
 只有全部验收通过才进入旧服务停机和发布切换。若更新终端仍报 `release_probe_service`
 读取 `metrics`，说明执行的验收脚本仍是旧版本，应核对是否覆盖了 `deploy/workbench-linux`。
+若在 `verify_trace_result` 的 `assert len(rows)==targets` 报错，核对验收脚本是否已按
+`side=='target'` 筛选目标帧：新结果保留基线卡片，全部 `findings` 数量不等于目标帧数。
+更新 `release_probe_service.py` 后重新执行原更新命令，仍须通过全部验收后才能切换服务，
+不要删除或跳过断言；此修复只调整验收口径，不需要修改原生计算。
 复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
 旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，

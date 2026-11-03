@@ -97,7 +97,9 @@ def verify_trace_result(analysis,targets,baselines):
     assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if baselines else {'target'})
     rows=analysis['findings']
     assert all(row['frame_result_complete'] for row in rows)
-    assert len(rows)==targets
+    # Final findings retain baseline cards as well as target cards.
+    rows=[row for row in rows if row['side']=='target']
+    assert len(rows)==targets,dict(step='target_frame_count',expected=targets,observed=len(rows))
     assert all(row['side']=='target' and row['frame_card']['target']['frame_duration_ms']==90.0 for row in rows), dict(
         step='target_frame_duration',expected_ms=90.0,observed=[dict(side=row['side'],
             duration_ms=row['frame_card']['target'].get('frame_duration_ms'),
@@ -420,9 +422,10 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
                 assert evidence['summary_model_calls']==len([row for row in operation_rows if row.get('agent_analysis',{}).get('status')=='succeeded'])
                 assert not evidence['agent_modes']
-                assert {row['frame_card']['test_scene_name'] for row in analysis['findings']}=={'music','scroll'}
+                targets=[row for row in analysis['findings'] if row['side']=='target']
+                assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
                 if paired:
-                    for row in analysis['findings']:
+                    for row in targets:
                         differences=row['frame_card']['difference_results']
                         assert any(item['root_cause_id']=='function_load' and item.get('function')=='measure'
                                    and item['status']=='supported' and item['contribution_delta_ns']==30000000

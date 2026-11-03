@@ -106,6 +106,28 @@ def test_final_card_acceptance_rejects_missing_or_incorrect_business_results(fau
         with pytest.raises(AssertionError):verify_trace_result(data,1,1)
 
 
+@pytest.mark.parametrize('fault',[None,'missing_target','extra_target','incomplete_baseline'])
+def test_final_card_acceptance_counts_targets_with_retained_baseline_cards(fault):
+    from copy import deepcopy
+    from release_probe_service import verify_trace_result
+    from perfsage.vnext.frame_card_records import SCHEMA
+    target=dict(side='target',frame_result_complete=True,frame_card=dict(
+        target=dict(frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='running')]),
+        baseline=dict(frame_duration_ms=60.0),baseline_match=dict(matched=True)))
+    baseline=dict(side='baseline',frame_result_complete=True,frame_card=dict(
+        target=dict(frame_duration_ms=60.0)))
+    data=dict(frame_card_schema=SCHEMA,coverage=dict(invalid_traces=0),
+        sources=[dict(side=side,status='observed') for side in ('target','baseline')],
+        findings=[target,baseline],
+        overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=1)))
+    if fault=='missing_target':data['findings'].remove(target)
+    elif fault=='extra_target':data['findings'].append(deepcopy(target))
+    elif fault=='incomplete_baseline':baseline['frame_result_complete']=False
+    if fault is None:verify_trace_result(data,1,1)
+    else:
+        with pytest.raises(AssertionError):verify_trace_result(data,1,1)
+
+
 def test_synthetic_loopback_probe_ignores_shell_proxy_and_restores_environment(monkeypatch):
     import os
     from release_probe import ACCEPTANCE_TRACE
