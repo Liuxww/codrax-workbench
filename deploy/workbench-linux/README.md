@@ -162,6 +162,9 @@ cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；mast
 `side=='target'` 筛选目标帧：新结果保留基线卡片，全部 `findings` 数量不等于目标帧数。
 更新 `release_probe_service.py` 后重新执行原更新命令，仍须通过全部验收后才能切换服务，
 不要删除或跳过断言；此修复只调整验收口径，不需要修改原生计算。
+若版本对比仍要求 `function_load` / `measure` 的 30 ms 差异，验收预期仍是旧规则。
+合成基线 60 ms 本身属于丢帧，新规则应检查 `baseline_jank_not_compared`、空差异和
+双侧自身根因；请更新配套验收脚本后重新执行更新，不要恢复旧差异计算来通过验收。
 复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
 旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，

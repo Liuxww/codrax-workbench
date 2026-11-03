@@ -113,6 +113,16 @@ def verify_trace_result(analysis,targets,baselines):
             assert card['baseline_match']['matched'] and card['baseline']['frame_duration_ms']==60.0, dict(
                 step='baseline_frame_duration',expected_ms=60.0,matched=card['baseline_match']['matched'],
                 duration_ms=card['baseline']['frame_duration_ms'])
+            # The synthetic 60 ms baseline is itself jank. Native admission
+            # preserves both single-frame causes and skips pair differences.
+            assert card['difference_investigation']['status']=='baseline_jank_not_compared',dict(
+                step='baseline_jank_difference_admission',observed=card['difference_investigation'])
+            assert card['difference_results']==[] and card['conclusion_mode']=='target',dict(
+                step='baseline_jank_difference_results',differences=card['difference_results'],
+                conclusion_mode=card['conclusion_mode'])
+            baseline_results=card['baseline']['analysis_results']
+            assert baseline_results and baseline_results[0]['status']=='supported' and baseline_results[0]['evidence'],dict(
+                step='baseline_own_root_causes',observed=baseline_results)
 
 
 def startup_discovery_trace():
@@ -424,13 +434,6 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 assert not evidence['agent_modes']
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
-                if paired:
-                    for row in targets:
-                        differences=row['frame_card']['difference_results']
-                        assert any(item['root_cause_id']=='function_load' and item.get('function')=='measure'
-                                   and item['status']=='supported' and item['contribution_delta_ns']==30000000
-                                   and item['target_contribution_ns']==79000000
-                                   and item['baseline_contribution_ns']==49000000 for item in differences)
                 assert sum(row['action']=='download' for row in calls)-before==count
                 return dict(evidence,analyzed=count,cases=['music','scroll'],sides=sorted(set(roles.values())))
             run('version_target',lambda:version_case(False))

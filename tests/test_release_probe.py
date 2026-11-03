@@ -83,12 +83,15 @@ def test_service_probe_failure_keeps_original_worker_error(service,monkeypatch):
         probe.execute('job')
 
 
-@pytest.mark.parametrize('fault',[None,'coverage','source','complete','duration','baseline','matching','root','count'])
+@pytest.mark.parametrize('fault',[None,'coverage','source','complete','duration','baseline','matching','root','count',
+    'difference_admission','difference_results','conclusion_mode','baseline_root'])
 def test_final_card_acceptance_rejects_missing_or_incorrect_business_results(fault):
     from release_probe_service import verify_trace_result
     from perfsage.vnext.frame_card_records import SCHEMA
     card=dict(target=dict(frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='actual running')]),
-              baseline=dict(frame_duration_ms=60.0),baseline_match=dict(matched=True))
+              baseline=dict(frame_duration_ms=60.0,analysis_results=[dict(status='supported',evidence='baseline running')]),
+              baseline_match=dict(matched=True),difference_investigation=dict(status='baseline_jank_not_compared'),
+              difference_results=[],conclusion_mode='target')
     row=dict(side='target',frame_result_complete=True,frame_card=card)
     data=dict(frame_card_schema=SCHEMA,coverage=dict(invalid_traces=0),
               sources=[dict(side=side,status='observed') for side in ('target','baseline')],
@@ -101,6 +104,10 @@ def test_final_card_acceptance_rejects_missing_or_incorrect_business_results(fau
     elif fault=='matching':card['baseline_match']['matched']=False
     elif fault=='root':card['target']['analysis_results']=[]
     elif fault=='count':data['overview']['version_comparison']['baseline_frame_count']=0
+    elif fault=='difference_admission':card['difference_investigation']['status']='explained'
+    elif fault=='difference_results':card['difference_results']=[dict(root_cause_id='function_load',function='measure')]
+    elif fault=='conclusion_mode':card['conclusion_mode']='difference'
+    elif fault=='baseline_root':card['baseline']['analysis_results']=[]
     if fault is None:verify_trace_result(data,1,1)
     else:
         with pytest.raises(AssertionError):verify_trace_result(data,1,1)
@@ -113,7 +120,9 @@ def test_final_card_acceptance_counts_targets_with_retained_baseline_cards(fault
     from perfsage.vnext.frame_card_records import SCHEMA
     target=dict(side='target',frame_result_complete=True,frame_card=dict(
         target=dict(frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='running')]),
-        baseline=dict(frame_duration_ms=60.0),baseline_match=dict(matched=True)))
+        baseline=dict(frame_duration_ms=60.0,analysis_results=[dict(status='supported',evidence='baseline running')]),
+        baseline_match=dict(matched=True),difference_investigation=dict(status='baseline_jank_not_compared'),
+        difference_results=[],conclusion_mode='target'))
     baseline=dict(side='baseline',frame_result_complete=True,frame_card=dict(
         target=dict(frame_duration_ms=60.0)))
     data=dict(frame_card_schema=SCHEMA,coverage=dict(invalid_traces=0),
