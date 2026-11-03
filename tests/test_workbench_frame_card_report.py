@@ -36,9 +36,11 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
             match_ratio=0,unmatched_frame_count=1,unmatched_ratio=100),
         baseline_frame_cards_available=True,
         findings=[dict(observation_id='completed-frame',side='target',frame_card=card),
-            dict(observation_id='unpaired-baseline',side='baseline',count=2,frame_card=dict(card,
+            dict(observation_id='unpaired-baseline',side='baseline',metric_kind='jank',count=2,frame_card=dict(card,
                 frame_key='unpaired-baseline',target=dict(card['target'],
-                    trace_url='https://files.example/baseline.sys')))])
+                    trace_url='https://files.example/baseline.sys'))),
+            dict(observation_id='paired-reference',side='baseline',metric_kind='jank_reference',count=1,
+                frame_card=dict(card,frame_key='paired-reference'))])
     write_result(source,value)
     from perfsage.vnext.frame_card_report import render_chunks
     Path(status['artifacts']['report.html']).write_text(''.join(render_chunks(source)),encoding='utf8')
@@ -62,6 +64,7 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
         assert len(data['frame']['items'])==1
         shown=data['frame']['items'][0]
         assert data['frame']['baseline_items_available'] is True
+        assert len(data['frame']['baseline_items'])==1
         baseline=data['frame']['baseline_items'][0]
         assert baseline['frame_key']=='unpaired-baseline'
         assert baseline['frame_count']==2

@@ -252,7 +252,10 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     positions={'target':[],'baseline':[]}
     for index,row in enumerate(reader.iter_findings()):
         side=row.get('side')
-        if side in positions and row.get('frame_card') is not None and (side=='target' or row.get('count',1)>0):
+        # Pair references may have count=1 for an already detected baseline
+        # jank. Only the detected inventory belongs in the baseline list.
+        if side in positions and row.get('frame_card') is not None and (side=='target' or
+                (row.get('metric_kind')=='jank' and row.get('count',1)>0)):
             positions[side].append(index)
     frames=SavedFrameCards(reader,projection,positions=positions['target'])
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],

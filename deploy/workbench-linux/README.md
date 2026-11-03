@@ -165,6 +165,10 @@ cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；mast
 若版本对比仍要求 `function_load` / `measure` 的 30 ms 差异，验收预期仍是旧规则。
 合成基线 60 ms 本身属于丢帧，新规则应检查 `baseline_jank_not_compared`、空差异和
 双侧自身根因；请更新配套验收脚本后重新执行更新，不要恢复旧差异计算来通过验收。
+基线丢帧列表仅展示 `metric_kind=jank` 且 count>0 的正式记录；`jank_reference`
+配对引用可能同样 count=1，但不属于额外丢帧。若基线卡片多于统计，更新 Python 报告
+投影并重启服务/worker，再重新打开在线报告或下载；已下载的旧 HTML 须重新生成。
+本修复不改原生检测、匹配及统计，无需重跑 Trace；回退恢复该报告投影文件并重启。
 复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
 旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，

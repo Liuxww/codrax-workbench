@@ -60,7 +60,8 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
         shown=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])['frame']
         assert shown['baseline_items_available'] is True
         assert [row['frame_key'] for row in shown['baseline_items']]==[
-            row['observation_id'] for row in saved_baselines if row.get('count',1)>0]
+            row['observation_id'] for row in saved_baselines if row.get('metric_kind')=='jank' and row.get('count',1)>0]
+        assert sum(row['frame_count'] for row in shown['baseline_items'])==result['overview']['version_comparison']['baseline_frame_count']
         assert 'id="operationComparisonRows"' in html
         legacy=dict(result,overview={k:v for k,v in result['overview'].items() if k!='operation_comparison'})
         write_result(tmp_path/'legacy.json',legacy)

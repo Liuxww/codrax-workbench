@@ -35,9 +35,9 @@ def payload(html):
 @pytest.mark.parametrize('available',[False,True])
 def test_saved_cards_publish_independent_baseline_inventory(tmp_path,available):
     source=data()
-    rows=[dict(observation_id=side,side=side,count=count,frame_card=card(side))
+    rows=[dict(observation_id=side,side=side,metric_kind='jank',count=count,frame_card=card(side))
         for side,count in [('target',1),('baseline',3)]]
-    rows.append(dict(observation_id='normal',side='baseline',count=0,frame_card=card('normal')))
+    rows.append(dict(observation_id='normal',side='baseline',metric_kind='jank_reference',count=0,frame_card=card('normal')))
     value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
         frame_page_overview=source['frame']['overview'],findings=rows)
     if available:value['baseline_frame_cards_available']=True
@@ -65,6 +65,26 @@ def test_publication_retains_both_versions():
             yield dict(side='target',frame_card=card('target'))
             yield dict(side='baseline',frame_card=card('unpaired'))
     assert [row['side'] for row in CardRecords(Source())]==['target','baseline']
+
+
+def test_baseline_inventory_excludes_matched_jank_references(tmp_path):
+    source=data()
+    # Fifty matched baseline janks also have separate reference cards for
+    # target comparisons. They are not fifty additional detected frames.
+    baselines=[dict(observation_id='baseline-'+str(i),side='baseline',metric_kind='jank',count=1,
+        frame_card=card('baseline-'+str(i))) for i in range(140)]
+    references=[dict(observation_id='reference-'+str(i),side='baseline',metric_kind='jank_reference',count=1,
+        frame_card=card('reference-'+str(i))) for i in range(50)]
+    source['overview']['version_comparison']['baseline_frame_count']=140
+    value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
+        frame_page_overview=source['frame']['overview'],baseline_frame_cards_available=True,
+        findings=references+[dict(observation_id='target',side='target',metric_kind='jank',count=1,
+            frame_card=card('target'))]+baselines)
+    path=tmp_path/'analysis.json';write_result(path,value)
+    shown=payload(''.join(render_chunks(path)))
+    assert len(shown['frame']['baseline_items'])==shown['overview']['version_comparison']['baseline_frame_count']==140
+    assert [item['frame_key'] for item in shown['frame']['baseline_items']]==[row['observation_id'] for row in baselines]
+    assert [item['frame_key'] for item in shown['frame']['items']]==['target']
 
 
 def test_two_version_evidence_sidecars_do_not_collide(tmp_path):
