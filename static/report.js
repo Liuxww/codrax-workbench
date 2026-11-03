@@ -602,20 +602,18 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function getIssueCopyText(i){
     const frames=(i.representative_frame_keys||[]).map(functionNameFromFrameKey).join("、");
     return [
-      `【${i.root_cause||"性能问题"}】`,
-      `应用：${i.app_name||"-"}`,
-      `测试用例：${i.test_scene_name||"-"}`,
-      `原子操作：${i.atom_scene_operation||"-"}`,
-      `影响范围：${i.affected_frames??0} 帧，占目标版本总帧 ${i.total_frame_ratio??0}%`,
+      `【${causeTitle(i.root_cause)}】`,
       `责任领域：${i.owner_domain||"待确认"}`,
-      frames?`典型帧：${frames}`:"",
-      i.evidence_summary?`关键证据：${i.evidence_summary}`:""
+      `${i.affected_frames??0} 影响帧 · ${i.total_frame_ratio??0}% 占目标版本总帧 · ${(i.representative_frame_keys||[]).length} 典型帧`,
+      `关键证据：${i.evidence_summary||"-"}`,
+      ...issueOperationTexts(i),
+      frames?`典型帧：${frames}`:""
     ].filter(Boolean).join("\n");
   }
 
-  function issueOperationLines(issue){
+  function issueOperationTexts(issue){
     const locations=issue.main_atom_operations||[];
-    if(!locations.length)return `<div>${esc(issue.app_name)} / ${esc(issue.atom_scene_operation)}</div>`;
+    if(!locations.length)return [`${issue.app_name||""} / ${issue.atom_scene_operation||""}`];
     const operations=new Map();
     for(const location of locations){
       const app=location.app_name||"-",operation=location.atom_scene_operation||"-";
@@ -626,7 +624,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       else row.complete=false;
       operations.set(key,row);
     }
-    return [...operations.values()].map(row=>`<div>${esc(row.app)}/${esc(row.operation)}/${row.complete?esc(row.count)+'帧':'影响帧数未提供'}</div>`).join('');
+    return [...operations.values()].map(row=>`${row.app}/${row.operation}/${row.complete?row.count+'帧':'影响帧数未提供'}`);
   }
 
   function renderIssueList(){
@@ -670,7 +668,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             <span style="white-space:pre-line">${esc(i.evidence_summary||"-")}</span>
           </div>
 
-          <div class="issue-path">${issueOperationLines(i)}</div>
+          <div class="issue-path">${issueOperationTexts(i).map(line=>`<div>${esc(line)}</div>`).join('')}</div>
 
           <div class="issue-frames">
             ${(i.representative_frame_keys||[]).map(f=>`<button class="frame-chip" type="button" data-frame-key="${esc(f)}">${esc(functionNameFromFrameKey(f))}</button>`).join("")}
