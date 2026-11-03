@@ -59,6 +59,7 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
         assert 'id="operationAnalysisDialog"' in response.text and 'id="operationAnalysisAnswer"' in response.text
         data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S)[1])
         assert data['overview']['version_comparison']['target_frame_count']==1
+        assert sum(row['baseline_count'] for row in data['overview']['root_cause_distribution'])==2
         assert data['overview']['operation_comparison']['rows'][0]['agent_analysis']['html'].endswith('<p>OPERATION_ANSWER_TAIL</p>')
         assert data['frame']['overview']['target_frame_count']==1
         assert len(data['frame']['items'])==1

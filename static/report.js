@@ -762,7 +762,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const rootPalette=["#4668b0","#667fc0","#8798cf","#a7b2dd","#c5cce8","#dde1eb"];
     const appPalette=["#2f7d78","#4f928d","#75aaa5","#9bc1bd","#bfd8d5","#dce7e5"];
     const palette=containerId==='rootCauseChart'?rootPalette:appPalette;
-    const source=(rows||[]).map(row=>({...row,_value:Number(row[valueKey]||0)})).filter(row=>row._value>0).sort((a,b)=>b._value-a._value);
+    const source=(rows||[]).map(row=>({...row,_value:Number(row[valueKey]||0)})).filter(row=>row._value>0||(baselineKey!=null&&Number(row[baselineKey]||0)>0)).sort((a,b)=>b._value-a._value);
     if(!source.length){el.innerHTML=containerId==='rootCauseChart'
       ?'<div class="empty-row">尚无可汇总的根因；跨帧观察不计入根因</div>'
       :'<div class="empty-row">暂无应用归属数据</div>';return;}
@@ -773,9 +773,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }]:source;
     const total=items.reduce((sum,row)=>sum+row._value,0);
     let cursor=0;
-    const segments=items.map((row,index)=>{const start=cursor;cursor+=row._value/total*100;return `${palette[index%palette.length]} ${start.toFixed(3)}% ${cursor.toFixed(3)}%`});
-    const legend=items.map((row,index)=>{const percent=row._value/total*100;const baseline=baselineKey==null?'':`<small>基线 ${Number(row[baselineKey]||0)} 帧</small>`;return `<li><i style="background:${palette[index%palette.length]}"></i><span title="${esc(row[labelKey])}">${esc(row[labelKey])}</span><strong>${row._value} 帧</strong><em>${percent.toFixed(1)}%</em>${baseline}</li>`}).join('');
-    el.innerHTML=`<div class="donut-layout"><div class="donut-chart" role="img" aria-label="目标版本${esc(containerId==='rootCauseChart'?'根因':'应用')}分布饼图" style="background:conic-gradient(${segments.join(',')})"><div><strong>${total}</strong><span>${containerId==='rootCauseChart'?'根因计次':'目标丢帧'}</span></div></div><ul class="donut-legend">${legend}</ul></div>`;
+    const segments=items.map((row,index)=>{const start=cursor;cursor+=total?row._value/total*100:0;return `${palette[index%palette.length]} ${start.toFixed(3)}% ${cursor.toFixed(3)}%`});
+    const legend=items.map((row,index)=>{const percent=total?row._value/total*100:0;const baseline=baselineKey==null?'':`<small>基线 ${Number(row[baselineKey]||0)} 帧</small>`;return `<li><i style="background:${palette[index%palette.length]}"></i><span title="${esc(row[labelKey])}">${esc(row[labelKey])}</span><strong>${row._value} 帧</strong><em>${percent.toFixed(1)}%</em>${baseline}</li>`}).join('');
+    el.innerHTML=`<div class="donut-layout"><div class="donut-chart" role="img" aria-label="目标版本${esc(containerId==='rootCauseChart'?'根因':'应用')}分布饼图" style="background:${total?`conic-gradient(${segments.join(',')})`:'#dde1eb'}"><div><strong>${total}</strong><span>${containerId==='rootCauseChart'?'根因计次':'目标丢帧'}</span></div></div><ul class="donut-legend">${legend}</ul></div>`;
   }
   function renderSingleRootCauseChart(){
     renderDonutChart("rootCauseChart", REPORT_DATA?.overview?.root_cause_distribution||[], "root_cause", "affected_frames", "baseline_count");

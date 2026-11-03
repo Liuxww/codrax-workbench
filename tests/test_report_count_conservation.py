@@ -75,6 +75,7 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         by_id[page['frame_key']].update(frame_card=page,frame_result_complete=True)
     sources=[dict(source_id='s',side='target',sha256='frozen',status='observed')]
     baseline_page=deepcopy(frames[0]);baseline_page['frame_key']='baseline-unpaired'
+    baseline_page['target']['analysis_results']=[dict(root_cause='基线独有结论',root_cause_id='unknown',status='insufficient')]
     baseline=dict(by_id['0'],observation_id='baseline-unpaired',source_id='baseline',side='baseline',
         count=7,frame_card=baseline_page)
     by_id[baseline['observation_id']]=baseline
@@ -98,13 +99,15 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         assert sum(row['target_count'] for row in overview['application_distribution'])==100
         for section in ('core_issues','issue_list','root_cause_distribution'):
             assert sum(row['affected_frames'] for row in overview[section])==100
-        assert len(list(report['findings']))==100
+        assert len([row for row in report['findings'] if row['side']=='target'])==100
         path=tmp_path/'analysis.json';write_result(path,report)
         rendered,_=json.JSONDecoder().raw_decode(''.join(render_chunks(path)).split('const REPORT_DATA = ',1)[1])
         assert len(rendered['frame']['items'])==100
         assert sum(row['affected_frames'] for row in rendered['overview']['root_cause_distribution'])==100
         roots={row['root_cause']:row for row in rendered['overview']['root_cause_distribution']}
-        assert roots['可见的具体结论']['baseline_count']==7
+        assert roots['基线独有结论']['baseline_count']==7
+        assert roots['基线独有结论']['affected_frames']==0
+        assert roots['可见的具体结论']['baseline_count']==0
         assert roots['原因待确认']['baseline_count']==0
         assert rendered['overview']['problem_aggregation_basis']=='displayed_first_conclusion'
         assert next(row for row in rendered['overview']['core_issues'] if row['root_cause']=='原因待确认')['affected_frames']==6
@@ -132,9 +135,32 @@ def test_baseline_root_counts_include_unpaired_weighted_janks_once():
     distribution=[dict(root_cause='measured',affected_frames=8),dict(root_cause='原因待确认',affected_frames=2),
                   dict(root_cause='target only',affected_frames=1)]
     result=with_baseline_counts(distribution,by_id,frames+[deepcopy(frames[0]),normal['frame_card'],reference['frame_card']])
-    assert [row['baseline_count'] for row in result]==[3,3,0]
-    assert [row['affected_frames'] for row in result]==[8,2,1]
+    assert [row['baseline_count'] for row in result]==[3,3,0,3]
+    assert [row['affected_frames'] for row in result]==[8,2,1,0]
+    assert result[-1]['root_cause']=='other'
     assert by_id==before and all('baseline_count' not in row for row in distribution)
+
+
+@pytest.mark.parametrize('has_target',[True,False])
+def test_baseline_root_distribution_preserves_baseline_only_and_unknown_roots(has_target):
+    from perfsage.vnext.problem_overview import with_baseline_counts
+    distribution=[dict(root_cause='shared',affected_frames=50,total_frame_ratio=100,
+        aggregation_basis='displayed_first_conclusion')] if has_target else []
+    by_id={}
+    for index,label in enumerate(['shared']*110+['baseline only']*20+[None]*10):
+        identity=str(index)
+        by_id[identity]=dict(observation_id=identity,side='baseline',metric_kind='jank',count=1,
+            frame_card=dict(frame_key=identity,target=dict(analysis_results=
+                [dict(root_cause=label)] if label else [])))
+    before=deepcopy((distribution,by_id))
+    result=with_baseline_counts(distribution,by_id)
+    assert sum(row['baseline_count'] for row in result)==140
+    roots={row['root_cause']:row for row in result}
+    assert {label:row['baseline_count'] for label,row in roots.items()}=={
+        'shared':110,'baseline only':20,'原因待确认':10}
+    assert sum(row['affected_frames'] for row in result)==(50 if has_target else 0)
+    assert roots['baseline only']['affected_frames']==roots['原因待确认']['affected_frames']==0
+    assert (distribution,by_id)==before
 
 
 def test_legacy_adapter_counts_unpaired_baseline_same_visible_root():

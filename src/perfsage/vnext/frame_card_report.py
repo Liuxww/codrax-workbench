@@ -248,8 +248,9 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     from .report import _render_projected
     reader=ResultReader(path)
     meta=reader.read_metadata()
-    # Keep only positions while scanning the saved cards once for both views.
-    positions={'target':[],'baseline':[]}
+    # Scan once for both views; retain positions and compact baseline heads,
+    # never the large Trace evidence used by the individual cards.
+    positions={'target':[],'baseline':[]};baseline_summaries={}
     for index,row in enumerate(reader.iter_findings()):
         side=row.get('side')
         # Pair references may have count=1 for an already detected baseline
@@ -257,9 +258,18 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         if side in positions and row.get('frame_card') is not None and (side=='target' or
                 (row.get('metric_kind')=='jank' and row.get('count',1)>0)):
             positions[side].append(index)
+            if side=='baseline' and meta.get('baseline_frame_cards_available'):
+                from .external_report import _frame_summary
+                baseline_summaries[row['observation_id']]=dict(
+                    observation_id=row['observation_id'],side=side,metric_kind=row['metric_kind'],
+                    count=row.get('count',1),frame_card=_frame_summary(row['frame_card']))
     frames=SavedFrameCards(reader,projection,positions=positions['target'])
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
+    if data['report_layout'].get('has_baseline') and meta.get('baseline_frame_cards_available'):
+        from .problem_overview import with_baseline_counts
+        data['overview']=dict(data['overview'],root_cause_distribution=with_baseline_counts(
+            data['overview'].get('root_cause_distribution') or [],baseline_summaries))
     if data['report_layout'].get('has_baseline') and 'operation_comparison' not in data['overview']:
         from .operation_count_projection import operation_comparison
         totals=data['overview']['version_comparison']

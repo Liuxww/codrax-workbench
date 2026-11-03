@@ -23,6 +23,7 @@ for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterK
 vm.runInContext(source.match(/  \[fra,frc,fro,frr\][^\n]*/)[0],context);
 for(const section of ['core_issues','issue_list','root_cause_distribution']){
   for(const issue of report.overview[section]){
+    if(section==='root_cause_distribution'&&issue.affected_frames===0)continue;
     context.cascadeFrame();
     assert(context.frr.options.some(o=>o.value===issue.root_cause));
     context.frr.value=issue.root_cause;

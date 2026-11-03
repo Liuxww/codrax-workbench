@@ -87,6 +87,33 @@ def test_baseline_inventory_excludes_matched_jank_references(tmp_path):
     assert [item['frame_key'] for item in shown['frame']['items']]==['target']
 
 
+def test_reopening_saved_report_repairs_incomplete_baseline_root_distribution(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    source=data()
+    source['overview']['root_cause_distribution']=[dict(root_cause='shared',affected_frames=1,
+        total_frame_ratio=100,baseline_count=110,aggregation_basis='displayed_first_conclusion')]
+    source['overview']['version_comparison']['baseline_frame_count']=140
+    rows=[]
+    for index,label in enumerate(['shared']*110+['baseline only']*20+[None]*10):
+        identity='baseline-'+str(index);page=card(identity)
+        page['target']['analysis_results']=[dict(root_cause=label)] if label else []
+        rows.append(dict(observation_id=identity,side='baseline',metric_kind='jank',count=1,frame_card=page))
+    value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
+        frame_page_overview=source['frame']['overview'],baseline_frame_cards_available=True,
+        findings=[dict(observation_id='target',side='target',metric_kind='jank',count=1,
+            frame_card=card('target'))]+rows)
+    path=tmp_path/'analysis.json';write_result(path,value)
+    def forbidden(*a,**kw):raise AssertionError('reopening a saved report must not reanalyse Trace')
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    shown=payload(''.join(render_chunks(path)))
+    roots=shown['overview']['root_cause_distribution']
+    assert sum(row['baseline_count'] for row in roots)==len(shown['frame']['baseline_items'])==140
+    assert {row['root_cause']:row['baseline_count'] for row in roots}=={
+        'shared':110,'baseline only':20,'原因待确认':10}
+    assert sum(row['affected_frames'] for row in roots)==1
+    assert source['overview']['root_cause_distribution'][0]['baseline_count']==110
+
+
 def test_two_version_evidence_sidecars_do_not_collide(tmp_path):
     value=data()
     for field,identity in [('items','target'),('baseline_items','baseline')]:
