@@ -59,6 +59,22 @@ def _header_context(header):
             'frame_count_delta','frame_count_delta_ratio','count_comparison_available') if key in comparison})
 
 
+def _summary_causes(causes):
+    """Keep saved root identity and impact equally for either report side."""
+    result=[]
+    for cause in causes:
+        value={key:cause[key] for key in ('root_cause','root_cause_id','rank','status','evidence',
+            'impact_duration_ns','impact_duration_ms','scheduler_state','impact_admission','impact_kind',
+            'causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name',
+            'thread_name','priority','causal_claim','target_contribution_ns','baseline_contribution_ns',
+            'contribution_delta_ns') if key in cause}
+        function=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
+        if function:value['function']=function
+        value['root_cause_ref']=cause_ref(value);value['root_group_ref']=root_group_ref(value)
+        result.append(value)
+    return result
+
+
 def _frame(row):
     from .operation_count_projection import operation_key
     page=row.get('frame_card') or {};frame=page.get('target') or {}
@@ -68,9 +84,7 @@ def _frame(row):
         operation=operation,comparison=page.get('baseline_match'),
         frame_metrics={key:frame[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','metrics','function_name') if key in frame},
         optimization_proposals=frame.get('optimization_proposals') or [],
-        conclusions=[{key:cause[key] for key in ('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns','impact_duration_ms',
-                      'scheduler_state','impact_admission','impact_kind','causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name','thread_name','priority')
-                      if key in cause} for cause in frame.get('analysis_results') or []],
+        conclusions=_summary_causes(frame.get('analysis_results') or []),
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
     # Reuse saved paired causes, never observational delta summaries, without
     # transporting large investigation/Trace trees.
@@ -80,14 +94,11 @@ def _frame(row):
     baseline=page.get('baseline')
     if baseline:
         value['baseline']={key:baseline[key] for key in ('vsync_id','trace_name','frame_status','frame_duration_ms',
-            'function_name','scheduler_states') if key in baseline}
-        value['baseline']['analysis_results']=[{k:c[k] for k in cause_keys if k in c}
-            for c in baseline.get('analysis_results',[])]
+            'function_name','scheduler_states','observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline}
+        value['baseline']['analysis_results']=_summary_causes(baseline.get('analysis_results') or [])
     value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
         for c in page.get('difference_results') or []]
     value['difference_investigation']=page.get('difference_investigation')
-    for cause in value['conclusions']:
-        cause['root_cause_ref']=cause_ref(cause);cause['root_group_ref']=root_group_ref(cause)
     return value
 
 

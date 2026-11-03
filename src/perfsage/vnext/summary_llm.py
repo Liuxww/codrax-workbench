@@ -56,6 +56,7 @@ def operation_prompt():
     prompt+='\n模型负责基于已保存证据选择重点问题、评定P1/P2/P3优先级，并撰写问题说明和有适用前提的优化建议。问题名称、目标/基线影响帧数与时长、问题帧数差及证据标签均由主机确定；不得虚构或改写。已有建议优先复用，没有现成方案的建议明确为待验证方案，不能把建议或推测写成已证实的根因。\n'
     prompt+='\n问题必须按已保存的root_group_ref同类跨帧归并，读取每帧全部conclusions，不限rank=1。不同root_group_ref不能合成同一项，即使同帧、同线程或属于阻塞链。同一root_group_ref只输出一次；不同函数的function_load仍分别输出。每项结合基线相同root_group_ref的问题对比总结，包括未与目标配对的基线丢帧；不能把基线单侧根因当作配对差异根因。主机会扩展该类在目标和基线全部已保存帧中的根因并统计数量、时长及问题帧数差，模型不计算；标题由帧分析根因原名填入，不自行发明根因。不输出时长口径/证据状态字段。基线未提供与已保存范围未观测到同类问题须区分，均不能推断完整基线不存在该问题。\n'
     prompt+='\n本操作汇总的每项影响时长按其包含根因的时长累计，允许包含重叠，不是整帧墙钟或可节省时长；该累计由主机填入，模型不计算。\n'
+    prompt+='\nissues只选择目标侧存在已保存根因事实的问题类别；基线独有类别仅作对比背景，不作为目标问题。header.baseline_root_coverage.complete=false表示基线身份、根因或记录覆盖不完整，不能据此宣称基线没有同类问题，不能把缺失当0或认定目标新增。配对基线仅复用已保存根因，不从两侧耗时推断根因。\n'
     return prompt+'''\n操作summary只简述重点问题及配对变化，不重复丢帧总数和匹配计数，这些由主机填入。每项issues增加root_cause_refs数组，引用conclusions中的root_cause_ref；同一问题涉及多个根因时全部列出。不能把不同函数的function_load合并。分批和合并保留这些引用。每个根因都要引用至少一条具有该根因的证据帧。root_cause_ref和evidence_refs仅为主机绑定键，不在summary/highlights/title/detail/recommendation等正文中输出内部ID。证据和例帧只使用已提供的真实vsync_id并注明目标/基线及Trace名称，缺失明确未提供，不从observation_id推算。标题只写问题名，不自行填写影响帧数或累计时长；主机会依据完整保存事实填入去重帧数和各根因同口径影响时长。正文不要重新推算这些统计，不把未量化或未观测写成0，不把根因帧数差解释为独自造成的新增丢帧数。\n'''
 
 
@@ -354,6 +355,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     checksum=hashlib.sha256();size=count=0;known={}
     from .summary_statistics import SavedStatistics,evidence_scope,evidence_label,impact_label,baseline_impact_label,frame_delta_label,ms
     statistics=SavedStatistics(check) if issue_limit==10 else None
+    if statistics is not None:statistics.set_baseline_scope(packet.get('operation') or {})
     with path.open('rb') as stream:
         for line in stream:
             check();checksum.update(line);size+=len(line);count+=1
@@ -365,9 +367,15 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
                     if statistics is not None:known[identity].update(evidence_scope(row))
     for key,actual in dict(input_sha256=checksum.hexdigest(),input_bytes=size,input_record_count=count).items():
         if packet[key]!=actual:raise ValueError('summary fact integrity failed: '+key)
+    if statistics is not None:
+        for ref,scope in statistics.known.items():known.setdefault(ref,{}).update(scope)
     atomic_json(directory/'request.json',dict(packet,input_delivery='inline_jsonl',transport=SCHEMA),ensure_ascii=False)
     endpoint=settings['endpoints'][0];header={};usages=[];calls=[0]
-    if statistics is not None:header['operation_matching']=statistics.matching()
+    if statistics is not None:
+        header['operation_matching']=statistics.matching()
+        header['baseline_root_coverage']=statistics.baseline_coverage()
+        LOG.warning('stage=operation_summary_facts run_id=%s operation_id=%s baseline_coverage=%s',
+            packet.get('run_id'),(packet.get('operation') or {}).get('operation_id'),_json(header['baseline_root_coverage']))
     def call(records,level):
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')

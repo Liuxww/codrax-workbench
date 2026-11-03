@@ -3725,8 +3725,12 @@ Value completed_comparison_facts(const Value& finding) {
 bool frame_explanation_target(const Value &finding) {
   if(truth(f(finding,"frame_result_complete")))return false;
   if(text(finding,"analysis_depth")=="window")return false;
-  if(text(finding,"side")!="target")return false;
   const auto kind=text(finding,"metric_kind"),purpose=text(finding,"analysis_purpose");
+  // Detected baseline janks own the same single-frame investigation as targets.
+  // Normal/reference frames must not acquire supplementary causal admission.
+  if(text(finding,"side")=="baseline")
+    return kind=="jank"&&integer(finding,"count",1)>0;
+  if(text(finding,"side")!="target")return false;
   return kind=="jank"||kind=="startup"||purpose=="startup"||
       purpose.rfind("fence_",0)==0;
 }

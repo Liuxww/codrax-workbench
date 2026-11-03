@@ -2,6 +2,29 @@
 from ..trace_marker_projection import marker_events
 
 
+def _frame_scope_key(finding):
+    fields=('source_id','thread_id','start_ns','end_ns')
+    key=tuple(finding.get(field) for field in fields)
+    return key if all(value is not None for value in key) else None
+
+
+def baseline_jank_index(findings):
+    """Index saved detections by exact scope; ambiguous identities stay unbound."""
+    index={}
+    for row in findings:
+        if row.get('side')!='baseline' or row.get('metric_kind')!='jank' or row.get('count',1)<=0:
+            continue
+        key=_frame_scope_key(row)
+        if key is not None:index[key]=row if key not in index else None
+    return index
+
+
+def saved_baseline_jank(reference,index):
+    """Resolve an already matched jank reference, without choosing another frame."""
+    if reference is None:return None
+    return index.get(_frame_scope_key(reference)) or reference
+
+
 def frame_comparison(comparison):
     """Project a single native correspondence, never choose a cohort member."""
     view=dict(comparison or {})

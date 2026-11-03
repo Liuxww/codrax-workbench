@@ -92,11 +92,18 @@ def prepare(path,*,frame_rows=None):
         ((metadata.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows',[])
         if row.get('status')=='unmatched' and row.get('target_observation_id')}
     name_positions={}
+    from .paired_frame_report import baseline_jank_index,saved_baseline_jank
+    baseline_janks=baseline_jank_index(summaries)
     def collect_name_refs(position,row,baseline_rows,stored):
         identity=row['observation_id'];pair={identity:row}
         from .paired_frame_report import frame_comparison
         baseline=frame_comparison(row.get('comparison')).get('baseline_observation_id')
         if baseline in baseline_rows:pair[baseline]=baseline_rows[baseline]
+        if frame_comparison(row.get('comparison')).get('frame_match_status')=='baseline_jank':
+            detected=saved_baseline_jank(pair.get(baseline),baseline_janks)
+            if detected and detected['observation_id'] not in pair:
+                detected_id=detected['observation_id']
+                pair[detected_id]=separate_llm_candidates(reader.finding_at(positions[detected_id]))
         pair={key:dict(value,scope=display_by_id[key].get('scope') or {}) for key,value in pair.items()}
         frames=_project_frames([dict(row,scope=display_summaries[position].get('scope') or {})],pair,members,profile,
             unmatched,{identity:stored['causes']},{identity:stored['audit']} if stored['audit'] else {})

@@ -948,6 +948,21 @@ def _scheduler_threads(finding):
     return projected
 
 
+def independent_frame_page(finding,profile,mechanisms,audit):
+    """Reuse the complete frame display for one saved frame, without pairing."""
+    if finding.get('frame_card') is not None:
+        return deepcopy(finding['frame_card'])
+    identity=finding['observation_id']
+    if identity not in mechanisms and isinstance(finding.get('native_frame_explanations'),list):
+        audit=dict(audit)
+        mechanisms=dict(mechanisms,**_saved_frame_explanations(
+            [finding],eligible_ids={identity},audit_out=audit))
+    view=dict(finding,side='target',metric_kind='jank',comparison={})
+    pages=_project_frames([view],{identity:view},{identity},dict(profile,has_baseline=False),
+                          {},mechanisms,audit)
+    return pages[0] if pages else None
+
+
 def _saved_frame_conclusions(finding, explanations=()):
     """Format an already investigated matched frame; never query Trace facts."""
     from ..analysis.results import project_native_cause_titles
@@ -968,6 +983,8 @@ def _saved_frame_conclusions(finding, explanations=()):
                       'merged_explanations', 'code_guidance', 'supply_output_rule'):
             if field in primary:
                 row[field] = primary[field]
+        from ..analysis.evidence_dedup import primary_function_evidence
+        row.update(primary_function_evidence(finding,primary))
         rows.append(row)
     rows = append_explanations(rows, list(explanations) + list(
         (finding.get('window_evidence') or {}).get('explanations') or []), context=finding)
@@ -981,6 +998,8 @@ def _saved_frame_conclusions(finding, explanations=()):
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
+    from .paired_frame_report import baseline_jank_index,saved_baseline_jank
+    baseline_janks=baseline_jank_index(by_id.values())
     for finding in findings:
         if (finding.get('side') != 'target' or finding['observation_id'] not in frame_members or
                 finding.get('metric_kind') != 'jank'):
@@ -992,6 +1011,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         from .paired_frame_report import frame_comparison
         comparison = frame_comparison(finding.get('comparison'))
         baseline = by_id.get(comparison.get('baseline_observation_id'))
+        if comparison.get('frame_match_status')=='baseline_jank':
+            baseline=saved_baseline_jank(baseline,baseline_janks)
         cause = _hypothesis_title(hypothesis)
         cause_detail = _hypothesis_detail(hypothesis)
         high_load_threads = _runnable_high_load_threads(hypothesis)
@@ -1203,7 +1224,18 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data['frame_window_status']='unavailable'
             if (baseline.get('scope') or {}).get('platform'):
                 baseline_data['platform']=(baseline.get('scope') or {})['platform']
+        baseline_page=None
+        if baseline_data is not None and baseline_data['frame_status']=='jank':
+            baseline_page=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
+            if baseline_page:
+                baseline_data=dict(baseline_page['target'],frame_status=baseline_data['frame_status'],
+                                   match_reason=baseline_data['match_reason'])
+        if baseline_data is not None:
+            baseline_data.update({key:baseline[key] for key in ('observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline})
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)
+        if baseline_page and (baseline_page.get('trace_evidence') or {}).get('target'):
+            trace_evidence=dict(trace_evidence or {},
+                baseline=baseline_page['trace_evidence']['target'])
         if trace_evidence:
             from .supply_preview_projection import project_supply_bands
             trace_evidence=dict(trace_evidence,target=project_supply_bands(
@@ -1212,7 +1244,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         differences = project_causes(finding, trace_evidence,
                                      _ordered_difference_causes(finding, profile)) if baseline else []
         mode = conclusion_mode(differences)
-        if baseline_data is not None and mode != 'difference':
+        if baseline_data is not None and mode != 'difference' and baseline_page is None:
             baseline_data['analysis_results'] = _saved_frame_conclusions(
                 baseline, mechanism_results.get(baseline['observation_id'], []))
         if trace_evidence and baseline and baseline_data:

@@ -20,7 +20,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/14-llm-ranked-baseline-table'
+SCHEMA='operation-agent-summary/15-complete-baseline-facts'
 LOG=logging.getLogger(__name__)
 
 
@@ -76,6 +76,8 @@ def _prepare(context,result,selected,check):
             if key not in streams:continue
             value=version_summary._frame(row);app,case,operation=operation_key(row)
             if names.get(row.get('source_id')):value['trace_name']=names[row['source_id']]
+            baseline=value.get('baseline') or {}
+            if names.get(baseline.get('source_id')):baseline['trace_name']=names[baseline['source_id']]
             value.update(application=app,test_case=case,operation=operation,operation_id=key)
             streams[key].write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');counts[key]+=1
         paths={}

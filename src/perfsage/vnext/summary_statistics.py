@@ -14,7 +14,7 @@ def root_group_ref(cause):
     """Reuse the saved native type, retaining concrete function-load identity."""
     kind=cause.get('root_cause_id')
     name=cause.get('root_cause') or '原因未明确'
-    subject=(cause.get('function') or cause.get('primary_function') or name) if not kind or kind=='function_load' else None
+    subject=(cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name') or name) if not kind or kind=='function_load' else None
     return stable_id('summary-root-group',(kind or name,subject))
 
 
@@ -61,13 +61,39 @@ class SavedStatistics:
     """Index saved root memberships; do not choose roots or infer impacts."""
     def __init__(self,check=lambda:None):
         self.frames={};self.roots={};self.groups={};self.known={};self.observations={};self.baseline_observed=False;self.check=check
+        self.expected_baseline_count=None;self.unidentified_baseline=False
+
+    def set_baseline_scope(self,operation):
+        count=operation.get('baseline_count')
+        if type(count) is int and count>=0:
+            self.expected_baseline_count=count;self.baseline_observed=True
+
+    def baseline_coverage(self):
+        rows=[(0,frame['index'],frame['count'],0 if frame.get('has_root_facts') else frame['count'],0)
+              for frame in self.frames.values() if frame['side']=='baseline']
+        values=_project(rows,1) if rows else (0,0,0)
+        observed,missing=int(values[0]),int(values[1])
+        complete=not missing and (self.expected_baseline_count is None or observed==self.expected_baseline_count)
+        if self.unidentified_baseline and not (self.expected_baseline_count and complete):complete=False
+        return dict(expected_frames=self.expected_baseline_count,observed_frames=observed,
+            missing_root_frames=missing,complete=bool(complete))
 
     def add(self,row):
         identity=row.get('observation_id')
         if not identity:return
-        self.known[identity]=evidence_scope(row)
+        self.known[identity]=dict(evidence_scope(row),**{key:row[key] for key in
+            ('source_id','start_ns','end_ns') if key in row})
         side=row.get('side')
         if side not in ('target','baseline'):return
+        baseline=row.get('baseline') or {}
+        if side=='target' and (row.get('comparison') or {}).get('matched') is True and baseline.get('frame_status')=='jank':
+            self.baseline_observed=True
+            identity_fields=('observation_id','source_id','thread_id','start_ns','end_ns')
+            if all(baseline.get(key) is not None for key in identity_fields):
+                self.add(dict({key:baseline[key] for key in identity_fields},side='baseline',metric_kind='jank_reference',
+                    count=baseline.get('count',1),conclusions=baseline.get('analysis_results') or [],
+                    frame_metrics=dict(vsync_id=baseline.get('vsync_id')),trace_name=baseline.get('trace_name')))
+            else:self.unidentified_baseline=True
         if side=='baseline':self.baseline_observed=True
         if row.get('metric_kind') not in ('jank','jank_reference'):return
         count=row.get('count',1)
@@ -79,6 +105,13 @@ class SavedStatistics:
         frame=self.frames.setdefault(physical,dict(index=len(self.frames),count=count,side=side,matched=matched))
         self.observations[identity]=frame['index']
         if frame['count']!=count:raise ValueError('summary duplicate frame has conflicting saved count')
+        from ..analysis.explanations import is_unresolved_placeholder
+        causes=row.get('conclusions') or []
+        available=bool(causes) and all(cause.get('root_cause_id') not in (None,'','unknown')
+            and not is_unresolved_placeholder(cause.get('root_cause'))
+            and (cause.get('root_cause_id')!='function_load' or bool(cause.get('function') or cause.get('primary_function')
+                 or (cause.get('function_detail') or {}).get('name'))) for cause in causes)
+        frame['has_root_facts']=frame.get('has_root_facts',False) or available
         for cause in row.get('conclusions') or []:
             ref=cause_ref(cause)
             group=root_group_ref(cause)
@@ -122,6 +155,9 @@ class SavedStatistics:
         value['baseline_comparison']=dict(target_frames=comparison['baseline_frames'],
             target_ns=comparison['baseline_known_ns'],unquantified_roots=comparison['baseline_unquantified_roots'],
             frame_delta=comparison['frame_delta'])
+        coverage=self.baseline_coverage()
+        if not coverage['complete']:
+            value['baseline_comparison'].update(root_facts_complete=False,frame_delta=None)
         for ref in refs:
             root=self.roots[ref];names.setdefault((root['name'],root['function']),[]).append(ref)
         value['roots']=[]
@@ -212,6 +248,9 @@ def impact_label(statistics):
 def baseline_impact_label(statistics):
     baseline=statistics.get('baseline_comparison') or {}
     count=baseline.get('target_frames')
+    if baseline.get('root_facts_complete') is False:
+        if not count:return '基线根因事实不完整，无法判断同类问题是否存在'
+        return impact_label(baseline)+'；部分基线根因缺失，仅为已保存同类问题'
     if count is None:return '数据未提供'
     return impact_label(baseline) if count else '已保存范围未观测到同类问题'
 

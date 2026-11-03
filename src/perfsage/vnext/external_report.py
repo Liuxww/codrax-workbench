@@ -41,6 +41,8 @@ def project_report(path,*,frame_rows=None):
         summaries.append(project_io_files(dict(summary,result=small,scope=display['display_scopes'][position]),row))
     result['findings']=summaries
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
+    from .paired_frame_report import baseline_jank_index,saved_baseline_jank
+    baseline_janks=baseline_jank_index(summaries)
     with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames:
         def project(findings,by_id,members,profile,unmatched,history):
             batch=[]
@@ -79,6 +81,11 @@ def project_report(path,*,frame_rows=None):
                 baseline_id=frame_comparison(summary.get('comparison')).get('baseline_observation_id')
                 target=separate_llm_candidates(reader.finding_at(position));pair={identity:target}
                 if baseline_id in positions:pair[baseline_id]=separate_llm_candidates(reader.finding_at(positions[baseline_id]))
+                if frame_comparison(summary.get('comparison')).get('frame_match_status')=='baseline_jank':
+                    detected=saved_baseline_jank(pair.get(baseline_id),baseline_janks)
+                    if detected and detected['observation_id'] not in pair:
+                        detected_id=detected['observation_id']
+                        pair[detected_id]=separate_llm_candidates(reader.finding_at(positions[detected_id]))
                 display_target=dict(target,scope=summary.get('scope') or {})
                 batch.append((display_target,pair))
                 if len(batch)==8:flush()

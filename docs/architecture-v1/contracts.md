@@ -1,5 +1,31 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-03 基线丢帧复用单帧分析
+
+版本对比中的已检测基线丢帧（side=baseline、metric_kind=jank、count>0）
+复用目标侧原生补充解释、调度解释、参与线程结论和Buffer依赖解释生产及既有准入。
+正常基线和仅用于匹配的参考帧不因此获得补充根因准入；原首因、范围、预算、
+取消与恢复边界不变，不新增baseline_jank双帧差异调查。
+
+Python的independent_frame_page复用完整单帧报告装配，独立基线卡片和配对丢帧基线
+使用同一保存结论、IO映射、详情及图上标注；仅在展示视图中使用target槽位，
+不改写原始侧别，不查询Trace或重新判定根因。正常基线继续沿用原配对投影。
+分析身份增加baseline_jank_analysis=shared-single-frame-supplements-and-card/1，
+旧完成帧不能作为本次完整分析结果复用；历史HTML不自动改变。
+
+## 2026-11-03 操作总结基线根因完整交接 /15
+
+基线独立卡片复用目标帧的完整已保存结论投影，不再用窄配对格式覆盖，保留首因顺序、
+窗口和补充根因。配对 baseline 附带 observation_id/source_id/thread_id/start_ns/end_ns/count；
+操作 JSONL 双侧共用根因字段投影，保留 function/primary_function/function_detail.name 的
+已保存函数身份及影响时长。仅 matched 且 frame_status=jank、身份完整的配对基线可纳入，
+与独立基线继续由既有 C++ 整数投影按物理帧身份去重；正常参考帧不计问题帧。
+基线范围计数与根因覆盖同时核对，缺失身份、根因或覆盖不足时显示事实不完整，
+不显示未观测到同类问题，也不输出确定的问题帧数差；已有同类数量仍展示并注明部分覆盖。
+日志 stage=operation_summary_facts 给出 expected/observed/missing_root_frames/complete。
+不从标题猜函数、不合并不同函数或操作，不新增根因决策、原生查询、ABI 或默认回退。
+操作总结 /15 不复用旧 /14 检查点；模型仍选择已保存目标根因，版本本地拼接保持 /8。
+
 ## 2026-11-03 帧页切换查看基线丢帧
 
 发布保留两侧已保存帧卡片；`baseline_frame_cards_available=true` 标记新发布结果支持

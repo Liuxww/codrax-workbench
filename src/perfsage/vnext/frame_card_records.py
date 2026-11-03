@@ -47,22 +47,9 @@ def visible_card(page):
 
 
 def _baseline_page(row,profile,mechanisms,audit):
-    from .legacy_report_adapter import _project_frames,_saved_frame_conclusions
-    # Reuse the exact frame formatter; changing side is local presentation only.
-    view=dict(row,side='target',metric_kind='jank')
-    pages=_project_frames([view],{row['observation_id']:view},{row['observation_id']},
-        dict(profile,has_baseline=False),{},mechanisms,audit)
-    if not pages:return None
-    page=pages[0]
-    page['target']['analysis_results']=_saved_frame_conclusions(row,mechanisms.get(row['observation_id'],[]))
-    window=(row.get('result') or {}).get('frame_trace_window')
-    if window:
-        from copy import deepcopy
-        raw=deepcopy(window)
-        bands=((page.get('trace_evidence') or {}).get('target') or {}).get('supply_bands')
-        if bands and not raw.get('supply_bands'):raw['supply_bands']=deepcopy(bands)
-        page['trace_evidence']=dict(title='Trace缩略图',target=raw)
-    return page
+    from .legacy_report_adapter import independent_frame_page
+    # Keep the complete common projection, including conclusions and chart marks.
+    return independent_frame_page(row,profile,mechanisms,audit)
 
 
 def _finish_names(pages,by_id,sources):

@@ -29,6 +29,7 @@ def _analysis_fingerprint(manifest,backend):
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-thread-event-duration/6-no-confidence-gate',
             frame_difference_admission='matched-normal-baseline-only/1',
+            baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             function_load_grouping='ignore-numeric-values/1',
             frame_detail_demand='target-frame-demand/2',
             operation_binding='comparison-frame-bindings/5-start-contained',
