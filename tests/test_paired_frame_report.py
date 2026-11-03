@@ -2,7 +2,7 @@ from copy import deepcopy
 import pytest
 
 from perfsage.vnext.legacy_report_adapter import _frame_display_name, _project_frame_trace
-from perfsage.vnext.paired_frame_report import project_difference, conclusion_mode
+from perfsage.vnext.paired_frame_report import conclusion_mode
 
 
 @pytest.mark.parametrize('valid',[True,False])
@@ -27,7 +27,8 @@ def _finding(frame, duration):
             dict(id='work'+str(frame), name='work', start_ms=0, end_ms=duration/1e6)])])))
 
 
-def test_unknown_root_keeps_both_charts_and_marks_their_own_events():
+def test_unknown_root_keeps_both_charts_without_observational_delta_marks():
+    from perfsage.vnext.paired_frame_report import project_causes
     target = _finding(154050029, 193_500_000)
     baseline = _finding(154040121, 2_530_000)
     target['comparison'] = dict(function_deltas=[dict(function='work', wall_delta_ns=190_970_000,
@@ -35,11 +36,14 @@ def test_unknown_root_keeps_both_charts_and_marks_their_own_events():
     original = deepcopy(baseline)
     charts = _project_frame_trace(target, {'status': 'candidate', 'mechanism': 'unknown'},
                                  {'analysis_results': [{'root_cause': '原因待确认'}]}, baseline, {})
-    rows = project_difference(target, baseline, charts)
-    assert '190.97' in rows[0]['evidence']
-    assert rows[1]['root_cause'] == 'work耗时差异'
-    assert {m['id'] for m in charts['target']['evidence_events']} == {'154050029', 'work154050029'}
-    assert {m['id'] for m in charts['baseline']['evidence_events']} == {'154040121', 'work154040121'}
+    before = deepcopy(charts)
+    rows = project_causes(target, charts)
+    assert rows == []
+    assert charts == before
+    for side in ('target', 'baseline'):
+        assert charts[side]['tracks']
+        assert not any('两帧差异' in mark.get('label', '') or '耗时差异' in mark.get('label', '')
+                       for mark in charts[side].get('evidence_events', []))
     assert baseline == original
     assert conclusion_mode(rows) == 'target'
 
@@ -75,7 +79,7 @@ def test_report_falls_back_without_replacing_target_root(baseline_jank):
     frame = report['frame']['items'][0]
     assert frame['conclusion_mode'] == 'target' and frame['difference_results'] == []
     assert frame['target']['analysis_results'][0]['root_cause'] == 'work高负载'
-    assert frame['comparison_measurements'][0]['causal_claim'] is False
+    assert 'comparison_measurements' not in frame
     assert frame['baseline']['frame_display_name'] == 'doFrame 20'
     assert frame['baseline']['analysis_results'][0]['root_cause'] == 'baseline_work高负载'
     assert (target, baseline) == original

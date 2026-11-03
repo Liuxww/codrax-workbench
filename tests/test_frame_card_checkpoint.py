@@ -79,9 +79,12 @@ def test_visible_projection_keeps_nested_io_and_drops_investigation_graphs():
     page=dict(target=dict(analysis_results=[dict(root_cause='IO',state_hypothesis=dict(
         investigation={'large':'discard'},sleep_detail=dict(root_cause=dict(io_detail=dict(path='/data/a',count=2)))))]),
         difference_investigation=dict(status='partial',explained_ns=1,unexplained_ns=2,causes=[{'large':'discard'}]),
-        work_measurement_comparison={'large':'discard'})
+        work_measurement_comparison={'large':'discard'},
+        comparison_measurements=[dict(root_cause='retired observational delta')])
     value=visible_card(page)
     assert 'work_measurement_comparison' not in value
+    assert 'comparison_measurements' not in value
+    assert page['comparison_measurements']  # Saved input remains untouched.
     assert 'causes' not in value['difference_investigation']
     root=value['target']['analysis_results'][0]['state_hypothesis']
     assert root==dict(sleep_detail=dict(root_cause=dict(io_detail=dict(path='/data/a',count=2))))

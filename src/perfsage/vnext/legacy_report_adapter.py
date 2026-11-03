@@ -1202,8 +1202,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             from .supply_preview_projection import project_supply_bands
             trace_evidence=dict(trace_evidence,target=project_supply_bands(
                 trace_evidence.get('target'),finding,target['analysis_results']))
-        from .paired_frame_report import project_difference, project_causes, conclusion_mode
-        measurements = project_difference(finding, baseline, trace_evidence) if baseline else []
+        from .paired_frame_report import project_causes, conclusion_mode
         differences = project_causes(finding, trace_evidence,
                                      _ordered_difference_causes(finding, profile)) if baseline else []
         mode = conclusion_mode(differences)
@@ -1225,7 +1224,6 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                 score=comparison.get('frame_match_score'))
                                            if profile['has_baseline'] else dict(not_applicable=True)),
                            difference_results=differences if mode == 'difference' else [],
-                           comparison_measurements=measurements,
                            difference_investigation=(comparison.get('investigation') or {}),
                            conclusion_mode=mode,
                            key_evidence=([dict(rank=primary_rank, root_cause_id=primary.get('root_cause_id','unknown'),

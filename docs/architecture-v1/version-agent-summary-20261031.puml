@@ -15,9 +15,9 @@ class VersionAgentSummary <<orchestrator>> {
 class DirectReportSummaryTransport <<adapter>> {
   +invoke_summary(settings, directory, packet, timeout, cancelled, task_name): direct deployment assistant_model API; runtime stdin capability, excluded from snapshots and NativeRun
   +verify complete saved facts; bounded 160000-byte map/merge; /2 fragments oversized JSON subtrees and strings losslessly with typed paths, character offsets, source context and original SHA256; bounded repeated header with complete remainder; never count fragments as frames
-  +retain paired baseline/differences; validate observation/window references; operation map/merge issues <=10, Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline
+  +retain paired baseline and saved difference_results causes/unknown remainder only; no frame observational-delta summary production or handoff; shared native measurements retained; validate observation/window references; operation map/merge issues <=10, Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline
   +httpx async cancellation; shared endpoint_slot capacity 2; Tenacity max 3 transient retries after first attempt, 1/2/4 second wait; one 1800-second deadline including queue and merge; no agent fallback
-  +content/model/schema checkpoints, resumable successful parts and report integrity checks; operation-only validation rejects mixed saved types, merges duplicate answers by type and expands all frame memberships; host owns root names, counts, durations and real Vsync examples; Fence prompt/render unchanged
+  +content/model/schema checkpoints, resumable successful parts and report integrity checks; operation-only validation rejects mixed saved types, merges duplicate answers by type and expands all frame memberships; host owns root names, counts, durations and real Vsync examples; shared prompt only changes paired-difference explanation rule, Fence rendering retained
 }
 class SavedStatistics <<adapter>> {
   +add(saved frame): index every saved conclusion, not only TOP1; group only by native root_cause_id and saved concrete function identity; retain original names and real Vsync IDs; lossless saved ms-to-ns input normalization, no root decisions

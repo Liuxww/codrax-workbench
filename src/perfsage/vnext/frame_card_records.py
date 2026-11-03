@@ -8,7 +8,8 @@ def visible_card(page):
     if page is None:return None
     page=dict(page)
     for key in ('work_measurement_comparison','comparison_evidence','comparison_summary',
-                'content_paths','content_path_validation','operation_alignment','baseline_operation_alignment'):
+                'content_paths','content_path_validation','operation_alignment','baseline_operation_alignment',
+                'comparison_measurements'):
         page.pop(key,None)
     if isinstance(page.get('difference_investigation'),dict):
         value=page['difference_investigation']
@@ -40,8 +41,8 @@ def visible_card(page):
         if isinstance(page.get(name),dict):
             page[name]=dict(page[name])
             page[name]['analysis_results']=[cause(row) for row in page[name].get('analysis_results',[])]
-    for key in ('difference_results','comparison_measurements'):
-        if key in page:page[key]=[cause(row) for row in page[key]]
+    if 'difference_results' in page:
+        page['difference_results']=[cause(row) for row in page['difference_results']]
     return page
 
 

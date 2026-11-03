@@ -1,5 +1,17 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-03 删除两帧观测差异摘要
+
+删除帧卡片专用的comparison_measurements列表及其project_difference生成流程，
+包括帧耗时/状态相减、函数观测增量筛选排序、文案和专用Trace标记；报告不再展示
+“查看两帧观测差异”。根因与差异根因的Trace标记、两侧指标和其他报告内容保留。
+紧凑卡片丢弃旧的该字段，总结交接也不再传递它；差异原因只引用已保存的
+difference_results，未完成或部分解释按difference_investigation保留未知，不用
+单侧根因或观测差值替代。提示内容哈希更新总结恢复身份，版本总结仍本地拼接操作结果。
+原生comparison_contract.comparison_measurements是独立的全帧测量契约，继续保留；
+共用state_delta_ns/function_deltas与原生双帧调查继续服务根因，不修改其计算、
+顺序、预算、ABI或缓存身份。本次仅删除Python报告独占投影，无新增内核职责。
+
 ## 2026-11-03 总览与帧筛选统一使用可见第一条结论
 
 普通帧、版本与Fence报告的总览问题清单、主要问题和根因分布统一按每帧实际展示的

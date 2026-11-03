@@ -544,7 +544,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                     : (i.difference_investigation?.diagnostics||[]).some(d=>d.reason==='incomplete_scheduler_coverage')
                       ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下分别展示两帧自身的分析结论。'
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'+pairedFrameAnalysis(i))
-            +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
           : targetFrameAnalysis(i.target,i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${[['target','目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.result_status==='unknown'?'已完成调查，证据不足以确认原因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}

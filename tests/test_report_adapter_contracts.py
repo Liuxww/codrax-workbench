@@ -136,7 +136,7 @@ def test_default_saved_projector_preserves_original_causes_and_separates_new_aud
             assert after['conclusion_mode']=='target',name
             assert after['difference_investigation']=={},name
             assert after['difference_results']==[],name
-            assert all(row.get('causal_claim') is False for row in after['comparison_measurements']),name
+            assert 'comparison_measurements' not in after,name
             assert after['target']['frame_display_name'],name
             if actual:
                 assert actual[0]['root_cause_scope'] in ('unresolved','frame_thread'),name

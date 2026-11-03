@@ -692,7 +692,7 @@ class CompletedReportSource <<python>> {
 class FrameCardProjection <<python>> {
   +prepare: reuse existing final frame formatter once before checkpointing
   +optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting
-  +keep visible card fields and final chart data; remove investigation graphs and unused measurements
+  +keep visible card fields and final chart data; remove investigation graphs, unused measurements and retired frame comparison_measurements summaries; no observational delta calculation or dedicated chart marks
   +opaque replay payload is interpreted only by presentation; C++ never reads card structure
 }
 class FrameCardReport <<python>> {

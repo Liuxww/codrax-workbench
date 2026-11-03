@@ -24,7 +24,7 @@ def answer(ref='frame-0'):
             evidence_refs=[ref])],other_issues='',limitations='仅已分析范围。')
 
 
-def test_non_operation_prompt_and_html_match_previous_contract():
+def test_only_paired_difference_prompt_changes_and_html_matches_previous_contract():
     import ast,subprocess
     from jinja2 import Template
     source=subprocess.check_output(['git','show','HEAD:src/perfsage/vnext/summary_llm.py']).decode('utf-8')
@@ -33,7 +33,16 @@ def test_non_operation_prompt_and_html_match_previous_contract():
         if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
             if node.targets[0].id=='PROMPT':values['PROMPT']=ast.literal_eval(node.value)
             if node.targets[0].id=='REPORT':values['REPORT']=ast.literal_eval(node.value.args[0])
-    assert llm.PROMPT==values['PROMPT']
+    # Intentional behavior change: only the paired-difference rule is replaced.
+    def other_rules(prompt):
+        return [line for line in prompt.splitlines() if not line.startswith('只有comparison.matched=true')]
+    assert other_rules(llm.PROMPT)==other_rules(values['PROMPT'])
+    for prompt in (llm.PROMPT,llm.operation_prompt()):
+        rule=next(line for line in prompt.splitlines() if line.startswith('只有comparison.matched=true'))
+        assert '只能使用difference_results中已保存的差异分析根因' in rule
+        assert '为空时明确差异原因尚未确认' in rule
+        assert 'difference_investigation中的未解释部分' in rule
+        assert 'comparison_measurements' not in rule
     arguments=dict(answer=answer(),evidence={'frame-0':dict(source_id='source',start_ns=0,end_ns=99)},operation=False)
     assert llm.REPORT.render(**arguments)==Template(values['REPORT'],autoescape=True).render(**arguments)
 

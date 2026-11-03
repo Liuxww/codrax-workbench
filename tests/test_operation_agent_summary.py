@@ -139,8 +139,9 @@ def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp
     path,count=next(iter(paths.values()))
     records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
     saved=records[1]
-    for key in ('baseline','difference_results','difference_investigation','comparison_measurements'):
+    for key in ('baseline','difference_results','difference_investigation'):
         assert all(saved[key].get(k)==v for k,v in card[key].items()) if isinstance(card[key],dict) else saved[key]==card[key]
+    assert 'comparison_measurements' not in saved  # Also discard legacy saved card summaries.
     assert saved['comparison']==card['baseline_match']
     assert 'trace_evidence' not in saved
     assert count==len(records)

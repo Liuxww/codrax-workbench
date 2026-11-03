@@ -72,8 +72,8 @@ def _frame(row):
                       'scheduler_state','impact_admission','impact_kind','causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name','thread_name')
                       if key in cause} for cause in frame.get('analysis_results') or []],
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
-    # Pair facts were previously omitted from the version handoff. Reuse the
-    # saved projection without transporting large investigation/Trace trees.
+    # Reuse saved paired causes, never observational delta summaries, without
+    # transporting large investigation/Trace trees.
     cause_keys=('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns',
         'scheduler_state','impact_admission','causal_claim','target_contribution_ns',
         'baseline_contribution_ns','contribution_delta_ns','code_guidance')
@@ -83,8 +83,8 @@ def _frame(row):
             'function_name','scheduler_states') if key in baseline}
         value['baseline']['analysis_results']=[{k:c[k] for k in cause_keys if k in c}
             for c in baseline.get('analysis_results',[])]
-    for field in ('difference_results','comparison_measurements'):
-        value[field]=[{key:c[key] for key in cause_keys if key in c} for c in page.get(field) or []]
+    value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
+        for c in page.get('difference_results') or []]
     value['difference_investigation']=page.get('difference_investigation')
     for cause in value['conclusions']:
         cause['root_cause_ref']=cause_ref(cause);cause['root_group_ref']=root_group_ref(cause)
