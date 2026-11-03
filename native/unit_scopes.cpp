@@ -4580,6 +4580,7 @@ Value trace_frame_jank_features(const SourceSet& sources,const Value& detection,
                     {"jank_frame_period_ms",period},{"severity_window_ns",severity},
                     {"matching_duration_ns",severity},{"duration_source","jank_frames"},{"is_jank",*count>threshold},
                     {"severity_start_ns",frame.end-severity},{"severity_end_ns",frame.end},
+                    {"marker_start_ns",marker.start},{"marker_end_ns",marker.end},
                     {"frame_association",selected->association}});
             }
         }

@@ -948,6 +948,17 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     return evidence;
 }
 
+void append_reference_frame_link(ScopeDescriptor& scope,I frame_identity) {
+    // A severity window is evidence time, not the recorded doFrame extent.
+    // Keep render-thread association anchored to the original directory frame.
+    const auto& metadata=member(scope.observation,"scope");
+    const bool severity=value_text(member(scope.observation,"analysis_window_basis"))==
+        "severity_fixed_periods_ending_at_do_frame_end";
+    const auto start=severity?value_int(member(metadata,"do_frame_start_ns"),scope.start_ns):scope.start_ns;
+    const auto end=severity?value_int(member(metadata,"do_frame_end_ns"),scope.end_ns):scope.end_ns;
+    scope.frame_links.push_back({scope.tid,frame_identity,start,end,"main"});
+}
+
 std::vector<std::pair<I,I>> exact_ranges(const ScopeEvidence& evidence,const ScopeDescriptor& scope) {
     std::vector<std::pair<I,I>> result;
     const auto& rows=value_array(evidence.metadata.at("ranges"));I previous=-1;
@@ -2799,8 +2810,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     ScopeDescriptor reference;reference.source_index=request.source_index;reference.tid=request.tid;
                     reference.start_ns=request.ranges.front().start_ns;reference.end_ns=request.ranges.front().end_ns;
                     reference.purpose="baseline_frame_reference";reference.observation=request.identity;
-                    reference.frame_links.push_back({request.tid,value_int(request.identity.at("frame_identity"),-1),
-                        reference.start_ns,reference.end_ns,"main"});
+                    append_reference_frame_link(reference,value_int(request.identity.at("frame_identity"),-1));
                     baseline_views.emplace_back(std::move(reference),additional.evidence);
                 }
             }
@@ -4002,7 +4012,7 @@ void append_frame_differences(const SourceSet& sources,const ScopePlan& plan,con
             ScopeDescriptor baseline;baseline.source_index=request.source_index;baseline.tid=request.tid;
             baseline.start_ns=request.ranges.front().start_ns;baseline.end_ns=request.ranges.front().end_ns;
             baseline.purpose="baseline_frame_reference";baseline.observation=request.identity;
-            baseline.frame_links.push_back({request.tid,value_int(member(request.identity,"frame_identity"),-1),baseline.start_ns,baseline.end_ns,"main"});
+            append_reference_frame_link(baseline,value_int(member(request.identity,"frame_identity"),-1));
             // Reuse compact owners. Shallow reference measurements lack the
             // Runnable competitor query, so request that existing profile here.
             auto baseline_evidence=reference->evidence;
@@ -4129,7 +4139,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         scope.observation["requested_ranges"]=requested_ranges;
         I frame_identity=-1;
         if(request.ranges.size()==1&&exact_int(request.identity.at("frame_identity"),frame_identity)&&frame_identity>=0)
-            scope.frame_links.push_back({scope.tid,frame_identity,scope.start_ns,scope.end_ns,"main"});
+            append_reference_frame_link(scope,frame_identity);
 
         bool existing_root=false,identity_conflict=false;
         std::size_t promotion_index=original_plan.scopes.size();

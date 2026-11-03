@@ -524,6 +524,7 @@ class ComparisonMeasurementBatch <<value>> {
   +trusted <=3N basic queries with exact reuse; no baseline => zero new foundation queries
   +M03 <=512KiB/64KiB prepaid after M02, before U02, within shared8MiB/256KiB
   +ComparisonFrameWorkIndex source-live fixed32MiB, borrowed candidates and zero-point equivalence
+  +matched AOSP baseline_jank with recorded counter: ScopeRequest=[doFrame.end-count*period,doFrame.end); report and differences share evidence window; original doFrame identity/bounds retained for render association
   +actual frame_platform 0/1/2; directory64->72B; source residency separate from derived cap
   +checked scalar sum only after typed source_disjoint_units_verified; inline legacy unknown
   +real saved unit refs and bounded pair authority -> existing prepared report cache and pure projection

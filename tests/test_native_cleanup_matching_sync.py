@@ -7,7 +7,7 @@ from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
-def write_trace(path, frames):
+def write_trace(path, frames, calls=()):
     path.parent.mkdir(parents=True, exist_ok=True)
     threads={tid:name for tid,name,identity,start,duration,markers,platform in frames}
     events=[]
@@ -26,6 +26,9 @@ def write_trace(path, frames):
             event(left,tid,f'print: B|{tid}|{child}')
             event(min(end-.00001,left+.00005),tid,'print: E')
         event(end,tid,'print: E')
+    for tid,name,start,end in calls:
+        event(start,tid,f'print: B|{tid}|{name}')
+        event(end,tid,'print: E')
     last=max(start+duration for _,_,_,start,duration,_,_ in frames)+.01
     for tid,name in threads.items():
         event(last,tid,f'sched_switch: prev_comm={name} prev_pid={tid} prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
@@ -36,11 +39,12 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
     return tid,name,identity,start,duration,markers,platform
 
 
-def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open'):
+def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
+            baseline_calls=()):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
-        write_trace(path,frames)
+        write_trace(path,frames,baseline_calls if side=='baseline' else ())
         source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id='A')
         source.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_directory=str(path.parent.parent))
         sources.append(source)
@@ -48,6 +52,7 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
             test_case_execution_id='A',operation_index=1,operation_name='open' if side=='target' else baseline_operation,
             start_us=800000,end_us=4000000,time_domain='trace'))
     config=_config(mode);config['frame_platform']='all';config['jank_detection']['frame_duration_ms']=50
+    config['jank_detection']['jank_frame_period_ms']=period_ms
     if windowed:config['frame_fact_window_ms']=500
     manifest=dict(run_id='matching-sync',config=config,sources=sources,metrics=[],local_scopes=operations,comparison_context={})
     request=_request(manifest,'matching-sync','matching-sync',native_unit.implementation_identity())
@@ -94,6 +99,68 @@ def test_low_jank_counts_are_valid_bilateral_duration_features(tmp_path):
     assert row['frame_duration_features']['baseline']['matching_duration_ns']==96000000
     assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
     assert row['status']=='baseline_normal'
+    assert reference['end_ns']-reference['start_ns']==5000000
+
+
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('period_ms',[16,10])
+def test_matched_jank_reference_uses_severity_window_end_to_end(tmp_path,windowed,period_ms):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=9'))],
+        [frame(901,1.5,.005,('BusinessPaint','jank_event_sync: jank_frames=8'))],
+        mode='jank_event_sync',windowed=windowed,period_ms=period_ms,
+        baseline_calls=[(100,'BeforeDoFrameWork',1.47,1.49),
+                        (100,'AcrossWindowStart',1.505-8*period_ms/1000-.001,
+                         1.505-8*period_ms/1000+.001),
+                        (100,'OutsideSeverityWindow',1.2,1.3),
+                        (100,'AtWindowEnd',1.505,1.506)])
+    _,row,reference=match_for(result,41)
+    duration_ns=8*period_ms*1000000
+    assert row['status']=='baseline_jank'
+    assert reference['end_ns']==1505000000
+    assert reference['start_ns']==1505000000-duration_ns
+    assert reference['scope']['do_frame_start_ns']==1500000000
+    assert reference['scope']['do_frame_end_ns']==1505000000
+    finding=next(f for f in result['analysis']['findings']
+                 if f['observation_id']==reference['observation_id'])
+    assert finding['scope_identity']['start_ns']==reference['start_ns']
+    assert finding['scope_identity']['end_ns']==reference['end_ns']
+    assert sum(finding['result']['states_ns'].values())==duration_ns
+    target=next(f for f in result['analysis']['findings'] if f['observation_id']==row['target_observation_id'])
+    assert target['comparison']['investigation']['state_deltas_ns']['running']==period_ms*1000000
+    function_deltas={f['function']:f for f in target['comparison']['function_deltas']}
+    assert function_deltas['BeforeDoFrameWork']['baseline_wall_ns']==20000000
+    assert function_deltas['AcrossWindowStart']['baseline_wall_ns']==1000000
+    assert 'OutsideSeverityWindow' not in function_deltas
+    assert 'AtWindowEnd' not in function_deltas
+    report=adapt(result['analysis'])
+    card=next(f for f in report['frame']['items'] if f.get('baseline'))
+    assert card['baseline']['frame_duration_ms']==8*period_ms
+
+
+@pytest.mark.parametrize('marker',['BusinessPaint','jank_event_sync: jank_frames=invalid'])
+def test_baseline_jank_without_valid_counter_keeps_actual_window(tmp_path,marker):
+    result=execute(tmp_path,[frame(41,1.5,.08,('BusinessPaint',))],
+        [frame(901,1.5,.06,('BusinessPaint',marker))])
+    _,row,reference=match_for(result,41)
+    assert row['status']=='baseline_jank'
+    assert reference['start_ns']==1500000000
+    assert reference['end_ns']==1560000000
+    assert 'analysis_window_basis' not in reference
+
+
+@pytest.mark.parametrize('windowed',[False,True])
+def test_batch_jank_references_keep_individual_severity_windows(tmp_path,windowed):
+    markers=('BusinessPaint','jank_event_sync: jank_frames=8')
+    result=execute(tmp_path,[frame(41+i,1+i*.3,.01,markers) for i in range(8)],
+        [frame(901+i,1+i*.3,.005,markers) for i in range(8)],
+        mode='jank_event_sync',windowed=windowed)
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    assert matching['counts']==dict(baseline_jank=8,baseline_normal=0,unmatched=0)
+    assert len(matching['baseline_references'])==8
+    for reference in matching['baseline_references']:
+        assert reference['end_ns']-reference['start_ns']==128000000
+        assert reference['end_ns']==reference['scope']['do_frame_end_ns']
 
 
 def test_wrong_thread_is_not_used_and_its_own_anomaly_remains(tmp_path):

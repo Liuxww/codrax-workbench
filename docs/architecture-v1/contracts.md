@@ -1,5 +1,16 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-03 匹配基线丢帧的计数窗口
+
+匹配状态为 baseline_jank 且存在有效 AOSP jank_event_sync 计数时，C++ 基线参考
+查询及保存范围统一为 [doFrame.end - jank_frames × jank_frame_period_ms, doFrame.end)，
+周期沿用配置，默认16ms。报告帧时长直接投影该范围；双侧状态、函数、差异根因和
+后续完整查询消费同一范围。原始doFrame起止及帧身份独立保留，用于渲染关联与匹配，
+不得把扩展窗口当作原始函数切片。窗口加载先规划该范围再加载事实。
+正常基线及没有有效计数的帧保持既有范围；无新增阈值、匹配准入、预算或静默回退。
+分析指纹增加 baseline_jank_window=recorded-counter-ending-at-do-frame-end/1，
+旧完成帧不跨语义复用，历史报告不改写。此项是有意改变基线取证范围，差异结论可能变化。
+
 ## 2026-11-03 问题清单操作明细展示
 
 issue_list透传既有main_atom_operations（app_name、test_scene_name、atom_scene_operation、
