@@ -54,7 +54,9 @@ def test_eight_real_copy_workers_with_bounded_lookahead(tmp_path,monkeypatch,lan
         for job in planned[:width]:wait_ready(owner,job)
         assert peak==8 and len(owner.states)==width
         assert not (run/f'case-inputs/u{width}').exists()
-        rows=owner.acquired(planned[0])
+        rows=owner.acquired_job(planned[0])
+        assert owner.contains(planned[0]['batch']['sources'])
+        assert owner.acquired(planned[0]['batch']['sources'])==rows
         assert all(Path(row['path']).read_text(encoding='utf-8')==TRACE for row in rows)
         copies.release_batch(run,'u0',rows,{})
         owner.release(planned[0]);wait_ready(owner,planned[width])
@@ -68,7 +70,7 @@ def test_changed_original_after_prefetch_is_rejected_and_unused_copy_is_deleted(
     with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
         wait_ready(owner,planned[0]);wait_ready(owner,planned[1])
         Path(planned[0]['batch']['sources'][0]['path']).write_bytes(b'changed')
-        assert owner.acquired(planned[0])[0]['status']=='failed'
+        assert owner.acquired_job(planned[0])[0]['status']=='failed'
         owner.release(planned[1])  # A checkpoint may become reusable after read-ahead.
         assert not (run/'case-inputs/u1').exists()
     assert (run/'case-inputs/u0').exists()  # Claimed failure retains recovery bytes.
@@ -111,7 +113,7 @@ def test_production_scheduler_prefetches_successor_during_compute_and_deletes_co
     assert not list((run/'case-inputs').glob('*/**/*.ftrace'))
 
 
-def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path):
+def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monkeypatch):
     from perfsage import native_unit
     from perfsage.vnext.configuration import load_configuration
     planned=jobs(tmp_path/'shared',1);run=tmp_path/'run';run.mkdir();job=planned[0]
@@ -136,7 +138,39 @@ def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path):
     if cache.exists():shutil.rmtree(cache)
     with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
         wait_ready(owner,job)
-        assert analyze(owner.acquired(job))==baseline
+        staged=owner.acquired_job(job)
+        monkeypatch.setattr(copies,'_stage_source',lambda *args:pytest.fail('prefetched source copied twice'))
+        assert analyze(staged)==baseline
+
+
+def test_retire_unconsumed_batch_drains_writer_before_deletion(tmp_path,monkeypatch):
+    from threading import Thread
+    planned=jobs(tmp_path/'shared',1);run=tmp_path/'run';run.mkdir()
+    entered=Event();finish=Event();written=Event();retired=Event();errors=[]
+    original=copies._stage_source;remove=copies.remove_owned
+    def slow(*args):
+        entered.set();assert finish.wait(5)
+        try:return original(*args)
+        finally:written.set()
+    def checked_remove(*args):
+        assert written.is_set(),'deleted a directory with an active writer'
+        return remove(*args)
+    monkeypatch.setattr(copies,'_stage_source',slow)
+    monkeypatch.setattr(copies,'remove_owned',checked_remove)
+    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
+        assert entered.wait(5)
+        def retire():
+            try:owner.release(planned[0])
+            except BaseException as error:errors.append(error)
+            finally:retired.set()
+        thread=Thread(target=retire);thread.start()
+        try:
+            assert not retired.wait(.05)
+        finally:
+            finish.set();thread.join(5)
+        assert retired.is_set() and not errors
+        assert owner.resident==0
+        assert not (run/'case-inputs/u0').exists()
 
 
 def test_retained_failed_units_do_not_refund_storage_or_deadlock_next_copy(tmp_path,monkeypatch):
@@ -148,7 +182,7 @@ def test_retained_failed_units_do_not_refund_storage_or_deadlock_next_copy(tmp_p
     monkeypatch.setattr(shutil,'disk_usage',lambda path:SimpleNamespace(free=2*size))
     with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
         for job in planned[:2]:
-            wait_ready(owner,job);owner.acquired(job);owner.release(job)
+            wait_ready(owner,job);owner.acquired_job(job);owner.release(job)
         assert owner.resident==2*size
         with pytest.raises(SourceCapacityError,match='retained by failed units'):
             owner.ready(planned[2])

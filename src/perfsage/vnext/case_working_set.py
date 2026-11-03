@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from perfsage.source_identity import immutable_identity, fingerprint, LOCAL_KIND
 from perfsage.result_retention import _owned_files
 from perfsage.stage_cache_vnext import _native_path
+from .source_prefetch import SourcePrefetch
 
 
 @contextmanager
@@ -126,72 +127,70 @@ def restore_sources(sources):
             source.pop('local_copy_identity', None)
 
 
-class WorkingSetPrefetch:
-    """Eight file-copy workers; one successor per compute lane, no parsed facts."""
+class WorkingSetPrefetch(SourcePrefetch):
+    """Shared-file acquisition using the version pipeline's bounded prefetch."""
     def __init__(self,run,jobs,lanes,check,needed):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Event, RLock
         import shutil
-        self.run=Path(run);self.check=check;self.stop=Event();self.lock=RLock()
-        self.limit=2*max(1,lanes);self.capacity=shutil.disk_usage(run).free
-        self.resident=0;self.cursor=0;self.states={}
-        self.jobs=[job for job in jobs if needed(job)]
-        self.eligible={id(job) for job in self.jobs}
-        self.pool=ThreadPoolExecutor(max_workers=8,thread_name_prefix='shared-copy')
+        self.run=Path(run);self.states={}
+        planned=[job for job in jobs if needed(job)]
+        self.eligible={id(job) for job in planned}
+        super().__init__(planned,lanes,shutil.disk_usage(run).free,None,check,
+                         lambda job:id(job) in self.eligible)
 
-    def _check(self):
-        from .execution_control import check_cancelled
-        self.check();check_cancelled(self.stop.is_set)
+    def _make_pool(self,workers):
+        from concurrent.futures import ThreadPoolExecutor
+        return ThreadPoolExecutor(max_workers=8,thread_name_prefix='shared-copy')
 
-    def _fill(self):
+    def _weight(self,job):
         from .source_lifecycle import SourceCapacityError
-        import logging
-        while self.cursor<len(self.jobs) and len(self.states)<self.limit:
-            self._check();job=self.jobs[self.cursor];sources=job['batch']['sources']
-            weight=0
-            for source in sources:
-                try:weight+=int(source.get('size_bytes') or Path(_native_path(source['path'])).stat().st_size)
-                except OSError:pass  # The copy preserves the per-source error.
-            if weight>self.capacity:raise SourceCapacityError('shared working set exceeds available local storage')
-            if self.resident+weight>self.capacity:
-                if not self.states:
-                    raise SourceCapacityError('shared copy storage retained by failed units; no room for next unit')
-                break
-            unit=job['request']['unit_identity'];root,batch=_stage_root(self.run,unit)
-            futures=[];unique={}
-            self.states[id(job)]=dict(unit=unit,sources=sources,futures=futures,claimed=False,weight=weight)
-            self.resident+=weight;self.cursor+=1
-            from .source_snapshot import _source_snapshot_error
-            for source in sources:
-                key=(source['source_id'],source['path'])
-                if key not in unique:
-                    unique[key]=self.pool.submit(_stage_source,root,batch,unit,source,_source_snapshot_error,self._check)
-                futures.append(unique[key])
-            logging.getLogger('perfsage.vnext').warning(
-                'stage=shared_copy status=admitted unit=%s io_workers=8 window_units=%d resident_bytes=%d limit_bytes=%d',
-                unit,len(self.states),self.resident,self.capacity)
+        weight=0
+        for source in job['batch']['sources']:
+            try:weight+=int(source.get('size_bytes') or Path(_native_path(source['path'])).stat().st_size)
+            except OSError:pass  # Acquisition preserves the per-source error.
+        if weight>self.capacity:
+            raise SourceCapacityError('shared working set exceeds available local storage')
+        return weight
 
-    def __enter__(self):
-        try:
-            with self.lock:self._fill()
-        except BaseException as exc:
-            from ..failure_diagnostics import preserve_failure
-            with preserve_failure(exc,'shared_prefetch_start_cleanup'):self.__exit__(type(exc),exc,exc.__traceback__)
-            raise
-        return self
+    def _storage_blocked(self,job):
+        from .source_lifecycle import SourceCapacityError
+        if not self.futures:
+            raise SourceCapacityError('shared copy storage retained by failed units; no room for next unit')
 
-    def contains(self,job):return id(job) in self.eligible
+    def _submit(self,job):
+        from .source_snapshot import _source_snapshot_error
+        sources=job['batch']['sources'];unit=job['request']['unit_identity']
+        root,batch=_stage_root(self.run,unit)
+        futures=[];unique={}
+        self.states[id(job)]=dict(unit=unit,sources=sources,futures=futures,claimed=False)
+        for source in sources:
+            key=(source['source_id'],source['path'])
+            if key not in unique:
+                unique[key]=self.pool.submit(_stage_source,root,batch,unit,source,_source_snapshot_error,self._check)
+            futures.append(unique[key])
+        return futures
+
+    def _done(self,pending):
+        return all(future.done() for future in pending)
+
+    def _result(self,pending):
+        return [future.result() for future in pending]
+
+    def _cancel(self,pending):
+        for future in pending:future.cancel()
+
+    def contains_job(self,job):
+        return id(job) in self.eligible
 
     def ready(self,job):
-        with self.lock:
-            self._fill()
-            if not self.contains(job):return True
-            state=self.states.get(id(job))
-            return state is not None and all(f.done() for f in state['futures'])
+        with self.guard:
+            if self.contains_job(job) and id(job) not in self.futures and not self.futures:
+                if self.resident+self._weight(job)>self.capacity:self._storage_blocked(job)
+            return super().ready(job)
 
-    def acquired(self,job):
+    def acquired_job(self,job):
         from .source_snapshot import _source_snapshot_error
-        with self.lock:
+        with self.guard:
+            if self.error is not None:raise self.error
             state=self.states[id(job)];state['claimed']=True
         rows=[]
         for source,future in zip(state['sources'],state['futures']):
@@ -201,31 +200,31 @@ class WorkingSetPrefetch:
             rows.append(row)
         return rows
 
-    def release(self,job):
-        with self.lock:
-            state=self.states.get(id(job))
-            if state and not state['claimed']:
-                remove_owned(self.run,self.run/'case-inputs'/state['unit'])
-            self.states.pop(id(job),None)
-            if state and not (self.run/'case-inputs'/state['unit']).exists():
-                self.resident-=state['weight']
+    def _retire(self,job,weight):
+        state=self.states.get(id(job))
+        if state and not state['claimed']:
+            # A reusable checkpoint may retire an unconsumed prefetch. Drain
+            # its writers before deleting their directories.
+            for future in state['futures']:
+                future.cancel()
+            from concurrent.futures import wait
+            wait(state['futures'])
+            remove_owned(self.run,self.run/'case-inputs'/state['unit'])
+        self.states.pop(id(job),None)
+        return weight if state and not (self.run/'case-inputs'/state['unit']).exists() else 0
 
-    def __exit__(self,*exc):
-        if len(exc)>1 and exc[1] is not None:
-            from ..failure_diagnostics import preserve_failure
-            with preserve_failure(exc[1],'shared_prefetch_cleanup'):self._close()
-        else:self._close()
-
-    def _close(self):
-        self.stop.set()
-        for state in self.states.values():
-            for future in state['futures']:future.cancel()
-        self.pool.shutdown(wait=True)
+    def _close_pending(self):
         from contextlib import ExitStack
         with ExitStack() as cleanup:
             for state in self.states.values():
                 if not state['claimed']:
                     cleanup.callback(remove_owned,self.run,self.run/'case-inputs'/state['unit'])
+
+    def __exit__(self,*exc):
+        if len(exc)>1 and exc[1] is not None:
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(exc[1],'shared_prefetch_cleanup'):super().__exit__(*exc)
+        else:super().__exit__(*exc)
 
 
 def release_batch(run, batch_id, sources, manifest):

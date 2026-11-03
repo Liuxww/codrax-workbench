@@ -305,7 +305,8 @@
         "ready(job): bool; acquired(sources): ordered source descriptors",
         "release(job): release resident byte reservation after ordered consumption",
         "close: stop admission, cancel queued acquisition and drain active producers",
-        "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection"
+        "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection",
+        "shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch"
       ]
     },
     "VersionSourceLifecycle": {
@@ -2293,8 +2294,9 @@
     "WorkingSetPrefetch": {
       "kind": "service",
       "members": [
+        "SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned",
         "ThreadPoolExecutor(8): independent per-run file IO; existing 8 MiB copy / identity / rename protocol",
-        "ready(job) / acquired(job) / release(job): existing case admission hooks; ordered descriptors, no parsed facts",
+        "ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged",
         "lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes",
         "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
         "prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged"
@@ -3021,6 +3023,12 @@
           "InputCapacityLedger",
           "dependency",
           "transactional byte reservations and quota projection"
+        ],
+        [
+          "WorkingSetPrefetch",
+          "SourcePrefetch",
+          "inheritance",
+          "reuse bounded acquisition scheduling; specialize shared copy ownership"
         ],
         [
           "WorkingSetPrefetch",

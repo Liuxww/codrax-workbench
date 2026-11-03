@@ -118,8 +118,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             assets,acquired=recovered,[]
         else:
             with timing.phase('source_prepare',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                staged_options=({'staged_sources':shared_prefetch.acquired(job)}
-                                if shared_prefetch is not None and shared_prefetch.contains(job) else {})
+                staged_options=({'staged_sources':shared_prefetch.acquired_job(job)}
+                                if shared_prefetch is not None and shared_prefetch.contains_job(job) else {})
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
         request=dict(request,input_assets=assets,execution_slots=slots)
