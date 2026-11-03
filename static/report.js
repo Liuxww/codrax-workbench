@@ -613,6 +613,22 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     ].filter(Boolean).join("\n");
   }
 
+  function issueOperationLines(issue){
+    const locations=issue.main_atom_operations||[];
+    if(!locations.length)return `<div>${esc(issue.app_name)} / ${esc(issue.atom_scene_operation)}</div>`;
+    const operations=new Map();
+    for(const location of locations){
+      const app=location.app_name||"-",operation=location.atom_scene_operation||"-";
+      const key=JSON.stringify([app,operation]);
+      const row=operations.get(key)||{app,operation,count:0,complete:true};
+      const count=location.affected_frames;
+      if(Number.isSafeInteger(count)&&count>=0)row.count+=count;
+      else row.complete=false;
+      operations.set(key,row);
+    }
+    return [...operations.values()].map(row=>`<div>${esc(row.app)}/${esc(row.operation)}/${row.complete?esc(row.count)+'帧':'影响帧数未提供'}</div>`).join('');
+  }
+
   function renderIssueList(){
     const list=document.getElementById("issueList");
     if(!list)return;
@@ -638,7 +654,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <div class="issue-card-main">
           <div class="issue-title-row">
             <div>
-              <div class="issue-path">${esc(i.app_name)} / ${esc(i.test_scene_name)} / ${esc(i.atom_scene_operation)}</div>
               <div class="issue-title" title="${esc(i.root_cause)}">${esc(causeTitle(i.root_cause))}</div>
             </div>
             <span class="domain-badge">${esc(i.owner_domain||"待确认")}</span>
@@ -654,6 +669,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             <span class="issue-evidence-label">关键证据</span>
             <span style="white-space:pre-line">${esc(i.evidence_summary||"-")}</span>
           </div>
+
+          <div class="issue-path">${issueOperationLines(i)}</div>
 
           <div class="issue-frames">
             ${(i.representative_frame_keys||[]).map(f=>`<button class="frame-chip" type="button" data-frame-key="${esc(f)}">${esc(functionNameFromFrameKey(f))}</button>`).join("")}

@@ -16,6 +16,7 @@ def issues_from_core(core):
             app_name=location_values('app_name','main_app_name'),
             test_scene_name=location_values('test_scene_name','main_test_scene_name'),
             atom_scene_operation=location_values('atom_scene_operation','main_atom_scene_operation'),
+            main_atom_operations=[dict(row) for row in locations],
             owner_domain='待确认',evidence_summary=problem.get('summary') or '暂无关键证据',
             representative_frame_keys=list(problem.get('representative_frame_keys') or [])))
     return output

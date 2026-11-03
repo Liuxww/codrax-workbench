@@ -18,14 +18,16 @@ def test_projection_preserves_identity_order_counts_and_input(monkeypatch):
     monkeypatch.setattr(projection,'project_counts',forbidden)
     core=[dict(mechanism_key=key,root_cause='同名问题',affected_frames=1,total_frame_ratio=50,
                representative_frame_keys=[key],summary='证据 '+key,
-               main_atom_operations=[dict(app_name='A',test_scene_name='case',atom_scene_operation='tap'),
-                                     dict(app_name='B',test_scene_name='case',atom_scene_operation='scroll')])
+               main_atom_operations=[dict(app_name='A',test_scene_name='case',atom_scene_operation='tap',affected_frames=1),
+                                     dict(app_name='B',test_scene_name='case',atom_scene_operation='scroll',affected_frames=2)])
           for key in ('z','a')]
     before=deepcopy(core);issues=issues_from_core(core)
     assert_aligned(dict(core_issues=core,issue_list=issues))
     assert len({row['issue_id'] for row in issues})==2
     assert issues[0]['app_name']=='A、B' and issues[0]['atom_scene_operation']=='tap、scroll'
     assert issues[0]['evidence_summary']=='证据 z'
+    assert issues[0]['main_atom_operations']==core[0]['main_atom_operations']
+    issues[0]['main_atom_operations'][0]['app_name']='changed'
     assert core==before and issues_from_core([])==[]
     issues[0]['representative_frame_keys'].append('extra')
     assert core==before

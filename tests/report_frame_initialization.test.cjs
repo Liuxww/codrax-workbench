@@ -25,7 +25,11 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   const context=vm.createContext({document,location:{hash:initial},history:{replaceState(){
     if(sandboxed)throw Object.assign(new Error('Sandboxed document has an opaque origin'),{name:'SecurityError'});
   }},window:{addEventListener(){}},REPORT_DATA:{overview:{issue_list:[
-    {root_cause:'CPU busy',app_name:'app',representative_frame_keys:['saved-frame']},
+    {root_cause:'CPU busy',app_name:'app',representative_frame_keys:['saved-frame'],main_atom_operations:[
+      {app_name:'抖音',test_scene_name:'case1',atom_scene_operation:'抖音启动',affected_frames:1},
+      {app_name:'抖音',test_scene_name:'case1',atom_scene_operation:'抖音关闭',affected_frames:2},
+      {app_name:'抖音',test_scene_name:'case2',atom_scene_operation:'抖音启动',affected_frames:4}
+    ]},
     {root_cause:'IO wait',app_name:'other',representative_frame_keys:[]}
   ]},frame:{items:[item]}},console});
   for(const name of assets)vm.runInContext(fs.readFileSync(path.join(__dirname,'../static',name),'utf8'),context,{filename:name});
@@ -55,6 +59,10 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(nodes.get('frameResultCount').textContent,1);
   search('issueSearch','CPU');
   assert.match(nodes.get('issueList').innerHTML,/CPU busy/);
+  const issueMarkup=nodes.get('issueList').innerHTML;
+  assert.match(issueMarkup,/<div>抖音\/抖音启动\/5帧<\/div><div>抖音\/抖音关闭\/2帧<\/div>/);
+  assert(issueMarkup.indexOf('class="issue-evidence"')<issueMarkup.indexOf('class="issue-path"'));
+  assert.doesNotMatch(issueMarkup,/case1|case2/);
   assert.doesNotMatch(nodes.get('issueList').innerHTML,/IO wait/);
   search('issueSearch','missing');
   assert.match(nodes.get('issueList').innerHTML,/没有符合当前筛选条件的问题/);
