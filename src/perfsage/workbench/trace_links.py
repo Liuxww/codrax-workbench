@@ -93,6 +93,7 @@ def report_projection(store,job_id):
     originals={}
     with store.db() as db:
         job=db.execute('SELECT project_id,request FROM jobs WHERE id=?',(job_id,)).fetchone()
+        fence_windows=bool(job and json.loads(job['request']).get('kind')=='fence-gap')
         provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
         direct=(json.loads(provider[0]).get('download') or {}) if provider else {}
         if job and direct:
@@ -109,6 +110,9 @@ def report_projection(store,job_id):
             for key in ('trace_url','baseline_trace_url','base_trace_url'):
                 original=value.get(key)
                 if not isinstance(original,str):continue
+                # Fence windows already carry the workbook's viewer URL. Keep
+                # it intact rather than replacing it with acquisition provenance.
+                if fence_windows and key=='trace_url' and original.startswith(('http://','https://')):continue
                 download=links.get(original)
                 if download is None and original.startswith(('http://','https://')):download=original
                 if download:result[key]=prefix+originals.get(download,download)

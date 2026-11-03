@@ -19,6 +19,47 @@ from perfsage.workbench.version_path_downloads import path_download_url
 PREFIX='https://viewer.example/#!/?url='
 
 
+@pytest.mark.parametrize('kind',['fence-gap','startup','trace'])
+def test_only_fence_windows_preserve_supplied_viewer_urls(service,kind):
+    store,_=registered(service)
+    viewer='https://excel.example/view?one=1&two=2'
+    download='https://files.example/trace.sys'
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind=kind)),))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(PREFIX),))
+    save_window_download_links(store,'job',[dict(trace=download,trace_url=viewer)])
+    payload=dict(windows=[dict(window=dict(trace_url=viewer))])
+    shown=report_projection(store,'job')[1](payload)
+    assert shown['windows'][0]['window']['trace_url']==(viewer if kind=='fence-gap' else PREFIX+download)
+    assert payload['windows'][0]['window']['trace_url']==viewer
+
+
+@pytest.mark.parametrize('prefix',['',PREFIX])
+@pytest.mark.parametrize('operation',['online','download'])
+def test_fence_excel_viewer_survives_report_delivery(service,prefix,operation):
+    import re
+    store,result=registered(service)
+    viewer='https://excel.example/view?one=1&two=2'
+    window=dict(row=2,local_trace='C:/private/file.sys',trace_url=viewer,
+                application_name='demo',start_ms=1,end_ms=30,test_case_name='',operation_name='')
+    payload=dict(kind='fence-gap',trace_count=1,windows=[dict(window=window,status='analyzed',
+        frame_count=2,frame_ids=['17','18'],frame_decision=dict(representative=None),details=[])])
+    Path(result['artifacts']['analysis.json']).write_text(encode(payload),encoding='utf-8')
+    from perfsage.vnext.window_report import render_fence_window_report
+    Path(result['artifacts']['report.html']).write_text(render_fence_window_report(payload),encoding='utf-8')
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind='fence-gap')),))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(prefix),))
+    save_window_download_links(store,'job',[dict(trace='https://files.example/trace.sys',trace_url=viewer)])
+    publish_job(store,'job',result,attempt=1)
+    with store.db() as db:
+        artifact=db.execute("SELECT id FROM artifacts WHERE name='report.html'").fetchone()[0]
+    response=service[1].get('/api/workbench/v1/artifacts/'+artifact+'/'+operation)
+    assert response.status_code==200
+    data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S).group(1))
+    assert data['frame']['items'][0]['target']['trace_url']==viewer
+
+
 @pytest.mark.parametrize('prefix',['',PREFIX,'http://viewer.example/open?trace='])
 def test_deployment_accepts_optional_viewer_prefix(tmp_path,prefix):
     assert load_deployment(config(tmp_path,trace_open_url_prefix=prefix),8765)['trace_open_url_prefix']==prefix
