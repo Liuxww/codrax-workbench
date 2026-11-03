@@ -74,11 +74,17 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         page['target']['analysis_results']=[dict(root_cause=title,root_cause_id='unknown',status='insufficient')]
         by_id[page['frame_key']].update(frame_card=page,frame_result_complete=True)
     sources=[dict(source_id='s',side='target',sha256='frozen',status='observed')]
+    baseline_page=deepcopy(frames[0]);baseline_page['frame_key']='baseline-unpaired'
+    baseline=dict(by_id['0'],observation_id='baseline-unpaired',source_id='baseline',side='baseline',
+        count=7,frame_card=baseline_page)
+    by_id[baseline['observation_id']]=baseline
+    sources.append(dict(source_id='baseline',side='baseline',sha256='baseline-frozen',status='observed'))
     manifest=dict(run_id='counts',sources=sources,config={})
     request=dict(unit_identity='unit',analysis_fingerprint='fp',implementation={},manifest=manifest)
     outcome=dict(unit_identity='unit',analysis_fingerprint='fp',analysis=dict(status='succeeded',
         frame_result_schema='completed-frame-results/1',frame_card_schema=SCHEMA,sources=sources,
-        findings=list(by_id.values()),frame_count_summary=[dict(side='target',source_id='s',application='app',count=100)]),
+        findings=list(by_id.values()),frame_count_summary=[dict(side='target',source_id='s',application='app',count=100),
+            dict(side='baseline',source_id='baseline',application='app',count=7)]),
         receipt=dict(source_identities=sources))
     before=deepcopy(outcome)
     ref=completed_frames.save(tmp_path,request,outcome,nullcontext,lambda:False)
@@ -97,6 +103,9 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         rendered,_=json.JSONDecoder().raw_decode(''.join(render_chunks(path)).split('const REPORT_DATA = ',1)[1])
         assert len(rendered['frame']['items'])==100
         assert sum(row['affected_frames'] for row in rendered['overview']['root_cause_distribution'])==100
+        roots={row['root_cause']:row for row in rendered['overview']['root_cause_distribution']}
+        assert roots['可见的具体结论']['baseline_count']==7
+        assert roots['原因待确认']['baseline_count']==0
         assert rendered['overview']['problem_aggregation_basis']=='displayed_first_conclusion'
         assert next(row for row in rendered['overview']['core_issues'] if row['root_cause']=='原因待确认')['affected_frames']==6
         assert sum(page['target']['analysis_results'][0]['root_cause']=='原因待确认'
@@ -108,3 +117,42 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         assert checked.returncode==0,checked.stdout+checked.stderr
         assert outcome==before
     finally:report['findings'].close()
+
+
+def test_baseline_root_counts_include_unpaired_weighted_janks_once():
+    from perfsage.vnext.problem_overview import with_baseline_counts
+    frames,by_id=population(['measured','other','unresolved'])
+    for frame in frames:
+        row=by_id[frame['frame_key']];row.update(side='baseline',frame_card=frame,count=3)
+    normal=deepcopy(by_id['0']);normal.update(observation_id='normal',count=0)
+    normal['frame_card']['frame_key']='normal';by_id['normal']=normal
+    reference=deepcopy(by_id['0']);reference.update(observation_id='reference',metric_kind='jank_reference')
+    reference['frame_card']['frame_key']='reference';by_id['reference']=reference
+    before=deepcopy(by_id)
+    distribution=[dict(root_cause='measured',affected_frames=8),dict(root_cause='原因待确认',affected_frames=2),
+                  dict(root_cause='target only',affected_frames=1)]
+    result=with_baseline_counts(distribution,by_id,frames+[deepcopy(frames[0]),normal['frame_card'],reference['frame_card']])
+    assert [row['baseline_count'] for row in result]==[3,3,0]
+    assert [row['affected_frames'] for row in result]==[8,2,1]
+    assert by_id==before and all('baseline_count' not in row for row in distribution)
+
+
+def test_legacy_adapter_counts_unpaired_baseline_same_visible_root():
+    from test_paired_frame_report import _finding
+    from perfsage.vnext.legacy_report_adapter import adapt
+    findings=[]
+    for identity,side,count in (('target','target',5),('baseline','baseline',3)):
+        row=_finding(10,100_000_000)
+        row.update(observation_id=identity,source_id=side,metric_id=identity,metric_kind='jank',side=side,
+            count=count,scope=dict(application='test.app',platform='aosp',do_frame_vsync_id=10),
+            hypotheses=[dict(status='supported',mechanism='function_load',function='work',
+                function_detail=dict(name='work',calls=1,exclusive_running_ns=90_000_000))])
+        findings.append(row)
+    before=deepcopy(findings)
+    report=adapt(dict(findings=findings,metrics=[dict(metric_id=row['metric_id'],metric_kind='jank',
+        side=row['side'],count=row['count'],scope=row['scope']) for row in findings],
+        groups=[dict(id='g',status='supported',mechanism='function_load',members=['target'],
+            root_cause='work高负载',metrics=['target'])]))
+    roots=report['overview']['root_cause_distribution']
+    assert len(roots)==1 and roots[0]['affected_frames']==5 and roots[0]['baseline_count']==3
+    assert findings==before

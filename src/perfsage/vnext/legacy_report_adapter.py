@@ -1519,10 +1519,14 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
                             totals=totals, frames=frames, group_cases=group_cases, roots=roots,
                             accounting=accounting)
     if profile['metric_kind']=='jank':
-        from .problem_overview import aggregate
+        from .problem_overview import aggregate,with_baseline_counts
         displayed_first=True
         core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first,
                                     complete_counts=align_issue_list)
+        baseline_frames=(row.get('frame_card') or dict(frame_key=row['observation_id'],target=dict(analysis_results=
+            _saved_frame_conclusions(row,row.get('native_frame_explanations') or [])))
+            for row in by_id.values() if row.get('side')=='baseline' and row.get('metric_kind')=='jank')
+        distribution=with_baseline_counts(distribution,by_id,baseline_frames)
         report['overview']['primary_core_issues']=report['overview']['core_issues']
         report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         report['overview']['core_issues']=core

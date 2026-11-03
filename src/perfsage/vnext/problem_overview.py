@@ -228,3 +228,28 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
         actual=sum(row['affected_frames'] for row in core)
         if actual!=target_total:LOG.warning('stage=report_counts expected=%s actual=%s delta=%s',target_total,actual,actual-target_total)
     return core,distribution
+
+
+def with_baseline_counts(distribution,by_id,baseline_frames=None):
+    """Attach saved baseline jank counts to the same visible root identities."""
+    from ..analysis.decision_kernel import project_counts
+    groups={cause_cluster_key(row['root_cause']):index for index,row in enumerate(distribution)}
+    if not groups:return distribution
+    if baseline_frames is None:
+        baseline_frames=(row['frame_card'] for row in by_id.values()
+                         if row.get('side')=='baseline' and row.get('frame_card'))
+    observations={};rows=[]
+    for frame in baseline_frames:
+        finding=by_id.get(frame['frame_key']) or {}
+        if finding.get('side')!='baseline' or finding.get('metric_kind')!='jank':continue
+        cause=displayed_frame_problem(frame)
+        key=cause_cluster_key(cause['label'] if cause else '原因待确认')
+        if key not in groups:continue
+        identity=finding['observation_id']
+        observation=observations.setdefault(identity,len(observations))
+        rows.append((groups[key],observation,finding.get('count',1),0,0))
+    values=project_counts(rows,len(distribution),1)
+    if values is None:
+        LOG.warning('stage=report_counts baseline_root_projection=unavailable')
+    return [dict(row,baseline_count=int(values[index*3]) if values is not None else None)
+            for index,row in enumerate(distribution)]

@@ -43,7 +43,7 @@
   <section class="distribution-grid">
     {% if layout.show_application_distribution | default(true) %}<article class="panel chart-panel">
       <div class="panel-header">
-        {% if report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<div><h2>主要影响问题分布</h2><p>主要影响问题，展示前5项及其他</p></div>{% else %}<div><h2>根因分布</h2><p>目标版本问题根因占比，展示前5项及其他</p></div>{% endif %}
+        {% if report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<div><h2>主要影响问题分布</h2><p>主要影响问题，展示前5项及其他，图例附基线数量</p></div>{% else %}<div><h2>根因分布</h2><p>目标版本问题根因占比，展示前5项及其他，图例附基线数量</p></div>{% endif %}
       </div>
       <div id="rootCauseChart" class="distribution-donut"></div>
     </article>

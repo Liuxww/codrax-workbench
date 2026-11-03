@@ -747,7 +747,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     el.innerHTML=`<div class="donut-layout"><div class="donut-chart" role="img" aria-label="目标版本${esc(containerId==='rootCauseChart'?'根因':'应用')}分布饼图" style="background:conic-gradient(${segments.join(',')})"><div><strong>${total}</strong><span>${containerId==='rootCauseChart'?'根因计次':'目标丢帧'}</span></div></div><ul class="donut-legend">${legend}</ul></div>`;
   }
   function renderSingleRootCauseChart(){
-    renderDonutChart("rootCauseChart", REPORT_DATA?.overview?.root_cause_distribution||[], "root_cause", "affected_frames", null);
+    renderDonutChart("rootCauseChart", REPORT_DATA?.overview?.root_cause_distribution||[], "root_cause", "affected_frames", "baseline_count");
   }
   function renderApplicationDonutChart(){
     renderDonutChart("applicationChart", REPORT_DATA?.overview?.application_distribution||[], "app_name", "target_count", "baseline_count");

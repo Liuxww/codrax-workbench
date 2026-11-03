@@ -146,7 +146,7 @@ def _case_projections(source,references,workers,cancelled,validate):
 
 
 def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1):
-    from .problem_overview import aggregate
+    from .problem_overview import aggregate,with_baseline_counts
     from .legacy_report_adapter import _assemble_report
     from .report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
     from .phase_progress import PhaseProgress
@@ -201,6 +201,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 overview_conclusion_basis='displayed_first_conclusion')
             core,distribution=aggregate(summaries,by_id,target,
                 displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion',complete_counts=True)
+            distribution=with_baseline_counts(distribution,by_id)
             apps=applications
             app_rows=[dict(app_name=app,target_count=value[0],baseline_count=value[1])
                 for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]

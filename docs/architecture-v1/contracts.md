@@ -7618,6 +7618,15 @@ frame-card compose 与启用主要问题聚合的展示 adapter 显式启用 com
 总数差额、缺少观察及通用计数不可用仅记录诊断，计数不可用时保留既有原生统计并明确记录；
 不抛出新的对账失败、不阻止报告发布、不虚构差额对应的帧或根因。
 
+## 2026-11-03 根因分布追加基线数量
+
+丢帧总览 root_cause_distribution 保留目标 affected_frames、占比及排序，每项追加 baseline_count。
+按与目标相同的展示首因标题身份关联全部已保存基线 jank 观察，包括未配对帧；正常帧与
+jank_reference 不参与计数。复用现有 C++ perfsage_project_counts，以 observation_id 去重、
+保存 count 加权；不查询 Trace、不重新决策根因。frame-card 与兼容 adapter 共用投影，
+图例复用应用分布的基线展示及“其他”累计方式；饼图仍按目标数量绘制。
+这是 Python 报告 DTO 装配与展示变化，无新 C++ 算法、ABI 或类关系。
+
 ## 2026-11-03 操作逐项纳入基线同类问题
 
 操作总结 /12、版本本地拼接 /6：目标问题选择、原名、优先级和目标统计保持不变，
