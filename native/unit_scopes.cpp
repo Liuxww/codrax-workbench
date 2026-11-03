@@ -247,9 +247,20 @@ struct FenceApplicationCache {
     std::map<std::size_t,FenceWindowIndex> windows;
 };
 struct FenceTemporalCandidates {std::vector<const FrameRef*> frames;bool truncated=false;};
+// Immutable interval index per source. Prefix maxima answer membership in any
+// chronologically earlier window without copying ranges for every input row.
+struct FenceWindowEndHistory {
+    std::vector<I> starts,prefix_ends;
+    std::map<std::size_t,std::size_t> ranks;
+    bool excludes(I end,std::size_t rank) const {
+        const auto stop=starts.begin()+static_cast<std::ptrdiff_t>(rank);
+        const auto found=std::upper_bound(starts.begin(),stop,end);
+        return found!=starts.begin()&&prefix_ends[std::size_t(found-starts.begin()-1)]>end;
+    }
+};
 FenceTemporalCandidates relevant_fence_frames(const std::vector<FrameRef>& frames,FenceWindowIndex& index,
     I start,I end,I period,const std::string& platform,const perfsage::unit::ControlView& control,
-    std::optional<I> explicit_tid={}) {
+    std::optional<I> explicit_tid={},const FenceWindowEndHistory* history=nullptr,std::size_t rank=0) {
     if(index.frame_prefix_end.size()!=frames.size()) {
         index.frame_prefix_end.clear();index.frame_prefix_end.reserve(frames.size());I maximum=-1;
         for(std::size_t i=0;i<frames.size();++i) {
@@ -264,7 +275,7 @@ FenceTemporalCandidates relevant_fence_frames(const std::vector<FrameRef>& frame
     std::size_t observed=0,prior_count=0;bool truncated=false;
     for(std::size_t i=std::size_t(first-index.frame_prefix_end.begin());i<frames.size()&&frames[i].start<end;++i) {
         if((i&1023)==0)check_cancelled(control);const auto& frame=frames[i];
-        if(frame.end<=lower||(explicit_tid&&frame.tid!=*explicit_tid)||
+        if(frame.end<=lower||(history&&history->excludes(frame.end,rank))||(explicit_tid&&frame.tid!=*explicit_tid)||
            !((frame.platform=="aosp"&&aosp_platform(platform))||(frame.platform=="harmony"&&harmony_platform(platform))))continue;
         // FrameDirectory contains closed, complete calls. Crossing the user's
         // right boundary does not make an overlapping call incomplete.
@@ -1681,7 +1692,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     WindowStartupIndexCache* window_indices=nullptr,WindowSubmissionIndexCache* submission_indices=nullptr,
     ContentPathIndexCache* content_indices=nullptr,HarmonyFrameDetailCache* harmony_indices=nullptr,
     FenceApplicationCache* application_selections=nullptr,BufferDependencyIndexCache* buffer_indices=nullptr,
-    FramePresentationIndexCache* ledger_frames=nullptr,PresentSignalCache* signal_facts=nullptr) {
+    FramePresentationIndexCache* ledger_frames=nullptr,PresentSignalCache* signal_facts=nullptr,
+    const FenceWindowEndHistory* history=nullptr,std::size_t history_rank=0) {
     Value resolved_row;
     if(!requested_row.at("time_basis").null())resolved_row=resolve_window_time_basis(sources,requested_row);
     const Value& row=resolved_row.null()?requested_row:resolved_row;
@@ -1730,7 +1742,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             const auto period=round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(row,policy.at("jank_detection"))));
             if(explicit_thread||text(policy.at("application_name")).empty()) {
                 auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,
-                    explicit_thread?std::optional<I>{explicit_tid}:std::optional<I>{});
+                    explicit_thread?std::optional<I>{explicit_tid}:std::optional<I>{},history,history_rank);
                 admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
             }
             if(explicit_thread) {
@@ -1754,7 +1766,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 application_selection=found->second;application_selection["method"]="explicit_application";
                 application_selection["selected_thread_id"]=application_tid>0?Value(application_tid):Value();
                 if(application_tid>0) {
-                    auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,application_tid);
+                    auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,application_tid,history,history_rank);
                     admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
                 }
                 // An application preference only narrows a window when it has
@@ -1762,7 +1774,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
                 // and ranking as a request without an application preference.
                 if(admitted_frames.empty()) {
                     default_application=true;
-                    auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control);
+                    auto temporal=relevant_fence_frames(frame_refs[*source],window_index,start,end,period,platform,control,{},history,history_rank);
                     admitted_truncated=temporal.truncated;admitted_frames=std::move(temporal.frames);
                     application_selection=window_application_selection(store,admitted_frames,start,end,window_index,control);
                     application_tid=application_selection.at("selected_thread_id").integer();
@@ -4721,8 +4733,36 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         application_content_indices.erase(index);
         buffer_indices.erase(index);ledger_frames.erase(index);signal_facts.erase(index);
     }):std::shared_ptr<void>();
-    if(rows)for(const auto& row:*rows)add_explicit_row(plan,sources,row,frame_refs,range_policy,kind,control,
-        startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices,&application_selections,&buffer_indices,&ledger_frames,&signal_facts);
+    std::map<std::size_t,FenceWindowEndHistory> fence_history;
+    std::map<std::size_t,std::size_t> row_sources;
+    if(rows&&(kind=="fence-gap"||kind=="fence-window")) {
+        std::map<std::size_t,std::vector<std::tuple<I,std::size_t,I>>> ordered;
+        for(std::size_t n=0;n<rows->size();++n) {
+            check_cancelled(control);const auto& requested=(*rows)[n];if(!object(requested))continue;
+            const auto resolved=requested.at("time_basis").null()?requested:resolve_window_time_basis(sources,requested);
+            const auto source=source_by_identity(sources,resolved);I a=0,b=0;
+            if(!source||!get_time(resolved,"start_ns","start_us","start_ms",a)||
+                !get_time(resolved,"end_ns","end_us","end_ms",b)||b<=a)continue;
+            ordered[*source].emplace_back(a,n,b);row_sources.emplace(n,*source);
+        }
+        for(auto& entry:ordered) {
+            check_cancelled(control);auto& values=entry.second;
+            std::sort(values.begin(),values.end());auto& history=fence_history[entry.first];
+            I maximum=(std::numeric_limits<I>::min)();
+            for(const auto& value:values) {
+                history.ranks.emplace(std::get<1>(value),history.starts.size());
+                history.starts.push_back(std::get<0>(value));maximum=std::max(maximum,std::get<2>(value));
+                history.prefix_ends.push_back(maximum);
+            }
+        }
+    }
+    if(rows)for(std::size_t n=0;n<rows->size();++n) {
+        const auto found=row_sources.find(n);
+        const auto* history=found==row_sources.end()?nullptr:&fence_history.at(found->second);
+        add_explicit_row(plan,sources,(*rows)[n],frame_refs,range_policy,kind,control,
+            startup_windows?&discovered_startups:nullptr,startup_windows?&window_indices:nullptr,&submission_indices,&content_indices,&harmony_indices,&application_selections,&buffer_indices,&ledger_frames,&signal_facts,
+            history,history?history->ranks.at(n):0);
+    }
     I catalogue_rows=0;
     if(local_scopes)for(const auto& row:*local_scopes) {
         // scope_catalog rows label observed frames; their business intervals

@@ -102,6 +102,11 @@ def test_overlapping_windows_keep_exact_excel_labels_and_source(tmp_path,catalog
     observations=[]
     for calculation,original in zip(calculations,rows):
         assert calculation['window']==original
+        if original['row']==3:
+            assert calculation['frame_count']==0
+            assert calculation['details']==[]
+            assert calculation['frame_decision']['candidate_frames']==[]
+            continue
         assert calculation['frame_count']>0
         assert calculation['details']
         assert 'explanation_coverage' in calculation
@@ -118,8 +123,7 @@ def test_overlapping_windows_keep_exact_excel_labels_and_source(tmp_path,catalog
             observations.append(finding['observation_id'])
         assert {item['source_id'] for item in calculation['observations']}=={'target'}
     assert len(observations)==len(set(observations))
-    first,second=(row['details'][0] for row in calculations)
-    assert (first['thread_id'],first['start_ns'],first['end_ns'])==(second['thread_id'],second['start_ns'],second['end_ns'])
+    assert calculations[0]['details'] and not calculations[1]['details']
 
 
 def test_window_skips_comparison_policy_but_trace_still_validates_it(tmp_path):
@@ -242,6 +246,12 @@ def test_production_run_rows_preserves_excel_labels_and_resume(tmp_path):
     assert rows==before
     assert [item['window']['row'] for item in result['windows']]==[2,3]
     for calculation,original in zip(result['windows'],rows):
+        for key in ('operation_name','test_case_name','source_row'):
+            assert calculation['window'][key]==original[key]
+        if original['row']==3:
+            assert calculation['details']==[]
+            assert calculation['frame_decision']['candidate_frames']==[]
+            continue
         assert calculation['details']
         for finding in calculation['details']:
             assert finding['scope']['operation_name']==original['operation_name']

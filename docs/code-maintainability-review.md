@@ -1,5 +1,29 @@
 # 代码可维护性检视与改造边界
 
+## 2026-11-03 Fence 前序窗口帧结束时间准入
+
+- 原生 ScopePlanner 复用标准排序、upper_bound 和 source 身份解析，按 Trace 本地
+  起点／输入顺序建立前序窗口索引，排除 end_ns 落在任一前序半开范围内的候选帧。
+  在应用选择与 Fence 关联前限制实际调用链；不裁剪帧、不只过滤报告、不跨 source 排除。
+  索引 O(N) 空间、O(N log N) 构建，单次准入 O(log N)，无新增依赖或 ABI。
+- 修改前 G:/codrax_test/outputs/baseline-severity-20261103/perfsage_vnext.dll 已复现
+  后窗仍选择 end=1105ms、落在前窗 [1060,1106) 内的应用帧。
+- G盘LLVM完整构建81个生产编译单元成功，验证库为
+  G:/codrax_test/outputs/fence-previous-20261103/perfsage_vnext.dll；构建清单源码哈希
+  与当前源码一致。新增14项真实原生ABI合成回归通过，覆盖左右边界、乱序、嵌套、
+  空隙、同起点、跨source、显式/自动线程、鸿蒙、时间换算、32窗口批量和缓存恢复。
+- 扩大回归132 passed、6 failed。六项均以修改前库对照复现：
+  test_native_fence_window_boundaries 的 same_boundary_fence_does_not_pull_in_later_composition，
+  以及 test_window_time_basis 的 relative_local_and_auto_share_exact_native_and_raw_interval、
+  each_source_uses_own_store_origin、auto_zero_origin_has_one_identical_mapping、
+  old_excel_keeps_local_coordinates_and_no_new_basis、
+  http_queued_request_retains_exact_basis_and_native_resolves_it。
+  后五项实际预览起点比断言早10ms；本次未修改相关实现、断言或冻结基线。
+- 32个同Trace合成窗口单次完整ABI调用（含首次事实构建与传输）0.622s，首窗有候选、
+  后31窗无候选；仅为本机小规模耗时记录，无同源前后性能提升或4000份规模结论。
+  取消、生产入口与恢复相关回归通过；真实Trace与现场未验收，服务未切换。
+  部署及回退按 migration.md 同日记录配对更新Python/原生库并新建任务。
+
 ## 2026-11-03 总览和帧分析第一条结论统计一致
 
 - 报告发布复用problem_overview的可见结论投影，普通帧/Fence均按当前活动面板第一条

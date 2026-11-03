@@ -137,13 +137,21 @@ def test_same_trace_rows_keep_own_conclusion_and_cache_recovery(tmp_path, count,
     source = _trace_source(tmp_path, scenario)
     start, end = (1018, 1048) if scenario == "short" else (1060, 1160)
     # Alternating rows have identical bounds or slightly overlapping bounds;
-    # every row remains a separately labelled observation of the same frame.
+    # Every row remains labelled, but earlier chronological windows now own
+    # candidate ends inside their range, including equal-start input ties.
     numbers = [2, 3, 17, 130, 317, 1024, 4096, 8192][:count]
     rows = [_row(number, start + (.1 if index % 2 else 0),
                  end - (.1 if index % 2 else 0))
             for index, number in enumerate(numbers)]
     calculations = _run_and_recover(tmp_path, source, rows)
+    first_row=min(rows,key=lambda row:(row['start_ms'],rows.index(row)))['row']
     for saved in calculations:
+        if saved['row']!=first_row and scenario!='no_frame':
+            assert all(not start*1e6<=frame['end_ns']<end*1e6
+                       for frame in saved['frame_decision']['candidate_frames'])
+            selected=saved['frame_decision']['representative']
+            assert selected is None or not start*1e6<=selected['end_ns']<end*1e6
+            continue
         assert saved["frame_decision"]["kind"] == kind
         if scenario.startswith("long"):
             selected = saved["frame_decision"]["representative"]

@@ -10,7 +10,10 @@ from test_native_same_trace_window_rows import _trace_source, _row
 @pytest.mark.parametrize('count', [1, 2])
 def test_fence_identity_is_compact_without_changing_canonical_decision(tmp_path, count):
     source = _trace_source(tmp_path, 'long_gap')
-    outcome = _execute(tmp_path, [source], rows=[_row(index + 2) for index in range(count)], kind='fence-gap')
+    # Keep both scopes admissible: the shared frame ends after the first
+    # window, rather than inside a preceding window's excluded range.
+    rows=[_row(2)] if count==1 else [_row(2,1060,1070),_row(3,1070,1160)]
+    outcome = _execute(tmp_path, [source], rows=rows, kind='fence-gap')
     windows = outcome['analysis']['window_calculations']
     assert len(windows) == count
     refs_by_row = {}

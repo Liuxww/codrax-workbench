@@ -92,6 +92,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             aliases=aliases)
         evidence=evidence_identities(sources)
         fingerprint=stable_id('native-window-input', dict(rows=input_rows, kind=kind, configuration=config,
+                             **({'frame_end_admission':'exclude-earlier-source-window-half-open/1'} if kind=='fence-gap' else {}),
                              **({'optimization_evidence':evidence} if evidence else {}),
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)

@@ -1,5 +1,20 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-03 Fence 前序窗口帧结束时间限制
+
+在 C++ ScopePlanner 的候选帧发现处接入每 source 的只读前序区间索引，
+不在 Python 过滤报告或重写内核决定。覆盖乱序输入、相同起点、嵌套窗口、
+区间空隙、半开边界、不同 Trace 和原生事实缓存恢复；原有同 Trace 多窗口
+行为测试按本次授权语义修改断言，不重生冻结基线。
+部署需配对更新 Python 与重建原生库，重启 worker 并新建窗口任务；
+旧报告重新渲染不能获得新范围。回退配对恢复代码/库并新建任务，保留历史产物。
+原生合成回归与真实 Trace、4000 份规模和现场验收分别记录。
+
+本机原生完整构建成功；新增14项通过，扩大回归132通过、6项旧库同样失败。
+32个同Trace合成窗口完整ABI调用0.622s；源码哈希与构建清单一致。
+失败清单与验证边界见 docs/code-maintainability-review.md 同日章节。
+候选库为G:/codrax_test/outputs/fence-previous-20261103/perfsage_vnext.dll，未替换服务。
+
 ## 2026-11-03 基线丢帧参考窗口统一
 
 复用原生trace_frame_jank_features计数和周期投影，在基线参考ScopeRequest生成时
