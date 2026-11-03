@@ -35,10 +35,11 @@ class SavedFrameCards(JsonRows):
     def __iter__(self):
         for row in self.reader.iter_findings():
             if row.get('side')=='target' and row.get('frame_card') is not None:
-                yield self._project(row['frame_card'])
+                yield self._project(dict(row['frame_card'],frame_count=row.get('count',1)))
     def __getitem__(self,index):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
-        return self._project(self.reader.finding_at(self.positions[index])['frame_card'])
+        row=self.reader.finding_at(self.positions[index])
+        return self._project(dict(row['frame_card'],frame_count=row.get('count',1)))
     def _project(self,card):return self.projection(card) if self.projection else card
     def close(self):pass
     def iter_encoded(self):
@@ -87,10 +88,6 @@ def _project_case(source,index):
         if page:
             summary=_frame_summary(page)
             summary['baseline_match']={'matched':bool((page.get('baseline_match') or {}).get('matched'))}
-            summary['target']['analysis_results']=[{key:cause[key] for key in
-                ('root_cause','root_cause_id','mechanism','status','evidence','rank','source',
-                 'impact_duration_ns','impact_ms','impact_kind') if key in cause}
-                for cause in (page.get('target') or {}).get('analysis_results') or []]
             row=dict(row,frame_card=summary)
         rows.append(row)
     return meta,rows
@@ -201,7 +198,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 target_metric_label='目标版本丢帧' if has_baseline else '丢帧总数',baseline_metric_label='基线版本丢帧',
                 delta_metric_label='丢帧变化',metric_unit='',metric_digits=0,impact_unit='帧',impact_total=None,
                 show_application_distribution=True,show_case_distribution=False,problem_overview_enabled=True,
-                overview_conclusion_basis=meta.get('overview_conclusion_basis') if references else None)
+                overview_conclusion_basis='displayed_first_conclusion')
             core,distribution=aggregate(summaries,by_id,target,
                 displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion',complete_counts=True)
             apps=applications

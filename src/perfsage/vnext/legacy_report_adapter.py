@@ -1244,6 +1244,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 finding, comparison, profile.get('_saved_work_comparison_lookup'), baseline=baseline)
         if finding.get('operation_alignment'):
             frames[-1]['operation_alignment']=dict(finding['operation_alignment'])
+        if finding.get('count',1)!=1:frames[-1]['frame_count']=finding['count']
         if baseline and baseline.get('operation_alignment'):
             frames[-1]['baseline_operation_alignment']=dict(baseline['operation_alignment'])
 
@@ -1513,9 +1514,9 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     report = _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
                             totals=totals, frames=frames, group_cases=group_cases, roots=roots,
                             accounting=accounting)
-    if profile['metric_kind']=='jank' and profile.get('problem_overview_enabled'):
+    if profile['metric_kind']=='jank':
         from .problem_overview import aggregate
-        displayed_first=profile.get('overview_conclusion_basis')=='displayed_first_conclusion'
+        displayed_first=True
         core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first,
                                     complete_counts=align_issue_list)
         report['overview']['primary_core_issues']=report['overview']['core_issues']

@@ -34,7 +34,7 @@ function exercise(items,label,expected){
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
-  for(const name of ['getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
+  for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
     const body=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));
     assert(body,`${name} must remain available to the report`);
     vm.runInContext(body[0],context);
@@ -52,7 +52,7 @@ function exercise(items,label,expected){
   assert.equal(Number(context.frcount.textContent),expected,'cause filtering must include the specifically named primary');
   context.frr.value='';context.frs.value=label;
   context.renderFrames();
-  assert.equal(Number(context.frcount.textContent),expected,'text-search fallback must use the same canonical labels');
+  assert(Number(context.frcount.textContent)>=expected,'text search may also find secondary evidence');
 
   // Prior searches, hierarchy selections, baseline filters and evidence-only
   // display must not silently narrow a whole-report issue drill-down.
@@ -75,7 +75,7 @@ exercise([
   frame('supplement-one','Callback高负载',[label,'Callback高负载'],[label]),
   frame('supplement-two','Rerender高负载',[label,'Rerender高负载'],[label]),
   frame('other','OtherWork高负载',['OtherWork高负载'],['OtherWork高负载']),
-],label,3);
+],label,2);
 if(process.argv.includes('--stdin')){
   const report=JSON.parse(fs.readFileSync(0,'utf8'));
   exercise(report.frames,report.issue.root_cause,report.issue.affected_frames);

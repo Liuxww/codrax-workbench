@@ -64,10 +64,14 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
     from perfsage.vnext.frame_card_records import SCHEMA
     from perfsage.vnext.frame_card_report import compose,render_chunks
     from perfsage.vnext.result_store import write_result
+    from perfsage.analysis.decision_kernel import supports
+    assert supports('perfsage_project_counts'), 'publication regression requires the actual native count projection'
     frames,by_id=population(['measured']*50+['unmeasured']*20+['zero']*10+['unresolved']*20)
-    for page in frames:
+    for index,page in enumerate(frames):
         page.update(baseline_match=dict(matched=False))
         page['target']['function_name']='doFrame '+page['frame_key']
+        title='原因待确认' if 80<=index<86 else '可见的具体结论'
+        page['target']['analysis_results']=[dict(root_cause=title,root_cause_id='unknown',status='insufficient')]
         by_id[page['frame_key']].update(frame_card=page,frame_result_complete=True)
     sources=[dict(source_id='s',side='target',sha256='frozen',status='observed')]
     manifest=dict(run_id='counts',sources=sources,config={})
@@ -93,5 +97,14 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         rendered,_=json.JSONDecoder().raw_decode(''.join(render_chunks(path)).split('const REPORT_DATA = ',1)[1])
         assert len(rendered['frame']['items'])==100
         assert sum(row['affected_frames'] for row in rendered['overview']['root_cause_distribution'])==100
+        assert rendered['overview']['problem_aggregation_basis']=='displayed_first_conclusion'
+        assert next(row for row in rendered['overview']['core_issues'] if row['root_cause']=='原因待确认')['affected_frames']==6
+        assert sum(page['target']['analysis_results'][0]['root_cause']=='原因待确认'
+                   for page in rendered['frame']['items'])==6
+        import subprocess
+        from pathlib import Path
+        checked=subprocess.run(['node',str(Path(__file__).with_name('overview_frame_counts.test.cjs'))],
+            input=json.dumps(rendered),capture_output=True,text=True)
+        assert checked.returncode==0,checked.stdout+checked.stderr
         assert outcome==before
     finally:report['findings'].close()

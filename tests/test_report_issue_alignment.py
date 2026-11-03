@@ -66,7 +66,7 @@ def test_completed_card_composition_uses_selected_problem_and_renders(tmp_path,m
     report=compose(manifest,[ref],'fp',{},cancelled=lambda:False)
     try:
         assert_aligned(report['overview'])
-        assert report['overview']['issue_list'][0]['root_cause']=='Shader 编译'
+        assert report['overview']['issue_list'][0]['root_cause']==page['target']['analysis_results'][0]['root_cause']
         assert report['overview']['version_comparison']['target_frame_count']==total
         assert sum(row['target_count'] for row in report['overview']['application_distribution'])==total
         assert list(report['findings'])[0]['frame_card']['target']['analysis_results'][0]['root_cause']=='SmallWork高负载'
@@ -77,7 +77,7 @@ def test_completed_card_composition_uses_selected_problem_and_renders(tmp_path,m
         payload=html.split('const REPORT_DATA = ',1)[1]
         rendered,_=json.JSONDecoder().raw_decode(payload)
         assert_aligned(rendered['overview'])
-        assert rendered['overview']['issue_list'][0]['root_cause']=='Shader 编译'
+        assert rendered['overview']['issue_list'][0]['root_cause']==rendered['frame']['items'][0]['target']['analysis_results'][0]['root_cause']
         if total!=1:assert 'expected=100' in caplog.text and 'actual=1' in caplog.text
         assert result==before
     finally:report['findings'].close()
@@ -100,7 +100,7 @@ def test_ordinary_adapter_changes_only_issue_list():
     before=deepcopy(result)
     legacy=adapt(result,explanation_source=explanations,align_issue_list=False)
     current=adapt(result,explanation_source=explanations)
-    assert legacy['overview']['issue_list'][0]['root_cause']!=current['overview']['core_issues'][0]['root_cause']
+    assert current['overview']['core_issues'][0]['root_cause']==current['frame']['items'][0]['target']['analysis_results'][0]['root_cause']
     assert_aligned(current['overview'])
     assert current['frame']==legacy['frame']
     assert current['overview']['version_comparison']==legacy['overview']['version_comparison']

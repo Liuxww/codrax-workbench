@@ -10,6 +10,9 @@ function exercise(kind,basis,expected){
   const items=[row('first',['main work','other']),row('secondary',['other','main work']),
     row('legacy-only',['third']),{frame_key:'external-summary',app_name:'app',target:{
       root_cause:'old stale root',displayed_primary_problem:{label:'main work'}}}];
+  items[0].frame_count=3;
+  items.push({...row('difference',['different target']),baseline_match:{matched:true},
+    conclusion_mode:'difference',difference_results:[{root_cause:label}],frame_count:2});
   const before=JSON.stringify(items),button={dataset:{rootCause:label},addEventListener(type,callback){this[type]=callback;}};
   const context=Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs','frsort'].map(name=>[name,select()]));
   Object.assign(context,{items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
@@ -22,7 +25,7 @@ function exercise(kind,basis,expected){
     querySelectorAll:selector=>selector==='.core-drill-btn'?[button]:[]};
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
-  for(const name of ['getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
+  for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
     vm.runInContext(source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'))[0],context);
   }
   // Use the real root-filter listener so changing it exits overview-only mode.
@@ -31,22 +34,18 @@ function exercise(kind,basis,expected){
   assert.equal(context.frr.value,label);
   assert.equal(Number(context.frcount.textContent),expected);
   assert(context.frlist.innerHTML.includes('first;'));
-  if(kind==='fence_window'&&basis==='displayed_first_conclusion'){
+  {
     assert(!context.frlist.innerHTML.includes('secondary;'));
     assert(!context.frlist.innerHTML.includes('legacy-only;'));
     assert(context.frlist.innerHTML.includes('external-summary;'));
-    // Root-cause analysis and manual cause selection still match secondary
-    // conclusions; only overview membership is exclusive.
+    // Manual selection and overview navigation use the same exclusive head.
     assert(Array.from(context.getFrameRootCauses(items[1])).includes(label));
     context.frr.dispatchEvent(new context.Event('change'));
-    assert.equal(Number(context.frcount.textContent),3);
-  }else{
-    assert(context.frlist.innerHTML.includes('secondary;'));
-    assert(context.frlist.innerHTML.includes('legacy-only;'));
+    assert.equal(Number(context.frcount.textContent),6);
   }
   assert.equal(JSON.stringify(items),before);
 }
-exercise('fence_window','displayed_first_conclusion',2);
-exercise('frame','displayed_first_conclusion',3);
-exercise('fence_window','frame_primary_conclusion',3);
-console.log('Fence overview first-head drill-down, summary fallback and ordinary secondary filtering passed');
+exercise('fence_window','displayed_first_conclusion',6);
+exercise('frame','displayed_first_conclusion',6);
+exercise('fence_window','frame_primary_conclusion',6);
+console.log('All overview and manual root filters use the visible first conclusion');

@@ -127,7 +127,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
     setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
     rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.flatMap(x=>[x.target?.root_cause,x.target?.displayed_primary_problem?.label,...getFrameRootCauses(x)])),r);
+    setOptions(frr,uniq(rows.map(getFrameFirstConclusion)),r);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
@@ -568,10 +568,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
-      if(frr.value&&frr.overviewFirstConclusionRoot===frr.value){
-        const first=i.target?.analysis_results?.[0]?.root_cause||i.target?.displayed_primary_problem?.label;
-        if(!first||causeClusterKey(first)!==causeClusterKey(frr.value))return false;
-      }else if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
+      if(frr.value&&causeClusterKey(getFrameFirstConclusion(i))!==causeClusterKey(frr.value))return false;
       if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
       if(frm?.value==="unmatched"&&(i.baseline_match?.matched||i.baseline_match?.not_applicable))return false;
       if(frb?.value){
@@ -580,7 +577,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       }
       return true;
     }).sort((a,b)=>compareReportFrames(a,b,frsort.value));
-    frcount.textContent=rows.length;
+    frcount.textContent=rows.reduce((total,row)=>total+(row.frame_count??1),0);
     const pages=Math.max(1,Math.ceil(rows.length/FRAME_PAGE_SIZE));
     framePage=Math.min(framePage,pages);
     const offset=(framePage-1)*FRAME_PAGE_SIZE,visible=rows.slice(offset,offset+FRAME_PAGE_SIZE);
@@ -783,6 +780,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return [...new Set([...(item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
   }
 
+  function getFrameFirstConclusion(item){
+    if(item.baseline_match?.matched&&item.conclusion_mode==='difference'&&item.difference_results?.length){
+      return item.difference_results[0].root_cause||'原因待确认';
+    }
+    const target=item.target||{};
+    if(target.frame_local_observation?.domain==='frame_local_absolute'){
+      return target.frame_local_observation.root_cause||'原因待确认';
+    }
+    return target.analysis_results?.[0]?.root_cause||target.displayed_primary_problem?.label||target.root_cause||'原因待确认';
+  }
+
 
   function coreIssueCopyText(issue){
     const atoms=(issue.main_atom_operations||[])
@@ -823,8 +831,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     document.querySelectorAll(".core-drill-btn").forEach(btn=>{
       btn.addEventListener("click",()=>{
         const root=btn.dataset.rootCause||"";
-        const firstConclusion=REPORT_DATA?.report_layout?.report_kind==='fence_window'&&
-          REPORT_DATA?.overview?.problem_aggregation_basis==='displayed_first_conclusion';
         // Overview issues describe the whole report, independent of the last
         // frame-page selection. Rebuild all cause choices before drilling down.
         [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
@@ -839,8 +845,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           const exists=[...rootSelect.options].some(o=>o.value===root);
           if(exists){
             rootSelect.value=root;
-            if(firstConclusion){rootSelect.overviewFirstConclusionRoot=root;renderFrames();}
-            else rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
+            rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
           }else{
             const search=document.getElementById("frSearch");
             if(search){

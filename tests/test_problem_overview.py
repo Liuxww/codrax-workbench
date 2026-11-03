@@ -164,15 +164,16 @@ def test_new_report_version_activates_overview_and_old_results_stay_compatible()
     result['problem_aggregation_version']='supported-mechanism-overview/1'
     original=deepcopy(result);report=adapt(result,explanation_source=explanations)
     assert report['overview']['problem_aggregation_version']=='supported-mechanism-overview/1'
-    assert report['overview']['core_issues'][0]['root_cause']=='Shader 编译'
+    assert report['overview']['core_issues'][0]['root_cause']=='SmallWork高负载'
     assert report['overview']['primary_root_cause_distribution'][0]['root_cause']=='SmallWork高负载'
     target=report['frame']['items'][0]['target']
-    # Coarse primary keeps its slot; the independent problem summary uses measured impact.
+    # Overview uses the same visible first conclusion, regardless of later impact.
     assert target['analysis_results'][0]['root_cause']=='SmallWork高负载'
     assert target['analysis_results'][1]['root_cause']=='Shader 编译'
     assert [row['rank'] for row in target['analysis_results']]==[1,2]
-    assert result==original and 'problem_aggregation_version' not in legacy['overview']
-    # Unmarked results keep the original contract: the fixed primary still leads.
+    assert result==original
+    assert legacy['overview']['problem_aggregation_basis']=='displayed_first_conclusion'
+    # Unmarked saved results use the same visible-first contract.
     assert legacy['frame']['items'][0]['target']['analysis_results'][0]['root_cause']=='SmallWork高负载'
 
 
@@ -218,9 +219,8 @@ def test_overview_problem_count_matches_distinct_frame_leading_conclusions():
     leading=[frame['target']['analysis_results'][0]['root_cause'] for frame in report['frame']['items']]
     assert leading==['SmallWork高负载','SmallWork高负载']
     issues=[row['root_cause'] for row in report['overview']['core_issues']]
-    assert sorted(issues)==sorted(['Shader 编译','SmallWork高负载'])
-    assert len(issues)==2
-    assert [row['affected_frames'] for row in report['overview']['core_issues']]==[1,1]
+    assert issues==['SmallWork高负载']
+    assert [row['affected_frames'] for row in report['overview']['core_issues']]==[2]
 
 
 def test_matched_frame_difference_list_follows_measured_impact():

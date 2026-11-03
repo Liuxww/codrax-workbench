@@ -126,6 +126,22 @@ def displayed_problem(target):
         source=cause.get('source','deterministic_primary'),source_rank=cause.get('rank'))
 
 
+def displayed_frame_problem(frame):
+    """Use the first conclusion in the frame renderer's active analysis panel."""
+    target=frame.get('target') or {}
+    if (frame.get('baseline_match') or {}).get('matched') and frame.get('conclusion_mode')=='difference' and frame.get('difference_results'):
+        return displayed_problem(dict(analysis_results=frame['difference_results']))
+    local=target.get('frame_local_observation') or {}
+    if local.get('domain')=='frame_local_absolute':
+        return displayed_problem(dict(analysis_results=[local]))
+    cause=displayed_problem(target)
+    if cause is not None:return cause
+    if target.get('displayed_primary_problem'):return target['displayed_primary_problem']
+    if target.get('root_cause'):
+        return displayed_problem(dict(analysis_results=[dict(root_cause=target['root_cause'])]))
+    return None
+
+
 def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=False):
     buckets={};observations={};measurements=[];count_rows=[]
     iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
@@ -137,10 +153,10 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
         # Only the frame's leading problem is a batch problem. Secondary
         # mechanisms stay in the frame record and the root-cause page.
         target=frame.get('target') or {}
-        cause=(target.get('displayed_primary_problem') or displayed_problem(target)) if displayed_first else primary_problem(target.get('problem_causes') or [])
+        cause=displayed_frame_problem(frame) if displayed_first else primary_problem(target.get('problem_causes') or [])
         if cause is None:
             if not complete_counts:continue
-            cause=dict(key='unresolved',label='原因待确认',mechanism='unknown',impact_ns=None,
+            cause=dict(key=cause_cluster_key('原因待确认') if displayed_first else 'unresolved',label='原因待确认',mechanism='unknown',impact_ns=None,
                        spans=[],exact_attribution=False,evidence='当前帧尚无已确认的主要根因')
         identity=(finding['observation_id'],) if displayed_first or complete_counts else observation_identity(finding)
         obs=observations.setdefault(identity,len(observations))
