@@ -1,4 +1,5 @@
 #include "unit_frame_matching.h"
+#include "unit_jank_features.h"
 #include "unit_frame_explanations.h"
 #include "unit_json.h"
 #include "oh_frame_events.h"
@@ -24,6 +25,46 @@ using Token=std::pair<std::string,std::string>;
 using Vector=std::map<std::string,double>;
 using Weights=std::map<Token,double>;
 using Components=std::map<std::string,double>;
+// The directory frame remains the correspondence identity. A matched
+// reference with a recorded AOSP counter uses the severity window for evidence,
+// including valid counts that do not exceed the anomaly threshold.
+void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
+    const auto status=str(request.identity,"match_status");
+    if((status!="baseline_jank"&&status!="baseline_normal")||
+       str(frame,"_frame_platform")!="aosp")return;
+    auto& scope=request.identity["scope"];
+    // This scope was seeded from the target's operation metadata. Its frame
+    // evidence bounds and markers must come from the baseline itself.
+    for(const auto* field:{"analysis_window_basis","on_vsync_start_ns","do_frame_start_ns",
+            "do_frame_end_ns","severity_window_ns","declared_jank_frames","jank_frame_period_ms",
+            "marker_start_ns","marker_end_ns","frame_association","appid","frame_window_status",
+            "frame_window_reason","previous_do_frame_end_ns"})
+        std::get<O>(scope.data).erase(field);
+    const auto duration=int_at(frame,"_matching_duration_ns");
+    const auto start=int_at(frame,"_frame_window_start_ns");
+    const auto end=*int_at(frame,"_vnext_end_ns");
+    scope["do_frame_start_ns"]=frame.at("_vnext_start_ns");
+    scope["do_frame_end_ns"]=end;
+    scope["frame_window_status"]=start?"available":"unavailable";
+    if(!start) {
+        scope["analysis_window_basis"]="unavailable";
+        scope["frame_window_reason"]="counter_callback_and_previous_frame_unavailable";
+        request.identity["frame_window_status"]="unavailable";
+        return;
+    }
+    const auto basis=str(frame,"_frame_window_basis");
+    if(basis=="severity_fixed_periods_ending_at_do_frame_end") {
+        scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
+        scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
+        for(const auto* field:{"marker_start_ns","marker_end_ns","frame_association"})
+            scope[field]=frame.at("_matching_jank_marker").at(field);
+        scope["severity_window_ns"]=*duration;
+    } else scope[basis=="on_vsync_to_do_frame_end"?"on_vsync_start_ns":"previous_do_frame_end_ns"]=*start;
+    scope["analysis_window_basis"]=basis;
+    request.identity["analysis_window_basis"]=basis;
+    request.identity["start_ns"]=*start;request.identity["end_ns"]=end;
+    request.ranges={{request.tid,*start,end}};
+}
 const std::map<std::string,double> priors{{"main",.2},{"render",.3},{"main_context",.15},
     {"render_context",.1},{"sequence",.15},{"event_sequence",.15},{"position",.2},
     {"interaction",.15},{"lifecycle",.05},{"time",.1},{"animation_context",.05}};
@@ -387,7 +428,8 @@ static V match_frame_population_impl(const V& target,const V& baseline,const V& 
         for(std::size_t j=0;j<b.size();++j) {
             const auto start=int_at(b[j].frame,"_vnext_start_ns"),end=int_at(b[j].frame,"_vnext_end_ns");
             const auto matching_duration=int_at(b[j].frame,"_matching_duration_ns");
-            if(matching_duration&&*matching_duration>=0)durations[j]=*matching_duration;
+            if(str(b[j].frame,"_frame_window_basis")=="unavailable")durations[j]=-1;
+            else if(matching_duration&&*matching_duration>=0)durations[j]=*matching_duration;
             else if(start&&end&&*start>=0&&*end>=*start)durations[j]=*end-*start;
         }
         auto levels=durations;std::sort(levels.begin(),levels.end());
@@ -516,6 +558,17 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     std::vector<V> result;if(!plan.frames)return result;result.reserve(plan.frames->rows.size());std::map<std::pair<std::size_t,std::int64_t>,std::vector<V*>> threads;
     std::map<std::tuple<std::size_t,std::int64_t,std::string>,std::size_t> names;
     for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start==frame.start_ns&&call.end==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,frame.tid,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});}
+    for(std::size_t i=0;i<result.size();++i)if(plan.frames->rows[i].frame_platform==1) {
+        auto& frame=result[i];const auto window=plan.frames->aosp_windows.find(i);
+        frame["_frame_window_basis"]="unavailable";
+        frame["function_cost"]=0.; // No observed duration: neutral numeric input, never raw doFrame cost.
+        if(window==plan.frames->aosp_windows.end())continue;
+        frame["_frame_window_start_ns"]=window->second.start_ns;
+        frame["_frame_window_basis"]=aosp_frame_window_basis(window->second.basis);
+        const auto duration=*int_at(frame,"_vnext_end_ns")-window->second.start_ns;
+        frame["_matching_duration_ns"]=duration;
+        frame["function_cost"]=double(duration)/1000000.;
+    }
     for(std::size_t i=0;i<result.size();++i){const auto& frame=plan.frames->rows[i];auto& f=result[i];const auto name=str(f,"function_name");if(names.at({frame.source_index,frame.tid,name})>1)f["function_name"]=name+" @"+std::to_string(frame.tid)+":"+std::to_string(frame.start_ns);if(plan.comparison_detail_required(i))threads[{frame.source_index,frame.tid}].push_back(&f);}
     for(auto& group:threads){check_cancelled(control);const auto& source=sources.acquire(group.first.first);if(!source.store)continue;enrich(group.second,index_thread(*source.store,group.first.second));A templates;std::set<std::string> entries;for(const auto* f:group.second)entries.insert(str(*f,"_frame_entry_template"));for(const auto& n:entries)templates.emplace_back(n);for(auto* f:group.second)(*f)["_frame_entry_templates"]=templates;}
     static const std::regex draw("(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\\s+([0-9]+)\\b",std::regex::icase);
@@ -723,6 +776,11 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(feature==index.end())continue;
             const auto duration=*int_at(*feature->second,"matching_duration_ns");
             frame["_matching_duration_ns"]=duration;frame["function_cost"]=double(duration)/1000000.;
+            frame["_matching_jank_frames"]=feature->second->at("jank_frames");
+            frame["_matching_jank_frame_period_ms"]=feature->second->at("jank_frame_period_ms");
+            frame["_matching_jank_marker"]=O{{"marker_start_ns",feature->second->at("marker_start_ns")},
+                {"marker_end_ns",feature->second->at("marker_end_ns")},
+                {"frame_association",feature->second->at("frame_association")}};
             const bool jank=truthy(get(*feature->second,"is_jank"));
             frame["_observed_jank"]=jank;frame["_detection_state"]=I(jank?1:0);
         }
@@ -837,7 +895,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 nested_audit_truncated|=truthy(get(row,"near_candidates_truncated"));
                 row["match_audit_group_id"]=audit_group_id.empty()?V():V(audit_group_id);row["audit_evidence_status"]="recorded";
             } else {++omitted_rows;}
-            row["equivalent_baseline_frame_keys"]=get(match,"equivalent_baseline_frame_keys")?copy(get(match,"equivalent_baseline_frame_keys")):V(A{});row["target_observation_id"]=observation_id(plan.scopes[target->second].observation);row["baseline_observation_id"]=reference_id;row["status"]=status;rows.push_back(row);output.by_target_scope[target->second]=matching_business_row(row);completed.insert(target->second);counts[status]=counts.at(status).integer()+1;V reference_scope=copy(observation_scope(plan.scopes[target->second].observation));if(members.operation){const auto baseline_record=records.find({frame.source_index,std::get<1>(entry.first)});if(baseline_record!=records.end())if(const auto* fields=object(&baseline_record->second->scope))for(const auto& field:*fields)reference_scope[field.first]=field.second;}if(!has(reference_scope,"application"))reference_scope["application"]=std::get<0>(entry.first);auto& object=std::get<O>(reference_scope.data);for(const auto* field:{"do_frame_vsync_id","vsync_id","frame_vsync_id","frame_ids"})object.erase(field);reference_scope["platform"]=prepared[base->second].at("_frame_platform");reference_scope[str(prepared[base->second],"_frame_platform")=="harmony"?"vsync_id":"do_frame_vsync_id"]=frame.frame_identity;V identity=O{{"observation_id",reference_id},{"metric_id",stable_integer_identity("frame-reference-metric",V(reference_id))},{"trace_id",std::filesystem::u8path(str(source.descriptor,"path")).stem().u8string()},{"sample_id",copy(get(metric_payload(plan.scopes[target->second].observation),"sample_id"))},{"metric_definition_id",copy(get(metric_payload(plan.scopes[target->second].observation),"metric_definition_id"))},{"source_id",sid},{"side","baseline"},{"purpose","baseline_frame_reference"},{"metric_kind","jank_reference"},{"count",detection_state==1?1:0},{"is_anomalous",detection_state==1},{"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"scope",reference_scope},{"match_status",status},{"analysis_depth","shallow"},{"top_function",str(prepared[base->second],"function_name")}};identity["operation_alignment"]=O{{"status",operations.operation_key(base->second).empty()?"unmatched":"matched"},{"reason",operations.alignment_reason(base->second)}};ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
+            row["equivalent_baseline_frame_keys"]=get(match,"equivalent_baseline_frame_keys")?copy(get(match,"equivalent_baseline_frame_keys")):V(A{});row["target_observation_id"]=observation_id(plan.scopes[target->second].observation);row["baseline_observation_id"]=reference_id;row["status"]=status;rows.push_back(row);output.by_target_scope[target->second]=matching_business_row(row);completed.insert(target->second);counts[status]=counts.at(status).integer()+1;V reference_scope=copy(observation_scope(plan.scopes[target->second].observation));if(members.operation){const auto baseline_record=records.find({frame.source_index,std::get<1>(entry.first)});if(baseline_record!=records.end())if(const auto* fields=object(&baseline_record->second->scope))for(const auto& field:*fields)reference_scope[field.first]=field.second;}if(!has(reference_scope,"application"))reference_scope["application"]=std::get<0>(entry.first);auto& object=std::get<O>(reference_scope.data);for(const auto* field:{"do_frame_vsync_id","vsync_id","frame_vsync_id","frame_ids"})object.erase(field);reference_scope["platform"]=prepared[base->second].at("_frame_platform");reference_scope[str(prepared[base->second],"_frame_platform")=="harmony"?"vsync_id":"do_frame_vsync_id"]=frame.frame_identity;V identity=O{{"observation_id",reference_id},{"metric_id",stable_integer_identity("frame-reference-metric",V(reference_id))},{"trace_id",std::filesystem::u8path(str(source.descriptor,"path")).stem().u8string()},{"sample_id",copy(get(metric_payload(plan.scopes[target->second].observation),"sample_id"))},{"metric_definition_id",copy(get(metric_payload(plan.scopes[target->second].observation),"metric_definition_id"))},{"source_id",sid},{"side","baseline"},{"purpose","baseline_frame_reference"},{"metric_kind","jank_reference"},{"count",detection_state==1?1:0},{"is_anomalous",detection_state==1},{"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"scope",reference_scope},{"match_status",status},{"analysis_depth","shallow"},{"top_function",str(prepared[base->second],"function_name")}};identity["operation_alignment"]=O{{"status",operations.operation_key(base->second).empty()?"unmatched":"matched"},{"reason",operations.alignment_reason(base->second)}};ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;request.identity["frame_directory_index"]=I(base->second);apply_baseline_jank_window(request,prepared[base->second]);identity=request.identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
     }
     std::sort(rejected_indices.begin(),rejected_indices.begin()+std::ptrdiff_t(rejected_index_count));
     for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target"||completed.count(s))continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason",target_frames.count(s)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};auto rejection_cost=audit_object_cost({"sub_reason"});rejection_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));

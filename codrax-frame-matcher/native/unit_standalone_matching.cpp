@@ -5,6 +5,24 @@
 
 namespace perfsage::unit::operation_analysis {
 namespace {
+// Project the shared planner's decision; do not reimplement its priority rules.
+V frame_window_projection(const ScopePlan& plan,std::size_t index) {
+    const auto& frame=plan.frames->rows.at(index);
+    const auto found=plan.frames->aosp_windows.find(index);
+    const bool aosp=frame.frame_platform==1;
+    const bool available=!aosp||found!=plan.frames->aosp_windows.end();
+    const I start=!aosp?frame.start_ns:available?found->second.start_ns:0;
+    const char* source=!aosp?"actual_frame":!available?"unavailable":
+        found->second.basis==AospFrameWindowBasis::jank_counter?"jank_frames":
+        found->second.basis==AospFrameWindowBasis::on_vsync?"on_vsync":"previous_do_frame_end";
+    return O{{"window",O{{"start_ns",available?V(start):V()},{"end_ns",frame.end_ns},
+                         {"status",available?"available":"unavailable"}}},
+        {"features",O{{"actual_duration_ns",frame.end_ns-frame.start_ns},
+            {"frame_duration_ns",available?V(frame.end_ns-start):V()},
+            {"matching_duration_ns",available?V(frame.end_ns-start):V()},
+            {"duration_source",source},{"jank_frames",aosp&&available&&found->second.jank_frames>=0?V(found->second.jank_frames):V()},
+            {"is_jank",frame.detection_state==1}}}};
+}
 using Locator=std::tuple<std::string,I,I>;
 using FrameIndex=std::map<Locator,std::vector<std::size_t>>;
 constexpr const char* thread_policy="target_input_tid_baseline_exact_thread_name/2";
@@ -38,8 +56,8 @@ std::optional<std::size_t> locate_target(const std::vector<std::size_t>& candida
 V result_document(A results,V matching,V diagnostics) {
     matching["baseline_frame_preference"]="longer";
     matching["thread_selection_policy"]=thread_policy;
-    matching["target_time_policy"]="source_tid_frame_id_nearest_start_union_window/1";
-    matching["target_feature_policy"]="trace_jank_or_actual_duration/2";
+    matching["target_time_policy"]="source_tid_frame_id_nearest_start_canonical_frame_window/2";
+    matching["target_feature_policy"]="trace_counter_onvsync_previous_end/3";
     matching["matching_priority_policy"]="key_event_first_near_1s_then_longest/1";
     return O{{"schema","codrax-standalone-frame-matches/1"},{"rows",std::move(results)},
         {"frame_matching",std::move(matching)},{"source_diagnostics",std::move(diagnostics)}};
@@ -204,6 +222,12 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         scope.observation=O{{"observation_id",stable_integer_identity("standalone-jank",A{sid,id,start,end})},
             {"source_id",sid},{"side","target"},{"metric_kind","jank"},{"frame_identity",id},
             {"thread_id",f.tid},{"start_ns",start},{"end_ns",end},{"count",1},{"scope",O{}}};
+        const auto projection=frame_window_projection(plan,*located);
+        results[i]["target_window"]=projection.at("window");
+        if(const auto window_start=int_at(projection.at("window"),"start_ns")) {
+            scope.start_ns=*window_start;scope.end_ns=f.end_ns;
+            scope.observation["start_ns"]=scope.start_ns;scope.observation["end_ns"]=scope.end_ns;
+        }
         scopes[i]=plan.scopes.size();plan.scopes.push_back(std::move(scope));selected_frames.push_back(*located);
     }
     // Project only shared marker facts from the selected-thread flat stores.
@@ -214,8 +238,7 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         *int_at(feature,"thread_id"),*int_at(feature,"frame_id"),*int_at(feature,"frame_start_ns"),*int_at(feature,"frame_end_ns")),&feature);
     for(std::size_t i=0;i<results.size();++i)if(scopes[i]) {
         const auto& frame=plan.frames->rows[selected_frames[*scopes[i]]];
-        V features=O{{"frame_duration_ns",frame.end_ns-frame.start_ns},{"jank_frames",V()},
-            {"matching_duration_ns",frame.end_ns-frame.start_ns},{"duration_source","actual_frame"},{"is_jank",frame.detection_state==1}};
+        V features=frame_window_projection(plan,selected_frames[*scopes[i]]).at("features");
         const auto feature=feature_index.find({str((*rows)[i],"source_id"),frame.tid,frame.frame_identity,frame.start_ns,frame.end_ns});
         if(frame.frame_platform==1&&feature!=feature_index.end())
             for(const auto& field:*object(feature->second))if(field.first!="source_id")features[field.first]=field.second;
@@ -234,14 +257,17 @@ V execute_standalone_frame_matching(const V& request,const ControlView& control)
         const auto reference=str(match->second,"baseline_observation_id");
         for(const auto& ref:matches.references)if(!reference.empty()&&str(ref.identity,"observation_id")==reference) {
             const auto& source=sources.entries.at(ref.source_index).descriptor;
+            const auto index=std::size_t(*int_at(ref.identity,"frame_directory_index"));
+            const auto& frame=plan.frames->rows.at(index);
+            const auto projection=frame_window_projection(plan,index);
             result["baseline"]=O{{"trace_path",source.at("path")},{"frame_id",ref.identity.at("frame_identity")},
-                {"start_ns",ref.identity.at("start_ns")},{"end_ns",ref.identity.at("end_ns")}};
-            const auto start=*int_at(ref.identity,"start_ns"),end=*int_at(ref.identity,"end_ns");
-            V features=O{{"frame_duration_ns",end-start},{"jank_frames",V()},
-                {"matching_duration_ns",end-start},{"duration_source","actual_frame"},{"is_jank",ref.identity.at("is_anomalous")}};
-            const auto feature=feature_index.find({str(source,"source_id"),*int_at(ref.identity,"thread_id"),
-                *int_at(ref.identity,"frame_identity"),start,end});
-            if(str(ref.identity.at("scope"),"platform")=="aosp"&&feature!=feature_index.end())
+                {"start_ns",projection.at("window").at("start_ns")},{"end_ns",frame.end_ns},
+                {"window_status",projection.at("window").at("status")},
+                {"do_frame_start_ns",frame.start_ns},{"do_frame_end_ns",frame.end_ns}};
+            V features=projection.at("features");
+            const auto feature=feature_index.find({str(source,"source_id"),frame.tid,
+                frame.frame_identity,frame.start_ns,frame.end_ns});
+            if(frame.frame_platform==1&&feature!=feature_index.end())
                 for(const auto& field:*object(feature->second))if(field.first!="source_id")features[field.first]=field.second;
             result["baseline_features"]=std::move(features);break;
         }

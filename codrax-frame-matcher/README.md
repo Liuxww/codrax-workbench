@@ -1,5 +1,14 @@
 # codrax 独立版本帧匹配 V1
 
+## 当前 AOSP 帧长规则
+
+与 cleanup 的 66e2d144 同步：jank_frames × 周期优先，其次 onVsync 起点，最后
+取前一 doFrame 结束时间；终点均为当前 doFrame 结束。不改变外部目标帧列表及
+既有丢帧判定。返回 start_ns/end_ns 是该窗口，原始 doFrame 边界单独保留。
+无可靠窗口时 start_ns 为 None、window_status 为 unavailable；诊断帧长也为
+None，不能再按单 doFrame 补值。完整规则与字段见集成契约。
+更新源码后须重建原生库；不随本次提交分发本机编译二进制。
+
 ## 正式内存接口与 Excel 调试入口
 
 `match_versions(target_frames, baseline_root, *, target_root, workers=1, ...)`
@@ -27,7 +36,7 @@ Python 整数，纳秒区间为半开区间，end_ns 必须大于 start_ns。不
 InterruptedError。cancelled() 必须线程安全；外部操作工具仍需等待返回或超时。
 work_dir 仅为临时交换文件父目录。基线不存在等未匹配条件仍正常返回 None。
 
-提供方更新整个工具目录；C++ 算法和 ABI 未改变。调用方将原 input_excel 参数
+提供方更新整个工具目录；调用参数和原生 ABI 不变，帧窗口按上述规则更新。调用方将原 input_excel 参数
 迁为 target_frames；仅需 Excel 调试的用户继续使用原 run.py 命令。
 回退时停止调用并换回旧完整目录及旧 API 调用方式，不涉及服务或数据库迁移。
 契约与职责图见 [集成契约](docs/integration-contract.md)。

@@ -18,18 +18,20 @@ from codrax_frame_matcher.inputs import validate_target_frames
 from codrax_frame_matcher.workbook import read_janks
 
 
-def capture(path, baseline=False):
+def capture(path, baseline=False, markers=None):
     header, segment = struct.Struct('@HBHI'), struct.Struct('@II')
     page_header, event_header = struct.Struct('@QQB'), struct.Struct('@IH')
     metadata = b'name: print\nID: 100\nformat:\n field:unsigned short common_type; offset:0; size:2; signed:0;\n field:int common_pid; offset:4; size:4; signed:1;\n field:char buf[256]; offset:8; size:256; signed:1;\nprint fmt: ignored\n'
-    events = []
-    for index in range(2):
-        frame = (901 if baseline else 41) + index
-        start = 10_000_000 + index * 200_000_000
-        end = start + (10_000_000 if baseline else 80_000_000)
-        events += [(start, 'B|100|Choreographer#doFrame %d' % frame),
-                   (start + 1_000_000, 'B|100|BusinessPaint'),
-                   (end - 1_000_000, 'E'), (end, 'E')]
+    events = list(markers) if markers is not None else []
+    if markers is None:
+        for index in range(2):
+            frame = (901 if baseline else 41) + index
+            start = 10_000_000 + index * 200_000_000
+            end = start + (10_000_000 if baseline else 80_000_000)
+            events += [(start, 'B|100|Choreographer#doFrame %d' % frame),
+                       (start + 1_000_000, 'B|100|BusinessPaint'),
+                       (end - 1_000_000, 'E'), (end, 'E')]
+    events.sort(key=lambda item:item[0])
     pages, page, cursor = [], bytearray(4096), page_header.size
     for stamp, marker in events:
         payload = bytearray(264)

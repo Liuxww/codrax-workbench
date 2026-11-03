@@ -630,7 +630,16 @@ void Builder::event(Event& e){
             auto& node=spans[tid][index];
             if(t<node.start)throw std::runtime_error("marker_clock_regression");
             node.end=t;node.end_line=l;node.closed=true;
-            if(!retains(node.start,node.end))spans[tid].resize(index);
+            // Keep only frame/callback boundaries outside selected operation
+            // windows, so a long pre-frame delay or predecessor is not lost.
+            static const std::regex on_vsync(R"(^\s*(?:H:)?(?:Choreographer[#.]onVsync|onVsync)\s+[0-9]+\b)",std::regex::icase);
+            if(!retains(node.start,node.end)) {
+                const bool boundary=matching_phase==3&&(perfsage::frame_envelope_wrapper(node.name)||
+                    std::regex_search(node.name,on_vsync));
+                // A retained boundary child also pins its enclosing marker;
+                // otherwise closing an out-of-window parent would erase it.
+                if(!boundary&&spans[tid].size()==index+1)spans[tid].resize(index);
+            }
         }else if(action=='S'||action=='F'){
             if(matching_phase==1||matching_phase==2)return;
             if(parts.size()!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
@@ -898,7 +907,7 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
                 const auto parent=input[i].parent;
                 if(parent>=0&&std::size_t(parent)>=i)throw std::runtime_error("invalid marker ancestor order");
                 ancestors[i]=input[i].closed?i:parent<0?absent:ancestors[std::size_t(parent)];
-                if(input[i].closed)order.push_back(i);
+                if(input[i].closed||perfsage::frame_envelope_wrapper(input[i].name))order.push_back(i);
             }
             std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
                 return std::tie(input[a].start,input[a].line)<std::tie(input[b].start,input[b].line);});

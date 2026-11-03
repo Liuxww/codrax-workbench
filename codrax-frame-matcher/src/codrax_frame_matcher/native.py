@@ -68,10 +68,10 @@ def execute(request, library_path, cancelled=None):
             raise RuntimeError('native library lacks longer-baseline preference; rebuild the supplied native sources')
         if body.get('frame_matching', {}).get('thread_selection_policy') != 'target_input_tid_baseline_exact_thread_name/2':
             raise RuntimeError('native library lacks required input thread_id matching; rebuild the supplied native sources')
-        if body.get('frame_matching', {}).get('target_time_policy') != 'source_tid_frame_id_nearest_start_union_window/1':
-            raise RuntimeError('native library lacks estimated-time union matching; rebuild the supplied native sources')
-        if body.get('frame_matching', {}).get('target_feature_policy') != 'trace_jank_or_actual_duration/2':
-            raise RuntimeError('native library lacks bilateral jank-count duration matching; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('target_time_policy') != 'source_tid_frame_id_nearest_start_canonical_frame_window/2':
+            raise RuntimeError('native library lacks canonical target frame windows; rebuild the supplied native sources')
+        if body.get('frame_matching', {}).get('target_feature_policy') != 'trace_counter_onvsync_previous_end/3':
+            raise RuntimeError('native library lacks counter/onVsync/previous-end frame windows; rebuild the supplied native sources')
         if body.get('frame_matching', {}).get('matching_priority_policy') != 'key_event_first_near_1s_then_longest/1':
             raise RuntimeError('native library lacks key-event priority and longest fallback; rebuild the supplied native sources')
         return body
