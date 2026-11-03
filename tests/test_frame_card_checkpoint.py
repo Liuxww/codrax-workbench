@@ -39,8 +39,11 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
     monkeypatch.setattr(native_unit,'reduce_streamed',no_reduce)
     result=compose(manifest,refs,'batch-fingerprint',requests[0]['implementation'],cancelled=lambda:False)
     try:
-        actual=[row['frame_card'] for row in result['findings']]
+        actual=[row['frame_card'] for row in result['findings'] if row['side']=='target']
         assert actual==expected
+        saved_baselines=[row for row in result['findings'] if row['side']=='baseline']
+        assert saved_baselines and all(row.get('frame_card') for row in saved_baselines)
+        assert result['baseline_frame_cards_available'] is True
         from perfsage.vnext.report_issue_projection import issues_from_core
         assert result['overview']['issue_list']==issues_from_core(result['overview']['core_issues'])
         assert result['frame_page_overview']['target_frame_count']==len(expected)
@@ -53,6 +56,11 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
         html=''.join(render_chunks(tmp_path/'analysis.json'))
         assert 'const REPORT_DATA =' in html
         assert actual[0]['frame_key'] in html
+        import json,re
+        shown=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])['frame']
+        assert shown['baseline_items_available'] is True
+        assert [row['frame_key'] for row in shown['baseline_items']]==[
+            row['observation_id'] for row in saved_baselines if row.get('count',1)>0]
         assert 'id="operationComparisonRows"' in html
         legacy=dict(result,overview={k:v for k,v in result['overview'].items() if k!='operation_comparison'})
         write_result(tmp_path/'legacy.json',legacy)

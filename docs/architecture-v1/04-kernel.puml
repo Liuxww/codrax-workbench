@@ -701,6 +701,7 @@ class FrameCardReport <<python>> {
   +worker-local SQLite caches; at most workers pending summaries; ordered overview projection and atomic publication
   +use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots
   +stream final cards into indexed analysis.json, then existing HTML renderer
+  +preserve target and baseline saved cards; baseline_frame_cards_available marks new publications; independent baseline_items contain positive-count baseline jank cards including unpaired observations; shared streaming renderer and evidence sidecars; UI switches saved version with no native reanalysis
   +no global native report reduction, population regrouping, history consumption or temporary result JSON
 }
 TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate

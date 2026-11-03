@@ -21,6 +21,7 @@ function exercise(items,label,expected){
   const context=Object.fromEntries(names.map(name=>[name,select()]));
   Object.assign(context,{
     items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
+    switchFrameSide:side=>assert.equal(side,'target'),
     frEvidence:{checked:false},REPORT_DATA:{overview:{core_issues:[{root_cause:label}]}},
     esc:String,uniq:values=>[...new Set(values.filter(value=>value!=null&&String(value).trim()))],
     compareReportFrames:()=>0,frameCard:item=>item.frame_key,bindTraceOpenButtons:()=>{},

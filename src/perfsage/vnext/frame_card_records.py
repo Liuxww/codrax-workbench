@@ -126,7 +126,7 @@ def prepare(outcome,manifest):
                         chart['supply_bands']=[band for band in chart['supply_bands']
                             if band.get('label') or band.get('impact_scope')=='dependency' or band.get('observation_only')]
                 page['baseline']=baseline
-        if page and row.get('side')=='target' and 'frame_card' not in row:
+        if page and 'frame_card' not in row:
             _finish_names([page],by_id,analysis.get('sources') or [])
         if page:
             from ..analysis.model_candidates import llm_candidates

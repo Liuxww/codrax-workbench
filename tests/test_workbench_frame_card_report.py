@@ -24,8 +24,8 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
         baseline_match=dict(matched=False,not_applicable=True))
     value=dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status='succeeded',
         sources=[],report_layout=dict(pages=['overview','frame'],has_baseline=True,metric_kind='jank'),
-        overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=0,
-            frame_count_delta=1,count_comparison_available=False),
+        overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=2,
+            frame_count_delta=-1,count_comparison_available=False),
             core_issues=[],root_cause_distribution=[],application_distribution=[],issue_list=[],
             agent_version_summary=dict(status='succeeded',html='<h1>STORED_VERSION_SUMMARY</h1>'),
             operation_comparison=dict(status='available',count_comparison_available=False,rows=[dict(
@@ -34,7 +34,11 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
                     html='<h1>回答</h1><p>'+'完整操作分析'*400+'</p><p>OPERATION_ANSWER_TAIL</p>'))])),
         frame_page_overview=dict(target_frame_count=1,comparison_enabled=True,matched_frame_count=0,
             match_ratio=0,unmatched_frame_count=1,unmatched_ratio=100),
-        findings=[dict(observation_id='completed-frame',side='target',frame_card=card)])
+        baseline_frame_cards_available=True,
+        findings=[dict(observation_id='completed-frame',side='target',frame_card=card),
+            dict(observation_id='unpaired-baseline',side='baseline',count=2,frame_card=dict(card,
+                frame_key='unpaired-baseline',target=dict(card['target'],
+                    trace_url='https://files.example/baseline.sys')))])
     write_result(source,value)
     from perfsage.vnext.frame_card_report import render_chunks
     Path(status['artifacts']['report.html']).write_text(''.join(render_chunks(source)),encoding='utf8')
@@ -57,10 +61,16 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
         assert data['frame']['overview']['target_frame_count']==1
         assert len(data['frame']['items'])==1
         shown=data['frame']['items'][0]
+        assert data['frame']['baseline_items_available'] is True
+        baseline=data['frame']['baseline_items'][0]
+        assert baseline['frame_key']=='unpaired-baseline'
+        assert baseline['frame_count']==2
         assert shown['target']['analysis_results'][0]['evidence']=='已保存的本帧证据'
         if operation=='online' or prefix:
             assert shown['target']['trace_url']==prefix+'https://files.example/trace.sys'
             assert shown['local_trace']==''
+            assert baseline['target']['trace_url']==prefix+'https://files.example/baseline.sys'
+            assert baseline['local_trace']==''
     assert not frame_explanation_assets.asset_path(source).exists()
 
 

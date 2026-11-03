@@ -5,6 +5,7 @@ const context={items:[
   {frame_key:key,app_name:'tieba',target:{function_name:'doFrame 42'}},
   {frame_key:'observation-other',app_name:'other',target:{function_name:'doFrame 42'}}
 ],framePage:9,FRAME_PAGE_SIZE:20,frameUiReady:true,
+switchFrameSide:side=>assert.equal(side,'target'),
 frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:true},
 frameCard:item=>item.frame_key,compareReportFrames:()=>0,bindTraceOpenButtons:()=>{},
 cascadeFrame:()=>{},getFrameRootCauses:()=>[],history:{replaceState:(_a,_b,hash)=>context.hash=hash},

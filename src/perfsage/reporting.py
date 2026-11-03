@@ -129,26 +129,27 @@ class ReportRenderer:
                 agent_version_summary=dict(status=summary.get('status','failed'),
                     transport='direct_llm' if summary.get('transport')=='direct_llm' else '')))
         sidecars=[]
-        items=(report_data.get('frame') or {}).get('items') or []
-        if lazy_evidence and len(items)>=256:
-            from .vnext.external_rows import JsonRows
-            projected=resources.enter_context(JsonRows(directory=scratch_dir))
-            sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
-            for position,item in enumerate(items):
-                evidence=_compact_trace_marks(item.get('trace_evidence'))
-                if evidence:
-                    identity='codrax-frame-evidence-'+str(position)
-                    sidecars.append_row((identity,evidence))
-                    item=dict(item,trace_evidence={'_codrax_lazy_evidence':identity})
-                projected.append_row(item)
-            # Only presentation containers are copied. The complete original
-            # evidence stays in analysis.json and these offline JSON sidecars.
-            report_data=dict(report_data,frame=dict(report_data['frame'],items=projected))
-        elif items:
-            from .vnext.external_rows import JsonRows
-            if not isinstance(items,JsonRows):
-                report_data=dict(report_data,frame=dict(report_data['frame'],
-                    items=[_compact_frame_item(item) for item in items]))
+        # Both versions use the same bounded compaction and evidence sidecars.
+        for field in ('items','baseline_items'):
+            items=(report_data.get('frame') or {}).get(field) or []
+            if lazy_evidence and len(items)>=256:
+                from .vnext.external_rows import JsonRows
+                projected=resources.enter_context(JsonRows(directory=scratch_dir))
+                if not isinstance(sidecars,JsonRows):
+                    sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
+                for position,item in enumerate(items):
+                    evidence=_compact_trace_marks(item.get('trace_evidence'))
+                    if evidence:
+                        identity=('codrax-frame-evidence-' if field=='items' else 'codrax-baseline-evidence-')+str(position)
+                        sidecars.append_row((identity,evidence))
+                        item=dict(item,trace_evidence={'_codrax_lazy_evidence':identity})
+                    projected.append_row(item)
+                report_data=dict(report_data,frame=dict(report_data['frame'],**{field:projected}))
+            elif items:
+                from .vnext.external_rows import JsonRows
+                if not isinstance(items,JsonRows):
+                    report_data=dict(report_data,frame=dict(report_data['frame'],
+                        **{field:[_compact_frame_item(item) for item in items]}))
         environment, template, context = self._template(report_data, report_title)
         marker = '__CODRAX_STREAMED_REPORT_PAYLOAD_72dc93__'
         original = environment.filters['tojson']
@@ -226,6 +227,13 @@ class ReportRenderer:
         if not isinstance(report_data["overview"], dict) or not isinstance(report_data["frame"], dict):
             raise ReportRenderError("overview and frame must be objects")
         items = report_data["frame"].get("items", [])
+        if 'baseline_items' in report_data['frame']:
+            # Reuse the exact card contract for the baseline's standalone view.
+            baseline_data=dict(report_data,frame={'items':report_data['frame']['baseline_items']})
+            try:
+                ReportRenderer._validate_data(baseline_data)
+            except ReportRenderError as exc:
+                raise ReportRenderError(str(exc).replace('frame.items','frame.baseline_items')) from exc
         if not isinstance(items, list):
             raise ReportRenderError("frame.items must be an array")
         for index, item in enumerate(items):

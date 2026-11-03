@@ -12,7 +12,8 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   const nodes=new Map(['frFilterApplication','frFilterTestCase','frFilterAtomicOperation','frFilterRootCause',
     'frFilterMatchStatus','frFilterBaselineStatus','frSearch','frameSort','frameList',
     'frameResultCount','frTraceEvidenceOnly','frTraceEvidenceCount','framePager',
-    'issueSearch','issueList'].map(id=>[id,new Element()]));
+    'issueSearch','issueList','frViewSide','frameViewCount','frameViewCountLabel','frameObservedCount',
+    'frameViewDescription'].map(id=>[id,new Element()]));
   const tab=new Element();tab.dataset.pageTarget='frame';
   const item={frame_key:'saved-frame',app_name:'app',target:{frame_display_name:'doFrame 1234',
     function_name:'Choreographer#doFrame',vsync_id:1234,frame_duration_ms:40,
@@ -31,8 +32,18 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
       {app_name:'抖音',test_scene_name:'case2',atom_scene_operation:'抖音启动',affected_frames:4}
     ]},
     {root_cause:'IO wait',app_name:'other',representative_frame_keys:[]}
-  ]},frame:{items:[item]}},console});
+  ]},frame:{items:[item],baseline_items_available:true,baseline_items:Array.from({length:25},(_,i)=>({
+    frame_key:'unpaired-'+i,app_name:'baseline-app',frame_count:i===0?3:1,
+    target:{function_name:'baselineFrame '+i,frame_duration_ms:100-i,
+      analysis_results:[{root_cause:'Baseline CPU',status:'supported',evidence:'BASELINE_SAVED'}]},
+    trace_evidence:i===0?{target:{start_ns:0,end_ns:1000000,tracks:[]}}:null,
+    baseline_match:{not_applicable:true}
+  }))}},console});
   for(const name of assets)vm.runInContext(fs.readFileSync(path.join(__dirname,'../static',name),'utf8'),context,{filename:name});
+  const baselineTimeline=context.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{
+    start_ns:0,end_ns:1000000,tracks:[]}}},'baseline');
+  assert.match(baselineTimeline,/基线版本/);
+  assert.doesNotMatch(baselineTimeline,/目标版本/);
   domReady.forEach(handler=>handler());
   if(initial==='#overview')tab.listeners.click();
   assert.equal(nodes.get('frameResultCount').textContent,1);
@@ -68,5 +79,33 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.match(nodes.get('issueList').innerHTML,/没有符合当前筛选条件的问题/);
   search('issueSearch','');
   assert.match(nodes.get('issueList').innerHTML,/IO wait/);
+  const side=nodes.get('frViewSide');side.value='baseline';side.listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,27,'baseline weights include unpaired frames');
+  assert.equal(nodes.get('frameViewCount').textContent,25,'located baseline records');
+  assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,20);
+  assert.match(nodes.get('framePager').innerHTML,/1 \/ 2/);
+  assert.match(nodes.get('frameList').innerHTML,/基线版本/);
+  assert.match(nodes.get('frameList').innerHTML,/基线帧根因/);
+  assert.match(nodes.get('frameList').innerHTML,/BASELINE_SAVED/);
+  assert.match(nodes.get('frFilterRootCause').innerHTML,/Baseline CPU/);
+  assert.doesNotMatch(nodes.get('frameList').innerHTML,/目标版本|未匹配基线|差异分析/);
+  assert.equal(nodes.get('frameSort').value,'target_duration_desc');
+  assert.equal(nodes.get('frTraceEvidenceCount').textContent,1);
+  nodes.get('frTraceEvidenceOnly').checked=true;nodes.get('frTraceEvidenceOnly').listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,3,'baseline evidence-only count uses baseline weight');
+  nodes.get('frTraceEvidenceOnly').checked=false;nodes.get('frTraceEvidenceOnly').listeners.change();
+  search('frSearch','baselineFrame 24');assert.equal(nodes.get('frameResultCount').textContent,1);
+  search('frSearch','1234');assert.equal(nodes.get('frameResultCount').textContent,0);
+  side.value='target';side.listeners.change();
+  assert.equal(nodes.get('frSearch').value,'');
+  assert.equal(nodes.get('frameResultCount').textContent,1);
+  // Missing historical inventory is distinguishable from an empty baseline.
+  context.REPORT_DATA.frame.baseline_items_available=false;
+  context.REPORT_DATA.frame.baseline_items=[];
+  side.value='baseline';side.listeners.change();
+  assert.match(nodes.get('frameList').innerHTML,/未保存完整基线丢帧卡片/);
+  assert.equal(nodes.get('frameViewCount').textContent,'不可用');
+  context.REPORT_DATA.frame.baseline_items_available=true;
+  side.listeners.change();assert.match(nodes.get('frameList').innerHTML,/暂无已保存的基线丢帧记录/);
 }
 console.log('Complete report bundle: navigation and both search inputs work offline and in an opaque-origin sandbox');

@@ -16,7 +16,7 @@ class CardRecords:
     def __iter__(self):
         for index in range(len(self.source.references)):
             for row in self.source.iter_records(index):
-                if row.get('side')=='target' and row.get('frame_card') is not None:yield row
+                if row.get('frame_card') is not None:yield row
     def close(self):self.source.__exit__(None,None,None)
     def summary_records(self):
         """All finalized target/baseline records, excluding large Trace evidence."""
@@ -26,16 +26,14 @@ class CardRecords:
 
 class SavedFrameCards(JsonRows):
     """The existing renderer's read-only row protocol, backed by final output."""
-    def __init__(self,reader,projection=None):
+    def __init__(self,reader,projection=None,*,positions):
         self.reader=reader
         self.projection=projection
-        self.positions=range(len(reader._record_index()['findings']))
+        self.positions=positions
         self._summary=None
     def __len__(self):return len(self.positions)
     def __iter__(self):
-        for row in self.reader.iter_findings():
-            if row.get('side')=='target' and row.get('frame_card') is not None:
-                yield self._project(dict(row['frame_card'],frame_count=row.get('count',1)))
+        for index in range(len(self)):yield self[index]
     def __getitem__(self,index):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
         row=self.reader.finding_at(self.positions[index])
@@ -239,6 +237,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 run_id=manifest['run_id'],analysis_fingerprint=fingerprint,sources=sources,
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
+                baseline_frame_cards_available=True,
                 findings=records,unit_count=len(references),analysis_mode='comparison' if has_baseline else 'single_dataset')
     except BaseException:
         records.close();raise
@@ -249,7 +248,13 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     from .report import _render_projected
     reader=ResultReader(path)
     meta=reader.read_metadata()
-    frames=SavedFrameCards(reader,projection)
+    # Keep only positions while scanning the saved cards once for both views.
+    positions={'target':[],'baseline':[]}
+    for index,row in enumerate(reader.iter_findings()):
+        side=row.get('side')
+        if side in positions and row.get('frame_card') is not None and (side=='target' or row.get('count',1)>0):
+            positions[side].append(index)
+    frames=SavedFrameCards(reader,projection,positions=positions['target'])
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
     if data['report_layout'].get('has_baseline') and 'operation_comparison' not in data['overview']:
@@ -265,5 +270,9 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         data=projection(data)
         meta=projection(meta)
     data['frame']['items']=frames
+    if data['report_layout'].get('has_baseline'):
+        data['frame']['baseline_items_available']=meta.get('baseline_frame_cards_available',False)
+        if data['frame']['baseline_items_available']:
+            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'])
     yield from _render_projected(data,meta,transform,scratch_dir=reader.path.parent,
         gap_collection_status=gap_collection_status)

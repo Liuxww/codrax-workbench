@@ -61,7 +61,7 @@ def test_native_batch_final_results_preserve_roots_and_statistics(tmp_path,histo
         from perfsage.vnext.native_result_projection import trace_result
         from perfsage.vnext.legacy_report_adapter import adapt
         expected_cards=[visible_card(row) for row in adapt(trace_result(expected,manifest))['frame']['items']]
-        assert [row['frame_card'] for row in rows]==expected_cards
+        assert [row['frame_card'] for row in rows if row['side']=='target']==expected_cards
         assert actual['unit_count']==2
         assert not {'ledgers','groups','formal_groups','hypothesis_validation','frame_inventory',
                     'history_reviews','comparison_contract','completed_population_summary'}.intersection(actual)

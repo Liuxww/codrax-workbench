@@ -1,0 +1,86 @@
+"""Saved baseline cards, including unpaired jank, reach offline reports."""
+import json
+import re
+
+import pytest
+
+from perfsage.reporting import ReportRenderer,ReportRenderError
+from perfsage.vnext.frame_card_records import SCHEMA
+from perfsage.vnext.frame_card_report import CardRecords,render_chunks
+from perfsage.vnext.result_store import write_result
+
+
+def card(identity):
+    return dict(frame_key=identity,app_name='app',test_scene_name='case',atom_scene_operation='op',
+        target=dict(function_name='doFrame '+identity,frame_duration_ms=40,
+            trace_url='https://example.test/'+identity,analysis_results=[dict(
+                root_cause='cause '+identity,status='supported',evidence='saved '+identity)]),
+        baseline_match=dict(not_applicable=True))
+
+
+def data():
+    return dict(report_layout=dict(pages=['overview','frame'],has_baseline=True),
+        overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=3,
+            frame_count_delta=-2,frame_count_delta_ratio=-66.7),
+            core_issues=[],issue_list=[],application_distribution=[],root_cause_distribution=[],
+            operation_comparison=dict(status='available',rows=[])),
+        frame=dict(overview=dict(target_frame_count=1,matched_frame_count=0,unmatched_frame_count=1,
+            match_ratio=0,unmatched_ratio=100),items=[card('target')]))
+
+
+def payload(html):
+    return json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
+
+
+@pytest.mark.parametrize('available',[False,True])
+def test_saved_cards_publish_independent_baseline_inventory(tmp_path,available):
+    source=data()
+    rows=[dict(observation_id=side,side=side,count=count,frame_card=card(side))
+        for side,count in [('target',1),('baseline',3)]]
+    rows.append(dict(observation_id='normal',side='baseline',count=0,frame_card=card('normal')))
+    value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
+        frame_page_overview=source['frame']['overview'],findings=rows)
+    if available:value['baseline_frame_cards_available']=True
+    path=tmp_path/'analysis.json';write_result(path,value)
+    def project(value):
+        if 'target' in value:return dict(value,target=dict(value['target'],trace_url='scrubbed'))
+        return value
+    shown=payload(''.join(render_chunks(path,projection=project)))['frame']
+    assert len(shown['items'])==1
+    assert shown['items'][0]['frame_key']=='target'
+    assert shown['baseline_items_available'] is available
+    if available:
+        assert [row['frame_key'] for row in shown['baseline_items']]==['baseline']
+        baseline=shown['baseline_items'][0]
+        assert baseline['frame_count']==3
+        assert baseline['target']['analysis_results'][0]['evidence']=='saved baseline'
+        assert baseline['target']['trace_url']=='scrubbed'
+    else:assert 'baseline_items' not in shown
+
+
+def test_publication_retains_both_versions():
+    class Source:
+        references=[{}]
+        def iter_records(self,index):
+            yield dict(side='target',frame_card=card('target'))
+            yield dict(side='baseline',frame_card=card('unpaired'))
+    assert [row['side'] for row in CardRecords(Source())]==['target','baseline']
+
+
+def test_two_version_evidence_sidecars_do_not_collide(tmp_path):
+    value=data()
+    for field,identity in [('items','target'),('baseline_items','baseline')]:
+        value['frame'][field]=[dict(card(identity+str(i)),trace_evidence=dict(
+            title=identity,target=dict(start_ns=0,end_ns=1,threads=[]))) for i in range(256)]
+    html=''.join(ReportRenderer().chunks(value,lazy_evidence=True,scratch_dir=tmp_path))
+    frame=payload(html)['frame']
+    identities=[frame[field][0]['trace_evidence']['_codrax_lazy_evidence']
+        for field in ('items','baseline_items')]
+    assert identities[0]!=identities[1]
+    for identity in identities:assert 'id="'+identity+'"' in html
+
+
+def test_baseline_cards_use_same_validation():
+    value=data();value['frame']['baseline_items']=[dict(frame_key='invalid')]
+    with pytest.raises(ReportRenderError,match='target must be an object'):
+        ReportRenderer().render(value)
