@@ -17,6 +17,9 @@ assert(html.includes('frame-analysis-columns'));
 assert(html.indexOf('aria-label="目标帧分析"')<html.indexOf('aria-label="基线帧分析"'));
 for(const text of ['target cause','target evidence','baseline cause','&lt;baseline evidence&gt;'])assert(html.includes(text));
 assert.equal(JSON.stringify(item),before);
+const baselineJank=ctx.frameCard({...item,difference_investigation:{status:'baseline_jank_not_compared'}},0);
+for(const text of ['基线帧也丢帧，不进行两帧差异根因分析','target cause','baseline cause'])assert(baselineJank.includes(text));
+assert(!baselineJank.includes('已比较两帧原始事实'));
 const diagnosed=ctx.frameCard({...item,oh_frame_diagnosis:{stages:[{
   title:'<OH stage>',exclusive_states_ns:{running:1000000}}]}},0);
 for(const text of ['target cause','baseline cause','&lt;OH stage&gt;'])assert(diagnosed.includes(text));

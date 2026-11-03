@@ -40,7 +40,7 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 
 
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
-            baseline_calls=(),target_calls=()):
+            baseline_calls=(),target_calls=(),frame_cards=False):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
@@ -57,6 +57,7 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
     manifest=dict(run_id='matching-sync',config=config,sources=sources,metrics=[],local_scopes=operations,comparison_context={})
     request=_request(manifest,'matching-sync','matching-sync',native_unit.implementation_identity())
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'/source['source_id'])) for source in sources]
+    if frame_cards:request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
     return native_unit.execute(request)
 
 
@@ -128,7 +129,13 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
     assert finding['scope_identity']['end_ns']==reference['end_ns']
     assert sum(finding['result']['states_ns'].values())==duration_ns
     target=next(f for f in result['analysis']['findings'] if f['observation_id']==row['target_observation_id'])
-    assert target['comparison']['investigation']['state_deltas_ns']['running']==(9-baseline_count)*period_ms*1000000
+    investigation=target['comparison']['investigation']
+    if baseline_count>6:
+        assert investigation['status']=='baseline_jank_not_compared'
+        assert investigation['causes']==[]
+        assert 'state_deltas_ns' not in investigation
+    else:
+        assert investigation['state_deltas_ns']['running']==(9-baseline_count)*period_ms*1000000
     function_deltas={f['function']:f for f in target['comparison']['function_deltas']}
     assert function_deltas['BeforeDoFrameWork']['baseline_wall_ns']==10000000
     assert function_deltas['AcrossWindowStart']['baseline_wall_ns']==1000000
@@ -138,6 +145,49 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
     card=next(f for f in report['frame']['items'] if f.get('baseline'))
     assert card['baseline']['frame_duration_ms']==baseline_count*period_ms
     assert card['baseline']['frame_status']==('jank' if baseline_count>6 else 'normal')
+
+
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('target_layout_ms',[100,120])
+@pytest.mark.parametrize('frame_cards',[False,True])
+def test_matched_layout_uses_baseline_exclusive_work_and_preview(tmp_path,windowed,target_layout_ms,frame_cards):
+    """Same-name main-thread work inside doFrame survives both report paths."""
+    from perfsage.vnext.legacy_report_adapter import adapt
+    result=execute(tmp_path,
+        [frame(41,1.5,.3,('BusinessPaint','jank_event_sync: jank_frames=20'))],
+        [frame(901,1.5,.2,('BusinessPaint','jank_event_sync: jank_frames=16'))],
+        mode='jank_event_sync',windowed=windowed,frame_cards=frame_cards,
+        target_calls=[(100,'layout',1.51,1.51+target_layout_ms/1000)],
+        baseline_calls=[(100,'layout',1.51,1.61)])
+    _,match,reference=match_for(result,41)
+    findings={row['observation_id']:row for row in result['analysis']['findings']}
+    target=findings[match['target_observation_id']]
+    baseline=findings[reference['observation_id']]
+    for finding,duration in ((target,target_layout_ms),(baseline,100)):
+        layout=next(row for row in finding['functions'] if row['name']=='layout')
+        assert layout['measurement_complete'] is True
+        assert layout['exclusive_running_ns']==duration*1000000
+    investigation=target['comparison']['investigation']
+    assert investigation['status']=='baseline_jank_not_compared'
+    assert investigation['causes']==[]
+    if frame_cards:
+        from perfsage.vnext.frame_card_records import prepare
+        prepared=prepare(result,dict(run_id='matching-sync'))
+        record=next(row for row in prepared['analysis']['findings'] if row['observation_id']==target['observation_id'])
+        card=record['frame_card']
+    else:
+        report=adapt(result['analysis'])
+        card=next(row for row in report['frame']['items'] if row['frame_key']==target['observation_id'])
+    preview=card['trace_evidence']['baseline']
+    assert card['conclusion_mode']=='target'
+    assert card['difference_results']==[]
+    assert preview['source_id']=='baseline'
+    assert preview['start_ns']==reference['start_ns']
+    assert preview['end_ns']==reference['end_ns']
+    layout,=[event for track in preview['tracks'] if track['kind']=='slice'
+             for event in track['events'] if event['name']=='layout']
+    assert layout['source_id']=='baseline'
+    assert layout['end_ms']-layout['start_ms']==100
 
 
 @pytest.mark.parametrize('marker',['BusinessPaint','jank_event_sync: jank_frames=invalid'])

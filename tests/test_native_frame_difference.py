@@ -50,14 +50,48 @@ def marker_history(tmp_path, monkeypatch):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
 
 
-def pair(tmp_path, target, baseline):
+def pair(tmp_path, target, baseline, *, threshold_ms=None):
     t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
     trace(t, **target);trace(b, **baseline)
-    result = _native(tmp_path, t, b)
+    from test_native_parallel_1_sources_scopes import _config
+    detection = _config()['jank_detection']
+    # Difference-rule fixtures need a jank target and a normal baseline.
+    detection['frame_duration_ms'] = ((target['duration'] + baseline['duration']) * 500
+                                      if threshold_ms is None else threshold_ms)
+    result = _native(tmp_path, t, b, config_overrides={'jank_detection': detection})
     finding = next(f for f in result['findings'] if f.get('side') == 'target'
                    and f.get('comparison', {}).get('frame_match', {}).get('status') in
                    ('baseline_jank', 'baseline_normal'))
     return result, finding
+
+
+@pytest.mark.parametrize('threshold_ms,match_status,investigation_status', [
+    (33.3, 'baseline_jank', 'baseline_jank_not_compared'),
+    (50, 'baseline_normal', 'explained'),
+])
+def test_difference_admission_depends_on_baseline_detection(tmp_path,threshold_ms,match_status,investigation_status):
+    result,finding = pair(tmp_path,
+        dict(duration=.08, work=[(1.005, 1.035, 'layout')]),
+        dict(duration=.04, work=[(1.005, 1.015, 'layout')]), threshold_ms=threshold_ms)
+    comparison = finding['comparison']
+    assert comparison['frame_match']['status'] == match_status
+    investigation = comparison['investigation']
+    assert investigation['status'] == investigation_status
+    frame, = adapt(result)['frame']['items']
+    assert frame['baseline_match']['matched'] is True
+    assert frame['trace_evidence']['baseline']['tracks']
+    if match_status == 'baseline_jank':
+        assert investigation['causes'] == []
+        assert 'state_deltas_ns' not in investigation
+        assert frame['difference_results'] == []
+        assert frame['conclusion_mode'] == 'target'
+        assert frame['target']['analysis_results']
+        assert frame['baseline']['analysis_results']
+    else:
+        cause, = investigation['causes']
+        assert cause['baseline_contribution_ns'] == 10000000
+        assert cause['contribution_delta_ns'] == 20000000
+        assert frame['conclusion_mode'] == 'difference'
 
 
 def test_target_only_point_below_ten_percent_has_native_cause_and_report(tmp_path):

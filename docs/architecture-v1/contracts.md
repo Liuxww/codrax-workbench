@@ -1,5 +1,17 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-03 差异根因仅对正常基线执行
+
+此条覆盖下文双帧差异调查的准入：已匹配帧的 `frame_match.status=baseline_jank`
+时，C++ `append_frame_differences` 不执行双侧 witness、基线 all-profile 补查或
+差异根因计算，保存 `native-frame-difference/1`、状态
+`baseline_jank_not_compared`、双侧 observation_id 及空 causes。
+`baseline_normal` 沿用既有差异调查及 reference_only 限制，不根据帧长重新判定丢帧。
+两侧各自根因、匹配关系、基础测量与 Trace 缩略图继续保留；报告明确提示跳过差异，
+按既有空差异路径分别展示双侧自身根因。分析指纹增加
+`frame_difference_admission=matched-normal-baseline-only/1`，
+不复用旧语义的完成帧；无 C ABI 或事实格式变更，不重新生成冻结输出。
+
 ## 2026-11-03 共享复制复用版本预取调度
 
 共享输入的 WorkingSetPrefetch 复用 SourcePrefetch 的有界准入、ready、retire、

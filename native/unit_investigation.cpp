@@ -4038,8 +4038,9 @@ void append_frame_differences(const SourceSet& sources,const ScopePlan& plan,con
                value_text(member(extra.request.identity,"purpose"))=="baseline_frame_reference") {reference=&extra;break;}
         Value investigation=Object{{"schema","native-frame-difference/1"},{"status","baseline_scope_unavailable"},{"causes",Array{}}};
         const bool reference_only=value_text(member(match,"selection_tier"))=="longest_fallback";
-        if(reference_only)investigation["status"]="reference_only";
-        if(!reference_only&&reference&&reference->evidence&&evidence.scopes[item.target_scope]) {
+        if(status=="baseline_jank")investigation["status"]="baseline_jank_not_compared";
+        else if(reference_only)investigation["status"]="reference_only";
+        if(status=="baseline_normal"&&!reference_only&&reference&&reference->evidence&&evidence.scopes[item.target_scope]) {
             const auto& request=reference->request;
             if(request.ranges.size()!=1)throw std::runtime_error("paired baseline must be one exact frame");
             ScopeDescriptor baseline;baseline.source_index=request.source_index;baseline.tid=request.tid;
