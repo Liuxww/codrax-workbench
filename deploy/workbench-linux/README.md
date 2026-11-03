@@ -174,6 +174,11 @@ cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；mast
 目标数量绘制。统计复用既有 C++ 整数投影，不重新分析 Trace。更新 Python 投影与
 `static/report.js` 并重启后，保存了完整基线卡片的旧任务可重新打开在线报告或下载修正；
 旧 HTML 须重新下载。回退同时恢复上述投影与静态脚本并重启，保留任务数据。
+操作总结回答校验失败时，在 worker 日志搜索 `stage=direct_summary status=validation_failed`。
+`kind=validation` 包含 run_id、操作、facts/merge 阶段、模型/缓存来源、逐项错误与根因/
+证据帧的目标基线归属；同一 call_id 的 `kind=response_chunk` 按 chunk_index 从 0
+开始拼接为完整模型回答。日志不包含请求配置、凭据或请求头。更新 Python 并重启
+worker 后新执行的总结才会打印；历史失败的回答无法补回。校验、超时和重试规则不变。
 复制部署脚本时，在扫描、计算摘要和复制前排除 `deploy/workbench-linux/runtime`；
 旧 usermode 虚拟环境及其 `lib64` 链接不属于发布源码，原目录与私人数据保留。
 如需人工回退，停止服务后使用本次更新目录的 `perfsage.service.before` 恢复原 unit，

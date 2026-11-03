@@ -154,6 +154,59 @@ def test_root_must_belong_to_example_frame():
         llm._validate(value,{'first':{},'second':{}},10,saved)
 
 
+@pytest.mark.parametrize('cached',[False,True])
+@pytest.mark.parametrize('fault,error',[
+    ('baseline_only','summary issue has no target root facts'),
+    ('invalid_evidence','summary issue cites an unavailable fact'),
+    ('invalid_root','summary issue cites an unavailable root cause'),
+    ('mixed_types','summary issue mixes different saved root types'),
+])
+def test_invalid_operation_answer_logs_response_and_root_binding(tmp_path,monkeypatch,caplog,cached,fault,error):
+    rows=[dict(record_kind='header'),frame('target',0),frame('baseline',1,side='baseline',function='baseline-only')]
+    path=tmp_path/'input.jsonl';path.write_text(''.join(llm._json(row)+'\n' for row in rows),encoding='utf-8')
+    packet=dict(evidence_path=str(path),input_bytes=path.stat().st_size,input_record_count=len(rows),
+        input_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),run_id='diagnostic-run',
+        analysis_task='operation_degradation_comparison',operation=dict(operation_id='operation-1',
+            app_name='app',test_scene_name='case',atom_scene_operation='滑动'))
+    invalid=answer('baseline');invalid['issues'][0]['root_cause_refs']=[rows[2]['conclusions'][0]['root_cause_ref']]
+    if fault=='invalid_evidence':invalid['issues'][0]['evidence_refs']=None
+    elif fault=='invalid_root':invalid['issues'][0]['root_cause_refs']=['invented']
+    elif fault=='mixed_types':invalid['issues'][0]['root_cause_refs'].append(rows[1]['conclusions'][0]['root_cause_ref'])
+    invalid['issues'][0]['detail']='模型问题原文'*2000
+    valid=answer('target');valid['issues'][0]['root_cause_refs']=[rows[1]['conclusions'][0]['root_cause_ref']]
+    calls=[]
+    async def request(*args):
+        calls.append(True)
+        return (valid if cached else invalid),{}
+    monkeypatch.setattr(llm,'_request',request)
+    if cached:
+        llm.invoke_summary(settings(),tmp_path,packet,30,lambda:False,task_name='operation')
+        receipt=next(tmp_path.glob('p-*.json'));saved=json.loads(receipt.read_text('utf-8'))
+        saved.update(answer=invalid,answer_sha256=hashlib.sha256(llm._json(invalid).encode('utf-8')).hexdigest())
+        receipt.write_text(llm._json(saved),encoding='utf-8');caplog.clear()
+    with pytest.raises(ValueError,match=error):
+        llm.invoke_summary(settings(),tmp_path,packet,30,lambda:False,task_name='operation')
+    diagnostics=[json.loads(record.getMessage().split('diagnostic=',1)[1])
+        for record in caplog.records if 'status=validation_failed diagnostic=' in record.getMessage()]
+    assert diagnostics, 'validation failure must print diagnostics directly in the runtime log'
+    failure=next(row for row in diagnostics if row['kind']=='validation')
+    assert failure['run_id']=='diagnostic-run' and failure['operation']['atom_scene_operation']=='滑动'
+    assert failure['answer_source']==('cache' if cached else 'model') and failure['phase']=='facts'
+    issue=failure['issues'][0]
+    assert issue['index']==0 and issue['error']==error
+    if fault=='baseline_only':
+        assert issue['roots'][0]['member_sides']==['baseline']
+        assert issue['roots'][0]['group_member_sides']==['baseline']
+        assert issue['roots'][0]['cited_evidence_refs']==['baseline']
+        assert issue['evidence'][0]['side']=='baseline'
+    chunks=[row for row in diagnostics if row['kind']=='response_chunk']
+    assert len(chunks)>1 and [row['chunk_index'] for row in chunks]==list(range(len(chunks)))
+    assert json.loads(''.join(row['text'] for row in chunks))==invalid
+    assert all(row['call_id']==failure['call_id'] for row in chunks)
+    assert 'PRIVATE_KEY' not in caplog.text and 'https://model.invalid' not in caplog.text
+    assert len(calls)==1
+
+
 def test_missing_caliber_does_not_claim_comparable_difference():
     saved=stats.SavedStatistics()
     for side in ('target','baseline'):

@@ -94,6 +94,47 @@ def _validate(value,known,issue_limit=3,statistics=None):
     return value
 
 
+def _log_invalid_answer(value,known,issue_limit,statistics,error,context):
+    """Log rejected model output and binding facts, never request credentials."""
+    issues=[]
+    frames={frame['index']:frame for frame in statistics.frames.values()} if statistics is not None else {}
+    candidates=value.get('issues') if isinstance(value,dict) else None
+    for index,issue in enumerate(candidates if isinstance(candidates,list) else []):
+        problem=dict(index=index,error=None,roots=[],evidence=[])
+        try:_validate(dict(value,issues=[issue]),known,issue_limit,statistics)
+        except ValueError as exc:problem['error']=str(exc)
+        if isinstance(issue,dict):
+            evidence_refs=issue.get('evidence_refs')
+            if not isinstance(evidence_refs,list):evidence_refs=[]
+            refs=issue.get('root_cause_refs')
+            for ref in refs if isinstance(refs,list) else []:
+                root=statistics.roots.get(ref) if statistics is not None and isinstance(ref,str) else None
+                item=dict(ref=ref,known=root is not None)
+                if root is not None:
+                    group=[statistics.roots[key] for key in statistics.groups[root['group_ref']]]
+                    item.update(name=root['name'],function=root['function'],group_ref=root['group_ref'],
+                        member_sides=sorted({member['side'] for member in root['members'].values()}),
+                        group_member_sides=sorted({member['side'] for entry in group for member in entry['members'].values()}),
+                        cited_evidence_refs=[evidence for evidence in evidence_refs
+                            if isinstance(evidence,str) and statistics.observations.get(evidence) in root['members']])
+                problem['roots'].append(item)
+            for ref in evidence_refs:
+                observation=statistics.observations.get(ref) if statistics is not None and isinstance(ref,str) else None
+                problem['evidence'].append(dict(ref=ref,known=isinstance(ref,str) and ref in known,
+                    frame_index=observation,side=frames.get(observation,{}).get('side')))
+        issues.append(problem)
+    def emit(**fields):
+        LOG.warning('stage=direct_summary status=validation_failed diagnostic=%s',
+            json.dumps(dict(context,**fields),ensure_ascii=False,separators=(',',':'),default=str))
+    emit(kind='validation',error_type=type(error).__name__,error=str(error),issues=issues)
+    # A single model answer can exceed journald's per-line limit. JSON-escape
+    # each numbered piece so embedded newlines cannot impersonate log entries.
+    response=json.dumps(value,ensure_ascii=False,separators=(',',':'),default=str)
+    chunks=(len(response)+4095)//4096
+    for index in range(chunks):
+        emit(kind='response_chunk',chunk_index=index,chunk_count=chunks,text=response[index*4096:(index+1)*4096])
+
+
 def _group_issues(issues,statistics):
     """One answer per saved type; model wording cannot define membership."""
     grouped={};priority={'P1':1,'P2':2,'P3':3}
@@ -335,11 +376,23 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         # Keep atomic temporary filenames below Win32's path limit. The full
         # identity remains in the receipt and is checked before reuse.
         receipt=directory/('p-'+identity[:16]+'.json')
+        def validate(value,source):
+            try:return _validate(value,known,issue_limit,statistics)
+            except ValueError as error:
+                operation=packet.get('operation') or {}
+                context=dict(run_id=packet.get('run_id'),task=task_name,endpoint=endpoint['id'],
+                    model=endpoint['model'],phase=level,call_id=identity,answer_source=source,
+                    operation={key:operation[key] for key in ('operation_id','app_name','test_scene_name','atom_scene_operation') if key in operation})
+                try:_log_invalid_answer(value,known,issue_limit,statistics,error,context)
+                except Exception:
+                    LOG.warning('stage=direct_summary status=diagnostic_failed call_id=%s original_error=%s',
+                        identity,error,exc_info=True)
+                raise
         if receipt.is_file():
             saved=json.loads(receipt.read_text('utf-8'))
             if saved.get('identity')!=identity or saved.get('answer_sha256')!=hashlib.sha256(_json(saved['answer']).encode('utf-8')).hexdigest():
                 raise ValueError('saved summary part changed')
-            return _validate(saved['answer'],known,issue_limit,statistics)
+            return validate(saved['answer'],'cache')
         LOG.warning('stage=direct_summary task=%s endpoint=%s model=%s phase=%s call=%d input_bytes=%d',
             task_name,endpoint['id'],endpoint['model'],level,calls[0]+1,len(_json(payload).encode('utf-8')))
         def check():
@@ -355,7 +408,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             LOG.warning('stage=direct_summary task=%s endpoint=%s phase=%s error_type=%s elapsed_s=%.3f',
                 task_name,endpoint['id'],level,type(exc).__name__,monotonic()-started,exc_info=True)
             raise RuntimeError('summary model request failed after bounded retries: '+type(exc).__name__) from exc
-        value=_validate(value,known,issue_limit,statistics);calls[0]+=1;usages.append(usage)
+        value=validate(value,'model');calls[0]+=1;usages.append(usage)
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
             answer_sha256=hashlib.sha256(_json(value).encode('utf-8')).hexdigest()),ensure_ascii=False)
         return value
