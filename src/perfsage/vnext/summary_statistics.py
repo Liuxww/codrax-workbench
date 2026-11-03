@@ -104,8 +104,10 @@ class SavedStatistics:
     def group_title(self,refs):
         return '；'.join(dict.fromkeys(self.roots[ref]['name'] for ref in self.group_refs(refs)))
 
-    def group_evidence(self,refs,limit=3):
-        members={index for ref in self.group_refs(refs) for index,member in self.roots[ref]['members'].items() if member['side']=='target'}
+    def group_evidence(self,refs,limit=3,*,side='target'):
+        target_refs=self.group_refs(refs)
+        refs=self.groups[self.roots[target_refs[0]]['group_ref']] if target_refs else []
+        members={index for ref in refs for index,member in self.roots[ref]['members'].items() if member['side']==side}
         seen=set();result=[]
         for observation,index in self.observations.items():
             if index in members and index not in seen:
@@ -115,6 +117,11 @@ class SavedStatistics:
 
     def display_group(self,refs):
         refs=self.group_refs(refs);value=display_statistics(self.statistics(refs));names={}
+        all_refs=self.groups[self.roots[refs[0]]['group_ref']]
+        comparison=self.statistics(all_refs)
+        value['baseline_comparison']=dict(target_frames=comparison['baseline_frames'],
+            target_ns=comparison['baseline_known_ns'],unquantified_roots=comparison['baseline_unquantified_roots'],
+            frame_delta=comparison['frame_delta'])
         for ref in refs:
             root=self.roots[ref];names.setdefault((root['name'],root['function']),[]).append(ref)
         value['roots']=[]
@@ -139,7 +146,7 @@ class SavedStatistics:
     def statistics(self,refs):
         self.check()
         roots=[self.roots[ref] for ref in dict.fromkeys(refs) if ref in self.roots]
-        rows=[];quantified=[];durations=[]
+        rows=[];quantified=[];durations=[];baseline_durations=[]
         for index,root in enumerate(roots):
             self.check()
             for member in root['members'].values():
@@ -149,6 +156,9 @@ class SavedStatistics:
                     count if not target and impact is not None else 0,count if target and impact is None else 0))
                 durations.append((index,member['index'],(impact or 0) if target else 0,
                     0 if target else (impact or 0),(impact or 0) if target else -(impact or 0)))
+                if not target:
+                    baseline_durations.append((0,index*len(self.frames)+member['index'],impact or 0,
+                        1 if impact is None else 0,1 if impact is not None else 0))
         counts=_project(rows,len(roots));known=_project(quantified,len(roots));times=_project(durations,len(roots))
         output=[]
         for index,root in enumerate(roots):
@@ -166,16 +176,21 @@ class SavedStatistics:
             self.check()
             for member in root['members'].values():
                 target=member['side']=='target'
-                union.append((0,member['index'],member['count'] if target else 0,0 if target else member['count'],0))
+                union.append((0,member['index'],member['count'] if target else 0,0 if target else member['count'],
+                    member['count'] if target else -member['count']))
         totals=_project(union,1) if roots else []
         duration_rows=[(0,index,root['target_ns'] or 0,
             1 if root['unquantified_records'] else 0,
             1 if root['target_ns'] is not None else 0)
             for index,root in enumerate(output)]
         duration_total=_project(duration_rows,1) if roots else []
+        baseline_total=_project(baseline_durations,1) if baseline_durations else []
         self.check()
         return dict(target_frames=int(totals[0]) if len(totals) else None,
             baseline_frames=int(totals[1]) if len(totals) and self.baseline_observed else None,
+            frame_delta=int(totals[2]) if len(totals) and self.baseline_observed else None,
+            baseline_known_ns=int(baseline_total[0]) if len(baseline_total) and int(baseline_total[2]) else None,
+            baseline_unquantified_roots=int(baseline_total[1]) if len(baseline_total) else 0,
             target_ns=int(duration_total[0]) if len(duration_total) and int(duration_total[2]) else None,
             unquantified_roots=int(duration_total[1]) if len(duration_total) else 0,roots=output)
 
@@ -192,6 +207,18 @@ def impact_label(statistics):
     detail='影响 '+ms(duration) if duration is not None else '时长未量化'
     if duration is not None and missing:detail='已知影响 '+ms(duration)+'，部分记录时长未量化'
     return frames+'（'+detail+'）'
+
+
+def baseline_impact_label(statistics):
+    baseline=statistics.get('baseline_comparison') or {}
+    count=baseline.get('target_frames')
+    if count is None:return '数据未提供'
+    return impact_label(baseline) if count else '已保存范围未观测到同类问题'
+
+
+def frame_delta_label(statistics):
+    delta=(statistics.get('baseline_comparison') or {}).get('frame_delta')
+    return '%+d 帧'%delta if delta is not None else '未提供'
 
 
 def display_statistics(value):

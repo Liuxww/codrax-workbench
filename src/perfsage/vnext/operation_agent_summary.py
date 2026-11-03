@@ -20,7 +20,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/10-same-type-roots'
+SCHEMA='operation-agent-summary/14-llm-ranked-baseline-table'
 LOG=logging.getLogger(__name__)
 
 

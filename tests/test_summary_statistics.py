@@ -73,6 +73,9 @@ def test_full_operation_counts_survive_batches_and_only_vsync_ids_are_rendered(t
     monkeypatch.setattr(llm,'monotonic',lambda:0)
     rows=[dict(record_kind='header',operation=dict(target_count=12,baseline_count=1,frame_count_delta=11))]
     rows += [dict(frame('PRIVATE-FRAME-%d'%i,i,impact=1_000_000),padding='X'*3500) for i in range(12)]
+    baseline=frame('PRIVATE-BASELINE',0,side='baseline',impact=2_000_000)
+    baseline['conclusions'][0]['status']='observed'
+    rows.append(baseline)
     path=tmp_path/'input.jsonl';path.write_text(''.join(llm._json(row)+'\n' for row in rows),'utf-8')
     packet=dict(analysis_task='operation_degradation_comparison',evidence_path=str(path),input_bytes=path.stat().st_size,
         input_record_count=len(rows),input_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -85,6 +88,9 @@ def test_full_operation_counts_survive_batches_and_only_vsync_ids_are_rendered(t
         value=answer(ref);value['summary']='问题见 '+ref
         value['issues'][0]['detail']='例帧PRIVATE-FRAME-10，记录为1 ms'
         value['issues'][0]['root_cause_refs']=[root]
+        value['issues'][0]['priority']='P1'
+        value['issues'][0]['recommendation']='模型建议：结合保存证据验证异步处理的适用前提。'
+        value['issues'][0]['statistics']=dict(target_frames=999,baseline_comparison=dict(target_frames=888))
         return value,{}
     monkeypatch.setattr(llm,'_request',request)
     report=llm.invoke_summary(settings(),tmp_path,packet,30,lambda:False,task_name='operation')
@@ -93,17 +99,35 @@ def test_full_operation_counts_survive_batches_and_only_vsync_ids_are_rendered(t
     assert 'evidence_refs' not in issue and 'root_cause_refs' not in issue and 'ref' not in issue['statistics']['roots'][0]
     assert report['answer']['issues'][0]['root_cause_refs']==[root]
     assert issue['statistics']['target_frames']==12 and issue['statistics']['target_ns']==12_000_000
+    assert issue['priority']=='P1'
+    assert issue['recommendation']=='模型建议：结合保存证据验证异步处理的适用前提。'
+    assert issue['statistics']['baseline_comparison']['target_frames']==1
     for key in ('html_path','markdown_path'):
         text=Path(report[key]).read_text('utf-8')
         assert '影响 12 帧（影响 12 ms）' in text and 'Vsync ID 9007199254740993' in text
+        assert '基线同类：' not in text
+        if key=='html_path':
+            assert '<th>目标影响</th><th>基线影响</th><th>问题帧数差</th>' in text
+            assert '<td>影响 1 帧（影响 2 ms）</td><td>+11 帧</td>' in text
+        else:
+            assert '| 问题 | 目标影响 | 基线影响 | 问题帧数差 |' in text
+            assert '| 函数执行 | 影响 12 帧（影响 12 ms） | 影响 1 帧（影响 2 ms） | +11 帧 |' in text
+        assert '基线 Vsync ID 9007199254740993 · Trace baseline.ftrace' in text
         assert 'Vsync ID 9007199254741003' in text
         assert '1 ms' in text
         assert '滑动列表：丢帧 12 帧，增量 11 帧；匹配 0 帧，未匹配 0 帧' in text
         assert '另有 12 帧匹配状态未提供' in text
         assert 'PRIVATE-FRAME-' not in text and root not in text
-        assert '目标影响' not in text and '基线影响' not in text and '时长口径' not in text and '证据状态' not in text
+        assert '时长口径' not in text and '证据状态' not in text
     assert report['display_answer']['issues'][0]['title']=='函数执行'
     assert '锁等待' not in report['display_answer']['summary']
+    from perfsage.vnext import version_summary
+    result=dict(overview=dict(operation_comparison=dict(rows=[dict(app_name='App',test_scene_name='Case',
+        atom_scene_operation='滑动列表',target_count=12,baseline_count=1,frame_count_delta=11,
+        agent_analysis=dict(status='succeeded',issues=report['display_answer']['issues']))])))
+    composed=version_summary._operation_summary(result,lambda:False)['overview']['agent_version_summary']['html']
+    assert '<td>影响 1 帧（影响 2 ms）</td><td>+11 帧</td>' in composed
+    assert '基线同类：' not in composed
 
 
 def test_unknown_model_root_binding_is_rejected():
@@ -184,6 +208,43 @@ def test_same_frame_different_types_cannot_be_merged():
     value=answer('frame');value['issues'][0]['root_cause_refs']=[stats.cause_ref(cause) for cause in row['conclusions']]
     with pytest.raises(ValueError,match='different saved root types'):
         llm._validate(value,{'frame':{}},10,saved)
+
+
+def test_issue_compares_baseline_same_type_with_different_status_and_deduplicates_references():
+    saved=stats.SavedStatistics();target=frame('target',0)
+    baseline=frame('baseline',0,side='baseline',impact=30_000_000)
+    baseline['conclusions'][0]['status']='observed'
+    duplicate=dict(baseline,observation_id='reference',metric_kind='jank_reference')
+    unrelated=frame('other-function',1,side='baseline',function='other')
+    for row in (target,baseline,duplicate,unrelated):saved.add(row)
+    ref=stats.cause_ref(target['conclusions'][0])
+    value=saved.display_group([ref])
+    assert value['target_frames']==1 and value['target_ns']==20_000_000
+    assert value['baseline_comparison']==dict(target_frames=1,target_ns=30_000_000,
+        unquantified_roots=0,frame_delta=0)
+    assert saved.group_evidence([ref],side='baseline')==['baseline']
+    assert stats.baseline_impact_label(value)=='影响 1 帧（影响 30 ms）'
+    assert stats.frame_delta_label(value)=='+0 帧'
+
+
+@pytest.mark.parametrize('observed',[True,False])
+def test_issue_baseline_absence_retains_observation_boundary(observed):
+    saved=stats.SavedStatistics();target=frame('target',0);saved.add(target)
+    if observed:saved.add(frame('other',0,side='baseline',function='other'))
+    value=saved.display_group([stats.cause_ref(target['conclusions'][0])])
+    assert stats.baseline_impact_label(value)==('已保存范围未观测到同类问题' if observed else '数据未提供')
+    assert stats.frame_delta_label(value)==('+1 帧' if observed else '未提供')
+
+
+def test_issue_baseline_partial_duration_and_normal_reference():
+    saved=stats.SavedStatistics();target=frame('target',0);saved.add(target)
+    for i,impact in enumerate((10_000_000,None)):
+        saved.add(frame('baseline-'+str(i),i,side='baseline',impact=impact))
+    normal=frame('normal',3,side='baseline');normal.update(count=0,metric_kind='jank_reference');saved.add(normal)
+    value=saved.display_group([stats.cause_ref(target['conclusions'][0])])
+    assert value['baseline_comparison']==dict(target_frames=2,target_ns=10_000_000,
+        unquantified_roots=1,frame_delta=-1)
+    assert '部分记录时长未量化' in stats.baseline_impact_label(value)
 
 
 def test_duplicate_model_rows_for_one_type_become_one_original_named_issue():

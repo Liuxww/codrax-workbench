@@ -2337,7 +2337,7 @@
       "members": [
         "add(saved frame): index every saved conclusion, not only TOP1; group only by native root_cause_id and saved concrete function identity; retain original names and real Vsync IDs; lossless saved ms-to-ns input normalization, no root decisions",
         "statistics(root refs), matching(): existing C++ perfsage_project_counts group dedup, integer nanosecond sums and saved matching flags; baseline references dedup, multi-root frame union; each issue duration sums its distinct root durations including overlap, no Python arithmetic fallback",
-        "group_refs/group_title/display_group/group_evidence: expand one existing type across all target frames, retain original names, merge identical display names, choose real example frames; partial known durations retained; never merge types because they share a frame; report cancellation/deadline retained"
+        "group_refs/group_title/display_group/group_evidence: target issue selection unchanged; display_group adds baseline_comparison from all same root_group_ref saved baseline janks, including unpaired frames and differing statuses; group_evidence side selects target/baseline real examples; existing native integer projection owns counts/duration sums/signed frame difference; missing baseline and unobserved same type stay distinct; partial known durations retained; no cross-function merge, time-delta inference or root decisions"
       ],
       "implementation": "src/perfsage/vnext/summary_statistics.py"
     },
@@ -2355,10 +2355,10 @@
     "VersionAgentSummary": {
       "kind": "orchestrator",
       "members": [
-        "add_summary(context, result, cancelled): version-operation-summary/4 locally composes saved operation issues without LLM or frame scans; Fence alone uses direct synthesis; ordinary comparison/single Trace/startup excluded",
-        "up to five operation /10 direct summaries retain TOP10 same-type groups across all saved target conclusions; original names and real Vsyncs only, target impact columns; local version /4 shows TOP3 per operation, no extra LLM call; original frame root decisions/order and other modes untouched",
+        "add_summary(context, result, cancelled): version-operation-summary/8 locally composes saved operation issues without LLM or frame scans; Fence alone uses direct synthesis; ordinary comparison/single Trace/startup excluded",
+        "up to five operation /14 direct LLM summaries select TOP10 same-type problems and supply priorities/details/advice; host owns saved titles, full target/baseline membership/counts/durations and dual-side evidence; local version /8 shows TOP3 per operation with comparison tables; no model statistic override or native-root changes",
         "operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun",
-        "operations use one deployment API with at most two concurrent calls; version waits for results and composes without an extra model call; missing/failed operations remain visible; no native decision or statistic changes",
+        "operations use existing deployment assistant_model, two concurrent calls and bounded 1800-second budget; version locally composes results; failures visible, no local fallback; native statistical projection remains authoritative",
         "case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML"
       ],
       "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/run_publication.py; src/perfsage/vnext/mode_execution.py; src/perfsage/vnext/window_report.py; src/perfsage/workbench/worker.py; templates/pages/overview.html"
@@ -4250,7 +4250,7 @@
     },
     {
       "id": "version-agent-summary-20261031",
-      "title": "Local version composition and direct operation/Fence summaries",
+      "title": "LLM-assisted operation summaries, host statistics and local version composition",
       "nodes": [
         "VersionAgentSummary",
         "DirectReportSummaryTransport",
@@ -4264,7 +4264,7 @@
           "VersionAgentSummary",
           "DirectReportSummaryTransport",
           "dependency",
-          "Fence and operation summaries only use deployment API; version locally composes operation results"
+          "operation and Fence use deployment API; host owns statistics; version locally composes operation results"
         ],
         [
           "StartupAgentHandoff",

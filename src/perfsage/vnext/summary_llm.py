@@ -53,7 +53,8 @@ def model_identity(settings):
 
 def operation_prompt():
     prompt=PROMPT.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
-    prompt+='\n问题必须按已保存的root_group_ref同类跨帧归并，读取每帧全部conclusions，不限rank=1。不同root_group_ref不能合成同一项，即使同帧、同线程或属于阻塞链。同一root_group_ref只输出一次；不同函数的function_load仍分别输出。主机会扩展该类在全部目标帧中的根因并统计；标题由帧分析根因原名填入，不自行发明根因。暂不输出基线根因数量、时长及其差值，不输出时长口径/证据状态字段。\n'
+    prompt+='\n模型负责基于已保存证据选择重点问题、评定P1/P2/P3优先级，并撰写问题说明和有适用前提的优化建议。问题名称、目标/基线影响帧数与时长、问题帧数差及证据标签均由主机确定；不得虚构或改写。已有建议优先复用，没有现成方案的建议明确为待验证方案，不能把建议或推测写成已证实的根因。\n'
+    prompt+='\n问题必须按已保存的root_group_ref同类跨帧归并，读取每帧全部conclusions，不限rank=1。不同root_group_ref不能合成同一项，即使同帧、同线程或属于阻塞链。同一root_group_ref只输出一次；不同函数的function_load仍分别输出。每项结合基线相同root_group_ref的问题对比总结，包括未与目标配对的基线丢帧；不能把基线单侧根因当作配对差异根因。主机会扩展该类在目标和基线全部已保存帧中的根因并统计数量、时长及问题帧数差，模型不计算；标题由帧分析根因原名填入，不自行发明根因。不输出时长口径/证据状态字段。基线未提供与已保存范围未观测到同类问题须区分，均不能推断完整基线不存在该问题。\n'
     prompt+='\n本操作汇总的每项影响时长按其包含根因的时长累计，允许包含重叠，不是整帧墙钟或可节省时长；该累计由主机填入，模型不计算。\n'
     return prompt+'''\n操作summary只简述重点问题及配对变化，不重复丢帧总数和匹配计数，这些由主机填入。每项issues增加root_cause_refs数组，引用conclusions中的root_cause_ref；同一问题涉及多个根因时全部列出。不能把不同函数的function_load合并。分批和合并保留这些引用。每个根因都要引用至少一条具有该根因的证据帧。root_cause_ref和evidence_refs仅为主机绑定键，不在summary/highlights/title/detail/recommendation等正文中输出内部ID。证据和例帧只使用已提供的真实vsync_id并注明目标/基线及Trace名称，缺失明确未提供，不从observation_id推算。标题只写问题名，不自行填写影响帧数或累计时长；主机会依据完整保存事实填入去重帧数和各根因同口径影响时长。正文不要重新推算这些统计，不把未量化或未观测写成0，不把根因帧数差解释为独自造成的新增丢帧数。\n'''
 
@@ -294,7 +295,7 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 <title>丢帧总结</title><style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;color:#243247;margin:24px}p{margin:10px 0}.summary{font-size:17px;background:#f1f5fa;padding:18px;border-radius:8px}.highlights{border-left:4px solid #d46426;background:#fff7eb;padding:12px 20px}h2{font-size:18px;margin:26px 0 8px}.priority{color:#ae3c20;margin-right:8px}strong{color:#17283e}details{margin-top:24px;color:#52647b}code{overflow-wrap:anywhere}.boundary{color:#53657a;font-size:13px}</style>
 <p class="summary">{{ answer.summary }}</p><div class="highlights"><strong>重点问题</strong>{% for item in answer.highlights %}<p><strong>{{ item }}</strong></p>{% endfor %}</div>
 {% for issue in answer.issues %}<section><h2><span class="priority">{{ issue.priority }}</span>{{ issue.title }}{% if issue.statistics is defined %}——{{ impact_label(issue.statistics) }}{% endif %}</h2><p><strong>问题：</strong>{{ issue.detail }}</p>
-{% if issue.statistics is defined %}<table><thead><tr><th>根因</th><th>影响</th></tr></thead><tbody>{% for root in issue.statistics.roots %}<tr><td>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}</td><td>{{ impact_label(root) }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>目标影响</th><th>基线影响</th><th>问题帧数差</th></tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td><td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td></tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}</p>{% endfor %}{% endif %}{% endif %}
 <p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="boundary">证据：{{ (issue.evidence_labels if issue.evidence_labels is defined else issue.evidence_refs)|join('；') }}</p></section>{% endfor %}
 {% if answer.other_issues %}<p>{{ answer.other_issues }}</p>{% endif %}{% if answer.limitations %}<p class="boundary">{{ answer.limitations }}</p>{% endif %}
 <details><summary>证据来源与原始时间窗</summary>{% for ref,scope in evidence.items() %}<p>{% if operation %}{{ evidence_label(scope) }}{% else %}<code>{{ ref }}</code> · {{ scope }}{% endif %}</p>{% endfor %}</details></html>''',autoescape=True)
@@ -310,7 +311,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         return False
     path=Path(packet['evidence_path']);directory=Path(directory)
     checksum=hashlib.sha256();size=count=0;known={}
-    from .summary_statistics import SavedStatistics,evidence_scope,evidence_label,impact_label,ms
+    from .summary_statistics import SavedStatistics,evidence_scope,evidence_label,impact_label,baseline_impact_label,frame_delta_label,ms
     statistics=SavedStatistics(check) if issue_limit==10 else None
     with path.open('rb') as stream:
         for line in stream:
@@ -394,29 +395,43 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             for key in ('title','detail','recommendation'):issue[key]=human(issue[key])
             issue['title']=statistics.group_title(issue['root_cause_refs'])
             issue['statistics']=statistics.display_group(issue['root_cause_refs'])
-            issue['evidence_labels']=[evidence_label(known[ref]) for ref in statistics.group_evidence(issue['root_cause_refs'])]
+            issue['evidence_labels']=[evidence_label(known[ref]) for side in ('target','baseline')
+                for ref in statistics.group_evidence(issue['root_cause_refs'],side=side)]
             issue.pop('evidence_refs',None);issue.pop('root_cause_refs',None);issue.pop('root_group_ref',None)
         display['issues'].sort(key=lambda issue:({'P1':1,'P2':2,'P3':3}[issue['priority']],
             -(issue['statistics']['target_frames'] or 0),-(issue['statistics']['target_ns'] or 0)))
         display['summary']=(prefix if operation else '')+('主要根因：'+'；'.join(issue['title'] for issue in display['issues'][:3])+'。' if display['issues'] else '当前未生成可展示的根因结论。')
         display['highlights']=[issue['title']+'：'+impact_label(issue['statistics']) for issue in display['issues'][:3]]
         display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；每项时长为其包含根因时长的累计值，可含重叠，不代表整帧墙钟时长或可节省时长。问题帧数仍去重，未量化不等于0。'
-    html=REPORT.render(answer=display,evidence=evidence,operation=statistics is not None,
-        evidence_label=evidence_label,impact_label=impact_label,ms=ms)
+    report=render_saved_summary(directory,display,evidence,operation=statistics is not None)
+    atomic_json(directory/'response.json',dict(answer=answer,usage=usages,model_calls=calls[0]),ensure_ascii=False)
+    LOG.warning('stage=direct_summary task=%s status=succeeded elapsed_s=%.3f model_calls=%d records=%d',
+        task_name,monotonic()-started,calls[0],count)
+    return dict(report,endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm',answer=answer,display_answer=display)
+
+
+def render_saved_summary(directory,display,evidence,*,operation=True):
+    """Render already projected content; independent of model configuration/calls."""
+    from .summary_statistics import evidence_label,impact_label,baseline_impact_label,frame_delta_label,ms
+    directory=Path(directory)
+    html=REPORT.render(answer=display,evidence=evidence,operation=operation,
+        evidence_label=evidence_label,impact_label=impact_label,baseline_impact_label=baseline_impact_label,frame_delta_label=frame_delta_label,ms=ms)
     rendered=display
     markdown=rendered['summary']+'\n\n'+'\n'.join('**'+x+'**' for x in rendered['highlights'])
     for issue in rendered['issues']:
         suffix='——'+impact_label(issue['statistics']) if 'statistics' in issue else ''
         markdown+='\n\n## '+issue['priority']+' '+issue['title']+suffix+'\n\n问题：'+issue['detail']
-        for root in (issue.get('statistics') or {}).get('roots',[]):
-            markdown+='\n\n'+root['name']+'：'+impact_label(root)
+        if 'statistics' in issue:
+            def cell(text):return text.replace('|','\\|').replace('\n',' ')
+            markdown+='\n\n| 问题 | 目标影响 | 基线影响 | 问题帧数差 |\n| --- | --- | --- | --- |\n| '+' | '.join(
+                cell(text) for text in (issue['title'],impact_label(issue['statistics']),
+                    baseline_impact_label(issue['statistics']),frame_delta_label(issue['statistics'])))+' |'
+        roots=(issue.get('statistics') or {}).get('roots',[])
+        if len(roots)>1:
+            for root in roots:markdown+='\n\n'+root['name']+'：'+impact_label(root)
         markdown+='\n\n优化建议：'+issue['recommendation']+'\n\n证据：'+'；'.join(issue.get('evidence_labels') or issue.get('evidence_refs') or [])
     markdown+='\n\n'+rendered['other_issues']+'\n\n'+rendered['limitations']
-    if statistics is None:markdown+='\n\n'+_json(evidence)
+    if not operation:markdown+='\n\n'+_json(evidence)
     atomic_text(directory/'report.html',html);atomic_text(directory/'report.md',markdown)
-    atomic_json(directory/'response.json',dict(answer=answer,usage=usages,model_calls=calls[0]),ensure_ascii=False)
-    LOG.warning('stage=direct_summary task=%s status=succeeded elapsed_s=%.3f model_calls=%d records=%d',
-        task_name,monotonic()-started,calls[0],count)
     return dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'),
-        html_sha256=digest(directory/'report.html'),markdown_sha256=digest(directory/'report.md'),
-        endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm',answer=answer,display_answer=display)
+        html_sha256=digest(directory/'report.html'),markdown_sha256=digest(directory/'report.md'))

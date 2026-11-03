@@ -237,7 +237,15 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     summary=result['overview']['agent_version_summary']
     assert summary['transport']=='operation_results' and summary['operation_count']==1 and len(calls)==1
     issues=result['overview']['operation_comparison']['rows'][0]['agent_analysis']['issues']
-    assert len(issues)==1 and issues[0]['priority']=='P1' and issues[0]['statistics']['target_frames']==3
+    selected_root=issues[0]['title']
+    # The model selects a saved type, which need not cover every target frame.
+    records=calls[0]['records']
+    group=next(cause['root_group_ref'] for row in records if row.get('side')=='target'
+        for cause in row.get('conclusions',[]) if cause['root_cause']==selected_root)
+    expected=sum(row.get('count',1) for row in records if row.get('side')=='target'
+        and any(cause['root_group_ref']==group for cause in row.get('conclusions',[])))
+    assert len(issues)==1 and issues[0]['priority']=='P1' and issues[0]['statistics']['target_frames']==expected
+    assert '<th>基线影响</th>' in summary['html']
     assert '已有问题P1' not in summary['html'] and '已有问题P2' not in summary['html']
     assert '已有建议' in summary['html'] and issues[0]['title'] in Path(completed['artifacts']['report.html']).read_text('utf-8')
 

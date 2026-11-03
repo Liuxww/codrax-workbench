@@ -14,7 +14,7 @@ from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
-from .summary_statistics import cause_ref,root_group_ref,impact_label,ms
+from .summary_statistics import cause_ref,root_group_ref,impact_label,baseline_impact_label,frame_delta_label,ms
 
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
@@ -28,7 +28,7 @@ OPERATION_REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="ut
 <p class="counts">丢帧 {{ row.target_count }} 帧，增加 {{ row.frame_count_delta }} 帧。</p>
 {% if row.agent_analysis.status != 'succeeded' %}<p>操作总结未生成。</p>
 {% elif row.issues %}{% for issue in row.issues %}<h3><span class="priority">{{ issue.priority }}</span> {{ issue.title }}——{{ impact_label(issue.statistics | default({})) }}</h3><p><strong>问题：</strong>{{ issue.detail }}</p>
-{% for root in (issue.statistics | default({})).roots | default([]) %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}。</p>{% endfor %}
+{% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>目标影响</th><th>基线影响</th><th>问题帧数差</th></tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td><td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td></tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}。</p>{% endfor %}{% endif %}{% endif %}
 <p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="scope">证据：{{ issue.evidence_labels | default(['真实 Vsync ID 未提供']) | join('；') }}</p>{% endfor %}
 {% else %}<p>{{ row.agent_analysis.conclusion | default('暂无可展示的问题详情。') }}</p>{% endif %}</section>
 {% else %}<p>暂无可拼接的操作总结。</p>{% endfor %}</html>''',autoescape=True)
@@ -44,9 +44,9 @@ def _operation_summary(result,cancelled):
         check_cancelled(cancelled)
         issues=sorted(row['agent_analysis'].get('issues') or [],key=lambda issue:{'P1':1,'P2':2,'P3':3}.get(issue.get('priority'),4))
         operations.append(dict(row,issues=issues[:3]))
-    html=OPERATION_REPORT.render(totals=overview.get('version_comparison') or {},comparison=comparison,operations=operations,impact_label=impact_label,ms=ms)
+    html=OPERATION_REPORT.render(totals=overview.get('version_comparison') or {},comparison=comparison,operations=operations,impact_label=impact_label,baseline_impact_label=baseline_impact_label,frame_delta_label=frame_delta_label,ms=ms)
     check_cancelled(cancelled)
-    summary=dict(status='succeeded',schema='version-operation-summary/4-same-type-roots',transport='operation_results',html=html,
+    summary=dict(status='succeeded',schema='version-operation-summary/8-llm-ranked-baseline-table',transport='operation_results',html=html,
         input_coverage='selected_operation_summaries',operation_count=len(operations),
         elapsed_ms=round((perf_counter()-started)*1000,3))
     return dict(result,overview=dict(overview,agent_version_summary=summary))
@@ -69,7 +69,7 @@ def _frame(row):
         frame_metrics={key:frame[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','metrics','function_name') if key in frame},
         optimization_proposals=frame.get('optimization_proposals') or [],
         conclusions=[{key:cause[key] for key in ('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns','impact_duration_ms',
-                      'scheduler_state','impact_admission','impact_kind','causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name','thread_name')
+                      'scheduler_state','impact_admission','impact_kind','causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name','thread_name','priority')
                       if key in cause} for cause in frame.get('analysis_results') or []],
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
     # Reuse saved paired causes, never observational delta summaries, without
