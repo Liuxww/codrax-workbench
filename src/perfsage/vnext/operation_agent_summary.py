@@ -161,7 +161,7 @@ def _run(context,operation,path,count,config,stopped):
 def add_summaries(context,result,*,cancelled=lambda:False):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
-    selected=select(result['overview'])
+    selected=[] if (result.get('report_layout') or {}).get('has_baseline') is False else select(result['overview'])
     base=dict(result,overview=_clean(result['overview']))
     if not selected:return version_summary.add_summary(context,base,cancelled=cancelled)
     try:config=model_settings(context)

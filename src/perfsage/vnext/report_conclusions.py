@@ -6,7 +6,7 @@ from ..analysis.result_formatting import impact_text,saved_io_objects
 MAX_FRAME_CONCLUSIONS=5
 
 
-def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False):
+def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False,preserve_ranks=False):
     rows=[];unresolved=None;unresolved_notes=[]
     for cause in causes:
         row=dict(cause)
@@ -69,5 +69,33 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
         owner['evidence_details']='\n'.join(filter(None,[owner.get('evidence_details') or owner.get('evidence'),detail]))
     selected=next((i+1 for i,row in enumerate(rows) if row['_display_primary']),0)
     for i,row in enumerate(rows):
-        row.pop('_display_primary',None);row['rank']=i+1
+        row.pop('_display_primary',None)
+        if not preserve_ranks:row['rank']=i+1
     return rows,selected,omitted
+
+
+def project_saved_conclusions(page):
+    """Apply existing placeholder cleanup to saved cards without changing chart ranks."""
+    def clean(rows):
+        if not any(row.get('root_cause_id')=='unknown' or is_unresolved_placeholder(row.get('root_cause'))
+                   for row in rows):return rows
+        cleaned=finalize_conclusions(rows,preserve_ranks=True)[0]
+        return cleaned if len(cleaned)<len(rows) else rows
+    result=dict(page)
+    for side in ('target','baseline'):
+        frame=page.get(side)
+        if not isinstance(frame,dict):continue
+        rows=frame.get('analysis_results') or []
+        cleaned=clean(rows)
+        if cleaned==rows:continue
+        frame=dict(frame,analysis_results=cleaned)
+        if cleaned and is_unresolved_placeholder(frame.get('root_cause')):
+            frame['root_cause']=cleaned[0]['root_cause']
+        if frame.get('displayed_primary_problem') and is_unresolved_placeholder(
+                frame['displayed_primary_problem'].get('label')):
+            from .problem_overview import displayed_problem
+            frame['displayed_primary_problem']=displayed_problem(frame)
+        result[side]=frame
+    if page.get('difference_results'):
+        result['difference_results']=clean(page['difference_results'])
+    return result

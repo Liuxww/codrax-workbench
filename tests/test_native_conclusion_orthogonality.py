@@ -11,9 +11,16 @@ from test_public_mechanisms import finding,function
 from perfsage.analysis.impact import mechanism_impact_threshold
 
 
-@pytest.mark.parametrize('duration,expected',[(33_000_000,3_300_000),(300_000_000,30_000_000),(9,1),(101,11)])
-def test_impact_gate_is_exactly_ten_percent_without_a_millisecond_floor(duration,expected):
+@pytest.mark.parametrize('duration,expected',[(33_000_000,1_650_000),(300_000_000,15_000_000),
+    (9,1),(20,1),(21,2),(101,6),(9_007_199_254_740_891,450_359_962_737_045)])
+def test_impact_gate_is_exactly_five_percent_without_a_millisecond_floor(duration,expected):
     assert mechanism_impact_threshold(100,100+duration)==expected
+
+
+@pytest.mark.parametrize('start,end',[(-1,100),(100,100),(101,100),(0,9_007_199_254_740_992)])
+def test_five_percent_gate_retains_scope_validation(start,end):
+    with pytest.raises(ValueError,match='Invalid conclusion impact scope'):
+        mechanism_impact_threshold(start,end)
 
 
 @pytest.mark.parametrize('marker,context,linked',[
@@ -43,14 +50,17 @@ def _run(tmp_path,child=None):
         events.append((stamp,'com.example.app-100 (100) [000] .... %.9f: %s\n'%(stamp,body)))
     event(.99,'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
     event(1,'print: B|100|Choreographer#doFrame 1')
+    event(1,'print: B|100|Choreographer#onVsync 1')
+    event(1.0001,'print: E')
     event(1.001,'print: B|100|UITaskScheduler::FlushTask')
     event(1.002,'print: B|100|FlushLayoutTask')
     if child=='two_mechanisms':
         event(1.01,'print: B|100|glCompileShader');event(1.05,'print: E')
         event(1.05,'print: B|100|SkCodec::getPixels');event(1.09,'print: E')
-    elif child in ('small_shader','threshold_shader'):
+    elif child in ('small_shader','below_threshold_shader','threshold_shader','above_threshold_shader'):
         event(1.01,'print: B|100|glCompileShader')
-        event(1.013 if child=='small_shader' else 1.02,'print: E')
+        event(dict(small_shader=1.013,below_threshold_shader=1.014999999,
+                   threshold_shader=1.015,above_threshold_shader=1.015000001)[child],'print: E')
     elif child:
         event(1.01,'print: B|100|'+child)
         event(1.09,'print: E')
@@ -109,15 +119,19 @@ def test_independent_specific_work_is_not_removed_merely_for_sharing_a_parent(tm
     assert 'oh_ui_layout_execution' not in work
 
 
-@pytest.mark.parametrize('child,admitted',[('small_shader',False),('threshold_shader',True)])
+@pytest.mark.parametrize('child,admitted',[('small_shader',False),('below_threshold_shader',False),
+    ('threshold_shader',True),('above_threshold_shader',True)])
 def test_actual_unit_applies_gate_to_all_supplementary_exit_paths(tmp_path,child,admitted):
     analysis=_run(tmp_path,child)
     frame=analysis['findings'][0]
     assert analysis['metrics'][0]['count']==1
     assert any(row.get('root_cause_id')=='shader_compile' for row in frame['native_frame_explanations'])==admitted
+    from perfsage.vnext.legacy_report_adapter import _saved_frame_conclusions
+    displayed=_saved_frame_conclusions(frame,frame['native_frame_explanations'])
+    assert any(row.get('root_cause_id')=='shader_compile' for row in displayed)==admitted
     for row in frame['native_frame_explanations']:
         assert row['impact_admission']=='admitted'
-        assert row['impact_ratio']>=.1
-        assert row['impact_threshold_ns']==10_000_000
+        assert row['impact_ratio']>=.05
+        assert row['impact_threshold_ns']==5_000_000
     assert not any(row.get('mechanism')=='shader_compile' and row.get('status')=='supported'
                    for row in frame['hypotheses']) or admitted

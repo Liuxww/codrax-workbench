@@ -12,10 +12,16 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     .replaceAll('"',"&quot;").replaceAll("'","&#039;");
   const uniq = values => [...new Set(values.filter(v => v !== null && v !== undefined && String(v).trim() !== ""))]
     .sort((a,b)=>String(a).localeCompare(String(b),"zh-CN"));
-  const setOptions = (el, values, current) => {
+  const setOptions = (el, values, current, maxLabelLength=0) => {
     if (!el) return;
-    el.innerHTML = '<option value="">全部</option>' + values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+    el.innerHTML = '<option value="">全部</option>' + values.map(v => {
+      const chars=Array.from(String(v));
+      const label=maxLabelLength&&chars.length>maxLabelLength
+        ? chars.slice(0,maxLabelLength-13).join('')+'…'+chars.slice(-12).join('') : v;
+      return `<option value="${esc(v)}"${maxLabelLength?` title="${esc(v)}"`:''}>${esc(label)}</option>`;
+    }).join("");
     if (values.map(String).includes(String(current))) el.value = current;
+    if(maxLabelLength)el.title=el.value||'';
   };
 
   function focusReportFrame(key){
@@ -60,8 +66,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const pager=document.getElementById('operationComparisonPager');
     if(!body||!pager)return;
     const comparison=ov.operation_comparison||{};
+    const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const rows=[...(comparison.rows||[])];
-    rows.sort((a,b)=>(b.frame_count_delta??-Infinity)-(a.frame_count_delta??-Infinity)||a.baseline_count-b.baseline_count);
+    rows.sort((a,b)=>hasBaseline
+      ? (b.frame_count_delta??-Infinity)-(a.frame_count_delta??-Infinity)||a.baseline_count-b.baseline_count
+      : b.target_count-a.target_count);
     const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
     let page=1;
     const dialog=document.getElementById('operationAnalysisDialog');
@@ -84,6 +93,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     }
     function render(){
       body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map((row,index)=>{
+        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td></tr>`;
         const delta=row.frame_count_delta;
         const label=delta==null?'—':delta>0?'+'+delta:String(delta);
         const color=delta==null||delta===0?'diff-neutral':delta>0?'diff-positive':'';
@@ -95,7 +105,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`
           : `<span class="muted">${agent?'分析未生成':missingAnalysis}</span>`;
         return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td>${analysis}</td></tr>`;
-      }).join('')||'<tr><td colspan="7">暂无操作记录</td></tr>';
+      }).join('')||`<tr><td colspan="${hasBaseline?7:4}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
       pager.querySelector('[data-operation-page="next"]').addEventListener('click',()=>{if(page<totalPages){page++;render();}});
@@ -154,7 +164,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
     setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
     rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.map(getFrameFirstConclusion)),r);
+    setOptions(frr,uniq(rows.map(getFrameFirstConclusion)),r,40);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;

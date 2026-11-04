@@ -13,6 +13,55 @@ from perfsage.analysis.results import project_native_cause_titles
 from test_vnext_single_dataset_report import _result
 
 
+@pytest.mark.parametrize('status',[None,'supported','candidate','insufficient'])
+def test_saved_card_cleanup_preserves_order_and_unknown_without_a_concrete_root(status):
+    from perfsage.vnext.report_conclusions import project_saved_conclusions
+    unknown=dict(root_cause='原因待确认',root_cause_id='unknown',rank=1,evidence='Missing')
+    rows=[unknown]
+    for index in (2,3):
+        cause=dict(root_cause='Work '+str(index),root_cause_id='function_load',rank=index)
+        if status is not None:cause['status']=status
+        rows.append(cause)
+    original=dict(target=dict(analysis_results=rows))
+    before=deepcopy(original)
+    output=project_saved_conclusions(original)['target']['analysis_results']
+    assert [r['root_cause'] for r in output]==(['Work 2','Work 3'] if status in (None,'supported')
+                                             else ['原因待确认','Work 2','Work 3'])
+    assert project_saved_conclusions(dict(target=dict(analysis_results=[unknown])))['target']['analysis_results']==[unknown]
+    assert original==before
+
+
+def test_saved_card_placeholder_is_removed_in_both_report_views(tmp_path):
+    from perfsage.vnext.frame_card_records import visible_card
+    from perfsage.vnext.external_report import _frame_summary
+    from perfsage.vnext.frame_card_report import render_chunks
+    from perfsage.vnext.result_store import write_result
+    from test_report_baseline_view import data, payload
+    source=data()
+    unknown=dict(root_cause='原因待确认',root_cause_id='unknown',rank=1,
+                 status='insufficient',evidence='Missing original evidence')
+    known=dict(root_cause='Confirmed load',root_cause_id='function_load',rank=2,
+               status='supported',evidence='Measured work',impact_duration_ns=123)
+    card=dict(source['frame']['items'][0],target=dict(source['frame']['items'][0]['target'],root_cause='原因待确认',analysis_results=[unknown,known]),
+              baseline=dict(function_name='baselineFrame',analysis_results=[unknown,known]),difference_results=[unknown,known])
+    before=deepcopy(card)
+    for projected in (visible_card(card),_frame_summary(card)):
+        assert projected['target']['root_cause']=='Confirmed load'
+        assert [r['root_cause'] for r in projected['target']['analysis_results']]==['Confirmed load']
+        assert projected['target']['analysis_results'][0]['rank']==2  # Saved chart references.
+        assert projected['difference_results'][0]['root_cause']=='Confirmed load'
+    path=tmp_path/'analysis.json'
+    write_result(path,dict(status='succeeded',report_layout=source['report_layout'],overview=source['overview'],
+        frame_page_overview=source['frame']['overview'],findings=[dict(
+            observation_id='target',side='target',metric_kind='jank',count=1,frame_card=card)]))
+    original=path.read_bytes()
+    shown=payload(''.join(render_chunks(path)))['frame']['items'][0]
+    assert [r['root_cause'] for r in shown['target']['analysis_results']]==['Confirmed load']
+    assert shown['baseline']['analysis_results'][0]['root_cause']=='Confirmed load'
+    assert 'Missing original evidence' in shown['target']['analysis_results'][0]['evidence_details']
+    assert card==before and path.read_bytes()==original
+
+
 @pytest.mark.parametrize('impact_order,primary_first', [(False, False), (True, False), (True, True)])
 def test_unresolved_moves_to_visible_details_without_changing_roots_or_impact(impact_order, primary_first):
     causes = [dict(root_cause='原因待确认', root_cause_id='unknown', rank=1,

@@ -25,7 +25,7 @@ inline bool startup_impact(const Value& finding) {
 }
 inline constexpr I startup_impact_minimum_ns=10000000;
 inline const char* impact_policy_name(bool startup) {
-    return startup?"startup-absolute-impact/1":"frame-scope-ratio/1";
+    return startup?"startup-absolute-impact/1":"frame-scope-ratio/2";
 }
 inline I scoped_impact_threshold(I start,I end,bool startup) {
     const auto frame=perfsage::conclusion_impact_threshold(start,end); // shared range validation

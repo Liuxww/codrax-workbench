@@ -73,6 +73,8 @@ button,input,select{font:inherit}
 .filters{display:grid;gap:10px}
 .frame-filters{grid-template-columns:repeat(6,minmax(125px,1fr)) minmax(190px,1.35fr)}
 .filters label{display:flex;flex-direction:column;gap:6px}
+.frame-filters>label{min-width:0}
+.frame-filters select{min-width:0;max-width:100%;text-align:left;direction:ltr;text-overflow:ellipsis}
 [data-target-frame-only][hidden]{display:none!important}
 .filters label span,.sort-control span{font-size:11px;color:var(--text-muted)}
 .filters select,.filters input,.sort-control select{width:100%;height:36px;border:1px solid var(--border);border-radius:8px;background:#fff;color:var(--text-normal);padding:0 10px;outline:none}

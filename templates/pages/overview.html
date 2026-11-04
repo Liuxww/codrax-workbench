@@ -57,19 +57,21 @@
 
 
 
-  {% if layout.has_baseline | default(false) and layout.metric_kind | default('jank') == 'jank' and layout.report_kind | default('') != 'fence_window' %}
+  {% if layout.metric_kind | default('jank') == 'jank' and layout.report_kind | default('') != 'fence_window' %}
   {% set operation_comparison = report_data.overview.operation_comparison | default({}) %}
-  <section class="panel" id="operationComparisonPanel" aria-label="操作丢帧数量对比">
+  {% set operation_title = '操作丢帧数量对比' if layout.has_baseline else '操作丢帧数量' %}
+  <section class="panel" id="operationComparisonPanel" aria-label="{{ operation_title }}">
     <div class="panel-header">
-      <div><h2>操作丢帧数量对比</h2><p>差值 = 目标丢帧数 − 基线丢帧数，按差值降序排列，差值相同时按基线丢帧升序排列。正值表示增加，负值表示减少。</p></div>
+      <div><h2>{{ operation_title }}</h2><p>{% if layout.has_baseline %}差值 = 目标丢帧数 − 基线丢帧数，按差值降序排列，差值相同时按基线丢帧升序排列。正值表示增加，负值表示减少。{% else %}按应用、测试用例和操作统计丢帧数量，按丢帧数量降序排列。{% endif %}</p></div>
     </div>
+    {% if not layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">统计仅覆盖已保存的丢帧，不代表完整版本数量。</p>{% endif %}
     {% if operation_comparison.status | default('unavailable') == 'available' %}
     <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th><th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th><th>问题与优化建议</th></tr></thead>
+        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th><th>问题与优化建议</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}</tr></thead>
       <tbody id="operationComparisonRows"></tbody>
     </table></div>
     <div id="operationComparisonPager" class="core-issue-pager" aria-label="操作对比分页"></div>
-      <dialog id="operationAnalysisDialog" class="operation-analysis-dialog" aria-labelledby="operationAnalysisTitle">
+      {% if layout.has_baseline %}<dialog id="operationAnalysisDialog" class="operation-analysis-dialog" aria-labelledby="operationAnalysisTitle">
         <div class="operation-analysis-window">
           <div class="operation-analysis-header">
             <h2 id="operationAnalysisTitle">操作差异分析</h2>
@@ -77,7 +79,7 @@
           </div>
           <iframe id="operationAnalysisAnswer" title="操作差异分析回答" sandbox="allow-scripts"></iframe>
         </div>
-      </dialog>
+      </dialog>{% endif %}
     {% else %}<p class="muted">暂无可用的操作数量统计。</p>{% endif %}
   </section>
   {% endif %}

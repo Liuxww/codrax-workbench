@@ -6,7 +6,8 @@ SCHEMA='frame-card-checkpoint/1'
 def visible_card(page):
     """Keep the dependency closure of the current frame renderer only."""
     if page is None:return None
-    page=dict(page)
+    from .report_conclusions import project_saved_conclusions
+    page=project_saved_conclusions(page)
     for key in ('work_measurement_comparison','comparison_evidence','comparison_summary',
                 'content_paths','content_path_validation','operation_alignment','baseline_operation_alignment',
                 'comparison_measurements'):

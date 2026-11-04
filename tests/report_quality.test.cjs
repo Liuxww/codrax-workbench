@@ -1,10 +1,10 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const context={esc:v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),
-  displayNumber:v=>Number(v).toFixed(2),causeTitle:String,frameDisplayName:()=> 'frame'};
+  displayNumber:v=>Number(v).toFixed(2),causeTitle:String,frameDisplayName:()=> 'frame',items:[]};
 vm.createContext(context);
 vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;'+source.slice(
-  source.indexOf('  function groupLockEvents('),source.indexOf('  function researchInspirationMarkup(')),context);
+  source.indexOf('  function groupLockEvents('),source.indexOf('  function functionNameFromFrameKey(')),context);
 const rows=Array.from({length:9},(_,i)=>({root_cause:'cause '+i,evidence:'summary'}));
 rows[0].evidence_details='<script>full investigation</script>';
 const markup=context.analysisResultList(rows,'分析结论',[],false);

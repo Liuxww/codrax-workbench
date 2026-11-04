@@ -20,7 +20,9 @@ def workload(path,duration_ns,work_ns,*,startup=True):
         span(begin-10_000_000,begin-9_000_000,100,100,name,'bindApplication')
         span(begin,begin+1_000_000,100,100,name,'activityStart')
         span(begin+2_000_000,begin+3_000_000,100,100,name,'activityResume')
-    else:span(begin,end,100,100,name,'Choreographer#doFrame 7')
+    else:
+        span(begin,end,100,100,name,'Choreographer#doFrame 7')
+        span(begin,begin+100_000,100,100,name,'Choreographer#onVsync 7')
     span(begin+10_000_000,begin+10_000_000+work_ns,100,100,name,'makeApplication')
     if startup:
         span(end-10_000_000,end,100,100,name,'Choreographer#doFrame 7')
@@ -49,12 +51,24 @@ def test_startup_admission_does_not_scale_with_total_or_running_duration(tmp_pat
 
 
 @pytest.mark.parametrize('duration_ns',[200_000_000,675_139_000,3_000_000_000])
-def test_ordinary_frames_keep_the_exact_ten_percent_gate(tmp_path,duration_ns):
+def test_ordinary_frames_keep_the_exact_five_percent_gate(tmp_path,duration_ns):
     path=workload(tmp_path/'frame.ftrace',duration_ns,66_181_000,startup=False)
     analysis=_execute(tmp_path,[_source('frame',path)])['analysis']
     finding=next(f for f in analysis['findings'] if f['thread_id']==100)
-    assert finding['conclusion_impact_policy']=='frame-scope-ratio/1'
-    assert finding['primary_conclusion']['impact_threshold_ns']==(duration_ns+9)//10
+    assert finding['conclusion_impact_policy']=='frame-scope-ratio/2'
+    assert finding['primary_conclusion']['impact_threshold_ns']==(duration_ns+19)//20
+
+
+def test_fence_frames_share_the_five_percent_gate(tmp_path):
+    from perfsage import native_unit
+    from test_native_window_direct import request
+    analysis=native_unit.execute(request(tmp_path))['analysis']
+    findings=analysis['window_calculations'][0]['details']
+    assert findings
+    for finding in findings:
+        assert finding['conclusion_impact_policy']=='frame-scope-ratio/2'
+        assert finding['primary_conclusion']['impact_threshold_ns']==(
+            finding['end_ns']-finding['start_ns']+19)//20
 
 
 def test_long_wall_time_without_scheduler_evidence_is_not_confirmed(tmp_path):

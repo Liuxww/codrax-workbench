@@ -3,12 +3,12 @@ const code=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  const uniq'));
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
-function fixture(rows,available=true){
+function fixture(rows,available=true,hasBaseline=true){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
  const answer={srcdoc:'',removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
  const pager={innerHTML:'',querySelector(selector){return {addEventListener(event,fn){buttons[selector]=fn;}}}};
- const context={ov:{operation_comparison:{rows,count_comparison_available:available}},
+ const context={REPORT_DATA:{report_layout:{has_baseline:hasBaseline}},ov:{operation_comparison:{rows,count_comparison_available:available}},
    document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+functionCode+'initOperationComparison();',context);
  return {body,pager,dialog,answer,title,close,open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
@@ -69,3 +69,10 @@ const partialAnalysis=fixture([{...rows[0],agent_analysis:{status:'succeeded',ht
 assert(partialAnalysis.body.innerHTML.includes('查看分析'));
 partialAnalysis.open(0);assert.equal(partialAnalysis.answer.srcdoc,'<p>Observed range only</p>');
 console.log('delta ordering, baseline tie-break and pagination boundary passed');
+const single=fixture([...rows].reverse(),true,false);
+assert(single.body.innerHTML.includes('&lt;img src=x&gt;'));
+assert(!single.body.innerHTML.includes('Op5')&&!single.body.innerHTML.includes('查看分析'));
+assert.equal((single.body.innerHTML.match(/<td>/g)||[]).length,20);
+assert(!single.body.innerHTML.includes('diff-positive'));
+single.click('next');assert(single.body.innerHTML.includes('Op5'));
+assert(fixture([],true,false).body.innerHTML.includes('colspan="4"'));

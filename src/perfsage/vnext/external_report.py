@@ -108,6 +108,8 @@ def project_report(path,*,frame_rows=None):
 
 
 def _frame_summary(frame):
+    from .report_conclusions import project_saved_conclusions
+    frame=project_saved_conclusions(frame)
     def compact(cause):
         return {key:cause[key] for key in ('root_cause_id','root_cause_scope','root_cause_scopes','root_cause_thread_ids',
             'original_root_cause_id','original_root_cause_ids','root_cause','evidence',
