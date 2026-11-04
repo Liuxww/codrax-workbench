@@ -1955,20 +1955,21 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
             {"observed_work_ns",detail.at("exclusive_running_ns")},
             {"evidence_kind","measured_function_running"}};
     } else {
-        // Keep sparse work separate from the existing uninstrumented observation.
+        // Frame-local unknown execution includes both zero and sparse work calls.
         bool specific=false,work_calls=false;
         for(const auto& row:value_array(absolute.decisions))
             if(value_text(row.at("status"))=="supported"){specific=true;break;}
         if(!specific&&!excluded[1]&&!excluded[8])for(std::size_t i=0;i<evidence.calls.size/9;++i)
             if(evidence.calls.data[i*9+7]==1){work_calls=true;break;}
-        if(work_calls&&!specific&&!excluded[1]&&!excluded[8]&&evidence.running.size>0) {
-            // Only split an unresolved main-frame observation. All existing
-            // absolute/relative causes and the no-work-call branch retain priority.
-            const auto& published=finding.at("primary_conclusion");
-            const auto* pid=source.store->process_id(scope.tid);
-            if(!pid||*pid!=scope.tid||value_text(published.at("mechanism"))!="unknown"||
-                    value_text(published.at("status"))=="supported"||
-                    value_text(primary.at("mechanism"))!="unknown")
+        const auto* pid=source.store->process_id(scope.tid);
+        const auto& published=finding.at("primary_conclusion");
+        const bool unresolved_main=pid&&*pid==scope.tid&&
+            value_text(published.at("mechanism"))=="unknown"&&
+            value_text(published.at("status"))!="supported"&&value_text(primary.at("mechanism"))=="unknown";
+        if((work_calls||unresolved_main)&&!specific&&!excluded[1]&&!excluded[8]&&evidence.running.size>0) {
+            // Only split an unresolved main-frame observation. Existing
+            // absolute/relative causes and non-main thread observations retain priority.
+            if(!unresolved_main)
                 return reject("sparse_running_not_unresolved_main_frame");
             for(const auto& name:value_array(constraint_policy(policy).at("exclude_mechanisms")))
                 if(value_text(name)=="unknown_cpu_execution")return reject("work_mechanism_excluded");
@@ -1978,7 +1979,9 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
             if(count!=1||selected[0]!=0)return reject("running_not_dominant");
             // The existing measurement excludes wrappers and counts nested
             // work exclusively. No extra Trace query or call-array copy.
-            if(!evidence.function_loads.data||evidence.function_loads.size%6)
+            if(evidence.function_loads.size%6||
+                    (evidence.function_loads.size&&!evidence.function_loads.data)||
+                    (work_calls&&!evidence.function_loads.size))
                 return reject("work_measurement_unavailable");
             for(std::size_t i=0;i<evidence.calls.size/9;++i)
                 if(evidence.calls.data[i*9+7]==1&&evidence.calls.data[i*9+8]!=1)
@@ -1989,7 +1992,7 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
                 if(amount<0||amount>running-covered)return reject("work_coverage_invalid");
                 covered+=amount;
             }
-            if(covered<=0||covered>=running-covered)return reject("function_coverage_not_sparse");
+            if(covered>=running-covered)return reject("function_coverage_not_sparse");
             conclusion=sparse_running_observation(running,covered);
         } else {
             if(const auto* reason=thread_running_rejection(specific,excluded[1]||excluded[8],work_calls,evidence.running.size>0))

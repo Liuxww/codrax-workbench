@@ -173,6 +173,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   }
   function frameCauseUnresolved(item){
     const placeholders=new Set(['原因未明确','原因未明','根因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认']);
+    if(!(item.conclusion_mode==='difference'&&item.difference_results?.length)&&
+       item.target?.frame_local_observation?.domain==='frame_local_absolute'){
+      const title=item.target.frame_local_observation.root_cause;
+      if(title)return placeholders.has(String(title).trim());
+    }
     const results=item.conclusion_mode==='difference' && item.difference_results?.length
       ? item.difference_results : item.target?.analysis_results || [];
     const titles=results.map(row=>row.root_cause).filter(Boolean);
@@ -534,7 +539,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function pairedFrameAnalysis(item){
     return `<div class="frame-analysis-columns">
       <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence)}</section>
-      <section class="frame-analysis-column" aria-label="基线帧分析">${analysisResultList(item.baseline?.analysis_results||[],"基线帧根因",[],false)||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
+      <section class="frame-analysis-column" aria-label="基线帧分析">${targetFrameAnalysis(item.baseline,"基线帧根因",[])||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
     </div>`;
   }
   function frameCard(i,idx,side='target'){
@@ -932,6 +937,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
     return [
       item?.frame_key,
+      getFrameFirstConclusion(item),
       item?.interval_label,
       ...[item?.target,item?.baseline].filter(Boolean).flatMap(frame=>[
         frame.frame_display_name,frame.function_name,frame.vsync_id

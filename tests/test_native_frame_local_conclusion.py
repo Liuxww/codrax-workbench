@@ -39,7 +39,7 @@ def trace(path, *, leaf=False, runnable=False, partial=False, work=(), supply=Fa
 
 
 @pytest.mark.parametrize('case,eligible,mechanism',[
-    ('uninstrumented',True,'thread_high_load'),('leaf',False,None),
+    ('uninstrumented',True,'unknown_cpu_execution'),('leaf',False,None),
     ('runnable',False,None),('partial',False,None)])
 def test_actual_native_scope_and_report_keep_observation_separate(tmp_path,case,eligible,mechanism):
     path=trace(tmp_path/(case+'.ftrace'),leaf=case=='leaf',runnable=case=='runnable',partial=case=='partial')

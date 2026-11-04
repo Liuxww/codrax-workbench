@@ -379,6 +379,14 @@ void assert_frame_local_running_without_work_calls() {
     require(local.at("conclusion").at("function").null(),"fallback must not invent a function");
     require(local.at("regression_impact_ns").null(),"absolute occupancy is not regression impact");
 
+    auto main_no_calls=function_store(10,0,100000000,5000000,95000000,"work");
+    main_no_calls->functions[10].clear();main_no_calls->processes[10]=10;
+    const auto main=run(main_no_calls);const auto& unknown=main.at("frame_local_conclusion").at("conclusion");
+    require(unknown.at("root_cause_id").text()=="unknown_cpu_execution","unresolved main zero-call classification");
+    require(unknown.at("covered_running_ns").integer()==0,"zero calls have zero coverage");
+    require(unknown.at("unexplained_running_ns").integer()==100000000,"all observed Running remains unexplained");
+    require(main.at("primary_conclusion").at("root_cause_id").text()=="unknown","original main root unchanged");
+
     auto leaf=function_store(10,0,100000000,5000000,95000000,"measure");
     const auto actual=run(leaf);
     require(actual.at("primary_conclusion").at("function").text()=="measure","real supported leaf retains priority");

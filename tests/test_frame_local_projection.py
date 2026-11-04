@@ -55,6 +55,20 @@ def test_thread_only_observation_has_no_function_or_regression_measurement():
     assert local['impact_duration_ns'] is None
 
 
+@pytest.mark.parametrize('mismatch',[None,'source_id','thread_id','start_ns','observation_id'])
+def test_native_selected_external_frame_without_function_markers_is_displayed_only_for_exact_scope(mismatch):
+    from perfsage.vnext.legacy_report_adapter import _frame_members
+    row=finding();row['analysis_purpose']='frame_root_cause'
+    row['selection']={key:row[key] for key in
+        ('observation_id','source_id','side','metric_kind','thread_id','start_ns','end_ns')}
+    row['selection'].update(selected=True,purpose='jank')
+    if mismatch:
+        value=row['selection'][mismatch]
+        row['selection'][mismatch]=value+1 if isinstance(value,int) else value+'-other'
+    _,display=_frame_members([row],[])
+    assert (row['observation_id'] in display) is (mismatch is None)
+
+
 def test_sparse_running_coverage_is_projected_without_rejudging_native_authorization():
     row=finding();row['frame_local_conclusion']['conclusion'].update(
         root_cause_id='unknown_cpu_execution',function=None,

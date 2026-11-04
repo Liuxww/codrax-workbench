@@ -15,7 +15,7 @@ context.frr.overviewFirstConclusionRoot='stale-filter';
 context.pages=[{id:'page-frame',classList:{toggle:(_name,active)=>context.frameActive=active}}];
 context.tabs=[{dataset:{pageTarget:'frame'},classList:{toggle:()=>{}}}];
 vm.createContext(context);
-for(const name of ['focusReportFrame','showPage','getFrameSearchText','renderFrames']){
+for(const name of ['focusReportFrame','showPage','getFrameFirstConclusion','getFrameSearchText','renderFrames']){
   const fn=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));
   assert(fn,name);vm.runInContext(fn[0],context);
 }

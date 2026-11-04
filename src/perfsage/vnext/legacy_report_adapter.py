@@ -1479,7 +1479,16 @@ def _frame_members(findings,groups):
             min(link.get('end_ns',0),row.get('end_ns',0))>
             max(link.get('start_ns',0),row.get('start_ns',0))
             for link in timeline.get('frame_links') or []))
-        if (scope.get('do_frame_vsync_id') is not None or
+        selection=row.get('selection') or {}
+        # A native-selected external frame has authoritative input bounds even
+        # when the Trace contains no function events, including no doFrame.
+        selected_scope=(selection.get('selected') is True and selection.get('purpose')=='jank' and
+            row.get('analysis_purpose')=='frame_root_cause' and
+            all(selection.get(key)==row.get(key) and row.get(key) is not None
+                for key in ('observation_id','source_id','side','metric_kind','thread_id','start_ns','end_ns')) and
+            isinstance(row.get('start_ns'),int) and isinstance(row.get('end_ns'),int) and
+            row['end_ns']>row['start_ns'])
+        if (selected_scope or scope.get('do_frame_vsync_id') is not None or
                 (scope.get('platform') in ('harmony','openharmony') and _frame_vsync(row) is not None) or
                 scope.get('frame_association') in
                 ('do_frame_ancestor','unique_same_thread_containing_do_frame','receive_vsync_ancestor') or linked):
