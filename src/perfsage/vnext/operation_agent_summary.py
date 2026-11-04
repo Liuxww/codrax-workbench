@@ -24,15 +24,19 @@ SCHEMA='operation-agent-summary/15-complete-baseline-facts'
 LOG=logging.getLogger(__name__)
 
 
-def select(overview):
+def select(overview,*,has_baseline=True):
     comparison=overview.get('operation_comparison') or {}
     if comparison.get('status')!='available':return []
-    rows=[row for row in comparison.get('rows',[]) if (row.get('frame_count_delta') or 0)>0]
-    rows.sort(key=lambda r:(-r['frame_count_delta'],r['baseline_count'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
-    return [dict({key:row[key] for key in ('app_name','test_scene_name','atom_scene_operation','target_count','baseline_count','frame_count_delta')},
+    metric='frame_count_delta' if has_baseline else 'target_count'
+    rows=[row for row in comparison.get('rows',[]) if (row.get(metric) or 0)>0]
+    rows.sort(key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
+    fields=('app_name','test_scene_name','atom_scene_operation','target_count')
+    if has_baseline:fields+=('baseline_count','frame_count_delta')
+    return [dict({key:row[key] for key in fields},
+        **({} if has_baseline else dict(has_baseline=False)),
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
         count_comparison_available=bool(comparison.get('count_comparison_available')),
-        comparison_scope='complete_version' if comparison.get('count_comparison_available') else 'observed_records_only')
+        comparison_scope=('complete_version' if has_baseline else 'single_version') if comparison.get('count_comparison_available') else 'observed_records_only')
         for i,row in enumerate(rows[:5])]
 
 
@@ -117,13 +121,14 @@ def _analysis(report,directory):
     # Reproject it without another model request; legacy HTML keeps its conclusion.
     response=directory/'response.json'
     if answer is None and response.is_file():answer=json.loads(response.read_text('utf-8'))['answer']
-    return dict(status='succeeded',title='操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
+    return dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
 
 
 def _run(context,operation,path,count,config,stopped):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
-    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity(operation=True)))
+    has_baseline=operation.get('has_baseline',True)
+    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity(operation=True,has_baseline=has_baseline)))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')
@@ -137,7 +142,7 @@ def _run(context,operation,path,count,config,stopped):
         analysis=saved['analysis']
         if report and 'issues' not in analysis:analysis=dict(analysis,**_analysis(report,directory))
         return analysis
-    packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison',run_id=context.manifest['run_id'],
+    packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison' if has_baseline else 'operation_jank_summary',run_id=context.manifest['run_id'],
         operation={key:value for key,value in operation.items() if key!='rank'},evidence_path=str(frozen),
         input_delivery='inline_jsonl',
         effective_timeout_seconds=REPORT_TIMEOUT_SECONDS,
@@ -146,7 +151,7 @@ def _run(context,operation,path,count,config,stopped):
     try:
         from .phase_progress import PhaseProgress
         with PhaseProgress('operation_agent_summary',heartbeat_seconds=None,operation_id=operation['operation_id'],endpoint=config['endpoints'][0]['id']):
-            report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison')
+            report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison' if has_baseline else 'operation summary')
         if digest(frozen)!=checksum:raise ValueError('operation input changed during agent execution')
         analysis=dict(_analysis(report,directory),transport='direct_llm')
     except native_unit.NativeUnitCancelled:raise
@@ -161,7 +166,7 @@ def _run(context,operation,path,count,config,stopped):
 def add_summaries(context,result,*,cancelled=lambda:False):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
-    selected=[] if (result.get('report_layout') or {}).get('has_baseline') is False else select(result['overview'])
+    selected=select(result['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False)
     base=dict(result,overview=_clean(result['overview']))
     if not selected:return version_summary.add_summary(context,base,cancelled=cancelled)
     try:config=model_settings(context)

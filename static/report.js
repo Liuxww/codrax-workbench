@@ -93,19 +93,19 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     }
     function render(){
       body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map((row,index)=>{
-        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td></tr>`;
         const delta=row.frame_count_delta;
         const label=delta==null?'—':delta>0?'+'+delta:String(delta);
         const color=delta==null||delta===0?'diff-neutral':delta>0?'diff-positive':'';
         const style=delta!=null&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
-        const missingAnalysis=delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
+        const missingAnalysis=!hasBaseline?((page-1)*pageSize+index>=5?'未纳入 TOP5':row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入 TOP5':'未生成分析';
         const analysis=agent?.status==='succeeded'
           ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`
           : `<span class="muted">${agent?'分析未生成':missingAnalysis}</span>`;
+        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td>${analysis}</td></tr>`;
-      }).join('')||`<tr><td colspan="${hasBaseline?7:4}">暂无操作记录</td></tr>`;
+      }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
       pager.querySelector('[data-operation-page="next"]').addEventListener('click',()=>{if(page<totalPages){page++;render();}});

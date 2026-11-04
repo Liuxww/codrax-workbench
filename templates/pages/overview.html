@@ -67,19 +67,19 @@
     {% if not layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">统计仅覆盖已保存的丢帧，不代表完整版本数量。</p>{% endif %}
     {% if operation_comparison.status | default('unavailable') == 'available' %}
     <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th><th>问题与优化建议</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}</tr></thead>
+        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}<th>问题与优化建议</th></tr></thead>
       <tbody id="operationComparisonRows"></tbody>
     </table></div>
     <div id="operationComparisonPager" class="core-issue-pager" aria-label="操作对比分页"></div>
-      {% if layout.has_baseline %}<dialog id="operationAnalysisDialog" class="operation-analysis-dialog" aria-labelledby="operationAnalysisTitle">
+      <dialog id="operationAnalysisDialog" class="operation-analysis-dialog" aria-labelledby="operationAnalysisTitle">
         <div class="operation-analysis-window">
           <div class="operation-analysis-header">
-            <h2 id="operationAnalysisTitle">操作差异分析</h2>
+            <h2 id="operationAnalysisTitle">{{ '操作差异分析' if layout.has_baseline else '操作丢帧分析' }}</h2>
             <button id="operationAnalysisClose" type="button" class="pager-btn" aria-label="关闭操作分析">关闭</button>
           </div>
-          <iframe id="operationAnalysisAnswer" title="操作差异分析回答" sandbox="allow-scripts"></iframe>
+          <iframe id="operationAnalysisAnswer" title="{{ '操作差异分析回答' if layout.has_baseline else '操作丢帧分析回答' }}" sandbox="allow-scripts"></iframe>
         </div>
-      </dialog>{% endif %}
+      </dialog>
     {% else %}<p class="muted">暂无可用的操作数量统计。</p>{% endif %}
   </section>
   {% endif %}

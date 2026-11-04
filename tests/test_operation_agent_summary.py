@@ -125,6 +125,29 @@ def test_operation_top_five_order_matches_table_baseline_tie_break():
     assert [row['atom_scene_operation'] for row in selected]==['Op5','Op4','Op3','Op2','Op1']
 
 
+@pytest.mark.parametrize('partial',[False,True])
+def test_single_version_summarizes_top_counts_and_composes_version(tmp_path,monkeypatch,partial):
+    context,result=setup(tmp_path,[1,6,3,5,4,2,0])
+    result['report_layout']=dict(has_baseline=False)
+    result['findings'].rows=[row for row in result['findings'].rows if row['side']=='target']
+    target=sum(row['count'] for row in result['findings'].rows)
+    result['overview']['version_comparison']=dict(target_frame_count=target)
+    result['overview']['operation_comparison']=operation_comparison(result['findings'].rows,target,0,complete=not partial)
+    calls,_=transport(monkeypatch)
+    output=ops.add_summaries(context,result)
+    assert len(calls)==5
+    summary=output['overview']['agent_version_summary']
+    assert summary['operation_count']==5 and 'Op1-P1' in summary['html']
+    assert '增量' not in summary['html'] and '基线影响' not in summary['html']
+    assert '按丢帧数量降序' in summary['html']
+    for path in (context.run/'operation-summaries').rglob('input.jsonl'):
+        header=json.loads(path.read_text('utf-8').splitlines()[0])
+        assert header['operation']['has_baseline'] is False
+        assert 'baseline_count' not in header['operation'] and 'frame_count_delta' not in header['operation']
+    ops.add_summaries(context,output)
+    assert len(calls)==5
+
+
 @pytest.mark.parametrize('baseline_status',['normal','jank'])
 def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp_path,baseline_status):
     context,result=setup(tmp_path,[3])
@@ -211,7 +234,8 @@ def test_missing_model_config_still_composes_visible_operation_failures(tmp_path
     assert summary['html'].count('操作总结未生成')==2 and calls==[]
 
 
-def test_native_positive_operation_uses_one_model_call_and_local_version_composition(tmp_path,monkeypatch):
+@pytest.mark.parametrize('has_baseline',[True,False])
+def test_native_positive_operation_uses_one_model_call_and_local_version_composition(tmp_path,monkeypatch,has_baseline):
     from perfsage.vnext import tasks,summary_llm
     from perfsage.vnext.result_store import read_result
     from test_high_frame_agent import frames
@@ -223,13 +247,16 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     async def request(endpoint,messages,*args):
         payload=json.loads(messages[1]['content']);calls.append(payload)
         assert 'operation' in payload['header']
+        if not has_baseline:
+            assert payload['header']['operation']['has_baseline'] is False
+            assert '当前为单版本' in messages[0]['content']
         ref=next(row['observation_id'] for row in payload['records'] if row.get('side')=='target')
         root=next(row['conclusions'][0]['root_cause_ref'] for row in payload['records'] if row.get('side')=='target' and row.get('conclusions'))
         return dict(summary='已有操作问题',highlights=['重点问题'],issues=[dict(priority=p,title='已有问题'+p,
             detail='已有证据',recommendation='已有建议',evidence_refs=[ref],root_cause_refs=[root]) for p in ('P2','P1')],other_issues='',limitations=''),{}
     monkeypatch.setattr(summary_llm,'_request',request)
     workspace=tmp_path/'engine'
-    task=tasks.submit_trace_task(workspace,'native-compose',[str(target)],baseline=[str(baseline)],configuration=config)
+    task=tasks.submit_trace_task(workspace,'native-compose',[str(target)],baseline=[str(baseline)] if has_baseline else None,configuration=config)
     completed=tasks.execute_task(workspace,task['run_id'],summary_model=dict(enabled=True,endpoints=[dict(
         id='fixture',url='https://model.invalid/chat/completions',model='fixture')]))
     assert completed['status']=='completed',completed
@@ -245,7 +272,12 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     expected=sum(row.get('count',1) for row in records if row.get('side')=='target'
         and any(cause['root_group_ref']==group for cause in row.get('conclusions',[])))
     assert len(issues)==1 and issues[0]['priority']=='P1' and issues[0]['statistics']['target_frames']==expected
-    assert '<th>基线影响</th>' in summary['html']
+    assert ('<th>基线影响</th>' in summary['html']) is has_baseline
+    if not has_baseline:
+        assert '增量' not in summary['html']
+        analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
+        assert '增量' not in analysis['html'] and '匹配状态' not in analysis['html']
+        assert '<th>基线影响</th>' not in analysis['html']
     assert '已有问题P1' not in summary['html'] and '已有问题P2' not in summary['html']
     assert '已有建议' in summary['html'] and issues[0]['title'] in Path(completed['artifacts']['report.html']).read_text('utf-8')
 

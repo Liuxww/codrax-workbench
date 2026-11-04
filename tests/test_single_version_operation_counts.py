@@ -11,14 +11,14 @@ from test_operation_count_projection import row
 from test_report_baseline_view import card, payload
 
 
-def test_single_version_counts_do_not_trigger_operation_comparison_summaries(monkeypatch):
+def test_single_version_without_operation_rows_does_not_request_model(monkeypatch):
     from types import SimpleNamespace
     from perfsage.vnext import operation_agent_summary as summaries
     monkeypatch.setattr(summaries.version_summary,'_eligible',lambda *args:True)
     monkeypatch.setattr(summaries.version_summary,'add_summary',lambda context,result,**kwargs:result)
     def unexpected(*args):
-        raise AssertionError('single version must not select degradation summaries')
-    monkeypatch.setattr(summaries,'select',unexpected)
+        raise AssertionError('empty single version must not request a model')
+    monkeypatch.setattr(summaries,'model_settings',unexpected)
     result=dict(report_layout=dict(has_baseline=False),overview=dict(operation_comparison=dict(rows=[])))
     assert summaries.add_summaries(SimpleNamespace(manifest={}),result)==result
 
@@ -53,5 +53,7 @@ def test_single_version_composes_and_renders_operation_counts(tmp_path, status):
             assert '<th>丢帧数量 ↓</th>' in panel
             assert '<th>基线丢帧</th>' not in panel
             assert '<th>差值 ↓</th>' not in panel
+            assert '<th>问题与优化建议</th>' in panel
+            assert 'id="operationAnalysisDialog"' in panel
     finally:
         report['findings'].close()

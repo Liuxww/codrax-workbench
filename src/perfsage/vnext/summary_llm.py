@@ -51,17 +51,19 @@ def model_identity(settings):
     return {key:endpoint[key] for key in ('id','url','model','thinking') if key in endpoint}
 
 
-def operation_prompt():
+def operation_prompt(*,has_baseline=True):
     prompt=PROMPT.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
     prompt+='\n模型负责基于已保存证据选择重点问题、评定P1/P2/P3优先级，并撰写问题说明和有适用前提的优化建议。问题名称、目标/基线影响帧数与时长、问题帧数差及证据标签均由主机确定；不得虚构或改写。已有建议优先复用，没有现成方案的建议明确为待验证方案，不能把建议或推测写成已证实的根因。\n'
     prompt+='\n问题必须按已保存的root_group_ref同类跨帧归并，读取每帧全部conclusions，不限rank=1。不同root_group_ref不能合成同一项，即使同帧、同线程或属于阻塞链。同一root_group_ref只输出一次；不同函数的function_load仍分别输出。每项结合基线相同root_group_ref的问题对比总结，包括未与目标配对的基线丢帧；不能把基线单侧根因当作配对差异根因。主机会扩展该类在目标和基线全部已保存帧中的根因并统计数量、时长及问题帧数差，模型不计算；标题由帧分析根因原名填入，不自行发明根因。不输出时长口径/证据状态字段。基线未提供与已保存范围未观测到同类问题须区分，均不能推断完整基线不存在该问题。\n'
     prompt+='\n本操作汇总的每项影响时长按其包含根因的时长累计，允许包含重叠，不是整帧墙钟或可节省时长；该累计由主机填入，模型不计算。\n'
     prompt+='\nissues只选择目标侧存在已保存根因事实的问题类别；基线独有类别仅作对比背景，不作为目标问题。header.baseline_root_coverage.complete=false表示基线身份、根因或记录覆盖不完整，不能据此宣称基线没有同类问题，不能把缺失当0或认定目标新增。配对基线仅复用已保存根因，不从两侧耗时推断根因。\n'
+    if not has_baseline:
+        prompt+='\n当前为单版本操作丢帧总结，没有基线。以上涉及基线对比、增量和配对变化的要求不适用；只总结当前操作已保存的根因、重点问题和优化建议，不描述基线为0、问题新增或版本劣化，不要求匹配证据。\n'
     return prompt+'''\n操作summary只简述重点问题及配对变化，不重复丢帧总数和匹配计数，这些由主机填入。每项issues增加root_cause_refs数组，引用conclusions中的root_cause_ref；同一问题涉及多个根因时全部列出。不能把不同函数的function_load合并。分批和合并保留这些引用。每个根因都要引用至少一条具有该根因的证据帧。root_cause_ref和evidence_refs仅为主机绑定键，不在summary/highlights/title/detail/recommendation等正文中输出内部ID。证据和例帧只使用已提供的真实vsync_id并注明目标/基线及Trace名称，缺失明确未提供，不从observation_id推算。标题只写问题名，不自行填写影响帧数或累计时长；主机会依据完整保存事实填入去重帧数和各根因同口径影响时长。正文不要重新推算这些统计，不把未量化或未观测写成0，不把根因帧数差解释为独自造成的新增丢帧数。\n'''
 
 
-def policy_identity(*,operation=False):
-    return hashlib.sha256((SCHEMA+(operation_prompt() if operation else PROMPT)+str((INPUT_BYTES,MAX_RETRIES))).encode('utf-8')).hexdigest()
+def policy_identity(*,operation=False,has_baseline=True):
+    return hashlib.sha256((SCHEMA+(operation_prompt(has_baseline=has_baseline) if operation else PROMPT)+str((INPUT_BYTES,MAX_RETRIES))).encode('utf-8')).hexdigest()
 
 
 def _json(value):return json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
@@ -337,7 +339,7 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 <title>丢帧总结</title><style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;color:#243247;margin:24px}p{margin:10px 0}.summary{font-size:17px;background:#f1f5fa;padding:18px;border-radius:8px}.highlights{border-left:4px solid #d46426;background:#fff7eb;padding:12px 20px}h2{font-size:18px;margin:26px 0 8px}.priority{color:#ae3c20;margin-right:8px}strong{color:#17283e}details{margin-top:24px;color:#52647b}code{overflow-wrap:anywhere}.boundary{color:#53657a;font-size:13px}</style>
 <p class="summary">{{ answer.summary }}</p><div class="highlights"><strong>重点问题</strong>{% for item in answer.highlights %}<p><strong>{{ item }}</strong></p>{% endfor %}</div>
 {% for issue in answer.issues %}<section><h2><span class="priority">{{ issue.priority }}</span>{{ issue.title }}{% if issue.statistics is defined %}——{{ impact_label(issue.statistics) }}{% endif %}</h2><p><strong>问题：</strong>{{ issue.detail }}</p>
-{% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>目标影响</th><th>基线影响</th><th>问题帧数差</th></tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td><td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td></tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}</p>{% endfor %}{% endif %}{% endif %}
+{% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>{{ '目标影响' if answer.has_baseline | default(true) else '当前影响' }}</th>{% if answer.has_baseline | default(true) %}<th>基线影响</th><th>问题帧数差</th>{% endif %}</tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td>{% if answer.has_baseline | default(true) %}<td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td>{% endif %}</tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}</p>{% endfor %}{% endif %}{% endif %}
 <p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="boundary">证据：{{ (issue.evidence_labels if issue.evidence_labels is defined else issue.evidence_refs)|join('；') }}</p></section>{% endfor %}
 {% if answer.other_issues %}<p>{{ answer.other_issues }}</p>{% endif %}{% if answer.limitations %}<p class="boundary">{{ answer.limitations }}</p>{% endif %}
 <details><summary>证据来源与原始时间窗</summary>{% for ref,scope in evidence.items() %}<p>{% if operation %}{{ evidence_label(scope) }}{% else %}<code>{{ ref }}</code> · {{ scope }}{% endif %}</p>{% endfor %}</details></html>''',autoescape=True)
@@ -345,8 +347,9 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 
 def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     check_cancelled(cancelled);started=monotonic();deadline=started+timeout
-    issue_limit=10 if packet.get('analysis_task')=='operation_degradation_comparison' else 3
-    prompt=operation_prompt() if issue_limit==10 else PROMPT
+    issue_limit=10 if packet.get('analysis_task') in ('operation_degradation_comparison','operation_jank_summary') else 3
+    has_baseline=(packet.get('operation') or {}).get('has_baseline',True)
+    prompt=operation_prompt(has_baseline=has_baseline) if issue_limit==10 else PROMPT
     def check():
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
@@ -355,7 +358,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     checksum=hashlib.sha256();size=count=0;known={}
     from .summary_statistics import SavedStatistics,evidence_scope,evidence_label,impact_label,baseline_impact_label,frame_delta_label,ms
     statistics=SavedStatistics(check) if issue_limit==10 else None
-    if statistics is not None:statistics.set_baseline_scope(packet.get('operation') or {})
+    if statistics is not None and has_baseline:statistics.set_baseline_scope(packet.get('operation') or {})
     with path.open('rb') as stream:
         for line in stream:
             check();checksum.update(line);size+=len(line);count+=1
@@ -445,11 +448,12 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         operation=packet.get('operation')
         if operation:
             matching=header['operation_matching']
-            prefix='%s：丢帧 %s 帧，增量 %s 帧；匹配 %s 帧，未匹配 %s 帧。'%(
+            prefix='%s：丢帧 %s 帧。'%(operation.get('atom_scene_operation','本操作'),operation.get('target_count','未提供'))
+            if has_baseline:prefix='%s：丢帧 %s 帧，增量 %s 帧；匹配 %s 帧，未匹配 %s 帧。'%(
                 operation.get('atom_scene_operation','本操作'),operation.get('target_count','未提供'),
                 operation.get('frame_count_delta','未提供'),
                 matching['matched_frames'],matching['unmatched_frames'])
-            if matching['unknown_frames']:prefix+='另有 %s 帧匹配状态未提供。'%matching['unknown_frames']
+            if has_baseline and matching['unknown_frames']:prefix+='另有 %s 帧匹配状态未提供。'%matching['unknown_frames']
             display['summary']=prefix+display['summary']
         display['highlights']=[human(text) for text in display['highlights']]
         for issue in display['issues']:
@@ -464,6 +468,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         display['summary']=(prefix if operation else '')+('主要根因：'+'；'.join(issue['title'] for issue in display['issues'][:3])+'。' if display['issues'] else '当前未生成可展示的根因结论。')
         display['highlights']=[issue['title']+'：'+impact_label(issue['statistics']) for issue in display['issues'][:3]]
         display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；每项时长为其包含根因时长的累计值，可含重叠，不代表整帧墙钟时长或可节省时长。问题帧数仍去重，未量化不等于0。'
+    if not has_baseline:display['has_baseline']=False
     report=render_saved_summary(directory,display,evidence,operation=statistics is not None)
     atomic_json(directory/'response.json',dict(answer=answer,usage=usages,model_calls=calls[0]),ensure_ascii=False)
     LOG.warning('stage=direct_summary task=%s status=succeeded elapsed_s=%.3f model_calls=%d records=%d',
@@ -484,9 +489,10 @@ def render_saved_summary(directory,display,evidence,*,operation=True):
         markdown+='\n\n## '+issue['priority']+' '+issue['title']+suffix+'\n\n问题：'+issue['detail']
         if 'statistics' in issue:
             def cell(text):return text.replace('|','\\|').replace('\n',' ')
-            markdown+='\n\n| 问题 | 目标影响 | 基线影响 | 问题帧数差 |\n| --- | --- | --- | --- |\n| '+' | '.join(
+            if display.get('has_baseline',True):markdown+='\n\n| 问题 | 目标影响 | 基线影响 | 问题帧数差 |\n| --- | --- | --- | --- |\n| '+' | '.join(
                 cell(text) for text in (issue['title'],impact_label(issue['statistics']),
                     baseline_impact_label(issue['statistics']),frame_delta_label(issue['statistics'])))+' |'
+            else:markdown+='\n\n| 问题 | 当前影响 |\n| --- | --- |\n| '+cell(issue['title'])+' | '+cell(impact_label(issue['statistics']))+' |'
         roots=(issue.get('statistics') or {}).get('roots',[])
         if len(roots)>1:
             for root in roots:markdown+='\n\n'+root['name']+'：'+impact_label(root)

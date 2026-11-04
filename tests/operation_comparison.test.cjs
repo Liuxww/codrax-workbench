@@ -72,7 +72,13 @@ console.log('delta ordering, baseline tie-break and pagination boundary passed')
 const single=fixture([...rows].reverse(),true,false);
 assert(single.body.innerHTML.includes('&lt;img src=x&gt;'));
 assert(!single.body.innerHTML.includes('Op5')&&!single.body.innerHTML.includes('查看分析'));
-assert.equal((single.body.innerHTML.match(/<td>/g)||[]).length,20);
+assert.equal((single.body.innerHTML.match(/<td>/g)||[]).length,25);
 assert(!single.body.innerHTML.includes('diff-positive'));
 single.click('next');assert(single.body.innerHTML.includes('Op5'));
-assert(fixture([],true,false).body.innerHTML.includes('colspan="4"'));
+assert(fixture([],true,false).body.innerHTML.includes('colspan="5"'));
+
+const singleAnalyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<p>当前操作根因</p>'}}],true,false);
+assert(singleAnalyzed.body.innerHTML.includes('查看分析'));
+singleAnalyzed.open(0);assert(singleAnalyzed.dialog.open&&singleAnalyzed.answer.srcdoc.includes('当前操作根因'));
+singleAnalyzed.close.click();assert(!singleAnalyzed.dialog.open&&!singleAnalyzed.answer.srcdoc);
+assert(single.body.innerHTML.includes('未纳入 TOP5'));

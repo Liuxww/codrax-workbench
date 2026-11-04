@@ -1,5 +1,21 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-04 单版本操作总结补齐
+
+修复单版本显式跳过操作总结及隐藏分析入口，版本继续拼接已生成的操作结果。
+职责属于Python报告编排/投影，复用现有模型、C++统计和前端对话框，无内核迁移。
+部署更新vnext/operation_agent_summary.py、summary_llm.py、version_summary.py、
+static/report.js、templates/pages/overview.html，重启服务/worker并新建单版本分析。
+旧完成报告不自动改写；仅重渲染不能生成缺失的模型总结。回退上述文件并重启，
+保留原任务与报告，无数据库迁移或原生库更新要求。
+
+验证：相关Python回归92项通过，操作表格Node行为与JS语法检查通过，UML单视图生成校验
+通过。新增回归先复现单版本操作模型调用为0，修复后覆盖完整/部分范围、TOP5、检查点
+复用及原生合成Trace到操作/版本HTML的实际链路；模型响应受控模拟。实际原生调用使用
+G:/codrax_test/outputs/five-percent-impact-20261104/perfsage_vnext.dll，未修改或重建内核。
+测试产物位于G:/codrax_test/tmp/single-summary-verified。未部署、未完成真实业务Trace或
+线上模型验收，合成调用不代表现场可用性或4000份Trace性能验收。
+
 ## 2026-11-04 帧根因 5% 门槛
 
 共用原生影响阈值由范围时长的 10% 调整为 5%，帧策略身份为 `frame-scope-ratio/2`；
