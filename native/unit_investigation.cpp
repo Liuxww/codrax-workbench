@@ -1602,7 +1602,10 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 [](const Value& state,I t){return value_int(state.at("end_ns"),0)<t;});
             for(;it!=all_states.end()&&value_int(it->at("start_ns"),stamp)<=stamp;++it) {
                 const I start=value_int(it->at("start_ns"),stamp),end=value_int(it->at("end_ns"),stamp);
-                if(start<stamp&&end>=stamp&&value_text(it->at("state"))==label&&(!blocked||end==stamp))
+                // A recorded waker may begin Running at this exact stamp.
+                // The wakee still anchors to a nonempty wait ending here.
+                if((blocked?start<stamp:start<=stamp)&&end>=stamp&&
+                        value_text(it->at("state"))==label&&(!blocked||end==stamp))
                     return std::size_t(it-all_states.begin());
             }
             return all_states.size();
@@ -1798,7 +1801,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
                 if(it->kind<1||it->kind>5)continue;
                 const auto label=target?value_text(relation.at("wait_state")):"running";
-                if(it->start<stamp&&it->end>=stamp&&label==labels[it->kind]&&(!target||it->end==stamp))
+                if((target?it->start<stamp:it->start<=stamp)&&it->end>=stamp&&
+                        label==labels[it->kind]&&(!target||it->end==stamp))
                     {pinned.insert(std::size_t(it-rows.begin()));break;}
             }
         }
@@ -4860,7 +4864,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 if(value_int(edge.at("wakee_tid"),-1)==tid&&found!=last&&found->start<stamp&&found->end==stamp)
                     selected.insert(std::size_t(found-states.begin()));
                 if(value_int(edge.at("waker_tid"),-1)==tid)
-                    for(;found!=last&&found->start<stamp;++found)
+                    for(;found!=last&&found->start<=stamp;++found)
                         if(found->kind==1&&found->end>=stamp) {
                             selected.insert(std::size_t(found-states.begin()));break;
                         }

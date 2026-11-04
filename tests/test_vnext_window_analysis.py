@@ -166,6 +166,39 @@ def test_excel_window_keeps_frame_identity_for_mechanism_slots():
     assert finding['scope']['do_frame_vsync_id']==17
 
 
+@pytest.mark.parametrize('window_frame_ids',[None,['99','100']])
+@pytest.mark.parametrize('kind,representative,candidates,expected',[
+    ('long_frame',dict(frame_identity='18'),
+     [dict(frame_identity='17'),dict(frame_identity='18')],['18']),
+    ('long_frame',dict(do_frame_vsync_id=18),
+     [dict(frame_identity='17'),dict(frame_identity='18')],[18]),
+    ('long_frame',{},[dict(frame_identity='17')],[]),
+    ('short_frames',None,[dict(frame_identity='18'),dict(frame_identity='17'),
+                          dict(frame_identity='18'),{}],['18','17']),
+    ('short_frames',None,[dict(frame_identity=None,do_frame_vsync_id=0),
+                          dict(do_frame_vsync_id=18)],[0,18]),
+    ('short_frames',None,[],[]),
+])
+def test_window_frame_display_uses_only_native_selected_frames(kind,representative,candidates,expected,window_frame_ids):
+    from copy import deepcopy
+    if representative is not None:
+        representative=dict(thread_id=4,start_ns=1_000_000,end_ns=30_000_000,
+            name='Choreographer#doFrame',platform='android',**representative)
+    row=dict(window=dict(row=2,local_trace='sample.ftrace',application_name='app',
+        start_ms=1,end_ms=30),status='analyzed',frame_count=len(candidates),
+        frame_ids=window_frame_ids,frame_decision=dict(kind=kind,representative=representative,
+            frame_platform='android',candidate_frames=candidates),details=[])
+    before=deepcopy(row)
+    finding,_=_window_finding(row)
+    assert finding['window_evidence']['frame_ids']==expected
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    target=payload['frame']['items'][0]['target']
+    assert target['vsync_id']==('、'.join(map(str,expected)) if expected else None)
+    assert target['frame_display_name']==('、'.join('doFrame '+str(value) for value in expected)
+                                          if expected else '未找到应用帧')
+    assert row==before
+
+
 def test_excel_scope_and_original_url_flow_to_report():
     url='https://example.invalid/trace.sys?token=sample'
     row=dict(window=dict(row=2,local_trace='sample.sys',trace_url=url,

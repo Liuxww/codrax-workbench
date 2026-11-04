@@ -162,7 +162,7 @@ def test_native_fence_reports_real_frame_ids_and_producer_fragments_without_chan
     assert decision.get('observed_content_paths')
     projected=mode_result(analysis,dict(window_rows=[calculation['window']]),'fence-gap')
     payload=build_fence_window_payload(dict(projected,trace_count=1));frame=payload['frame']['items'][0]
-    assert '42' in str(frame['target']['vsync_id'])
+    assert str(frame['target']['vsync_id'])=='42'
     view=frame['trace_evidence']['target']
     assert not any(e['id'].startswith('content:') for t in view['tracks'] for e in t['events'])
     # Producer observations without a saved call identity do not create a

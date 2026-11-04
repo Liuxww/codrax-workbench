@@ -36,6 +36,21 @@ def _selected_frame_detail(details, frame, reverse_chain):
     return None
 
 
+def _display_frame_ids(row,decision):
+    """Project saved frame selection without expanding it to the whole window."""
+    kind=decision.get('kind')
+    frames=([decision.get('representative') or {}] if kind=='long_frame'
+            else decision.get('candidate_frames') or [])
+    if kind not in ('long_frame','short_frames') and row.get('frame_ids'):
+        return row['frame_ids']
+    identities=[]
+    for frame in frames:
+        identity=frame.get('frame_identity')
+        if identity is None:identity=frame.get('do_frame_vsync_id')
+        if identity not in (None,''):identities.append(identity)
+    return list(dict.fromkeys(identities))
+
+
 def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
@@ -215,9 +230,7 @@ def _window_finding(row):
             explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
             pre_frame_scope=decision.get('pre_frame_scope'),pre_frame_scopes=decision.get('pre_frame_scopes') or [],
             composition_inventory=decision.get('composition_inventory'),
-            interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or list(dict.fromkeys(
-                f.get('frame_identity',f.get('do_frame_vsync_id')) for f in decision.get('candidate_frames') or []
-                if f.get('frame_identity',f.get('do_frame_vsync_id')) is not None)),
+            interval_label=_interval_label(window),frame_ids=_display_frame_ids(row,decision),
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
