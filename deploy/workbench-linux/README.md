@@ -155,7 +155,9 @@ cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；mast
 32 个运行文件均从候选中清理，原安装目录保留。旧 `native/build`、`CMakeFiles` 和
 顶层编译产物不复制到新代次。部署 ZIP 包含发布脚本、全部 Boost 随附文件及运行文档。
 验收使用最终帧卡片，不再读取已删除的 `metrics`／旧比较契约；包含 SYS 二进制对比，
-在真实原生调用边界检查窗口参数并输出 `Acceptance facts: ... native_window_margin_ms=500`。
+在真实原生调用边界按当前默认策略检查窗口参数并输出 `Acceptance facts: ... native_window_margin_ms=200`。
+若提示 `native request did not enable 500ms frame windows`，说明验收脚本仍写死旧值；
+更新配套的 `release_probe_service.py` 后重跑原更新命令，不能将生产窗口改回 500 或跳过验收。
 只有全部验收通过才进入旧服务停机和发布切换。若更新终端仍报 `release_probe_service`
 读取 `metrics`，说明执行的验收脚本仍是旧版本，应核对是否覆盖了 `deploy/workbench-linux`。
 若在 `verify_trace_result` 的 `assert len(rows)==targets` 报错，核对验收脚本是否已按

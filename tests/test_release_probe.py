@@ -7,9 +7,9 @@ from release_probe import probe_owned_tools,tool_request
 from test_workbench_app import service
 
 
-@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('window_ms',[None,200,500])
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
-def test_acceptance_trace_has_native_frame_windows(tmp_path,windowed,format):
+def test_acceptance_trace_has_native_frame_windows(tmp_path,window_ms,format):
     import base64
     import hashlib
     from release_probe import ACCEPTANCE_TRACE
@@ -31,7 +31,7 @@ def test_acceptance_trace_has_native_frame_windows(tmp_path,windowed,format):
         'probe-frame-window','probe-frame-window',native_unit.implementation_identity(),output_profile='report')
     request.update(final_frame_results=True,frame_cards_only=True,
         input_assets=[dict(s,cache_directory=str(tmp_path/(s['source_id']+'-facts'))) for s in sources])
-    if windowed:request['frame_fact_window_ms']=500
+    if window_ms is not None:request['frame_fact_window_ms']=window_ms
     analysis=native_unit.execute(request)['analysis']
     rows=[row for row in analysis['findings'] if row['side']=='target' and row['metric_kind']=='jank']
     assert len(rows)==1
@@ -213,6 +213,9 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert report['status']=='passed'
     assert [row['name'] for row in report['scenarios']]==list(REQUIRED_SCENARIOS)
     assert all(row['status']=='passed' for row in report['scenarios'])
+    window_scenarios=[row for row in report['scenarios'] if (row.get('evidence') or {}).get('native_window_units')]
+    assert window_scenarios
+    assert all(row['evidence']['frame_fact_window_ms']==200 for row in window_scenarios)
     scenarios={row['name']:row for row in report['scenarios']}
     for name,modes in (('agent_low',[]),('agent_medium',['frame']),('agent_high',['frame']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),

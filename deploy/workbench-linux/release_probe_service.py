@@ -314,6 +314,7 @@ class ServiceProbe:
         return self.upload(name+'.zip',archive.getvalue())
 
     def analyze(self,name,datasets,kind='trace',**options):
+        from perfsage.analysis_execution_policy import deterministic_configuration
         from perfsage.workbench import worker
         from perfsage.vnext import tasks
         from perfsage.workbench.artifacts import artifact_response
@@ -324,12 +325,15 @@ class ServiceProbe:
         ack=self.post('/jobs',request)
         from perfsage import native_unit
         observed=[];native_formats=set()
+        window_ms=deterministic_configuration({})['frame_fact_window_ms']
         def observe(execute):
             def call(request,*args,**kwargs):
                 if (request.get('kind')=='trace' and not request.get('planning_mode') and
                     (request['manifest']['config'].get('jank_detection') or {}).get('mode') in
                         ('frame_duration','jank_event_sync')):
-                    assert request.get('frame_fact_window_ms')==500, 'native request did not enable 500ms frame windows'
+                    assert request.get('frame_fact_window_ms')==window_ms, (
+                        'native request frame window mismatch: expected='+str(window_ms)+
+                        'ms actual='+str(request.get('frame_fact_window_ms'))+'ms unit='+str(request.get('unit_identity')))
                     observed.append(request['unit_identity'])
                     native_formats.update(asset['format'] for asset in request['input_assets'])
                 return execute(request,*args,**kwargs)
@@ -340,7 +344,7 @@ class ServiceProbe:
             saved=self.execute(ack['id'])
         if kind=='trace' and options.get('mode','frame_duration') in ('frame_duration','jank_event_sync'):
             assert observed, 'acceptance did not execute a native frame-window unit'
-            print('Acceptance facts: '+name+' native_window_margin_ms=500 units='+str(len(set(observed))),flush=True)
+            print('Acceptance facts: '+name+' native_window_margin_ms='+str(window_ms)+' units='+str(len(set(observed))),flush=True)
         with self.store.db() as db:
             job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(ack['id'],)).fetchone())
             artifact=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(ack['id'],)).fetchone())
@@ -358,7 +362,7 @@ class ServiceProbe:
         from perfsage.vnext.result_store import read_result
         return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
             agent_modes=agent_modes,summary_model_calls=model_calls,
-            native_window_units=len(set(observed)),frame_fact_window_ms=500 if observed else None,
+            native_window_units=len(set(observed)),frame_fact_window_ms=window_ms if observed else None,
             native_formats=sorted(native_formats),
             report=artifact['path'],result=str(payload))
 
