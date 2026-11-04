@@ -55,6 +55,7 @@
 #include <vector>
 
 extern "C" void perfsage_running_source_free(void*);
+extern "C" int perfsage_select_states(const int64_t*,int64_t,int64_t*,int64_t*);
 
 namespace perfsage::unit {
 namespace {
@@ -1954,21 +1955,51 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
             {"observed_work_ns",detail.at("exclusive_running_ns")},
             {"evidence_kind","measured_function_running"}};
     } else {
-        // A sparse function clue is not absence of function evidence. Only
-        // truly uninstrumented work (markers/envelopes excluded by the shared
-        // work-kind encoder) may receive this scheduler-only observation.
+        // Keep sparse work separate from the existing uninstrumented observation.
         bool specific=false,work_calls=false;
         for(const auto& row:value_array(absolute.decisions))
             if(value_text(row.at("status"))=="supported"){specific=true;break;}
         if(!specific&&!excluded[1]&&!excluded[8])for(std::size_t i=0;i<evidence.calls.size/9;++i)
             if(evidence.calls.data[i*9+7]==1){work_calls=true;break;}
-        if(const auto* reason=thread_running_rejection(specific,excluded[1]||excluded[8],work_calls,evidence.running.size>0))
-            return reject(reason);
-        // Unknown frequency is not evidence of insufficient supply; a measured
-        // supply/interrupt primary above already prevents this fallback.
-        const auto thread_name=source.store?source.store->thread_name(scope.tid):nullptr;
-        const auto label=thread_name&&!thread_name->empty()?*thread_name:"线程 "+std::to_string(scope.tid);
-        conclusion=thread_running_observation(label,evidence.states_ns[0]);
+        if(work_calls&&!specific&&!excluded[1]&&!excluded[8]&&evidence.running.size>0) {
+            // Only split an unresolved main-frame observation. All existing
+            // absolute/relative causes and the no-work-call branch retain priority.
+            const auto& published=finding.at("primary_conclusion");
+            const auto* pid=source.store->process_id(scope.tid);
+            if(!pid||*pid!=scope.tid||value_text(published.at("mechanism"))!="unknown"||
+                    value_text(published.at("status"))=="supported"||
+                    value_text(primary.at("mechanism"))!="unknown")
+                return reject("sparse_running_not_unresolved_main_frame");
+            for(const auto& name:value_array(constraint_policy(policy).at("exclude_mechanisms")))
+                if(value_text(name)=="unknown_cpu_execution")return reject("work_mechanism_excluded");
+            std::array<I,5> selected{};I count=0;
+            if(perfsage_select_states(evidence.states_ns.data(),duration,selected.data(),&count))
+                throw std::runtime_error("sparse Running state selection failed");
+            if(count!=1||selected[0]!=0)return reject("running_not_dominant");
+            // The existing measurement excludes wrappers and counts nested
+            // work exclusively. No extra Trace query or call-array copy.
+            if(!evidence.function_loads.data||evidence.function_loads.size%6)
+                return reject("work_measurement_unavailable");
+            for(std::size_t i=0;i<evidence.calls.size/9;++i)
+                if(evidence.calls.data[i*9+7]==1&&evidence.calls.data[i*9+8]!=1)
+                    return reject("work_call_coverage_incomplete");
+            const I running=evidence.states_ns[0];I covered=0;
+            for(std::size_t i=0;i<evidence.function_loads.size;i+=6) {
+                const I amount=evidence.function_loads.data[i+3];
+                if(amount<0||amount>running-covered)return reject("work_coverage_invalid");
+                covered+=amount;
+            }
+            if(covered<=0||covered>=running-covered)return reject("function_coverage_not_sparse");
+            conclusion=sparse_running_observation(running,covered);
+        } else {
+            if(const auto* reason=thread_running_rejection(specific,excluded[1]||excluded[8],work_calls,evidence.running.size>0))
+                return reject(reason);
+            // Unknown frequency is not evidence of insufficient supply; a measured
+            // supply/interrupt primary above already prevents this fallback.
+            const auto thread_name=source.store?source.store->thread_name(scope.tid):nullptr;
+            const auto label=thread_name&&!thread_name->empty()?*thread_name:"线程 "+std::to_string(scope.tid);
+            conclusion=thread_running_observation(label,evidence.states_ns[0]);
+        }
     }
     // Refer to the existing same-finding facts, without another interval/call
     // array in every checkpoint. A reference does not manufacture a call.

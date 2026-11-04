@@ -20,4 +20,14 @@ inline facts::Value thread_running_observation(const std::string& label,std::int
         {"function_detail",facts::Value()},{"observed_work_ns",running_ns},
         {"evidence_kind","observed_thread_running_without_work_calls"}};
 }
+
+// A coverage observation, never a specific cause or a regression duration.
+inline facts::Value sparse_running_observation(std::int64_t running_ns,std::int64_t covered_ns) {
+    return facts::Object{{"mechanism","unknown_cpu_execution"},{"root_cause_id","unknown_cpu_execution"},
+        {"status","supported"},{"title","未知CPU执行耗时(函数覆盖不足)"},{"function",facts::Value()},
+        {"function_detail",facts::Value()},{"observed_work_ns",running_ns},
+        {"covered_running_ns",covered_ns},{"unexplained_running_ns",running_ns-covered_ns},
+        {"coverage_ratio",double(covered_ns)/double(running_ns)},
+        {"evidence_kind","observed_running_with_insufficient_function_coverage"}};
+}
 }

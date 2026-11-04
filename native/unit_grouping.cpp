@@ -67,6 +67,8 @@ std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     if(mechanism=="thread_high_load"&&str(hypothesis,"evidence_kind")=="observed_thread_running_without_work_calls") {
         const auto title=str(hypothesis,"title");return title.empty()?"线程高负载":title;
     }
+    if(mechanism=="unknown_cpu_execution"&&str(hypothesis,"evidence_kind")=="observed_running_with_insufficient_function_coverage")
+        return "未知CPU执行耗时(函数覆盖不足)";
     if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_name(name);return (name.empty()?"线程":name)+"高负载";}
     if(mechanism=="lock_contention") {auto caller=str(field(hypothesis,"wait_detail"),"caller");return (caller.empty()?"线程":caller)+"锁竞争";}
     if(mechanism=="io_blocking") {

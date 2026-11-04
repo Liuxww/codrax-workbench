@@ -55,7 +55,23 @@ def test_thread_only_observation_has_no_function_or_regression_measurement():
     assert local['impact_duration_ns'] is None
 
 
-def test_report_preserves_original_roots_and_overview_statistics():
+def test_sparse_running_coverage_is_projected_without_rejudging_native_authorization():
+    row=finding();row['frame_local_conclusion']['conclusion'].update(
+        root_cause_id='unknown_cpu_execution',function=None,
+        title='未知CPU执行耗时(函数覆盖不足)',observed_work_ns=40_000_000,
+        evidence_kind='observed_running_with_insufficient_function_coverage',
+        covered_running_ns=1_000_000,unexplained_running_ns=39_000_000,coverage_ratio=.025)
+    before=deepcopy(row)
+    local=frame_local_observation(row)
+    assert local['covered_running_ns']==1_000_000
+    assert local['unexplained_running_ns']==39_000_000
+    assert local['coverage_ratio']==.025
+    assert '函数覆盖 2.50%' in local['evidence'] and '未解释 39.00 ms' in local['evidence']
+    assert local['impact_duration_ns'] is None and local['causal_claim'] is False
+    assert row==before
+
+
+def test_report_preserves_original_roots_and_total_frame_count():
     from test_vnext_single_dataset_report import _result
     from perfsage.vnext.legacy_report_adapter import adapt
     data=_result()
@@ -68,7 +84,13 @@ def test_report_preserves_original_roots_and_overview_statistics():
         authorization[key]=target[key]
     target['frame_local_conclusion']=authorization
     report=adapt(data)
-    assert report['overview']==before['overview']
+    # Current overview counts the visible frame-local observation. Raw causal
+    # roots remain unchanged; moving a visible head must conserve the count.
+    for key in ('root_cause_distribution','core_issues'):
+        assert sum(r['affected_frames'] for r in report['overview'][key])==sum(
+            r['affected_frames'] for r in before['overview'][key])
+    assert report['overview']['root_cause_distribution'][0]['root_cause']=='measure高负载'
+    assert report['overview']['root_cause_distribution'][0]['affected_frames']==2
     assert [f['target']['analysis_results'] for f in report['frame']['items']]==[
         f['target']['analysis_results'] for f in before['frame']['items']]
     local=next(f for f in report['frame']['items'] if f['frame_key']==target['observation_id'])['target']['frame_local_observation']

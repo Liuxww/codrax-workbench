@@ -1,5 +1,29 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-04 未知 CPU 执行的帧内分类
+
+复用 `frame_local_conclusion` / `frame_local_absolute`，新增
+`unknown_cpu_execution`，固定标题 `未知CPU执行耗时(函数覆盖不足)`。
+它仅拆分原先未确认的主线程帧，不改变 primary_conclusion、hypotheses、
+validation 或配对差异；status=supported 仅确认执行覆盖观测，causal_claim=false、
+impact_duration_ns=null、regression_impact_ns=null，不表示已确认具体根因或可节省时长。
+
+准入复用已有同源同帧身份、约束、完整调度、unknown=0、函数已查询和耗时门槛；
+相对与绝对结论均未确认具体根因，绝对主状态为 Running。仅进程主线程 tid=pid，
+并且共享状态选择器只选 Running（严格超过窗口 60%）时可进入。
+有实际 work-kind 调用且调用完整，复用 function_loads 的 eligible 独占 Running
+列累计覆盖；排除包装点位，嵌套不重复，不复制调用数组或新增查询。
+覆盖必须大于零，且未覆盖部分严格超过 Running 的一半；等于一半不准入。
+缺测、非法或越界覆盖不准入。用户排除工作、供给、中断或本分类时不借兜底绕过约束。
+已有函数、供给、中断、等待及最终补充解释继续优先；完全无工作点位的线程高负载
+保持原行为。启动、Fence 和依赖线程不新增此分类。
+
+conclusion 追加 covered_running_ns、unexplained_running_ns、coverage_ratio，
+observed_work_ns 仍为实测 Running；Python 仅透传与格式化，不重算准入。
+报告复用现有帧内观测展示与按可见首结论统计路径：符合条件的原待确认帧计入新类，
+其余类别计数及分母不变；目标和基线使用同一分类规则，影响时长保持未知。
+匹配帧的差异面板继续使用原差异结论。历史结果不补造授权或覆盖数据，须重算生效。
+
 ## 2026-11-04 单版本操作与版本丢帧总结
 
 `operation_agent_summary.select(overview, has_baseline=False)` 按 target_count>0 降序、

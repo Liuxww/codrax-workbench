@@ -385,6 +385,8 @@ class NativeFrameLocalConclusion <<C++>> {
   +explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0
   +specific function first; uninstrumented Running only -> thread work; no synthetic call
   +shared thread_running_rejection / thread_running_observation with complete no-work-call blocker Running; specific causes and exclusions first
+  +unresolved main frame only: shared Running-only selection; eligible exclusive function coverage in (0,50%); unknown_cpu_execution; no new query
+  +covered/unexplained Running and coverage_ratio; display-count split only; no regression impact; final specific explanations revoke authorization
   +causal_claim=false; relative hypotheses / primary / statistics unchanged
 }
 class NativeFrameSupplementary <<C++>> {
