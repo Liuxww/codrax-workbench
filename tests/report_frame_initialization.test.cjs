@@ -49,6 +49,20 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(nodes.get('frameResultCount').textContent,1);
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,1);
   assert.match(nodes.get('frameList').innerHTML,/40/);
+  const matchFilter=nodes.get('frFilterMatchStatus');
+  const originalMatch=item.baseline_match;
+  for(const [match,expected] of [
+    [{matched:true},1],[{matched:false,reference_only:true},1],
+    [{matched:false},0],[{not_applicable:true},0]
+  ]){
+    item.baseline_match=match;
+    matchFilter.value='matched';matchFilter.listeners.change();
+    assert.equal(nodes.get('frameResultCount').textContent,expected,'matched filter includes operation references');
+    matchFilter.value='unmatched';matchFilter.listeners.change();
+    assert.equal(nodes.get('frameResultCount').textContent,!match.matched&&!match.reference_only&&!match.not_applicable?1:0);
+  }
+  item.baseline_match=originalMatch;
+  matchFilter.value='';matchFilter.listeners.change();
   const search=(id,value)=>{const node=nodes.get(id);node.value=value;node.listeners.input({type:'input'});};
   for(const query of ['1234','doFrame 1234','DOFRAME 1234']){
     search('frSearch',query);

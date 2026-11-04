@@ -613,8 +613,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
       if(frr.value&&causeClusterKey(getFrameFirstConclusion(i))!==causeClusterKey(frr.value))return false;
-      if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
-      if(frm?.value==="reference"&&!i.baseline_match?.reference_only)return false;
+      if(frm?.value==="matched"&&!(i.baseline_match?.matched||i.baseline_match?.reference_only))return false;
       if(frm?.value==="unmatched"&&(i.baseline_match?.matched||i.baseline_match?.reference_only||i.baseline_match?.not_applicable))return false;
       if(frb?.value){
         if(!(i.baseline_match?.matched||i.baseline_match?.reference_only) || !i.baseline) return false;

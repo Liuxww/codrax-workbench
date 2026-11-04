@@ -32,6 +32,25 @@ def payload(html):
     return json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
 
 
+@pytest.mark.parametrize('target,matched,reference,expected,ratio',[
+    (3,1,1,2,'66.7%'),(3,1,None,1,'33.3%'),(0,0,0,0,'0.0%')])
+def test_frame_page_merges_operation_references(target,matched,reference,expected,ratio):
+    source=data()
+    overview=source['frame']['overview']
+    overview.update(target_frame_count=target,matched_frame_count=matched)
+    if reference is not None:overview['reference_frame_count']=reference
+    html=ReportRenderer().render(source)
+    page=html.split('<section id="page-frame"',1)[1].split('id="frameList"',1)[0]
+    metric=page.split('成功匹配基线</div>',1)[1].split('</article>',1)[0]
+    assert f'<div class="metric-value">{expected}</div>' in metric
+    assert ratio in metric
+    assert '含同操作参考' in metric
+    assert '<div class="metric-label">同操作参考</div>' not in page
+    assert '<option value="reference">' not in page
+    # Rendering combines display counts without changing saved matching facts.
+    assert payload(html)['frame']['overview']==overview
+
+
 @pytest.mark.parametrize('available',[False,True])
 def test_saved_cards_publish_independent_baseline_inventory(tmp_path,available):
     source=data()
