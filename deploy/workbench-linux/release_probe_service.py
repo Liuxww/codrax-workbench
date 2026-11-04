@@ -205,6 +205,17 @@ def version_provider(raw):
                 calls.append(dict(action='summary_model',records=len(facts['records'])))
                 answer=dict(summary='SYNTHETIC_DIRECT_SUMMARY saved evidence comparison.',
                     highlights=['SYNTHETIC_DIRECT_SUMMARY'],issues=[],other_issues='',limitations='')
+                if facts['header'].get('operation'):
+                    # Operation summaries replace model summary/highlights with
+                    # saved statistics. Verify model prose through a real issue,
+                    # bound to the supplied target frame and root cause instead.
+                    frame=next(row for row in facts['records'] if row.get('side')=='target'
+                               and row.get('conclusions') and row.get('observation_id'))
+                    root=frame['conclusions'][0]
+                    answer['issues']=[dict(priority='P1',title='Synthetic saved issue',
+                        detail='SYNTHETIC_DIRECT_SUMMARY saved evidence comparison.',
+                        recommendation='Synthetic protocol check only; no optimization claim.',
+                        evidence_refs=[frame['observation_id']],root_cause_refs=[root['root_cause_ref']])]
                 chunk=dict(choices=[dict(delta=dict(content=json.dumps(answer)),finish_reason='stop')])
                 data=('data: '+json.dumps(chunk)+'\n\ndata: [DONE]\n\n').encode()
                 self.send_response(200);self.send_header('Content-Type','text/event-stream')
@@ -337,7 +348,9 @@ class ServiceProbe:
         assert response.status_code==200 and b'<html' in response.body.lower()
         agent_modes=[row['mode'] for row in read_agent_calls(self.agent_calls)[before:]]
         model_calls=sum(row.get('action')=='summary_model' for row in self.summary_calls)-model_before
-        if model_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body
+        if model_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
+            step='summary_model_report_publication',scenario=name,job_id=ack['id'],
+            model_calls=model_calls,report=artifact['path'])
         for mode in ('startup','summary','operation'):
             if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in response.body
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])

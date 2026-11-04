@@ -153,6 +153,33 @@ def test_synthetic_loopback_probe_ignores_shell_proxy_and_restores_environment(m
     assert dict(os.environ)==before
 
 
+@pytest.mark.parametrize('has_baseline',[False,True])
+def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_path,has_baseline):
+    from release_probe import ACCEPTANCE_TRACE
+    from release_probe_service import version_provider
+    from test_operation_agent_summary import setup
+    from perfsage.vnext import operation_agent_summary as ops
+    from perfsage.vnext.operation_count_projection import operation_comparison
+    context,result=setup(tmp_path,[2])
+    result['report_layout']=dict(has_baseline=has_baseline)
+    if not has_baseline:
+        result['findings'].rows=[row for row in result['findings'].rows if row['side']=='target']
+        result['overview']['version_comparison']['baseline_frame_count']=0
+        result['overview']['operation_comparison']=operation_comparison(result['findings'].rows,3,0)
+    with version_provider(ACCEPTANCE_TRACE) as (provider,calls):
+        context.summary_model=dict(enabled=True,endpoints=[dict(id='console',
+            url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions',model='synthetic-summary')])
+        output=ops.add_summaries(context,result)
+    analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
+    assert analysis['status']=='succeeded'
+    assert len(analysis['issues'])==1
+    assert 'SYNTHETIC_DIRECT_SUMMARY' in analysis['issues'][0]['detail']
+    summary=output['overview']['agent_version_summary']
+    assert summary['transport']=='operation_results'
+    assert 'SYNTHETIC_DIRECT_SUMMARY' in summary['html']
+    assert sum(row.get('action')=='summary_model' for row in calls)==1
+
+
 def test_probe_imports_current_workbench_before_release_verification(tmp_path,monkeypatch):
     import release_runtime
     from release_probe import probe
@@ -192,9 +219,9 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
                        ('fence_window',[]),('version_target',[]),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
-    # Both synthetic version cases have no selected positive-delta operations.
-    for name in ('version_target','version_comparison'):
-        assert scenarios[name]['evidence']['summary_model_calls']==0
+    # Single-version TOP5 uses target counts; paired equal counts select none.
+    assert scenarios['version_target']['evidence']['summary_model_calls']>0
+    assert scenarios['version_comparison']['evidence']['summary_model_calls']==0
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store
