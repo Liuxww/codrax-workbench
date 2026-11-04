@@ -2833,6 +2833,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         auto joint=query_joint_frame_evidence(source,scope,*measured,query,control,effective_profile);
         const auto display_evidence=measured;
         if(joint.ready)measured=joint.main_evidence;
+        // Responsibility accounting removes delegated postAndWait time, but
+        // cannot erase the observed wait used to discover its causal chain.
+        const auto& wait_evidence=*display_evidence;
+        const auto wait_exact=exact_ranges(wait_evidence,scope);
         std::vector<I> calls=copy_column(measured->calls);
         std::vector<I> call_states=copy_column(measured->call_states);
         std::vector<std::string> names=copy_column(measured->names);
@@ -3164,7 +3168,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::array<I,24> plans{};std::array<I,2> wait_plan{};PerfsageFrameOutput frame_output{};
         frame_output.plans=plans.data();frame_output.wait_plan=wait_plan.data();
         ProjectedFrame projected,absolute_projection;
-        if(measured->states_ns[2]>0&&!node.guard&&!query_budget.complete)
+        if(wait_evidence.states_ns[2]>0&&!node.guard&&!query_budget.complete)
             diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                 {"status","insufficient"},{"reason","resolved_dependency_query_budget_unavailable"},
                 {"required_fields",Array{"max_investigation_nodes","max_wakeup_depth",
@@ -3172,7 +3176,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const auto scope_profile=effective_profile.empty()?
             value_text(measured->metadata.at("profile")):effective_profile;
         const bool dependency_profile=scope_profile=="all"||scope_profile=="deep"||scope_profile=="sleep";
-        if(measured->states_ns[2]>0&&!node.guard&&query_budget.complete&&dependency_profile) {
+        if(wait_evidence.states_ns[2]>0&&!node.guard&&query_budget.complete&&dependency_profile) {
             struct ChildRuntime {
                 ScopeDescriptor scope;
                 std::shared_ptr<const ScopeEvidence> evidence;
@@ -3207,8 +3211,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             root.node=node;root.output=frame_output;root.lifetime=packet;
             root.facts.evidence_available=!node.guard;
             root.facts.thread_id=scope.tid;root.facts.start_ns=scope.start_ns;root.facts.end_ns=scope.end_ns;
-            root.facts.states_ns=measured->states_ns;root.facts.frame_states_ns=measured->states_ns;
-            root.facts.unknown_ns=measured->unknown_ns;
+            root.facts.states_ns=wait_evidence.states_ns;root.facts.frame_states_ns=measured->states_ns;
+            root.facts.unknown_ns=wait_evidence.unknown_ns;
             root.bind_blocker=[packet](const perfsage::analysis::DependencyNodeFacts& facts,
                     const PerfsageFrameAux* blocker) {
                 packet->blocker_states=facts.frame_states_ns;
@@ -3418,16 +3422,16 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             dependency_budget.max_depth=max_depth;dependency_budget.max_nodes=max_nodes;
             dependency_budget.minimum_sleep_ns=query_budget.minimum_sleep_ns;
             dependency_budget.graph_depth=max_depth;dependency_budget.graph_nodes=max_nodes;
-            std::vector<I> dependency_scopes;dependency_scopes.reserve(exact.size()*2);
-            for(const auto& span:exact)dependency_scopes.insert(dependency_scopes.end(),{span.first,span.second});
+            std::vector<I> dependency_scopes;dependency_scopes.reserve(wait_exact.size()*2);
+            for(const auto& span:wait_exact)dependency_scopes.insert(dependency_scopes.end(),{span.first,span.second});
             perfsage::analysis::DependencyRequest dependency_request;
             dependency_request.conclusion_minimum_ns=difference_witness?1:startup_objective?perfsage::unit::startup_impact_minimum_ns:-1;
             dependency_request.thread_id=scope.tid;dependency_request.start_ns=scope.start_ns;
             dependency_request.end_ns=scope.end_ns;dependency_request.scopes=dependency_scopes.data();
-            dependency_request.scope_count=exact.size();
+            dependency_request.scope_count=wait_exact.size();
             dependency_request.cancelled=const_cast<std::uint32_t*>(control.cancelled);
             Array query_scope_rows;query_scope_rows.reserve(exact.size());
-            for(const auto& span:exact)query_scope_rows.emplace_back(Object{{"thread_id",scope.tid},
+            for(const auto& span:wait_exact)query_scope_rows.emplace_back(Object{{"thread_id",scope.tid},
                 {"start_ns",span.first},{"end_ns",span.second}});
             auto observation_id=value_text(scope.observation.at("observation_id"));
             if(observation_id.empty())observation_id=value_text(scope.observation.at("id"));
@@ -3550,7 +3554,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             if(!difference_witness)absolute_projection=project_absolute_frame(scope,*measured,*packet,node,
                 measured->metadata,analysis_policy);
             projected.finding["validation_hypotheses"]=absolute_projection.decisions;
-            if(root_thread_allowed&&measured->states_ns[2]>0&&!query_budget.complete) {
+            if(root_thread_allowed&&wait_evidence.states_ns[2]>0&&!query_budget.complete) {
                 projected.finding["dependency_diagnostic"]="resolved_dependency_query_budget_unavailable";
                 const auto dependency_mechanism=[](const Value& row) {
                     const auto identity=value_text(row.at("mechanism"));
