@@ -19,10 +19,10 @@ def _try_lock(stream):
 
 
 @contextmanager
-def endpoint_slot(endpoint,capacity=2,cancel_check=None):
-    root=os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
+def endpoint_slot(endpoint,capacity=2,cancel_check=None,*,directory=None,blocking=True):
+    root=directory or os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
     if not root:
-        yield
+        yield None if blocking else True
         return
     directory=Path(root);directory.mkdir(parents=True,exist_ok=True)
     identity=endpoint.get('capacity_key')
@@ -39,8 +39,12 @@ def endpoint_slot(endpoint,capacity=2,cancel_check=None):
                 if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
                 if _try_lock(stream):held=stream;break
                 stream.close()
-            if held is None:time.sleep(.1)
-        yield
+            if held is None:
+                if not blocking:
+                    yield False
+                    return
+                time.sleep(.1)
+        yield None if blocking else True
     finally:
         if held is not None:
             if os.name=='nt':

@@ -16,6 +16,7 @@ class AnalysisApplication <<service>> {
   +TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish
   +run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative
   +job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel
+  +window_tasks resume compatibility: exact reviewed Python SHA256 alias groups preserve legacy revision family; unreviewed source, native implementation and capability changes invalidate checkpoints; prior analysis_engine_changed resumes require proof bound to the exact frozen engine_run_id
   +failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success
   +Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart
   +release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback
@@ -52,6 +53,7 @@ class InputManifest <<value>> {
   +sources: SourceRefs
   +case_metadata: CaseMetadataRef
   +invalid_summary: InvalidSummary
+  +trace_selection?: frozen exact filename whitelist digest, matched/missing/skipped summary; auxiliary inventory unchanged
   +complete: bool
 }
 class MetadataPreparation <<service>> {
@@ -62,7 +64,9 @@ class MetadataPreparation <<service>> {
   +collect_operations(manifest): CaseMetadataRef
   +attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries
   +operation_coverage(manifest): DirectoryPreparationStatus
-  +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?): ordered leaf observations; shared directory hitrace/.sys plus existing auxiliaries
+  +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; optional exact Trace whitelist before leaf stat, preserve auxiliaries
+  +trace_selection.parse/validate: optional XLSX -> cross-platform leaf filenames, stable dedup; separate dataset/prepare per submission
+  +comparison cases: union per dataset_roles side, intersect target/baseline unions; common_cases shared by HTTP admission/worker; each dataset contributes selected cases it owns; empty intersection rejected
 }
 class InputProgress <<service>> {
   +report(stage, finished, total, current_file, force, found_counts?, diagnostics?): void
@@ -132,13 +136,13 @@ class ConsoleActionExecutor <<module>> {
   +UI: conversation selectedJob separate from visible detailJob; scoped late reads; explicit-only task overlay; polling never opens it
 }
 class UploadSink <<service>> {
-  +serialize_stream_writes: bool (quota admission policy)
-  +write(bytes): project byte gate / read quota / file / hash
   +check_external(expected_size): read-only owned part monitor
-  +finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence
-  +abort(): remove owned unpublished part
-  +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
   +reopen_reserved(server receipt): resume owned HTTP part without reallocating quota
+  +write(bytes): known size has zero block SQL; unknown size obtains 8 MiB slabs before writing, exact remaining bytes when headroom is smaller
+  +reserve(expected bytes): durable SQLite quota promise; known-size streaming never opens a writer
+  +finish(context?, cancelled?): dataset gate -> SQL -> consume byte promise + asset / completion; scalar fresh fences; no project quota lock or population scan
+  +prepare_external / bind_external / external_finished: register existing tool PID/group; uncertain handoff retains quota
+  +abort(): close writer, remove unpublished bytes, then zero-wait refund; busy SQL retains charge + cancellation marker
 }
 class JobProgressSnapshot <<module>> {
   +read_progress(root, job_id, attempt): current telemetry
@@ -195,6 +199,30 @@ class AgentProcessBoundary <<module>> {
   +observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup
   +validate tool_call running-to-terminal transitions; attach actual bounded invocation records to final response
 }
+class CodraxInquiry <<module>> {
+  +explicit foreground investigation of one completed task; no worker/report-production changes or new task artifacts
+  +ReportQuerySession saved scope + trace_grants identity/permission; original full Trace, frame, tid, selection framework, original-clock half-open ns window
+  +existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite
+  +task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership
+  +per-turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context
+  +owned existing temporary-file display + Trace fact provenance before unchanged shared disclosure checks
+  +unverified producer: explicit CLI attachment flavor generic_ftrace + query platform generic; selection framework does not establish scheduler semantics
+}
+class ReportQuerySession <<python>> {
+  +authorized per-turn sealed report query; existing read budget, cancellation and artifact identity
+  +legacy attribution: bounded overview prefix cached only this turn; no reindex, Trace read or saved-statistics change
+}
+class ReportExcerptProjection <<module>> {
+  +overview_excerpts(script, explain_ratios=False): saved representative and position values; labels are projections
+  +explicit per-turn Decimal arithmetic on saved counts; missing denominator unknown; default publication omits arithmetic
+}
+class CodraxDispatch <<module>> {
+  +app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user
+  +compatible configured endpoints: nonblocking shared OS slot probes, endpoint rotation, same capacity_key shares existing quota
+  +queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption
+  +per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint
+  +two existing preparation readers only; queued preparations consume no executor thread or Trace bytes
+}
 class LangChainRuntime <<module>> {
   +reply(config, model, message, history, mode, authorized_handlers): async events
   +needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; report explanations/negative MCP instructions stay local, history never enables external tools
@@ -220,7 +248,8 @@ class LangChainRuntime <<module>> {
   +frame deepening uses AgentEvidenceGate: original first cause unless named cause selected; insufficient bindings stop before MCP; structured answers rendered server-side
 }
 class AgentQueryTools <<module>> {
-  +resources(store, authorize, selection, message): bounded existing metadata
+  +resources(store, authorize, selection, message, report_only=False): bounded existing metadata; ordinary report reads task handles only, no unrelated dataset/profile/root inventory; deduplicate authorization by project/capability within each call
+  +ordinary report gateway reuses turn-local identity metadata for read_report; report access and sealed artifact identity rechecked on every read; deep investigation keeps full context
   +deep resource context adds authorized_trace_sources from current verified grants only; reauthorize raw_trace.read, omit fingerprints; ordinary inquiry exposes no source paths
   +read_report(store, authorize, job, question): published artifact identity and hash
   +up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse
@@ -273,12 +302,23 @@ class AgentEvidenceGate <<module>> {
   +SQLite recursive CTE: selected synchronous subtree IDs and parent IDs only; 32 roots/48 events; missing/ambiguous/partial explicit
   +Pydantic status/event_ids/notes; no model prose, numbers or new root; validate source/window/ancestry then server renders original cause and tool times
   +per-turn converted database identity; no other metric or cross-thread expansion; one existing-budget correction; raw JSON never published
+  +verified_summary: explicit model-rejection notice and at most six validated event facts after correction exhaustion; no unvalidated model prose or extra calls
 }
 class ChatIntentRouter <<module>> {
   +route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry
   +reuse existing source operations, report/statistics and console intents; filenames are handles, no classification LLM or task execution
   +explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in
   +gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation
+}
+class InputCapacityLedger <<module>> {
+  +input_capacity: SQLite quota projection (service schema 8); not a new service or scheduler
+  +initialize(db, root): one-time census / indexed per-asset path refs / physical bytes / durable reservations / scalar input availability
+  +reserve(db, project, part, destination, amount, limit): atomic admission under existing BEGIN IMMEDIATE
+  +consume(db, part, minimum): reservation -> asset in the existing publication transaction; no project file lock or full scan
+  +release(db, path): confirmed byte removal only; dataset tombstones retain pending bytes
+  +recover_stopped_writers(store): existing PID identity + external process-group evidence; HTTP and uncertain external handoff remain charged
+  +request_cleanup / refund_removed_part: zero-wait SQL; cancellation marker replay after writer contention; external owner evidence takes priority
+  +restore_legacy(db): offline promise export and schema 8 -> 7; no live downgrade
 }
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
@@ -312,6 +352,10 @@ UploadSessions ..> UploadSink : reserved byte admission and atomic publication
 AnalysisApplication ..> UploadSessions : parallel HTTP chunk intake; no analysis decisions
 ConsoleChatGateway ..> ConsoleIntentRouter : task mode only
 ConsoleChatGateway ..> AgentProcessBoundary : owned bounded dialogue process
+ConsoleChatGateway ..> CodraxInquiry : saved-task foreground CLI investigation; independent assistant and codrax configurations
+CodraxInquiry ..> ReportQuerySession : saved scope and bounded report facts
+ReportQuerySession ..> ReportExcerptProjection : saved overview with explicit inquiry-only arithmetic
+CodraxInquiry ..> AgentQueryTools : existing report scope and authorized original Trace; no new production artifacts
 AgentProcessBoundary ..> LangChainRuntime : spawn; bounded events and authorized tool RPC
 ConsoleChatGateway ..> AgentQueryTools : authorized read handlers
 LangChainRuntime ..> AgentMCPTransport : bounded HTTP or owned stdio tools
@@ -322,4 +366,7 @@ AgentMCPTransport ..> AgentDiagnostics : preserved body and teardown causes
 UploadSessions ..> UploadSessionStorage : schema 6 scoped SQL index; compact terminal receipts; offline rollback
 LangChainRuntime ..> AgentEvidenceGate : validate cause-bound evidence and render
 ConsoleChatGateway ..> ChatIntentRouter : automatic current-request routing
+UploadSink ..> InputCapacityLedger : transactional byte reservations and quota projection
+ConsoleChatGateway *-- CodraxDispatch : one foreground allocator per HTTP app
+CodraxInquiry ..> CodraxDispatch : authenticated user fairness and any available shared slot
 @enduml

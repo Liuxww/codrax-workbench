@@ -46,6 +46,23 @@ const answer=(id)=>({plan:{action:'chat',reply:'RV CreateView高负载23.34ms',r
  const restored={};context.item=restored;context.data={};context.transcript=[];
  context.value={title:'old',history:[],attachments:[],draft:'',selected_job_id:null,messages:[{report_job_id:other},{report_job_id:job}]};
  vm.runInContext(assign,context);assert.equal(restored.selectedJob,job);
+ // codrax follows the same history and late-response isolation contract.
+ const traceReply='Trace 补充调查：worker-123 [000]，Running 7ms。';
+ const direct={provider:'codrax',reply:traceReply,report_job_id:other,
+   inquiry_context:{job_ids:[other],question:'已核验的帧范围',references:[]}};
+ state.assistantConversation='two';state.selectedJob=other;
+ answers.push(direct);await context.sendAssistant('为什么供给不足');
+ assert.equal(c2.history.at(-1).content,traceReply);
+ assert.equal(c2.inquiryContext.question,'已核验的帧范围');
+ let finishTrace;answers.push(new Promise(r=>finishTrace=r));
+ const lateTrace=context.sendAssistant('继续解释');await new Promise(setImmediate);
+ state.assistantConversation='one';state.selectedJob=job;finishTrace(direct);await lateTrace;
+ assert.equal(state.selectedJob,job);assert.equal(c2.pendingResult.reply,traceReply);
+ const snapshotStart=source.indexOf('function conversationSnapshot(');
+ vm.runInContext(source.slice(snapshotStart,source.indexOf('function scheduleConversationSave(',snapshotStart)),context);
+ const snapshot=context.conversationSnapshot(c2);
+ assert.equal(snapshot.messages.at(-1).content,traceReply);
+ assert.equal(snapshot.inquiry_context.question,'已核验的帧范围');
  assert(!errors.some(text=>/TypeError|Error|没有/.test(text)),errors.join('\n'));
- console.log('PASS: three-turn report anchor, isolated conversations, delayed response, legacy snapshot restore');
+ console.log('PASS: report anchors, isolated conversations, delayed codrax reply and saved scope, legacy snapshot restore');
 })().catch(error=>{console.error(error);process.exitCode=1;});

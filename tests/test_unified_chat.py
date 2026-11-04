@@ -36,6 +36,41 @@ def test_investigation_unavailable_never_becomes_task_submission():
     assert route('继续',[],None,['old-upload'],{},inquiry_available=True)=='platform'
 
 
+@pytest.mark.parametrize('negative', ['不重跑分析或创建任务', '无需重新分析或提交任务',
+    '不再重跑，也不创建任务', '无须新建或重跑任务', '不必重新分析'])
+def test_report_question_with_negated_actions_is_read_only(negative):
+    from perfsage.workbench.assistant_intents import explicit_request
+    message = '只根据已有报告回答任务job-' + 'd' * 32 + '的线程号和时间窗，' + negative + '。'
+    assert not explicit_request(message)
+    assert route(message, [], None, [], {}, inquiry_available=True) == 'inquiry'
+
+
+@pytest.mark.parametrize('message', ['重跑这个任务', '新建分析任务', '不要再跑这个任务', '别再跑了'])
+def test_explicit_controls_keep_original_intent_admission(message):
+    from perfsage.workbench.assistant_intents import explicit_request
+    assert explicit_request(message)
+
+
+def test_negated_report_request_never_reaches_mutating_planner(service, monkeypatch):
+    from test_report_followups import publish
+    app, browser, headers, project = client(service)
+    job, _ = publish(app.state.store, project, 'd', '<p>保存的窗口与线程说明。</p>')
+    seen = []
+    async def reply(config, model, message, history, mode, handlers, check, **kwargs):
+        seen.append(mode)
+        yield dict(type='result', result=dict(provider='langchain', reply='本轮仅查询已有报告，未执行任务操作。'))
+    monkeypatch.setattr('perfsage.workbench.agent_chat.reply', reply)
+    monkeypatch.setattr('perfsage.workbench.assistant.plan', lambda *a, **k: pytest.fail('read-only question reached task planner'))
+    with app.state.store.db() as db:
+        before = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+    response = browser.post('/api/workbench/v1/chat?stream=false', headers=headers,
+        json=dict(message='只根据已有报告回答：任务 ' + job + ' 的线程号与时间窗是什么？不重跑分析或创建任务。'))
+    assert response.status_code == 200, response.text
+    assert seen == ['inquiry']
+    with app.state.store.db() as db:
+        assert before == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+
+
 @pytest.mark.parametrize('stream',[False,True])
 @pytest.mark.parametrize('selected',[False,True])
 def test_identity_in_unified_chat_is_one_final_answer_without_model_or_mcp(service,monkeypatch,stream,selected):

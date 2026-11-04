@@ -37,6 +37,26 @@ class ReportQuerySession:
         self.cancelled.set()
         with self.lock:self.db.close()
 
+    def _overview_prefix(self,path):
+        """Recover saved location labels from a bounded prefix, not frame graphs."""
+        from .report_answers import overview_excerpts
+        budget=min(self.MAX_INDEX_BYTES,MAX_REPORT_BYTES-self.bytes_read)
+        data=bytearray();threshold=65536
+        with path.open('rb') as stream:
+            while len(data)<budget:
+                self._check()
+                chunk=stream.read(min(65536,budget-len(data)))
+                self.bytes_read+=len(chunk)
+                data.extend(chunk)
+                if chunk and len(data)<threshold and len(data)<budget:continue
+                text=data.decode('utf-8','replace')
+                match=re.search(r'\bconst\s+REPORT_DATA\s*=',text)
+                rows=overview_excerpts(text[match.start():],explain_ratios=True) if match else []
+                if rows:return [row for row in rows if row.startswith('概览核心问题：')]
+                if not chunk:break
+                threshold*=2
+        return []
+
     def _check(self):
         if self.cancelled.is_set():raise WorkbenchError('cancelled',409)
 
@@ -74,7 +94,22 @@ class ReportQuerySession:
             query=report_followup_query(question,[dict(role='user',content=self.question)])
         indexed=query_published(self.store,dict(job),artifact,query,excerpt_id,filters,self.cancelled.is_set)
         if indexed is not None:
-            self.reports[job_id]=dict(identity=identity,truncated=indexed.get('truncated',False))
+            state=self.reports.setdefault(job_id,dict(identity=identity))
+            state['truncated']=indexed.get('truncated',False)
+            cores=[row for row in indexed.get('excerpts',[]) if row['text'].startswith('概览核心问题：')]
+            for row in cores:
+                row['text']=row['text'].replace('；应用：','；主要应用：',1)
+            missing=[row for row in cores if '已保存位置分布' not in row['text'] and '完整应用归属未提供' not in row['text']]
+            if missing and not filters and re.search(r'应用|归属|属于|都是|分别|其中',query):
+                if 'overview' not in state:
+                    state['overview']=self._overview_prefix(path)
+                    current=path.stat()
+                    if (current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns):
+                        raise WorkbenchError('artifact_changed',409)
+                for row in missing:
+                    key=row['text'].split('；',1)[0]
+                    replacement=next((text for text in state['overview'] if text.split('；',1)[0]==key),None)
+                    row['text']=replacement or row['text']+'；完整应用归属尚未取得，不能根据主要应用推断全部归属'
             return indexed
         if filters:
             return dict(status='index_required',job_id=job_id,excerpts=[],message='旧报告尚无结构化查询索引，请离线补建；未扫描或重新分析Trace。')

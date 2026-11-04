@@ -5,6 +5,31 @@ from perfsage.workbench.assistant import plan
 from perfsage.workbench.contracts import WorkbenchError
 
 
+def test_overview_preserves_saved_locations_without_attributing_group_to_main_app():
+    import json
+    from perfsage.workbench.report_answers import overview_excerpts
+    row=dict(root_cause='布局',main_app_name='photos',affected_frames=4,total_frame_ratio=57.1,
+             main_atom_operations=[dict(app_name='photos',affected_frames=3),dict(app_name='amap',affected_frames=1)])
+    text='\n'.join(overview_excerpts('const REPORT_DATA = '+json.dumps(dict(overview=dict(core_issues=[row])))))
+    assert '主要应用：photos' in text and '非报告原文' in text
+    assert '影响帧数：4' in text and '57.1' in text
+    assert '应用=photos，影响帧数=3' in text and '应用=amap，影响帧数=1' in text
+
+
+def test_inquiry_arithmetic_is_optional_and_does_not_replace_saved_statistics():
+    import json
+    from perfsage.workbench.report_answers import overview_excerpts
+    script='const REPORT_DATA = '+json.dumps(dict(overview=dict(version_comparison=dict(target_frame_count=7),core_issues=[dict(
+        root_cause='布局',main_app_name='photos',affected_frames=4,total_frame_ratio=57.1,
+        main_atom_operations=[dict(app_name='amap',affected_frames=1)])])))
+    original='\n'.join(overview_excerpts(script));explained='\n'.join(overview_excerpts(script,explain_ratios=True))
+    assert '本轮算术换算' not in original
+    assert '1帧 ÷ 4帧(本根因)≈25.0%' in explained and '1帧 ÷ 7帧(全任务)≈14.3%' in explained
+    assert '影响帧数：4' in explained and '占比（%）：57.1' in explained
+    missing=script.replace('"target_frame_count": 7','"target_frame_count": null')
+    assert '(全任务)' not in '\n'.join(overview_excerpts(missing,explain_ratios=True))
+
+
 @pytest.mark.parametrize('question',['18f710f5 任务的核心性能问题是什么','这个任务的主要问题是什么','总结这个任务的核心问题'])
 def test_performance_questions_resolve_task_and_retrieve_report(question):
     from perfsage.workbench.assistant_actions import resolve_job

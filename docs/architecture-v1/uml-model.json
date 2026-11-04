@@ -2102,6 +2102,35 @@
         "indexed cause_scope: saved event roots and incomplete flag; query binds roots, cause/source/observation identity as server-owned evidence scope"
       ]
     },
+    "ReportQuerySession": {
+      "kind": "python",
+      "implementation": "workbench/report_query_session.py",
+      "members": [
+        "authorized per-turn sealed report query; existing read budget, cancellation and artifact identity",
+        "legacy attribution: bounded overview prefix cached only this turn; no reindex, Trace read or saved-statistics change"
+      ]
+    },
+    "ReportExcerptProjection": {
+      "kind": "module",
+      "implementation": "workbench/report_answers.py",
+      "members": [
+        "overview_excerpts(script, explain_ratios=False): saved representative and position values; labels are projections",
+        "explicit per-turn Decimal arithmetic on saved counts; missing denominator unknown; default publication omits arithmetic"
+      ]
+    },
+    "CodraxInquiry": {
+      "kind": "module",
+      "implementation": "workbench/codrax_inquiry.py",
+      "members": [
+        "explicit foreground investigation of one completed task; no worker/report-production changes or new task artifacts",
+        "ReportQuerySession saved scope + trace_grants identity/permission; original full Trace, frame, tid, selection framework, original-clock half-open ns window",
+        "existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite",
+        "task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership",
+        "per-turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context",
+        "owned existing temporary-file display + Trace fact provenance before unchanged shared disclosure checks",
+        "unverified producer: explicit CLI attachment flavor generic_ftrace + query platform generic; selection framework does not establish scheduler semantics"
+      ]
+    },
     "AgentDiagnostics": {
       "kind": "module",
       "implementation": "workbench/agent_diagnostics.py",
@@ -2383,6 +2412,17 @@
         "startup-agent-report/1: agent HTML/Markdown; no local root reduce"
       ],
       "implementation": "src/perfsage/vnext/startup_agent.py"
+    },
+    "CodraxDispatch": {
+      "kind": "module",
+      "implementation": "workbench/codrax_dispatch.py",
+      "members": [
+        "app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user",
+        "compatible configured endpoints: nonblocking shared OS slot probes, endpoint rotation, same capacity_key shares existing quota",
+        "queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption",
+        "per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint",
+        "two existing preparation readers only; queued preparations consume no executor thread or Trace bytes"
+      ]
     }
   },
   "views": [
@@ -2516,6 +2556,10 @@
         "UploadSessions",
         "ConsoleChatGateway",
         "AgentProcessBoundary",
+        "CodraxInquiry",
+        "ReportQuerySession",
+        "ReportExcerptProjection",
+        "CodraxDispatch",
         "LangChainRuntime",
         "AgentQueryTools",
         "AgentMCPTransport",
@@ -2720,6 +2764,30 @@
           "owned bounded dialogue process"
         ],
         [
+          "ConsoleChatGateway",
+          "CodraxInquiry",
+          "dependency",
+          "saved-task foreground CLI investigation; independent assistant and codrax configurations"
+        ],
+        [
+          "CodraxInquiry",
+          "ReportQuerySession",
+          "dependency",
+          "saved scope and bounded report facts"
+        ],
+        [
+          "ReportQuerySession",
+          "ReportExcerptProjection",
+          "dependency",
+          "saved overview with explicit inquiry-only arithmetic"
+        ],
+        [
+          "CodraxInquiry",
+          "AgentQueryTools",
+          "dependency",
+          "existing report scope and authorized original Trace; no new production artifacts"
+        ],
+        [
           "AgentProcessBoundary",
           "LangChainRuntime",
           "dependency",
@@ -2784,6 +2852,18 @@
           "InputCapacityLedger",
           "dependency",
           "transactional byte reservations and quota projection"
+        ],
+        [
+          "ConsoleChatGateway",
+          "CodraxDispatch",
+          "composition",
+          "one foreground allocator per HTTP app"
+        ],
+        [
+          "CodraxInquiry",
+          "CodraxDispatch",
+          "dependency",
+          "authenticated user fairness and any available shared slot"
         ]
       ]
     },

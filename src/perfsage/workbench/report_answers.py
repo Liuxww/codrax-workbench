@@ -3,6 +3,7 @@ import hashlib
 import heapq
 import json
 import re
+from decimal import Decimal, ROUND_HALF_UP
 from html.parser import HTMLParser
 from .contracts import WorkbenchError
 
@@ -36,7 +37,7 @@ def report_followup_query(message,history=()):
     return previous[-1024:]+'\n'+message if previous else message
 
 
-def overview_excerpts(script):
+def overview_excerpts(script, *, explain_ratios=False):
     """Read the renderer's JSON overview without executing JavaScript or loading frame graphs."""
     prefix=re.match(r'\s*const\s+REPORT_DATA\s*=\s*\{',script)
     if not prefix:return []
@@ -88,10 +89,30 @@ def overview_excerpts(script):
             if not isinstance(row,dict):continue
             values={key:row[key] for key in keys if key in row and isinstance(row[key],(str,int,float))}
             if comparison.get('frame_count_delta') is None:values.pop('baseline_count',None)
-            labels={'root_cause':'根因','title':'结论','name':'名称','main_app_name':'应用','app_name':'应用',
+            labels={'root_cause':'根因','title':'结论','name':'名称','main_app_name':'主要应用','app_name':'应用',
                     'affected_frames':'影响帧数','total_frame_ratio':'占比（%）','evidence_summary':'证据',
                     'target_count':'当前数据丢帧数','baseline_count':'基线丢帧数'}
-            if values:texts.append((label+'：'+'；'.join(labels[key]+'：'+str(value) for key,value in values.items()))[:1200])
+            if values:
+                text=label+'：'+'；'.join(labels[key]+'：'+str(value) for key,value in values.items())
+                if field=='core_issues':
+                    locations=row.get('main_atom_operations')
+                    if isinstance(locations,list) and locations:
+                        names={'app_name':'应用','test_scene_name':'用例','atom_scene_operation':'操作','affected_frames':'影响帧数'}
+                        text+='；已保存位置分布（逐项原值，不重新统计；摘录不保证完整）：'+ ' / '.join(
+                            '，'.join(names[key]+'='+str(item[key]) for key in names
+                                     if key in item and isinstance(item[key],(str,int,float)))
+                            for item in locations if isinstance(item,dict))
+                        text+='；【摘录说明，非报告原文：主要应用标签不能代表全部归属；所列保存值不含位置百分比，换算比例仅作本轮解释】'
+                        if explain_ratios:
+                            for item in locations:
+                                count=item.get('affected_frames') if isinstance(item,dict) else None
+                                if type(count) is not int or count<0:continue
+                                for name,denominator in (('本根因',row.get('affected_frames')),('全任务',comparison.get('target_frame_count'))):
+                                    if type(denominator) is not int or denominator<=0:continue
+                                    value=(Decimal(count)*100/Decimal(denominator)).quantize(Decimal('0.1'),rounding=ROUND_HALF_UP)
+                                    text+='；【本轮算术换算，非原报告统计：位置应用=%s，%s帧 ÷ %s帧(%s)≈%s%%】'%(item.get('app_name','未知'),count,denominator,name,value)
+                    else:text+='；完整应用归属未提供，不能将全组影响帧数归给主要应用'
+                texts.append(text[:1200])
     return [re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}','[路径省略]',text) for text in texts[:24]]
 
 

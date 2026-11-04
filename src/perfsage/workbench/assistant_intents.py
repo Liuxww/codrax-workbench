@@ -114,6 +114,7 @@ def explicit_request(message):
     if '能否' in message and '帮我' not in message:return False
     text=re.sub(r'能不能|可不可以','',message)
     if re.search(r'不要(?!再跑)|别(?!再跑)|不用(?!历史)|不需要|暂不|先不|不能',text):return False
+    if re.search(r'(?:无需|无须|不必|不(?:再)?)(?:重跑|重新分析|重新跑|新建|创建|提交|发起)',text):return False
     return True
 
 

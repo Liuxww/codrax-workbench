@@ -15,6 +15,43 @@ from test_workbench_app import service
 from test_agent_chat import fake_model, inline_graph_for_unit_tests, MODEL
 
 
+def test_legacy_main_application_projection_reads_only_bounded_saved_overview(reports,monkeypatch):
+    import perfsage.workbench.report_index as index
+    app,_,_,project,_,_,_=reports
+    row=dict(root_cause='布局',main_app_name='photos',affected_frames=4,total_frame_ratio=57.1,
+        main_atom_operations=[dict(app_name='photos',affected_frames=3),dict(app_name='amap',affected_frames=1)])
+    body='<script>const REPORT_DATA = '+json.dumps(dict(overview=dict(core_issues=[row])))+';</script>'
+    job,path=publish(app.state.store,project,'d',body)
+    original=path.read_bytes()
+    def sealed(*args):
+        return dict(status='ready',excerpts=[dict(reference=1,excerpt_id='a'*64+':-2',
+            text='概览核心问题：根因：布局；应用：photos；影响帧数：4；占比（%）：57.1')])
+    monkeypatch.setattr(index,'query_published',sealed)
+    query=ReportQuerySession(app.state.store,lambda *args:None)
+    try:
+        first=query.read(job,'这4帧都是photos吗，分别涉及哪些应用？')
+        text=first['excerpts'][0]['text'];assert '主要应用：photos' in text and '非报告原文' in text
+        assert '应用=photos，影响帧数=3' in text and '应用=amap，影响帧数=1' in text
+        read=query.bytes_read;assert 0<read<=query.MAX_INDEX_BYTES
+        assert query.read(job,'继续解释各应用归属')['excerpts']==first['excerpts']
+        assert query.bytes_read==read and path.read_bytes()==original
+    finally:query.close()
+
+
+def test_saved_overview_prefix_budget_exhaustion_does_not_claim_full_attribution(reports,monkeypatch):
+    import perfsage.workbench.report_index as index
+    app,_,_,project,_,_,_=reports
+    job,path=publish(app.state.store,project,'d','x'*70000)
+    monkeypatch.setattr(index,'query_published',lambda *args:dict(status='ready',excerpts=[dict(
+        reference=1,excerpt_id='a'*64+':-2',text='概览核心问题：根因：布局；应用：photos；影响帧数：4')]))
+    query=ReportQuerySession(app.state.store,lambda *args:None);query.MAX_INDEX_BYTES=4096
+    try:
+        result=query.read(job,'这些都是photos应用吗')
+        assert query.bytes_read==4096
+        assert '完整应用归属尚未取得' in result['excerpts'][0]['text']
+    finally:query.close()
+
+
 def saved_findings(store, project, job):
     path=store.project_dir(project['id'])/'analysis.json'
     rows=[dict(observation_id='frame-'+str(i),source_id='source-a',thread_id=7,side='target' if i%2==0 else 'baseline',

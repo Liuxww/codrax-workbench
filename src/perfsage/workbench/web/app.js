@@ -1525,7 +1525,7 @@ async function sendInquiry(message) {
       }}:{})
     });
     if(generation!==state.generation || conversation.cancelled || conversation.deleted) return;
-    if(result.plan ? typeof result.plan.action!=='string' : result.provider!==provider || typeof result.reply!=='string') throw new Error('对话回答内容无效。');
+    if(result.plan ? typeof result.plan.action!=='string' : ![provider,'codrax'].includes(result.provider) || typeof result.reply!=='string') throw new Error('对话回答内容无效。');
     result.tool_calls=result.tool_calls || [...toolCalls.values()];
     if(result.inquiry_context) {
       conversation.inquiryContext=result.inquiry_context;
@@ -1752,7 +1752,7 @@ function appendInquiryToolCalls(answer,calls) {
 }
 function conversationSnapshot(item) {
   const messages=(item.transcript || item.messages || []).filter(x=>x.className==='assistant-question' || x.className==='assistant-answer').map(x=>({role:x.className==='assistant-question'?'user':'assistant',content:((x.statisticsRef || x.reportRef || x.inquirySources || x.toolCalls)?(x.children[0].dataset.rawText ?? x.children[0].textContent):[...x.children].filter(c=>c.className!=='chat-message-tools').map(c=>c.dataset.rawText ?? c.textContent).join('\n')).slice(0,32768),...(x.statisticsRef?{statistics:x.statisticsRef}:{}),...(x.reportRef?{report_job_id:x.reportRef}:{}),...(x.inquirySources?{sources:x.inquirySources}:{}),...(x.toolCalls?{tool_calls:x.toolCalls}:{})}));
-  if(item.pendingResult) {const result=item.pendingResult,content=result.provider==='langchain'?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{})});}
+  if(item.pendingResult) {const result=item.pendingResult,content=['langchain','codrax'].includes(result.provider)?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{})});}
   const snapshot={title:item.title,provider:item.provider || 'task',messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,...(item.inquiryContext?{inquiry_context:item.inquiryContext}:{}),draft:(item.input || '').slice(0,4096)};
   if(snapshot.provider==='langchain') {
     snapshot.history=snapshot.history.slice();
@@ -1917,7 +1917,7 @@ function selectAssistantConversation(id) {
     if(state.assistantConversation!==id) return;
     const log=$('assistant-messages');log.scrollTop=log.scrollHeight;updateAssistantScrollButton();
   });
-  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(result.provider==='langchain' && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
 }
 function renderAssistantAttachments() {
   const list=$('assistant-attachments');list.replaceChildren();

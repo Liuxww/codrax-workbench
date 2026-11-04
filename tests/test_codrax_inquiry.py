@@ -1,0 +1,727 @@
+"""Existing task -> saved scope -> configured CLI, without task-side work."""
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+import psutil
+import pytest
+
+from perfsage.vnext.result_store import write_result
+from perfsage.workbench import codrax_inquiry as inquiry
+from perfsage.workbench.report_index import backfill
+from perfsage.workbench.inputs import _fingerprint
+from test_agent_trace_sources import admitted_trace
+from test_report_followups import publish
+from test_workbench_app import service
+
+
+@pytest.fixture
+def investigation(service, tmp_path):
+    app, client, headers, project, _ = service
+    store, asset, trace, content = admitted_trace(service)
+    job, report = publish(store, project, 'd', '<h2>供给不足</h2><p>已保存的原始结论；线程123，40ms窗口。</p>')
+    path = store.project_dir(project['id']) / 'analysis.json'
+    finding = dict(observation_id='observation-500', source_id='source-inquiry', side='target',
+        thread_id=123, start_ns=1000000000, end_ns=1040000000,
+        scope=dict(application='synthetic', vsync_id=500), metric_kind='jank',
+        native_frame_explanations=[dict(root_cause='供给不足', root_cause_id='cpu_supply',
+            impact_duration_ns=20000000, evidence='已有调度供给记录')])
+    write_result(path, dict(sources=[dict(source_id='source-inquiry', side='target',
+        sha256=hashlib.sha256(content).hexdigest(), path=str(trace))], findings=[finding]))
+    cli = tmp_path / 'fake_codrax.py'
+    record = tmp_path / 'calls.jsonl'
+    cli.write_text('''import argparse,hashlib,json,os,subprocess,sys,time
+from pathlib import Path
+p=argparse.ArgumentParser()
+for flag in ('request','htrace','root-causes-out','report-md','record','behavior'):
+    p.add_argument('--'+flag)
+a,_=p.parse_known_args()
+child=None
+if a.behavior=='slow':
+    child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'])
+with Path(a.record).open('a',encoding='utf-8') as out:
+    out.write(json.dumps(dict(pid=os.getpid(),child=child.pid if child else None,
+        prompt=a.request,path=a.htrace,sha256=hashlib.sha256(Path(a.htrace).read_bytes()).hexdigest(),
+        arguments=sys.argv))+'\\n')
+if a.behavior=='slow':time.sleep(60)
+if a.behavior=='fail':
+    print('Error: synthetic decode rejected input; api_key=synthetic-secret',flush=True)
+    sys.exit(7)
+Path(a.root_causes_out).write_text('{}')
+if a.behavior!='incomplete':
+    fence=chr(96)*3
+    Path(a.report_md).write_text('# Question\\n\\n'+fence+'text codrax-user-request\\n'+a.request+'\\n'+fence+
+        '\\n\\n# Answer\\n\\n原报告结论为供给不足。补充证据表明应核实CPU频点和Runnable等待，尚不能确认具体原因。',encoding='utf-8')
+''', 'utf-8')
+    with store.db(write=True) as db:
+        profile = dict(db.execute('SELECT * FROM profiles LIMIT 1').fetchone())
+        config = json.loads(profile['config'])
+        config['codrax'] = dict(enabled=True, semantic_version='test-inquiry', timeout_seconds=5,
+            executables=[dict(id='configured-test', path=sys.executable, args=[str(cli),
+                '--request', '{request_prompt}', '--htrace', '{trace_path}', '--root-causes-out', '{output_json}',
+                '--record', str(record), '--behavior', 'ok'])])
+        db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), profile['id']))
+        db.execute('UPDATE jobs SET dataset_id=?,request=? WHERE id=?',
+            (asset['id'], json.dumps(dict(profile_id=profile['id'], dataset_ids=[asset['id']], frame_platform='aosp')), job))
+        db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
+            ('inquiry-analysis', job, project['id'], 'analysis.json', str(path), 'application/json', 'internal',
+             hashlib.sha256(path.read_bytes()).hexdigest()))
+    backfill(store, job)
+    return dict(app=app, client=client, headers=headers, store=store, job=job, trace=trace,
+                record=record, analysis=path, report=report, profile=profile['id'], project=project)
+
+
+def invoke(case, message='为什么供给不足？', **extra):
+    return case['client'].post('/api/workbench/v1/chat?stream=false', headers=case['headers'],
+        json=dict(message=message, selected_job_id=case['job'], **extra))
+
+
+def behavior(case, name, timeout=5):
+    with case['store'].db(write=True) as db:
+        row = db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()
+        config = json.loads(row['config'])
+        config['codrax']['executables'][0]['args'][-1] = name
+        config['codrax']['timeout_seconds'] = timeout
+        db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+
+
+def test_existing_cause_handoff_uses_original_trace_without_task_mutations(investigation, monkeypatch):
+    case = investigation
+    from perfsage.workbench import report_index
+    monkeypatch.setattr(report_index, 'backfill', lambda *a, **k: pytest.fail('foreground created report data'))
+    originals = {p: p.read_bytes() for p in case['store'].project_dir(case['project']['id']).rglob('*') if p.is_file()}
+    with case['store'].db() as db:
+        jobs = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+        artifacts = [tuple(row) for row in db.execute('SELECT * FROM artifacts')]
+    response = invoke(case)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['provider'] == 'codrax' and '尚不能确认' in result['reply']
+    call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
+    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    assert Path(call['path']) == case['trace']
+    assert handoff['frame']['thread_id'] == 123
+    assert (handoff['frame']['start_ns'], handoff['frame']['end_ns']) == (1000000000, 1040000000)
+    assert handoff['frame']['clock'] == 'original_trace'
+    assert handoff['frame']['vsync_id'] == 500
+    assert handoff['trace']['frame_platform'] == 'aosp'
+    assert handoff['trace']['query_parameters'] == {'platform':'generic','trace_flavor':'generic_ftrace'}
+    assert '只表示原任务的选帧框架' in call['prompt']
+    assert '每次trace_query必须显式传入' in call['prompt']
+    assert '解释其形成原因' in call['prompt'] and '供给不足' in json.dumps(handoff['report'], ensure_ascii=False)
+    assert '禁止猜测原报告算法' in call['prompt']
+    assert '--providers' not in call['arguments']
+    assert call['arguments'][call['arguments'].index('--trace-flavor')+1]=='generic_ftrace'
+    assert call['arguments'][call['arguments'].index('--trace-flavor')+1]=='generic_ftrace'
+    assert not list((case['store'].root / 'tmp').glob('codrax-inquiry-*'))
+    assert originals == {p: p.read_bytes() for p in originals}
+    assert set(originals) == {p for p in case['store'].project_dir(case['project']['id']).rglob('*') if p.is_file()}
+    with case['store'].db() as db:
+        assert jobs == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+        assert artifacts == [tuple(row) for row in db.execute('SELECT * FROM artifacts')]
+
+
+def test_followup_reuses_verified_scope_but_explicit_frame_overrides(investigation):
+    case = investigation
+    first = invoke(case).json()
+    response = invoke(case, '继续解释这个原因', inquiry_context=first['inquiry_context'], history=[
+        dict(role='user', content='为什么供给不足？'), dict(role='assistant', content=first['reply'])])
+    assert response.status_code == 200, response.text
+    assert len(case['record'].read_text('utf-8').splitlines()) == 2
+    response = invoke(case, '继续分析 vsync ID 999', inquiry_context=first['inquiry_context'])
+    assert response.status_code == 200 and 'codrax' == response.json()['provider']
+    assert len(case['record'].read_text('utf-8').splitlines()) == 2
+
+
+@pytest.mark.parametrize('unavailable', ['busy', 'unsupported', 'missing'])
+def test_configured_pool_uses_second_endpoint_without_new_tasks(investigation, unavailable):
+    from contextlib import ExitStack
+    from copy import deepcopy
+    from perfsage.codrax_capacity import endpoint_slot
+    case = investigation
+    second_record = case['record'].with_name('second.jsonl')
+    with case['store'].db(write=True) as db:
+        config = json.loads(db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()[0])
+        first = config['codrax']['executables'][0]
+        second = deepcopy(first)
+        first['capacity_key'] = 'busy-backend'
+        second.update(id='second-backend', capacity_key='free-backend')
+        second['args'][second['args'].index('--record') + 1] = str(second_record)
+        if unavailable == 'unsupported':
+            first['args'][2] = '{request_json}'
+        elif unavailable == 'missing':
+            first['path'] = str(case['record'].with_name('missing-codrax.exe'))
+        config['codrax']['executables'].append(second)
+        db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+        before = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+    with ExitStack() as held:
+        if unavailable == 'busy':
+            for _ in range(2):
+                held.enter_context(endpoint_slot(first, directory=case['store'].root / 'codrax-capacity'))
+        response = invoke(case)
+    assert response.status_code == 200, response.text
+    assert second_record.exists() and not case['record'].exists()
+    assert not case['app'].state.codrax_dispatch._active
+    assert not case['app'].state.codrax_dispatch._waiting
+    with case['store'].db() as db:
+        assert before == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+
+
+def test_single_saved_window_needs_no_manual_frame_or_cause(investigation):
+    response = invoke(investigation, '对当前任务进一步分析，不要创建新任务')
+    assert response.status_code == 200 and response.json()['provider'] == 'codrax', response.text
+
+
+def test_asset_removed_while_queued_never_reaches_cli(investigation, monkeypatch):
+    case = investigation
+    pool = case['app'].state.codrax_dispatch
+    wait = pool.wait
+    async def remove_after_allocation(*args):
+        endpoint = await wait(*args)
+        with case['store'].db(write=True) as db:
+            db.execute("UPDATE assets SET available=0 WHERE kind='trace'")
+        return endpoint
+    monkeypatch.setattr(pool, 'wait', remove_after_allocation)
+    response = invoke(case)
+    assert response.status_code == 409 and response.json()['error_code'] == 'source_unavailable'
+    assert not case['record'].exists() and not pool._active and not pool._waiting
+
+
+def test_slow_preparation_stream_keeps_status_without_starting_cli(investigation, monkeypatch):
+    import time
+    case = investigation
+    def slow(*args):
+        time.sleep(5.1)
+        return dict(clarification='请先指定保存窗口。')
+    monkeypatch.setattr(inquiry, '_prepare', slow)
+    response = case['client'].post('/api/workbench/v1/chat?stream=true', headers=case['headers'],
+        json=dict(message='为什么供给不足？', selected_job_id=case['job']))
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert len([e for e in events if e['type'] == 'status' and e['phase'] == 'locating_data']) >= 2
+    assert events[-1]['type'] == 'result'
+    assert not case['record'].exists() and not case['app'].state.codrax_dispatch._waiting
+
+
+@pytest.mark.parametrize('name,timeout,code', [('fail', 5, 'codrax_failed'), ('incomplete', 5, 'codrax_incomplete'),
+                                             ('slow', .5, 'codrax_timeout')])
+def test_failure_timeout_cleanup_does_not_retry_or_fallback(investigation, name, timeout, code, caplog):
+    case = investigation
+    behavior(case, name, timeout)
+    response = invoke(case)
+    assert response.status_code == (504 if code == 'codrax_timeout' else 503) and response.json()['error_code'] == code, response.text
+    calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()]
+    assert len(calls) == 1
+    assert not psutil.pid_exists(calls[0]['pid'])
+    if calls[0]['child']:
+        assert not psutil.pid_exists(calls[0]['child'])
+    if name == 'fail':
+        assert 'decode rejected input' in caplog.text and 'synthetic-secret' not in caplog.text
+    assert not list((case['store'].root / 'tmp').glob('codrax-inquiry-*'))
+    behavior(case, 'ok')
+    assert invoke(case).status_code == 200
+
+
+def test_missing_source_never_launches_cli(investigation):
+    case = investigation
+    with case['store'].db(write=True) as db:
+        db.execute('UPDATE assets SET available=0')
+    response = invoke(case)
+    assert response.status_code == 200 and '不可用' in response.json()['reply']
+    assert not case['record'].exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows command-line character limit')
+def test_long_context_is_explicitly_rejected_before_spawn(investigation):
+    case = investigation
+    response = invoke(case, history=[dict(role='assistant', content='A' * 32760)])
+    assert response.status_code == 413 and response.json()['error_code'] == 'codrax_context_too_large', response.text
+    assert not case['record'].exists()
+
+
+def test_raw_permission_revocation_prevents_cli(investigation, monkeypatch):
+    case = investigation
+    from perfsage.workbench.contracts import WorkbenchError
+    original = case['app'].state.auth.authorize
+    def authorize(actor, project, capability):
+        if capability == 'raw_trace.read':
+            raise WorkbenchError('forbidden', 403)
+        return original(actor, project, capability)
+    monkeypatch.setattr(case['app'].state.auth, 'authorize', authorize)
+    response = invoke(case)
+    assert response.status_code == 403 and response.json()['error_code'] == 'forbidden', response.text
+    assert not case['record'].exists()
+
+
+def test_scoped_reanalysis_is_not_a_new_task():
+    from perfsage.workbench.chat_router import route
+    context = dict(jobs=[], datasets=[], roots=[], profiles=[])
+    assert route('重新分析 vsync ID 500 这一帧', [], 'job-' + 'a'*32, [], context, inquiry_available=False) == 'inquiry'
+    assert route('重新分析这个任务', [], 'job-' + 'a'*32, [], context, inquiry_available=True) == 'platform'
+
+
+def test_disconnect_cancels_owned_cli_and_descendants(investigation):
+    case = investigation
+    behavior(case, 'slow', 10)
+    with case['store'].db() as db:
+        endpoint = json.loads(db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()[0])['codrax']['executables'][0]
+    prepared = dict(frame=dict(observation_id='f', thread_id=123, start_ns=1000000000, end_ns=1040000000),
+        source=dict(path=str(case['trace']), source_identity=dict(kind='content_sha256', key='a'*64),
+                    fingerprint=_fingerprint(case['trace'].stat())), report=dict(job_id=case['job'], excerpts=[]))
+    directory = case['store'].root / 'cancel-test'
+    directory.mkdir()
+    async def run():
+        from threading import Event
+        task = asyncio.create_task(inquiry._execute(endpoint, 10, prepared, '为什么供给不足', [], directory, lambda: None, Event()))
+        for _ in range(500):
+            if case['record'].exists():
+                break
+            await asyncio.sleep(.01)
+        assert case['record'].exists()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(run())
+    call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
+    assert not psutil.pid_exists(call['pid']) and not psutil.pid_exists(call['child'])
+
+
+@pytest.mark.parametrize('message', [
+    '创建后台分析任务', '只根据报告解释为什么供给不足', '用 MCP 深入分析这一帧',
+    '继续只依据刚才的已有报告：先确认这4帧分别属于哪些应用；再解释其中那1帧分别占这4帧、全任务7帧的多少。这两个比例是报告直接发布的值，还是据已保存帧数换算？请区分来源，不调用原始Trace，不创建或重跑任务。',
+    '为什么会这样？不调用原始Trace，只解释已有结果',
+    '请继续解释这个线程，不读取原始 Trace',
+])
+def test_task_and_report_only_or_explicit_mcp_keep_existing_route(message):
+    assert not inquiry.requested(message)
+
+
+def test_side_specific_frame_framework_is_not_a_scheduler_platform(investigation):
+    case=investigation
+    with case['store'].db(write=True) as db:
+        row=db.execute('SELECT request FROM jobs WHERE id=?',(case['job'],)).fetchone()
+        request=json.loads(row['request']);request['frame_platform_by_side']={'target':'guest','baseline':'aosp'}
+        db.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(request),case['job']))
+    response=invoke(case)
+    assert response.status_code==200
+    call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
+    handoff=json.loads(call['prompt'].split('\n',1)[1])
+    assert handoff['trace']['frame_platform']=='guest'
+    assert handoff['trace']['query_parameters']['platform']=='generic'
+
+
+def test_legacy_cli_platform_fact_is_rejected_instead_of_published(tmp_path):
+    from perfsage.workbench import codrax_inquiry as inquiry
+    from perfsage.workbench.contracts import WorkbenchError
+    path=tmp_path/'answer.md'
+    path.write_text('```text codrax-user-request\nrequest\n```\n# 回答\n'
+                    '- **平台优先级语义** — Harmony priority semantics: prio=120/ohos_rt.','utf-8')
+    with pytest.raises(WorkbenchError) as error:inquiry._answer(path)
+    assert error.value.code=='codrax_flavor_inconsistent'
+
+
+def test_trace_provenance_disclaimers_are_not_platform_source_disclosure():
+    from perfsage.workbench.dialogue_disclosure import require_public
+    from perfsage.workbench.contracts import WorkbenchError
+    text = ('本次调查中没有任何 Trace 片段能与当前仓库源码文件对应。'
+            '所有坐标都指向 Trace 文件本身，不是源码位置。本轮没有当前源码可引。Running 7ms，Sleep 28ms。'
+            '当前代码库与该 Trace 无交集，因此不做源码层推断；'
+            '该 Trace 没有解析到当前代码库的文件，故本答案不对源码调用路径作任何断言。'
+            '以下按你要求的三点给出事实，仅来自所附 Trace 本身（该 Trace 与本仓库源码没有交集，仓库侧无法旁证）。')
+    projected = inquiry._public_trace_answer(text)
+    assert require_public(projected) == projected and 'Running 7ms，Sleep 28ms' in projected
+    with pytest.raises(WorkbenchError):
+        require_public(text)
+    for private in ('src/perfsage/workbench/app.py', 'codrax 内部架构使用 Python 和 SQLite',
+                    'src&#47;perfsage&#47;workbench&#47;app.py', 'co&#100;rax 源码没有对应的证据',
+                    'ｃｏｄｒａｘ 源码没有对应的证据', '你们源码没有对应的证据'):
+        with pytest.raises(WorkbenchError):
+            inquiry._public_trace_answer(text + private)
+
+
+@pytest.mark.parametrize('encoding', ['raw', 'forward', 'json', 'json_twice', 'html'])
+@pytest.mark.parametrize('quote', ['"', "'", '`', '&quot;'])
+def test_actual_cross_paragraph_guard_trigger_hides_only_owned_files(tmp_path, encoding, quote):
+    from perfsage.workbench.dialogue_disclosure import require_public, private_detail
+    root = tmp_path / 'one-turn'
+    diagnostic = root / '.codrax' / 'blob' / '20261104-164134-000-147660' / ('trace-query-result-' + '6' * 64 + '.json')
+    diagnostic.parent.mkdir(parents=True)
+    diagnostic.write_text('{}', 'utf-8')
+    path = str(diagnostic)
+    if encoding == 'forward':path = path.replace('\\', '/')
+    if encoding == 'json':path = path.replace('\\', '\\\\')
+    if encoding == 'json_twice':path = path.replace('\\', '\\\\\\\\')
+    if encoding == 'html':path = path.replace('\\', '&#92;').replace('_', '&#95;')
+    # These two independent fragments are from the captured real CLI reply.
+    question = '### 能否证明 CPU 争抢或调度策略问题\n争抢不能证明。Runnable 5.000ms，Running 7.000ms，Sleep 28.000ms [E1]。'
+    metadata = ('- **平台优先级语义** — Harmony priority semantics; prio=120.\n'
+                '查询结果=' + quote + path + quote + '；记录行=5-6。')
+    assert private_detail(question + '\n' + metadata)
+    result = inquiry._public_trace_answer(question + '\n' + metadata, temporary=root)
+    assert '本轮调查临时文件' in result and '.codrax' not in result
+    assert question in result and require_public(result) == result
+    assert 'Trace 工具返回的优先级语义** — Harmony priority semantics; prio=120.' in result
+
+
+@pytest.mark.parametrize('kind', ['missing', 'outside', 'traversal'])
+def test_unverified_paths_never_erase_guard_subjects(tmp_path, kind):
+    from perfsage.workbench.contracts import WorkbenchError
+    root = tmp_path / 'owned'
+    root.mkdir()
+    external = tmp_path / 'outside' / '.codrax' / 'data.json'
+    external.parent.mkdir(parents=True)
+    external.write_text('{}', 'utf-8')
+    path = {'missing':root / '.codrax' / 'missing.json', 'outside':external,
+            'traversal':root / '..' / 'outside' / '.codrax' / 'data.json'}[kind]
+    with pytest.raises(WorkbenchError):
+        inquiry._public_trace_answer('调度策略。查询结果="' + str(path) + '"。', temporary=root)
+
+
+def test_owned_path_projection_cannot_hide_actual_platform_claim(tmp_path):
+    from perfsage.workbench.contracts import WorkbenchError
+    path = tmp_path / '.codrax' / 'data.json'
+    path.parent.mkdir()
+    path.write_text('{}', 'utf-8')
+    with pytest.raises(WorkbenchError):
+        inquiry._public_trace_answer('- **平台优先级语义** — codrax 内部架构使用 Python 和 SQLite。\n查询结果="' + str(path) + '"。', temporary=tmp_path)
+
+
+def test_trace_fact_caption_is_not_a_workbench_subject():
+    from perfsage.workbench.dialogue_disclosure import private_detail, require_public
+    text = '能否证明调度策略问题？\n- **平台优先级语义** — Harmony priority semantics; prio=120.'
+    assert private_detail(text)
+    public = inquiry._public_trace_answer(text)
+    assert require_public(public) == public and 'prio=120' in public
+
+
+@pytest.mark.parametrize('message,expected', [
+    ('为什么供给不足？', 'inquiry'), ('继续分析 vsync ID 500', 'inquiry'),
+    ('重新分析这一帧，不创建任务', 'inquiry'), ('停止当前调查', 'inquiry'),
+    ('请用 codrax agent 深入分析', 'inquiry'),
+    ('你好', 'platform'), ('供给不足是什么意思', 'platform'), ('codrax agent 是什么', 'platform'),
+    ('为什么任务失败了', 'platform'), ('为什么这个任务被取消', 'platform'),
+    ('为什么报告打不开', 'platform'), ('上传为什么失败', 'platform'),
+    ('不要继续调查，先总结报告', 'platform'), ('取消原分析任务', 'platform'),
+    ('创建新的分析任务', 'platform'), ('重新分析任务', 'platform'),
+    ('codrax agent 为什么回复这么慢', 'platform'), ('为什么这次追问没反应', 'platform'),
+    ('为什么线程唤醒这么慢', 'inquiry'),
+])
+def test_question_routes_keep_task_operations_out_of_trace_inquiry(message, expected):
+    from perfsage.workbench.chat_router import route
+    assert route(message, [], 'job-a', [], {}, inquiry_available=False) == expected
+
+
+def test_ordinary_questions_use_original_assistant_without_cli(investigation, monkeypatch):
+    from perfsage.workbench import assistant
+    calls = []
+    def plan(config, message, **kwargs):
+        calls.append(message)
+        return dict(source='model', plan=dict(action='chat', reply='原助手回答。'))
+    monkeypatch.setattr(assistant, 'plan', plan)
+    for message in ('你好', '为什么任务失败了', '供给不足是什么意思', '为什么报告打不开', '不要继续调查，先总结报告'):
+        response = invoke(investigation, message, profile_id=investigation['profile'])
+        assert response.status_code == 200, response.text
+        assert response.json().get('provider') != 'codrax'
+    assert len(calls) == 5 and not investigation['record'].exists()
+
+
+@pytest.mark.parametrize('message,fragment', [
+    ('进一步分析 vsync ID 500 和 501', '一个原始 vsync'),
+    ('继续分析第500帧', '展示帧序号'),
+    ('进一步分析窗口 [1000000000,1040000000) ns 和 [1040000000,1080000000) ns', '只调查一个'),
+    ('停止当前调查', '停止等待'),
+])
+def test_ambiguity_and_stop_do_not_launch_or_cancel_jobs(investigation, message, fragment):
+    case = investigation
+    with case['store'].db() as db:
+        jobs = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+    response = invoke(case, message)
+    assert response.status_code == 200 and fragment in response.json()['reply'], response.text
+    assert not case['record'].exists()
+    with case['store'].db() as db:
+        assert jobs == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+
+
+def test_explicit_agent_requires_selected_task(investigation):
+    case = investigation
+    response = case['client'].post('/api/workbench/v1/chat?stream=false', headers=case['headers'],
+        json=dict(message='请用 codrax agent 深入分析'))
+    assert response.status_code == 200 and '指定任务' in response.json()['reply'], response.text
+    assert not case['record'].exists()
+
+
+def test_retained_task_attachment_uses_task_trace_and_new_attachment_is_ambiguous(investigation, service):
+    case = investigation
+    with case['store'].db() as db:
+        dataset = db.execute('SELECT dataset_id FROM jobs WHERE id=?', (case['job'],)).fetchone()[0]
+    response = invoke(case, '继续分析 vsync ID 500', attachment_ids=[dataset])
+    assert response.status_code == 200 and response.json()['provider'] == 'codrax', response.text
+    from perfsage.workbench.inputs import UploadSink
+    with case['store'].db() as db:
+        actor = db.execute("SELECT id FROM users WHERE username='analyst'").fetchone()[0]
+    sink = UploadSink(case['store'], case['project']['id'], actor, 'new.ftrace')
+    sink.write(b'a different synthetic trace\n')
+    new = sink.finish()
+    response = invoke(case, attachment_ids=[new['id']])
+    assert response.status_code == 200 and '附件与所选任务不同' in response.json()['reply'], response.text
+    assert len(case['record'].read_text('utf-8').splitlines()) == 1
+
+
+def test_numeric_trace_evidence_and_arrays_are_never_rewritten(tmp_path):
+    path = tmp_path / 'answer.md'
+    evidence = 'Trace [1]：\n```text\nworker-123 [000] .... 1.000: sched_switch\n```\n数组 values[1]，CPU [001]。'
+    path.write_text('# Question\n\n```text codrax-user-request\n分析\n```\n\n# Answer\n\n' + evidence, 'utf-8')
+    assert inquiry._answer(path) == evidence
+
+
+def test_short_followup_and_switching_task_do_not_reuse_old_frame(investigation):
+    from perfsage.vnext.result_store import read_result
+    case = investigation
+    first = invoke(case, '为什么 vsync ID 500 供给不足？').json()
+    response = invoke(case, '为什么呢？', inquiry_context=first['inquiry_context'])
+    assert response.status_code == 200, response.text
+    job, _ = publish(case['store'], case['project'], 'e', '<h2>另一份任务</h2>')
+    result = read_result(case['analysis'])
+    result['findings'][0].update(observation_id='observation-888', thread_id=456)
+    result['findings'][0]['scope']['vsync_id'] = 888
+    path = case['analysis'].with_name('another-analysis.json')
+    write_result(path, result)
+    with case['store'].db(write=True) as db:
+        original = db.execute('SELECT dataset_id,request FROM jobs WHERE id=?', (case['job'],)).fetchone()
+        db.execute('UPDATE jobs SET dataset_id=?,request=? WHERE id=?', (*original, job))
+        db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
+            ('another-analysis', job, case['project']['id'], 'analysis.json', str(path), 'application/json', 'internal', hashlib.sha256(path.read_bytes()).hexdigest()))
+    backfill(case['store'], job)
+    second = dict(case, job=job)
+    response = invoke(second, '继续解释这个原因', inquiry_context=first['inquiry_context'], history=[
+        dict(role='user', content='为什么 vsync ID 500 供给不足？')])
+    assert response.status_code == 200, response.text
+    calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()]
+    assert len(calls) == 3, response.text
+    handoffs = [json.loads(call['prompt'].split('\n', 1)[1]) for call in calls]
+    assert [row['frame']['vsync_id'] for row in handoffs] == [500, 500, 888]
+    assert handoffs[-1]['frame']['thread_id'] == 456 and handoffs[-1]['report']['job_id'] == job
+
+
+def test_missing_saved_index_never_backfills_or_starts_cli(investigation, monkeypatch):
+    from perfsage.workbench import report_index
+    monkeypatch.setattr(report_index, 'query_published', lambda *a, **k: None)
+    monkeypatch.setattr(report_index, 'backfill', lambda *a, **k: pytest.fail('created data in foreground'))
+    response = invoke(investigation)
+    assert response.status_code == 200 and '索引' in response.json()['reply'], response.text
+    assert not investigation['record'].exists()
+
+
+@pytest.mark.parametrize('vsync', [None, 500])
+def test_saved_scope_survives_long_questions_and_missing_vsync(investigation, vsync):
+    from copy import deepcopy
+    from perfsage.vnext.result_store import read_result
+    case = investigation
+    value = read_result(case['analysis'])
+    value['findings'][0]['scope']['vsync_id'] = vsync
+    if vsync is not None:
+        other = deepcopy(value['findings'][0])
+        other.update(observation_id='observation-501')
+        other['scope']['vsync_id'] = 501
+        other['native_frame_explanations'][0]['impact_duration_ns'] = 30000000
+        value['findings'].append(other)
+    write_result(case['analysis'], value)
+    with case['store'].db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+            (hashlib.sha256(case['analysis'].read_bytes()).hexdigest(), case['job']))
+    backfill(case['store'], case['job'])
+    question = ('为什么 vsync ID 500 供给不足？' if vsync is not None else '为什么供给不足？') + '请保留原始证据。' * 180
+    first = invoke(case, question)
+    assert first.status_code == 200, first.text
+    context = first.json()['inquiry_context']
+    assert len(context['question']) <= 2048
+    response = invoke(case, '为什么呢？', inquiry_context=context)
+    assert response.status_code == 200, response.text
+    calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()]
+    assert len(calls) == 2
+    frames = [json.loads(call['prompt'].split('\n', 1)[1])['frame'] for call in calls]
+    assert [frame['observation_id'] for frame in frames] == ['observation-500', 'observation-500']
+
+
+@pytest.mark.parametrize('disabled', [False, True])
+def test_unsupported_or_disabled_configuration_is_explicit_without_fallback(investigation, disabled):
+    case = investigation
+    with case['store'].db(write=True) as db:
+        config = json.loads(db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()[0])
+        if disabled:
+            config['codrax']['enabled'] = False
+        else:
+            config['codrax']['executables'][0]['args'][2] = '{request_json}'
+        db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+    response = invoke(case, '请用 codrax agent 解释为什么供给不足')
+    assert response.status_code == 503, response.text
+    assert response.json()['error_code'] == ('codrax_unavailable' if disabled else 'codrax_inquiry_unsupported')
+    assert not case['record'].exists()
+
+
+def test_session_revocation_kills_cli_and_descendants(investigation, tmp_path):
+    from perfsage.workbench.contracts import WorkbenchError
+    from threading import Event
+    case = investigation
+    behavior(case, 'slow')
+    with case['store'].db() as db:
+        job = dict(db.execute('SELECT * FROM jobs WHERE id=?', (case['job'],)).fetchone())
+    prepared = inquiry._prepare(case['store'], lambda *a: None, job, '为什么供给不足', [], None, lambda: False)
+    endpoints, _ = inquiry._endpoints(case['store'], job)
+    endpoint = endpoints[0]
+    def check_session():
+        if case['record'].exists():
+            raise WorkbenchError('session_revoked', 403)
+    with pytest.raises(WorkbenchError, match='session_revoked'):
+        asyncio.run(inquiry._execute(endpoint, 5, prepared, '为什么供给不足', [], tmp_path, check_session, Event(),
+            capacity_root=case['store'].root / 'codrax-capacity'))
+    call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
+    assert not psutil.pid_exists(call['pid']) and not psutil.pid_exists(call['child'])
+
+
+def test_cancel_during_slot_wait_never_launches_cli(investigation, monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    from threading import Event
+    import time
+    case = investigation
+    waiting = Event()
+    @contextmanager
+    def blocked(endpoint, capacity, cancel_check, *, directory):
+        assert directory == case['store'].root / 'codrax-capacity'
+        waiting.set()
+        while not cancel_check():
+            time.sleep(.01)
+        raise RuntimeError('cancelled slot wait')
+        yield
+    monkeypatch.setattr('perfsage.codrax_capacity.endpoint_slot', blocked)
+    with case['store'].db() as db:
+        job = dict(db.execute('SELECT * FROM jobs WHERE id=?', (case['job'],)).fetchone())
+    prepared = inquiry._prepare(case['store'], lambda *a: None, job, '为什么供给不足', [], None, lambda: False)
+    endpoints, _ = inquiry._endpoints(case['store'], job)
+    endpoint = endpoints[0]
+    async def run():
+        task = asyncio.create_task(inquiry._execute(endpoint, 5, prepared, '为什么供给不足', [], tmp_path,
+            lambda: None, Event(), capacity_root=case['store'].root / 'codrax-capacity'))
+        while not waiting.is_set():
+            await asyncio.sleep(.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(run())
+    assert not case['record'].exists()
+
+
+def test_streamed_result_and_permission_failure_keep_existing_event_contract(investigation, monkeypatch):
+    from perfsage.workbench.contracts import WorkbenchError
+    case = investigation
+    def post():
+        return case['client'].post('/api/workbench/v1/chat', headers=case['headers'],
+            json=dict(message='为什么供给不足', selected_job_id=case['job']))
+    response = post()
+    assert response.status_code == 200 and 'application/x-ndjson' in response.headers['content-type']
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[0]['type'] == 'status' and events[-1]['type'] == 'result'
+    assert events[-1]['result']['provider'] == 'codrax' and events[-1]['result']['inquiry_context']
+    original = case['app'].state.auth.authorize
+    def authorize(actor, project, capability):
+        if capability == 'raw_trace.read':
+            raise WorkbenchError('forbidden', 403)
+        return original(actor, project, capability)
+    monkeypatch.setattr(case['app'].state.auth, 'authorize', authorize)
+    response = post()
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert response.status_code == 200 and events[-1]['type'] == 'error'
+    assert events[-1]['error_code'] == 'forbidden' and events[-1]['status_code'] == 403
+    assert len(case['record'].read_text('utf-8').splitlines()) == 1
+
+
+def test_trace_change_before_spawn_is_rejected_without_launch(investigation, tmp_path):
+    from perfsage.workbench.contracts import WorkbenchError
+    from threading import Event
+    case = investigation
+    with case['store'].db() as db:
+        job = dict(db.execute('SELECT * FROM jobs WHERE id=?', (case['job'],)).fetchone())
+    prepared = inquiry._prepare(case['store'], lambda *a: None, job, '为什么供给不足', [], None, lambda: False)
+    endpoints, _ = inquiry._endpoints(case['store'], job)
+    endpoint = endpoints[0]
+    case['trace'].write_bytes(case['trace'].read_bytes() + b'changed after admission')
+    with pytest.raises(WorkbenchError) as error:
+        asyncio.run(inquiry._execute(endpoint, 5, prepared, '为什么供给不足', [], tmp_path, lambda: None, Event(),
+            capacity_root=case['store'].root / 'codrax-capacity'))
+    assert error.value.code == 'source_changed' and error.value.status == 409
+    assert not case['record'].exists()
+
+
+@pytest.mark.skipif(not os.environ.get('CODRAX_TEST_EXECUTABLE'), reason='explicit external codrax CLI acceptance')
+def test_actual_codrax_reads_synthetic_trace(investigation, monkeypatch, tmp_path):
+    """Real CLI/native Trace tools, separate from fake-process regression evidence."""
+    from perfsage.vnext.result_store import ResultReader
+    case = investigation
+    content = (
+        '# tracer: nop\n'
+        'demo-123 (123) [000] .... 0.990000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=demo next_pid=123 next_prio=120\n'
+        'demo-123 (123) [000] .... 1.000000: tracing_mark_write: B|123|Choreographer#doFrame 500\n'
+        'demo-123 (123) [000] .... 1.002000: sched_switch: prev_comm=demo prev_pid=123 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+        'timer-44 (44) [000] .... 1.030000: sched_wakeup: comm=demo pid=123 prio=120 target_cpu=000\n'
+        'idle-0 (0) [000] .... 1.035000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=demo next_pid=123 next_prio=120\n'
+        'demo-123 (123) [000] .... 1.040000: tracing_mark_write: E\n'
+        'demo-123 (123) [000] .... 1.050000: sched_switch: prev_comm=demo prev_pid=123 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+    ).encode()
+    case['trace'].write_bytes(content)
+    sha = hashlib.sha256(content).hexdigest()
+    with case['store'].db(write=True) as db:
+        asset = dict(db.execute("SELECT * FROM assets WHERE kind='trace'").fetchone())
+        manifest = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (asset['dataset_id'],)).fetchone()[0])
+        manifest['entries'][0].update(size=len(content), sha256=sha, fingerprint=_fingerprint(case['trace'].stat()))
+        db.execute('UPDATE assets SET sha256=?,size=? WHERE id=?', (sha, len(content), asset['id']))
+        db.execute('UPDATE datasets SET manifest=? WHERE id=?', (json.dumps(manifest), asset['dataset_id']))
+        config = json.loads(db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()[0])
+        config['codrax'].update(timeout_seconds=600, executables=[dict(id='actual-local-codrax',
+            path=os.environ['CODRAX_TEST_EXECUTABLE'], args=['--request', '{request_prompt}', '--htrace', '{trace_path}',
+                                                         '--root-causes-out', '{output_json}'])])
+        db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+    value = ResultReader(case['analysis']).read()
+    value['sources'][0]['sha256'] = sha
+    write_result(case['analysis'], value)
+    with case['store'].db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(case['analysis'].read_bytes()).hexdigest(), case['job']))
+    backfill(case['store'], case['job'])
+    originals = {path: path.read_bytes() for path in case['store'].project_dir(case['project']['id']).rglob('*') if path.is_file()}
+    with case['store'].db() as db:
+        jobs = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+        artifacts = [tuple(row) for row in db.execute('SELECT * FROM artifacts')]
+    original = inquiry._answer
+    rounds = []
+    def capture(path, source=None):
+        rounds.append(path)
+        log = (path.parent / 'process.log').read_bytes()
+        (tmp_path / 'actual-codrax-process.log').write_bytes(log)
+        (tmp_path / 'actual-codrax-answer.md').write_bytes(path.read_bytes())
+        (tmp_path / ('actual-codrax-process-%s.log' % len(rounds))).write_bytes(log)
+        (tmp_path / ('actual-codrax-answer-%s.md' % len(rounds))).write_bytes(path.read_bytes())
+        return original(path, source)
+    monkeypatch.setattr(inquiry, '_answer', capture)
+    response = invoke(case, '深入分析 vsync ID 500：原报告是供给不足，请解释为什么，核实Runnable、Sleep和实际Running时间；如果不支持原结论请明确指出。')
+    assert response.status_code == 200, response.text
+    assert response.json()['provider'] == 'codrax'
+    (tmp_path / 'actual-http-result.json').write_text(json.dumps(response.json(), ensure_ascii=False), 'utf-8')
+    log = (tmp_path / 'actual-codrax-process.log').read_text('utf-8', errors='replace')
+    assert '调用' in log and 'trace_query' in log, 'real codrax did not invoke its native Trace query tool'
+    assert '7.000' in log and '28.000' in log, 'native time-window facts missing from actual tool evidence'
+    if os.environ.get('CODRAX_TEST_FOLLOWUP'):
+        followup = invoke(case, '继续解释为什么唤醒后的5ms没有运行，原来的供给不足能确认吗？',
+            inquiry_context=response.json()['inquiry_context'], history=[dict(role='user', content='深入分析 vsync ID 500 的供给不足'),
+                dict(role='assistant', content=response.json()['reply'])])
+        assert followup.status_code == 200 and followup.json()['provider'] == 'codrax', followup.text
+        (tmp_path / 'actual-http-followup.json').write_text(json.dumps(followup.json(), ensure_ascii=False), 'utf-8')
+        log = (tmp_path / 'actual-codrax-process-2.log').read_text('utf-8', errors='replace')
+        assert 'trace_query' in log and '5.000' in log, 'followup did not recheck native Runnable evidence'
+    assert originals == {path: path.read_bytes() for path in originals}
+    assert set(originals) == {path for path in case['store'].project_dir(case['project']['id']).rglob('*') if path.is_file()}
+    with case['store'].db() as db:
+        assert jobs == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+        assert artifacts == [tuple(row) for row in db.execute('SELECT * FROM artifacts')]
+    assert not list((case['store'].root / 'tmp').glob('codrax-inquiry-*'))

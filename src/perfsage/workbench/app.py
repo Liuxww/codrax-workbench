@@ -55,6 +55,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     from . import agent_chat as agent_runtime
     agent_config=agent_runtime.validate_config(agent_chat)
     agent_capacity=BoundedSemaphore(2)
+    from .codrax_dispatch import CodraxDispatch
+    codrax_dispatch=CodraxDispatch(store.root/'codrax-capacity')
+    app.state.codrax_dispatch=codrax_dispatch
     from .conversations import Conversations, validate_snapshot
     conversations=Conversations(store)
     from .version_provider import create_provider,VersionCatalog
@@ -396,6 +399,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
         if target=='inquiry':
             request.state.agent_value=dict(value,message=message,history=history,mode='inquiry')
+            request.state.codrax_attachment_ids=attachments
             if not agent_runtime.needs_investigation(message,(),value.get('selected_job_id')):
                 request.state.agent_value['attachment_ids']=[]
             return await agent_chat_reply(request,stream=stream)
@@ -546,12 +550,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('invalid_assistant_attachments')
         for identity in attachment_ids:resource(request,'datasets',identity,'raw_trace.read')
         lightweight=mode=='inquiry' and not agent_runtime.needs_investigation(message,attachment_ids,value.get('selected_job_id'))
+        def check_session():return user(request,True)
+        def authorize(project,capability):auth.authorize(check_session(),project,capability)
+        if mode=='inquiry':
+            from .codrax_inquiry import response as codrax_inquiry_response
+            direct=await codrax_inquiry_response(store,authorize,check_session,
+                dict(value,message=message,history=history,
+                     attachment_ids=getattr(request.state,'codrax_attachment_ids',attachment_ids)),stream,codrax_dispatch)
+            if direct is not None:return direct
         if not agent_config['enabled'] or not agent_runtime.available():
             raise WorkbenchError('agent_unavailable',503,message='深入调查服务尚未启用或未安装；本轮未启动MCP或提交分析任务。')
         if not agent_capacity.acquire(blocking=False):
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
-        def check_session():return user(request,True)
-        def authorize(project,capability):auth.authorize(check_session(),project,capability)
         from .agent_queries import resources as query_resources
         from .report_query_session import ReportQuerySession
         inquiry_context=value.get('inquiry_context')

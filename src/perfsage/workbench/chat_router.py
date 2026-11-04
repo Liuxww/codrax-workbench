@@ -11,12 +11,24 @@ def route(message,history,selected_job_id,attachment_ids,context,*,inquiry_avail
     from .dialogue_disclosure import public_answer
     if public_answer(message,history) is not None:return 'platform'
     description=without_filenames(without_filenames(message),context)
-    new_task=explicit_request(description) and bool(re.search(
-        r'重新分析|重跑|新建.*(?:分析|任务)|创建.*(?:分析|任务)|提交.*(?:分析|任务)|发起.*分析|(?:^|请|帮我|先|再)(?:导入|接入|上传)',description))
+    task_description=re.sub(r'(?:不要|不用|无需|不需要|不|别)(?:再)?(?:新建|创建|提交|发起)(?:新的?)?(?:后台)?(?:分析)?任务','',description)
+    new_task=explicit_request(task_description) and bool(re.search(
+        r'重新分析|重跑|新建.*(?:分析|任务)|创建.*(?:分析|任务)|提交.*(?:分析|任务)|发起.*分析|(?:^|请|帮我|先|再)(?:导入|接入|上传)',task_description))
+    if (not new_task and not explicit_request(message)
+            and re.search(r'(?:只|仅)(?:根据|依据|看|读).{0,8}报告',message)):
+        return 'inquiry' if inquiry_available else 'platform'
+    from .codrax_inquiry import requested as codrax_inquiry_requested, stop_requested
+    if stop_requested(message):return 'inquiry'
+    from .agent_frame_scope import requested_vsync
+    scoped=selected_job_id and (requested_vsync(message) is not None or re.search(r'这一帧|Trace|时间窗|线程',message,re.I))
+    explicit_task=re.search(r'新建|创建|提交|发起|(?:重跑|重新分析).{0,8}任务',task_description)
+    if scoped and not explicit_task and codrax_inquiry_requested(message,history):return 'inquiry'
     # A request to investigate with MCP cannot fall through to task submission,
     # including when the optional investigation runtime is unavailable.
     if needs_investigation(message,(),selected_job_id) and not new_task:return 'inquiry'
     if new_task:return 'platform'
+    if codrax_inquiry_requested(message,history) and (selected_job_id or re.search(r'job-[a-f0-9]{32}|codrax\s+agent',message,re.I)):
+        return 'inquiry'
     if is_source_operation(message,context) or statistics_intent(message):return 'platform'
     report=is_report_question(message,history,selected_job_id)
     report=report or bool(re.search(r'报告',message) and not re.search(r'打开|查看报告|下载|导出|加载结果|归档|删除|取消|停止|恢复|提交|新建',message))

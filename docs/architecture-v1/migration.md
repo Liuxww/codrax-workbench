@@ -1,5 +1,37 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-04 报告位置归属与CLI附件语义修复
+
+只更新报告对话投影／旧概要读取及前台CLI交接；不改原分析、统计、数据模式或索引版本。
+原报告、analysis与已密封索引只读，不重算、不补建。新版索引以后发布时保留位置原值。
+部署需同时升级所有交互式codrax可执行文件的附件处理：已有--trace-flavor原先仅用于
+tracediag，不能以help中存在该选项认定附件交接已支持。显式类型覆盖别名／问句推测；
+默认auto仍保留既有附件行为。工作台前台传通用语义，原worker执行参数及恢复身份不变。
+先备份原可执行文件，确认没有占用后替换；回退时使用同一配对版本，不混装入口与CLI。
+
+## 2026-11-04 前台追问公开投影与否定操作修复
+
+只更新 codrax_inquiry.py、assistant_intents.py、chat_router.py 及相应行为测试；
+共享 dialogue_disclosure.py、原容量接口、任务执行／恢复和 C++ 保持本轮修复前版本。
+实际捕获回答证明自动生成的临时路径残留及 Trace 事实字段标题与“调度策略”跨段组合
+触发保护；在原保护前澄清工具来源和已核验的临时文件引用，不新增豁免。
+旧配对预览只回移 assistant_intents 的一行否定保护及上述追问入口，不整包替换原应用。
+回退到此前配对运行包并重启可撤回修复，无数据库迁移，不重算报告；
+不要将新旧入口文件或容量策略独立混装，回退会恢复原拦截问题。
+
+## 2026-11-04 codrax agent 前台多端点分配
+
+新增 workbench/codrax_dispatch.py，在 create_app 装配，codrax_inquiry 使用已认证用户
+身份进入有界队列，再从同配置的交互式 executables 池取得任一可用共享槽位。容量接口
+仅新增 blocking=False 探测；默认等待、容量身份、取消及释放语义不变。精确源码摘要随
+resume_compatibility.json 部署，不扩大其他文件的等价组。不修改 C++、worker 或分析产物。
+
+完整运行包同步更新 app.py、codrax_inquiry.py、codrax_dispatch.py、codrax_capacity.py 与
+精确兼容策略。旧本地配对预览仍只回移必要 API 和队列装配，保留其原容量键行为，不整包
+覆盖新工作树；自定义 capacity_key 必须使用支持该键的配套运行包，旧预览明确拒绝。
+回退同一组文件并重启即可；等待请求不恢复、不重放，原任务与已发布报告无需回退或重算。
+不增加常驻调度器、数据库模式或新配置项；单 HTTP app 用户公平不代表多 Web 实例公平。
+
 ## 2026-11-04 稀疏函数覆盖的未知 CPU 执行分类
 
 本次为显式业务分类增补：仅将 Running 主导、函数覆盖不足且原结论未确认的
@@ -44,6 +76,31 @@ static/report.js、templates/pages/overview.html，重启服务/worker并新建�
 G:/codrax_test/outputs/five-percent-impact-20261104/perfsage_vnext.dll，未修改或重建内核。
 测试产物位于G:/codrax_test/tmp/single-summary-verified。未部署、未完成真实业务Trace或
 线上模型验收，合成调用不代表现场可用性或4000份Trace性能验收。
+
+## 2026-11-04 已有任务的 codrax agent 定点追问
+
+Python 工作台新增 codrax_inquiry，组合已有报告查询、源授权、配置端点、容量和进程所有权；
+不修改 C++ 计算职责、worker、报告生产和冻结分析输出，也不增加原分析任务的数据或工作量。
+UI 接受 codrax 调查结果并保留来源和上下文，切换会话后仍可展示完成结果。
+
+本机旧配对运行时必须基于原 app.py 和 HTML/JS 回移两处聊天处理与三处 provider 兼容，
+不能将工作树的整个 app.py/app.js 覆盖到旧包。实际前端验收发现整文件覆盖会分别引入
+缺失 common_cases 导入和不存在的页面控件监听；已恢复原配对文件后仅回移必要差异，
+提交／恢复等其他处理函数的 AST 与原包一致，原 HTML 不变。刷新脚本同步保持该约束。
+前端验收结果和未通过场景单独记录于 G:/codrax_test/validation/ui-multidim-20261104/；
+此前 HTTP／合成后端通过不代表对话提交、报告事实取证和建议质量已通过实际前端验收。
+
+部署更新 codrax_capacity.py 及 workbench/codrax_inquiry.py、app.py、chat_router.py、web/app.js 后重启工作台；
+dialogue_disclosure.py 与共用 UML 生成器恢复原样；不要部署此前试用中对共享保护的修改。
+沿用任务关联 profile 的 codrax 配置及 agent 自己的 providers 配置，不复制助手密钥。
+容量接口必须与 vnext/resume_compatibility.json 的精确声明同步部署，不能单独覆盖容量
+源码使旧任务指纹改变；不修改旧恢复声明中其他未审阅文件的等价组。
+官方 CLI 需支持 --report-md，旧报告需已有结构化索引且原始 Trace 仍可读取；本次不自动补建。
+回退这些前台文件和容量接口可选参数并重启即可，对原任务、报告、配置、数据库模式和内核无需回退或重算。
+
+验收区分：带实际子进程的合成回归覆盖源／范围交接、原任务与产物不变、已有根因的原因
+解释交接、上下文、失败、超时、取消和权限；真实 codrax + 合成 Trace 与真实业务 Trace
+验收分开记录。仅文本试接不构成 Trace 交接验收，不以既有研究设计声明上线完成。
 
 ## 2026-11-04 帧根因 5% 门槛
 
