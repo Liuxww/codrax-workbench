@@ -87,9 +87,10 @@ def semantic(value):
 
 @pytest.mark.parametrize('paired',[False,True])
 @pytest.mark.parametrize('container_names',[False,True])
-def test_text_window_preserves_roots_matches_and_kernel_names(tmp_path,paired,container_names):
+@pytest.mark.parametrize('window_ms',[200,500])
+def test_text_window_preserves_roots_matches_and_kernel_names(tmp_path,paired,container_names,window_ms):
     full=request(tmp_path,paired,container_names);expected=native_unit.execute(full)
-    bounded=copy.deepcopy(full);bounded['frame_fact_window_ms']=500
+    bounded=copy.deepcopy(full);bounded['frame_fact_window_ms']=window_ms
     for asset in bounded['input_assets']:asset['cache_directory']+='-window'
     actual=native_unit.execute(bounded)
     old=[f for f in expected['analysis']['findings'] if f['side']=='target' and f['metric_kind']=='jank']
@@ -109,3 +110,27 @@ def test_text_no_frames_keeps_empty_window_valid(tmp_path):
     bounded['input_assets'][0]['sha256']=sha;bounded['manifest']['sources'][0]['sha256']=sha
     result=native_unit.execute(bounded)
     assert result['analysis']['findings']==[]
+
+
+@pytest.mark.parametrize('stamp',['0.700000000','1.400000000'])
+def test_200ms_window_skips_payload_retained_by_legacy_500ms(tmp_path,stamp):
+    bounded=request(tmp_path,False,False)
+    path=tmp_path/'target.ftrace'
+    # Not a catalogue event: the first pass only reads this event's header.
+    # Both timestamps are outside +/-200ms but inside +/-500ms of the frame.
+    with path.open('ab') as stream:
+        stream.write(('com.example.app-100 (100) [000] .... '+stamp+
+                      ': cpu_frequency: state=').encode()+b'\xff cpu_id=0\n')
+    sha=hashlib.sha256(path.read_bytes()).hexdigest()
+    bounded['input_assets'][0]['sha256']=sha
+    bounded['manifest']['sources'][0]['sha256']=sha
+    bounded['frame_fact_window_ms']=200
+    actual=native_unit.execute(bounded)
+    assert any(row['metric_kind']=='jank' for row in actual['analysis']['findings'])
+    assert all(row.get('status')!='failed' for row in actual['analysis']['sources'])
+    bounded['frame_fact_window_ms']=500
+    legacy=native_unit.execute(bounded)
+    assert legacy['analysis']['findings']==[]
+    source=legacy['analysis']['sources'][0]
+    assert source['status']=='failed'
+    assert 'payload decoding failed' in source['error']

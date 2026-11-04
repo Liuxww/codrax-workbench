@@ -8,7 +8,7 @@ def deterministic_configuration(configuration,*,kind='trace',analysis_intensity=
     value=deepcopy(configuration)
     level=validate_intensity(configuration.get('analysis_intensity','low') if analysis_intensity is None else analysis_intensity)
     value['analysis_intensity']=level
-    value.setdefault('frame_fact_window_ms',500)
+    value.setdefault('frame_fact_window_ms',200)
     # New console/window admissions use the same native SYS default as CLI.
     # Existing immutable task snapshots are never rewritten.
     value["trace_streamer"]=dict(value.get("trace_streamer") or {}, enabled=False)

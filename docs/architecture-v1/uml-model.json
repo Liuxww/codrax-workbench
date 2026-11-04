@@ -1458,7 +1458,7 @@
       "members": [
         "state_rows / function_rows / point_rows: borrowed const facts",
         "decode_text_payload(validated header offsets): UTF-8 and scheduler integrity only; marker semantics parsed once by Builder",
-        "SYS/text catalogue/window builders: 500ms strict-event-time/1; text header-only grammar shares lexer ABI 3 and reuses Builder scheduler-name priority; skip outside payloads before allocation; isolate disjoint windows; no recovery spill; compact call indices preserve physical source positions",
+        "SYS/text catalogue/window builders: default 200ms, explicit legacy 500ms strict-event-time/1; text header-only grammar shares lexer ABI 3 and reuses Builder scheduler-name priority; skip outside payloads before allocation; isolate disjoint windows; no recovery spill; compact call indices preserve physical source positions",
         "event_decode_registry.h: shared payload whitelist; validated headers for unused events",
         "decode_statistics: runtime-only; never persisted as fact or fabricated on recovery",
         "metadata_family / point_families: read-only native views",

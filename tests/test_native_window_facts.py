@@ -44,11 +44,12 @@ def request(tmp_path,paired,baseline_duration=20_000_000):
 
 
 @pytest.mark.parametrize('paired',[False,True])
-def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired):
+@pytest.mark.parametrize('window_ms',[200,500])
+def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired,window_ms):
     full=request(tmp_path,paired)
     expected=native_unit.execute(full)
     assert list(tmp_path.glob('*-facts/facts.psfacts'))
-    bounded=copy.deepcopy(full);bounded['frame_fact_window_ms']=500
+    bounded=copy.deepcopy(full);bounded['frame_fact_window_ms']=window_ms
     for asset in bounded['input_assets']:asset['cache_directory']+='-window'
     actual=native_unit.execute(bounded)
     a=expected['analysis']['findings'];b=actual['analysis']['findings']
@@ -74,10 +75,10 @@ def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired)
     assert not list(tmp_path.glob('*-window/facts.psfacts'))
 
 
-@pytest.mark.parametrize('margin',[0,200,501])
-def test_experimental_window_requires_explicit_500ms(tmp_path,margin):
+@pytest.mark.parametrize('margin',[0,199,201,501])
+def test_window_requires_supported_margin(tmp_path,margin):
     bounded=request(tmp_path,False);bounded['frame_fact_window_ms']=margin
-    with pytest.raises(Exception,match='requires Trace mode and 500ms'):
+    with pytest.raises(Exception,match='requires Trace mode and 200ms or 500ms'):
         native_unit.execute(bounded)
 
 

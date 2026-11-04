@@ -559,8 +559,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // only its declared computation; no intermediate stage crosses Python.
     const auto& window_request=request.at("frame_fact_window_ms");
     const bool windowed=!window_request.null();
-    if(windowed&&(request.at("kind").text()!="trace"||window_request.integer()!=500))
-        throw std::invalid_argument("frame_fact_window_ms experiment requires Trace mode and 500ms");
+    if(windowed&&(request.at("kind").text()!="trace"||
+            (window_request.integer()!=200&&window_request.integer()!=500)))
+        throw std::invalid_argument("frame_fact_window_ms requires Trace mode and 200ms or 500ms");
     Value range_input=manifest;range_input["kind"]=request.at("kind");range_input["rows"]=request.at("rows");
     range_input["continuation"]=request.at("continuation");
     range_input["continuation_request"]=request.at("continuation_request");
@@ -591,7 +592,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             catalogue_requests=std::move(discovery_comparisons.evidence_requests);
         }
         std::map<std::size_t,std::vector<std::pair<I,I>>> windows;
-        constexpr I margin=500000000;
+        const I margin=window_request.integer()*1000000;
         for(std::size_t index=0;index<plan.scopes.size();++index) {
             const auto& scope=plan.scopes[index];
             // Each side's own anomalies require investigation independently

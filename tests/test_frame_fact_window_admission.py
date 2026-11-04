@@ -5,9 +5,10 @@ from perfsage.vnext.native_execution import _supports_frame_fact_windows
 
 def test_new_admission_enables_window_policy_without_mutating_saved_input():
     original={}
-    assert deterministic_configuration(original)['frame_fact_window_ms']==500
+    assert deterministic_configuration(original)['frame_fact_window_ms']==200
     assert original=={}
     assert deterministic_configuration({'frame_fact_window_ms':None})['frame_fact_window_ms'] is None
+    assert deterministic_configuration({'frame_fact_window_ms':500})['frame_fact_window_ms']==500
 
 
 @pytest.mark.parametrize('kind,mode,planning,formats,expected',[
