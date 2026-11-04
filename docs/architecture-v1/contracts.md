@@ -63,6 +63,24 @@ observed_work_ns 仍为实测 Running；Python 仅透传与格式化，不重算
 
 ## 2026-11-04 已有任务的 codrax agent 定点追问
 
+最终帧页会把vsync身份收进frame_card，finding紧凑头部不保证保留该字段。报告查询索引
+必须复用frame_card_records.display_row的保存帧卡投影，再提取帧ID和应用，不从展示字符串
+猜数字，不要求用户另外提供保存结果已有的线程／窗口。原线程、来源、侧和半开纳秒范围不变。
+索引附加frame_card_identity=saved-frame-card/1能力标记；旧索引仍可查询原有命中项，ID未命中
+且缺能力标记时提示单任务索引升级，不在前台自动扫描或补建。
+显式管理命令reindex-report --job-id接受完整ID或唯一八位尾号，复用既有backfill与发布锁、
+源摘要和原子替换，只替换查询索引及其登记。不初始化／恢复任务，不读取Trace，不改报告、
+analysis、原根因、统计或任务状态；运行中任务与不唯一尾号拒绝。
+
+任务八位尾号与一个显式原始vsync ID足以定位唯一保存帧时，直接复用其线程和时间窗，
+不要求用户同时提供时间窗。显式ID无匹配时，说明已识别的任务尾号／ID以及保存记录
+未匹配，不再要求重复提供同一ID；记录frame_lookup阶段和筛选字段名，不记录原始问题或路径。
+无匹配不代表原Trace中无该帧；多条匹配仍澄清范围，不猜选、不补建索引或重跑任务。
+
+交接保留frame.start_ns/end_ns的原时钟整数纳秒，同时给出frame_window_seconds.time_start/time_end，
+按1e9换算供trace_query直接使用；不把纳秒原值传入秒参数。帧内状态统计限定在保存窗口，
+为解释原因追查的窗外证据须单独标明范围，不覆盖原报告统计。
+
 已有报告的 main_app_name 只代表主要位置，不把整组 affected_frames 全部归给它。
 对话投影保留 main_atom_operations 的已保存位置和各项帧数，不重新聚合或改变分母。
 旧密封索引丢失位置明细时，仅归属追问按需读取原HTML的REPORT_DATA概要限长前缀，

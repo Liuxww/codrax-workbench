@@ -20,6 +20,7 @@ NAME = 'report-query.sqlite3'
 SCHEMA = 'codrax-report-query/1'
 FINDING_BASE = 1_000_000_000
 FRAME_IDENTITY = 'trace-vsync/1'
+FRAME_CARD_IDENTITY = 'saved-frame-card/1'
 
 
 def saved_vsync(value):
@@ -91,6 +92,7 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
             phase='saved_observations'
             from ..analysis.results import _display_hypothesis, _hypothesis_title
             from ..vnext.legacy_report_adapter import _scope, _frame_vsync
+            from ..vnext.frame_card_records import display_row
             reader = ResultReader(paths[result_name])
             for source in reader.iter_source_headers():
                 check()
@@ -118,8 +120,11 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
                 start = start if type(start) is int and 0 <= start < 2**63 else None
                 end = end if type(end) is int and 0 <= end < 2**63 else None
                 thread = thread if type(thread) is int and 0 <= thread < 2**63 else None
-                scope = _scope(row)
-                vsync=saved_vsync(_frame_vsync(row))
+                # Final frame-page records intentionally compact the header.
+                # Use the renderer's existing saved-card identity projection.
+                identity_row=display_row(dict(completed_result_payload=row)) if isinstance(row.get('frame_card'),dict) else row
+                scope = _scope(identity_row)
+                vsync=saved_vsync(_frame_vsync(identity_row))
                 source=row.get('source_id') if isinstance(row.get('source_id'),str) else None
                 facts=row.get('result') or {}
                 text = json.dumps(dict(observation_id=observation, source_id=source, thread_id=thread,
@@ -141,6 +146,7 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
         db.execute('CREATE INDEX entries_vsync ON entries(vsync_id,source_id,side,ordinal)')
         db.executemany('INSERT INTO metadata VALUES(?,?)', [('schema', SCHEMA), ('hashes', json.dumps(hashes, sort_keys=True))])
         db.execute('INSERT INTO metadata VALUES(?,?)',('frame_identity',FRAME_IDENTITY))
+        db.execute('INSERT INTO metadata VALUES(?,?)',('frame_card_identity',FRAME_CARD_IDENTITY))
         db.execute('INSERT INTO metadata VALUES(?,?)',('cause_selection',causes.CAPABILITY))
         db.execute('INSERT INTO metadata VALUES(?,?)',('cause_bindings',causes.BINDING_CAPABILITY))
         db.commit(); db.close(); db = None
@@ -311,6 +317,9 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             found=db.execute('SELECT '+columns+' FROM entries e WHERE '+' AND '.join(clauses)+' ORDER BY e.ordinal LIMIT 25',arguments).fetchall()
         unique={row[0]:row for row in found}
         found=list(unique.values())
+        if not found and filters and 'vsync_id' in filters and metadata.get('frame_card_identity')!=FRAME_CARD_IDENTITY:
+            return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
+                message='该任务使用旧版帧身份索引，当前ID未命中。请维护人员用reindex-report仅升级此任务的查询索引；无需重新分析Trace。')
         frame_rows=found[:24]
         if cause_selection:
             extra=[]

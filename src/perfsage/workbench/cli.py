@@ -35,6 +35,8 @@ def main(argv=None):
     backup.add_argument('--omit-completed-work',action='store_true',help='排除已完成任务的可重建工作数据，需 --full')
     backup.add_argument('--omit-raw-traces',action='store_true',help='原始 Trace 留在原处，仅备份其登记信息，需 --full')
     restore=commands.add_parser('restore');restore.add_argument('archive')
+    reindex=commands.add_parser('reindex-report',help='只升级指定任务的报告查询索引，不运行Trace分析')
+    reindex.add_argument('--job-id',required=True,help='完整任务ID或唯一八位尾号')
     args=parser.parse_args(argv)
     if args.command=='restore':
         from .operations import restore
@@ -42,6 +44,20 @@ def main(argv=None):
     # Backup must snapshot the existing schema before the new service migrates
     # it. Constructing Store is read-only; initialize belongs to other commands.
     store=Store(args.workspace)
+    if args.command=='reindex-report':
+        if not store.path.is_file():parser.error('须指定已有服务工作目录，不创建新数据库。')
+        from .agent_frame_scope import select_report
+        from .report_index import backfill
+        with store.db() as db:
+            jobs=[dict(row) for row in db.execute('SELECT id,status FROM jobs WHERE id=? OR substr(id,-8)=? LIMIT 2',
+                                                (args.job_id,args.job_id))]
+        selected=select_report(args.job_id,dict(jobs=jobs))
+        if selected['status']!='selected':raise SystemExit(selected['message'])
+        job=next(row for row in jobs if row['id']==selected['job_id'])
+        if job['status'] not in ('completed','partial'):raise SystemExit('仅允许升级已完成或部分完成任务的查询索引。')
+        path=backfill(store,job['id'])
+        print(json.dumps(dict(job_id=job['id'],report_index=str(path),analysis_rerun=False),ensure_ascii=False))
+        return
     if args.command=='backup' and not store.path.is_file():
         parser.error('Backup requires an existing service.sqlite; no source database was created.')
     if args.command!='backup':store.initialize()

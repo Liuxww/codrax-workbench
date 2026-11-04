@@ -202,6 +202,7 @@ class AgentProcessBoundary <<module>> {
 class CodraxInquiry <<module>> {
   +explicit foreground investigation of one completed task; no worker/report-production changes or new task artifacts
   +ReportQuerySession saved scope + trace_grants identity/permission; original full Trace, frame, tid, selection framework, original-clock half-open ns window
+  +frame_window_seconds: saved ns bounds / 1e9 for trace_query time_start/time_end; original ns identity and report statistics unchanged
   +existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite
   +task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership
   +per-turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context
@@ -210,6 +211,18 @@ class CodraxInquiry <<module>> {
 class ReportQuerySession <<python>> {
   +authorized per-turn sealed report query; existing read budget, cancellation and artifact identity
   +legacy attribution: bounded overview prefix cached only this turn; no reindex, Trace read or saved-statistics change
+}
+class PublishedReportIndex <<module>> {
+  +build/query_published: reuse saved final-card display_row identity; source/thread/side/original ns scope preserved
+  +saved-frame-card/1 capability; legacy misses request explicit maintenance; foreground remains read-only
+  +reindex-report: existing backfill/publication gates and source digests; index only, no Store.initialize, recovery or Trace analysis
+}
+class FrameCardProjection <<python>> {
+  +prepare: reuse existing final frame formatter once before checkpointing
+  +retain exact native-selected external jank scopes without doFrame/vsync markers; verify full scope identity; no frame inference from CPU occupancy
+  +optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting
+  +keep visible card fields and final chart data; remove investigation graphs, unused measurements and retired frame comparison_measurements summaries; no observational delta calculation or dedicated chart marks
+  +opaque replay payload is interpreted only by presentation; C++ never reads card structure
 }
 class ReportExcerptProjection <<module>> {
   +overview_excerpts(script, explain_ratios=False): saved representative and position values; labels are projections
@@ -353,6 +366,8 @@ ConsoleChatGateway ..> ConsoleIntentRouter : task mode only
 ConsoleChatGateway ..> AgentProcessBoundary : owned bounded dialogue process
 ConsoleChatGateway ..> CodraxInquiry : saved-task foreground CLI investigation; independent assistant and codrax configurations
 CodraxInquiry ..> ReportQuerySession : saved scope and bounded report facts
+ReportQuerySession ..> PublishedReportIndex : sealed saved-frame identity lookup
+PublishedReportIndex ..> FrameCardProjection : reuse display_row of immutable final report cards
 ReportQuerySession ..> ReportExcerptProjection : saved overview with explicit inquiry-only arithmetic
 CodraxInquiry ..> AgentQueryTools : existing report scope and authorized original Trace; no new production artifacts
 AgentProcessBoundary ..> LangChainRuntime : spawn; bounded events and authorized tool RPC
