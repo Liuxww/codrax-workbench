@@ -606,74 +606,73 @@
 <!-- ConsoleChatGateway -->
 <g id="node25" class="node">
 <title>ConsoleChatGateway</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-977.8 0,-977.8 928.48,-977.8 928.48,-977.8 0,-977.8"/>
-<polygon fill="none" stroke="#9ca3af" points="0,-703.2 0,-1019.8 928.48,-1019.8 928.48,-703.2 0,-703.2"/>
-<polygon fill="#f3f4f6" stroke="none" points="1,-977.8 1,-1018.8 927.48,-1018.8 927.48,-977.8 1,-977.8"/>
-<text xml:space="preserve" text-anchor="start" x="435.33" y="-1001.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="399.3" y="-988.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleChatGateway</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-957.8" font-family="Consolas" font-size="12.00">+single chat UI; POST /chat chooses platform plans, lightweight reports or bounded MCP internally; no user mode selector</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-927.4" font-family="Consolas" font-size="12.00">+current request + existing resource/intent rules decide route; old endpoints retained; MCP unavailability never submits a job instead</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-897" font-family="Consolas" font-size="12.00">+actor authentication + CSRF; per&#45;tool session validation and independent capacity</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-866.6" font-family="Consolas" font-size="12.00">+legacy conversations retain transcripts, report anchors and bounded history; planner receives only last six capped messages</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-836.2" font-family="Consolas" font-size="12.00">+retired deployment key ignored; no LibreChat routes, launcher or service dependency</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-805.8" font-family="Consolas" font-size="12.00">+NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-775.4" font-family="Consolas" font-size="12.00">+private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-745" font-family="Consolas" font-size="12.00">+both customer chats share dialogue_disclosure: public AI&#45;driven product positioning; no internal design/implementation/AI&#45;role disclosure</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-714.6" font-family="Consolas" font-size="12.00">+approved product&#45;document allowlist; public mechanisms only; redact old engineering answers on read without destructive migration</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-959.8 0,-959.8 928.48,-959.8 928.48,-959.8 0,-959.8"/>
+<polygon fill="none" stroke="#9ca3af" points="0,-685.2 0,-1001.8 928.48,-1001.8 928.48,-685.2 0,-685.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="1,-959.8 1,-1000.8 927.48,-1000.8 927.48,-959.8 1,-959.8"/>
+<text xml:space="preserve" text-anchor="start" x="435.33" y="-983.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="399.3" y="-970.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ConsoleChatGateway</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-939.8" font-family="Consolas" font-size="12.00">+single chat UI; POST /chat chooses platform plans, lightweight reports or bounded MCP internally; no user mode selector</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-909.4" font-family="Consolas" font-size="12.00">+current request + existing resource/intent rules decide route; old endpoints retained; MCP unavailability never submits a job instead</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-879" font-family="Consolas" font-size="12.00">+actor authentication + CSRF; per&#45;tool session validation and independent capacity</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-848.6" font-family="Consolas" font-size="12.00">+legacy conversations retain transcripts, report anchors and bounded history; planner receives only last six capped messages</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-818.2" font-family="Consolas" font-size="12.00">+retired deployment key ignored; no LibreChat routes, launcher or service dependency</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-787.8" font-family="Consolas" font-size="12.00">+NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-757.4" font-family="Consolas" font-size="12.00">+private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-727" font-family="Consolas" font-size="12.00">+both customer chats share dialogue_disclosure: public AI&#45;driven product positioning; no internal design/implementation/AI&#45;role disclosure</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-696.6" font-family="Consolas" font-size="12.00">+approved product&#45;document allowlist; public mechanisms only; redact old engineering answers on read without destructive migration</text>
 </g>
 <!-- ConsoleChatGateway&#45;&gt;ConsoleIntentRouter -->
 <g id="edge31" class="edge">
 <title>ConsoleChatGateway&#45;&gt;ConsoleIntentRouter</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M561.21,-1019.51C705.47,-1257.01 961.48,-1678.5 961.48,-1678.5 961.48,-1678.5 1169.05,-1707.11 1404.07,-1739.51"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M559.16,-1001.54C703.02,-1243.61 961.48,-1678.5 961.48,-1678.5 961.48,-1678.5 1169.05,-1707.11 1404.07,-1739.51"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="1403.34,-1742.24 1411.65,-1740.56 1404.11,-1736.69 1403.34,-1742.24"/>
 <text xml:space="preserve" text-anchor="middle" x="1159.12" y="-1735.3" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">task mode only</text>
 </g>
 <!-- AgentProcessBoundary -->
 <g id="node26" class="node">
 <title>AgentProcessBoundary</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1389.76,-1202.6 1389.76,-1202.6 2740.49,-1202.6 2740.49,-1202.6 1389.76,-1202.6"/>
-<polygon fill="none" stroke="#9ca3af" points="1389.76,-958.4 1389.76,-1244.6 2740.49,-1244.6 2740.49,-958.4 1389.76,-958.4"/>
-<polygon fill="#f3f4f6" stroke="none" points="1390.76,-1202.6 1390.76,-1243.6 2739.49,-1243.6 2739.49,-1202.6 1390.76,-1202.6"/>
-<text xml:space="preserve" text-anchor="start" x="2036.22" y="-1226.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1994.74" y="-1213" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AgentProcessBoundary</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1182.6" font-family="Consolas" font-size="12.00">+explicit deep inquiry / compatible task only: one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1152.2" font-family="Consolas" font-size="12.00">+8GiB Linux virtual address space/process (stdio children inherit), Windows Job total; one allowed logical CPU; normal scheduling priority; 30 CPU seconds; shared 600 wall seconds</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1121.8" font-family="Consolas" font-size="12.00">+Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1091.4" font-family="Consolas" font-size="12.00">+parent owns per&#45;turn temporary root; reap all owned processes before removing cache/analysis scratch; grant verification shares turn deadline</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1061" font-family="Consolas" font-size="12.00">+cancel/timeout/revocation closes and reaps child; no scheduler or Store passed</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1030.6" font-family="Consolas" font-size="12.00">+bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent&#45;side</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1000.2" font-family="Consolas" font-size="12.00">+observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup</text>
-<text xml:space="preserve" text-anchor="start" x="1398.76" y="-969.8" font-family="Consolas" font-size="12.00">+validate tool_call running&#45;to&#45;terminal transitions; attach actual bounded invocation records to final response</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1389.76,-1259.6 1389.76,-1259.6 2740.49,-1259.6 2740.49,-1259.6 1389.76,-1259.6"/>
+<polygon fill="none" stroke="#9ca3af" points="1389.76,-1015.4 1389.76,-1301.6 2740.49,-1301.6 2740.49,-1015.4 1389.76,-1015.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="1390.76,-1259.6 1390.76,-1300.6 2739.49,-1300.6 2739.49,-1259.6 1390.76,-1259.6"/>
+<text xml:space="preserve" text-anchor="start" x="2036.22" y="-1283.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1994.74" y="-1270" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AgentProcessBoundary</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1239.6" font-family="Consolas" font-size="12.00">+explicit deep inquiry / compatible task only: one spawned child/turn; actual interpreter PID handshake and Windows Job adoption before start gate; parent owns authorized tool RPC and trusted task draft</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1209.2" font-family="Consolas" font-size="12.00">+8GiB Linux virtual address space/process (stdio children inherit), Windows Job total; one allowed logical CPU; normal scheduling priority; 30 CPU seconds; shared 600 wall seconds</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1178.8" font-family="Consolas" font-size="12.00">+Windows kernel Job limits; Linux RLIMIT_AS/CPU; startup fails if limits cannot be applied</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1148.4" font-family="Consolas" font-size="12.00">+parent owns per&#45;turn temporary root; reap all owned processes before removing cache/analysis scratch; grant verification shares turn deadline</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1118" font-family="Consolas" font-size="12.00">+cancel/timeout/revocation closes and reaps child; no scheduler or Store passed</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1087.6" font-family="Consolas" font-size="12.00">+bounded JSON packets; inquiry rejects prepare_task; existing report IO stays parent&#45;side</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1057.2" font-family="Consolas" font-size="12.00">+observe owned descendant identities; shield teardown; SDK stdio Unix sessions and Windows Job cleanup</text>
+<text xml:space="preserve" text-anchor="start" x="1398.76" y="-1026.8" font-family="Consolas" font-size="12.00">+validate tool_call running&#45;to&#45;terminal transitions; attach actual bounded invocation records to final response</text>
 </g>
 <!-- ConsoleChatGateway&#45;&gt;AgentProcessBoundary -->
 <g id="edge32" class="edge">
 <title>ConsoleChatGateway&#45;&gt;AgentProcessBoundary</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M928.24,-931C1069.64,-952.22 1228.21,-976.02 1380.99,-998.96"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1380.29,-1001.68 1388.61,-1000.1 1381.12,-996.15 1380.29,-1001.68"/>
-<text xml:space="preserve" text-anchor="middle" x="1159.12" y="-992" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">owned bounded dialogue process</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M928.24,-934.72C1069.64,-962.57 1228.21,-993.81 1380.99,-1023.91"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1380.23,-1026.62 1388.63,-1025.42 1381.32,-1021.12 1380.23,-1026.62"/>
+<text xml:space="preserve" text-anchor="middle" x="1159.12" y="-1013.74" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">owned bounded dialogue process</text>
 </g>
 <!-- CodraxInquiry -->
 <g id="node27" class="node">
 <title>CodraxInquiry</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1541.51,-755.4 1541.51,-755.4 2588.74,-755.4 2588.74,-755.4 1541.51,-755.4"/>
-<polygon fill="none" stroke="#9ca3af" points="1541.51,-541.6 1541.51,-797.4 2588.74,-797.4 2588.74,-541.6 1541.51,-541.6"/>
-<polygon fill="#f3f4f6" stroke="none" points="1542.51,-755.4 1542.51,-796.4 2587.74,-796.4 2587.74,-755.4 1542.51,-755.4"/>
-<text xml:space="preserve" text-anchor="start" x="2036.22" y="-779.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="2019.62" y="-765.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">CodraxInquiry</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-735.4" font-family="Consolas" font-size="12.00">+explicit foreground investigation of one completed task; no worker/report&#45;production changes or new task artifacts</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-705" font-family="Consolas" font-size="12.00">+ReportQuerySession saved scope + trace_grants identity/permission; original full Trace, frame, tid, selection framework, original&#45;clock half&#45;open ns window</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-674.6" font-family="Consolas" font-size="12.00">+existing conclusion and evidence passed for deeper why&#45;explanation; contradictions remain unconfirmed; no report/statistics overwrite</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-644.2" font-family="Consolas" font-size="12.00">+task&#45;associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax&#45;capacity) + ProcessTree ownership</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-613.8" font-family="Consolas" font-size="12.00">+per&#45;turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-583.4" font-family="Consolas" font-size="12.00">+owned existing temporary&#45;file display + Trace fact provenance before unchanged shared disclosure checks</text>
-<text xml:space="preserve" text-anchor="start" x="1550.51" y="-553" font-family="Consolas" font-size="12.00">+unverified producer: explicit CLI attachment flavor generic_ftrace + query platform generic; selection framework does not establish scheduler semantics</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1541.51,-737.2 1541.51,-737.2 2588.74,-737.2 2588.74,-737.2 1541.51,-737.2"/>
+<polygon fill="none" stroke="#9ca3af" points="1541.51,-553.8 1541.51,-779.2 2588.74,-779.2 2588.74,-553.8 1541.51,-553.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="1542.51,-737.2 1542.51,-778.2 2587.74,-778.2 2587.74,-737.2 1542.51,-737.2"/>
+<text xml:space="preserve" text-anchor="start" x="2036.22" y="-761.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="2019.62" y="-747.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">CodraxInquiry</text>
+<text xml:space="preserve" text-anchor="start" x="1550.51" y="-717.2" font-family="Consolas" font-size="12.00">+explicit foreground investigation of one completed task; no worker/report&#45;production changes or new task artifacts</text>
+<text xml:space="preserve" text-anchor="start" x="1550.51" y="-686.8" font-family="Consolas" font-size="12.00">+ReportQuerySession saved scope + trace_grants identity/permission; original full Trace, frame, tid, selection framework, original&#45;clock half&#45;open ns window</text>
+<text xml:space="preserve" text-anchor="start" x="1550.51" y="-656.4" font-family="Consolas" font-size="12.00">+existing conclusion and evidence passed for deeper why&#45;explanation; contradictions remain unconfirmed; no report/statistics overwrite</text>
+<text xml:space="preserve" text-anchor="start" x="1550.51" y="-626" font-family="Consolas" font-size="12.00">+task&#45;associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax&#45;capacity) + ProcessTree ownership</text>
+<text xml:space="preserve" text-anchor="start" x="1550.51" y="-595.6" font-family="Consolas" font-size="12.00">+per&#45;turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context</text>
+<text xml:space="preserve" text-anchor="start" x="1550.51" y="-565.2" font-family="Consolas" font-size="12.00">+owned existing temporary&#45;file display + Trace fact provenance before unchanged shared disclosure checks</text>
 </g>
 <!-- ConsoleChatGateway&#45;&gt;CodraxInquiry -->
 <g id="edge33" class="edge">
 <title>ConsoleChatGateway&#45;&gt;CodraxInquiry</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M928.24,-805.9C1117.18,-783.21 1336.78,-756.84 1532.26,-733.37"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1532.44,-736.17 1540.05,-732.43 1531.77,-730.61 1532.44,-736.17"/>
-<text xml:space="preserve" text-anchor="middle" x="1159.12" y="-802.7" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">saved&#45;task foreground CLI investigation; independent assistant and codrax configurations</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M928.24,-792.24C1117.18,-771.33 1336.78,-747.02 1532.26,-725.38"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1532.4,-728.18 1540.05,-724.52 1531.79,-722.61 1532.4,-728.18"/>
+<text xml:space="preserve" text-anchor="middle" x="1159.12" y="-789.55" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">saved&#45;task foreground CLI investigation; independent assistant and codrax configurations</text>
 </g>
 <!-- CodraxDispatch -->
 <g id="node30" class="node">
@@ -692,9 +691,9 @@
 <!-- ConsoleChatGateway&#45;&gt;CodraxDispatch -->
 <g id="edge48" class="edge">
 <title>ConsoleChatGateway&#45;&gt;CodraxDispatch</title>
-<path fill="none" stroke="#6b7280" d="M938.68,-851.51C1605.39,-837.45 2740.49,-813.5 2740.49,-813.5 2740.49,-813.5 3192.56,-795.21 3549.94,-780.76"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="938.91,-851.51 934.18,-854.81 929.31,-851.71 934.04,-848.41 938.91,-851.51"/>
-<text xml:space="preserve" text-anchor="middle" x="2065.13" y="-844.78" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">one foreground allocator per HTTP app</text>
+<path fill="none" stroke="#6b7280" d="M938.68,-833.51C1605.39,-819.45 2740.49,-795.5 2740.49,-795.5 2740.49,-795.5 3192.56,-783.8 3549.94,-774.55"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="938.91,-833.51 934.18,-836.81 929.31,-833.71 934.04,-830.41 938.91,-833.51"/>
+<text xml:space="preserve" text-anchor="middle" x="2065.13" y="-826.78" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">one foreground allocator per HTTP app</text>
 </g>
 <!-- AgentQueryTools -->
 <g id="node32" class="node">
@@ -723,9 +722,9 @@
 <!-- ConsoleChatGateway&#45;&gt;AgentQueryTools -->
 <g id="edge38" class="edge">
 <title>ConsoleChatGateway&#45;&gt;AgentQueryTools</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M884.22,-703.25C1128.84,-610.85 1389.76,-512.3 1389.76,-512.3 1389.76,-512.3 2740.49,-448.5 2740.49,-448.5 2740.49,-448.5 2923.07,-419.11 3147.9,-382.91"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3148.33,-385.68 3155.78,-381.65 3147.44,-380.15 3148.33,-385.68"/>
-<text xml:space="preserve" text-anchor="middle" x="2065.13" y="-515.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authorized read handlers</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M923.44,-685.3C1155.91,-605.04 1389.76,-524.3 1389.76,-524.3 1389.76,-524.3 2740.49,-460.5 2740.49,-460.5 2740.49,-460.5 2923.07,-429.33 3147.9,-390.96"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3148.37,-393.72 3155.78,-389.61 3147.42,-388.2 3148.37,-393.72"/>
+<text xml:space="preserve" text-anchor="middle" x="2065.13" y="-527.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authorized read handlers</text>
 </g>
 <!-- AgentFrameScope -->
 <g id="node35" class="node">
@@ -747,29 +746,29 @@
 <!-- ConsoleChatGateway&#45;&gt;AgentFrameScope -->
 <g id="edge42" class="edge">
 <title>ConsoleChatGateway&#45;&gt;AgentFrameScope</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M831.96,-1019.77C1090.08,-1131.17 1389.76,-1260.5 1389.76,-1260.5 1389.76,-1260.5 3157.14,-1620.5 3157.14,-1620.5 3157.14,-1620.5 4772.96,-1638.4 5624.72,-1647.83"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M773.73,-1001.66C1042.59,-1139.51 1389.76,-1317.5 1389.76,-1317.5 1389.76,-1317.5 3157.14,-1620.5 3157.14,-1620.5 3157.14,-1620.5 4772.96,-1638.4 5624.72,-1647.83"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="5624.54,-1650.63 5632.57,-1647.92 5624.6,-1645.03 5624.54,-1650.63"/>
-<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-1616.5" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">resolve before one&#45;source admission</text>
+<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-1617.66" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">resolve before one&#45;source admission</text>
 </g>
 <!-- ChatIntentRouter -->
 <g id="node38" class="node">
 <title>ChatIntentRouter</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1607.48,-390.8 1607.48,-390.8 2522.77,-390.8 2522.77,-390.8 1607.48,-390.8"/>
-<polygon fill="none" stroke="#9ca3af" points="1607.48,-268.2 1607.48,-432.8 2522.77,-432.8 2522.77,-268.2 1607.48,-268.2"/>
-<polygon fill="#f3f4f6" stroke="none" points="1608.48,-390.8 1608.48,-431.8 2521.77,-431.8 2521.77,-390.8 1608.48,-390.8"/>
-<text xml:space="preserve" text-anchor="start" x="2036.22" y="-414.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="2011.07" y="-401.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ChatIntentRouter</text>
-<text xml:space="preserve" text-anchor="start" x="1616.48" y="-370.8" font-family="Consolas" font-size="12.00">+route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry</text>
-<text xml:space="preserve" text-anchor="start" x="1616.48" y="-340.4" font-family="Consolas" font-size="12.00">+reuse existing source operations, report/statistics and console intents; filenames are handles, no classification LLM or task execution</text>
-<text xml:space="preserve" text-anchor="start" x="1616.48" y="-310" font-family="Consolas" font-size="12.00">+explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in</text>
-<text xml:space="preserve" text-anchor="start" x="1616.48" y="-279.6" font-family="Consolas" font-size="12.00">+gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1607.48,-402.8 1607.48,-402.8 2522.77,-402.8 2522.77,-402.8 1607.48,-402.8"/>
+<polygon fill="none" stroke="#9ca3af" points="1607.48,-280.2 1607.48,-444.8 2522.77,-444.8 2522.77,-280.2 1607.48,-280.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="1608.48,-402.8 1608.48,-443.8 2521.77,-443.8 2521.77,-402.8 1608.48,-402.8"/>
+<text xml:space="preserve" text-anchor="start" x="2036.22" y="-426.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="2011.07" y="-413.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ChatIntentRouter</text>
+<text xml:space="preserve" text-anchor="start" x="1616.48" y="-382.8" font-family="Consolas" font-size="12.00">+route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry</text>
+<text xml:space="preserve" text-anchor="start" x="1616.48" y="-352.4" font-family="Consolas" font-size="12.00">+reuse existing source operations, report/statistics and console intents; filenames are handles, no classification LLM or task execution</text>
+<text xml:space="preserve" text-anchor="start" x="1616.48" y="-322" font-family="Consolas" font-size="12.00">+explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in</text>
+<text xml:space="preserve" text-anchor="start" x="1616.48" y="-291.6" font-family="Consolas" font-size="12.00">+gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation</text>
 </g>
 <!-- ConsoleChatGateway&#45;&gt;ChatIntentRouter -->
 <g id="edge46" class="edge">
 <title>ConsoleChatGateway&#45;&gt;ChatIntentRouter</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M659.94,-703.3C798.96,-590.34 961.48,-458.3 961.48,-458.3 961.48,-458.3 1297.34,-425.46 1598.33,-396.04"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1598.48,-398.84 1606.17,-395.27 1597.94,-393.26 1598.48,-398.84"/>
-<text xml:space="preserve" text-anchor="middle" x="1159.12" y="-461.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">automatic current&#45;request routing</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M675.69,-685.23C810.94,-583.51 961.48,-470.3 961.48,-470.3 961.48,-470.3 1297.34,-437.46 1598.33,-408.04"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1598.48,-410.84 1606.17,-407.27 1597.94,-405.26 1598.48,-410.84"/>
+<text xml:space="preserve" text-anchor="middle" x="1159.12" y="-473.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">automatic current&#45;request routing</text>
 </g>
 <!-- LangChainRuntime -->
 <g id="node31" class="node">
@@ -805,9 +804,9 @@
 <!-- AgentProcessBoundary&#45;&gt;LangChainRuntime -->
 <g id="edge37" class="edge">
 <title>AgentProcessBoundary&#45;&gt;LangChainRuntime</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2740.38,-1153.38C2873.2,-1163.6 3013.98,-1174.43 3151.12,-1184.98"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3150.87,-1187.77 3159.06,-1185.59 3151.3,-1182.19 3150.87,-1187.77"/>
-<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-1184.91" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">spawn; bounded events and authorized tool RPC</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2740.38,-1190.26C2873.2,-1196.52 3013.98,-1203.15 3151.12,-1209.61"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3150.93,-1212.41 3159.06,-1209.99 3151.2,-1206.81 3150.93,-1212.41"/>
+<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-1210.85" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">spawn; bounded events and authorized tool RPC</text>
 </g>
 <!-- ReportQuerySession -->
 <g id="node28" class="node">
@@ -823,23 +822,23 @@
 <!-- CodraxInquiry&#45;&gt;ReportQuerySession -->
 <g id="edge34" class="edge">
 <title>CodraxInquiry&#45;&gt;ReportQuerySession</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2588.5,-645.71C2899.03,-631.57 3286.96,-613.91 3573.73,-600.85"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3573.66,-603.65 3581.52,-600.49 3573.41,-598.06 3573.66,-603.65"/>
-<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-639.65" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">saved scope and bounded report facts</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2588.5,-643.53C2899.03,-629.88 3286.96,-612.82 3573.73,-600.22"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3573.66,-603.02 3581.52,-599.87 3573.41,-597.43 3573.66,-603.02"/>
+<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-637.79" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">saved scope and bounded report facts</text>
 </g>
 <!-- CodraxInquiry&#45;&gt;CodraxDispatch -->
 <g id="edge49" class="edge">
 <title>CodraxInquiry&#45;&gt;CodraxDispatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2588.5,-695.2C2887.28,-709.9 3257.72,-728.13 3540.76,-742.05"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3540.31,-744.83 3548.43,-742.43 3540.58,-739.24 3540.31,-744.83"/>
-<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-724.02" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authenticated user fairness and any available shared slot</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2588.5,-693.02C2887.28,-708.19 3257.72,-727 3540.76,-741.37"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3540.3,-744.15 3548.43,-741.76 3540.59,-738.56 3540.3,-744.15"/>
+<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-722.66" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authenticated user fairness and any available shared slot</text>
 </g>
 <!-- CodraxInquiry&#45;&gt;AgentQueryTools -->
 <g id="edge36" class="edge">
 <title>CodraxInquiry&#45;&gt;AgentQueryTools</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2588.55,-595.43C2855.23,-557.63 3124.14,-519.5 3124.14,-519.5 3124.14,-519.5 3145,-512.9 3180.18,-501.75"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3180.69,-504.53 3187.47,-499.44 3179,-499.19 3180.69,-504.53"/>
-<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-571.32" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">existing report scope and authorized original Trace; no new production artifacts</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2588.55,-597.87C2855.23,-562.83 3124.14,-527.5 3124.14,-527.5 3124.14,-527.5 3157.14,-514.5 3157.14,-514.5 3157.14,-514.5 3171.52,-509.85 3196.48,-501.78"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3197.15,-504.5 3203.91,-499.38 3195.43,-499.18 3197.15,-504.5"/>
+<text xml:space="preserve" text-anchor="middle" x="2948.81" y="-575.76" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">existing report scope and authorized original Trace; no new production artifacts</text>
 </g>
 <!-- ReportExcerptProjection -->
 <g id="node29" class="node">

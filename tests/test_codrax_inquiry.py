@@ -108,14 +108,13 @@ def test_existing_cause_handoff_uses_original_trace_without_task_mutations(inves
     assert handoff['frame']['clock'] == 'original_trace'
     assert handoff['frame']['vsync_id'] == 500
     assert handoff['trace']['frame_platform'] == 'aosp'
-    assert handoff['trace']['query_parameters'] == {'platform':'generic','trace_flavor':'generic_ftrace'}
-    assert '只表示原任务的选帧框架' in call['prompt']
-    assert '每次trace_query必须显式传入' in call['prompt']
+    assert 'query_parameters' not in handoff['trace']
+    assert 'trace_flavor' not in call['prompt']
+    assert '每次trace_query必须显式传入' not in call['prompt']
     assert '解释其形成原因' in call['prompt'] and '供给不足' in json.dumps(handoff['report'], ensure_ascii=False)
     assert '禁止猜测原报告算法' in call['prompt']
     assert '--providers' not in call['arguments']
-    assert call['arguments'][call['arguments'].index('--trace-flavor')+1]=='generic_ftrace'
-    assert call['arguments'][call['arguments'].index('--trace-flavor')+1]=='generic_ftrace'
+    assert '--trace-flavor' not in call['arguments']
     assert not list((case['store'].root / 'tmp').glob('codrax-inquiry-*'))
     assert originals == {p: p.read_bytes() for p in originals}
     assert set(originals) == {p for p in case['store'].project_dir(case['project']['id']).rglob('*') if p.is_file()}
@@ -298,7 +297,7 @@ def test_task_and_report_only_or_explicit_mcp_keep_existing_route(message):
     assert not inquiry.requested(message)
 
 
-def test_side_specific_frame_framework_is_not_a_scheduler_platform(investigation):
+def test_side_specific_frame_framework_is_preserved_in_handoff(investigation):
     case=investigation
     with case['store'].db(write=True) as db:
         row=db.execute('SELECT request FROM jobs WHERE id=?',(case['job'],)).fetchone()
@@ -309,17 +308,15 @@ def test_side_specific_frame_framework_is_not_a_scheduler_platform(investigation
     call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
     handoff=json.loads(call['prompt'].split('\n',1)[1])
     assert handoff['trace']['frame_platform']=='guest'
-    assert handoff['trace']['query_parameters']['platform']=='generic'
+    assert 'query_parameters' not in handoff['trace']
 
 
-def test_legacy_cli_platform_fact_is_rejected_instead_of_published(tmp_path):
+def test_existing_cli_platform_fact_has_no_optional_flavor_requirement(tmp_path):
     from perfsage.workbench import codrax_inquiry as inquiry
-    from perfsage.workbench.contracts import WorkbenchError
     path=tmp_path/'answer.md'
     path.write_text('```text codrax-user-request\nrequest\n```\n# 回答\n'
                     '- **平台优先级语义** — Harmony priority semantics: prio=120/ohos_rt.','utf-8')
-    with pytest.raises(WorkbenchError) as error:inquiry._answer(path)
-    assert error.value.code=='codrax_flavor_inconsistent'
+    assert 'prio=120/ohos_rt.' in inquiry._answer(path)
 
 
 def test_trace_provenance_disclaimers_are_not_platform_source_disclosure():

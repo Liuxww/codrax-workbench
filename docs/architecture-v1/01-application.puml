@@ -206,7 +206,6 @@ class CodraxInquiry <<module>> {
   +task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership
   +per-turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context
   +owned existing temporary-file display + Trace fact provenance before unchanged shared disclosure checks
-  +unverified producer: explicit CLI attachment flavor generic_ftrace + query platform generic; selection framework does not establish scheduler semantics
 }
 class ReportQuerySession <<python>> {
   +authorized per-turn sealed report query; existing read budget, cancellation and artifact identity

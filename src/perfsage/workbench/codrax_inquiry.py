@@ -190,8 +190,7 @@ def _prompt(prepared, message, history):
     frame = prepared['frame']
     handoff = dict(question=message, history=history, trace=dict(
         path=prepared['source']['path'], identity=prepared['source']['source_identity'],
-        frame_platform=prepared.get('frame_platform'),
-        query_parameters=dict(platform='generic',trace_flavor='generic_ftrace')),
+        frame_platform=prepared.get('frame_platform')),
         frame=frame, report=dict(job_id=prepared['report']['job_id'],
             excerpts=prepared['report'].get('excerpts', [])))
     return (
@@ -203,12 +202,6 @@ def _prompt(prepared, message, history):
         '必须调查并解释其形成原因，区分已证实事实、推断、缺失证据；不能仅复述结论名称。'
         '形成原因指 Trace 中实际的等待、唤醒和调度机制，不是原报告如何计算或判定；'
         '禁止猜测原报告算法、统计计算过程或未保存的实现依据，无法复核时只指出缺失证据。'
-        'frame_platform只表示原任务的选帧框架，不证明Trace生产系统或调度器平台；'
-        'AOSP框架帧也可能来自混合框架系统，不能将其直接等同Android调度语义。'
-        '本次未提供经核验的Trace调度平台。每次trace_query必须显式传入trace.query_parameters中的'
-        'platform=generic和trace_flavor=generic_ftrace，包括补充查询；不能依赖附件别名或自动推断。'
-        '保留原始优先级数值；不进行Harmony或Android专属的方向、CFS/RT区间和倒挂判断。'
-        '旧对话、报告或工具附注中的平台专属分类均不构成本轮已核验语义；冲突须明确列为未知。'
         '如果证据矛盾，明确标为待核验。保留原报告的根因名称、顺序和统计，'
         '不覆写报告、不生成平台任务、不改源码或私人配置。'
         '回答聚焦性能事实和直接相关的未知项，不附带关于仓库或源码引用状态的通用免责声明。'
@@ -291,9 +284,6 @@ def _answer(path, source=None):
     answer = tail[heading.end():].strip() if heading else ''
     if not answer or len(answer) > 32768 or len(answer.encode('utf-8')) > 60000:
         raise WorkbenchError('codrax_incomplete', 503, message='codrax agent 未生成调查回答。')
-    if re.search(r'(?m)^-\s+\*\*(?:平台优先级语义|Trace 工具返回的优先级语义)\*\*\s+—\s*Harmony priority semantics:', answer):
-        raise WorkbenchError('codrax_flavor_inconsistent',503,
-            message='codrax 可执行文件仍返回旧优先级附注，与本轮通用语义不一致；请升级兼容版本。原任务未重跑。')
     answer = _public_trace_answer(answer, source, path.parent)
     return answer
 
@@ -321,7 +311,7 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
     command = [endpoint['path']] + [arg.format(**values) for arg in endpoint['args']]
     command += ['--report-md', str(report), '--log-dir', str(directory / 'logs'),
                 '--memory-dir', str(directory / 'memory'), '--cache-dir', str(directory / 'cache'),
-                '--mode', 'code', '--color', 'never', '--trace-flavor', 'generic_ftrace']
+                '--mode', 'code', '--color', 'never']
     if os.name == 'nt' and len(subprocess.list2cmdline(command).encode('utf-16-le')) // 2 >= 32767:
         raise WorkbenchError('codrax_context_too_large', 413,
             message='对话上下文超过 codrax 可执行文件的单次输入上限，请新开对话并指定当前帧或问题；未截断历史或启动调查。')
