@@ -1,5 +1,6 @@
 """Final conclusion ranks reference saved original events, never synthetic calls."""
 from copy import deepcopy
+import pytest
 from perfsage.vnext.native_preview_projection import preview_window,mark_raw_preview
 from perfsage.vnext.window_report import build_fence_window_payload
 from test_window_raw_preview_projection import raw_context,row
@@ -29,6 +30,36 @@ def test_full_window_payload_preserves_actual_final_rank_and_title():
     assert chart['evidence_causes']==[dict(rank=cause['rank'],title=cause['root_cause'])]
     assert chart['evidence_events'][0]['rank']==cause['rank']
     assert len(chart['tracks'][0]['events'])==2
+
+
+@pytest.mark.parametrize('mechanism,state',[
+    ('cpu_scheduling_delay','Runnable'),('priority_insufficiency','Runnable'),('io_blocking','Io')])
+@pytest.mark.parametrize('source',['A','foreign'])
+def test_supplementary_wait_keeps_its_saved_scope_when_marked_in_raw_window(mechanism,state,source):
+    from perfsage.vnext.native_supplementary_projection import append_native_supplementary
+    from perfsage.vnext.legacy_report_adapter import _project_frame_trace
+    chart=preview_window(raw_context())
+    chart['tracks'].append(dict(source_id='A',thread_id=20,thread_key='20',kind='state',events=[
+        dict(id='render-wait',source_id='A',thread_id=20,name=state,start_ms=3,end_ms=9)]))
+    verdict=dict(status='supported',mechanism=mechanism,thread_id=20,source_id=source,
+        scope_identity=dict(thread_id=20,start_ns=104_000_000,end_ns=108_000_000),
+        impact_duration_ns=4_000_000,supplementary=True)
+    finding=dict(source_id='A',thread_id=10,start_ns=100_000_000,end_ns=120_000_000,
+        hypotheses=[dict(status='supported',mechanism='function_load',function='measure'),verdict])
+    before=deepcopy((chart,finding))
+    rows=append_native_supplementary([dict(rank=1,root_cause='measure',root_cause_id='function_load')],finding)
+    marked=_project_frame_trace(finding,finding['hypotheses'][0],dict(analysis_results=rows),
+        None,dict(trace_evidence=dict(target=chart)))['target']
+    if source!='A':
+        assert not [m for m in marked.get('evidence_events',[]) if m['rank']==2]
+        assert marked['evidence_causes'][1]['unlocated']
+        assert (chart,finding)==before
+        return
+    assert [m for m in marked.get('evidence_events',[]) if m['rank']==2]==[
+        dict(id='render-wait',source_id='A',thread_id=20,refkind=None,rank=2,
+             label=rows[1]['root_cause'],ranges=[dict(start_ms=4,end_ms=8)])]
+    assert not marked['evidence_causes'][1].get('unlocated')
+    assert (chart,finding)==before
 
 
 def test_one_original_call_keeps_both_ranks_and_their_own_ranges():

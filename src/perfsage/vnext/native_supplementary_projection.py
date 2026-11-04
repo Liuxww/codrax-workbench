@@ -55,7 +55,8 @@ def append_native_supplementary(existing,finding):
             source='native_frame_decision',supplementary=True,
             native_decision_id=verdict.get('id'),evidence=text,
             thread_id=verdict.get('thread_id',finding.get('thread_id')),
-            trace_markers=markers,high_load_threads=[],priority_competitors=[])
+            trace_markers=markers,state_hypothesis=verdict,
+            high_load_threads=[],priority_competitors=[])
         if isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0:
             row['impact_duration_ns']=impact
             row['evidence']+=('；估算影响 %.2f ms' if mechanism=='cpu_supply' else '；实测贡献 %.2f ms')%(impact/1e6)
