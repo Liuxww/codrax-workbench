@@ -708,24 +708,24 @@
 <!-- NativeFrameLocalConclusion -->
 <g id="node26" class="node">
 <title>NativeFrameLocalConclusion</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="9704.71,-2049.2 9704.71,-2049.2 10679.37,-2049.2 10679.37,-2049.2 9704.71,-2049.2"/>
-<polygon fill="none" stroke="#9ca3af" points="9704.71,-1835.4 9704.71,-2091.2 10679.37,-2091.2 10679.37,-1835.4 9704.71,-1835.4"/>
-<polygon fill="#f3f4f6" stroke="none" points="9705.71,-2049.2 9705.71,-2090.2 10678.37,-2090.2 10678.37,-2049.2 9705.71,-2049.2"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="9635.43,-2049.2 9635.43,-2049.2 10748.64,-2049.2 10748.64,-2049.2 9635.43,-2049.2"/>
+<polygon fill="none" stroke="#9ca3af" points="9635.43,-1835.4 9635.43,-2091.2 10748.64,-2091.2 10748.64,-1835.4 9635.43,-1835.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="9636.43,-2049.2 9636.43,-2090.2 10747.64,-2090.2 10747.64,-2049.2 9636.43,-2049.2"/>
 <text xml:space="preserve" text-anchor="start" x="10169.76" y="-2073.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="10102.6" y="-2059.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">NativeFrameLocalConclusion</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-2029.2" font-family="Consolas" font-size="12.00">+authorize(existing absolute kernel result, exact scope, policy): frame&#45;local observation</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-1998.8" font-family="Consolas" font-size="12.00">+explicit domain / source / observation / tid / half&#45;open scope; complete scheduler; unknown=0</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-1968.4" font-family="Consolas" font-size="12.00">+specific function first; zero&#45;call unresolved main frames &#45;&gt; unknown CPU execution; non&#45;main thread work retained; no synthetic call</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-1938" font-family="Consolas" font-size="12.00">+shared thread_running_rejection / thread_running_observation with complete no&#45;work&#45;call blocker Running; specific causes and exclusions first</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-1907.6" font-family="Consolas" font-size="12.00">+unresolved main frame only: shared Running&#45;only selection; eligible exclusive function coverage in [0,50%); unknown_cpu_execution; no new query</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-1877.2" font-family="Consolas" font-size="12.00">+covered/unexplained Running and coverage_ratio; display&#45;count split only; no regression impact; final specific explanations revoke authorization</text>
-<text xml:space="preserve" text-anchor="start" x="9713.71" y="-1846.8" font-family="Consolas" font-size="12.00">+causal_claim=false; relative hypotheses / primary / statistics unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-2029.2" font-family="Consolas" font-size="12.00">+authorize(existing absolute kernel result, exact scope, policy): frame&#45;local observation</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-1998.8" font-family="Consolas" font-size="12.00">+explicit domain / source / observation / tid / half&#45;open scope; complete scheduler; unknown=0</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-1968.4" font-family="Consolas" font-size="12.00">+specific function first; zero&#45;call unresolved main frames &#45;&gt; unknown CPU execution; non&#45;main thread work retained; no synthetic call</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-1938" font-family="Consolas" font-size="12.00">+shared thread_running_rejection / thread_running_observation with complete no&#45;work&#45;call blocker Running; specific causes and exclusions first</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-1907.6" font-family="Consolas" font-size="12.00">+unresolved main frame only: Running selected by shared single/multi&#45;state rules; eligible exclusive function coverage in [0,50%); unknown_cpu_execution; no new query</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-1877.2" font-family="Consolas" font-size="12.00">+covered/unexplained Running and coverage_ratio; display&#45;count split only; no regression impact; final specific explanations revoke authorization</text>
+<text xml:space="preserve" text-anchor="start" x="9644.43" y="-1846.8" font-family="Consolas" font-size="12.00">+causal_claim=false; relative hypotheses / primary / statistics unchanged</text>
 </g>
 <!-- KernelSession&#45;&gt;NativeFrameLocalConclusion -->
 <g id="edge42" class="edge">
 <title>KernelSession&#45;&gt;NativeFrameLocalConclusion</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8808.54,-2169.03C8897.7,-2127.98 8953.9,-2102.1 8953.9,-2102.1 8953.9,-2102.1 9351.08,-2057.54 9695.35,-2018.91"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="9695.61,-2021.7 9703.25,-2018.03 9694.99,-2016.14 9695.61,-2021.7"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8808.54,-2169.03C8897.7,-2127.98 8953.9,-2102.1 8953.9,-2102.1 8953.9,-2102.1 9300.39,-2063.23 9626.64,-2026.62"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="9626.66,-2029.44 9634.29,-2025.76 9626.03,-2023.87 9626.66,-2029.44"/>
 <text xml:space="preserve" text-anchor="middle" x="9106.63" y="-2105.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse computed absolute frame result; explicit publication domain</text>
 </g>
 <!-- NativeExplanationProjection -->
@@ -1276,7 +1276,7 @@
 <!-- NativeFrameLocalConclusion&#45;&gt;NativeFrameWorkFacts -->
 <g id="edge43" class="edge">
 <title>NativeFrameLocalConclusion&#45;&gt;NativeFrameWorkFacts</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M10679.18,-1933.66C11387.72,-1890.46 12620.6,-1815.3 12620.6,-1815.3 12620.6,-1815.3 12629.47,-1814.74 12644.77,-1813.79"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M10748.45,-1929.44C11465.03,-1885.75 12620.6,-1815.3 12620.6,-1815.3 12620.6,-1815.3 12629.47,-1814.74 12644.77,-1813.79"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12644.59,-1816.6 12652.4,-1813.31 12644.24,-1811.01 12644.59,-1816.6"/>
 <text xml:space="preserve" text-anchor="middle" x="11872.66" y="-1905.86" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">same source/thread/scope; existing scheduler evidence reference</text>
 </g>
