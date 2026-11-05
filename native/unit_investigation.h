@@ -46,8 +46,8 @@ ComparisonFrameWork query_comparison_frame_work(const SourceEntry&,const ScopeDe
 void append_window_raw_previews(const SourceSet&,ScopePlan&,ScopeQueryPort&,
     const InvestigationResults&,const ControlView&);
 void refresh_fence_window_contributions(InvestigationResults&,const ScopePlan&);
-// Display-only: bind final saved startup chain conclusions to original facts.
-void refresh_startup_previews(const SourceSet&,Value& findings,const ControlView&);
+// Display-only: bind published startup/sparse blocker paths to original facts.
+void refresh_published_previews(const SourceSet&,Value& findings,const ControlView&);
 // Frozen integration port; implementation belongs to parallel task 2.
 // Only newly requested scopes are investigated; existing root work is reused.
 InvestigationResults investigate_requested_scopes(

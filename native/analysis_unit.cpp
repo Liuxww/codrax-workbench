@@ -815,8 +815,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         if(request.at("kind").text()=="trace")return;
         Value scoped=Value::object();scoped["findings"]=std::move(investigation.findings);
         project_native_frame_explanations(scoped,manifest,control);
-        if(request.at("kind").text()=="startup")
-            refresh_startup_previews(sources,scoped["findings"],control);
+        refresh_published_previews(sources,scoped["findings"],control);
         investigation.findings=std::move(scoped["findings"]);
     };
     PopulationOutput population;
@@ -1038,18 +1037,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         &completed_optional_reservation,
         analysis,population.receipt,control);
     if(trace_mode) {
-        // Every remaining raw-fact consumer has
-        // finished. Final business/explanation projections use owned Values;
-        // retain descriptors and recovery assets, but not complete Trace stores.
-        sources.residency.reset();
-        for(auto& source:sources.entries) {
-            source.store=nullptr;
-            source.owner.reset();
-            source.residency_index=std::size_t(-1);
-        }
-        memory.mark("trace_facts_released");
-    }
-    if(trace_mode) {
         // Frame/startup consumers have completed every synchronous use of the original
         // findings. Their borrowed pointers are not read after this transfer.
         partition_findings(true);
@@ -1060,6 +1047,18 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         memory.mark("trace_business_projected");
         if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
             project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
+        refresh_published_previews(sources,analysis["findings"],control);
+        refresh_published_previews(sources,analysis["validation_findings"],control);
+        // Published supplementary paths are the last raw-fact consumer. Keep
+        // the same source owners until their bounded previews are assembled;
+        // release all Trace stores before checkpoint/final serialization.
+        sources.residency.reset();
+        for(auto& source:sources.entries) {
+            source.store=nullptr;
+            source.owner.reset();
+            source.residency_index=std::size_t(-1);
+        }
+        memory.mark("trace_facts_released");
         memory.mark(request.at("defer_frame_explanations").null()?"trace_explanations_projected":"trace_explanations_request_checked");
         require_trace_fields(analysis);
         // The final explanation projection owns the optimization portfolio.

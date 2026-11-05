@@ -1,5 +1,14 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-05 零点位阻塞关系的报告投影
+
+本次仅修改 C++ 补充根因名称、blocking_chain 投影及已发布结论的原始唤醒缩略图，
+Python／JS 继续使用既有报告适配和 SVG 绘制。refresh_published_previews 替代原启动
+专用入口；保留原启动行为，普通帧和窗口仅新增已发布 sparse_blocker_running 路径。
+原始事实释放延后到最后一个缩略图取证消费者之后，仍早于最终序列化，不保留跨单元 Trace。
+需配套重建原生库并重跑，旧报告不自动补边；回退使用上一版代码和原生库。
+真实 Trace、Linux 和 4000 份 Trace 容量验收以实际记录为准，合成检查不能代替。
+
 ## 2026-11-04 最终帧卡ID进入报告查询索引
 
 修复report_index只读取finding头部、遗漏已保存frame_card.target.vsync_id的问题。
