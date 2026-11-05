@@ -125,7 +125,7 @@ bool get_int_any(const Value& row,std::initializer_list<const char*> keys,I& out
     }
     return false;
 }
-std::string normalize_platform(const Value& descriptor,const Value& row) {
+std::string selected_platform(const Value& descriptor,const Value& row) {
     const auto& by_side=row.at("frame_platform_by_side");
     auto value=object(by_side)?text(by_side.at(text(descriptor.at("side")))):std::string();
     if(value.empty())value=text(row.at("frame_platform"));if(value.empty())value=text(row.at("platform"));
@@ -133,6 +133,10 @@ std::string normalize_platform(const Value& descriptor,const Value& row) {
     if(value.empty())value=text(descriptor.at("platform"));
     if(value.empty())value=text(descriptor.at("analysis_platform"));
     std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});
+    return value;
+}
+std::string normalize_platform(const Value& descriptor,const Value& row) {
+    auto value=selected_platform(descriptor,row);
     if(value=="android")return "aosp";
     if(value=="openharmony")return "harmony";
     if(value=="guest")return "aosp";
@@ -4044,10 +4048,11 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
         auto declared_platform=text(source.descriptor.at("platform"));
         std::transform(declared_platform.begin(),declared_platform.end(),declared_platform.begin(),
             [](unsigned char c){return char(std::tolower(c));});
-        if(declared_platform=="guest"||platform=="harmony"||platform=="openharmony")
+        const bool guest=declared_platform=="guest"||selected_platform(source.descriptor,range_policy)=="guest";
+        if(guest||platform=="harmony"||platform=="openharmony")
             auto_guest_startup_scopes(plan,sources,source_index,frame_refs[source_index],application_filter,
                 desktop_exclusions,click_delay_ns,stop_at_first_frame,control);
-        if(declared_platform=="guest") {
+        if(guest) {
             continue;
         }
         if(aosp_platform(platform)) {

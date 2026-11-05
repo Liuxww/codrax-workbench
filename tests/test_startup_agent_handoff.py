@@ -68,6 +68,30 @@ def test_native_startup_handoff_never_enters_root_analysis(tmp_path,platform):
         assert row['preanalysis']
 
 
+def test_native_sys_startup_handoff_uses_selected_guest_platform(tmp_path):
+    from test_sys_native_facts import capture
+
+    events=[]
+    for timestamp,name in enumerate(('bindApplication','activityStart','activityResume',
+                                     'activityStart','activityResume','MSG_WINDOW_FOCUS_CHANGED'),1):
+        events.extend([(timestamp*10,'print',100,dict(buf='B|100|'+name)),
+                       (timestamp*10+5,'print',100,dict(buf='E|100'))])
+    path=capture(tmp_path/'guest.sys',events,names={100:'com.example.app'},processes={100:100})
+    source=_source('s',path,format='openharmony_sys')
+    del source['platform']
+    config=_config()
+    config['frame_platform']='guest'
+    manifest=dict(run_id='ranges',config=config,sources=[source],metrics=[],local_scopes=[])
+    request=_request(manifest,'ranges','fp',native_unit.implementation_identity(),kind='startup')
+    request.update(planning_mode='startup_ranges',input_assets=[dict(source,cache_directory=str(tmp_path/'facts'))])
+
+    ranges=native_unit.execute(request)['analysis']['startup_ranges']
+
+    assert [(row['start_ns'],row['end_ns']) for row in ranges]==[
+        (1_000_000_010,1_000_000_040),(1_000_000_040,1_000_000_065)]
+    assert all(row['preanalysis']['desktop_association']['status']=='unmatched' for row in ranges)
+
+
 def test_text_export_is_half_open_and_always_scoped_even_for_small_inputs(tmp_path):
     path=tmp_path/'full.ftrace'
     rows=['# tracer: nop\n']+[f'app-10 (10) [000] .... {t}: print: C|10|point|1\n' for t in ('0.499999999','0.500000000','1.000000000','1.200000000','1.699999999','1.700000000','2.000000000')]
