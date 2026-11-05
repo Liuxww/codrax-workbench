@@ -387,6 +387,16 @@ void assert_frame_local_running_without_work_calls() {
     require(unknown.at("unexplained_running_ns").integer()==100000000,"all observed Running remains unexplained");
     require(main.at("primary_conclusion").at("root_cause_id").text()=="unknown","original main root unchanged");
 
+    auto multi=function_store(10,0,100000000,5000000,95000000,"work");
+    multi->functions[10].clear();multi->processes[10]=10;
+    multi->states[10]={{0,55000000,1,1,0,1},{55000000,100000000,1,1,0,3}};
+    const auto mixed=run(multi);
+    require(mixed.at("frame_local_conclusion").at("conclusion").at("root_cause_id").text()=="unknown_cpu_execution",
+        "Running selected with another unresolved state remains classifiable");
+    require(mixed.at("frame_local_conclusion").at("conclusion").at("observed_work_ns").integer()==55000000,
+        "multi-state observation includes only measured Running");
+    require(mixed.at("primary_conclusion").at("root_cause_id").text()=="unknown","multi-state original root unchanged");
+
     auto leaf=function_store(10,0,100000000,5000000,95000000,"measure");
     const auto actual=run(leaf);
     require(actual.at("primary_conclusion").at("function").text()=="measure","real supported leaf retains priority");
