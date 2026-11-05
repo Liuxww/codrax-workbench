@@ -11,6 +11,7 @@
 #include "supplementary_work.h"
 #include "unit_frame_explanations.h"
 #include "unit_json.h"
+#include "unit_cause_identity.h"
 #include "unit_operations.h"
 #include "transaction_identity.h"
 #include <algorithm>
@@ -1316,8 +1317,25 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
                                {"marker_type", "state"},
                                {"start_ns", spans[i].first},
                                {"end_ns", spans[i].second}});
+        // Keep the original waiting subject: delegated accounting does not
+        // turn a dependency cost into independent work on the blocker.
+        auto subject = cause_identity::subject_name(*detail);
+        if (subject.empty()) subject = text(*result, "thread_name");
+        if (subject.empty()) subject = "线程" + std::to_string(integer(*result, "thread_id", integer(finding, "thread_id")));
+        A chain;
+        for (const auto &segment : rows(f(f(*result, "sleep_investigation"), "segments"))) {
+          const auto &ranked = rows(f(segment, "blocker_ranking"));
+          if (!std::any_of(ranked.begin(), ranked.end(), [&](const V &row) {
+                return integer(row, "thread_id", -1) == tid;
+              })) continue;
+          chain.emplace_back(O{{"thread_id", tid}, {"thread_name", name},
+              {"root_cause", f(child, "primary_conclusion")},
+              {"relation", "scoped_wakeup_dependency_contribution"},
+              {"wait_start_ns", f(segment, "start_ns")},
+              {"wait_end_ns", f(segment, "end_ns")}});
+        }
         causes.emplace_back(
-            O{{"root_cause", name + "高负载"},
+            O{{"root_cause", subject + "被" + name + "阻塞，" + name + "高负载"},
               {"root_cause_id",
                "sparse_blocker_running_" +
                    sha256_bytes(std::to_string(tid)).substr(0, 12)},
@@ -1329,6 +1347,7 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
                double(std::min(running, contribution)) / 1e6},
               {"evidence", evidence},
               {"trace_markers", marks},
+              {"blocking_chain", std::move(chain)},
               {"sparse_function_clue", clue_value},
               {"investigation_parent",
                O{{"family", "wakeup_dependency"}, {"worker_tid", tid}}},

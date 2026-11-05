@@ -411,29 +411,29 @@
 <!-- DependencyInvestigator -->
 <g id="node13" class="node">
 <title>DependencyInvestigator</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="16444.78,-3764.4 16444.78,-3764.4 17775.71,-3764.4 17775.71,-3764.4 16444.78,-3764.4"/>
-<polygon fill="none" stroke="#9ca3af" points="16444.78,-3368.2 16444.78,-3806.4 17775.71,-3806.4 17775.71,-3368.2 16444.78,-3368.2"/>
-<polygon fill="#f3f4f6" stroke="none" points="16445.78,-3764.4 16445.78,-3805.4 17774.71,-3805.4 17774.71,-3764.4 16445.78,-3764.4"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="16279.84,-3764.4 16279.84,-3764.4 17940.66,-3764.4 17940.66,-3764.4 16279.84,-3764.4"/>
+<polygon fill="none" stroke="#9ca3af" points="16279.84,-3368.2 16279.84,-3806.4 17940.66,-3806.4 17940.66,-3368.2 16279.84,-3368.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="16280.84,-3764.4 16280.84,-3805.4 17939.66,-3805.4 17939.66,-3764.4 16280.84,-3764.4"/>
 <text xml:space="preserve" text-anchor="start" x="17087.97" y="-3788.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="17037.53" y="-3774.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">DependencyInvestigator</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3744.4" font-family="Consolas" font-size="12.00">+investigate(wait_graph, budget): DependencyResult</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3714" font-family="Consolas" font-size="12.00">+investigate_batch(wait_graphs, budgets): DependencyResults</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3683.6" font-family="Consolas" font-size="12.00">+gate_ipc_business_wait(raw_flags, reply_identity): RemoteWaitAdmission</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3653.2" font-family="Consolas" font-size="12.00">+plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3622.8" font-family="Consolas" font-size="12.00">+execute_source_investigation(source_session, scope, ancestry, budget): OwnedDependencyFacts</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3592.4" font-family="Consolas" font-size="12.00">+take_fact(group): OwnedFactColumns</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3562" font-family="Consolas" font-size="12.00">+locate_blocked_calls(scope, intervals): BlockedCallPositions</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3531.6" font-family="Consolas" font-size="12.00">+DependencyFactPlan: nodes, requests, request_ranges, remaining_budget</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3501.2" font-family="Consolas" font-size="12.00">+bind parent kernel priority_relation witness; preserve child local verdict and per&#45;waiter context</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3470.8" font-family="Consolas" font-size="12.00">+bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3440.4" font-family="Consolas" font-size="12.00">+preview_display_findings(canonical): selected relations and bounded headers; keep recovery evidence internal</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3410" font-family="Consolas" font-size="12.00">+refresh_startup_previews(SourceSet, findings, control): after supplementary conclusions, reuse recorded frame wake paths and bounded state tracks; preserve roots, impacts and preview source identity</text>
-<text xml:space="preserve" text-anchor="start" x="16453.78" y="-3379.6" font-family="Consolas" font-size="12.00">+blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3744.4" font-family="Consolas" font-size="12.00">+investigate(wait_graph, budget): DependencyResult</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3714" font-family="Consolas" font-size="12.00">+investigate_batch(wait_graphs, budgets): DependencyResults</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3683.6" font-family="Consolas" font-size="12.00">+gate_ipc_business_wait(raw_flags, reply_identity): RemoteWaitAdmission</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3653.2" font-family="Consolas" font-size="12.00">+plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3622.8" font-family="Consolas" font-size="12.00">+execute_source_investigation(source_session, scope, ancestry, budget): OwnedDependencyFacts</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3592.4" font-family="Consolas" font-size="12.00">+take_fact(group): OwnedFactColumns</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3562" font-family="Consolas" font-size="12.00">+locate_blocked_calls(scope, intervals): BlockedCallPositions</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3531.6" font-family="Consolas" font-size="12.00">+DependencyFactPlan: nodes, requests, request_ranges, remaining_budget</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3501.2" font-family="Consolas" font-size="12.00">+bind parent kernel priority_relation witness; preserve child local verdict and per&#45;waiter context</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3470.8" font-family="Consolas" font-size="12.00">+bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3440.4" font-family="Consolas" font-size="12.00">+preview_display_findings(canonical): selected relations and bounded headers; keep recovery evidence internal</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3410" font-family="Consolas" font-size="12.00">+refresh_published_previews(SourceSet, findings, control): after published startup/sparse blocker conclusions, reuse recorded wake paths and bounded state tracks; release source owners before final serialization; preserve impacts and source identity</text>
+<text xml:space="preserve" text-anchor="start" x="16288.84" y="-3379.6" font-family="Consolas" font-size="12.00">+blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate</text>
 </g>
 <!-- KernelSession&#45;&gt;DependencyInvestigator -->
 <g id="edge18" class="edge">
 <title>KernelSession&#45;&gt;DependencyInvestigator</title>
-<path fill="none" stroke="#6b7280" d="M8242.59,-3252.29C8574.97,-3552.67 8920.9,-3865.3 8920.9,-3865.3 8920.9,-3865.3 9292.35,-4458.3 9292.35,-4458.3 9292.35,-4458.3 11091.72,-4458.3 11091.72,-4458.3 11091.72,-4458.3 11124.72,-4104.3 11124.72,-4104.3 11124.72,-4104.3 12653.6,-3471.1 12653.6,-3471.1 12653.6,-3471.1 13516.1,-3471.1 13516.1,-3471.1 13516.1,-3471.1 16012.62,-3499.3 16012.62,-3499.3 16012.62,-3499.3 16214.4,-3515.49 16444.86,-3533.99"/>
+<path fill="none" stroke="#6b7280" d="M8242.59,-3252.29C8574.97,-3552.67 8920.9,-3865.3 8920.9,-3865.3 8920.9,-3865.3 9292.35,-4458.3 9292.35,-4458.3 9292.35,-4458.3 11091.72,-4458.3 11091.72,-4458.3 11091.72,-4458.3 11124.72,-4104.3 11124.72,-4104.3 11124.72,-4104.3 12653.6,-3471.1 12653.6,-3471.1 12653.6,-3471.1 13516.1,-3471.1 13516.1,-3471.1 13516.1,-3471.1 16012.62,-3499.3 16012.62,-3499.3 16012.62,-3499.3 16126.17,-3508.41 16280.19,-3520.77"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8242.53,-3252.24 8236.83,-3251.39 8235.41,-3245.8 8241.12,-3246.64 8242.53,-3252.24"/>
 <text xml:space="preserve" text-anchor="middle" x="13084.85" y="-3474.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 investigator</text>
 </g>
@@ -1151,15 +1151,15 @@
 <!-- RuleEngine&#45;&gt;DependencyInvestigator -->
 <g id="edge24" class="edge">
 <title>RuleEngine&#45;&gt;DependencyInvestigator</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M15058.6,-3211.55C15270.6,-3267.27 15487.58,-3324.3 15487.58,-3324.3 15487.58,-3324.3 15520.58,-3337.3 15520.58,-3337.3 15520.58,-3337.3 16012.62,-3370.1 16012.62,-3370.1 16012.62,-3370.1 16209.12,-3409.02 16435.76,-3453.91"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="16434.98,-3456.61 16443.37,-3455.42 16436.07,-3451.11 16434.98,-3456.61"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M15058.6,-3211.55C15270.6,-3267.27 15487.58,-3324.3 15487.58,-3324.3 15487.58,-3324.3 15520.58,-3337.3 15520.58,-3337.3 15520.58,-3337.3 16012.62,-3370.1 16012.62,-3370.1 16012.62,-3370.1 16121.78,-3391.72 16271.21,-3421.32"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="16270.31,-3423.99 16278.7,-3422.8 16271.4,-3418.5 16270.31,-3423.99"/>
 <text xml:space="preserve" text-anchor="middle" x="15766.6" y="-3373.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">causal investigation</text>
 </g>
 <!-- DependencyInvestigator&#45;&gt;BufferDependencyIndex -->
 <g id="edge12" class="edge">
 <title>DependencyInvestigator&#45;&gt;BufferDependencyIndex</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17775.71,-3621.68C18125.34,-3639.77 18555.63,-3662.03 18918.84,-3680.83"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="18918.57,-3683.62 18926.71,-3681.23 18918.86,-3678.02 18918.57,-3683.62"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17940.48,-3630.21C18254.94,-3646.48 18611.25,-3664.91 18919.26,-3680.85"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="18918.71,-3683.62 18926.85,-3681.24 18919,-3678.03 18918.71,-3683.62"/>
 <text xml:space="preserve" text-anchor="middle" x="18421.22" y="-3669.01" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse existing graph budget and bounded producer evidence</text>
 </g>
 <!-- WorkEvidenceView -->
@@ -1178,21 +1178,21 @@
 <!-- DependencyInvestigator&#45;&gt;WorkEvidenceView -->
 <g id="edge56" class="edge">
 <title>DependencyInvestigator&#45;&gt;WorkEvidenceView</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17775.5,-3550.94C18198.58,-3527.77 18667.57,-3502.1 18667.57,-3502.1 18667.57,-3502.1 20730.86,-3441.3 20730.86,-3441.3 20730.86,-3441.3 21298.84,-3431.6 21643.56,-3425.71"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17940.39,-3541.91C18311.76,-3521.58 18667.57,-3502.1 18667.57,-3502.1 18667.57,-3502.1 20730.86,-3441.3 20730.86,-3441.3 20730.86,-3441.3 21298.84,-3431.6 21643.56,-3425.71"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="21643.47,-3428.51 21651.42,-3425.57 21643.37,-3422.91 21643.47,-3428.51"/>
 <text xml:space="preserve" text-anchor="middle" x="19682.72" y="-3505.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">U02 bounded shared evidence (accepted subset)</text>
 </g>
 <!-- DependencyInvestigator&#45;&gt;FrozenPlannedDecision -->
 <g id="edge74" class="edge">
 <title>DependencyInvestigator&#45;&gt;FrozenPlannedDecision</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17775.5,-3731.56C18198.58,-3823.44 18667.57,-3925.3 18667.57,-3925.3 18667.57,-3925.3 20697.86,-4056.1 20697.86,-4056.1 20697.86,-4056.1 21260.18,-4300.3 21260.18,-4300.3 21260.18,-4300.3 21698.96,-4945.41 21850.68,-5168.48"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17940.39,-3767.37C18311.76,-3848.02 18667.57,-3925.3 18667.57,-3925.3 18667.57,-3925.3 20697.86,-4056.1 20697.86,-4056.1 20697.86,-4056.1 21260.18,-4300.3 21260.18,-4300.3 21260.18,-4300.3 21698.96,-4945.41 21850.68,-5168.48"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="21848.29,-5169.95 21855.1,-5174.99 21852.92,-5166.8 21848.29,-5169.95"/>
 <text xml:space="preserve" text-anchor="middle" x="19682.72" y="-4059.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">borrow full frozen decision; clone shared owner</text>
 </g>
 <!-- DependencyInvestigator&#45;&gt;ScopeIdentityProjection -->
 <g id="edge75" class="edge">
 <title>DependencyInvestigator&#45;&gt;ScopeIdentityProjection</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17775.41,-3775.26C17990.58,-3836.15 18174.87,-3888.3 18174.87,-3888.3 18174.87,-3888.3 18207.87,-4515.3 18207.87,-4515.3 18207.87,-4515.3 18634.57,-4688.1 18634.57,-4688.1 18634.57,-4688.1 18667.57,-5145.3 18667.57,-5145.3 18667.57,-5145.3 19008.6,-5178.25 19295.13,-5205.94"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17885.29,-3806.35C18049.73,-3852.88 18174.87,-3888.3 18174.87,-3888.3 18174.87,-3888.3 18207.87,-4515.3 18207.87,-4515.3 18207.87,-4515.3 18634.57,-4688.1 18634.57,-4688.1 18634.57,-4688.1 18667.57,-5145.3 18667.57,-5145.3 18667.57,-5145.3 19008.6,-5178.25 19295.13,-5205.94"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="19294.71,-5208.72 19302.94,-5206.7 19295.25,-5203.14 19294.71,-5208.72"/>
 <text xml:space="preserve" text-anchor="middle" x="18421.22" y="-4691.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">promotion and continuation exact guards</text>
 </g>

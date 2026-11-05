@@ -1418,7 +1418,8 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
     std::vector<Selection> work;
     const auto publish=[&](const Value& owner,I fallback,bool component=false) {
         const I tid=value_int(member(owner,"thread_id"),fallback);
-        const auto& record=member(owner,"sleep_investigation");
+        const auto& direct_record=member(owner,"sleep_investigation");
+        const auto& record=direct_record.null()?member(member(owner,"result"),"sleep_investigation"):direct_record;
         const auto admitted=[&](const Value& cause) {
             return !component||(component_bindings&&component_bindings->count(
                 preview_cause_binding(member(owner,"scope_identity"),tid,cause)));
@@ -1432,9 +1433,10 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
         // Startup's saved supplementary chain is already published evidence.
         // Reuse the same original wake-path selector as frame conclusions;
         // do not expand the preview to every investigated candidate blocker.
-        if(value_text(member(finding,"analysis_purpose"))=="startup")
-            for(const auto* field:{"native_frame_explanations","native_frame_explanation_evidence"})
-                for(const auto& explanation:value_array(member(owner,field)))
+        for(const auto* field:{"native_frame_explanations","native_frame_explanation_evidence"})
+            for(const auto& explanation:value_array(member(owner,field)))
+                if(value_text(member(finding,"analysis_purpose"))=="startup"||
+                        value_text(member(explanation,"root_cause_id")).rfind("sparse_blocker_running_",0)==0)
                     for(const auto& chain:value_array(member(explanation,"blocking_chain"))) {
                         const auto& root=member(chain,"root_cause");
                         const I blocker=value_int(member(chain,"thread_id"),-1);
@@ -2493,15 +2495,20 @@ Value fence_contribution_receipts(const ScopePlan& plan,const InvestigationResul
     return output;
 }
 
-void refresh_startup_previews(const SourceSet& sources,Value& findings,const ControlView& control) {
+void refresh_published_previews(const SourceSet& sources,Value& findings,const ControlView& control) {
     for(auto& finding:findings.items()) {
         check_cancel(control);
-        if(value_text(member(finding,"analysis_purpose"))!="startup")continue;
+        if(value_bool(member(finding,"frame_result_complete")))continue;
+        const bool sparse=std::any_of(value_array(member(finding,"native_frame_explanations")).begin(),
+            value_array(member(finding,"native_frame_explanations")).end(),[](const Value& cause){
+                return value_text(member(cause,"root_cause_id")).rfind("sparse_blocker_running_",0)==0;
+            });
+        if(value_text(member(finding,"analysis_purpose"))!="startup"&&!sparse)continue;
         const auto source_id=value_text(member(finding,"source_id"));
         const auto source=std::find_if(sources.entries.begin(),sources.entries.end(),[&](const SourceEntry& row){
             return value_text(member(row.descriptor,"source_id"))==source_id;
         });
-        if(source==sources.entries.end()||!source->store)continue;
+        if(source==sources.entries.end())continue;
         auto& preview=finding["frame_trace_window"];
         if(value_text(member(preview,"schema"))!="native-frame-preview-facts/1")continue;
         ScopeDescriptor scope;scope.tid=value_int(member(finding,"thread_id"),-1);
@@ -2509,7 +2516,9 @@ void refresh_startup_previews(const SourceSet& sources,Value& findings,const Con
         if(scope.tid<=0||scope.start_ns<0||scope.end_ns<=scope.start_ns)continue;
         const auto graph=conclusion_preview_graph(finding,scope.tid,control);
         if(value_array(member(graph,"edges")).empty())continue;
-        const auto extra=frame_preview(*source->store,scope,Array{}, {},graph,control,
+        const auto lease=sources.acquire(std::size_t(source-sources.entries.begin()));
+        if(!lease.store)continue;
+        const auto extra=frame_preview(*lease.store,scope,Array{}, {},graph,control,
             std::numeric_limits<std::size_t>::max(),nullptr,source_id);
         std::set<I> existing_threads;
         for(const auto& track:value_array(member(preview,"tracks")))
@@ -2562,6 +2571,8 @@ void refresh_startup_previews(const SourceSet& sources,Value& findings,const Con
         if(!value_bool(member(preview,"coverage_complete")))preview["status"]="partial";
         I count=0;for(const auto& track:value_array(member(preview,"tracks")))count+=I(value_array(member(track,"events")).size());
         preview["event_count"]=count;
+        if(std::holds_alternative<Object>(finding["result"].data))
+            finding["result"]["frame_trace_window"]=preview;
     }
 }
 
