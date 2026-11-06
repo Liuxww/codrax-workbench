@@ -59,6 +59,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           start_ms:Math.max(range.start_ms,lo)-lo,end_ms:Math.min(range.end_ms,hi)-lo}))
           .filter(range=>range.end_ms>range.start_ms)}):mark),
       selected_cause:region.label||'',
+      evidence_relation_marks:(w.evidence_relation_marks||[]).filter(mark=>
+        !region.label||(mark.label===region.label&&(region.rank==null||mark.rank===region.rank))),
       overview_phases:(w.overview_phases||[]).filter(p=>p.end_ms>lo&&p.start_ms<hi)
         .map(p=>({...p,start_ms:Math.max(p.start_ms,lo)-lo,end_ms:Math.min(p.end_ms,hi)-lo})),
       milestones:(w.milestones||[]).filter(p=>p.time_ms>=lo&&p.time_ms<=hi)
@@ -281,6 +283,14 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     return ranks;
   }
   function conclusionFocus(w){
+    if(startupSupport(w)&&w.startup_root_relations_only){
+      const relationKey=edge=>JSON.stringify([edge.id,edge.source_id||w.source_id,edge.kind,
+        String(edge.source_thread),String(edge.target_thread)]);
+      const owned=new Set((w.evidence_relation_marks||[]).map(relationKey));
+      const relations=(w.relations||[]).filter(edge=>
+        !['wakeup','lock_owner'].includes(edge.kind)||owned.has(relationKey(edge)));
+      w={...w,relations,evidence_relations:relations.filter(edge=>owned.has(relationKey(edge))).map(edge=>edge.id)};
+    }
     if(previewSelection(w))return selectedPreview(w);
     if(!w)return w;
     // Restore the original frame view: render the already bounded native
@@ -587,7 +597,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       if(sy==null||ty==null){unlocatedRelations++;return;}
       const kind=r.kind==='wakeup'?'调度唤醒':r.kind==='lock_owner'?'锁持有关系':'事件关联',detail=`${kind}：${r.label}；${fmt(r.source_ms+(w.axis_origin_ms||0))} → ${fmt(r.target_ms+(w.axis_origin_ms||0))} ms；${r.count>1?'合并 '+r.count+' 条相邻关联；':''}依据 ${r.members.map(m=>m.evidence_id||m.id).filter(Boolean).join('、')}`;
       const key=r.marked||evidenceRelations.has(String(r.id));
-      const causeMarks=(w.evidence_relation_marks||[]).filter(mark=>
+      const causeMarks=(w.evidence_relation_marks||[]).filter(mark=>(!w.startup_root_relations_only||mark.rank!==null)&&
         r.members.some(member=>String(member.id)===String(mark.id)&&String(member.source_id||w.source_id||'')===String(mark.source_id||'')&&
           member.kind===mark.kind&&String(member.source_thread)===String(mark.source_thread)&&String(member.target_thread)===String(mark.target_thread)));
 

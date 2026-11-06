@@ -3,6 +3,7 @@
 No queries, statistical aggregation, milestone inference or root decisions.
 Whole-scope impacts stay whole when native sub-stage attribution is absent.
 """
+from bisect import bisect_left,bisect_right
 from .vnext.native_preview_projection import preview_window
 from .analysis.results import _hypothesis_title
 from .vnext.native_supplementary_projection import append_native_supplementary
@@ -100,6 +101,78 @@ def _response_preview(view,endpoint):
     return view
 
 
+def _mark_startup_running(view,finding,cause):
+    verdict=cause['state_hypothesis']
+    if (verdict.get('mechanism')!='thread_high_load' or
+            verdict.get('evidence_kind')!='observed_thread_running_without_work_calls'):
+        return
+    source=finding.get('source_id')
+    if not source or view.get('source_id')!=source or verdict.get('source_id',source)!=source:return
+    tid=str(verdict.get('thread_id',finding.get('thread_id')))
+    work=(finding.get('native_frame_work_facts') or {}).get('resource_context') or {}
+    origin=view['start_ns']
+    scope=verdict.get('scope_identity') or {}
+    left=scope.get('start_ns',finding['start_ns']);right=scope.get('end_ns',finding['end_ns'])
+    # Native scheduler intervals for one TID are ordered and disjoint.
+    spans=[((max(span['start_ns'],left)-origin)/1e6,(min(span['end_ns'],right)-origin)/1e6)
+           for span in work.get('target_running_intervals',[]) if str(span.get('thread_id'))==tid and
+           span.get('source_id',source)==source and min(span['end_ns'],right)>max(span['start_ns'],left)]
+    starts=[a for a,_ in spans];ends=[b for _,b in spans]
+    rank=cause['rank'];label=cause['root_cause']
+    marks=[]
+    for track in view.get('tracks',[]):
+        if (track['kind']!='state' or str(track.get('thread_id',track.get('thread_key')))!=tid or
+                track.get('source_id',source)!=source):continue
+        for event in track['events']:
+            if (event['name'].lower()!='running' or event.get('id') is None or event['end_ms']<=event['start_ms'] or
+                    event.get('source_id',source)!=source or str(event.get('thread_id',tid))!=tid):continue
+            first=bisect_right(ends,event['start_ms']);last=bisect_left(starts,event['end_ms'])
+            ranges=[dict(start_ms=max(starts[i],event['start_ms']),end_ms=min(ends[i],event['end_ms']))
+                    for i in range(first,last)]
+            if ranges:
+                marks.append(dict(id=event['id'],source_id=source,thread_id=tid,refkind=event.get('refkind'),
+                                  rank=rank,label=label,ranges=ranges))
+    if marks:
+        view.setdefault('evidence_events',[]).extend(marks)
+    entry=dict(rank=rank,title=label)
+    if not marks:entry['unlocated']=True
+    entries=view.setdefault('evidence_causes',[])
+    for index,existing in enumerate(entries):
+        if (existing['rank'],existing['title'])==(rank,label):
+            entries[index]=entry
+            break
+    else:
+        entries.append(entry)
+
+
+def _mark_startup_blocking_explanations(view,finding):
+    from .analysis.impact import prioritize_conclusions
+    from .vnext.native_preview_projection import _recorded_relation_matches,_saved_root_relations
+    result=finding['result']
+    investigation=result.get('sleep_investigation') or {}
+    segments=investigation.get('segments',[])
+    if not segments or not finding.get('native_frame_explanations'):return
+    explanations=prioritize_conclusions(finding['native_frame_explanations'],preserve_primary=False)
+    for explanation in explanations:
+        if explanation.get('status','supported')!='supported':continue
+        for chain in explanation.get('blocking_chain') or []:
+            if chain.get('relation')!='scoped_wakeup_dependency_contribution':continue
+            scoped=[s for s in segments if (s['start_ns'],s['end_ns'])==
+                    (chain.get('wait_start_ns'),chain.get('wait_end_ns'))]
+            if not scoped:continue
+            context=dict(finding,result=dict(result,sleep_investigation=dict(investigation,segments=scoped)))
+            nested=dict(chain.get('root_cause') or {})
+            nested['mechanism']=nested.get('mechanism') or 'unknown'
+            root=dict(status='supported',mechanism='sleep_dependency',
+                      sleep_detail=dict(blocker_thread_id=chain['thread_id'],root_cause=nested))
+            edges,_=_recorded_relation_matches(view,_saved_root_relations(view,context,root))
+            for edge in edges:
+                mark={key:edge[key] for key in ('id','source_id','kind','source_thread','target_thread')}
+                mark.update(rank=None,label=explanation['root_cause'])
+                marks=view.setdefault('evidence_relation_marks',[])
+                if mark not in marks:marks.append(mark)
+
+
 def project(result):
     findings={}
     for finding in result['findings']:
@@ -160,13 +233,25 @@ def project(result):
             context=dict(finding,result=dict(finding,frame_trace_window=raw))
             marked=_marked_frame_trace_window(context,
                 finding.get('primary_conclusion') or {})
-            from .vnext.native_preview_projection import mark_raw_preview
+            from .vnext.native_preview_projection import _saved_root_relations,mark_raw_preview
             causes=[dict(root_cause=c['title'],state_hypothesis=c['wait_root_causes'][0],rank=c['rank'],
                          root_cause_id=c['wait_root_causes'][0].get('mechanism'),status='supported',
+                         trace_relation_refs=c['wait_root_causes'][0].get('trace_relation_refs'),
                          impact_duration_ns=c['wait_root_causes'][0].get('impact_duration_ns'))
                     for c in display_costs if c['wait_root_causes'][0] in
                     [finding.get('primary_conclusion')]+list(finding.get('hypotheses') or [])]
+            for cause in causes:
+                verdict=cause['state_hypothesis']
+                if verdict.get('mechanism')=='synchronous_wait' and not cause['trace_relation_refs']:
+                    cause['trace_relation_refs']=_saved_root_relations(
+                        raw,context,dict(verdict,mechanism='sleep_dependency'))
             marked=mark_raw_preview(marked or raw,context,finding.get('primary_conclusion') or {},causes)
+            shown={(c['rank'],c['root_cause']) for c in causes if c['root_cause']!='原因待确认'}
+            marked['evidence_relation_marks']=[m for m in marked.get('evidence_relation_marks',[])
+                                               if (m['rank'],m['label']) in shown]
+            _mark_startup_blocking_explanations(marked,context)
+            for cause in causes:
+                _mark_startup_running(marked,finding,cause)
             from .vnext.supply_preview_projection import project_supply_bands
             marked=project_supply_bands(marked,finding,causes)
             if marked.get('supply_bands'):
@@ -180,15 +265,18 @@ def project(result):
             fixed=[str(observation.get('main_thread_id',observation.get('thread_id',owned[0].get('thread_id') if owned else '')))]
             fixed.extend(str(t.get('thread_id',t.get('thread_key'))) for t in view.get('tracks',[]) if
                 t.get('thread_role') in ('render','render_thread') and str(t.get('thread_id',t.get('thread_key'))) not in fixed)
-            view=dict(view,thread_order=list(dict.fromkeys(fixed)),preview_profile='startup_support_evidence/1',overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
+            view=dict(view,thread_order=list(dict.fromkeys(fixed)),preview_profile='startup_support_evidence/1',
+                 startup_root_relations_only=True,overview_stages=[dict(label=p['stage'],start_ms=(p['start_us']-start/1000)/1000,
                 end_ms=(p['end_us']-start/1000)/1000) for p in stages if not p['causes']],
                 focus_regions=[dict(label=cost['title'],start_ms=(min(a for a,b in cost['intervals_us'])*1000-start)/1e6,
                     end_ms=(max(b for a,b in cost['intervals_us'])*1000-start)/1e6,
                     duration_ms=cost['duration_ms'],impact_ms=cost['impact_ms'],thread_name=cost['thread_name'],
                     rank=cost['rank'],evidence_binding=cost['evidence_binding'],
                     ranges=[dict(start_ms=(a*1000-start)/1e6,end_ms=(b*1000-start)/1e6) for a,b in cost['intervals_us']],
-                    evidence_events=[m for m in view.get('evidence_events',[]) if m.get('label')==cost['title']],
-                    evidence_relations=[] if cost['supplementary'] else view.get('evidence_relations') or []) for cost in display_costs])
+                     evidence_events=[m for m in view.get('evidence_events',[]) if m.get('label')==cost['title']
+                                      and m.get('rank',cost['rank'])==cost['rank']],
+                     evidence_relations=list(dict.fromkeys(m['id'] for m in view.get('evidence_relation_marks',[])
+                         if (m['rank'],m['label'])==(cost['rank'],cost['title'])))) for cost in display_costs])
             view=process_view(row,view)
         converted=dict(row,trace_id=observation.get('trace_id') or row.get('source_id'),
             trace_path=observation.get('trace_path',''),platform=row.get('startup_platform') or 'aosp',

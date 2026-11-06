@@ -33,8 +33,15 @@ assert(!namespaced.includes('foreign-source-worker'));
 assert.equal((namespaced.match(/marker-end=/g)||[]).length,4);
 const ordinary=render({...chart,source_kind:'vnext_frame_facts',context_kind:undefined});
 assert.equal((ordinary.match(/marker-end=/g)||[]).length,4,'ordinary entry obeys same native contract');
-const startup=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...chart,
-  source_kind:'startup_trace_facts',preview_profile:'startup_support_evidence/1',focus_regions:[]}}});
+const startupView={...chart,source_kind:'startup_trace_facts',preview_profile:'startup_support_evidence/1',
+  startup_root_relations_only:true,focus_regions:[]};
+const renderStartup=target=>globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target}});
+const startup=renderStartup(startupView);
+assert.equal((startup.match(/marker-end=/g)||[]).length,0,'startup candidates alone cannot draw arrows');
+const blocking=renderStartup({...startupView,evidence_relation_marks:chart.relations
+  .filter(edge=>['selected-1','nested','noise'].includes(edge.id))
+  .map(edge=>({...edge,rank:1,label:'blocking root'}))});
+assert.equal((blocking.match(/marker-end=/g)||[]).length,4,'each startup view keeps the two owned and allowed edges');
 assert(!startup.includes('thread-300(tid:300)'),'startup cannot restore unrelated tracks');
 for(const tid of [100,101,200,302,303,400])assert(startup.includes(`thread-${tid}(tid:${tid})`));
 const legacy=render({...chart,preview_selection:undefined});

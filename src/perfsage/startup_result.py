@@ -49,7 +49,9 @@ def startup_focus_evidence(row,view):
     regions=[]
     for region in view.get('focus_regions',[]):
         if view.get('preview_profile')=='startup_support_evidence/1':
-            regions.append(dict(region,evidence_events=[m for m in view.get('evidence_events',[]) if m.get('label')==region['label']]))
+            regions.append(dict(region,evidence_events=[m for m in view.get('evidence_events',[])
+                if m.get('label')==region['label'] and
+                (m.get('rank') is None or region.get('rank') is None or m['rank']==region['rank'])]))
             continue
         matched=[c for c in costs if c['title']==region['label'] and any(
             b>origin_us+region['start_ms']*1000 and a<origin_us+region['end_ms']*1000

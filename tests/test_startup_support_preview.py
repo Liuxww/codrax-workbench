@@ -43,3 +43,33 @@ def test_absent_supported_cost_does_not_promote_a_conclusion():
     assert not row['startup_causes']
     assert row['analysis_diagnostics']['status']=='insufficient'
     assert row['trace_view']['preview_profile']=='startup_support_evidence/1'
+
+
+def test_thread_high_load_marks_only_saved_running_overlap():
+    result=result_with_saved_calls()
+    finding=result['findings'][0]
+    finding['frame_trace_window']['source_id']=finding['source_id']
+    verdict=finding['primary_conclusion']
+    verdict.update(mechanism='thread_high_load',function=None,function_detail=None,title='LZXXXX高负载',
+                   evidence_kind='observed_thread_running_without_work_calls')
+    origin=finding['start_ns']
+    finding['native_frame_work_facts']=dict(resource_context=dict(target_running_intervals=[
+        dict(thread_id=7,start_ns=origin+20_000_000,end_ns=origin+80_000_000),
+        dict(thread_id=9,start_ns=origin+80_000_000,end_ns=origin+120_000_000)]))
+    view=project(result)['startups'][0]['trace_view']
+    marks=view['focus_regions'][0]['evidence_events']
+    assert [(mark['id'],mark['ranges']) for mark in marks]==[
+        ('state:7',[dict(start_ms=20,end_ms=80)])]
+    assert view['evidence_causes']==[dict(rank=1,title='LZXXXX高负载')]
+    module=Path(__file__).resolve().parents[1]/'static/frame_trace_evidence.js'
+    script=("require(process.argv[1]);const target=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+            "process.stdout.write(PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target}}));")
+    html=subprocess.check_output([os.environ.get('PERFSAGE_TEST_NODE','node'),'-e',script,str(module)],
+                                 input=json.dumps(view),encoding='utf-8')
+    assert 'data-frame-trace-evidence-range="state:7"' in html
+    assert 'data-frame-trace-evidence-range="state:9"' not in html
+
+    finding['frame_trace_window']['tracks'].pop(0)
+    view=project(result)['startups'][0]['trace_view']
+    assert not view['focus_regions'][0]['evidence_events']
+    assert view['evidence_causes'][0]['unlocated']
