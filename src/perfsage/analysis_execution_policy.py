@@ -14,13 +14,15 @@ def deterministic_configuration(configuration,*,kind='trace',analysis_intensity=
     value["trace_streamer"]=dict(value.get("trace_streamer") or {}, enabled=False)
     for key in ('codrax','llm','window_llm'):
         section=dict(value.get(key) or {})
-        section['enabled']=key=='codrax' and (kind=='startup' or (kind=='trace' and level in ('medium','high')))
+        section['enabled']=key=='codrax' and kind in ('startup','trace') and level in ('medium','high')
         value[key]=section
     return value
 
 
 def execution_policy(kind,analysis_intensity='low'):
-    if kind=='startup':return 'startup-codrax-agent/1'
-    if kind=='trace' and validate_intensity(analysis_intensity)=='high':return 'frame-codrax-agent/1'
-    if kind=='trace' and analysis_intensity=='medium':return 'unresolved-frame-codrax-agent/1'
+    level=validate_intensity(analysis_intensity)
+    if kind=='startup' and level=='high':return 'startup-codrax-agent/2'
+    if kind=='startup' and level=='medium':return 'unresolved-startup-codrax-agent/1'
+    if kind=='trace' and level=='high':return 'frame-codrax-agent/1'
+    if kind=='trace' and level=='medium':return 'unresolved-frame-codrax-agent/1'
     return 'deterministic-native/1'

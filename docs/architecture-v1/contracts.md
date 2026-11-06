@@ -558,9 +558,20 @@ ToolAdmissionInput.codrax 新增可选 analysis_intensity，reserve 在 high 时
 输入段及附件描述，保留“回答”正文。新 HTML/Markdown 在记录摘要前完成处理；
 已有 HTML 在线阅读及下载使用相同展示投影，不改历史文件和检查点身份。
 
+## 2026-11-06 应用启动分析强度（有意业务变化）
+
+启动任务复用帧分析的 `analysis_intensity` 枚举，默认低。低档使用
+`deterministic-native/1`，沿用 C++ 启动分析、归因和汇总。中档使用
+`unresolved-startup-codrax-agent/1`，按启动实例收集原生尚未确认的调查项，
+优先采用已记录的证据区间，未能定位的首因使用原生调查范围。每次调用附带
+一份完整启动半开区间的文本 Trace。补充回答在对应实例中展示，沿用原生根因、
+顺序与统计。高档使用 `startup-codrax-agent/2`，复用下述直连交接，
+按原生预分析的启动里程碑组织分阶段提示词，展示 agent 回答 HTML。
+已有 `startup-codrax-agent/1` 引擎快照按历史直连策略读取。
+
 ## 2026-10-30 应用启动交给 codrax agent（有意业务变化）
 
-新启动任务使用 `startup-codrax-agent/1`。C++ `startup_ranges` 模式复用已有
+当时的启动任务使用 `startup-codrax-agent/1`。C++ `startup_ranges` 模式复用已有
 启动范围识别，只返回 `native-startup-ranges/1`，不创建根因查询会话或运行启动
 根因计算。每条范围含来源/目标基线身份、实际线程及进程标识、启动起止 Trace ns、
 完整 observation，以及边界证据、识别诊断和已观测指标；缺失身份保留 null。

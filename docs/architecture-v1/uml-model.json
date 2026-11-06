@@ -2418,6 +2418,9 @@
       "kind": "orchestrator",
       "members": [
         "native startup discovery -> bounded text -> configured codrax agent",
+        "low: existing native startup analysis and report",
+        "medium: native unresolved questions -> one full launch text -> per-launch report supplement",
+        "high: native milestone phases -> existing agent-owned HTML answer",
         "prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics",
         "single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments",
         "reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports",
@@ -4440,6 +4443,6 @@
       "interaction_latency": "Explicit human pause; retained design only, no implementation prerequisite"
     },
     "concurrent_cpp_writes": "Human confirmed external C++ sessions active; preserve current worktree. Final unified build/native validation waits for stable exact source.104r2 receipts remain fixed-snapshot evidence, not current mixed-source proof.",
-    "startup_analysis_owner": "codrax_agent for new startup tasks; native discovery and bounded export only; legacy reports readable"
+    "startup_analysis_owner": "native for low/medium; configured codrax agent supplements medium and owns high; legacy reports readable"
   }
 }

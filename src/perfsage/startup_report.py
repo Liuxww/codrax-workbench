@@ -455,7 +455,7 @@ def _single_report(result):
             timeline(chart_row,max(1,chart_end-row['start_us']),affected,'target',single=True)+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">主要耗时工作</span><span style="--c:#2f6fed">执行过程</span>'+
             '<span style="--c:#9a6518">关键依赖线程／同步等待</span><span class="milestone-key">响应／'+first_label+'／完成</span></div>'+
-            '<h3>根因详情</h3>'+diagnostic+'<p data-startup-problem-status hidden aria-live="polite"></p>'+_cause_panels(row)+''.join(costs_html)+supplementary_evidence(row)+'</article>')
+            '<h3>根因详情</h3>'+diagnostic+'<p data-startup-problem-status hidden aria-live="polite"></p>'+_cause_panels(row)+''.join(costs_html)+supplementary_evidence(row)+_startup_followup_html(row)+'</article>')
     return _render_page(result,overview,findings,details,single=True)
 
 
@@ -620,14 +620,29 @@ def render_startup_report(result):
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+
             '<span class="milestone-key">响应／首帧／内容加载完成</span></div>'+
-            '<h3>根因详情</h3><p data-startup-problem-status hidden aria-live="polite"></p>'+cause_panels+supplementary_evidence(row)+
+            '<h3>根因详情</h3><p data-startup-problem-status hidden aria-live="polite"></p>'+cause_panels+supplementary_evidence(row)+_startup_followup_html(row)+
             '<details><summary>统计基线明细</summary>'+
             ((table(['差异工作','线程','本次目标','基线组均值','增加时长'],local_rows[3:]) if len(local_rows)>3 else '')
                 if result.get('population_summaries') else table(['差异工作','位置','本次目标','统计基线','差值','对照口径'],local_rows))+'</details></article>')
     details.append('<article><h2>基线启动来源</h2>'+table(['应用','启动次数','数据来源','首帧耗时'],[
         [e(r['application_name']),e(labels[(r['trace_id'],r['startup_id'])]),source_label(r,result.get('synthetic',False)),
-         fmt(r['durations_ms'].get('first_frame'),' ms')] for r in baselines])+'</article>')
+         fmt(r['durations_ms'].get('first_frame'),' ms')] for r in baselines])+
+        ''.join(_startup_followup_html(r,labels[(r['trace_id'],r['startup_id'])])
+                for r in baselines if r.get('startup_agent_followup'))+'</article>')
     return _render_page(result,overview,findings,details)
+
+
+def _startup_followup_html(row,label=None):
+    followup=row.get('startup_agent_followup')
+    if not followup:return ''
+    questions=[]
+    for question in followup['questions']:
+        intervals='、'.join('%s–%s ns'%(start,end) for start,end in question['intervals_ns'])
+        questions.append([e(question['id']),e(question['title']),e(intervals)])
+    answer=('<p>调查失败 · '+e(followup['error'])+'</p>' if followup['status']=='failed' else
+            '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+e(followup['answer'])+'</pre>')
+    return ('<section><h3>codrax agent 补充调查'+(' · '+e(label) if label else '')+'</h3>'+
+            table(['问题编号','待确认问题','Trace 时间区间'],questions)+answer+'</section>')
 
 
 def _paired_startup_html(row):

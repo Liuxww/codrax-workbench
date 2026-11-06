@@ -29,20 +29,23 @@ if a.child:
  Path(a.child).write_text(str(c.pid))
 time.sleep(a.sleep)
 packet=json.loads(a.request.rsplit('\\n',1)[1])
-assert packet['analysis_task']=='application_startup'
+medium=packet.get('analysis_intensity')=='medium'
+assert packet['analysis_task']==('application_startup_followup' if medium else 'application_startup')
 assert len(a.htrace or [])==(1 if len(packet['startups'])==1 else 0)
 for row in packet['startups']:
  path=row['trace_text_path']
  assert path in a.request
  assert Path(path).is_file() and row['thread_id']>0
- assert row['context']['start_ns']==max(0,row['start_ns']-500000000)
- assert row['context']['end_ns']==row['end_ns']+500000000
+ assert row['context']['start_ns']==max(0,row['start_ns']-(0 if medium else 500000000))
+ assert row['context']['end_ns']==row['end_ns']+(0 if medium else 500000000)
+ if medium:
+  assert row['unresolved_questions']
 if a.counter:
  c=Path(a.counter);c.write_text(str(int(c.read_text())+1) if c.exists() else '1')
 Path(a.report_html).write_text('<!doctype html><h1>问题</h1><pre>'+html.escape(a.request)+'</pre><h1>回答</h1><h2>AGENT_REPORT_ONLY</h2>',encoding='utf-8')
 Path(a.report_md).write_text('# 问题\\n'+a.request+'\\n# 回答\\nAGENT_REPORT_ONLY',encoding='utf-8')
 ''',encoding='utf-8')
-    config=_config();config['frame_platform']='all'
+    config=_config();config['frame_platform']='all';config['analysis_intensity']='high'
     config['codrax']=dict(enabled=True,semantic_version='fixture-startup-agent/1',timeout_seconds=30,
         executables=[dict(id='fixture',path=sys.executable,args=[str(script),'--counter',str(counter),
             '--request','{request_prompt}','--htrace','{trace_path}','--root-causes-out','{output_json}'])])
@@ -185,11 +188,35 @@ def test_startup_admission_enables_startup_and_medium_frame_agent():
     original=dict(codrax=dict(enabled=True),llm=dict(enabled=True),window_llm=dict(enabled=True))
     startup=deterministic_configuration(original,kind='startup')
     trace=deterministic_configuration(original,kind='trace')
-    assert startup['codrax']['enabled'] is True and trace['codrax']['enabled'] is False
+    assert not startup['codrax']['enabled'] and not trace['codrax']['enabled']
+    for level in ('medium','high'):
+        assert deterministic_configuration(original,kind='startup',analysis_intensity=level)['codrax']['enabled']
     assert not startup['llm']['enabled'] and not startup['window_llm']['enabled']
-    assert execution_policy('startup')=='startup-codrax-agent/1'
+    assert execution_policy('startup')=='deterministic-native/1'
+    assert execution_policy('startup','medium')=='unresolved-startup-codrax-agent/1'
+    assert execution_policy('startup','high')=='startup-codrax-agent/2'
     assert execution_policy('trace')=='deterministic-native/1'
     assert original['llm']['enabled'] is True
+
+
+def test_startup_low_and_medium_use_native_report(tmp_path,agent_config):
+    from perfsage.output_branding import report_path
+    config,counter=agent_config
+    trace=FIXTURES/'startup-aosp.ftrace'
+    low=run_startup_inputs([str(trace)],tmp_path/'low',configuration=dict(config,analysis_intensity='low'),workers=1)
+    assert low['native_startup_schema']=='native-startup-calculations/1'
+    assert low['startups'] and not counter.exists()
+    medium_config=dict(config,analysis_intensity='medium')
+    run=tmp_path/'medium'
+    medium=run_startup_inputs([str(trace)],run,configuration=medium_config,workers=1)
+    for field in ('primary_conclusion','hypotheses'):
+        assert [row.get(field) for row in low['findings']]==[row.get(field) for row in medium['findings']]
+    followups=[row['startup_agent_followup'] for row in medium['startups'] if 'startup_agent_followup' in row]
+    assert followups and all(row['status']=='completed' for row in followups)
+    assert counter.read_text()==str(len(followups))
+    assert 'AGENT_REPORT_ONLY' in report_path(run).read_text(encoding='utf-8')
+    run_startup_inputs([str(trace)],run,configuration=medium_config,workers=1)
+    assert counter.read_text()==str(len(followups))
 
 
 def test_sys_export_only_publishes_requested_events(tmp_path):

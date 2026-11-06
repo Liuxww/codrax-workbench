@@ -42,8 +42,8 @@ def _window_source_aliases(input_rows, prepared):
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
              publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
-             download_workers=None, allow_partial=False,summary_model=None):
-    """Acquire and freeze inputs; route startup analysis to the configured agent."""
+             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False):
+    """Acquire and freeze inputs before running the selected analysis policy."""
     from .window_inputs import validate_window_rows, acquire_traces
     from .importer import scan
     from .configuration import load_configuration
@@ -85,8 +85,6 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
         # requests; the reducer validates these identities byte-for-byte.
         identities={source['path']:source['source_id'] for source in sources}
         prepared=[dict(row,source_id=identities[row['local_trace']]) for row in prepared]
-        by_path={}
-        for row in prepared:by_path.setdefault(row['local_trace'],[]).append(row)
         from .optimization_evidence_input import freeze_sources,evidence_identities
         freeze_sources(run,sources,config.get('source_contexts'),cancelled=cancelled,
             aliases=aliases)
@@ -96,88 +94,119 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                              **({'optimization_evidence':evidence} if evidence else {}),
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)
-        if kind=='startup':
+        def freeze_inputs():
             _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard)
+        if kind=='startup' and (legacy_startup_agent or config.get('analysis_intensity')=='high'):
+            freeze_inputs()
             from .startup_agent import analyze
             result=analyze(manifest,run,workers=workers,cancelled=cancelled,
-                publication_guard=publication_guard,resume=resume)
-            result=publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('analysis.json','result.json'))
-            if on_result is not None:on_result(result)
-            return result
-        history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
-        root=run/'native-unit-checkpoints';jobs=[]
-        for source in sources:
-            # Acquisition has already resolved the exact local asset. Bind its
-            # frozen source identity before entering C++; display names and
-            # filenames must never select a different Trace inside the kernel.
-            local=by_path[source['path']]
-            unit_id=stable_id('window-source', [fingerprint, source['source_id']])
-            part=dict(manifest, sources=[source], window_rows=local)
-            request=_request(part, unit_id, fingerprint, implementation, kind=kind, rows=local)
-            legacy={}
-            if completed_batches:legacy['windows']=completed_batches.get(source['path'], [])
-            if completed_records:
-                from perfsage.startup_checkpoint import encode_decision
-                legacy['startup_decisions']={key:encode_decision(value) for key,value in completed_records.items()}
-            if legacy:request['continuation']={'legacy_checkpoint':legacy}
-            jobs.append(dict(batch=dict(sources=[source]),request=request,saved=_saved(root,request,resume=resume)))
-        _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard)
-        finished=[0];progress_lock=Lock()
-        def committed(job,outcome):
-            if on_batch is not None and on_batch_checkpoint is None:
-                from .native_result_projection import mode_result
-                view=mode_result(outcome['analysis'],job['request']['manifest'],kind)
-                on_batch(job['request']['manifest']['sources'][0]['path'],view['windows'])
-            if on_record is not None:
-                from perfsage.startup_checkpoint import decode_decision
-                for item in outcome['receipt']['payload'].get('startup_decisions',[]):
-                    on_record(item['record'],decode_decision(item['decision']))
-        def committed_checkpoint(job,reference):
-            if on_batch_checkpoint is not None:
-                on_batch_checkpoint(job['request']['manifest']['sources'][0]['path'],reference)
-            with progress_lock:
-                finished[0]+=1
-                if on_progress is not None:on_progress(dict(stage='native_unit',finished=finished[0],total=len(jobs),unit='traces'))
-        policy=delivery_policy();delivery_excluded=[]
-        compute_check=computation_check(lambda:_check(cancelled),run,workers,policy)
-        def compute_cancelled():
-            compute_check();return False
-        try:
-            references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
-                resume=resume,on_unit=committed if on_record is not None or (on_batch is not None and on_batch_checkpoint is None) else None,
-                on_checkpoint=committed_checkpoint,checkpoint_stream=True)
-        except DeliveryCutoffReached as stop:
-            _check(cancelled)
-            references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
-        with publication_guard():
-            _check(cancelled)
-            atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
-                analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
-                **history_order_identity(history_input)),ensure_ascii=False)
-        result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
-            **({'history_summary':history_input['history_summary_input']} if history_input else {}))
-        if kind=='fence-gap':
-            from types import SimpleNamespace
-            from .version_summary import add_summary
-            result=add_summary(SimpleNamespace(run=run,manifest=manifest,analysis_fingerprint=fingerprint,
-                publication_guard=publication_guard,summary_model=summary_model),result,cancelled=cancelled)
-        publish_mode_result(run,result,kind,publication_guard,cancelled,result_names=('result.json','analysis.json') if kind=='startup' else ('result.json',))
-        if on_result is not None: on_result(result)
+                publication_guard=publication_guard,resume=resume,legacy=legacy_startup_agent)
+        else:
+            result=_run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancelled,
+                publication_guard,resume,on_batch=on_batch,on_batch_checkpoint=on_batch_checkpoint,
+                completed_batches=completed_batches,completed_records=completed_records,
+                on_record=on_record,on_progress=on_progress,summary_model=summary_model,freeze_inputs=freeze_inputs)
+        publish_mode_result(run,result,kind,publication_guard,cancelled,
+            result_names=('analysis.json','result.json') if kind=='startup' else ('result.json',))
+        if on_result is not None:on_result(result)
     return result
+
+
+def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancelled,publication_guard,resume,
+                     *,on_batch=None,on_batch_checkpoint=None,completed_batches=None,completed_records=None,
+                     on_record=None,on_progress=None,summary_model=None,freeze_inputs=None):
+    followup_manifest=None
+    if kind=='startup' and manifest['config'].get('analysis_intensity')=='medium':
+        from ..analysis_intensity import apply_intensity
+        followup_manifest=manifest
+        manifest=dict(manifest,config=apply_intensity(manifest['config'],'low'))
+    config=manifest['config'];sources=manifest['sources'];prepared=manifest.get('window_rows',[])
+    by_source={}
+    for row in prepared:by_source.setdefault(row['source_id'],[]).append(row)
+    history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
+    root=run/'native-unit-checkpoints';jobs=[]
+    if kind=='startup' and 'window_rows' not in manifest:
+        from .case_batches import source_batches
+        batches=source_batches(sources,manifest.get('local_scopes') or [],config.get('trace_conversion'))
+    else:
+        batches=[dict(sources=[source]) for source in sources]
+    for batch in batches:
+        # Acquisition has already resolved the exact local asset. Bind its
+        # frozen source identity before entering C++; display names and
+        # filenames must never select a different Trace inside the kernel.
+        source=batch['sources'][0]
+        if 'window_rows' in manifest:
+            local=by_source.get(source['source_id'],[])
+            unit_id=stable_id('window-source', [fingerprint, source['source_id']])
+            part=dict(manifest, sources=batch['sources'], window_rows=local)
+        else:
+            local=[]
+            unit_id=stable_id('startup-case',[fingerprint,[item['source_id'] for item in batch['sources']]])
+            part=dict(manifest,sources=batch['sources'])
+        request=_request(part, unit_id, fingerprint, implementation, kind=kind, rows=local)
+        legacy={}
+        if completed_batches:legacy['windows']=completed_batches.get(source['path'], [])
+        if completed_records:
+            from perfsage.startup_checkpoint import encode_decision
+            legacy['startup_decisions']={key:encode_decision(value) for key,value in completed_records.items()}
+        if legacy:request['continuation']={'legacy_checkpoint':legacy}
+        jobs.append(dict(batch=batch,request=request,saved=_saved(root,request,resume=resume)))
+    if freeze_inputs is not None:freeze_inputs()
+    finished=[0];progress_lock=Lock()
+    def committed(job,outcome):
+        if on_batch is not None and on_batch_checkpoint is None:
+            from .native_result_projection import mode_result
+            view=mode_result(outcome['analysis'],job['request']['manifest'],kind)
+            on_batch(job['request']['manifest']['sources'][0]['path'],view.get('windows',[]))
+        if on_record is not None:
+            from perfsage.startup_checkpoint import decode_decision
+            for item in outcome['receipt']['payload'].get('startup_decisions',[]):
+                on_record(item['record'],decode_decision(item['decision']))
+    def committed_checkpoint(job,reference):
+        if on_batch_checkpoint is not None:
+            on_batch_checkpoint(job['request']['manifest']['sources'][0]['path'],reference)
+        with progress_lock:
+            finished[0]+=1
+            if on_progress is not None:on_progress(dict(stage='native_unit',finished=finished[0],total=len(jobs),unit='traces'))
+    policy=delivery_policy();delivery_excluded=[]
+    compute_check=computation_check(lambda:_check(cancelled),run,workers,policy)
+    def compute_cancelled():
+        compute_check();return False
+    try:
+        references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
+            resume=resume,on_unit=committed if on_record is not None or (on_batch is not None and on_batch_checkpoint is None) else None,
+            on_checkpoint=committed_checkpoint,checkpoint_stream=True)
+    except DeliveryCutoffReached as stop:
+        _check(cancelled)
+        references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
+    with publication_guard():
+        _check(cancelled)
+        atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
+            analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
+            **history_order_identity(history_input)),ensure_ascii=False)
+    result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
+        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
+    if followup_manifest is not None:
+        from .startup_agent import supplement
+        result=supplement(result,followup_manifest,run,cancelled,publication_guard,resume,workers)
+    if kind=='fence-gap':
+        from types import SimpleNamespace
+        from .version_summary import add_summary
+        result=add_summary(SimpleNamespace(run=run,manifest=manifest,analysis_fingerprint=fingerprint,
+            publication_guard=publication_guard,summary_model=summary_model),result,cancelled=cancelled)
+    return result
+
 
 def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,workers=4,
                        cancelled=lambda:False,publication_guard=nullcontext,resume=True,
-                       completed_records=None,on_record=None):
-    """Keep native launch discovery; delegate startup analysis and reports."""
+                       completed_records=None,on_record=None,legacy_startup_agent=False):
+    """Run startup analysis on Trace files with frozen source identities."""
     from .configuration import load_configuration
     from .startup_agent import analyze_inputs
-    if completed_records:
-        raise ValueError('legacy native startup decisions cannot resume an agent-owned startup task')
     result=analyze_inputs(inputs,workspace,baselines=baselines,
         configuration=configuration if configuration is not None else load_configuration(),workers=workers,
-        cancelled=cancelled,publication_guard=publication_guard,resume=resume)
-    if on_record is not None:
-        for row in result['startups']:on_record(row,{'agent_report_id':row.get('agent_report_id')})
+        cancelled=cancelled,publication_guard=publication_guard,resume=resume,
+        completed_records=completed_records,on_record=on_record,legacy=legacy_startup_agent)
     return result
 
 

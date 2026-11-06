@@ -30,6 +30,7 @@ def test_automatic_startup_runs_native_and_recovers_without_reanalysis(tmp_path,
     config=load_configuration()
     for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):config[key]['enabled']=False
     config['codrax']=agent_config[0]['codrax']
+    config['analysis_intensity']='high'
     trace=Path(__file__).parent/'fixtures/native_parallel/1/startup-aosp.ftrace'
     submitted=tasks.submit_startup_task(tmp_path,'startup',[str(trace.resolve())],configuration=config)
     first=tasks.execute_task(tmp_path,submitted['run_id'],execution_workers=1,defer_retention=True)
@@ -106,6 +107,7 @@ def test_legacy_window_snapshot_binds_exact_source_without_recomputing_or_accept
     config=load_configuration()
     for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):config[key]['enabled']=False
     config['codrax']=agent_config[0]['codrax']
+    config['analysis_intensity']='high'
     trace=Path(__file__).parent/'fixtures/native_parallel/1/startup-aosp.ftrace'
     rows=[dict(trace=str(trace.resolve()),application_name='显示名称',start_ms=1900,end_ms=2600)]
     first=native_execution.run_rows(rows,tmp_path/'window',kind='startup',configuration=config,workers=1)

@@ -419,10 +419,12 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             from .mode_execution import run_rows,run_startup_inputs
             config=request['configuration']
             runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
+            startup_policy=({'legacy_startup_agent':True}
+                if request.get('execution_policy')=='startup-codrax-agent/1' else {})
             if request['kind']=='startup' and 'inputs' in request:
                 result=run_startup_inputs(request['inputs'],run,baselines=request.get('baseline',()),
                     configuration=config,workers=runtime_workers,cancelled=is_cancelled,
-                    publication_guard=publication_guard,resume=resume)
+                    publication_guard=publication_guard,resume=resume,**startup_policy)
             else:
                 legacy_path=run/'startup-checkpoints.json'
                 completed_records={}
@@ -437,7 +439,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                     workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
                     resume=resume,completed_batches=completed,completed_records=completed_records,
                     on_batch=commit if request['kind']=='fence-gap' else None,
-                    on_batch_checkpoint=commit_native if request['kind']=='fence-gap' else None,allow_partial=True)
+                    on_batch_checkpoint=commit_native if request['kind']=='fence-gap' else None,allow_partial=True,
+                    **startup_policy)
         check_heartbeat()
         final='cancelled' if is_cancelled() else _terminal_status(result,request['kind'])
     except Exception as exc:
