@@ -196,7 +196,8 @@ const narrowPhase={...startup,overview_phases:[{label:'响应',start_ms:0,end_ms
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:narrowPhase}});
 assert(html.includes('font-size="11">响应</text>'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startup,overview_phases:[]}}});
-assert(html.includes('0.00ms～10.00ms'));
+assert(html.includes('阶段边界未观测'));
+assert(!html.includes('0.00ms～10.00ms'));
 assert(!html.includes('送显及完成边界未确认'));
 assert(!html.includes('fill="#eef1f4"'));
 console.log('startup overview/focus: 5 assertions passed');
@@ -206,9 +207,9 @@ console.log('startup overview/focus: 5 assertions passed');
     {label:'完成',duration_ms:null,reason:'缺少启动完成边界'}];
   const markup=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,
     target:{...startup,phase_status:statuses}}});
-  assert(markup.includes('<strong>首帧提交</strong><span>675.14 ms</span><small>自启动开始</small>'));
-  assert(markup.includes('<strong>响应</strong><span>未观测</span><small>缺少桌面送显边界</small>'));
-  assert(markup.includes('<strong>完成</strong><span>未观测</span><small>缺少启动完成边界</small>'));
+  assert(markup.includes('<strong>首帧</strong><span>边界未观测</span><small>自启动开始至首帧提交 · 675.14 ms</small>'));
+  assert(markup.includes('<strong>响应</strong><span>边界未观测</span><small>缺少桌面送显边界</small>'));
+  assert(markup.includes('<strong>完成</strong><span>边界未观测</span><small>缺少启动完成边界</small>'));
 }
 {
   const vm=require('node:vm'),fs=require('node:fs'),listeners={};

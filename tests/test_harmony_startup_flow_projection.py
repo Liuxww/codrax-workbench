@@ -2,10 +2,60 @@
 from copy import deepcopy
 import json
 import re
+import shutil
+import subprocess
+
+import pytest
 
 from perfsage.startup_native_report import project
 from perfsage.startup_report import render_startup_report
 from test_native_startup_report_contract import saved_result
+
+
+@pytest.mark.parametrize('comparison', [False, True], ids=['single', 'comparison'])
+@pytest.mark.parametrize('observed', [False, True], ids=['missing', 'observed'])
+def test_report_renders_fixed_startup_stage_names(comparison, observed):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('Node.js is required to run the embedded report renderer')
+    result = saved_result()
+    row = result['startups'][0]
+    if comparison:
+        result['startups'].append(dict(row, side='baseline', startup_id='base'))
+        result['applications'][0]['baseline_startup_count'] = 1
+    if observed:
+        row['observation'].update(response_ns=1_060_000_000, complete_ns=1_200_000_000)
+        row['response_evidence'] = 'desktop_owned_swapBuffers_fallback'
+        row['completion_evidence'] = 'external_Excel_interval_end'
+        row['first_frame_endpoint'] = dict(row['first_frame_endpoint'], timestamp_ns=1_160_000_000)
+        row['report_measurements'] = dict(response=60_000_000, present=100_000_000,
+                                          content=40_000_000, first_frame=160_000_000,
+                                          complete=200_000_000)
+    html = render_startup_report(result)
+    script = next(s for s in re.findall(r'<script>(.*?)</script>', html, re.S) if 'const startupViews=' in s)
+    script = script.split('\n(() => {', 1)[0]
+    keys = re.findall(r'data-startup-trace="([^"]+)"', html)
+    runner = """
+const nodes = %s.map(key => ({dataset:{startupTrace:key}}));
+globalThis.document = {addEventListener(){}, querySelectorAll(){return nodes;}};
+%s
+console.log(JSON.stringify(nodes.map(node=>node.innerHTML)));
+""" % (json.dumps(keys), script)
+    rendered = json.loads(subprocess.run([node], input=runner, encoding='utf-8',
+                                         capture_output=True, check=True).stdout)
+    assert len(rendered) == 1
+    markup = rendered[0]
+    assert re.findall(r'<strong>(响应|首帧|完成)</strong>', markup) == ['响应', '首帧', '完成']
+    assert ('本次目标时序' in html) == comparison
+    if observed:
+        assert re.findall(r'<option value="phase:\d+">(\w+) ·', markup) == ['响应', '首帧', '完成']
+        assert '边界未观测' not in markup
+    else:
+        assert markup.count('边界未观测</span>') == 3
+        assert '自启动开始至首帧绘制完成 · 200.00 ms' in markup
+        assert '>阶段未确认</text>' in markup
+        assert '>0.00ms～200.00ms</text>' not in markup
+        assert '<option value="phase:' not in markup
 
 
 def test_native_process_axis_flow_and_root_ranges_reach_html_without_reanalysis():

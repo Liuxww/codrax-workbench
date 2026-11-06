@@ -69,6 +69,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   }
   function startupView(w,label){
     if(!w)return '';
+    w={...w,overview_phases:(w.overview_phases||[]).map(p=>p.status==='boundary_not_observed'?
+      {...p,label:'阶段未确认'}:p)};
     const key='startup-focus-'+(++serial),regions=w.focus_regions||[];
     startupWindows.set(key,w);
     const x=t=>180+Number(t)/Math.max(.01,w.duration_ms)*920;
@@ -77,20 +79,26 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const width=Math.min(1100-left,Math.max(.6,right-left));
       const clip=`${key}-${phase?'phase':'flow'}-${i}-label`;
       const detail=`${s.label} · 启动后 ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms · 耗时 ${fmt(s.end_ms-s.start_ms)} ms`;
-      const action=` data-startup-stage="${key}" data-stage-index="${phase?'phase:':''}${i}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(detail)}" style="cursor:pointer"`;
-      return `<g${action}><title>${esc(detail)}</title><rect x="${left}" y="${y}" width="${width}" height="22" rx="2" fill="${['#7cabc0','#64ac8c','#9c9ebd'][i%3]}"/>${phase||width>65?`<clipPath id="${clip}"><rect x="${left+2}" y="${y}" width="${Math.max(0,width-4)}" height="22"/></clipPath><text x="${left+4}" y="${y+15}" font-size="11" clip-path="url(#${clip})">${esc(phase?s.label:s.label.slice(0,Math.floor(width/12)))}</text>`:''}</g>`;
+      const unknown=phase&&s.status==='boundary_not_observed';
+      const action=unknown?'':` data-startup-stage="${key}" data-stage-index="${phase?'phase:':''}${i}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(detail)}" style="cursor:pointer"`;
+      return `<g${action}><title>${esc(detail)}</title><rect x="${left}" y="${y}" width="${width}" height="22" rx="2" fill="${unknown?'#d5dbe3':['#7cabc0','#64ac8c','#9c9ebd'][i%3]}"/>${phase||width>65?`<clipPath id="${clip}"><rect x="${left+2}" y="${y}" width="${Math.max(0,width-4)}" height="22"/></clipPath><text x="${left+4}" y="${y+15}" font-size="11" clip-path="url(#${clip})">${esc(phase?s.label:s.label.slice(0,Math.floor(width/12)))}</text>`:''}</g>`;
     }).join('');
-    const statuses=w.phase_status||['响应','首帧','完成'].map(label=>({label,duration_ms:null}));
-    const phases=`<div class="startup-phase-status">${statuses.map(p=>`<div title="${esc(p.definition||'')}"><strong>${esc(p.label)}</strong><span>${p.duration_ms==null?'未观测':fmt(p.duration_ms)+' ms'}</span>${p.time_origin?`<small>${esc(p.time_origin)}</small>`:''}${p.duration_ms==null&&p.reason?`<small>${esc(p.reason)}</small>`:''}</div>`).join('')}</div>`;
-    // Missing milestones do not invent phase cuts. The shared model uses
-    // the measured continuous range instead of an unidentified phase.
-    const observed=w.overview_phases||[];
-    const phaseRow=observed.length?`<text x="5" y="35" font-size="13">启动阶段</text>${bands(observed,20,true)}`:
-      `<text x="180" y="35" font-size="12" fill="#65758b">0.00ms～${fmt(w.duration_ms)}ms</text>`;
+    const phases=`<div class="startup-phase-status">${['响应','首帧','完成'].map((label,i)=>{
+      const p=w.phase_status?.[i]||{};
+      const endpointOnly=p.status==='observed_from_start'||!!p.time_origin;
+      const missing=endpointOnly||p.duration_ms==null;
+      const endpoint=endpointOnly&&p.duration_ms!=null?
+        `<small>${esc(p.time_origin)}至${esc(p.label)} · ${fmt(p.duration_ms)} ms</small>`:'';
+      return `<div title="${esc(p.definition||'')}"><strong>${label}</strong><span>${missing?'边界未观测':fmt(p.duration_ms)+' ms'}</span>${endpoint}${missing&&p.reason?`<small>${esc(p.reason)}</small>`:''}</div>`;
+    }).join('')}</div>`;
+    const phaseRanges=w.overview_phases;
+    const phaseRow=`<text x="5" y="35" font-size="13">启动阶段</text>${phaseRanges.length?bands(phaseRanges,20,true):
+      '<text x="180" y="35" font-size="12" fill="#65758b">阶段边界未观测</text>'}`;
     const overview=`<svg style="width:100%;min-width:650px" viewBox="0 0 1140 105" role="img" aria-label="启动全程概览">${phaseRow}<text x="5" y="68" font-size="13">执行流程</text>${bands(w.overview_stages||[],53)}<text x="180" y="98" font-size="11">0 ms</text><text x="1100" y="98" text-anchor="end" font-size="11">${fmt(w.duration_ms)} ms</text></svg>`;
     const initial={start_ms:0,end_ms:w.duration_ms};
     const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="false" title="${esc(r.label)}${r.evidence_binding==='scope_only'?'；整段估算，未保存逐事件定位，图中仅展示上下文':w.process_phase_model?'；保留原根因整段度量，阶段内仅关联实际调用区间':''}">${r.thread_name?esc(r.thread_name)+' · ':''}${esc(causeTitle(r.label))} · ${r.evidence_binding==='scope_only'?'整段估算 ':w.process_phase_model?'整段 ':''}${fmt(r.duration_ms)} ms</button>`).join('');
-    const picker=observed.length||(w.overview_stages||[]).length?`<label class="startup-stage-picker">阶段／流程 <select data-startup-stage-picker="${key}" aria-label="选择启动阶段或执行流程"><option value="">查看全部</option>${observed.map((s,i)=>`<option value="phase:${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}${(w.overview_stages||[]).map((s,i)=>`<option value="${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}</select></label><div class="startup-stage-detail" aria-live="polite">点击阶段或流程块查看对应问题；过小的块可通过上方列表选择。</div>`:'';
+    const phaseOptions=phaseRanges.map((s,i)=>s.status==='boundary_not_observed'?'':`<option value="phase:${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('');
+    const picker=phaseOptions||(w.overview_stages||[]).length?`<label class="startup-stage-picker">阶段／流程 <select data-startup-stage-picker="${key}" aria-label="选择启动阶段或执行流程"><option value="">查看全部</option>${phaseOptions}${(w.overview_stages||[]).map((s,i)=>`<option value="${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}</select></label><div class="startup-stage-detail" aria-live="polite">点击阶段或流程块查看对应问题；过小的块可通过上方列表选择。</div>`:'';
     return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div>${picker}<div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(startupPhaseView(w,initial,null),'完整启动过程 · 0.00 ～ '+fmt(w.duration_ms)+' ms',true)}</div>${windowView(w,w.preview_profile==='startup_support_evidence/1'?'支撑证据时序（按需展开）':'完整时序（按需展开）',false)}</div>`;
   }
   function startupPhaseView(w,stage,panel){
@@ -661,7 +669,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       panel.querySelector('.startup-focus-local').innerHTML=phaseSelection?
         windowView(startupPhaseView(w,stage,panel),'阶段全景 · '+stage.label+' · '+fmt(stage.start_ms)+' ～ '+fmt(stage.end_ms)+' ms',true):
         windowView(cropStartup(w,region),'局部放大 · '+fmt(region.start_ms)+' ～ '+fmt(region.end_ms)+' ms',true);
-      const phases=(w.overview_phases||[]).filter(p=>p.end_ms>stage.start_ms&&p.start_ms<stage.end_ms).map(p=>p.label);
+      const phases=(w.overview_phases||[]).filter(p=>p.status!=='boundary_not_observed'&&p.end_ms>stage.start_ms&&p.start_ms<stage.end_ms).map(p=>p.label);
       panel.querySelector('.startup-stage-detail').textContent=`${!isPhase&&phases.length?phases.join(' / ')+' · ':''}${stage.label} · 启动后 ${fmt(stage.start_ms)}～${fmt(stage.end_ms)} ms · 耗时 ${fmt(stage.end_ms-stage.start_ms)} ms`;
       if(stage.scheduler){
         const s=stage.scheduler;
