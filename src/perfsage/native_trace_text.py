@@ -9,6 +9,12 @@ from .native_unit import available_library,NativeUnitCancelled,NativeUnitUnavail
 from .stage_cache_vnext import _native_path
 
 
+def export_frame_window(source, output, start_ns, end_ns, *, cancelled=lambda: False):
+    """Export the shared 200 ms context on either side of a saved frame."""
+    return export_window(source, output, max(0, start_ns - 200_000_000),
+                         min(2**63 - 1, end_ns + 200_000_000), cancelled=cancelled)
+
+
 def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_output_bytes=512*1024*1024):
     path=Path(source['path']);target=Path(output)
     if path.resolve()==target.resolve():raise ValueError('Trace export cannot overwrite its source')

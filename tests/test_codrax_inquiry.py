@@ -21,7 +21,14 @@ from test_workbench_app import service
 @pytest.fixture
 def investigation(service, tmp_path):
     app, client, headers, project, _ = service
-    store, asset, trace, content = admitted_trace(service)
+    store, asset, trace, content = admitted_trace(service, (
+        '# tracer: nop\n'
+        'demo-123 (123) [000] .... 0.799999: tracing_mark_write: B|123|before_context\n'
+        'demo-123 (123) [000] .... 0.800000: tracing_mark_write: B|123|context_start\n'
+        'demo-123 (123) [000] .... 1.000000: tracing_mark_write: B|123|frame_start\n'
+        'demo-123 (123) [000] .... 1.040000: tracing_mark_write: E\n'
+        'demo-123 (123) [000] .... 1.240000: tracing_mark_write: B|123|after_context\n'
+    ).encode())
     job, report = publish(store, project, 'd', '<h2>供给不足</h2><p>已保存的原始结论；线程123，40ms窗口。</p>')
     path = store.project_dir(project['id']) / 'analysis.json'
     finding = dict(observation_id='observation-500', source_id='source-inquiry', side='target',
@@ -45,7 +52,7 @@ if a.behavior=='slow':
 with Path(a.record).open('a',encoding='utf-8') as out:
     out.write(json.dumps(dict(pid=os.getpid(),child=child.pid if child else None,
         prompt=a.request,path=a.htrace,sha256=hashlib.sha256(Path(a.htrace).read_bytes()).hexdigest(),
-        arguments=sys.argv))+'\\n')
+        trace_text=Path(a.htrace).read_text(encoding='utf-8'),arguments=sys.argv))+'\\n')
 if a.behavior=='slow':time.sleep(60)
 if a.behavior=='fail':
     print('Error: synthetic decode rejected input; api_key=synthetic-secret',flush=True)
@@ -59,7 +66,7 @@ if a.behavior!='incomplete':
     with store.db(write=True) as db:
         profile = dict(db.execute('SELECT * FROM profiles LIMIT 1').fetchone())
         config = json.loads(profile['config'])
-        config['codrax'] = dict(enabled=True, semantic_version='test-inquiry', timeout_seconds=5,
+        config['codrax'] = dict(enabled=True, semantic_version='test-inquiry', timeout_seconds=60,
             executables=[dict(id='configured-test', path=sys.executable, args=[str(cli),
                 '--request', '{request_prompt}', '--htrace', '{trace_path}', '--root-causes-out', '{output_json}',
                 '--record', str(record), '--behavior', 'ok'])])
@@ -88,7 +95,7 @@ def behavior(case, name, timeout=5):
         db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
 
 
-def test_existing_cause_handoff_uses_original_trace_without_task_mutations(investigation, monkeypatch):
+def test_existing_cause_handoff_exports_frame_context_without_task_mutations(investigation, monkeypatch):
     case = investigation
     from perfsage.workbench import report_index
     monkeypatch.setattr(report_index, 'backfill', lambda *a, **k: pytest.fail('foreground created report data'))
@@ -102,7 +109,12 @@ def test_existing_cause_handoff_uses_original_trace_without_task_mutations(inves
     assert result['provider'] == 'codrax' and '尚不能确认' in result['reply']
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
     handoff = json.loads(call['prompt'].split('\n', 1)[1])
-    assert Path(call['path']) == case['trace']
+    assert Path(call['path']).name == 'frame-context.ftrace'
+    assert str(case['trace']) not in call['prompt'] and str(case['trace']) not in call['arguments']
+    assert handoff['trace']['path'] == call['path']
+    assert (handoff['trace']['context_start_ns'], handoff['trace']['context_end_ns']) == (800000000, 1240000000)
+    assert 'context_start' in call['trace_text'] and '1.000000' in call['trace_text']
+    assert 'before_context' not in call['trace_text'] and 'after_context' not in call['trace_text']
     assert handoff['frame']['thread_id'] == 123
     assert (handoff['frame']['start_ns'], handoff['frame']['end_ns']) == (1000000000, 1040000000)
     assert handoff['frame']['clock'] == 'original_trace'
@@ -121,6 +133,20 @@ def test_existing_cause_handoff_uses_original_trace_without_task_mutations(inves
     with case['store'].db() as db:
         assert jobs == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
         assert artifacts == [tuple(row) for row in db.execute('SELECT * FROM artifacts')]
+
+
+def test_export_failure_never_launches_agent(investigation, monkeypatch):
+    from perfsage import native_trace_text
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('synthetic export failure')
+
+    monkeypatch.setattr(native_trace_text, 'export_window', fail)
+    response = invoke(investigation)
+    assert response.status_code == 503
+    assert response.json()['error_code'] == 'codrax_trace_export_failed'
+    assert not investigation['record'].exists()
+    assert not list((investigation['store'].root / 'tmp').glob('codrax-inquiry-*'))
 
 
 def test_followup_reuses_verified_scope_but_explicit_frame_overrides(investigation):

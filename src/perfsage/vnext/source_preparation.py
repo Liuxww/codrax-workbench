@@ -6,6 +6,23 @@ from perfsage import native_unit
 from .execution_control import check_cancelled as _check
 from .source_snapshot import _source_snapshot_error
 
+
+def read_text_container(path, source_format, limit, event_names):
+    """Reuse bounded decoding for worker inputs and foreground Trace export."""
+    from perfsage.trace_adapters import extract_zip_trace, extract_systrace_html
+    if source_format.startswith('zip_'):
+        return extract_zip_trace(path, limit, event_names)
+    if source_format == 'html_systrace':
+        with Path(path).open('rb') as stream:
+            return extract_systrace_html(stream.read(limit + 1), limit, event_names), source_format, None
+    import gzip
+    with gzip.open(path, 'rb') as stream:
+        payload = stream.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError('extracted trace payload budget exceeded')
+    return payload, source_format, None
+
+
 def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None, staged_sources=None):
     from .case_working_set import stage_sources
     _check(cancelled)
@@ -29,22 +46,9 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
         asset['cache_directory']=str(run/'native-facts'/row['source_id'])
         if row.get('status') in ('observed','discovered') and row.get('format') in (
                 'zip_text_ftrace','zip_html_systrace','html_systrace','gzip_text_ftrace'):
-            from perfsage.trace_adapters import extract_zip_trace,extract_systrace_html
             try:
-                limit=int(max_trace_bytes)
-                names=event_names
-                if row['format'].startswith('zip_'):
-                    payload,container_format,member=extract_zip_trace(row['path'],limit,names)
-                elif row['format']=='html_systrace':
-                    with Path(row['path']).open('rb') as stream: data=stream.read(limit+1)
-                    payload=extract_systrace_html(data,limit,names)
-                    data=None
-                    container_format,member='html_systrace',None
-                else:
-                    import gzip
-                    with gzip.open(row['path'],'rb') as stream:payload=stream.read(limit+1)
-                    if len(payload)>limit:raise ValueError('extracted trace payload budget exceeded')
-                    container_format,member='gzip_text_ftrace',None
+                payload,container_format,member=read_text_container(
+                    row['path'],row['format'],int(max_trace_bytes),event_names)
                 _check(cancelled)
                 directory=run/'extracted-traces'/row['source_id'];directory.mkdir(parents=True,exist_ok=True)
                 target=directory/'payload.ftrace'
@@ -65,7 +69,7 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
             finally:
                 # Neither a successful payload nor a failed HTML input belongs
                 # to the next source's working set in this batch.
-                payload=data=None
+                payload=None
         if row.get('status') in ('observed', 'discovered') and row.get('format')=='external_binary':
             from .trace_converter import convert
             try:

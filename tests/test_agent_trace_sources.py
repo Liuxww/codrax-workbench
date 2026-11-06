@@ -9,13 +9,12 @@ from perfsage.workbench.inputs import UploadSink, _fingerprint
 from test_workbench_app import service
 
 
-def admitted_trace(service):
+def admitted_trace(service, content=b'synthetic original trace bytes\n'):
     app, _, _, project, _ = service
     store = app.state.store
     with store.db() as db:
         actor = db.execute("SELECT id FROM users WHERE username='analyst'").fetchone()[0]
     sink = UploadSink(store, project['id'], actor, 'source.ftrace')
-    content = b'synthetic original trace bytes\n'
     sink.write(content)
     accepted = sink.finish()
     with store.db(write=True) as db:

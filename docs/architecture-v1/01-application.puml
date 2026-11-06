@@ -201,7 +201,7 @@ class AgentProcessBoundary <<module>> {
 }
 class CodraxInquiry <<module>> {
   +explicit foreground investigation of one completed task; no worker/report-production changes or new task artifacts
-  +ReportQuerySession saved scope + trace_grants identity/permission; original full Trace, frame, tid, selection framework, original-clock half-open ns window
+  +ReportQuerySession saved scope + trace_grants identity/permission; shared native ftrace export with 200 ms on each side; original-clock frame and thread; no raw fallback
   +frame_window_seconds: saved ns bounds / 1e9 for trace_query time_start/time_end; original ns identity and report statistics unchanged
   +existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite
   +task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership

@@ -127,7 +127,9 @@ frame_platform（含按side选择的覆盖值）只作为原任务的选帧上�
   无 vsync 的连续追问保持范围，明确新范围覆盖旧范围，切换任务不继承旧任务帧。
   已属于任务的保留附件不阻断调查；新附件与任务不一致时澄清，不静默替换 Trace。
 - 源引用复用 `trace_grants` 的 report.read/raw_trace.read、manifest、身份和指纹校验；
-  交接单份完整原始 Trace，不复制、切片或重新运行工作台内核。调用前再次校验指纹。
+  导出前后核验源指纹。复用现有原生文本导出器，在原 Trace 时钟按帧前后各 200 ms
+  生成临时 ftrace，帧内统计仍用原半开窗口。导出失败不启动 agent 或回退到源文件，
+  不创建或重跑工作台任务。
 - 操作性 CLI 配置来自任务关联且当前可见的 profile.codrax.executables，首个配置端点
   复用 endpoint_slot 容量。保留其 args 占位参数并增加官方 CLI 的 `--report-md` 等前台
   输出选项；可执行文件必须兼容这些参数。不向 codrax agent 注入 assistant_model 凭据。

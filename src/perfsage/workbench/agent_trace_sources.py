@@ -83,7 +83,7 @@ def get_trace_source(store, authorize, asset_id, cancelled=lambda: False,*,grant
     immutable=entry.get('file_identity')
     identity=dict(kind=immutable['kind'] if immutable else 'content_sha256',key=entry['sha256'])
     return dict(asset_id=asset_id, dataset_id=row['dataset_id'], name=row['name'],
-                **({'fingerprint':entry['fingerprint']} if grant else {}),
+                **({'fingerprint':entry['fingerprint'], 'format':entry.get('format')} if grant else {}),
                 path=str(path.absolute()), size=entry['size'], source_identity=identity,
                 sha256=None if immutable else entry['sha256'],
                 transport='stdio', scope='仅交给同机已配置 MCP 读取源文件；不是 codrax 分析结果或任务。')
