@@ -401,8 +401,16 @@ def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(
                for item in analysis["external_frame_resolution"])
 
 
-def test_aosp_startup_emits_ordered_milestones_and_honest_first_frame_endpoint(tmp_path):
-    source = _source("startup", STARTUP_TRACE, execution_id="exec-startup")
+@pytest.mark.parametrize("container_pid", [False, True])
+def test_aosp_startup_emits_ordered_milestones_and_honest_first_frame_endpoint(tmp_path, container_pid):
+    path = STARTUP_TRACE
+    if container_pid:
+        path = tmp_path / "startup.ftrace"
+        path.write_text(STARTUP_TRACE.read_text(encoding="utf-8").replace(
+            "com.example.app-100 ( 100) [000] .... 2.035000000: print: C|100|QueuedBuffer",
+            "RenderThread-101 ( 100) [000] .... 2.035000000: print: C|8|QueuedBuffer",
+        ), encoding="utf-8")
+    source = _source("startup", path, execution_id="exec-startup")
     result = _execute(tmp_path, [source], kind="startup",
                       startup=dict(application="com.example.app", synthetic=False,
                                    stop_at_first_frame=True))

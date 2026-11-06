@@ -20,6 +20,7 @@ def first_frame_label(row):
         # Saved reports predating endpoint objects retain their evidence kind.
         source=(row.get('milestone_evidence') or {}).get('first_frame')
     if source=='application_draw_completed_fallback':return '首帧绘制完成'
+    if source=='application_window_focus':return '首帧完成（应用获焦）'
     if source in ('application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence',
                   'application_buffer_submission_not_present_fence','application_swapBuffers_fallback'):
         return '首帧提交'

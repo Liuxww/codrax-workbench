@@ -68,15 +68,28 @@ def test_native_startup_handoff_never_enters_root_analysis(tmp_path,platform):
         assert row['preanalysis']
 
 
-def test_native_sys_startup_handoff_uses_selected_guest_platform(tmp_path):
+@pytest.mark.parametrize('focus_mode',['one','two','missing','lost','other_thread'])
+def test_native_sys_startup_handoff_uses_selected_guest_platform(tmp_path,focus_mode,agent_config):
+    from perfsage.startup_milestones import first_frame_label
     from test_sys_native_facts import capture
 
     events=[]
     for timestamp,name in enumerate(('bindApplication','activityStart','activityResume',
-                                     'activityStart','activityResume','MSG_WINDOW_FOCUS_CHANGED'),1):
+                                     'activityStart','activityResume'),1):
         events.extend([(timestamp*10,'print',100,dict(buf='B|100|'+name)),
                        (timestamp*10+5,'print',100,dict(buf='E|100'))])
-    path=capture(tmp_path/'guest.sys',events,names={100:'com.example.app'},processes={100:100})
+    events.extend([(36,'print',201,dict(buf='C|7|QueuedBuffer - com.other.app')),
+                   (37,'print',101,dict(buf='C|8|QueuedBuffer - com.example.app'))])
+    focus_times={'one':[60],'two':[38,60],'missing':[],'lost':[60],'other_thread':[60]}[focus_mode]
+    focus_tid=101 if focus_mode=='other_thread' else 100
+    focus_name='MSG_WINDOW_FOCUS_CHANGED' + (' hasFocus=false' if focus_mode=='lost' else '')
+    for timestamp in focus_times:
+        events.extend([(timestamp,'print',focus_tid,dict(buf='B|100|'+focus_name)),
+                       (timestamp+1,'print',focus_tid,dict(buf='E|100'))])
+    events.sort(key=lambda event:event[0])
+    path=capture(tmp_path/'guest.sys',events,
+        names={100:'com.example.app',101:'RenderThread',201:'RenderThread'},
+        processes={100:100,101:100,201:200})
     source=_source('s',path,format='openharmony_sys')
     del source['platform']
     config=_config()
@@ -87,9 +100,31 @@ def test_native_sys_startup_handoff_uses_selected_guest_platform(tmp_path):
 
     ranges=native_unit.execute(request)['analysis']['startup_ranges']
 
-    assert [(row['start_ns'],row['end_ns']) for row in ranges]==[
-        (1_000_000_010,1_000_000_040),(1_000_000_040,1_000_000_065)]
+    expected={'one':[(10,60)],'two':[(10,38),(40,60)],'missing':[(10,55)],
+              'lost':[(10,61)],'other_thread':[(10,61)]}[focus_mode]
+    assert [(row['start_ns']-10**9,row['end_ns']-10**9) for row in ranges]==expected
     assert all(row['preanalysis']['desktop_association']['status']=='unmatched' for row in ranges)
+    assert ranges[0]['preanalysis']['first_application_submission_ns']==1_000_000_037
+    assert [milestone['timestamp_ns']-10**9 for row in ranges
+            for milestone in row['preanalysis']['startup_milestones']
+            if milestone['name']=='activityStart']==[20,40]
+    for row in ranges:
+        preanalysis=row['preanalysis']
+        endpoint=preanalysis['first_frame_endpoint']
+        if focus_mode in ('one','two'):
+            assert endpoint['kind']=='application_window_focus'
+            assert endpoint['timestamp_ns']==preanalysis['first_frame_ns']==row['end_ns']
+            assert endpoint['thread_id']==100 and endpoint['presentation_claim'] is False
+            assert first_frame_label(preanalysis)=='首帧完成（应用获焦）'
+        else:
+            assert endpoint['status']=='not_observed' and preanalysis['first_frame_ns'] is None
+    if focus_mode=='one':
+        config,counter=agent_config
+        config['frame_platform']='guest'
+        result=run_startup_inputs([str(path)],tmp_path/'run',configuration=config,workers=1)
+        assert result['status']=='completed'
+        assert result['execution_summary']['startup_count']==1
+        assert counter.read_text()=='1'
 
 
 def test_text_export_is_half_open_and_always_scoped_even_for_small_inputs(tmp_path):

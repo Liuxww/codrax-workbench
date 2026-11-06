@@ -3276,6 +3276,8 @@ struct GuestLaunch {
     I tid=0,pid=-1,activation=0,origin=0,upper=0,first=-1,stop=0;
     std::string application;
     bool focus_only=false;
+    const Function* completion_focus=nullptr;
+    Array lifecycle;
     std::set<I> owned_threads;
 };
 
@@ -3650,11 +3652,20 @@ Value startup_flow_from_milestones(const Value& milestones,I start,I end,const s
     return intervals;
 }
 
+bool startup_submission_owned(const Store& store,const Value& marker,I process) {
+    if(process<=0)return false;
+    if(marker.at("process_id").integer(-1)==process)return true;
+    const I emitter=marker.at("emitter_tid").integer(-1);
+    const auto* emitter_process=emitter>0?store.process_id(emitter):nullptr;
+    return emitter_process&&*emitter_process==process;
+}
+
 void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& sources,
     std::size_t source_index,const std::vector<FrameRef>& frames,const std::string& application_filter,
     const std::vector<std::string>& desktop_exclusions,I click_delay_ns,bool stop_at_first_frame,
-    const perfsage::unit::ControlView& control) {
+    bool complete_on_focus,const perfsage::unit::ControlView& control) {
     const auto store_lease=sources.acquire(source_index);const auto& store=*store_lease.store;
+    const auto* instant_markers=array(store.metadata.at("instant_markers"));
     const auto scopes_before=plan.scopes.size();
     std::vector<GuestLaunch> launches;
     std::map<I,std::vector<I>> render_threads_by_process;
@@ -3692,15 +3703,28 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
         for(const auto* stage:stages)if(stage->name=="activityStart")starts.push_back(stage);
         if(starts.empty())for(const auto* stage:stages)if(stage->name=="activityResume")starts.push_back(stage);
         const bool focus_only=starts.empty();if(focus_only)starts=focus;
-        for(std::size_t index=0;index<starts.size();++index) {
+        for(std::size_t index=0,next=0;index<starts.size();index=next) {
             check_cancelled(control);const auto* started=starts[index];
-            const I upper=index+1<starts.size()?starts[index+1]->start:store.last;
-            if(upper<=started->start)continue;
+            const I cap=started->start>(std::numeric_limits<I>::max)()-10000000000LL?
+                (std::numeric_limits<I>::max)():started->start+10000000000LL;
+            next=index+1;
+            I upper=next<starts.size()?starts[next]->start:store.last;
+            const auto active_focus=std::lower_bound(focus.begin(),focus.end(),started->start,
+                [](const Function* row,I stamp){return row->start<stamp;});
+            const Function* completion=nullptr;
+            if(complete_on_focus) {
+                upper=std::min(store.last,cap);
+                if(active_focus!=focus.end()&&(*active_focus)->start<=upper) {
+                    completion=*active_focus;
+                    upper=completion->start;
+                }
+                if(!focus_only)while(next<starts.size()&&starts[next]->start<=upper)++next;
+            }
+            if(upper<started->start||(!completion&&upper==started->start))continue;
             const auto resume=std::find_if(stages.begin(),stages.end(),[&](const auto* row){
                 return row->name=="activityResume"&&started->start<=row->start&&row->start<upper;});
-            const auto active_focus=std::find_if(focus.begin(),focus.end(),[&](const auto* row){
-                return started->start<=row->start&&row->start<upper;});
-            if(resume==stages.end()&&active_focus==focus.end())continue;
+            const bool has_focus=active_focus!=focus.end()&&(*active_focus)->start<upper;
+            if(resume==stages.end()&&!has_focus&&!completion)continue;
             I origin=started->start;
             if(index==0)for(const auto* row:stages)if(row->name=="bindApplication"&&row->start<=started->start)
                 origin=row->start;
@@ -3709,21 +3733,38 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
                startup_desktop_name(application,desktop_exclusions))continue;
             GuestLaunch launch;launch.tid=tid;launch.pid=process?*process:-1;
             launch.activation=started->start;launch.origin=origin;launch.upper=upper;
+            launch.completion_focus=completion;
+            if(complete_on_focus) {
+                auto stage=std::lower_bound(stages.begin(),stages.end(),origin,
+                    [](const Function* row,I stamp){return row->start<stamp;});
+                for(;stage!=stages.end()&&(*stage)->start<upper;++stage)
+                    launch.lifecycle.emplace_back(Object{{"name",(*stage)->name},{"timestamp_ns",(*stage)->start},
+                        {"source_line",(*stage)->line},{"evidence_kind","application_lifecycle"}});
+                if(completion)launch.lifecycle.emplace_back(Object{{"name",completion->name},
+                    {"timestamp_ns",completion->start},{"source_line",completion->line},
+                    {"evidence_kind","application_window_focus"}});
+            }
             launch.application=application;launch.focus_only=focus_only;launch.owned_threads.insert(tid);
             if(process)if(const auto owners=render_threads_by_process.find(*process);owners!=render_threads_by_process.end())
                 launch.owned_threads.insert(owners->second.begin(),owners->second.end());
             const I after=resume!=stages.end()?(*resume)->start:
-                active_focus!=focus.end()?(*active_focus)->start:started->start;
+                has_focus?(*active_focus)->start:started->start;
             for(const I owned_tid:launch.owned_threads)for(const auto& fn:store.function_rows(owned_tid)) {
                 if(!fn.closed||fn.end<fn.start||fn.start<after||fn.end>upper)continue;
                 const auto lower=lowercase(fn.name);
                 if(fn.name.rfind("QueuedBuffer - ",0)!=0&&lower.find("swapbuffers")==std::string::npos)continue;
                 if(launch.first<0||fn.end<launch.first)launch.first=fn.end;
             }
-            const I cap=started->start>(std::numeric_limits<I>::max)()-10000000000LL?
-                (std::numeric_limits<I>::max)():started->start+10000000000LL;
-            launch.stop=launch.first>=0?launch.first:std::min(upper,cap);
-            if(launch.stop>origin)launches.push_back(std::move(launch));
+            if(instant_markers&&process)for(const auto& marker:*instant_markers) {
+                const I stamp=marker.at("timestamp_ns").integer(-1);
+                if(stamp<after||(complete_on_focus?stamp>upper:(next<starts.size()?stamp>=upper:stamp>upper))||
+                   (launch.first>=0&&stamp>=launch.first)||
+                   text(marker.at("name")).rfind("QueuedBuffer - ",0)!=0||
+                   !startup_submission_owned(store,marker,*process))continue;
+                launch.first=stamp;
+            }
+            launch.stop=!complete_on_focus&&launch.first>=0?launch.first:std::min(upper,cap);
+            if(launch.stop>origin||(focus_only&&completion))launches.push_back(std::move(launch));
         }
     }
     const auto clicks=startup_desktop_clicks(store);
@@ -3752,12 +3793,19 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
         }
         const I draw_limit=launch.first>=0&&launch.first>(std::numeric_limits<I>::max)()-2000000000LL?
             (std::numeric_limits<I>::max)():launch.first>=0?launch.first+2000000000LL:launch.stop;
-        const I endpoint_upper=std::min(store.last,draw_limit);
+        const I endpoint_upper=complete_on_focus?launch.stop:std::min(store.last,draw_limit);
         const auto first_draw=aosp_first_completed_draw(store,launch.tid,launch.pid,launch.activation,endpoint_upper);
         const auto harmony_presentation=launch.pid>0?
             harmony_first_application_presentation(store,launch.pid,launch.activation,endpoint_upper):
             HarmonyPresentationResult{};
-        const auto first_frame_endpoint=harmony_presentation.timestamp_ns>=0?
+        Value first_frame_endpoint;
+        if(complete_on_focus) {
+            first_frame_endpoint=Object{{"status","not_observed"},{"reason","application_window_focus_not_observed"}};
+            if(const auto* focus=launch.completion_focus)first_frame_endpoint=Object{
+                {"status","observed"},{"kind","application_window_focus"},
+                {"timestamp_ns",focus->start},{"timestamp_source","window_focus_changed_start"},
+                {"thread_id",launch.tid},{"source_line",focus->line},{"presentation_claim",false}};
+        } else first_frame_endpoint=harmony_presentation.timestamp_ns>=0?
             Value(Object{{"status","observed"},{"kind","application_correlated_present_fence_wait_end"},
                 {"timestamp_ns",harmony_presentation.timestamp_ns},{"timestamp_source","present_fence_wait_end"},
                 {"presentation_claim",false}}):
@@ -3788,10 +3836,15 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
             {"stop_at_first_frame_requested",stop_at_first_frame},
             {"presentation_endpoint_status",stop_at_first_frame&&harmony_presentation.timestamp_ns>=0?
                 "observed_correlated_present_fence_wait_end":stop_at_first_frame&&
-                first_frame_endpoint.at("status").text()=="observed"?
+                (complete_on_focus?(launch.first>=0||first_draw.at("status").text()=="observed"):
+                    first_frame_endpoint.at("status").text()=="observed")?
                 "requires_correlated_presentation_evidence":stop_at_first_frame?
                 "first_application_submission_not_observed":"not_requested"}};
         Value observed(std::move(observation));
+        if(complete_on_focus) {
+            observed["startup_milestones"]=Value(launch.lifecycle);
+            if(launch.first>=0)observed["first_application_submission_ns"]=launch.first;
+        }
         if(matched)append_desktop_response(store,clicks[choices[0]],scope_end,observed,control);
         std::set<I> owned=launch.owned_threads;owned.erase(launch.tid);
         add_scope(plan,source_index,launch.tid,start,scope_end,std::move(observed),
@@ -4051,7 +4104,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
         const bool guest=declared_platform=="guest"||selected_platform(source.descriptor,range_policy)=="guest";
         if(guest||platform=="harmony"||platform=="openharmony")
             auto_guest_startup_scopes(plan,sources,source_index,frame_refs[source_index],application_filter,
-                desktop_exclusions,click_delay_ns,stop_at_first_frame,control);
+                desktop_exclusions,click_delay_ns,stop_at_first_frame,guest,control);
         if(guest) {
             continue;
         }
@@ -4093,7 +4146,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                     if(resume==lifecycle.end())continue;
                     I first_buffer=-1;std::string package;
                     for(const auto& marker:*markers) {
-                        if(marker.at("process_id").integer(-1)!=*process)continue;
+                        if(!startup_submission_owned(store,marker,*process))continue;
                         const auto timestamp=marker.at("timestamp_ns").integer(-1);
                         const auto marker_name=text(marker.at("name"));
                         static const std::string prefix="QueuedBuffer - ";
