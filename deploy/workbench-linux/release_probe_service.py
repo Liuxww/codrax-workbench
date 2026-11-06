@@ -65,6 +65,8 @@ else:
  assert a.root_causes_out and len(a.htrace)==1 and Path(a.htrace[0]).is_file()
  # Explicitly unknown: protocol acceptance must never invent a confirmed cause.
  Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')),encoding='utf-8')
+ assert a.report_md
+ Path(a.report_md).write_text('Synthetic frame analysis found no confirmed cause.',encoding='utf-8')
 if mode!='frame':
  text='SYNTHETIC_AGENT_'+mode.upper()
  Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1><p>'+text+' saved evidence comparison.</p></body></html>',encoding='utf-8')
@@ -412,11 +414,17 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                                     startup_discovery_trace() if automatic else window_trace(kind))
                 options={} if automatic else dict(windows=[dict(asset_id=data['asset_id'],application_name='com.example.app',
                     start_ms=1000,end_ms=1500 if kind=='startup' else 1185)])
+                if kind=='startup':
+                    options['analysis_intensity']='high'
                 result,evidence=service.analyze(kind+('-auto' if automatic else ''),[data],kind,**options)
                 if kind=='startup':
                     assert result['startups'],result
-                    assert result['schema_version']=='startup-agent-report/1' and result['root_analysis_executed'] is False
-                    assert evidence['agent_modes']==['startup']
+                    schema=result.get('schema_version')
+                    root_executed=result.get('root_analysis_executed')
+                    assert schema=='startup-agent-report/1' and root_executed is False, (
+                        'high startup expected startup-agent-report/1 with root_analysis_executed=False, '
+                        f'got schema_version={schema!r}, root_analysis_executed={root_executed!r}')
+                    assert evidence['agent_modes']==['startup'],evidence['agent_modes']
                     if automatic:
                         assert result['startups'][0]['start_ns']==1970000000
                         assert result['startups'][0]['preanalysis']
