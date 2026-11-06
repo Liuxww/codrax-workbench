@@ -3541,21 +3541,18 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
         {"start_ns",p.row->start},{"end_ns",p.row->end},{"name",p.row->name}});};
     HarmonyPresentationResult result;
     if(click.harmony) {
-        // First desktop ReceiveVsync after UP, its own transaction, and the
+        // First ReceiveVsync on the click thread after UP, its transaction, and the
         // unique RS consumption cycle. Never advance to a later good cycle.
         std::optional<HarmonyPointRef> receive;
-        for(const auto& thread:store.function_threads()) {
-            check_cancelled(control);const auto* pid=store.process_id(thread.first);
-            if(!pid||*pid!=click.pid)continue;
-            for(std::size_t i=0;i<thread.second.size();++i) {
-                const auto& fn=thread.second[i];
-                if(!fn.closed||fn.asynchronous||fn.start<click.time||fn.end>upper||
-                   fn.name.find("ReceiveVsync")==std::string::npos)continue;
-                if(!receive||fn.start<receive->row->start)receive=HarmonyPointRef{thread.first,i,&fn};
-            }
+        const auto& rows=store.function_rows(click.tid);
+        for(std::size_t i=0;i<rows.size();++i) {
+            check_cancelled(control);
+            const auto& fn=rows[i];
+            if(!fn.closed||fn.asynchronous||fn.start<click.time||fn.end>upper||
+               fn.name.find("ReceiveVsync")==std::string::npos)continue;
+            if(!receive||fn.start<receive->row->start)receive=HarmonyPointRef{click.tid,i,&fn};
         }
         if(!receive)return;
-        const auto& rows=store.function_rows(receive->tid);
         std::vector<std::pair<perfsage::TransactionIdentity,HarmonyPointRef>> transactions;
         for(std::size_t i=0;i<rows.size();++i) {
             const auto& fn=rows[i];

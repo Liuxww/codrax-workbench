@@ -3521,7 +3521,7 @@ status、reason、impact_duration_ns、impact_threshold_ns 和 decision_audit.ga
 报告投影使用冻结的任务平台生成卓易通标题，关联状态单独显示。
 
 范围规划在已唯一关联点击的原生调用链中生成 `response_ns`、`response_evidence`
-和可选 `response_endpoint`。鸿蒙只接纳点击后首个桌面 ReceiveVsync 子树事务、唯一
+和可选 `response_endpoint`。鸿蒙只接纳点击所在 TID 上抬手后首个桌面 ReceiveVsync 的子树事务、唯一
 有效 RS 消费、同进程同 VSync Render／Commit 和精确 Fence 等待结束；缓存、跳过、
 重复代次和缺链不补值。Android 桌面通过明确包名的 QueuedBuffer 或完整主线程包名
 确认唯一进程，使用同进程完整 swapBuffers 结束作为

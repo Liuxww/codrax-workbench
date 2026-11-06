@@ -95,8 +95,13 @@ def test_harmony_response_requires_first_desktop_transaction_consumption_cycle(t
     _harmony_response_case(tmp_path,selected,platform)
 
 
-def _harmony_response_case(tmp_path,selected,platform,base_override=None):
-    extra=[]
+def test_guest_response_ignores_earlier_vsync_on_another_desktop_thread(tmp_path):
+    _harmony_response_case(tmp_path,True,'guest',click_start=2.980,
+        extra=span(11,1,'DesktopWorker',2.987,2.993,'H:ReceiveVsync name:worker vsyncId:9'))
+
+
+def _harmony_response_case(tmp_path,selected,platform,base_override=None,*,click_start=3.0,extra=()):
+    extra=list(extra)
     extra+=span(1,1,'com.ohos.sceneboard',3.004,3.012,'H:ReceiveVsync name:WM now:1 vsyncId:10')
     extra+=span(1,1,'com.ohos.sceneboard',3.006,3.007,'H:MarshRSTransactionData transactionFlag:[1,10] timestamp:1')
     extra+=span(300,300,'RSMain',3.013,3.04,'H:ReceiveVsync name:rs now:2 vsyncId:20')
@@ -111,6 +116,7 @@ def _harmony_response_case(tmp_path,selected,platform,base_override=None):
         aosp=re.sub(r'(\d+\.\d+):',lambda m:'%.9f:'%(float(m[1])+1.03),STARTUP_TRACE.read_text(encoding='utf-8'))
         desktop='\n'.join(HARMONY_STARTUP_TRACE.read_text(encoding='utf-8').splitlines()[:4]).replace(
             'bundleName:com.example.harmony','bundleName:com.example.app')
+        desktop=re.sub(r'(\d+\.\d+):',lambda m:f'{float(m[1])+click_start-3.0:.9f}:',desktop)
         base.write_text(aosp+desktop+'\n',encoding='utf-8')
     path=trace(tmp_path,base,extra)
     result=_execute(tmp_path,[_source('response',path,platform=platform)],kind='startup')['analysis']['startup_calculations']
@@ -119,7 +125,8 @@ def _harmony_response_case(tmp_path,selected,platform,base_override=None):
     assert row['observation']['desktop_association']['evidence_ref']['process_id']==1
     if selected:
         assert row['observation']['response_ns']==3_035_000_000
-        assert row['report_measurements']['response']==35_000_000
+        assert row['report_measurements']['response']==3_035_000_000-round(click_start*1e9)
+        assert row['response_endpoint']['desktop_receive']['thread_id']==1
         assert row['response_endpoint']['rs_command']['thread_id']==300
     else:assert row['observation'].get('response_ns') is None
     return result
