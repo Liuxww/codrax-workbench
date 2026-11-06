@@ -24,6 +24,9 @@ def test_default_cli_prompt_contains_actual_preanalysis_and_harmony_identity():
         assert required in prompt
     assert request['preanalysis']['hypotheses'][0]['reason']=='draw waits'
     assert request['explanation_budget']['required_explanation_ns']==66_700_000
+    assert 'emit_answer_document' in prompt and 'replace_trace_root_causes' in prompt
+    assert '"root_causes":[]' in prompt and '不要省略选择字段' in prompt
+    assert '无法确认则返回 unavailable' not in prompt
 
 
 def test_context_is_bounded_and_does_not_mutate_or_invent_missing_facts():

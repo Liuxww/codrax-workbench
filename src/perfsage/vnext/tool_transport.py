@@ -9,7 +9,7 @@ ANALYSIS_FIELDS=('sources','metrics','findings','metric_associations','present_f
 FINDING_FIELDS=('observation_id','source_id','trace_id','thread_id','start_ns','end_ns',
                 'metric_kind','metric_id','count','scope','primary_conclusion','result',
                 'hypotheses','kernel_wait_context','codrax','codrax_eligibility','model_candidates')
-UPDATES=('codrax_eligibility','codrax','hypotheses','model_candidates','kernel_wait_context')
+UPDATES=('codrax_eligibility','codrax','hypotheses','model_candidates','agent_conclusions','kernel_wait_context')
 SUMMARY_FIELDS=('codrax','llm','io_conversion','status','acceptance_status','execution_status')
 
 
@@ -89,7 +89,7 @@ def apply_updates(outcome,patch):
         if (change.get('observation_id')!=row.get('observation_id') or
                 set(change)-{'observation_id','fields','result'} or
                 set(change.get('fields',{}))-set(UPDATES) or
-                set(change.get('result',{}))-{'kernel_wait_context','model_candidates'}):
+                set(change.get('result',{}))-{'kernel_wait_context','model_candidates','hypotheses'}):
             raise native_unit.NativeUnitRejected('invalid native finding updates')
         updated=dict(row,**change.get('fields',{}))
         if change.get('result'):

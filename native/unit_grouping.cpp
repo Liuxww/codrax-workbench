@@ -38,6 +38,10 @@ std::string python_str(const V& value) {return std::holds_alternative<std::strin
 std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     const auto mechanism=str(hypothesis,"mechanism");
     if(depth>8)return "原因待确认";
+    if(str(hypothesis,"source")=="codrax_agent") {
+        const auto title=first_string(hypothesis,{"summary","cause","reason"});
+        if(!title.empty())return title;
+    }
     if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait") {
         const auto& detail=field(hypothesis,"sleep_detail");auto subject=cause_identity::subject_name(detail);
         const auto blocker=str(detail,"blocker_thread_name");
@@ -393,6 +397,9 @@ V signature_at(const V& hypothesis,std::size_t depth) {
     if(depth>8)return V();
     if(model(hypothesis)||str(hypothesis,"status")!="supported")return V();
     const auto mechanism=str(hypothesis,"mechanism");
+    if(str(hypothesis,"source")=="codrax_agent")return A{mechanism,
+        field(hypothesis,"thread_name"),field(hypothesis,"resource_name"),
+        field(hypothesis,"phase_name"),field(hypothesis,"function")};
     if(mechanism=="sleep_dependency") {const auto& detail=field(hypothesis,"sleep_detail");const auto nested=signature_at(field(detail,"root_cause"),depth+1);
         if(nested.null())return V();return A{mechanism,cause_identity::function_key(cause_identity::subject_name(detail)),canonical_thread(str(detail,"blocker_thread_name")),nested};}
     if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_key(name);return name.empty()?V():V(A{mechanism,name});}

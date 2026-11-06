@@ -1,5 +1,11 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-05 逐帧 agent 结论与正文双交付
+
+部署时配对更新 Python、报告资源和重建的原生库，使用支持 typed 根因及 --report-md 的
+codrax agent。新调用使用 integration/13-frame-agent-public-answer。回退时恢复此前
+源码与配对库。已发布任务沿用其原有结果。
+
 ## 2026-11-05 未知CPU分类的首轮准入精简
 
 仅在既有C++ frame_local_conclusion入口放宽三处：未确认机制名无需恰为unknown；

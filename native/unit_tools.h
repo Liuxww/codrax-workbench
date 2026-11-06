@@ -239,20 +239,33 @@ inline V apply(V outcome,const V& reservation,const V& replies){
         const auto model=codrax.find(f.at("observation_id").text());
         if(model!=codrax.end()){
             f["codrax"]=*model->second;
-            A candidates;
+            A conclusions;bool supported_conclusion=false;
             if(model->second->at("status").text()=="succeeded")for(const auto& item:rows(model->second->at("result").at("conclusions"))){
                 require(!item.at("mechanism").text().empty()&&!item.at("cause").text().empty(),"invalid model candidate");
-                V candidate=item;candidate["source"]="codrax";candidate["status"]="candidate";
-                candidate["causal_claim"]=false;candidate["reason"]=item.at("cause");
-                candidate["model_claimed_causal_qualifier"]=item.at("causal_qualifier");
-                candidate["causal_qualifier"]="frame_unproven";
-                const auto id=stable_identity("model-candidate",A{f.at("observation_id"),item});
-                candidate["candidate_id"]=id;
-                bool exists=false;for(const auto& previous:rows(f.at("hypotheses")))exists|=previous.at("candidate_id").text()==id;
-                if(!exists)f["hypotheses"].push(candidate);
-                candidates.push_back(std::move(candidate));
+                V conclusion=item;conclusion["source"]="codrax_agent";
+                const bool supported=item.at("causal_qualifier").text()=="proven";
+                supported_conclusion|=supported;
+                conclusion["status"]=supported?"supported":"insufficient";
+                conclusion["causal_claim"]=supported;conclusion["reason"]=item.at("cause");
+                conclusion["supplementary"]=true;
+                const auto id=stable_identity("agent-conclusion",A{f.at("observation_id"),item});
+                conclusion["id"]=id;
+                const auto* number=std::get_if<double>(&item.at("impact_ms").data);
+                const double impact_ms=number?*number:double(item.at("impact_ms").integer());
+                require(std::isfinite(impact_ms)&&impact_ms>0&&impact_ms*1e6<=double(f.at("end_ns").integer()-f.at("start_ns").integer()),
+                    "agent conclusion impact exceeds frame window");
+                conclusion["impact_duration_ns"]=I(std::llround(impact_ms*1e6));
+                const auto title=item.at("summary").text().empty()?item.at("cause").text():item.at("summary").text();
+                conclusion["root_cause_display"]=O{{"schema","native-root-cause-display/1"},
+                    {"mechanism",item.at("mechanism")},{"title",title}};
+                bool exists=false;for(const auto& previous:rows(f.at("hypotheses")))exists|=previous.at("id").text()==id;
+                if(!exists)f["hypotheses"].push(conclusion);
+                conclusions.push_back(std::move(conclusion));
             }
-            f["model_candidates"]=std::move(candidates);f["result"]["model_candidates"]=f.at("model_candidates");
+            f["agent_conclusions"]=std::move(conclusions);
+            if(model->second->at("status").text()=="succeeded")
+                f["codrax"]["result"]["status"]=supported_conclusion?"explained":"unknown";
+            f["result"]["hypotheses"]=f.at("hypotheses");
         }
         if(std::holds_alternative<A>(get(get(f,"kernel_wait_context"),"io_requests").data))
         for(auto& request:f["kernel_wait_context"]["io_requests"].items()){
@@ -287,12 +300,12 @@ inline V execute(const V& request){
             const auto* original=std::get_if<O>(&before.data);
             O fields,result;
             const auto* object=std::get_if<O>(&finding.data);
-            for(const auto* key:{"codrax_eligibility","codrax","hypotheses","model_candidates","kernel_wait_context"})
+            for(const auto* key:{"codrax_eligibility","codrax","hypotheses","model_candidates","agent_conclusions","kernel_wait_context"})
                 if(object&&object->count(key)&&(!original||!original->count(key)||
                     !same_transport_value(finding.at(key),before.at(key),nullptr,visits)))fields[key]=finding.at(key);
             const auto* nested=std::get_if<O>(&finding.at("result").data);
             const auto* old_result=std::get_if<O>(&get(before,"result").data);
-            for(const auto* key:{"kernel_wait_context","model_candidates"})
+            for(const auto* key:{"kernel_wait_context","model_candidates","hypotheses"})
                 if(nested&&nested->count(key)&&(!old_result||!old_result->count(key)||
                     !same_transport_value(finding.at("result").at(key),old_result->at(key),nullptr,visits)))
                     result[key]=finding.at("result").at(key);

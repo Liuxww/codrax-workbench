@@ -126,6 +126,9 @@ def prepare(outcome,manifest):
                     page[name]['agent_investigation']={key:agent[key] for key in
                         ('status','error_type','error','endpoint_id') if key in agent}
                     page[name]['agent_investigation']['result_status']=(agent.get('result') or {}).get('status')
+                    for key in ('reason_code','answer_markdown'):
+                        value=(agent.get('result') or {}).get(key)
+                        if value:page[name]['agent_investigation'][key]=value
                 candidates=llm_candidates(finding)
                 if candidates:page[name]['llm_candidates']=candidates
         record={key:row[key] for key in ('observation_id','source_id','trace_id','metric_id','side','thread_id','start_ns','end_ns',

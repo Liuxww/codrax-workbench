@@ -41,6 +41,8 @@ class LocalKernelClient <<adapter>> {
   +native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized
   +Trace reduction findings: one-pass ijson decoding into invocation-owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content
   +Fence reduce stream subtree codec/2: explicit paired request; bounded header; aliases in body stream; restore before public return
+  +Frame agent delivery: explicit --report-md publishes the public answer separately from typed root selection; retain answer_markdown and reason_code in the final frame card
+  +Frame agent apply: identity-bound ordinary codrax_agent conclusions; proven -> supported, unproven -> insufficient; all insufficient -> unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates
 }
 class KernelSession <<C++>> {
   +query(request): FactView

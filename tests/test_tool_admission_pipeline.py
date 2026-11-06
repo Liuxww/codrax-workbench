@@ -112,7 +112,7 @@ def test_native_split_plan_matches_legacy_plan_state_and_replay(tmp_path):
 
 def test_owned_split_plan_apply_and_checkpoint_match_full_transport(tmp_path):
     from contextlib import nullcontext
-    from test_native_result_stream import owned_request
+    from test_native_result_stream import owned_request,without_probe_timings
     from test_native_tool_boundary import reply
     from perfsage.vnext.native_checkpoints import _load_outcome, _save_native_checkpoint, durable_outcome
 
@@ -124,11 +124,11 @@ def test_owned_split_plan_apply_and_checkpoint_match_full_transport(tmp_path):
         prepared = native_tools._native('prepare', owned, lambda: False)
         reserved = native_tools._native('reserve', owned, lambda: False, prepared=prepared, state={})
         plan = native_tools._native('materialize', owned, lambda: False, reservation=reserved['reservation'])
-        assert plan == expected['plan'] and reserved['state'] == expected['state']
+        assert without_probe_timings(plan) == without_probe_timings(expected['plan']) and reserved['state'] == expected['state']
         native_tools._native('apply', owned, lambda: False, plan=plan, replies=reply(plan))
         reference, _ = _save_native_checkpoint(tmp_path / 'saved', request, nullcontext,
                                               lambda: False, producer=owned.write_checkpoint)
-        assert _load_outcome(reference) == durable_outcome(expected_result)
+        assert without_probe_timings(_load_outcome(reference)) == without_probe_timings(durable_outcome(expected_result))
 
 
 def test_materialization_failure_replays_committed_budget_once(tmp_path, monkeypatch):

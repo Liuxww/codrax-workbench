@@ -17,7 +17,9 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   const tab=new Element();tab.dataset.pageTarget='frame';
   const item={frame_key:'saved-frame',app_name:'app',target:{frame_display_name:'doFrame 1234',
     function_name:'Choreographer#doFrame',vsync_id:1234,frame_duration_ms:40,
-    analysis_results:[]},baseline:matched?{frame_display_name:'doFrame 5678',
+    analysis_results:[],agent_investigation:{status:'succeeded',result_status:'unknown',
+      reason_code:'valid_model_root_cause_selection_unavailable',
+      answer_markdown:'Public investigation <script>unsafe()</script>'}},baseline:matched?{frame_display_name:'doFrame 5678',
       function_name:'Choreographer#doFrame',vsync_id:5678,frame_duration_ms:20,analysis_results:[]}:null,
     baseline_match:{not_applicable:!matched,matched}};
   const domReady=[];
@@ -49,6 +51,10 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(nodes.get('frameResultCount').textContent,1);
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,1);
   assert.match(nodes.get('frameList').innerHTML,/40/);
+  assert.match(nodes.get('frameList').innerHTML,/已完成调查，但未提交结构化根因/);
+  assert.match(nodes.get('frameList').innerHTML,/codrax agent 分析结果/);
+  assert.match(nodes.get('frameList').innerHTML,/Public investigation &lt;script&gt;unsafe\(\)&lt;\/script&gt;/);
+  assert.doesNotMatch(nodes.get('frameList').innerHTML,/<script>unsafe/);
   const matchFilter=nodes.get('frFilterMatchStatus');
   const originalMatch=item.baseline_match;
   for(const [match,expected] of [

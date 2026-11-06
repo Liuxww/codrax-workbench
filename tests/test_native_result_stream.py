@@ -14,6 +14,15 @@ from perfsage.vnext.checkpoint_codec import decode
 from perfsage.vnext.native_checkpoints import _save_outcome,_save_native_checkpoint,_load_outcome
 
 
+def without_probe_timings(value):
+    """Independent native calls have different probe timings, not different facts."""
+    if isinstance(value,list):return [without_probe_timings(row) for row in value]
+    if not isinstance(value,dict):return value
+    return {key:without_probe_timings({k:v for k,v in item.items() if k!='elapsed_ns'})
+            if key=='runnable_contention' and isinstance(item,dict) else without_probe_timings(item)
+            for key,item in value.items()}
+
+
 def execution_request(tmp_path):
     from test_native_parallel_1_sources_scopes import _config,_source,FACT_TRACE
     from perfsage.vnext.native_execution import _request
@@ -116,10 +125,11 @@ def test_streamed_reduce_cancellation_still_rejects_before_execution(tmp_path):
 
 def owned_request(tmp_path):
     from test_native_unit_sources_production import TRACE
+    from test_native_tool_boundary import FRAME_PREFIX
     from perfsage.vnext.configuration import load_configuration
     from perfsage.vnext.native_execution import _request
     trace=tmp_path/'actual.ftrace'
-    trace.write_text(TRACE.replace('sched_switch:','unused_event:'),encoding='utf8')
+    trace.write_text(FRAME_PREFIX+TRACE.replace('sched_switch:','unused_event:'),encoding='utf8')
     config=load_configuration();config['jank_detection']['mode']='frame_duration'
     config['trace_streamer']={'enabled':False};config['llm']={'enabled':False};config['codrax']['enabled']=True
     source=dict(source_id='s',path=str(trace),format='text_ftrace',
@@ -140,11 +150,11 @@ def test_owned_tool_plan_apply_and_checkpoint_match_existing_transport(tmp_path)
     expected.pop('diagnostics',None)
     with native_unit.execute_owned(request) as owned:
         planned=_native('plan',owned,lambda:False,state={})
-        assert planned==expected_plan
+        assert without_probe_timings(planned)==without_probe_timings(expected_plan)
         assert _native('apply',owned,lambda:False,plan=planned['plan'],replies=reply(planned['plan'])) is owned
         ref,header=_save_native_checkpoint(tmp_path/'owned',request,nullcontext,lambda:False,producer=owned.write_checkpoint)
         assert 'findings' not in header['analysis']
-        assert _load_outcome(ref)==expected
+        assert without_probe_timings(_load_outcome(ref))==without_probe_timings(expected)
         with pytest.raises(native_unit.NativeUnitRejected,match='consumed'):
             owned.plan_tools({},lambda:False)
     owned.close()
@@ -165,7 +175,7 @@ def test_owned_production_tools_replay_reuses_successful_reply(tmp_path,monkeypa
     first=_execute_jobs(tmp_path,[job],config,2,nullcontext,lambda:False,resume=False,checkpoint_stream=True)
     replay=_execute_jobs(tmp_path,[job],config,2,nullcontext,lambda:False,resume=True,checkpoint_stream=True)
     assert first==replay and len(calls)==1
-    assert calls[0]['preanalysis']==original['analysis']['findings'][0]['result']
+    assert without_probe_timings(calls[0]['preanalysis'])==without_probe_timings(original['analysis']['findings'][0]['result'])
 
 
 def test_owned_writer_failure_never_replaces_checkpoint(tmp_path):
@@ -188,4 +198,4 @@ def test_owned_tool_reservation_survives_reexecution_without_spending_twice(tmp_
     with native_unit.execute_owned(request) as replay:
         with pytest.raises(native_unit.NativeUnitCancelled):
             replay.plan_tools(planned['state'],lambda:True)
-        assert replay.plan_tools(planned['state'],lambda:False)==planned
+        assert without_probe_timings(replay.plan_tools(planned['state'],lambda:False))==without_probe_timings(planned)

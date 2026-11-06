@@ -6,10 +6,14 @@ import pytest
 from perfsage import native_unit
 from test_native_unit_sources_production import execute,TRACE
 
+FRAME_PREFIX='''com.demo.app-10 (10) [000] .... 0.990000000: tracing_mark_write: B|10|Choreographer#doFrame 41
+com.demo.app-10 (10) [000] .... 1.000000000: tracing_mark_write: E
+'''
+
 
 def unresolved(tmp_path):
     def configure(config):config['codrax']['enabled']=True
-    return execute(tmp_path,TRACE.replace('sched_switch:','unused_event:'),configure=configure)
+    return execute(tmp_path,FRAME_PREFIX+TRACE.replace('sched_switch:','unused_event:'),configure=configure)
 
 
 def call(action,outcome,**fields):
@@ -24,7 +28,7 @@ def reply(plan):
             causal_qualifier='proven')]))])
 
 
-def test_native_model_candidates_keep_root_order_and_cannot_become_supported(tmp_path,monkeypatch):
+def test_native_agent_conclusions_keep_original_root_and_join_normal_hypotheses(tmp_path,monkeypatch):
     outcome=unresolved(tmp_path);original=deepcopy(outcome['analysis']['findings'][0])
     def forbidden(*a,**k):raise AssertionError('tool metadata operation reentered Trace analysis')
     monkeypatch.setattr(native_unit,'execute',forbidden)
@@ -39,9 +43,9 @@ def test_native_model_candidates_keep_root_order_and_cannot_become_supported(tmp
     assert finding['primary_conclusion']==original['primary_conclusion']
     assert finding['hypotheses'][:-1]==original['hypotheses']
     candidate=finding['hypotheses'][-1]
-    assert candidate['status']=='candidate' and candidate['causal_claim'] is False
-    assert candidate['model_claimed_causal_qualifier']=='proven'
-    assert candidate['causal_qualifier']=='frame_unproven'
+    assert candidate['status']=='supported' and candidate['causal_claim'] is True
+    assert candidate['source']=='codrax_agent'
+    assert candidate['causal_qualifier']=='proven'
     assert updated['analysis']['impact_attribution']==outcome['analysis']['impact_attribution']
     again=call('apply',updated,plan=plan,replies=reply(plan))
     assert again['analysis']['findings'][0]['hypotheses']==finding['hypotheses']

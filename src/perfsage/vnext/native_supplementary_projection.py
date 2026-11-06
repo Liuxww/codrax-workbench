@@ -22,6 +22,23 @@ def _title(verdict):
     return _hypothesis_title(dict(verdict,mechanism=mechanism))
 
 
+def _append_agent_investigation_details(existing,finding):
+    """Display native-authored insufficient outcomes as investigation details."""
+    if not existing:return existing
+    notes=[]
+    for verdict in finding.get('hypotheses') or []:
+        if verdict.get('source')!='codrax_agent' or verdict.get('status')!='insufficient':continue
+        note='codrax agent 调查记录（原因未确认）：'+'；'.join(filter(None,
+            [_title(verdict),verdict.get('cause')]+list(verdict.get('evidence') or [])))
+        if note not in notes:notes.append(note)
+    if not notes:return existing
+    first=dict(existing[0]);saved=first.get('evidence_details') or ''
+    for note in notes:
+        if note not in saved:saved+='\n'+note
+    first['evidence_details']=saved.strip()
+    return [first]+list(existing[1:])
+
+
 def append_native_supplementary(existing,finding):
     """Append saved supported verdicts, preserving every existing display slot.
 
@@ -35,7 +52,7 @@ def append_native_supplementary(existing,finding):
     candidates=[row for index,row in enumerate(finding.get('hypotheses') or [])
                 if (index>0 or row.get('supplementary')) and row.get('status')=='supported'
                 and not is_llm_candidate(row)]
-    if not candidates:return output
+    if not candidates:return _append_agent_investigation_details(output,finding)
     def key(row):
         normalized=identify_conclusions([row],finding)[0]
         return (normalized.get('root_cause_id'),normalized.get('root_cause_scope'))
@@ -49,27 +66,30 @@ def append_native_supplementary(existing,finding):
         detail=evidence if isinstance(evidence,dict) else {}
         markers=verdict.get('trace_markers') or detail.get('markers') or []
         impact=verdict.get('impact_duration_ns',verdict.get('impact_ns'))
-        text=wait_evidence_text(verdict) if _hypothesis_title(verdict)!='原因待确认' else ''
+        if verdict.get('source')=='codrax_agent':
+            text='；'.join(filter(None,[verdict.get('cause')]+list(verdict.get('evidence') or [])))
+        else:text=wait_evidence_text(verdict) if _hypothesis_title(verdict)!='原因待确认' else ''
         if not text:text=verdict.get('reason') or title
         row=dict(root_cause=title,root_cause_id=mechanism,status='supported',
-            source='native_frame_decision',supplementary=True,
+            source='codrax_agent' if verdict.get('source')=='codrax_agent' else 'native_frame_decision',supplementary=True,
             native_decision_id=verdict.get('id'),evidence=text,
             thread_id=verdict.get('thread_id',finding.get('thread_id')),
             trace_markers=markers,state_hypothesis=verdict,
             high_load_threads=[],priority_competitors=[])
         if isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0:
             row['impact_duration_ns']=impact
-            row['evidence']+=('；估算影响 %.2f ms' if mechanism=='cpu_supply' else '；实测贡献 %.2f ms')%(impact/1e6)
+            row['evidence']+=('；影响时长 %.2f ms' if verdict.get('source')=='codrax_agent' else
+                '；估算影响 %.2f ms' if mechanism=='cpu_supply' else '；实测贡献 %.2f ms')%(impact/1e6)
         for field in ('signature_key','thread_role','root_cause_scope','function_detail',
                       'io_detail','wait_detail','network_detail','priority_detail','sleep_detail','scheduler_state',
                       'impact_threshold_ns','impact_ratio','impact_admission','supply_output_rule',
-                      'supply_counterfactual','impact_group','impact_is_additive'):
+                      'supply_counterfactual','impact_group','impact_is_additive','impact_caliber','causal_qualifier'):
             if verdict.get(field) is not None:row[field]=verdict[field]
         identity=key(row)
         if identity in seen:continue
         seen.add(identity)
         output.append(dict(row,rank=len(output)+1))
-    return output
+    return _append_agent_investigation_details(output,finding)
 
 
 def append_content_submission_summaries(existing,finding):

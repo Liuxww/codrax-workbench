@@ -1,5 +1,26 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-05 逐帧 agent 正文与结构化选择的独立交付
+
+CLI request_prompt/root-causes-out 接入同时请求显式 --report-md agent-answer.md。
+最终成文必须提交 trace_root_causes（修订用 replace_trace_root_causes），复用 agent
+提供的 typed candidate_id；没有条目时显式空选择，不能用正文 unavailable 代替提交。
+Python 仍只校验协议和传输，不从正文推断根因、影响量或因果等级。复用既有正文投影
+去除请求段，将 answer_markdown 与 reason_code 保存到 result 和 agent_investigation；
+报告转义显示完整正文，缺失选择与已收到但未确认区分展示。显式正文缺失、为空或超过
+32 MiB 时报告交付失败，不接受旧文件；自定义 request_json-only 协议保持原行为。
+integration/13-frame-agent-public-answer 更新调用身份；无 C++ 规则或 ABI 变化。
+
+## 2026-11-04 同线程调查记录与未确认结果
+
+实际 agent 可对同一线程、同一 category 返回不同等待组，公开 v2 不携带其内部
+selection ID。接收端按类型、对象、描述、证据、影响及窗口识别重复记录，不再因
+粗类型对象相同拒绝整份结果；完全相同的记录仍拒绝，不推断或相加未知重叠。
+C++ 按 observation_id 合入补充结论，proven 追加为 supported，frame_unproven 保留为 insufficient。保留原第一根因、现有影响门槛和影响口径。全部
+未确认时，codrax.result.status=unknown，报告明确调查完成但证据不足。未确认
+记录进入已有 evidence_details“完整调查记录”，不新增候选根因行、不计确认统计。
+本次变更需配对重建原生库。
+
 ## 2026-11-05 零点位阻塞线程的关系标题与唤醒缩略图
 
 稀疏点位阻塞执行的补充结论显示“被阻塞对象被阻塞线程阻塞，阻塞线程高负载”。

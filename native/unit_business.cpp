@@ -567,8 +567,10 @@ static void project_external_tool_summary_rows(Value& analysis,const Value& conf
             codrax["submitted"]=codrax.at("submitted").integer()+1;
             const bool ok=f(audit,"status").text()=="succeeded";
             codrax[ok?"succeeded":"failed"]=codrax.at(ok?"succeeded":"failed").integer()+1;
-            if(ok){const bool explained=f(f(audit,"result"),"status").text()=="explained";
-                codrax[explained?"candidate":"unknown"]=codrax.at(explained?"candidate":"unknown").integer()+1;}
+            if(ok){bool supported=false;
+                for(const auto& cause:rows(f(f(audit,"result"),"conclusions")))
+                    supported|=f(cause,"causal_qualifier").text()=="proven";
+                codrax[supported?"supported":"unknown"]=codrax.at(supported?"supported":"unknown").integer()+1;}
             codrax["results"].push(audit);
         }
         for(const auto& request:rows(f(f(finding,"kernel_wait_context"),"io_requests"))){

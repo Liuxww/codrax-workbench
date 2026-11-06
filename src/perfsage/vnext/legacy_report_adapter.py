@@ -614,6 +614,8 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
     if hypothesis.get('source')=='llm':
         return '待核实线索：%s；%s' % (hypothesis.get('summary') or '未形成具体结论',
                                    duration_text_ms(hypothesis.get('reason')) or '仅有模型推断')
+    if hypothesis.get('source')=='codrax_agent':
+        return '；'.join(filter(None,[hypothesis.get('cause')]+list(hypothesis.get('evidence') or [])))
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''

@@ -215,9 +215,18 @@ def test_rejects_codrax_category_and_evidence_outside_public_v2_contract():
 def test_rejects_duplicate_codrax_typed_root_cause_identity():
     payload=artifact([
         {'category':'compute_supply_shortage','description':'first'},
-        {'category':'compute_supply_shortage','description':'second'},
+        {'category':'compute_supply_shortage','description':'first'},
     ])
     with pytest.raises(ValueError,match='duplicate typed identity'):_normalize_result(payload)
+
+
+def test_distinct_wait_records_on_same_typed_subject_are_preserved():
+    payload=artifact([
+        {'category':'io_blocking','thread_name':'main','description':'first wait group','evidence':['first intervals']},
+        {'category':'io_blocking','thread_name':'main','description':'second wait group','evidence':['second intervals']},
+    ])
+    result=_normalize_result(payload)
+    assert [row['cause'] for row in result['conclusions']]==['first wait group','second wait group']
 
 
 def test_validates_codrax_effective_impact_breakdown():
@@ -263,7 +272,9 @@ def test_unavailable_delegation_is_recorded_as_insufficient_decision(tmp_path):
     script.write_text(
         'import argparse,json\n'
         'p=argparse.ArgumentParser();p.add_argument("--request");p.add_argument("--htrace");'
-        'p.add_argument("--root-causes-out");a=p.parse_args()\n'
+        'p.add_argument("--root-causes-out");p.add_argument("--report-md");a=p.parse_args()\n'
+        'from pathlib import Path\n'
+        'if a.report_md:Path(a.report_md).write_text("# 回答\\npublic answer",encoding="utf-8")\n'
         'json.dump({"artifact_schema_version":1,"status":"unavailable","reason_code":"no_selection"},'
         'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
     trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
@@ -366,7 +377,9 @@ def test_delegate_reads_on_disk_json_and_updates_finding(tmp_path,caplog):
     script.write_text(
         'import argparse,json,pathlib\n'
         'p=argparse.ArgumentParser();p.add_argument("--request");p.add_argument("--htrace");'
-        'p.add_argument("--root-causes-out");a=p.parse_args()\n'
+        'p.add_argument("--root-causes-out");p.add_argument("--report-md");a=p.parse_args()\n'
+        'from pathlib import Path\n'
+        'if a.report_md:Path(a.report_md).write_text("# 回答\\npublic answer",encoding="utf-8")\n'
         'pathlib.Path(a.root_causes_out).parent.mkdir(parents=True,exist_ok=True)\n'
         'json.dump({"artifact_schema_version":1,"status":"available","trace_root_causes":'
         '{"schema_version":2,"root_causes":[{"rank":1,"category":"synchronous_binder",'
@@ -440,7 +453,9 @@ def test_delegate_preserves_every_codrax_root_cause_for_version_grouping(tmp_pat
     script.write_text(
         'import argparse,json\n'
         'p=argparse.ArgumentParser();p.add_argument("--request");p.add_argument("--htrace");'
-        'p.add_argument("--root-causes-out");a=p.parse_args()\n'
+        'p.add_argument("--root-causes-out");p.add_argument("--report-md");a=p.parse_args()\n'
+        'from pathlib import Path\n'
+        'if a.report_md:Path(a.report_md).write_text("# 回答\\npublic answer",encoding="utf-8")\n'
         'json.dump({"artifact_schema_version":1,"status":"available","trace_root_causes":'
         '{"schema_version":2,"root_causes":['
         '{"rank":1,"category":"synchronous_binder","thread_name":"main","impact_seconds":0.002,'
