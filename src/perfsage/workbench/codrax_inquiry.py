@@ -20,6 +20,7 @@ from .contracts import WorkbenchError
 
 LOG = logging.getLogger(__name__)
 SAVED_SCOPE = '已选帧 observation_id='
+INQUIRY_TURN_SECONDS = 1800
 
 
 def stop_requested(message):
@@ -80,8 +81,7 @@ def _endpoints(store, job):
                and not any('{request_json}' in arg for arg in entry['args'])]
     if not entries:
         raise WorkbenchError('codrax_inquiry_unsupported', 503, message='该 codrax 配置尚未支持带 request_prompt 和 trace_path 的交互式 Trace 调查。')
-    from .agent_limits import TURN_SECONDS
-    return entries, min(configuration['timeout_seconds'], TURN_SECONDS)
+    return entries, min(configuration['timeout_seconds'], INQUIRY_TURN_SECONDS)
 
 
 def _prepare(store, authorize, job, message, history, context, cancelled):
@@ -488,8 +488,7 @@ async def response(store, authorize, check_session, value, stream, dispatch):
             dispatch.release(turn)
     async def events():
         cancelled = Event()
-        from .agent_limits import TURN_SECONDS
-        deadline = admitted + TURN_SECONDS
+        deadline = admitted + INQUIRY_TURN_SECONDS
         try:
             yield dict(type='status', phase='locating_data', message='正在读取已有帧、窗口和 Trace 引用…')
             preparation = asyncio.create_task(dispatch.prepare(

@@ -10,19 +10,19 @@ const calls=[],answers=[],rendered=[],opened=[];
 function node(tag,text,className=''){return {tag,textContent:text||'',className,dataset:{},children:[],append(...items){this.children.push(...items);},setAttribute(){},replaceWith(next){this.replaced=next;}};}
 const context={state,assistantConversations:[c1,c2],TextEncoder,AbortController,ReadableStream:undefined,
   $:()=>({}),node,button:(label,click)=>({label,click}),rows:(data)=>data.items,
-  renderConversationList(){},updateAssistantComposer(){},saveAssistantConversation(){},persistConversation(){},guarded:fn=>fn(),
+  openAssistant(){},renderConversationList(){},updateAssistantComposer(){},saveAssistantConversation(){},persistConversation(){},guarded:fn=>fn(),
   assistantActivity:()=>({update(){},finish(){}}),
   uploadAssistantAttachments:async()=>{},
   assistantMessage:text=>{const answer=node('div',text);rendered.push(answer);return answer;},
   openReport:(...args)=>opened.push(args),
   request:async(path,options)=>{calls.push({path,body:options?.body,timeout_ms:options?.timeout_ms});return await answers.shift();}};
 vm.createContext(context);
-vm.runInContext(source.slice(source.indexOf('async function sendInquiry('),source.indexOf("$('assistant-provider').addEventListener")),context);
+vm.runInContext(source.slice(source.indexOf('async function sendInquiry('),source.indexOf("$('assistant-close').addEventListener")),context);
 vm.runInContext(source.slice(source.indexOf('function appendInquirySources('),source.indexOf('function scheduleConversationSave(')),context);
 (async()=>{
   answers.push({provider:'langchain',reply:'布局[1]',report_job_id:job,sources:[ref],inquiry_context:focus});
   await context.sendInquiry('布局为什么慢');
-  assert.ok(calls[0].timeout_ms>=605000,'browser must leave the server its full 600-second turn budget');
+  assert.ok(calls[0].timeout_ms>=1805000,'browser must leave the server its full 1800-second investigation budget');
   assert.equal(calls[0].body.selected_job_id,job,'must use owning conversation rather than unrelated UI selection');
   assert.equal(c1.inquiryContext.question,'RV OnLayout');
   assert.equal(rendered.at(-1).inquirySources[0].sha256,sha);

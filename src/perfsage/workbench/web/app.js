@@ -1506,7 +1506,7 @@ async function sendInquiry(message) {
     if(conversation.cancelled) throw new Error('已停止等待；源文件附件保留在数据接入中。');
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
-      method:'POST',signal:conversation.controller.signal,timeout_ms:605000,
+      method:'POST',signal:conversation.controller.signal,timeout_ms:1805000,
       body:{message,history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
