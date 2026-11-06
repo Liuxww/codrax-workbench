@@ -3515,6 +3515,11 @@ status、reason、impact_duration_ns、impact_threshold_ns 和 decision_audit.ga
 点击已关联但无响应端点的记录明确显示“响应终点未观测”。这属于报告投影，
 不新增匹配、事实查询、时长推断或原生接口，不改变原始首因及统计。
 
+卓易通自动启动和启动窗口共用桌面点击关联。完整 `bundleName` 优先，应用侧线程名
+恰为 15 字节时可匹配更长包名的末 15 字节，保留同源时间约束和双向唯一性。
+自动启动与窗口均保存 `desktop_clicks_observed` 和 `candidate_clicks`。
+报告投影使用冻结的任务平台生成卓易通标题，关联状态单独显示。
+
 范围规划在已唯一关联点击的原生调用链中生成 `response_ns`、`response_evidence`
 和可选 `response_endpoint`。鸿蒙只接纳点击后首个桌面 ReceiveVsync 子树事务、唯一
 有效 RS 消费、同进程同 VSync Render／Commit 和精确 Fence 等待结束；缓存、跳过、

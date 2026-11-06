@@ -808,7 +808,8 @@ def _render_page_content(result,overview,findings,details,single=False):
 """
     platforms={r.get('platform','aosp') for r in result['startups']}
     sample = '模拟数据样例' if result.get('synthetic') else '鸿蒙应用启动分析' if platforms=={'harmony'} else 'Android / 鸿蒙应用启动分析' if 'harmony' in platforms else 'Android 启动分析'
-    if not result.get('synthetic') and result['startups'] and all(r.get('application_environment')=='guest' for r in result['startups']):
+    if not result.get('synthetic') and (result.get('selected_startup_platform')=='guest' or
+            result['startups'] and all(r.get('application_environment')=='guest' for r in result['startups'])):
         sample='卓易通应用启动分析'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'

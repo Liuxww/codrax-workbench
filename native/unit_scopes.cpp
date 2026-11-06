@@ -409,11 +409,16 @@ const Value& application_field(const Value& value,const char* key) {
     static const Value missing;return object(value)?value.at(key):missing;
 }
 std::optional<std::size_t> source_by_identity(const SourceSet&,const Value&);
+bool matches_package_comm_suffix(const std::string& comm,const std::string& package) {
+    constexpr std::size_t comm_length=15;
+    return comm.size()==comm_length&&package.size()>comm_length&&
+        package.compare(package.size()-comm_length,comm_length,comm)==0;
+}
 bool requested_application_name(const std::string& name,const std::string& requested) {
     if(system_application_name(name))return false;
     const auto value=requested_application_key(name),key=requested_application_key(requested);
     return value==key||(!key.empty()&&value.rfind(key+":",0)==0)||
-        (key.size()>15&&value.size()==15&&value==key.substr(key.size()-15));
+        matches_package_comm_suffix(value,key);
 }
 bool requested_application_thread(const Store& store,I tid,const std::string& requested) {
     if(const auto* name=store.thread_name(tid);name&&requested_application_name(*name,requested))return true;
@@ -3287,21 +3292,34 @@ std::vector<DesktopClickMatch> match_desktop_clicks(const std::vector<StartupCli
     std::vector<std::vector<std::size_t>> edges(clicks.size());
     for(std::size_t i=0;i<clicks.size();++i) {
         check_cancelled(control);
+        const auto& package=clicks[i].package;
+        bool has_full_match=false;
         for(std::size_t j=0;j<launches.size();++j) {
             const auto& launch=launches[j];
             if(clicks[i].time>launch.activation||launch.activation-clicks[i].time>delay||
                 (launch.first>=0&&clicks[i].time>=launch.first))continue;
-            // An explicit target must not become an unrelated temporal match.
-            if(!clicks[i].package.empty()&&clicks[i].package!=launch.application)continue;
+            const bool full_match=!package.empty()&&package==launch.application;
+            const bool truncated_match=matches_package_comm_suffix(launch.application,package);
+            if(!package.empty()&&!full_match&&!truncated_match)continue;
+            has_full_match|=full_match;
             edges[i].push_back(j);
         }
+        if(has_full_match)edges[i].erase(std::remove_if(edges[i].begin(),edges[i].end(),[&](std::size_t j){
+            return launches[j].application!=package;
+        }),edges[i].end());
     }
     std::vector<DesktopClickMatch> output(launches.size());
     for(std::size_t i=0;i<edges.size();++i)for(const auto j:edges[i])output[j].choices.push_back(i);
-    for(auto& result:output) {
-        std::vector<std::size_t> exact;
-        for(const auto i:result.choices)if(!clicks[i].package.empty())exact.push_back(i);
-        if(!exact.empty())result.choices=std::move(exact);
+    for(std::size_t j=0;j<output.size();++j) {
+        auto& result=output[j];
+        const auto priority=[&](std::size_t i) {
+            const auto& package=clicks[i].package;
+            return package.empty()?0:package==launches[j].application?2:1;
+        };
+        int best=0;
+        for(const auto i:result.choices)best=std::max(best,priority(i));
+        result.choices.erase(std::remove_if(result.choices.begin(),result.choices.end(),
+            [&](std::size_t i){return priority(i)<best;}),result.choices.end());
         result.matched=result.choices.size()==1&&edges[result.choices[0]].size()==1;
         result.explicit_package=result.matched&&!clicks[result.choices[0]].package.empty();
     }
@@ -3782,6 +3800,7 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
         if(!startup_application_matches(launch.application,application_filter))continue;
         Array candidate_times;for(const auto i:choices)candidate_times.emplace_back(clicks[i].time);
         Object association{{"status",association_status},{"candidate_clicks",std::int64_t(choices.size())},
+            {"desktop_clicks_observed",I(clicks.size())},
             {"method",matched?(matches[j].explicit_package?"explicit_package":"unique_temporal_candidate"):"none"},
             {"max_click_to_launch_ns",click_delay_ns},{"clock_basis","same_source_trace"},
             {"candidate_times_ns",Value(std::move(candidate_times))}};

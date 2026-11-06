@@ -38,6 +38,24 @@ def test_absent_saved_status_is_not_reported_as_a_failed_match():
     assert '桌面点击关联：未关联' not in html
 
 
+def test_guest_title_uses_task_selection_when_desktop_is_unmatched():
+    from perfsage.vnext.native_result_projection import mode_result
+    result=saved_result()
+    row=result['startups'][0]
+    row['startup_platform']='aosp'
+    row['application_environment']='unknown'
+    row['observation']['desktop_association']=dict(status='unmatched',method='none',
+        desktop_clicks_observed=1,candidate_clicks=0)
+    result['findings'][0]['scope_identity']['observation']=deepcopy(row['observation'])
+    result.update(status='PASS',execution_summary=dict(startup_count=1,finding_count=1,cache_hits=0))
+    selected=mode_result(result,{'config':{'frame_platform':'guest'}},'startup')
+    html=render_startup_report(selected)
+    assert 'brand-subtitle">卓易通应用启动分析' in html
+    assert 'Trace 中桌面点击 1 条，当前应用候选 0 条' in html
+    assert '桌面点击关联：未关联' in html
+    assert 'brand-subtitle">Android 启动分析' in render_startup_report(result)
+
+
 def test_explicit_envelope_status_is_not_overwritten_by_nested_facts():
     result=saved_result();row=result['startups'][0]
     row['desktop_association']=dict(status='ambiguous',method='none')

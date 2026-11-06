@@ -31,6 +31,40 @@ def span(tid,pid,name,start,end,label):
     return [prefix(start)+f'B|{pid}|{label}',prefix(end)+'E']
 
 
+@pytest.mark.parametrize('packages,extra_application,expected',[
+    (['org.com.example.app'],None,{'com.example.app':'matched'}),
+    (['org.com.example.app','net.com.example.app'],None,{'com.example.app':'ambiguous'}),
+    (['org.com.example.app','com.example.app'],None,{'com.example.app':'matched'}),
+    (['org.com.example.app'],'com.example.app',None),
+    (['org.com.example.app'],'org.com.example.app',
+        {'com.example.app':'unmatched','org.com.example.app':'matched'}),
+    (['org.example.app'],None,{'com.example.app':'unmatched'}),
+])
+def test_guest_desktop_package_comm_matching(tmp_path,packages,extra_application,expected):
+    extra=[]
+    for i,package in enumerate(packages):
+        start=1.95+i*0.01
+        extra+=span(10,10,'com.ohos.sceneboard',start,start+0.003,'H:DispatchTouchEvent type=1')
+        prefix=lambda stamp:f'com.ohos.sceneboard-10 ( 10) [000] .... {stamp:.9f}: print: '
+        label='H:startSceneFromIcon bundleName:'+package
+        extra.extend([prefix(start+0.001)+f'S|10|{label}|{i}',prefix(start+0.002)+f'F|10|{label}|{i}'])
+    extra+=span(100,100,'com.example.app',2.050,2.051,'MSG_WINDOW_FOCUS_CHANGED')
+    if extra_application is not None:
+        extra+=span(200,200,extra_application,2.001,2.002,'activityStart')
+        extra+=span(200,200,extra_application,2.011,2.012,'activityResume')
+        extra+=span(200,200,extra_application,2.051,2.052,'MSG_WINDOW_FOCUS_CHANGED')
+    path=trace(tmp_path,STARTUP_TRACE,extra)
+    result=_execute(tmp_path,[_source('response',path,platform='guest')],kind='startup')['analysis']
+    observed=[(r['observation']['application_name'],r['observation']['desktop_association']['status'])
+              for r in result['startup_calculations']['startups']]
+    expected_rows=sorted(expected.items()) if expected is not None else [('com.example.app','ambiguous')]*2
+    assert sorted(observed)==expected_rows
+    for row in result['startup_calculations']['startups']:
+        assert row['observation']['desktop_association']['desktop_clicks_observed']==len(packages)
+    if packages==['org.com.example.app','com.example.app']:
+        assert result['startup_calculations']['startups'][0]['observation']['start_ns']==1_960_000_000
+
+
 @pytest.mark.parametrize('ambiguous,dispatcher_only',[(False,False),(True,False),(False,True)])
 def test_android_desktop_owner_is_not_the_input_dispatcher(tmp_path,ambiguous,dispatcher_only):
     extra=['home-10 ( 10) [000] .... 1.975000000: print: C|10|QueuedBuffer - com.launcher/home|1']
