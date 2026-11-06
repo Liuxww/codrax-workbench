@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from html import unescape
 from pathlib import Path
 from threading import Barrier,Lock
 import copy
@@ -217,12 +218,20 @@ def test_old_completed_operation_response_is_reused_without_model_call(tmp_path,
     ops.add_summaries(context,result)
     marker=next((context.run/'operation-summaries').rglob('completed.json'))
     saved=json.loads(marker.read_text('utf-8'));issues=saved['analysis'].pop('issues')
+    report_path=Path(saved['report']['html_path'])
+    legacy='<style>body{margin:24px}</style><p>已有结论</p><table><thead><tr><th>问题</th></tr></thead></table>'
+    report_path.write_text(legacy,'utf-8')
+    saved['report']['html_sha256']=ops.digest(report_path)
     saved['report'].pop('answer')
     marker.write_text(json.dumps(saved),'utf-8')
     (marker.parent/'response.json').write_text(json.dumps(dict(answer=dict(issues=issues))),'utf-8')
     replay=ops.add_summaries(context,result)
     html=replay['overview']['agent_version_summary']['html']
     assert 'Op0-P1' in html and 'Op0-P2' in html and len(calls)==1
+    analysis=replay['overview']['operation_comparison']['rows'][0]['agent_analysis']
+    assert analysis['html'].replace(ops.ISSUE_IMPACT_TABLE_STYLE,'',1)==legacy
+    assert analysis['html'].count(ops.ISSUE_IMPACT_TABLE_STYLE)==1
+    assert report_path.read_text('utf-8')==legacy
 
 
 def test_missing_model_config_still_composes_visible_operation_failures(tmp_path,monkeypatch):
@@ -263,7 +272,11 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     result=read_result(completed['artifacts']['analysis.json'])
     summary=result['overview']['agent_version_summary']
     assert summary['transport']=='operation_results' and summary['operation_count']==1 and len(calls)==1
-    issues=result['overview']['operation_comparison']['rows'][0]['agent_analysis']['issues']
+    analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
+    issues=analysis['issues']
+    style=summary_llm.ISSUE_IMPACT_TABLE_STYLE
+    assert style in analysis['html'] and style in summary['html']
+    assert '<table><thead><tr><th>问题</th>' in analysis['html']
     selected_root=issues[0]['title']
     # The model selects a saved type, which need not cover every target frame.
     records=calls[0]['records']
@@ -275,11 +288,12 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     assert ('<th>基线影响</th>' in summary['html']) is has_baseline
     if not has_baseline:
         assert '增量' not in summary['html']
-        analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
         assert '增量' not in analysis['html'] and '匹配状态' not in analysis['html']
         assert '<th>基线影响</th>' not in analysis['html']
     assert '已有问题P1' not in summary['html'] and '已有问题P2' not in summary['html']
-    assert '已有建议' in summary['html'] and issues[0]['title'] in Path(completed['artifacts']['report.html']).read_text('utf-8')
+    published=Path(completed['artifacts']['report.html']).read_text('utf-8')
+    assert style in unescape(published)
+    assert '已有建议' in summary['html'] and issues[0]['title'] in published
 
 
 @pytest.mark.parametrize('length',[1601,8000])

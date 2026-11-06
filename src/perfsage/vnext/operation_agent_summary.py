@@ -13,7 +13,7 @@ import tempfile
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from . import version_summary
-from .summary_llm import REPORT_TIMEOUT_SECONDS,invoke_summary,model_settings,model_identity,policy_identity
+from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,REPORT_TIMEOUT_SECONDS,invoke_summary,model_settings,model_identity,policy_identity
 from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
@@ -141,6 +141,10 @@ def _run(context,operation,path,count,config,stopped):
             raise ValueError('operation saved report changed')
         analysis=saved['analysis']
         if report and 'issues' not in analysis:analysis=dict(analysis,**_analysis(report,directory))
+        html=analysis.get('html') or ''
+        # Publish older direct summaries with the current table style, keeping the saved receipt intact.
+        if '<table><thead><tr><th>问题</th>' in html and ISSUE_IMPACT_TABLE_STYLE not in html:
+            analysis=dict(analysis,html=html.replace('</style>','</style>'+ISSUE_IMPACT_TABLE_STYLE,1))
         return analysis
     packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison' if has_baseline else 'operation_jank_summary',run_id=context.manifest['run_id'],
         operation={key:value for key,value in operation.items() if key!='rank'},evidence_path=str(frozen),

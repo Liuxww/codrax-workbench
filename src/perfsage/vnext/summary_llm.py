@@ -335,9 +335,12 @@ def _batches(records,header,cancelled=lambda:False,*,prompt=None):
     if batch:yield batch
 
 
+ISSUE_IMPACT_TABLE_STYLE = '<style>table{border-collapse:collapse}th,td{border:1px solid #ccd6e2;padding:6px 10px;text-align:left}</style>'
+
+
 REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>丢帧总结</title><style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;color:#243247;margin:24px}p{margin:10px 0}.summary{font-size:17px;background:#f1f5fa;padding:18px;border-radius:8px}.highlights{border-left:4px solid #d46426;background:#fff7eb;padding:12px 20px}h2{font-size:18px;margin:26px 0 8px}.priority{color:#ae3c20;margin-right:8px}strong{color:#17283e}details{margin-top:24px;color:#52647b}code{overflow-wrap:anywhere}.boundary{color:#53657a;font-size:13px}</style>
-<p class="summary">{{ answer.summary }}</p><div class="highlights"><strong>重点问题</strong>{% for item in answer.highlights %}<p><strong>{{ item }}</strong></p>{% endfor %}</div>
+{% if operation %}''' + ISSUE_IMPACT_TABLE_STYLE + '''{% endif %}<p class="summary">{{ answer.summary }}</p><div class="highlights"><strong>重点问题</strong>{% for item in answer.highlights %}<p><strong>{{ item }}</strong></p>{% endfor %}</div>
 {% for issue in answer.issues %}<section><h2><span class="priority">{{ issue.priority }}</span>{{ issue.title }}{% if issue.statistics is defined %}——{{ impact_label(issue.statistics) }}{% endif %}</h2><p><strong>问题：</strong>{{ issue.detail }}</p>
 {% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>{{ '目标影响' if answer.has_baseline | default(true) else '当前影响' }}</th>{% if answer.has_baseline | default(true) %}<th>基线影响</th><th>问题帧数差</th>{% endif %}</tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td>{% if answer.has_baseline | default(true) %}<td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td>{% endif %}</tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}</p>{% endfor %}{% endif %}{% endif %}
 <p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="boundary">证据：{{ (issue.evidence_labels if issue.evidence_labels is defined else issue.evidence_refs)|join('；') }}</p></section>{% endfor %}
