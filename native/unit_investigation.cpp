@@ -1681,10 +1681,16 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             if(value_text(member(all_states[index],"state"))!="io")continue;
             if(selected.size()<1024){if(selected.insert(index).second)++io_pinned;}else truncated=true;
         }
-        const auto count=std::min<std::size_t>(std::min<std::size_t>(1024,180+io_pinned),all_states.size());
-        for(std::size_t index=0;index<std::min<std::size_t>(180,all_states.size())&&selected.size()<count;++index)
-            selected.insert(all_states.size()<=180?index:index*(all_states.size()-1)/179);
-        for(std::size_t index=0;index<all_states.size()&&selected.size()<count;++index)selected.insert(index);
+        for(std::size_t index=0;index<all_states.size();++index)
+            if(value_text(all_states[index].at("state"))=="unknown")selected.insert(index);
+        const auto count=std::min<std::size_t>(std::max<std::size_t>(selected.size(),std::min<std::size_t>(1024,180+io_pinned)),all_states.size());
+        std::vector<std::size_t> ranked_states(all_states.size());
+        std::iota(ranked_states.begin(),ranked_states.end(),std::size_t(0));
+        std::stable_sort(ranked_states.begin(),ranked_states.end(),[&](auto a,auto b){
+            const auto duration=[&](auto i){return value_int(all_states[i].at("end_ns"),0)-value_int(all_states[i].at("start_ns"),0);};
+            return duration(a)>duration(b);
+        });
+        for(const auto index:ranked_states)if(selected.size()<count)selected.insert(index);
         Array states;
         for(const auto index:selected) {
             const auto& state=all_states[index];
@@ -1709,7 +1715,16 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         observed+=observed_count;emitted+=I(states.size());truncated|=observed_count>I(states.size());
         coverage_complete&=value_bool(raw.at("coverage").at("complete"),false);
         if(!states.empty()) {
-            Value track=raw;std::get<Object>(track.data).erase("states");
+            Array omitted;I omitted_ns=0;
+            for(std::size_t i=0;i<all_states.size();++i)if(!selected.count(i)) {
+                const auto& row=all_states[i];const I a=value_int(row.at("start_ns"),0),b=value_int(row.at("end_ns"),0);
+                omitted_ns+=b-a;
+                if(!omitted.empty()&&value_int(omitted.back().at("end_ns"),0)==a)omitted.back()["end_ns"]=b;
+                else omitted.emplace_back(Object{{"start_ns",a},{"end_ns",b}});
+            }
+            Value track=raw;track["omitted_state_ranges"]=std::move(omitted);
+            track["omitted_state_count"]=I(all_states.size()-selected.size());track["omitted_state_ns"]=omitted_ns;
+            track["state_selection"]="duration_descending_with_evidence_anchors/1";std::get<Object>(track.data).erase("states");
             std::get<Object>(track.data).erase("functions");track["thread_key"]=key;track["thread_name"]=recorded_name?*recorded_name:key;
             track["kind"]="state";track["events"]=std::move(states);tracks.push_back(std::move(track));
         }

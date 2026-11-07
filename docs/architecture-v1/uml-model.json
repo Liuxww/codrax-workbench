@@ -536,7 +536,7 @@
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals exclude only delegated main Sleep from decisions/dependencies; full observed main facts and full same-frame renderer analysis retained",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
-        "frame_preview_facts(final conclusions): full same-frame renderer calls and task envelope; select saved blocker paths before optional materialization; authoritative source-scoped IDs; existing ordinary display caps",
+        "frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs",
         "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
         "harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation",

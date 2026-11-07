@@ -48,7 +48,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const lo=Math.max(0,region.start_ms-pad),hi=Math.min(w.duration_ms,region.end_ms+pad);
     const tracks=(w.tracks||[]).map(t=>({...t,events:t.events.filter(e=>e.end_ms>lo&&e.start_ms<hi)
       .map(e=>({...e,start_ms:Math.max(e.start_ms,lo)-lo,end_ms:Math.min(e.end_ms,hi)-lo,
-        clipped:e.clipped||e.start_ms<lo||e.end_ms>hi}))})).filter(t=>t.events.length);
+        clipped:e.clipped||e.start_ms<lo||e.end_ms>hi})),
+      omitted_state_ranges:(t.omitted_state_ranges||[]).filter(s=>s.end_ms>lo&&s.start_ms<hi)
+        .map(s=>({start_ms:Math.max(s.start_ms,lo)-lo,end_ms:Math.min(s.end_ms,hi)-lo}))})).filter(t=>t.events.length);
     const supplySpans=spans=>(spans||[]).filter(s=>s.end_ms>lo&&s.start_ms<hi).map(s=>({...s,
       start_ms:Math.max(s.start_ms,lo)-lo,end_ms:Math.min(s.end_ms,hi)-lo,
       clipped:s.clipped||s.start_ms<lo||s.end_ms>hi}));
@@ -493,6 +495,12 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
               mergedMarks.get(span.event).get(span.mark).add(span.left+':'+span.right);
             }
           }
+        }
+        if(track.kind==='state')for(const span of track.omitted_state_ranges||[]){
+          const left=Math.max(0,span.start_ms),right=Math.min(duration,span.end_ms);
+          if(right<=left)continue;
+          const detail=`细碎调度状态已省略；本轨共省略 ${track.omitted_state_count} 段、${fmt(track.omitted_state_ns/1e6)} ms；不代表 Unknown`;
+          pieces.push(`<rect data-frame-trace-omitted="true" x="${x(left)}" y="${y}" width="${Math.max(.2,x(right)-x(left))}" height="18" fill="#cbd5e1" fill-opacity=".4" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button"><title>${esc(detail)}</title></rect>`);
         }
         track.events.forEach(e=>{
           const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';

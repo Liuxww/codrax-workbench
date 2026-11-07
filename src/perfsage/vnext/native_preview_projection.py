@@ -533,7 +533,11 @@ def preview_window(facts):
                          duration_ms=None if item['duration_ns'] is None else item['duration_ns']/1e6)
             if row['kind']=='state':event['name']=event['name'].capitalize()
             events.append(event)
-        track['events']=events;tracks.append(track)
+        track['events']=events
+        if 'omitted_state_ranges' in row:
+            track['omitted_state_ranges']=[dict(start_ms=(span['start_ns']-start)/1e6,
+                end_ms=(span['end_ns']-start)/1e6) for span in row['omitted_state_ranges']]
+        tracks.append(track)
     relations=[]
     for row in facts.get('relations') or []:
         relation={key:value for key,value in row.items() if key not in ('source_ns','target_ns')}
