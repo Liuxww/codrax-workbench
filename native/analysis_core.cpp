@@ -12,6 +12,7 @@
 #include <limits>
 #include <regex>
 #include <charconv>
+#include <stdexcept>
 
 extern "C" int perfsage_exclusive_projection(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,
@@ -639,4 +640,21 @@ int perfsage::running_supply_output_rule(const PerfsageRunningScope& scope,const
     if(!scope.blocker_scope&&scope.threshold_known&&result.integers[6]>0&&
         scope.observed_duration>=result.integers[6]&&result.integers[5]<result.integers[6])return 2;
     return result.integers[4]>=impact_minimum?1:0;
+}
+
+perfsage::FrameSupplyMeasurement perfsage::sum_frame_supply(const std::vector<FrameSupplyMeasurement>& parts) {
+    FrameSupplyMeasurement total;
+    const auto add=[](int64_t& to,int64_t value) {
+        if(value<0||value>9007199254740991LL-to)throw std::invalid_argument("invalid frame supply measurement");
+        to+=value;
+    };
+    for(const auto& part:parts) {
+        if(part.covered>part.running||part.compute>part.covered||part.frequency>part.compute||
+                part.limit>part.frequency||part.ramp>part.frequency-part.limit||part.cluster>part.compute)
+            throw std::invalid_argument("frame supply source exceeds its measured parent");
+        add(total.running,part.running);add(total.covered,part.covered);
+        add(total.compute,part.compute);add(total.frequency,part.frequency);
+        add(total.limit,part.limit);add(total.ramp,part.ramp);add(total.cluster,part.cluster);
+    }
+    return total;
 }

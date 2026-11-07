@@ -7994,3 +7994,51 @@ Python/JS 只投影保存事实与原始引用；不按线程名、名称相似�
 ignored_empty_marker_count 记录被忽略的同步开始标记数量，不计为质量损失。
 解析身份 parser_generation 从 7 升为 8，事实存储布局与跨语言 ABI 不变。
 这项业务修正允许恢复此前被空名误伤的函数与根因，不能放宽根因证据或影响门槛。
+
+
+## 2026-11-07 同帧完整 RenderThread 与 Sleep 调查去重
+
+C++ query_joint_frame_evidence 保留主线程全范围计量，以同进程、同帧 ID 唯一
+DrawFrames 的 task_start_ns/task_end_ns 查询并调查完整 RenderThread；不再把
+postAndWait 的责任分区当作其取证范围。只有可靠关联后，主线程 Sleep 与完整
+postAndWait 交集从依赖调查 scopes 排除；Running/Runnable/D/IO 与调度统计保留。
+责任分区仅作交接标记；accounting=independent_thread_time，main_observed_ns 与
+render_observed_ns 分列，不相加作为帧墙钟。delegated_sleep_ranges/ns 记录去重事实。
+无可靠关联时不排除 Sleep。原生 artifact 身份参与恢复校验，旧窄范围结果不能复用。
+
+完整同帧 RenderThread 调用树不受普通 80 调用显示上限截断；任务外无关调用不扩入。
+缩略图范围为主线程与完整 RenderThread 范围的包络，主线程原分析边界不因此改变。
+RenderThread 全范围共用现有分析规则；主线程第一条结论顺序保留，线程计量独立。
+
+主线程结论选择同样排除 delegated_sleep_ns，避免重新生成该段 Sleep 的未确认根因；
+analysis_states_ns 显式记录用于选择的有效时长。states_ns、frame_display_states_ns
+及 scheduler_threads 继续保存全部原始调度计量，去重不改变原始时间覆盖。
+
+
+## 2026-11-07 整帧统一工作分析（替代线程独立准入）
+
+同进程、同帧 ID 唯一关联的主线程与完整 RenderThread 组成一个分析主体。
+主线程仅排除有完整 postAndWait 交接证据的 Sleep；其他状态和绘图原始事实保留。
+线程层查询既有 ScopeEvidence 并测量所有机制，1ns 仅为既有机制 ABI 的最小合法
+测量单位，不是发布门槛。FrameWorkAnalysis 借用计量列，统一执行既有状态选择、
+Running 回退、整帧5%影响准入与稳定排序；不把已局部过滤的结论拼接成整帧结论。
+相同名称的调用继续以 source/thread/call 标识区分。单线程、无可靠关联及显式差异
+调查复用原路径；目标和基线的同帧主体分别分析，既有配对与差异取证不扩大。
+
+frame_analysis.schema=frame-work-analysis/1；保留原始帧边界与检测计数，输出参与线程
+精确半开 ranges、有效 work_states_ns、调度 Unknown、work_coverage、整帧门槛、
+candidate_audit（含未准入原因）及 supply。主线程原始显示统计不受工作量累计影响。
+同线程查询范围必须不交叠，参与线程身份不可重复；缺失证据显式 partial，不能补0。
+
+supply.schema=frame-work-supply/1；总供给损失、频率损失、限频、提频慢与核簇损失
+来自同一批参与线程计量，并验证限频+提频慢不超过频率损失、频率损失不超过总量。
+供给不足按整帧门槛只准入一次；限频、提频慢保留为其来源明细，不再独立以1ms发布。
+已知分量与无法确认的总量分别保存。累计量的 impact_basis=cumulative_cpu_work，
+不同线程并行工作允许累计，但 counterfactual_estimate_ns、wall_clock_benefit_ns
+为 null；没有整帧依赖链时不能把累计工时用于墙钟收益或阈值穿越判断。
+Python 只保存、校验和格式化原生字段，不重新求和或准入。帧卡、基线缓存、报告、
+统计必须读取同一份原生最终结论。语义变化由配对原生 artifact 身份隔离恢复结果。
+
+这是用户确认的业务变化：线程局部门槛产生的结论（含首因）及统计可能改变；不重写
+历史任务和冻结基线。验收覆盖1689/4206原始Trace的整源及200ms路径、不验证500ms，
+同时覆盖并行CPU、同名调用、部分频率证据、两侧输入、保存恢复和取消后重跑。

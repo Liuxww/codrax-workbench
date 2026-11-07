@@ -4341,3 +4341,16 @@ presentation_claim 只说明该图层的已记录呈现，causal_claim=false，�
 原首因、主要根因分布和丢帧检测计数保持原口径，已有问题清单可以汇总这些追加提示。
 Python/JS 只投影保存事实与原始引用；不按线程名、名称相似或时间最近推断呈现。
 选窗 Store 重建后按同源原始行号、线程和原始起止完整身份重绑定调用索引。
+
+
+## 2026-11-07 整帧联合分析实施
+
+新增 C++ frame_work_analysis 只消费参与线程的既有计量及机制证据，收敛整帧最终
+准入和排序；unit_investigation 负责范围装配及调用。analysis_core 共用累计工作量
+供给运算，unit_verdict_projection 提供未做局部门槛过滤的机制计量；supplementary
+不再把线程供给或1ms限频重新追加为独立根因。Python仅保存和格式化整帧输出。
+
+契约字段、影响口径和有意业务变化见同日 contracts 条目。部署须替换本次新增/修改
+原生文件、构建注册、配对DLL及报告投影，并更新运行清单；历史已完成结果不覆盖。
+回退按同一备份恢复上述整组文件和运行清单，再通过 G:/codrax_test/start-service.py
+启动。不得只回退Python或只换DLL，也不新增默认静默回退或新的服务进程机制。

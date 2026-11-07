@@ -1,4 +1,18 @@
 """Shared result labels, evidence and impact projections (no Trace queries)."""
+def frame_supply_evidence(supply):
+    """Describe saved native frame work; never infer a wall-clock saving."""
+    if supply.get('schema') != 'frame-work-supply/1':
+        return None
+    amount = supply.get('impact_duration_ns')
+    if amount is None:
+        return '整帧供给计量不完整；已知累计 CPU 工作损失 %.3f ms，未确认总量' % (supply.get('known_saved_ns', 0)/1e6)
+    return ('整帧累计 CPU 供给损失（估算） %.3f ms；其中频率损失 %.3f ms'
+            '（限频 %.3f ms、提频慢 %.3f ms），核簇供给损失 %.3f ms；不等于帧墙钟收益') % (
+        amount/1e6, supply.get('frequency_total_saved_ns', 0)/1e6,
+        supply.get('limit_saved_ns', 0)/1e6, supply.get('ramp_saved_ns', 0)/1e6,
+        supply.get('cluster_saved_ns', 0)/1e6)
+
+
 from .rules import normalize_thread_name, normalize_caller_symbol
 from .labels import mechanism_label
 from .model_candidates import is_llm_candidate
@@ -122,7 +136,7 @@ def _wait_evidence_text(h):
         return 'IO对象：%s；%s；影响时长 %s'%(io_object_label(io) or '未记录文件路径或 dev/ino',
             '%s次'%io['count'] if io.get('count') is not None else '次数未记录',impact_text(io,h))
     supply=h.get('supply_counterfactual') or {}
-    if supply:return '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
+    if supply:return frame_supply_evidence(supply) or '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
     priority=h.get('priority_detail') or {}
     if priority:
         selected=next((priority[key] for key in ('target_priority','selected_priority','blocker_thread_priority')

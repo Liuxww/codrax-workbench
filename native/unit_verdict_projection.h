@@ -19,6 +19,6 @@ ProjectedFrame project_frame(const ScopeDescriptor&,const ScopeEvidence&,
     const PerfsageFrameNode&,const PerfsageRunningResult*,
     const Value& query_metadata,const Value& policy,
     const std::vector<FunctionDelta>* function_deltas=nullptr,
-    I impact_minimum=-1);
+    I impact_minimum=-1); // zero collects raw mechanism measurements for a frame
 
 } // namespace perfsage::unit

@@ -7,6 +7,7 @@ const model = JSON.parse(fs.readFileSync(path.join(root,'uml-model.json'),'utf8'
 const esc = text => String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const q = text => JSON.stringify(String(text));
 const relation = {
+ inheritance:['--|>','solid','empty','none'],
  dependency:['..>','dashed','normal','none'],
  association:['-->','solid','normal','none'],
  composition:['*--','solid','none','diamond'],

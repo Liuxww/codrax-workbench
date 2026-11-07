@@ -1,5 +1,6 @@
 #pragma once
 #include "kernel_api.h"
+#include <vector>
 
 // One complete function-evidence scope. All columns are borrowed for this call;
 // no file names, HTTP objects, Python dictionaries or Trace ownership enter here.
@@ -92,6 +93,12 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     const PerfsageRunningScope*, PerfsageRunningResult*);
 
 namespace perfsage {
+  struct FrameSupplyMeasurement {
+      int64_t running=0,covered=0,compute=0,frequency=0,limit=0,ramp=0,cluster=0;
+  };
+  // Sum measured CPU work, retaining parallel participants. This is never a
+  // wall-clock counterfactual or a deadline-crossing proof.
+  FrameSupplyMeasurement sum_frame_supply(const std::vector<FrameSupplyMeasurement>&);
 // Independent of function/interrupt precedence: 0 unavailable, 1 rank by
 // admitted estimated impact, 2 additionally crosses the frame deadline.
 // The caller supplies the shared scope impact threshold (frame 10%, startup 10ms).

@@ -84,23 +84,27 @@ def joint_trace(path,post_wait=True,render_process=100,render_name='RenderThread
 @pytest.mark.parametrize('post_wait',[True,False])
 def test_joint_thread_facts_and_trace_preview_reach_actual_html(tmp_path,post_wait):
     path=joint_trace(tmp_path/'joint.ftrace',post_wait,render_name='short-render')
-    analysis=execute(tmp_path,[_source('joint',path,platform='all')],'guest')
-    finding=next(row for row in analysis['findings'] if row['metric_kind']=='jank')
+    from test_native_frame_render_scope import execute as execute_repeated
+    raw=execute_repeated(tmp_path,[_source('joint',path,platform='all')],'guest')
+    analysis=trace_result(raw,dict(run_id='joint-parity',config=_config(),sources=[]))
+    finding=next(row for row in analysis['findings'] if row.get('frame_analysis'))
     assert finding['render_thread_ids']==[101]
     responsibility=finding['result']['frame_responsibility']
-    assert responsibility['accounting']==('responsibility_path' if post_wait else 'cumulative_thread_time')
-    if post_wait:assert responsibility['total_owned_ns']==100_000_000
+    assert responsibility['accounting']=='independent_thread_time'
+    assert responsibility['total_owned_ns']==finding['end_ns']-finding['start_ns']
     assert finding['result']['frame_display_states_ns']['sleep']==79_000_000
     assert finding['result']['android_frame_scope']['thread_states'][1]['states_ns']['running']>0
-    assert any(row.get('thread_role')=='render' or any(extra.get('thread_role')=='render'
-        for extra in row.get('thread_evidence',[])) for row in finding['hypotheses'])
+    whole=finding['frame_analysis']
+    assert len(whole['participants'])==2
+    assert whole['impact_threshold_ns']==(finding['end_ns']-finding['start_ns']+19)//20
+    assert all(row['impact_threshold_ns']==whole['impact_threshold_ns'] for row in finding['hypotheses'])
     before=json.dumps(analysis,sort_keys=True)
     report=adapt(analysis,explanation_source=lambda *args,**kwargs:{})
-    frame=report['frame']['items'][0]
+    frame=next(item for item in report['frame']['items'] if item['target'].get('frame_analysis'))
     renderer=next(row for row in frame['target']['scheduler_threads'] if row['role']=='render')
     assert renderer['available'] and renderer['metrics']
     chart=frame['trace_evidence']['target']
-    assert chart['duration_ms']==100 and chart['event_count']>0
+    assert chart['duration_ms']==(finding['end_ns']-finding['start_ns'])/1e6 and chart['event_count']>0
     assert {'state','slice'}.issubset({track['kind'] for track in chart['tracks']})
     assert all(track['kind'] in {'state','slice','wakeup'} for track in chart['tracks'])
     assert {track['thread_key'] for track in chart['tracks']}=={'100','101'}
@@ -109,7 +113,7 @@ def test_joint_thread_facts_and_trace_preview_reach_actual_html(tmp_path,post_wa
     from perfsage.reporting import ReportRenderer
     html=''.join(ReportRenderer().chunks(report))
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
-    actual=payload['frame']['items'][0]
+    actual=next(item for item in payload['frame']['items'] if item['target'].get('frame_analysis'))
     assert actual['trace_evidence']['target']['tracks']
     assert next(row for row in actual['target']['scheduler_threads'] if row['role']=='render')['available']
     assert json.dumps(analysis,sort_keys=True)==before

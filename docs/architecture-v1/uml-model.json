@@ -534,9 +534,9 @@
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",
         "associate_window_desktop(scope cohort): shared unique same-source click matching; preserve clipped startup association; no response before selected window",
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
-        "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
+        "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals exclude only delegated main Sleep from decisions/dependencies; full observed main facts and full same-frame renderer analysis retained",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
-        "frame_preview_facts(final conclusions): select saved blocker paths before optional thread materialization; authoritative source-scoped IDs and unchanged display caps",
+        "frame_preview_facts(final conclusions): full same-frame renderer calls and task envelope; select saved blocker paths before optional materialization; authoritative source-scoped IDs; existing ordinary display caps",
         "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
         "harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation",
@@ -2442,6 +2442,16 @@
         "per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint",
         "two existing preparation readers only; queued preparations consume no executor thread or Trace bytes"
       ]
+    },
+    "FrameWorkAnalysis": {
+      "kind": "cpp",
+      "members": [
+        "borrow participant ScopeEvidence and raw mechanism measurements; unique source/thread/call identity",
+        "exclude only proven delegated main Sleep; full same-frame renderer",
+        "one frame state selection, impact threshold and stable root decision",
+        "shared supply source decomposition; cumulative CPU work is not wall-clock benefit",
+        "persist frame-work-analysis/1 and candidate audit; Python formats only"
+      ]
     }
   },
   "views": [
@@ -3329,7 +3339,8 @@
         "CompletedFrameResults",
         "CompletedReportSource",
         "FrameCardProjection",
-        "FrameCardReport"
+        "FrameCardReport",
+        "FrameWorkAnalysis"
       ],
       "edges": [
         [
@@ -3967,6 +3978,12 @@
           "CompletedReportSource",
           "dependency",
           "ordered final card stream"
+        ],
+        [
+          "KernelSession",
+          "FrameWorkAnalysis",
+          "dependency",
+          "整帧统一决策"
         ]
       ]
     },
@@ -4388,7 +4405,12 @@
         "StartupAgentHandoff"
       ],
       "edges": [
-        ["DirectReportSummaryTransport", "SavedStatistics", "dependency", "bind saved roots and frame membership; native integer projection, human Vsync evidence"],
+        [
+          "DirectReportSummaryTransport",
+          "SavedStatistics",
+          "dependency",
+          "bind saved roots and frame membership; native integer projection, human Vsync evidence"
+        ],
         [
           "VersionAgentSummary",
           "DirectReportSummaryTransport",

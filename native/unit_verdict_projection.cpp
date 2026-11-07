@@ -474,7 +474,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto role=link.role;
         if(role=="render"||role=="renderthread"||role=="render_thread")render_tid=link.tid;
     }
-    const auto required=impact_minimum>=0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
+    const auto required=impact_minimum==0?I(1):impact_minimum>0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
     const int supply_rule=running&&node.running&&!node.paired&&!node.guard&&allowed_thread&&
         coverage_complete&&!mechanism_excluded(policy,"cpu_supply")?
         perfsage::running_supply_output_rule(*node.running,*running,required):0;
@@ -600,7 +600,10 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         for(I i=0;i<fallback_count;++i)if(std::find(order.begin(),order.end(),fallback[std::size_t(i)])==order.end())
             order.push_back(fallback[std::size_t(i)]);
     }
-    if(order.size()>3)order.resize(3);
+    const bool frame_measurement=impact_minimum==0;
+    if(frame_measurement) {
+        order.clear();for(I state=0;state<5;++state)if(evidence.states_ns[std::size_t(state)]>0)order.push_back(state);
+    } else if(order.size()>3)order.resize(3);
 
     ProjectedFrame result;
     Array decisions,receipts,state_branches;std::set<std::string> conclusion_ids;
@@ -943,6 +946,12 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"primary_conclusion",primary},{"hypotheses",decisions},
         {"evidence",evidence_value},{"query_coverage",query_coverage},
         {"analysis_policy",saved_policy(policy)},{"native_scheduler_selection",selection}};
+    if(frame_measurement) {
+        result.finding["decision_scope"]="frame_participant_measurement";
+        result.finding["frame_work_measurements"]=decisions;
+        result.finding["frame_work_supply"]=supply_detail(running,node.running,evidence.metadata.at("frequency_supply"));
+        result.finding["frame_work_supply_allowed"]=allowed_thread&&!mechanism_excluded(policy,"cpu_supply");
+    }
     if(supply_rule)result.finding["conclusion_order"]="impact_descending";
     if(!blocker_observation.null())result.finding["blocker_state_observation"]=std::move(blocker_observation);
     result.decisions=std::move(decisions);result.receipts=std::move(receipts);

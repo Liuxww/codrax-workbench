@@ -684,6 +684,9 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
         return '；'.join(parts) or duration_text_ms(hypothesis.get('reason')) or '已观察到 Runnable 等待调度'
     if hypothesis.get('mechanism')=='cpu_supply':
         supply=hypothesis.get('supply_counterfactual') or {}
+        from ..analysis.results import frame_supply_evidence
+        whole=frame_supply_evidence(supply)
+        if whole:return whole
         ratio=supply.get('supply_ratio')
         impact_ns=max(0,_number(supply.get('impact_duration_ns')))
         if ratio is not None:
@@ -1021,6 +1024,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         io_other_files = _io_other_files(hypothesis)
         other_functions = _other_running_functions(hypothesis)
         result = finding.get('result') or {}
+        frame_analysis=finding.get('frame_analysis') or result.get('frame_analysis')
         target_states = result.get('frame_display_states_ns', result.get('states_ns', {})) or {}
         target = dict(vsync_id=_frame_vsync(finding),
                       function_name=finding.get('top_function') or (
@@ -1048,6 +1052,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         # Presentation only: causal admission and measurement belong to C++.
         for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
+        if frame_analysis:
+            target['frame_analysis']=frame_analysis
         if result.get('android_frame_scope') or result.get('joint_frame_scope'):
             target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
                                             else 'joint_thread_time')
@@ -1224,6 +1230,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
                                                        else 'joint_thread_time')
                 baseline_data['scheduler_threads']=_scheduler_threads(baseline)
+            baseline_frame_analysis=baseline.get('frame_analysis') or baseline_result.get('frame_analysis')
+            if baseline_frame_analysis:baseline_data['frame_analysis']=baseline_frame_analysis
             if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
                 baseline_data['frame_duration_ms']=None
                 baseline_data['frame_window_status']='unavailable'

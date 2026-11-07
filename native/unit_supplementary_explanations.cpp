@@ -972,6 +972,8 @@ Estimate savings(const A &runs, const A &points, double reference, I start,
 }
 A frequency_causes(const V &finding, const V &policy) {
   A out;
+  if(text(f(finding,"frame_analysis"),"schema")=="frame-work-analysis/1"||
+      text(finding,"decision_scope")=="frame_participant_measurement")return out;
   const auto &supply=f(f(facts(finding), "resource_context"), "frequency_supply");
   if(text(supply,"schema")!="cpu-frequency-supply/1")return out;
   const I minimum=std::max<I>(1,I(real(f(policy,"explanation_min_duration_ms"),1)*1e6));
@@ -1749,6 +1751,7 @@ A repeated_locks(const V &finding, I minimum) {
 }
 A participant_verdict_causes(const V& finding,const V& policy,const ControlView& control) {
   A out;
+  if(text(f(finding,"frame_analysis"),"schema")=="frame-work-analysis/1")return out;
   for(const auto& component:rows(f(finding,"frame_components"))) {
     operation_analysis::check_cancelled(control);
     const auto& saved=f(component,"finding");
@@ -2666,6 +2669,7 @@ A linked_stage_causes(const V &finding, const V &policy) {
                    {"cpu_quota", {"CPU配额限制等待", "cgroup_cpu_throttled"}},
                    {"frequency_cap", {"限频", "cpu_frequency_limits"}}};
         const auto definition = limits.find(kind);
+        if(kind=="frequency_cap"&&text(f(finding,"frame_analysis"),"schema")=="frame-work-analysis/1")continue;
         if (definition == limits.end() ||
             text(record, "evidence_kind") != definition->second.second)
           continue;
