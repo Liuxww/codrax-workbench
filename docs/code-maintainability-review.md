@@ -9692,3 +9692,35 @@ reference_only 语义。与本地初始版本相比，正式 cleanup 保留原�
   perfsage_vnext.dll.build.json；已有未提交补丁 before.patch 的反向检查通过。
 - 未提交、未部署；未完成真实Trace、Linux现场或4000份Trace端到端验收。部署同步
   原生库、Python和报告资源并重跑；回退整套上一版代码/库，分析指纹隔离新旧缓存。
+
+## 2026-11-07 独立图层呈现提示
+
+普通 AOSP/guest 帧先查询应用内独立提交，仅存在候选时按有界时间窗查询宿主 RS/Fence。
+复用 ContentPathIndex 的 Binder、queue/sequence、合成周期及原始引用；同源有界视图最多缓存
+8 份，Binder 索引按需建立并共享。不得提前建立全 Trace RS/Fence 关联结果。
+实际呈现需要同一 queue 提交代次、消费节点、合成周期、批次节点、RecordFlushTime 与
+RecordBufferTime 的原始 timestamp 及对应 Fence 等待区间一致。单独提交、同批次或 wait
+结束均不能升级为呈现证明；冲突/缺失保留帧级调查数据，不写入其他根因详情。补证上下文为帧窗前后有界 200 ms，
+分析和提交计数仍使用原半开区间。
+同源、同进程、queue、node、display 身份相同的链合并，跨线程也合并；不同图层分别追加。
+提示沿用 content-submission-summary/1 和原帧根因列表，display_as_conclusion 标明原生准入，
+presentation_claim 只说明该图层的已记录呈现，causal_claim=false，用户可感知影响仍未确认。
+原首因、主要根因分布和丢帧检测计数保持原口径，已有问题清单可以汇总这些追加提示。
+Python/JS 只投影保存事实与原始引用；不按线程名、名称相似或时间最近推断呈现。
+选窗 Store 重建后按同源原始行号、线程和原始起止完整身份重绑定调用索引。
+
+部署需配套重建原生库与 Python 投影。历史任务不自动改写，重新分析后生成新结果；回退同组运行包并重启服务。
+
+未准入提交仅保留帧级 content_path_validation/content_submission_summaries；报告投影直接跳过，
+不写入其他根因的 evidence_details。证据完整的独立提示仍追加到原根因列表。
+本次发布由 origin/codex/core-only-cleanup 的 253c4217 隔离提取；原生入口仅带入引用重绑定，
+报告入口仅带入已保存提示投影，UML 仅追加对应四项契约；原工作区其他未提交功能不随同发布。
+发布验证和日志位于 G:/codrax_test/validation/independent-presentation-publish-20261107。
+本地候选验证不代表 Linux、生产或 75 份 Trace 全量验收，未替换服务运行包或改写历史任务。
+
+隔离源码使用 G 盘 clang++ 构建通过，配对库为 independent-presentation-cleanup/perfsage_vnext.dll，
+SHA256 3f3337f1550eaa5206256c2dbab43472ad295cc8d6f90e87a5640bf3e0437260。
+定向原生/报告回归124项、架构检查20项、前端检查2项通过；7项既有窗口用例失败，
+逐项与旧库对照一致，未改写冻结基线。新增11项独立呈现用例全部通过。
+762b9507原始Trace配对执行及解码约46.23秒；5帧中3帧追加提示，呈现记录4/7/4笔，
+4206的49个原始引用全部进入缩略图证据标记；未准入记录不写入任何其他根因详情。

@@ -4990,7 +4990,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     for(auto& scope:plan.scopes) {
         if(scope.purpose!="jank"||scope.source_index>=sources.entries.size())continue;
         const auto& wrapped=scope.observation.at("metric");
-        if(!object(wrapped)||!object(wrapped.at("scope"))||text(wrapped.at("scope").at("detector"))!="jank_event_sync")continue;
+        if(!object(wrapped)||!object(wrapped.at("scope")))continue;
         const auto& source=sources.acquire(scope.source_index);if(!source.store)continue;
         const auto* pid=source.store->process_id(scope.tid);
         const bool application_only=kind!="fence-gap"&&kind!="fence-window"&&
@@ -4998,7 +4998,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         if(application_only&&(!pid||*pid<=0))continue;
         auto& index=application_only?application_content_indices[scope.source_index][*pid]:content_indices[scope.source_index];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control,application_only?*pid:-1);
-        const auto validation=index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
+        const auto validation=application_only?
+            index->observe_presented(*pid,scope.start_ns,scope.end_ns,control):
+            index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
         if(!validation.at("paths").items().empty()) {
             scope.observation["content_path_validation"]=validation;
             scope.observation["content_submission_summaries"]=validation.at("submission_summaries");

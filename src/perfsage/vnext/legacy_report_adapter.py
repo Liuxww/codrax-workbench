@@ -1584,8 +1584,8 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         report['overview']['problem_aggregation_basis']='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
         report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
         if align_issue_list:
-            from .report_issue_projection import issues_from_core
-            report['overview']['issue_list']=issues_from_core(core)
+            from .report_issue_projection import issues_from_core,presentation_issues
+            report['overview']['issue_list']=issues_from_core(core)+presentation_issues(frames,target_total,by_id)
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution
         pages=page_distribution(result.get('metrics') or [],findings)

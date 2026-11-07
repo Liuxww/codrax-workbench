@@ -2,6 +2,35 @@
 from ..analysis.decision_kernel import project_counts
 
 
+def presentation_issues(frames,total,findings=None):
+    """Group saved presentation hints in the existing issue list only."""
+    buckets={}
+    iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
+    for frame in iterator:
+        for cause in (frame.get('target') or {}).get('analysis_results') or []:
+            if (cause.get('source')!='native_content_submission' or cause.get('presentation_claim') is not True or
+                    cause.get('display_as_conclusion') is not True or cause.get('status')!='supported'):continue
+            key=(cause['root_cause'],frame.get('app_name') or '全部数据')
+            buckets.setdefault(key,{})[frame['frame_key']]=(frame,cause)
+    entries=[]
+    for (title,app),rows in buckets.items():
+        ordered=sorted(rows.items())
+        frame,cause=ordered[0][1]
+        members=[dict(observation_id=identity,metric_kind='jank',
+                      count=((findings or {}).get(identity) or {}).get('count',card.get('frame_count',1)))
+                 for identity,(card,_) in ordered]
+        issue=dict(issue_id='presentation-'+ordered[0][0],root_cause=title,app_name=app,
+            test_scene_name=frame.get('test_scene_name') or '未提供用例',
+            atom_scene_operation=frame.get('atom_scene_operation') or '未提供操作',owner_domain='待确认',
+            affected_frames=0,total_frame_ratio=0,evidence_summary=cause.get('evidence') or '',
+            representative_frame_keys=[identity for identity,_ in ordered[:3]])
+        # One entry per frame lets the shared native count projection deduplicate
+        # multiple paths without altering primary-root distributions.
+        for member in members:entries.append((dict(issue,affected_frames=member['count'],
+            total_frame_ratio=round(member['count']/max(1,total)*100,1)),[member],total))
+    return merge_named_issues(entries)
+
+
 def issues_from_core(core):
     """Project existing batch problems verbatim; never select or count causes."""
     output=[]

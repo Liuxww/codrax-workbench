@@ -97,6 +97,9 @@ def append_content_submission_summaries(existing,finding):
     output=list(existing)
     from ..analysis.results import _native_display_title,_hypothesis_title
     for summary in finding.get('content_submission_summaries') or []:
+        if summary.get('display_as_conclusion') is False:
+            # Unverified submissions remain frame facts, not another cause's evidence.
+            continue
         if _native_display_title(summary):summary=dict(summary,root_cause=_hypothesis_title(summary))
         output.append(dict(summary,rank=len(output)+1,high_load_threads=[],priority_competitors=[]))
     return output

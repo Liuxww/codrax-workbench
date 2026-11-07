@@ -259,6 +259,17 @@ def _saved_cause_calls(source,finding,cause,by_index):
         if len(saved)==1:matches.extend(saved)
     if (cause.get('schema')!='content-submission-summary/1' or
             cause.get('root_cause_id')!='content_submission_observed'):return matches
+    if cause.get('presentation_claim') is True:
+        for ref in cause.get('presentation_refs') or []:
+            if ref.get('source_context')!='containing_native_source' or ref.get('source_id',source)!=source:continue
+            saved=by_index.get((source,str(ref.get('thread_id')),str(ref.get('source_call_index'))),[])
+            if len(saved)!=1:continue
+            event=saved[0]
+            if (event.get('refkind')!=ref.get('refkind') or event.get('source_line')!=ref.get('source_line') or
+                    event.get('original_start_ns')!=ref.get('start_ns') or
+                    event.get('original_end_ns')!=ref.get('end_ns')):continue
+            matches.append(event)
+        return matches
     validation=finding.get('content_path_validation') or {}
     if validation.get('schema')!='content-path-validation/1':return matches
     left=cause.get('start_ns');right=cause.get('end_ns')

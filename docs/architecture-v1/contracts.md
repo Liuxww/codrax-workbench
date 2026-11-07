@@ -7958,3 +7958,19 @@ C++ 在已有轻扫匹配特征上先决定每个目标帧的路径。已有配�
 分析指纹升级 exact-operation-thread-event-routing/7-existing-facts-reference，解析
 缓存和轻扫提取版本不变。部署原生库和配套 Python／报告资源后重跑生效；旧结果
 不自动重算。回退整套上一版本及原生库，缓存由分析指纹隔离。
+
+## 2026-11-07 独立图层呈现提示
+
+普通 AOSP/guest 帧先查询应用内独立提交，仅存在候选时按有界时间窗查询宿主 RS/Fence。
+复用 ContentPathIndex 的 Binder、queue/sequence、合成周期及原始引用；同源有界视图最多缓存
+8 份，Binder 索引按需建立并共享。不得提前建立全 Trace RS/Fence 关联结果。
+实际呈现需要同一 queue 提交代次、消费节点、合成周期、批次节点、RecordFlushTime 与
+RecordBufferTime 的原始 timestamp 及对应 Fence 等待区间一致。单独提交、同批次或 wait
+结束均不能升级为呈现证明；冲突/缺失保留帧级调查数据，不写入其他根因详情。补证上下文为帧窗前后有界 200 ms，
+分析和提交计数仍使用原半开区间。
+同源、同进程、queue、node、display 身份相同的链合并，跨线程也合并；不同图层分别追加。
+提示沿用 content-submission-summary/1 和原帧根因列表，display_as_conclusion 标明原生准入，
+presentation_claim 只说明该图层的已记录呈现，causal_claim=false，用户可感知影响仍未确认。
+原首因、主要根因分布和丢帧检测计数保持原口径，已有问题清单可以汇总这些追加提示。
+Python/JS 只投影保存事实与原始引用；不按线程名、名称相似或时间最近推断呈现。
+选窗 Store 重建后按同源原始行号、线程和原始起止完整身份重绑定调用索引。

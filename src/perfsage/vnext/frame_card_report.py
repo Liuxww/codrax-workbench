@@ -207,8 +207,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             apps=applications
             app_rows=[dict(app_name=app,target_count=value[0],baseline_count=value[1])
                 for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]
-            from .report_issue_projection import issues_from_core
-            issues=issues_from_core(core)
+            from .report_issue_projection import issues_from_core,presentation_issues
+            issues=issues_from_core(core)+presentation_issues(summaries,target,by_id)
             data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {}),
                 profile=profile,comparison_summary={},totals=ReportTotals(target,baseline,target,0),frames=summaries,
                 group_cases=GroupCases(issues,{}),roots=FrameCauseSummary(core,distribution),

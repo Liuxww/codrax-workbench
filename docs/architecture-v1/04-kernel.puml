@@ -152,6 +152,10 @@ class ContentPathIndex <<C++>> {
   +reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only
   +ContentPathIndex(Store, control, application_pid=-1): positive PID indexes application submissions only; no RS/Fence indices or downstream batch association
   +observe(pid, start, end): ContentPathValidation; non-Fence AOSP/guest jank keeps producer/task evidence; Fence and OH native retain the full pipeline
+  +observe_presented(pid, start, end, control): demand-only bounded RS/Fence views after independent producer observation; at most 8 cached windows; shared lazy Binder services
+  +presentation evidence: queue generation + consumed node + commit cycle/layer + exact flush timestamp + recorded present timestamp inside selected Fence wait
+  +layer summaries: same source/process/queue/node/display merge across producers; separate layers append separate non-causal hints; original primary statistics preserved
+  +rebind_content_references: source-owned original line/thread/bounds identity across selected-window Stores; no name or nearest-time match
   +fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps; saved present_fence_wait context
   +summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches
   +application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero

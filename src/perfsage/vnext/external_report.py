@@ -114,7 +114,8 @@ def _frame_summary(frame):
         return {key:cause[key] for key in ('root_cause_id','root_cause_scope','root_cause_scopes','root_cause_thread_ids',
             'original_root_cause_id','original_root_cause_ids','root_cause','evidence',
             'code_guidance','code_provenance','mechanism','rank','status','source',
-            'impact_duration_ns','impact_duration_ms','impact_ms','impact_kind','trace_markers') if key in cause}
+            'impact_duration_ns','impact_duration_ms','impact_ms','impact_kind','trace_markers',
+            'presentation_claim','display_as_conclusion') if key in cause}
     summary={key:frame[key] for key in ('frame_key','frame_count','baseline_match','conclusion_mode','app_name','test_scene_name','operation_ordinal','atom_scene_operation') if key in frame}
     if frame.get('difference_results'):
         summary['difference_results']=[compact(frame['difference_results'][0])]

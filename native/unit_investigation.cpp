@@ -2728,13 +2728,17 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
     ProgressItems progress(control.execution_progress,"scope_investigation","scopes",plan.scopes.size());
     for(std::size_t i=0;i<plan.scopes.size();++i) {
         ProgressItems::Item completed(progress,i+1);
-        check_cancel(control);const auto& scope=plan.scopes[i];
+        check_cancel(control);auto scope=plan.scopes[i];
         type_scope=&scope;type_stage="scope_entry";
         const auto current_id=value_text(member(scope.observation,"observation_id").null()?
             member(scope.observation,"id"):member(scope.observation,"observation_id"));
         if(!only_observation.empty()&&current_id!=only_observation)continue;
         if(scope.source_index>=sources.entries.size())throw std::invalid_argument("scope source index is out of range");
-        const auto& source=sources.acquire(scope.source_index);auto measured=evidence.scopes[i];
+        const auto& source=sources.acquire(scope.source_index);
+        for(const char* key:{"content_path_validation","content_paths","content_submission_summaries"})
+            if(source.store&&!member(scope.observation,key).null())rebind_content_references(scope.observation[key],
+                *source.store,value_text(source.descriptor.at("source_id")),control);
+        auto measured=evidence.scopes[i];
         if(const auto cached=completed_frames.find(current_id);requested_profile.empty()&&!difference_witness&&cached!=completed_frames.end()) {
             const auto& saved=*cached->second;
             if(!value_bool(saved.at("frame_result_complete"))||
