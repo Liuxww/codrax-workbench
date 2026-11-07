@@ -583,7 +583,7 @@ void Builder::event(Event& e){
         for(int n=0;n<maximum;++n){const auto b=body.find('|',a);if(b==std::string::npos)break;parts.push_back(body.substr(a,b-a));a=b+1;}
         parts.push_back(body.substr(a));std::int64_t pid=0;
         if((body.rfind("B|",0)==0||body.rfind("S|",0)==0||body.rfind("F|",0)==0)&&
-           parts.size()>1&&parse_integer(parts[1],pid)&&pid>0&&tid) {
+           parts.size()>2&&!parts[2].empty()&&parse_integer(parts[1],pid)&&pid>0&&tid) {
             auto& candidates=process_candidates[tid];
             // Only unique versus ambiguous is consumed at finish; two distinct
             // candidates are sufficient, and explicit header identities still
@@ -594,14 +594,25 @@ void Builder::event(Event& e){
             {"timestamp_ns",t},{"emitter_tid",tid},{"body",e.body},{"source_line",l},{"source_ref_kind","decoded_event_index"}});
         const char action=body.empty()?'\0':body[0];
         if(action=='B'){
-            if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty())throw std::runtime_error("invalid marker begin");
+            if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0)throw std::runtime_error("invalid marker begin");
             auto& stack=stacks[tid];if(stack.size()>=128){issue(l,"marker_nesting_budget_reset");stack.clear();}
+            // Ignore the unnamed call, not its nesting: its E must never
+            // close a named ancestor. No Function or capture-loss is emitted.
+            const auto ignored=std::numeric_limits<std::size_t>::max();
+            if(parts[2].empty()) {
+                stack.push_back(ignored);
+                store.metadata["ignored_empty_marker_count"]=store.metadata.at("ignored_empty_marker_count").integer()+1;
+                return;
+            }
             Function node;node.start=t;node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];
-            node.parent=stack.empty()?-1:std::int64_t(stack.back());
+            const auto parent=std::find_if(stack.rbegin(),stack.rend(),[&](auto index){return index!=ignored;});
+            node.parent=parent==stack.rend()?-1:std::int64_t(*parent);
             spans[tid].push_back(std::move(node));stack.push_back(spans[tid].size()-1);
         }else if(action=='E'&&(body=="E"||body.rfind("E|",0)==0)){
             auto& stack=stacks[tid];if(stack.empty()){issue(l,"unmatched_marker_end");return;}
-            const auto index=stack.back();auto& node=spans[tid][index];stack.pop_back();
+            const auto index=stack.back();stack.pop_back();
+            if(index==std::numeric_limits<std::size_t>::max())return;
+            auto& node=spans[tid][index];
             if(t<node.start)throw std::runtime_error("marker_clock_regression");
             node.end=t;node.end_line=l;node.closed=true;
             if(!retains(node.start,node.end))spans[tid].resize(index);

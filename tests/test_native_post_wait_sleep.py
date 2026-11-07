@@ -27,7 +27,7 @@ def analyze_wait(tmp_path, wakeup, worker_calls, *, final=False, source_count=1)
     sources = [source]
     for number in range(1, source_count):
         copy = tmp_path / f'wait-{number}.ftrace'
-        copy.write_bytes(path.read_bytes() + f'\n# source {number}\n'.encode())
+        copy.write_bytes(path.read_bytes() + b'\n# tracer: nop\n')
         sources.append(_source(f'wait-{number}', copy, platform='all',
                                sha256=hashlib.sha256(copy.read_bytes()).hexdigest()))
     manifest = dict(run_id='wait', config=config, sources=sources, metrics=[], local_scopes=[], comparison_context={})

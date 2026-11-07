@@ -49,7 +49,13 @@ def test_native_startup_retains_leaf_work_and_recorded_ancestry(tmp_path,parent_
 def branch(tmp_path,name):
     manifest=json.loads((FIXTURES/'manifest.json').read_text(encoding='utf-8'))
     row=next(item for item in manifest['records'] if item['name']==name)
-    path=FIXTURES/row['path']
+    path=tmp_path/row['path']
+    fixture=(FIXTURES/row['path']).read_bytes()
+    header,separator,events=fixture.partition(b'\n')
+    # Keep the frozen fixture's provenance and event line numbers.
+    if header.startswith(b'# PerfSage branch fixture derived from ') and separator:
+        fixture=b'# tracer: nop\n'+events
+    path.write_bytes(fixture)
     source=_source(name,path,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     config=_config();config['analysis_policy'].update(manifest['analysis_policy'])
     config['analysis_policy']['aosp_low_priority_threshold']=100

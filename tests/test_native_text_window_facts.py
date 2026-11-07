@@ -21,6 +21,48 @@ class Header(ctypes.Structure):
         ('semantic_flags',ctypes.c_uint32)]
 
 
+@pytest.mark.parametrize('entry,terminator', [
+    ('perfsage_lex_ftrace', b'\n'),
+    ('perfsage_lex_ftrace_headers', b''),
+    ('perfsage_lex_ftrace_headers', b'\r\n'),
+])
+def test_hash_prefixed_thread_is_an_event(entry, terminator):
+    library = ctypes.CDLL(os.environ['PERFSAGE_NATIVE_LIBRARY'])
+    lex = getattr(library, entry)
+    lex.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Header),
+                    ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    event = (b'  #worker-22 (11) [004] .... 1.000000: sched_switch: '
+             b'prev_comm=app prev_pid=11 prev_state=S ==> next_comm=#worker next_pid=22')
+    for line, expected in [(event, (1, 1)), (b'# tracer: nop', (0, 0)),
+                           (b'#          |||| /     delay', (0, 0)),
+                           (b'#worker malformed', (1, 0))]:
+        data = line + terminator
+        row, count = Header(), ctypes.c_size_t()
+        assert lex(data, len(data), ctypes.byref(row), 1, 4096, ctypes.byref(count)) == 0
+        assert (count.value, row.valid) == expected
+        if row.valid:
+            assert (row.tid, row.cpu) == (22, 4)
+            assert data[row.name_start:row.name_start + row.name_length] == b'#worker'
+
+
+def test_ftrace_export_treats_hash_prefixed_thread_as_timed_event(tmp_path):
+    library = ctypes.CDLL(os.environ['PERFSAGE_NATIVE_LIBRARY'])
+    export = library.perfsage_ftrace_export_text
+    export.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t,
+                       *([ctypes.c_uint64] * 4), ctypes.c_void_p, ctypes.c_void_p]
+    source, output = tmp_path / 'source.ftrace', tmp_path / 'window.ftrace'
+    header = b'# tracer: nop\n'
+    event = b'#worker-22 (11) [004] .... 1.000000: sched_wakeup: pid=11\n'
+    outside = event.replace(b'1.000000', b'2.000000')
+    source.write_bytes(header + event + outside + b'#worker malformed\n')
+    window = (ctypes.c_int64 * 2)(1_000_000_000, 2_000_000_000)
+    stats = (ctypes.c_uint64 * 6)()
+    assert export(str(source).encode(), str(output).encode(), window, 1,
+                  4096, 10, 4096, 4096, None, stats) == 0
+    assert output.read_bytes() == header + event
+    assert (stats[1], stats[2], stats[3]) == (1, 1, 1)
+
+
 @pytest.mark.parametrize('payload',[
     b'sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=R ==> next_comm=idle next_pid=0 next_prio=120',
     b'sched_switch: prev_pid=100 prev_state=bad next_pid=0',
@@ -83,6 +125,19 @@ def semantic(value):
                 and not (k=='source_ids' and isinstance(v,list) and all(isinstance(x,int) for x in v))}
     if isinstance(value,list):return [semantic(v) for v in value]
     return value
+
+
+def test_text_recovery_rejects_identity_before_hash_prefix_fix(tmp_path):
+    native_request = request(tmp_path, False, False)
+    for key in ('output_profile', 'final_frame_results', 'frame_cards_only'):
+        native_request.pop(key)
+    cold = native_unit.execute(native_request)
+    asset = cold['continuation']['assets'][0]
+    assert asset['identity']['parser'].pop('text_header_grammar') == 'event-before-metadata/1'
+    native_request['input_assets'] = [asset]
+    rejected = native_unit.execute(native_request)['analysis']
+    assert rejected['sources'][0]['status'] == 'failed'
+    assert 'identity does not match' in rejected['sources'][0]['error']
 
 
 @pytest.mark.parametrize('paired',[False,True])

@@ -332,16 +332,20 @@ Value source_identity(const Value& descriptor) {
     }
     return identity;
 }
+bool text_trace(const std::string& format,const std::string& path);
+
 Value parser_identity(const Value& descriptor,const Value& policy,const Value& input) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",7},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",8},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
     const auto format=descriptor.at("format").text();
     const auto prepared_format=input.at("format").text();
     const auto suffix=extension(descriptor.at("path").text());
+    if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,""))
+        identity["text_header_grammar"]="event-before-metadata/1";
     if(format=="trace_streamer_db"||format=="openharmony_sys_export"||
        prepared_format=="trace_streamer_db"||prepared_format=="openharmony_sys_export"||
        suffix==".db"||suffix==".sqlite") {
@@ -775,8 +779,6 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         const bool atrace_preamble=event_count==0&&
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
         if(line_size&&!atrace_preamble) {
-            if(raw_line.front()=='#'||raw_line.rfind("CPU:",0)==0||raw_line.rfind("CPU ",0)==0)
-                perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             NativeTraceLine row{};std::size_t required=0;
             const auto rc=(header_only?perfsage_lex_ftrace_headers:perfsage_lex_ftrace)(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
                 &row,1,std::size_t(max_line),&required);
@@ -784,7 +786,9 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
                 throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
             }
-            if(required>0) {
+            if(!required) {
+                perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
+            } else {
                 if(required!=1)throw std::runtime_error("native text lexer returned an unexpected row count");
                 if(!row.valid) {
                     perfsage::facts::note_trace_loss(builder.store,"malformed_trace_line",1,std::int64_t(physical_line));
