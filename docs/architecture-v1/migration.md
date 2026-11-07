@@ -4354,3 +4354,14 @@ Python/JS 只投影保存事实与原始引用；不按线程名、名称相似�
 原生文件、构建注册、配对DLL及报告投影，并更新运行清单；历史已完成结果不覆盖。
 回退按同一备份恢复上述整组文件和运行清单，再通过 G:/codrax_test/start-service.py
 启动。不得只回退Python或只换DLL，也不新增默认静默回退或新的服务进程机制。
+
+## 2026-11-08 逐帧完整前置证据交接
+
+采用perfsage-preanalysis/2完整finding封装，替代有界摘要和仅result的owned输出。
+Python两条入口与C++ owned materialize同步；导出小Trace及取消、准入和计划身份不变。
+codrax-integration/14-complete-frame-preanalysis及兼容执行器codrax-frame/8隔离旧交接缓存。
+须发布配对原生库和Python运行包；旧owned前置输出显式拒绝，不自动重写历史任务。
+回退恢复上一套运行包和原生库，不把schema2请求交给仅支持旧摘要协议的运行包。
+验证完整深层/长文本/列表、实际整帧及参与线程原生记录、owned与字典入口一致性、
+JSON/日志附件实际子进程读取、字段单位与证据边界，以及取消和旧生产者拒绝。
+本轮不恢复全量Trace实验；此次单独推送源代码，服务部署另行执行。实际验证记录保存在G盘。

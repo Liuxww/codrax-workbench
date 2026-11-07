@@ -123,7 +123,7 @@ def test_streamed_reduce_cancellation_still_rejects_before_execution(tmp_path):
         native_unit.reduce_streamed(data,workspace=tmp_path,cancelled=lambda:True)
 
 
-def owned_request(tmp_path):
+def owned_request(tmp_path, codrax=None):
     from test_native_unit_sources_production import TRACE
     from test_native_tool_boundary import FRAME_PREFIX
     from perfsage.vnext.configuration import load_configuration
@@ -132,6 +132,7 @@ def owned_request(tmp_path):
     trace.write_text(FRAME_PREFIX+TRACE.replace('sched_switch:','unused_event:'),encoding='utf8')
     config=load_configuration();config['jank_detection']['mode']='frame_duration'
     config['trace_streamer']={'enabled':False};config['llm']={'enabled':False};config['codrax']['enabled']=True
+    if codrax:config['codrax'].update(codrax)
     source=dict(source_id='s',path=str(trace),format='text_ftrace',
                 sha256=hashlib.sha256(trace.read_bytes()).hexdigest(),side='target',status='observed')
     manifest=dict(run_id='test',config=config,sources=[source],metrics=[],local_scopes=[])
@@ -165,17 +166,17 @@ def test_owned_tool_plan_apply_and_checkpoint_match_existing_transport(tmp_path)
 def test_owned_production_tools_replay_reuses_successful_reply(tmp_path,monkeypatch):
     from perfsage.vnext import codrax_runner
     from perfsage.vnext.native_execution import _execute_jobs
-    request,original=owned_request(tmp_path);calls=[]
+    request,original=owned_request(tmp_path,codrax=dict(executables=[dict(id='fake',path='unused')],timeout_seconds=1));calls=[]
     def tool(*args,**kwargs):
         calls.append(args[2]);return dict(result=dict(status='unknown',conclusions=[]))
     monkeypatch.setattr(codrax_runner,'_execute',tool)
     config=request['manifest']['config']
-    config['codrax'].update(executables=[dict(id='fake',path='unused')],timeout_seconds=1)
     job={'request':request,'batch':{'sources':request['manifest']['sources']}}
     first=_execute_jobs(tmp_path,[job],config,2,nullcontext,lambda:False,resume=False,checkpoint_stream=True)
     replay=_execute_jobs(tmp_path,[job],config,2,nullcontext,lambda:False,resume=True,checkpoint_stream=True)
     assert first==replay and len(calls)==1
-    assert without_probe_timings(calls[0]['preanalysis'])==without_probe_timings(original['analysis']['findings'][0]['result'])
+    assert calls[0]['preanalysis']['schema']=='perfsage-preanalysis/2'
+    assert without_probe_timings(calls[0]['preanalysis']['finding'])==without_probe_timings(original['analysis']['findings'][0])
 
 
 def test_owned_writer_failure_never_replaces_checkpoint(tmp_path):

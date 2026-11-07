@@ -8050,3 +8050,26 @@ frame_preview 普通状态按时长降序、同长度按原顺序选择；保留
 沿用普通180条上下文及既有上限预算，有限预算优先保留长区间。省略片段通过
 omitted_state_ranges/count/ns 显式传递，Python 只换算相对时间，JS 绘制省略占位
 并明确区分 Unknown。状态事实、覆盖率、根因决策和分析范围不随绘图抽样改变。
+
+## 2026-11-08 逐帧 codrax agent 完整前置证据交接
+
+前置交接采用 perfsage-preanalysis/2：finding 为完整的已有单帧记录，不裁剪列表、
+字符串、字段、嵌套或总长度，也不把缺失/null改成0。frame_analysis、participants、
+frame_components[].finding、函数、依赖树、候选与审计及原记录预算/截断标志一并保留。
+完整交接不补齐采集缺失或原生阶段既有取证限制，不等于完整原始Trace。
+
+Python兼容入口和字典工具入口共用同一封装。C++ owned materialize仅导出已准入帧的
+完整记录及相同schema，不物化整批结果；Python只校验该schema和帧身份。旧版仅result
+的owned生产者显式拒绝，要求配对重建，不静默降级。完整前置记录不参与准入、排序、
+计划身份或原生apply比较；既有原生预算、取消、恢复和根因规则保持不变。
+
+实际request.json与提示词均含共用input_guide，解释源/目标侧、微秒定位与精确纳秒、
+半开区间、主线程/参与线程范围、Sleep去重、Unknown/coverage、候选状态和引用身份。
+累计CPU供给量与分量不等于墙钟收益，frame准入门槛与explanation_budget分别解释。
+明确关联的RenderThread尾部仍属本帧分析；附件外原生事实不能冒充附件复核证据。
+
+按完整请求大小选择既有CLI日志附件，12KiB只是传输切换门槛，不是证据截断预算。
+长原因留在JSON，附件提示词引用其路径；request-json执行器同样得到完整内容和字段说明。
+附件Trace仍为主线程帧前后各200ms、绝对时钟、所有线程；导出失败不启动agent。
+Windows超长命令显式报错并保留完整请求。读日志需按字段路径分页，不把查询片段当全量。
+交接职责仍为Python编排/C++ owned输出，不新增根因规则或跨语言ABI。

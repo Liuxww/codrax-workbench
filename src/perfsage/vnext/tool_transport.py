@@ -60,13 +60,23 @@ def context(outcome,*,applying=False,preparing=False):
 
 
 def restore_preanalysis(outcome,planned):
+    from .codrax_context import SCHEMA,analysis_context
+    if isinstance(outcome,native_unit.NativeOwnedOutcome):
+        # Validate the admitted records without materializing the whole batch.
+        for item in planned['plan']['codrax']:
+            evidence=item['request'].get('preanalysis') or {}
+            if (not isinstance(evidence,dict) or evidence.get('schema')!=SCHEMA or
+                    not isinstance(evidence.get('finding'),dict) or
+                    evidence['finding'].get('observation_id')!=item['id']):
+                raise native_unit.NativeUnitRejected('native tool preanalysis requires complete frame findings; rebuild the paired native library')
+        return planned
     findings={}
     for finding in outcome['analysis'].get('findings',[]):
         findings.setdefault(finding.get('observation_id'),finding)
     for item in planned['plan']['codrax']:
         if item['id'] not in findings:
             raise native_unit.NativeUnitRejected('native tool plan references an unknown finding')
-        item['request']['preanalysis']=findings[item['id']].get('result')
+        item['request']['preanalysis']=analysis_context(findings[item['id']])
     return planned
 
 

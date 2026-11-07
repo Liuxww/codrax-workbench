@@ -39,10 +39,10 @@ def _native(action,outcome,cancelled,**fields):
                 action='apply_updates' if action=='apply' else action,
                 outcome=context(outcome,applying=action=='apply',preparing=action=='prepare'),**fields),cancelled=cancelled)
             if action=='apply':result=apply_updates(outcome,result)
-            elif action in ('plan','materialize'):
-                if action=='materialize':result={'plan':result}
-                result=restore_preanalysis(outcome,result)
-                if action=='materialize':result=result['plan']
+        if action in ('plan','materialize'):
+            if action=='materialize':result={'plan':result}
+            result=restore_preanalysis(outcome,result)
+            if action=='materialize':result=result['plan']
         status='completed';return result
     finally:
         LOG.warning('stage=tool_native status=%s unit=%s action=%s elapsed_s=%.6f',
