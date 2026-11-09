@@ -104,7 +104,7 @@ def main(argv=None):
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
-                    'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
+                    'unit_lifecycle_facts.cpp','lock_owner_resolution.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
                     'unit_optimization_knowledge.cpp','unit_optimization_advisor.cpp',
                     'unit_optimization_evidence.cpp','unit_source_verification.cpp','unit_buffer_solution.cpp','unit_resource_solution.cpp',
                     'unit_list_solution.cpp','unit_io_solution.cpp','unit_image_solution.cpp','unit_oh_frame_diagnosis.cpp',

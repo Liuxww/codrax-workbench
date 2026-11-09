@@ -2,6 +2,8 @@
 #include "unit_reduction_inputs.h"
 #include "aosp_markers.h"
 #include "analysis_dependencies.h"
+#include "analysis_core.h"
+#include "cpu_frequency_domains.h"
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
 #include "frequency_conclusion_impact.h"
@@ -183,6 +185,59 @@ std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& co
   const auto calls=exclusive_frame_work(functions,runs,control,true);
   for(const auto& row:rows(calls))measured[measurement_key(row)]=integer(row,"running_ns");
   return measured;
+}
+// Common numeric thread analysis over a bounded lifecycle fact receipt.
+V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control) {
+  A functions;O states;A running;
+  static const char* labels[]={"running","runnable","sleep","d","io"};
+  for(const auto* label:labels) {
+    std::vector<Span> spans;
+    for(const auto& row:rows(f(f(raw,"state_intervals_ns"),label)))if(rows(row).size()==2) {
+      const I a=std::max(start,rows(row)[0].integer()),b=std::min(end,rows(row)[1].integer());if(a<b)spans.emplace_back(a,b);
+    }
+    states[label]=duration(spans);
+  }
+  for(auto row:rows(f(raw,"functions"))) {
+    const I a=std::max(start,integer(row,"start_ns")),b=std::min(end,integer(row,"end_ns"));if(a>=b)continue;
+    row["start_ns"]=a;row["end_ns"]=b;O intervals,amounts;
+    for(const auto* label:labels) {A clipped;I amount=0;
+      for(const auto& span:rows(f(f(row,"state_intervals_ns"),label)))if(rows(span).size()==2) {
+        const I x=std::max(a,rows(span)[0].integer()),y=std::min(b,rows(span)[1].integer());if(x<y){clipped.emplace_back(A{x,y});amount+=y-x;}
+      }
+      intervals[label]=std::move(clipped);amounts[label]=amount;
+    }
+    row["state_intervals_ns"]=std::move(intervals);row["states_ns"]=std::move(amounts);functions.push_back(std::move(row));
+  }
+  std::vector<I> bounds,cpus;
+  for(const auto& row:rows(f(f(raw,"resource_context"),"target_running_intervals"))) {
+    const I a=std::max(start,integer(row,"start_ns")),b=std::min(end,integer(row,"end_ns"));if(a>=b)continue;
+    bounds.insert(bounds.end(),{a,b});cpus.push_back(integer(row,"cpu",-1));running.emplace_back(O{{"start_ns",a},{"end_ns",b}});
+  }
+  const I requested=integer(raw,"requested_ns",end-start);
+  const auto measured=exclusive_frame_work(functions,running,control);const auto& loads=rows(measured);
+  std::vector<I> groups,ranks,output(std::max<std::size_t>(1,loads.size()*6)),order(std::max<std::size_t>(1,loads.size()),-1);
+  std::map<std::string,I> names;for(const auto& row:loads)names.emplace(text(row,"name"),0);
+  I rank=0;for(auto& name:names)name.second=rank++;
+  for(const auto& row:loads){groups.insert(groups.end(),{integer(row,"calls"),integer(row,"running_ns"),integer(row,"wall_ns"),integer(row,"inclusive_running_ns"),integer(row,"inclusive_wall_ns"),integer(row,"leaf_calls")});ranks.push_back(names.at(text(row,"name")));}
+  std::vector<double> deltas(loads.size()*2);std::array<I,8> selected{},numeric{};std::array<double,2> ratios{};
+  PerfsageFunctionScope function{3,nullptr,0,nullptr,0,ranks.data(),deltas.data(),loads.size(),0,end-start,double(minimum)/1e6,0,nullptr,nullptr,groups.data()};
+  PerfsageFunctionResult function_result{output.data(),order.data(),selected.data()};
+  std::vector<I> freq_bounds,freq_cpus;std::vector<double> freq_values;
+  perfsage::analysis::normalized_frequency_columns(f(f(raw,"resource_context"),"frequency_supply"),freq_bounds,freq_cpus,freq_values);
+  PerfsageRunningScope scope{1,&function,bounds.data(),cpus.data(),cpus.size(),freq_bounds.data(),freq_cpus.data(),freq_values.data(),freq_values.size(),freq_values.empty()?0.:1.,nullptr,0,nullptr,0,requested,states["running"].integer(),0,0,0,0};
+  PerfsageRunningResult result{&function_result,numeric.data(),ratios.data()};
+  if(perfsage_analyze_running_scope(&scope,&result))throw std::runtime_error("native lifecycle thread analysis rejected measured facts");
+  const auto witness=perfsage::select_running_witness(scope,result,minimum,nullptr);
+  V conclusion=O{{"status",witness.supported?"supported":"insufficient"},{"mechanism",witness.mechanism==0?"function_load":witness.mechanism==1?"cpu_supply":"unknown_cpu_execution"},
+    {"impact_duration_ns",witness.impact},{"impact_kind",witness.mechanism==1?"estimated":"measured"}};
+  if(witness.supported&&witness.mechanism==0&&selected[0]>=0) {
+    const auto index=order.at(std::size_t(selected[0]));conclusion["function"]=f(loads.at(std::size_t(index)),"name");
+    conclusion["function_detail"]=loads.at(std::size_t(index));
+  }
+  I known=0;for(const auto& entry:states)known+=entry.second.integer();
+  return O{{"thread_id",f(raw,"thread_id")},{"start_ns",start},{"end_ns",end},{"states_ns",std::move(states)},
+    {"requested_ns",requested},{"unknown_ns",requested-known},{"running_conclusion",conclusion},{"frequency_coverage",ratios[0]},
+    {"compute_supply_ratio",ratios[1]},{"compute_saved_ns",numeric[4]},{"work_functions",measured}};
 }
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
@@ -1473,60 +1528,148 @@ V classify_lock(V cause) {
   return cause;
 }
 std::string lock_title(const std::string &kind, const std::string &key) {
-  if (kind != "art_runtime_lock")
+  if (kind != "art_runtime_lock") {
+    std::smatch location;
+    if(std::regex_search(key,location,std::regex(R"(\(([^():]+)\.java:[^)]*\))")))
+      return location[1].str()+"锁竞争";
     return "Java Monitor锁竞争";
+  }
   return "ART " +
          std::regex_replace(key, std::regex(R"(\s+lock$)", std::regex::icase),
                             "") +
          "锁竞争";
 }
-A split_lock(const V &value) {
-  auto cause = classify_lock(value);
-  auto id = text(cause, "root_cause_id"), kind = text(cause, "lock_kind");
-  if (id != "android_monitor_wait" && id != "lock_contention")
-    return A{cause};
-  if (id == "lock_contention" && kind != "java_monitor" &&
-      kind != "art_runtime_lock" && kind != "mixed_java_locks")
-    return A{cause};
-  std::vector<std::pair<std::pair<std::string, std::string>, A>> groups;
-  for (const auto &event : lock_events(rows(f(cause, "trace_markers")))) {
-    const auto key = std::make_pair(event.kind, event.key);
-    auto found =
-        std::find_if(groups.begin(), groups.end(),
-                     [&](const auto &group) { return group.first == key; });
-    if (found == groups.end()) {
-      groups.push_back({key, {}});
-      found = groups.end() - 1;
+struct LockMeasurement {
+  std::string kind,key;I tid=0;A markers;std::vector<Span> waits,walls;
+};
+std::vector<LockMeasurement> measured_locks(const V& context,const ControlView& control) {
+  const I minimum=integer(f(facts(context),"scenario_evidence"),"lock_analysis_min_duration_ns");
+  A functions;
+  for(const auto& row:rows(f(facts(context),"functions")))
+    if(flag(f(row,"marker_complete"),true)&&!perfsage::non_stack_marker(text(row,"name"),flag(f(row,"is_async"))))
+      functions.push_back(row);
+  std::map<std::tuple<I,I,I,std::string>,const V*> by_call;
+  for(const auto& row:functions)by_call.emplace(std::make_tuple(integer(row,"thread_id",integer(context,"thread_id")),integer(row,"start_ns"),integer(row,"end_ns"),text(row,"name")),&row);
+  std::map<std::tuple<std::string,std::string,I>,std::size_t> positions;std::vector<LockMeasurement> out;
+  for(const auto& event:lock_events(functions)) {
+    operation_analysis::check_cancelled(control);
+    const auto& e=event.event;const I tid=integer(e,"thread_id",integer(context,"thread_id"));
+    const auto found=by_call.find({tid,integer(e,"start_ns"),integer(e,"end_ns"),text(e,"marker")});
+    if(found==by_call.end())continue;const auto& row=*found->second;
+    const I a=std::max(integer(context,"start_ns"),integer(row,"start_ns")),b=std::min(integer(context,"end_ns"),integer(row,"end_ns"));
+    if(a>=b)continue;
+    std::vector<Span> waits;
+    for(const char* state:{"sleep","d","io"})for(const auto& span:rows(f(f(row,"state_intervals_ns"),state)))
+      if(rows(span).size()==2){const I x=std::max(a,rows(span)[0].integer()),y=std::min(b,rows(span)[1].integer());if(x<y)waits.emplace_back(x,y);}
+    waits=unite(std::move(waits));if(duration(waits)<minimum)continue;
+    const auto key=std::make_tuple(event.kind,event.key,tid);auto inserted=positions.emplace(key,out.size());
+    if(inserted.second)out.push_back({event.kind,event.key,tid,{},{},{}});
+    auto& group=out[inserted.first->second];group.walls.emplace_back(a,b);
+    group.markers.emplace_back(O{{"name",f(row,"name")},{"thread_id",tid},{"start_ns",a},{"end_ns",b},
+      {"source_call_id",f(row,"id")},{"source_lines",f(row,"source_lines")}});
+    auto source_id=text(context,"source_id");if(source_id.empty())source_id=text(f(f(context,"scope_identity"),"observation"),"source_id");
+    if(!source_id.empty()&&!f(row,"id").null()) {
+      group.markers.back()["source_id"]=source_id;
+      group.markers.back()["source_function_ref"]=O{{"schema","native-work-function-ref/1"},{"source_id",source_id},
+        {"thread_id",tid},{"field","native_frame_work_facts.functions"},{"id",f(row,"id")},
+        {"parent_id",f(row,"parent_id")},{"source_lines",f(row,"source_lines")},{"start_ns",f(row,"start_ns")},{"end_ns",f(row,"end_ns")}};
     }
-    for (const auto &marker : rows(f(cause, "trace_markers")))
-      if (text(marker, "name") == text(event.event, "marker") &&
-          f(marker, "start_ns").json() == f(event.event, "start_ns").json() &&
-          f(marker, "end_ns").json() == f(event.event, "end_ns").json()) {
-        found->second.push_back(marker);
-        break;
-      }
-  }
-  if (groups.empty() || (groups.size() == 1 && id == "lock_contention"))
-    return A{cause};
-  A out;
-  for (const auto &group : groups) {
-    auto row = cause;
-    const auto identity =
-        "(" + repr(group.first.first) + ", " + repr(group.first.second) + ")";
-    row["root_cause_id"] = "java_lock_" + sha256_bytes(identity).substr(0, 12);
-    row["root_cause"] = lock_title(group.first.first, group.first.second);
-    row["lock_kind"] = group.first.first;
-    row["lock_group"] = A{group.first.first, group.first.second};
-    row["trace_markers"] = group.second;
-    if (groups.size() > 1)
-      row["impact_duration_ms"] = V();
-    row["evidence"] = "锁等待：" + group.first.second + "；观测到 " +
-                      std::to_string(group.second.size()) +
-                      " 个等待片段，位置及持锁线程见关键证据";
-    out.push_back(classify_lock(std::move(row)));
+    group.waits.insert(group.waits.end(),waits.begin(),waits.end());
   }
   return out;
 }
+std::string hypothesis_title(const V&);
+std::string wait_evidence(const V&);
+A split_lock(const V& value,const V& context,const std::vector<LockMeasurement>& measured,const ControlView& control) {
+  auto cause=classify_lock(value);const auto id=text(cause,"root_cause_id"),kind=text(cause,"lock_kind");
+  if(kind!="java_monitor"&&kind!="art_runtime_lock"&&kind!="mixed_java_locks")return A{cause};
+  std::set<std::pair<std::string,std::string>> wanted;
+  const auto& group=rows(f(cause,"lock_group"));
+  if(group.size()==2)wanted.emplace(group[0].text(),group[1].text());
+  else for(const auto& event:lock_events(rows(f(cause,"trace_markers"))))wanted.emplace(event.kind,event.key);
+  A out;
+  for(const auto& group:measured) {
+    operation_analysis::check_cancelled(control);
+    if(!wanted.count({group.kind,group.key}))continue;
+    I source_tid=integer(cause,"thread_id",integer(context,"thread_id"));
+    const auto& marks=rows(f(cause,"trace_markers"));if(f(cause,"thread_id").null()&&!marks.empty())source_tid=integer(marks.front(),"thread_id",source_tid);
+    if(group.tid!=source_tid)continue;
+    auto row=cause;auto spans=unite(group.waits);const I impact=duration(spans);
+    row["root_cause_id"]="java_lock_"+sha256_bytes("("+repr(group.kind)+", "+repr(group.key)+")").substr(0,12);
+    row["root_cause"]=lock_title(group.kind,group.key);row["lock_kind"]=group.kind;row["lock_group"]=A{group.kind,group.key};
+    row["thread_id"]=group.tid;row["impact_duration_ns"]=impact;row["impact_duration_ms"]=double(impact)/1e6;
+    row["impact_kind"]="measured";row["impact_is_additive"]=false;row["measurement_basis"]="observed_blocking_union";
+    row["scheduler_state"]="sleep";row["lock_wait_event_count"]=I(group.markers.size());
+    row["wait_intervals_ns"]=span_rows(spans);row["lock_wall_duration_ns"]=duration(group.walls);
+    row["investigation_detail"]=O{{"intervals",span_rows(spans)},{"wall_duration_ns",duration(group.walls)},{"measurement_basis","observed_blocking_union"}};
+    A event_refs;for(const auto& marker:group.markers)
+      event_refs.emplace_back(O{{"source_call_id",f(marker,"source_call_id")},{"thread_id",group.tid},
+        {"start_ns",f(marker,"start_ns")},{"end_ns",f(marker,"end_ns")}});
+    row["lock_event_refs"]=std::move(event_refs);
+    A markers=group.markers;if(markers.size()>16)markers.resize(16);row["trace_markers"]=std::move(markers);row["markers_truncated"]=group.markers.size()>16;
+    const auto& receipts=f(f(facts(context),"scenario_evidence"),"lock_dependency_results");
+    const bool selected_owners=std::holds_alternative<A>(receipts.data);
+    std::set<I> visible_owners;
+    for(const auto& receipt:rows(receipts))
+      if(f(receipt,"lock_group").json()==V(A{group.kind,group.key}).json()&&text(receipt,"analysis_status")!="filtered")
+        visible_owners.insert(integer(receipt,"thread_id"));
+    A owners;
+    for(const auto& observation:rows(f(f(facts(context),"scenario_evidence"),"lock_owner_observations")))
+      if(f(observation,"lock_group").json()==V(A{group.kind,group.key}).json()&&integer(observation,"thread_id",-1)>0&&
+         (!selected_owners||visible_owners.count(integer(observation,"thread_id")))) {
+        O identity;
+        for(const char* field:{"thread_id","thread_name","waiting_thread_id","owner_tid_raw","owner_source",
+                              "wake_source_line","marker","start_ns","end_ns","intervals","ownership_boundary",
+                              "activity_status","activity_reason"})
+          if(!f(observation,field).null())identity[field]=f(observation,field);
+        owners.emplace_back(std::move(identity));
+      }
+    A chain;I filtered_owners=0;
+    row["evidence"]="锁等待："+group.key+"；实测阻塞并集 "+fixed(double(impact)/1e6)+" ms；"+std::to_string(group.markers.size())+" 个片段；点位墙钟 "+fixed(double(duration(group.walls))/1e6)+" ms（不作为阻塞影响）";
+    for(const auto& receipt:rows(receipts)) {
+      if(f(receipt,"lock_group").json()!=V(A{group.kind,group.key}).json())continue;
+      const I worker=integer(receipt,"thread_id");auto result=f(receipt,"result");
+      if(text(receipt,"analysis_status")=="filtered") {
+        ++filtered_owners;
+        owners.erase(std::remove_if(owners.begin(),owners.end(),[&](const V& owner){return integer(owner,"thread_id")==worker;}),owners.end());
+        continue;
+      }
+      const auto& root=f(result,"primary_conclusion");const bool analyzed=text(receipt,"analysis_status")=="analyzed";
+      auto source=std::string("unresolved");
+      for(auto& owner:owners)if(integer(owner,"thread_id")==worker) {
+        source=text(owner,"owner_source");owner["activity_status"]=analyzed?"observed":"not_checked";
+        if(analyzed&&text(result,"thread_name").empty()&&!text(owner,"thread_name").empty())result["thread_name"]=f(owner,"thread_name");
+        owner["activity_reason"]=analyzed?"shared_sleep_investigation":text(receipt,"reason");
+      }
+      if(analyzed) {
+        chain.emplace_back(O{{"thread_id",worker},{"thread_name",f(result,"thread_name")},{"root_cause",root},
+          {"root_status",text(root,"status")},{"relation","lock_wait_dependency"},{"owner_source",source},
+          {"intervals",f(receipt,"intervals")},{"result",result}});
+        row["evidence"]=text(row,"evidence")+"；关联线程 "+text(result,"thread_name")+"（TID "+std::to_string(worker)+
+          "，"+(source=="contention_payload"?"锁点位记录":source=="ns_span_derivation"?"容器ID映射":"等待结束处唤醒推导")+
+          "）："+(text(root,"status")=="supported"?hypothesis_title(root)+"；"+wait_evidence(root):"具体根因尚未确认，已观测状态保留");
+        for(const auto& hypothesis:rows(f(result,"hypotheses")))
+          if(text(hypothesis,"status")=="supported"&&text(hypothesis,"mechanism")!=text(root,"mechanism"))
+            row["evidence"]=text(row,"evidence")+"；该线程同时存在："+hypothesis_title(hypothesis)+"；"+wait_evidence(hypothesis);
+      } else row["evidence"]=text(row,"evidence")+"；关联线程 TID "+std::to_string(worker)+" 尚未执行深入分析："+text(receipt,"reason");
+    }
+    row["lock_owners"]=std::move(owners);std::get<O>(row.data).erase("owner_analysis");
+    row["blocking_chain"]=std::move(chain);row["lock_dependency_analysis"]=true;
+    row["blocking_status"]=rows(f(row,"blocking_chain")).empty()?"blocker_unresolved":"dependency_observed";
+    if(filtered_owners>0&&rows(f(row,"lock_owners")).empty()&&rows(f(row,"blocking_chain")).empty()) {
+      row["blocking_status"]="owner_contribution_filtered";
+      row["evidence"]=text(row,"evidence")+"；关联线程贡献均不足该锁等待的10%，未执行深入分析；实测锁等待保留";
+    }
+    out.push_back(classify_lock(std::move(row)));
+  }
+  if(!out.empty())return out;
+  // Without complete measurement facts keep the original evidence unquantified;
+  // never copy a parent total into a child group or infer waits from wall time.
+  cause["impact_duration_ns"]=V();cause["impact_duration_ms"]=V();cause["status"]="insufficient";
+  cause["impact_admission"]="lock_wait_measurement_unavailable";
+  return A{cause};
+}
+
 I wait_impact(const V &value) {
   const auto &sleep = f(value, "sleep_detail");
   if (!sleep.null()) {
@@ -1699,8 +1842,6 @@ A repeated_locks(const V &finding, I minimum) {
   }
   A out;
   for (const auto &group : groups) {
-    if (group.marks.size() < 2)
-      continue;
     const auto spans = unite(group.spans);
     const I impact = duration(spans);
     if (impact < minimum)
@@ -1721,7 +1862,7 @@ A repeated_locks(const V &finding, I minimum) {
           {"root_cause", lock_title(group.kind, group.key)},
           {"lock_kind", group.kind},
           {"lock_group", A{group.kind, group.key}},
-          {"evidence", "反复进入 Sleep；" + names + "，锁等待事件 " +
+          {"evidence", std::string(group.marks.size()>1?"反复进入 Sleep；":"进入 Sleep；") + names + "，锁等待事件 " +
                            std::to_string(group.marks.size()) +
                            " 次，实际 Sleep 区间并集 " +
                            fixed(double(impact) / 1e6) + " ms"},
@@ -1730,7 +1871,7 @@ A repeated_locks(const V &finding, I minimum) {
           {"lock_wait_event_count", I(group.marks.size())},
           {"markers_truncated", group.marks.size() > 16},
           {"wait_intervals_ns", span_rows(spans)},
-          {"investigation_trigger", "frequent_wait_transition"},
+          {"investigation_trigger", group.marks.size()>1?"frequent_wait_transition":"observed_lock_wait"},
           {"scheduler_state", "sleep"}}));
   }
   return out;
@@ -2129,7 +2270,7 @@ A prioritize(const A &input) {
 }
 V merge_details(V first, const V &extra) {
   for (const auto *key : {"trace_markers", "baseline_trace_markers",
-                          "semantic_tracks", "evidence_refs"}) {
+                          "semantic_tracks", "evidence_refs", "lock_event_refs"}) {
     A values = rows(f(first, key));
     for (const auto &value : rows(f(extra, key)))
       append_unique(values, value);
@@ -2207,12 +2348,13 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                                const Value &context,
                                const ControlView &control) {
   operation_analysis::check_cancelled(control);
+  const auto lock_measurements=measured_locks(context,control);
   A input;
   for (const auto &value : rows(existing))
-    for (auto row : split_lock(value))
+    for (auto row : split_lock(value,context,lock_measurements,control))
       input.push_back(identify(std::move(row), context));
   for (const auto &value : prioritize(rows(causes)))
-    for (auto row : split_lock(value))
+    for (auto row : split_lock(value,context,lock_measurements,control))
       input.push_back(identify(std::move(row), context));
   if (input.empty())
     return A{};
@@ -2255,7 +2397,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
         qualifier[key] = value;
     };
     for (const auto *key :
-         {"thread_id", "request_id", "transaction", "file", "owner_tid"})
+         {"thread_id", "request_id", "transaction", "file", "owner_tid", "lock_group"})
       if (!f(cause, key).null())
         qualify(key, f(cause, key));
     for (const auto *family : {"network_detail", "gc_detail", "wait_detail",
@@ -2302,7 +2444,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                   text(cause, "source") == "deterministic_public_mechanism" ||
                   text(cause, "source") == "trace_interval_work";
     for (const auto *key : {"network_detail", "gc_detail", "wait_detail",
-                            "state_hypothesis", "explanation_of_primary"})
+                            "state_hypothesis", "explanation_of_primary", "lock_group"})
       if (truth(f(cause, key)))
         coarse = false;
     // Frequency sources belong to a particular thread and Running interval.
@@ -3309,6 +3451,12 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           detail[entry.first] = entry.second;
     }
     detail["intervals"] = spans[row[6]];
+    for(const char* field:{"sent_ns","received_ns","start_ns","end_ns","reply_received_ns","source_positions","service_boundary","lifecycle_contract","ownership_boundary"})
+      if(!f(record,field).null())detail[field]=f(record,field);
+    A worker_analysis;
+    if(stage>=10)for(const auto& worker:rows(f(record,"worker_results")))
+      worker_analysis.push_back(worker_summary(worker,integer(worker,"start_ns"),integer(worker,"end_ns"),threshold(finding,policy),control));
+    if(!worker_analysis.empty())detail["worker_analysis"]=std::move(worker_analysis);
     if (family == "lock") {
       O dependency;
       for (const auto *field : {"marker", "wake_evidence", "owner_incarnation",
@@ -3325,8 +3473,10 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           {"supplementary", true},
           {"evidence",
            title + "；影响时长 " + fixed(double(row[4]) / 1e6) + " ms"},
-          {"impact_duration_ms", double(row[4]) / 1e6},
-          {"thread_id", tid},
+          {"impact_duration_ms", double(row[4]) / 1e6},{"impact_duration_ns",row[4]},
+          {"scheduler_state",stage>=10?names.at(std::size_t(stage-10)):"sleep"},
+          {"waiting_thread_id",tid},{"thread_id",stage>=10?f(record,"worker_tid"):V(tid)},
+          {"investigation_parent",O{{"family",family},{"id",f(record,"id")},{"worker_tid",f(record,"worker_tid")}}},
           {"start_ns", start},
           {"end_ns", end},
           {"source_url",
@@ -3383,6 +3533,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
 }
 
 void blocking_evidence(V& cause,const V& finding) {
+  if(truth(f(cause,"lock_dependency_analysis")))return;
   const auto state=text(cause,"scheduler_state"),id=text(cause,"root_cause_id");
   if(state!="sleep"&&state!="d"&&state!="io"&&id!="bufferqueue_wait"&&id!="lock_contention")return;
   const auto& marks=rows(f(cause,"trace_markers"));
@@ -3705,6 +3856,80 @@ void merge_gc_wait_workers(V& causes,const V& finding,const ControlView& control
   causes=std::move(retained);
 }
 } // namespace
+void project_lock_conclusions(Value& finding,const ControlView& control) {
+  const auto& causes=rows(f(finding,"native_frame_explanations"));
+  A verdicts=rows(f(finding,"hypotheses"));
+  for(const auto& cause:causes) {
+    const auto& branch=f(cause,"state_hypothesis");
+    if(text(cause,"root_cause_id")!="lock_contention"||text(branch,"mechanism")!="lock_contention"||
+        text(branch,"status")!="supported")continue;
+    const auto& wait=f(branch,"wait_detail");const auto& call=f(wait,"source_call");
+    if(!flag(f(call,"marker_complete")))continue;
+    std::string id;
+    for(const auto& existing:verdicts)
+      if(text(existing,"mechanism")=="lock_contention"&&f(f(existing,"wait_detail"),"source_call").json()==call.json()&&
+          intervals(f(f(existing,"wait_detail"),"intervals"))==intervals(f(wait,"intervals"))) {id=text(existing,"id");break;}
+    if(id.empty())id=text(finding,"observation_id")+":lock-state:"+std::to_string(integer(call,"source_call_id",-1))+":"+
+        sha256_bytes(f(wait,"intervals").json()).substr(0,12);
+    auto saved=branch;saved["id"]=id;saved["thread_id"]=f(call,"thread_id");verdicts.push_back(std::move(saved));
+  }
+  A decisions;std::set<std::string> seen;
+  for(const auto& verdict:verdicts) {
+    operation_analysis::check_cancelled(control);
+    const auto id=text(verdict,"id");
+    if(text(verdict,"mechanism")!="lock_contention"||text(verdict,"status")!="supported"||id.empty()||!seen.insert(id).second)continue;
+    const auto& wait=f(verdict,"wait_detail");const auto& call=f(wait,"source_call");
+    if(!flag(f(call,"marker_complete")))continue;
+    const I source_call=integer(call,"source_call_id",-1),tid=integer(call,"thread_id",-1);
+    if(source_call<0||tid<=0||tid!=integer(verdict,"thread_id",tid))continue;
+    const auto wanted=intervals(f(wait,"intervals"));if(wanted.empty())continue;
+    A targets;std::vector<Span> covered;
+    for(std::size_t index=0;index<causes.size();++index) {
+      const auto& cause=causes[index];
+      if(text(cause,"impact_admission")!="admitted"||integer(cause,"thread_id",-1)!=tid||rows(f(cause,"lock_group")).size()!=2)continue;
+      bool linked=false;
+      for(const auto& event:rows(f(cause,"lock_event_refs")))
+        if(integer(event,"source_call_id",-2)==source_call&&integer(event,"thread_id",-2)==tid)linked=true;
+      if(!linked)continue;
+      const auto shared=intersect(wanted,intervals(f(cause,"wait_intervals_ns")));
+      if(shared.empty())continue;
+      targets.emplace_back(I(index));covered.insert(covered.end(),shared.begin(),shared.end());
+    }
+    if(targets.empty())continue;
+    // Legacy state wrappers have no decision ID. Bind them here using the
+    // same source call and exact selected wait, never renderer-side guessing.
+    for(auto& cause:finding["native_frame_explanations"].items()) {
+      if(text(cause,"root_cause_id")!="lock_contention")continue;
+      const auto& branch=f(cause,"state_hypothesis");
+      const auto& detail=f(cause,"wait_detail").null()?f(branch,"wait_detail"):f(cause,"wait_detail");
+      const auto& witness=f(detail,"source_call");
+      if(integer(witness,"source_call_id",-2)==source_call&&integer(witness,"thread_id",-2)==tid&&
+          intervals(f(detail,"intervals"))==wanted)cause["native_decision_id"]=id;
+    }
+    covered=unite(std::move(covered));std::vector<Span> residual;
+    for(const auto& span:wanted) {
+      I left=span.first;for(const auto& cut:covered) {
+        if(cut.second<=left||cut.first>=span.second)continue;
+        if(left<cut.first)residual.emplace_back(left,std::min(cut.first,span.second));
+        left=std::max(left,cut.second);if(left>=span.second)break;
+      }
+      if(left<span.second)residual.emplace_back(left,span.second);
+    }
+    V remainder;
+    if(!residual.empty()) {
+      remainder=verdict;remainder["id"]=id+":uncovered";const I amount=duration(residual);
+      remainder["impact_duration_ns"]=amount;remainder["candidate_impact_ns"]=amount;
+      remainder["wait_detail"]["intervals"]=span_rows(residual);
+      remainder["wait_detail"]["impact_duration_ns"]=amount;remainder["wait_detail"]["impact_ns"]=amount;
+      remainder["status"]=amount>=scoped_impact_threshold(finding)?"supported":"insufficient";
+      remainder["impact_admission"]=amount>=scoped_impact_threshold(finding)?"frame_work_threshold":"below_threshold";
+    }
+    decisions.emplace_back(O{{"decision_id",id},{"target_indices",std::move(targets)},
+      {"covered_intervals",span_rows(covered)},{"residual_intervals",span_rows(residual)},
+      {"residual_verdict",std::move(remainder)},{"source_call",call}});
+  }
+  if(!decisions.empty())finding["lock_conclusion_projection"]=O{{"schema","native-lock-conclusion-projection/1"},{"decisions",std::move(decisions)}};
+}
 void project_blocking_evidence(Value& causes,Value& finding,const ControlView& control) {
   for(auto& cause:causes.items()) {
     operation_analysis::check_cancelled(control);

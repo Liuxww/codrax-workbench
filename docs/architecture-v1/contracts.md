@@ -8245,3 +8245,100 @@ scheduler_coverage_complete=false不能否决已知状态事实；未知部分�
 关系集合。锁详情不得再次按持锁者、已标注根因或唤醒路径缩小该集合，固定RenderThread
 和其他原生选定依赖轨道必须保留；也不得追加原生集合外的关系。没有该契约的旧图继续
 沿用原锁详情聚焦行为。仅修复报告投影，不改变取证、根因、计量、C ABI或缓存身份。
+
+## 2026-11-08 锁组计量与生命周期工作线程回执
+
+锁组按 kind/key/等待线程区分；完整闭合点位与已观测 Sleep/D/IO 的半开区间交集
+先求并集计量，再截断展示点位。impact_duration_ns/ms 为同一实测值，墙钟仅作上下文，
+不继承父结论影响，不与父结论或其他锁组相加。分组身份参与原生及兼容投影的去重，
+不同锁组不能被同一机制的粗粒度合并吞掉；无计量回执时保留未量化状态。
+
+持锁点位的 owner ID 先核对同进程及生命周期，不能猜测 ART/容器 ID 与 Linux TID
+映射。源级查询按 owner 合并有界范围，复用原线程状态、函数与频率索引；同一工作
+线程计一个查询槽，同范围复用不可变回执，继续遵守取消及查询预算。观察记录不是
+所有权连续区间或新增因果边。owner_analysis 汇总同组同线程的不重叠观测，复用
+常规独占 Running 与供给决策；未知状态不补作 Running，也不屏蔽已知事实。
+
+2026-11-08 后续锁依赖修订：owner 识别依次使用点位直接身份、源内唯一的容器/宿主
+映射、实际阻塞片段结束处的唤醒边。容器 PID 与宿主 TGID 不同不得按同号直解；
+owner 字段不充当发射者自报 tid，歧义映射不猜测。缺少完整生命周期记录本身不否决
+已有线程事实，但已知身份冲突、跨生命周期和环路不允许生成错误关联。
+两种输入在现有扫描中保存紧凑身份对；窗口外仅补身份事实，不扩张分析责任区间。
+新增事实使用 trace-facts/23-lock-owner-namespace，旧事实缓存不能冒充新能力。
+
+锁分组与实测等待不变；查到的线程按同锁组的实际阻塞区间并集进入现有原生深入分析
+入口，复用同一 ScopeQueryPort、DependencySource、frame kernel 与结果投影。
+锁的结论选择与下钻分离：锁结论保留，下钻继续遵守祖先、深度、节点及取消预算。
+ScopeDescriptor.dependency_ancestry 为原生内部已定位锁线程的入口上下文，不是外部
+授权；锁分析沿用父范围剩余节点额度，不为各 owner 重置额度。
+lock_dependency_results 保存组、线程、精确区间与共用分析回执；未执行和未确认分开。
+结果挂到原锁详情，不另造锁线程 Running 决策，不与锁等待时长相加。
+来源为 wakeup_edge 时只能称关联阻塞线程；点位最后 owner 也不代表全程持有该锁。
+报告仅更新现有详情内容及错误兜底文字，不新增区块、字号或 CSS；原始首因保持。
+
+同步 IPC 的服务端影响只统计已有请求接收至回复发送与调用方实际等待的交集。
+服务线程结论归属 blocking_dependency，等待线程另存 waiting_thread_id；单向请求
+不得产生同步等待根因。worker_analysis 保留五状态、实际函数与供给回执；不能把
+服务线程 Running 改称纯业务执行或整个 IPC 墙钟。现有根因顺序与共用准入门槛保持。
+
+最终原生 preview_selection 纳入已准入依赖线程及函数轨道。状态高亮使用源、TID、
+state_index 事件身份和保存的贡献区间；IPC 请求箭头使用原生命周期端点及证据引用，
+kind=ipc，不能伪称唤醒。Python/JS 只消费这些可选 JSON 回执，不重新判定根因、
+持锁身份或线程选择；固定 RenderThread 仍保留。导出 C ABI 不变，原生实现摘要
+区分新旧结果，旧结果缺字段时不在报告阶段补跑分析。
+
+2026-11-08 锁结论统一：EvidencePacket 的 Java 等待回执保留 source_call（源内
+source_call_id、waiting TID、半开区间和闭合事实）；锁组 lock_event_refs 在展示点位
+截断之前建立。源身份由所属 finding 约束，不能按名称、同号TID、相等时长或重叠区间
+猜测同一事件。原生 project_lock_conclusions 在共用影响准入之后生成
+native-lock-conclusion-projection/1：decision_id、已准入具体锁结论的 target_indices、
+covered/residual_intervals 及 residual_verdict。索引仅指当前 finding 的最终
+native_frame_explanations，不是跨文件持久化身份；原始 primary/hypotheses 决策不变。
+泛化锁等待完全覆盖时只展示具体锁组，局部覆盖仅投影未覆盖且达标的残余；残余证据
+仍在回执中保留。不同事件、线程、锁组分别保留，不把下游工作与等待时长叠加。
+Python 只消费已保存回执、保留最早展示位置并透传标题，旧结果无回执时不推断合并。
+锁标题使用实际锁名或点位业务位置，拼接现有 Sleep 线程深入分析的 supported 结论；
+标题只选同锁组所有关联线程中 impact_duration_ns 最大的 supported 根因；相等时
+沿用原有顺序，缺失影响量不冒充零。其余根因完整保留在详情，不改变分析准入、
+占比或主导状态规则。次数和影响时长只在详情。
+root_cause_display 为共用原生标题契约，报告 DOM、CSS、字体和布局不变。
+
+2026-11-08 锁等待与唤醒链共用 thresholds.sleep_wakeup_min_duration_us，默认250µs。
+原生查询预算将该值传入 EvidencePacket 和 LifecycleFactsSource；不新增锁等待配置。
+小于阈值的实测阻塞片段不查持锁线程、不做深入分析、不生成对应依赖箭头；
+等于阈值的保留。锁点位按作用域内实际 Sleep/D/IO 等待交集判断，不按点位墙钟时长；
+补充锁组在聚合前排除过小点位，避免多个微小等待累加后重新进入分析。
+原始调度状态及帧边界事实不删除，报告样式不变。文本与SYS共用原生规则。
+
+2026-11-08 预览证据补齐：refresh_lifecycle_worker_preview 从已准入结论及其合并详情
+读取 native-work-function-ref/1，按 source/TID/Store调用ID解析原始函数，优先保留
+引用的调用，再使用既有80调用容量补上下文；不按名称或邻近时间猜测调用。
+锁 owner_analysis.deep_result 中已支持的Sleep下游参与者沿用实际贡献区间，
+原始唤醒路径复用 conclusion_preview_graph，不重新调查或扩大根因决策预算。
+同线程区间求并集，保留固定主线程和RenderThread；更新原生preview_selection，
+Python/JS仍只投影原生保存事实。根因名称、顺序、计量及报告模板不变。
+
+2026-11-09 锁线程深挖按用户最终选择增加10%贡献过滤：同一锁组内，各线程实际
+等待贡献区间先求并集；不足该锁总实测等待并集10%的不进入深挖，等于阈值保留。
+250µs基础阈值继续独立生效。共享深挖预算按线程贡献降序使用，相同贡献保持既有
+顺序；不同锁组分别计算分母。锁组原有整帧准入、总等待计量和点位证据不变。
+过滤发生在查询及预算扣减之前，lock_dependency_results 保留 filtered 回执，含
+contribution_ns、lock_wait_ns、minimum_contribution_ns；报告不把它当成预算不足
+或未确认原因，不输出被过滤线程的深挖条目及派生轨道。文本/SYS共用原生规则。
+全部线程被过滤时 blocking_status=owner_contribution_filtered，明确保留实测锁等待，
+不得误写为身份缺失、预算不足或根因未确认。
+
+2026-11-09 详情过滤补齐：当原生 lock_dependency_results 已给出该组筛选结果，
+lock_owners 只投影其中未被 filtered 的线程；没有进入深挖候选的微小点位线程不能
+借详情重新出现。原始观察事实、锁等待总量和点位引用保留；达标但预算不足的回执
+仍按既有 not_checked 解释。缺该筛选回执的旧结果维持既有兼容行为。
+已有 owner_analysis 及原生调查说明的线程，Python名称格式化不再重复追加状态说明。
+线程深挖条目、说明文字和实际HTML均验证使用同一筛选集合，报告模板与样式不变。
+
+2026-11-09 删除锁活动区块后端载荷：split_lock 不再构造 owner_analysis、
+running_conclusion/deep_result 活动镜像或 lock_owners[].states_ns/analysis。
+根因仍使用10%/250µs规则下既有共用Sleep调查；标题选择与预览下游路径直接消费
+唯一的 blocking_chain[].result，不重复生成调查摘要。lock_owners只保存筛选后的
+身份、区间、来源与可用性信息，不复制worker_results。已有阻塞链、锁等待计量、
+原始点位证据及根因详情保留。旧保存数据的owner_analysis仅由标题兼容读取，不再生产。
+Python不再为原生lock_dependency_analysis生成活动说明。导出C ABI和事实缓存不变。

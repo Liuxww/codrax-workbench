@@ -8,6 +8,22 @@ from perfsage.vnext.window_report import _report_windows
 from perfsage.vnext.legacy_report_adapter import _project_frame_trace
 
 
+def test_saved_worker_state_reference_clips_highlight_without_matching_names():
+    raw=raw_context()
+    raw['tracks'].append(dict(kind='state',thread_id=20,thread_key='20',source_id='A',
+        events=[dict(id='worker-state',refkind='state_index',source_id='A',thread_id=20,
+            name='running',start_ns=100_000_000,end_ns=120_000_000,duration_ns=20_000_000,depth=0)]))
+    chart=preview_window(raw)
+    cause=dict(root_cause='IPC服务线程执行耗时',rank=2,trace_event_refs=[dict(
+        id='worker-state',source_id='A',thread_id=20,refkind='state_index',
+        start_ns=105_000_000,end_ns=111_000_000)])
+    marked=mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[cause])
+    assert marked['evidence_events']==[dict(id='worker-state',source_id='A',thread_id=20,
+        refkind='state_index',rank=2,label='IPC服务线程执行耗时',ranges=[dict(start_ms=5,end_ms=11)])]
+    foreign=dict(cause,trace_event_refs=[dict(cause['trace_event_refs'][0],source_id='B')])
+    assert not mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[foreign]).get('evidence_events')
+
+
 def raw_context(refkind='thread_function_index'):
     return dict(schema='native-frame-preview-facts/1',context_kind='requested_window_raw_facts',
         source_id='A',refkind=refkind,start_ns=100_000_000,end_ns=120_000_000,

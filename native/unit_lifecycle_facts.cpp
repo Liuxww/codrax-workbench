@@ -1,6 +1,10 @@
 #include "unit_lifecycle_facts.h"
 #include "priority_semantics.h"
 #include "public_lifecycle.h"
+#include "cpu_frequency_domains.h"
+#include "analysis_core.h"
+#include "interval_sets.h"
+#include "lock_owner_resolution.h"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -49,10 +53,14 @@ struct LifecycleFactsSource::Data {
     std::map<I,std::vector<facts::MetadataRow>> endpoint_pairs;
     std::map<I,std::vector<const Value*>> explicit_records;
     std::map<I,std::vector<I>> function_end_prefix;
-    I max_queries=8,max_depth=3;
+    std::map<I,std::vector<const facts::Function*>> lock_rows;
+    std::unique_ptr<perfsage::analysis::CpuFrequencyDomains> frequencies;
+    I max_queries=8,max_depth=3,minimum_lock_wait_ns=0;
     ~Data(){if(handle)perfsage_public_lifecycle_free(handle);}
 };
-LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value& policy,const ControlView& control,I direction):data_(std::make_unique<Data>()) {
+LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value& policy,const ControlView& control,I direction,I minimum_lock_wait_ns):data_(std::make_unique<Data>()) {
+    if(minimum_lock_wait_ns<0)throw std::invalid_argument("invalid minimum lock wait");
+    data_->minimum_lock_wait_ns=minimum_lock_wait_ns;
     if(direction<0)direction=perfsage::analysis::resolve_priority_semantics({},store.metadata.at("source_format").text(),{}).direction;
     if(direction>2)throw std::invalid_argument("invalid scheduler priority direction");
     data_->priority_direction=direction;
@@ -79,7 +87,7 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
             const bool complete=function.closed&&!function.asynchronous&&incarnation>0&&
                 incarnation==epoch(store,owner,function.end-1);
             lock_functions.push_back({function.start,function.end,thread.first,owner,incarnation,I(complete),name.c_str()});
-            data_->lock_inputs.push_back(&function);participants.insert(thread.first);
+            data_->lock_inputs.push_back(&function);data_->lock_rows[thread.first].push_back(&function);participants.insert(thread.first);
         }
         if(name.rfind("FFRT",0)&&name.rfind("H:FFRT",0)&&name.rfind("FFWK|",0)&&name.rfind("H:FFWK|",0)&&
                 name.rfind("FFBK",0)&&name.rfind("H:FFBK",0)&&name.rfind("P ",0)&&name.rfind("H:P ",0)&&
@@ -184,6 +192,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         throw std::runtime_error("malformed native lock lifecycle columns");
     for(std::size_t i=0;i<lock_size;i+=8) {
         const auto* row=lock_values+i;
+        if(row[4]-row[3]<data_->minimum_lock_wait_ns)continue;
         if(row[5]<0||std::size_t(row[5])>=data_->lock_inputs.size()||row[6]<0||std::size_t(row[6])>=data_->lock_wakes.size())
             throw std::runtime_error("invalid native lock lifecycle source identity");
         const auto& marker=*data_->lock_inputs[std::size_t(row[5])];const auto& wake=*data_->lock_wakes[std::size_t(row[6])];
@@ -284,23 +293,82 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
     if(records.items().size()>256) {
         records.items().resize(256);audit.push(Object{{"reason","scenario_record_budget"},{"limit",256}});
     }
+    // Owner samples authorize scoped activity observation, independently of a
+    // verified release/wakeup edge. They never prove interval-long ownership.
+    Value owner_observations=Value::array();
+    const auto lock_thread=data_->lock_rows.find(tid);
+    if(lock_thread!=data_->lock_rows.end()) {
+        std::vector<const facts::Function*> selected;std::vector<const char*> names;std::vector<std::size_t> lengths;
+        for(const auto* fn:lock_thread->second) {
+            if(!fn->closed||fn->asynchronous)continue;
+            bool overlaps=false;for(const auto& range:spans)overlaps|=fn->start<range.end_ns&&fn->end>range.start_ns;
+            if(overlaps){selected.push_back(fn);names.push_back(fn->name.data());lengths.push_back(fn->name.size());}
+        }
+        std::vector<I> decoded(selected.size()*14);
+        if(perfsage_lock_markers(names.data(),lengths.data(),selected.size(),decoded.data()))throw std::runtime_error("invalid scoped lock-owner markers");
+        for(std::size_t i=0;i<selected.size();++i) {
+            poll(control);if(!decoded[i*14])continue;const auto& fn=*selected[i];const auto* decoded_row=decoded.data()+i*14;
+            const I raw_owner=decoded_row[1];
+            const auto owner_name=decoded_row[7]>0?std::string_view(fn.name).substr(std::size_t(decoded_row[6]),std::size_t(decoded_row[7])):std::string_view{};
+            const auto part=[&](std::size_t slot){return decoded_row[slot+1]>0?fn.name.substr(std::size_t(decoded_row[slot]),std::size_t(decoded_row[slot+1])):std::string();};
+            const std::string kind=decoded_row[0]==1?"art_runtime_lock":"java_monitor";
+            const auto key=decoded_row[0]==1?part(2):!part(10).empty()?part(10):!part(12).empty()?part(12):"Monitor";
+            for(const auto& range:spans) {
+                const I a=std::max(fn.start,range.start_ns),b=std::min(fn.end,range.end_ns);if(a>=b)continue;
+                const auto& waiter=store.state_rows(tid);
+                auto state=std::lower_bound(waiter.begin(),waiter.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
+                for(;state!=waiter.end()&&state->start<b;++state)if(state->kind>=3&&state->kind<=5) {
+                    const I x=std::max(a,state->start),y=std::min(b,state->end);if(x>=y||y-x<data_->minimum_lock_wait_ns)continue;
+                    const auto resolution=perfsage::analysis::resolve_lock_owner(store,tid,fn.pid,raw_owner,owner_name,x,y);
+                    const I owner=resolution.thread_id;
+                    Value observation=Object{{"thread_id",owner>0?Value(owner):Value()},{"owner_tid_raw",raw_owner>0?Value(raw_owner):Value()},
+                        {"waiting_thread_id",tid},{"marker",fn.name},{"start_ns",a},{"end_ns",b},
+                        {"lock_group",Array{kind,key}},
+                        {"intervals",Array{Value(Object{{"start_ns",x},{"end_ns",y}})}},
+                        {"owner_source",resolution.source},{"wake_source_line",resolution.wake_line},
+                        {"activity_status","not_observed"},{"activity_reason",owner>0?"owner_query_budget":resolution.reason},
+                        {"states_ns",Object{}},{"ownership_boundary",resolution.source=="wakeup_edge"?Value():Value("sampled_owner_not_interval_long_ownership")}};
+                    if(const auto* name=owner>0?store.thread_name(owner):nullptr)observation["thread_name"]=*name;
+                    owner_observations.push(std::move(observation));
+                }
+            }
+        }
+    }
     auto unique=[](Value& values) {
         std::set<std::string> seen;Array kept;
         for(auto& value:values.items())if(seen.insert(value.json()).second)kept.push_back(std::move(value));
         values=std::move(kept);
     };
     unique(tasks);unique(pairs);unique(observations);unique(audit);
+    std::stable_partition(records.items().begin(),records.items().end(),[](const Value& record){
+        return std::holds_alternative<bool>(get(record,"observation_only").data)&&std::get<bool>(get(record,"observation_only").data);
+    });
+    std::set<I> queried_workers;
+    std::map<std::tuple<I,I,I>,Value> worker_cache;
     for(auto& record:records.items()) {
         poll(control);const auto family=get(record,"family").text();
         if(family!="task"&&family!="ipc"&&family!="lock")continue;
         const I worker=get(record,"worker_tid").integer(-1);if(worker<=0)continue;
         Value results=Value::array(),worker_states=Value::array();
+        // One bounded batch per record, including disjoint ranges, consumes
+        // one existing query slot; no slot per individual lock marker.
+        const bool seen_worker=queried_workers.count(worker);
+        const bool permitted=seen_worker||I(used)<data_->max_queries;
+        if(permitted&&!seen_worker){++used;queried_workers.insert(worker);}
+        else if(!permitted)audit.push(Object{{"id",get(record,"id")},{"reason","explanation_query_budget"},{"worker_tid",worker}});
         for(const auto& link:rows(get(get(record,"relationship"),"intervals"))) {
             const I a=std::max(get(link,"start_ns").integer(),get(record,"start_ns").integer()),
                 b=std::min(get(link,"end_ns").integer(),get(record,"end_ns").integer());
             if(a>=b)continue;
-            if(I(used)>=data_->max_queries){audit.push(Object{{"id",get(record,"id")},{"reason","explanation_query_budget"},{"worker_tid",worker}});break;}
-            ++used;std::array<I,5> totals{};
+            if(!permitted)break;
+            const auto cached_worker=worker_cache.find({worker,a,b});
+            if(cached_worker!=worker_cache.end()) {
+                results.push(cached_worker->second);
+                for(const char* state:{"running","runnable","sleep","d","io"})for(const auto& span:rows(get(get(cached_worker->second,"state_intervals_ns"),state)))
+                    worker_states.push(Object{{"state",state},{"start_ns",span.items()[0]},{"end_ns",span.items()[1]}});
+                continue;
+            }
+            std::array<I,5> totals{};
             const auto& source=store.state_rows(worker);
             auto state=std::lower_bound(source.begin(),source.end(),a,[](const auto& value,I time){return value.end<=time;});
             static const char* names[]={"running","runnable","sleep","d","io"};
@@ -347,18 +415,32 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
                     {"source_lines",Array{function.line,function.end_line}},{"state_intervals_ns",std::move(call_intervals)}});
             }
             const I first_epoch=epoch(store,worker,a),last_epoch=epoch(store,worker,b-1);
+            Value context=priority(store,worker,b,data_->priority_direction),runs=Value::array(),intervals=Value::object();
+            for(const auto* name:names)intervals[name]=Value::array();
+            auto first_state=std::lower_bound(source.begin(),source.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
+            for(auto row=first_state;row!=source.end()&&row->start<b;++row)if(row->kind>=1&&row->kind<=5)
+                intervals[names[row->kind-1]].push(Array{std::max(a,row->start),std::min(b,row->end)});
+            for(auto it=first_state;it!=source.end()&&it->start<b;++it) {
+                const auto& state=*it;if(state.kind!=1)continue;
+                runs.push(Object{{"thread_id",worker},{"start_ns",std::max(a,state.start)},{"end_ns",std::min(b,state.end)},{"cpu",state.cpu}});
+            }
+            context["target_running_intervals"]=std::move(runs);
+            if(!data_->frequencies)data_->frequencies=std::make_unique<perfsage::analysis::CpuFrequencyDomains>(store,control.cancelled);
+            context["frequency_supply"]=data_->frequencies->supply(worker,{{a,b}},control.cancelled);
             results.push(Object{{"thread_id",worker},{"start_ns",a},{"end_ns",b},{"states_ns",std::move(measured)},
                 {"start_time_us",double(a)/1000.0},{"end_time_us",double(b)/1000.0},
-                {"functions",std::move(functions)},
-                {"unknown_ns",b-a-known},{"resource_context",priority(store,worker,b,data_->priority_direction)},
+                {"functions",std::move(functions)},{"state_intervals_ns",std::move(intervals)},
+                {"unknown_ns",b-a-known},{"resource_context",std::move(context)},
                 {"thread_identity",Object{{"status",first_epoch>0&&last_epoch>0&&first_epoch!=last_epoch?
                     "multiple_incarnations":first_epoch>0&&first_epoch==last_epoch?"observed":"unavailable"}}}});
+            worker_cache.emplace(std::make_tuple(worker,a,b),results.items().back());
         }
         record["worker_results"]=std::move(results);record["worker_states"]=std::move(worker_states);
         record["waiting_context"]=priority(store,tid,previous_end,data_->priority_direction);
     }
     for(auto& record:records.items()) {
         const auto family=get(record,"family").text();if(family!="task"&&family!="ipc"&&family!="lock")continue;
+        if(std::holds_alternative<bool>(get(record,"observation_only").data)&&std::get<bool>(get(record,"observation_only").data))continue;
         const I worker=get(record,"worker_tid").integer(-1);if(worker<=0)continue;
         auto next_excluded=excluded;const auto& identity=get(record,"public_lifecycle_id");
         if(!identity.null())next_excluded.push_back(identity.integer());
@@ -371,7 +453,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             result["scenario_evidence"]=query_bounded(worker,worker_ranges,control,used,next_excluded,next_ancestry);
         }
     }
-    return Object{{"records",std::move(records)},{"task_lifecycles",std::move(tasks)},
+    return Object{{"lock_analysis_min_duration_ns",data_->minimum_lock_wait_ns},{"lock_owner_observations",std::move(owner_observations)},{"records",std::move(records)},{"task_lifecycles",std::move(tasks)},
         {"endpoint_pairs",std::move(pairs)},{"async_observations",std::move(observations)},
         {"async_endpoint_retention",data_->async_inputs.empty()?"unknown":"observed_endpoints_only"},
         {"queries",I(used)},{"max_queries",data_->max_queries},{"audit",std::move(audit)}};

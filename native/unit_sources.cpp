@@ -3,6 +3,7 @@
 #include "trace_source_metadata.h"
 #include "priority_semantics.h"
 #include "mapped_input.h"
+#include "lock_owner_resolution.h"
 #include "state_queries.h"
 #include "unit_clock.h"
 
@@ -803,6 +804,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                     const auto kind=raw_line.substr(std::size_t(row.kind_start),std::size_t(row.kind_length));
                     const bool marker=kind=="print"||kind=="trace_marker"||kind=="tracing_mark_write"||
                         kind=="tracing_mark_write_xacct"||kind=="xacct_tracing_mark_write";
+                    if(marker)perfsage::analysis::observe_lock_namespace(builder.store,row.tid,header_process_id(raw_line,row),
+                        raw_line.substr(std::size_t(row.body_start),std::size_t(row.body_length)));
                     const auto point_end=row.timestamp_ns==(std::numeric_limits<I>::max)()?row.timestamp_ns:row.timestamp_ns+1;
                     const bool in_window=!builder.selected_windows||builder.retains(row.timestamp_ns,point_end);
                     const bool catalogue_event=marker||kind=="sched_process_fork"||kind=="sched_process_exit"||
@@ -1911,7 +1914,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
     auto owner=build_system_store(mapped,descriptor,policy,max_bytes,max_events,max_line,control,true);
     auto& raw=perfsage::facts::mutable_view(owner.get());
     store.decode_statistics=raw.decode_statistics;
-    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","sys_sections"})
+    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","sys_sections","lock_namespace_processes","lock_namespace_threads"})
         if(!raw.metadata.at(key).null())store.metadata[key]=raw.metadata.at(key);
     // A clean/unknown raw supplement cannot erase loss reported by the export.
     if(!perfsage::facts::trace_integrity_complete(raw)) {

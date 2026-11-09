@@ -106,6 +106,7 @@ class FactIndex <<C++>> {
   +decode_lock_markers(names): OrderedLockFieldsAndUnverifiedReportedOwnerIds
   +register_lock_waits(markers, actor_lifetimes, states, wakes): SourceOwnedLockIndex
   +query_lock_waits(scope, excluded, limit): OwnerWakeCorroboratedWaitIntervals
+  +query owner activity: verified same-process lifetime; union bounded ranges per owner; immutable state/function/frequency receipts; sampled activity is not continuous ownership
   +observed_threads(columns): ThreadObservationBatch
   +capabilities(): CapabilitySet
 }
@@ -253,6 +254,7 @@ class DependencyInvestigator <<C++>> {
   +preview_display_findings(canonical): selected relations and bounded headers; keep recovery evidence internal
   +refresh_published_previews(SourceSet, findings, control): after published startup/sparse blocker conclusions, reuse recorded wake paths and bounded state tracks; release source owners before final serialization; preserve impacts and source identity
   +blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate
+  +lock selection never stops bounded blocker analysis; native owner seed ancestry and remaining budget preserved
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
@@ -322,7 +324,9 @@ class SupplementaryDecision <<C++>> {
 class EvidencePacket <<C++>> {
   +assemble_selected_scope(source, window): compact columns
   +bind(existing_frame_kernel): native evidence inputs
+  +Java lock eligibility: measured blocked time >= shared wakeup minimum; default 250us; no separate lock threshold
   +project(native_verdicts): conclusion evidence; no further queries
+  +Java lock wait_detail.source_call: exact source-local call ID, waiting TID, bounds and marker closure
   +wait impact projection: impact_duration_ns aliases measured impact_ns; missing is not zero
   +public_explanations(scope): measured stage roles; no independent causal admission
   +RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null
@@ -416,11 +420,19 @@ class NativeFrameSupplementary <<C++>> {
   +execution mechanisms: per-call exclusive_frame_work / ordinary exclusive kernel; inclusive Running is non-additive context; blocking uses observed state unions
   +HiTrace semantic names; closed markers remain eligible with partial scheduler coverage; shared scope floor, no top-two or family cap; causal identities retained
   +merge_frame_explanations(existing, causes, context): shared numeric merger
+  +lock groups: full observed Sleep/D/IO union before display cap; group identity prevents coarse merge; owner/IPC Running reuse common exclusive and supply verdicts
+  +Lock owner deep admission: union contribution >=10% of this lock wait union; >=250us base; descending contribution shares unchanged query budget; filtered receipt stays distinct from unconfirmed
+  +Lock detail membership consumes saved deep-admission receipts; unselected sampled owners do not reappear; native explanation and existing worker detail avoid duplicate prose
+  +Removed lock activity payload: no owner_analysis or per-marker state/analysis mirrors; title and preview reuse canonical blocking_chain.result; lock_owners retains narrow identity/range facts only
+  +saved worker preview: admitted dependency tracks + exact state refs; typed IPC request endpoint relation, never an inferred wake
+  +Published preview: resolve saved source/TID/call refs; retain cited calls before bounded context; include saved lock Sleep descendants and proven paths
   +project_blocking_evidence(merged causes, mutable finding): dependency frequency sources become dependency_supply_evidence on matching wait conclusions; saved thread intervals only, no independent root or new query
   +admit(shared scoped_impact_threshold): frame 5%, startup policy; retain unknown duration facts
 }
 class NativeExplanationProjection <<C++>> {
   +project_native_frame_explanations(result, manifest): saved report decisions
+  +project_lock_conclusions: source-call-linked admitted lock groups; covered/residual intervals and renderer-only alias indices
+  +lock title: lock group + greatest saved supported owner impact; all other Sleep verdicts stay in details; no root/budget policy change
   +AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary
   +IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded
   +Running family 7 texture_upload / CPU Running only; preserve graphics API family2 and generic marker6 non-causal; native matcher excludes parameter-only names
@@ -743,6 +755,11 @@ class FrameWorkAnalysis <<C++>> {
   +shared supply source decomposition; cumulative CPU work is not wall-clock benefit
   +persist frame-work-analysis/1 and candidate audit; shared exclusive Running coverage; retain work_observation with per-thread ranges; final root admission authorizes fallback; Python formats only
 }
+class NativeLockOwnerResolver <<C++>> {
+  +observe_lock_namespace(source, host tid/pid, marker): compact unique emitter identity pairs; owner fields never self-report
+  +resolve_lock_owner(waiter, payload owner, exact wait): direct -> namespace mapping -> closing wake; retain provenance and ambiguity
+  +seed existing Sleep deep analysis on exact grouped intervals; no duplicate root rules or new default budget
+}
 TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate
 SourceQueryGeneration *-- CpuFrequencyDomains : one immutable domain index; bounded common frequency evidence
 LocalKernelClient ..|> KernelClientPort : implements
@@ -850,4 +867,6 @@ FrameCardProjection ..> CompletedFrameResults : commit only final page records
 AnalysisWorkflow ..> FrameCardReport : publish saved cards directly
 FrameCardReport ..> CompletedReportSource : ordered final card stream
 KernelSession ..> FrameWorkAnalysis : 整帧统一决策
+NativeLockOwnerResolver ..> NativeFactStore : compact identity and exact closing wake
+DependencyInvestigator ..> NativeLockOwnerResolver : resolved owner scopes reuse common Sleep analysis
 @enduml

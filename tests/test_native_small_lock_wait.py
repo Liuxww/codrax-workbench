@@ -84,8 +84,7 @@ def test_lock_admission_and_unexecuted_wait_node(tmp_path, format, window, lock_
         assert child['primary_conclusion']['mechanism']=='cpu_scheduling_delay'
         assert frame['primary_conclusion']['mechanism']=='sleep_dependency'
     else:
-        assert child['status']=='not_checked'
-        assert child['reason']=='dependency_node_not_executed'
         assert child['states_ns']['runnable']==69_900_000
-        assert child['primary_conclusion']['status']=='insufficient'
+        assert child['primary_conclusion']['status']=='supported'
+        assert child['primary_conclusion']['mechanism']=='cpu_scheduling_delay'
         assert frame['primary_conclusion']['mechanism']=='lock_contention'

@@ -113,6 +113,7 @@ struct ScopeDescriptor {
     Value observation=Value::object(); // Preserve original observed-window bounds/ID.
     std::vector<FrameLink> frame_links;
     std::string purpose; // Existing observation/control/startup purpose.
+    std::vector<I> dependency_ancestry; // Native-only lock seed; shared Sleep cycle checks.
     // One immutable finalized decision per Fence window, borrowed by its scopes
     // and clones. The compact reference is cached once; never accepted as a
     // native owner from external JSON. Canonical window results keep full facts.

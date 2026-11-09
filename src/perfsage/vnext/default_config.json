@@ -58,7 +58,7 @@
     "low_priority_min_runnable_ratio": 0.5,
     "function_load_min_duration_ms": 1.0,
     "function_load_min_running_ratio": 0.1,
-    "sleep_wakeup_min_duration_us": 100
+    "sleep_wakeup_min_duration_us": 250
   },
   "analysis_policy": {},
   "startup_analysis": {

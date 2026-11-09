@@ -36,6 +36,32 @@ std::string python_repr(const V& value) {
 }
 std::string python_str(const V& value) {return std::holds_alternative<std::string>(value.data)?value.text():python_repr(value);}
 std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
+    if(depth>8)return "原因待确认";
+    if(display&&rows(field(hypothesis,"lock_group")).size()==2) {
+        auto title=str(hypothesis,"root_cause");
+        if(title.empty())title="Java Monitor锁竞争";
+        double largest=-1;std::string selected;
+        const auto consider=[&](const V& owner,const V& result) {
+            auto thread=canonical_thread(str(owner,"thread_name"));
+            if(thread.empty())thread="TID "+python_str(field(owner,"thread_id"));
+            if(thread.size()<6||thread.substr(thread.size()-6)!="线程")thread+="线程";
+                A verdicts{field(result,"primary_conclusion")};
+                for(const auto& other:rows(field(result,"hypotheses")))verdicts.push_back(other);
+                for(const auto& verdict:verdicts)if(str(verdict,"status")=="supported") {
+                    const auto impact=number(&field(verdict,"impact_duration_ns"));
+                    if(!impact||!std::isfinite(*impact)||*impact<0||*impact<=largest)continue;
+                    auto reason=label_at(verdict,depth+1,true);if(reason=="原因待确认")continue;
+                    if(reason.rfind(thread,0)!=0)reason=thread+reason;
+                    largest=*impact;selected=std::move(reason);
+                }
+        };
+        if(array(&field(hypothesis,"blocking_chain"))) {
+            for(const auto& owner:rows(field(hypothesis,"blocking_chain")))
+                if(str(owner,"relation")=="lock_wait_dependency")consider(owner,field(owner,"result"));
+        } else for(const auto& owner:rows(field(hypothesis,"owner_analysis")))
+            for(const auto& analysis:rows(field(owner,"analysis")))consider(owner,field(analysis,"deep_result"));
+        return selected.empty()?title:title+"，"+selected;
+    }
     const auto mechanism=str(hypothesis,"mechanism");
     if(depth>8)return "原因待确认";
     if(str(hypothesis,"source")=="codrax_agent") {

@@ -96,10 +96,9 @@ PERFSAGE_KERNEL int perfsage_analyze_scenarios(const PerfsageScenarioScope* inpu
         std::array<Spans,5> attributed;std::array<int64_t,5> totals{};
         for (size_t state=0;state<5;++state) {attributed[state]=intersect(bounds,states[i][state]);totals[state]=duration(attributed[state]);}
         const auto* priority=input->priorities+i*6;
-        const bool dominant=totals[1]>=*std::max_element(totals.begin(),totals.end());
         const bool lower=priority[0]&&priority[2]&&priority[4]&&
             (priority[5]==1?priority[3]>priority[1]:priority[5]==2?priority[3]<priority[1]:false);
-        for (auto state:{0,1,4,3}) emit(*result,index,10+state,input->start,input->end,attributed[state],input->minimum,dominant&&lower?1:0);
+        for (auto state:{0,1,4,3}) emit(*result,index,10+state,input->start,input->end,attributed[state],input->minimum,lower?1:0);
     }
     *output=result.release();return 0;
 } catch (...) {return 4;}

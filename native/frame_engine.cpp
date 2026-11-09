@@ -270,6 +270,13 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
         }
         const auto status=perfsage_sleep_investigation_plan(wait.data(),path.data(),path.size(),node.maximum,out.wait_plan);
         if (status) return status;
+        // Lock selection remains the published verdict. Its blocking thread
+        // still needs the same bounded Sleep analysis as any other waiter.
+        std::array<int64_t,2> traversal{{out.wait_plan[0],out.wait_plan[1]}};
+        if(out.wait_plan[0]==1&&wait[1]&&node.child>=0) {
+            auto dependency_wait=wait;dependency_wait[0]=0;
+            if(perfsage_sleep_investigation_plan(dependency_wait.data(),path.data(),path.size(),node.maximum,traversal.data()))return 2;
+        }
         if (node.running && node.running_output && node.running->observed_running>0) {
             auto functions=*node.running->functions;
             functions.duration=out.plans[5]; // forced Running plan's duration
@@ -295,7 +302,7 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
                     std::max<int64_t>(0,explanatory),static_cast<int64_t>(minimum),node.names[name],node.name_sizes[name],out.running_clue)) return 2;
             }
         }
-        if (out.wait_plan[0]!=2 || out.wait_plan[1] || node.child<0) break;
+        if (traversal[0]!=2 || traversal[1] || node.child<0) break;
         cursor=node.child;
     }
     for (auto it=chain.rbegin();it!=chain.rend();++it) postorder[(*postorder_count)++]=*it;

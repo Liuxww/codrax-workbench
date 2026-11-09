@@ -330,6 +330,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
     findings.transform([&](Value& finding){
         facts::gate_trace_finding(finding,f(f(finding,"query_coverage"),"trace_integrity"));
         finalize_frame_work_observation(finding);
+        project_lock_conclusions(finding,control);
         grouping::project_conclusion_display(finding);
         if(!optimization_advice){
             auto& fields=std::get<O>(finding.data);

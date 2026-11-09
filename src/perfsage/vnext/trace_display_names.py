@@ -95,20 +95,28 @@ def resolve_frame_trace_names(frames, findings, sources, name_cache=None,*,allow
                 for owner in cause.get('lock_owners') or []:
                     names.setdefault(str(owner['thread_id']),owner.get('thread_name') or display_thread_name(None,owner['thread_id']))
             for cause in (frame.get(side) or {}).get('analysis_results') or []:
+                detailed_owners={row.get('thread_id') for row in cause.get('owner_analysis') or []}
                 for event in cause.get('lock_events') or []:
                     if event.get('owner_tid') is not None:
                         tid=event['owner_tid']
                         event['owner_thread_name']=names.get(str(tid)) or display_thread_name(None,tid)
                 for owner in cause.get('lock_owners') or []:
                     tid=owner['thread_id']
+                    if tid is None:continue
                     owner['thread_name']=names.get(str(tid)) or display_thread_name(None,tid)
+                    if cause.get('lock_dependency_analysis') or tid in detailed_owners:continue
                     states=owner.get('states_ns') or {}
-                    detail='持锁线程 %s（TID %s）' % (owner['thread_name'],tid)
+                    role='关联阻塞线程' if owner.get('owner_source')=='wakeup_edge' else '持锁线程'
+                    detail='%s %s（TID %s）' % (role,owner['thread_name'],tid)
                     if owner.get('activity_status')=='observed':
                         detail+='，锁等待期间 Runnable %.3f ms、Running %.3f ms' % (
                             states.get('runnable',0)/1e6,states.get('running',0)/1e6)
                     else:
-                        detail+='，锁等待期间的调度证据未取得'
+                        reason={'owner_process_or_lifetime_unconfirmed':'持锁者进程或线程生命周期未确认，需要核对线程ID映射',
+                                'linux_owner_tid_unconfirmed':'未确认Linux线程ID',
+                                'owner_query_budget':'本轮持锁者查询预算已用完',
+                                'no_observed_blocking_interval':'该点位内没有已观测阻塞区间'}.get(owner.get('activity_reason'),'锁等待期间的调度证据未取得')
+                        detail+='，'+reason
                     if (not str(cause.get('root_cause_id') or '').startswith('scheduler_repeated_') and
                             detail not in (cause.get('evidence') or '')):
                         cause['evidence']=(cause.get('evidence') or '')+'；'+detail

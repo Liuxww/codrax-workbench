@@ -113,6 +113,7 @@ struct EvidencePacket {
     const std::uint32_t* cancelled=nullptr; // Borrowed for this synchronous native analysis only.
     std::string evidence_reference_prefix="trace-line:";
     std::vector<std::int64_t> java,segments,d_rows,d_ranks,io,diagnostics;
+    std::vector<facts::Value> java_source_calls;
     std::vector<std::int64_t> gc_functions,gc_states,gc_segments,gc_workers,running;
     std::vector<std::int64_t> network_functions,network_states;
     std::vector<std::int64_t> supplementary_functions,supplementary_states,supplementary_endpoints;
@@ -139,7 +140,7 @@ struct EvidencePacket {
         const std::vector<std::int64_t>& call_states,std::int64_t runnable_duration,
         const std::vector<std::pair<std::int64_t,std::int64_t>>& scopes={},bool exact_scopes=false,
         const std::uint32_t* cancelled=nullptr,const IoSourceIndex* io_index=nullptr,
-        std::int64_t scheduler_priority_direction=-1);
+        std::int64_t scheduler_priority_direction=-1,std::int64_t minimum_lock_wait_ns=0);
     EvidencePacket(const EvidencePacket&)=delete;
     EvidencePacket& operator=(const EvidencePacket&)=delete;
     facts::Value project(const PerfsageFrameOutput&) const;

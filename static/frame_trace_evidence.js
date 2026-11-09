@@ -206,7 +206,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   function rawRootRelation(w,relation){
     if(w.context_kind!=='requested_window_raw_facts')return true;
     return !!w.source_id&&String(relation.source_id||'')===String(w.source_id)&&
-      ['wakeup','lock_owner'].includes(relation.kind)&&
+      ['wakeup','lock_owner','ipc'].includes(relation.kind)&&
       (w.evidence_relations||[]).map(String).includes(String(relation.id));
   }
   function majorRelations(w,tracks){
@@ -290,7 +290,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         String(edge.source_thread),String(edge.target_thread)]);
       const owned=new Set((w.evidence_relation_marks||[]).map(relationKey));
       const relations=(w.relations||[]).filter(edge=>
-        !['wakeup','lock_owner'].includes(edge.kind)||owned.has(relationKey(edge)));
+        !['wakeup','lock_owner','ipc'].includes(edge.kind)||owned.has(relationKey(edge)));
       w={...w,relations,evidence_relations:relations.filter(edge=>owned.has(relationKey(edge))).map(edge=>edge.id)};
     }
     if(previewSelection(w))return selectedPreview(w);
@@ -316,7 +316,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const scoped=(w.phase_cause_regions||[]).some(region=>region.thread_name&&region.thread_name!=='主线程'&&region.thread_name===name);
       if(scoped||(track.events||[]).some(event=>marks.has(String(event.id))))keepThreads.add(String(track.thread_key));
     }
-    const relations=(w.relations||[]).filter(edge=>((edge.kind==='wakeup'||edge.kind==='lock_owner')&&
+    const relations=(w.relations||[]).filter(edge=>((edge.kind==='wakeup'||edge.kind==='lock_owner'||edge.kind==='ipc')&&
       explicit.has(String(edge.id)))||
       (edge.kind==='flow'&&context.has(String(edge.id||edge.evidence_id))));
     for(const edge of relations){
@@ -432,7 +432,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const relationNotes=new Map();
     for(const relation of displayedRelations){
       if(!byThread.has(relation.source_thread)||!byThread.has(relation.target_thread))continue;
-      const kind=relation.kind==='wakeup'?'唤醒':relation.kind==='lock_owner'?'锁持有关系':'事件关联';
+      const kind=relation.kind==='wakeup'?'唤醒':relation.kind==='lock_owner'?'锁持有关系':relation.kind==='ipc'?'IPC请求':'事件关联';
       const note=`${threadName(relation.source_thread)} → ${threadName(relation.target_thread)}：${kind}，${fmt(relation.source_ms+(w.axis_origin_ms||0))} → ${fmt(relation.target_ms+(w.axis_origin_ms||0))} ms`;
       for(const key of [relation.source_thread,relation.target_thread]){
         if(!relationNotes.has(key))relationNotes.set(key,new Set());

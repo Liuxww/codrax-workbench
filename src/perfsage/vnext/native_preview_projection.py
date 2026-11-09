@@ -96,7 +96,7 @@ def _recorded_relation_matches(view,references):
             lines=[int(item) for item in text.split(',')] if text and all(
                 item.isdigit() for item in text.split(',')) else []
         matches=[edge for edge in view.get('relations') or [] if
-            str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner') and
+            str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner','ipc') and
             edge.get('kind')==reference.get('kind') and
             str(edge.get('source_thread'))==str(reference.get('source_thread')) and
             str(edge.get('target_thread'))==str(reference.get('target_thread')) and
@@ -214,7 +214,7 @@ def raw_preview_index(chart):
     """Build one bounded saved-identity index, shared by a window's causes."""
     by_index={};by_call={};by_event={}
     for track in chart.get('tracks') or []:
-        if track.get('kind')!='slice':continue
+        if track.get('kind') not in ('slice','state'):continue
         for event in track.get('events') or []:
             namespace=event.get('refkind') or track.get('refkind')
             sid=str(event.get('source_id') or track.get('source_id') or chart.get('source_id') or '')
@@ -230,8 +230,9 @@ def raw_preview_index(chart):
                     and event.get('source_call_index') is None):
                 by_index.setdefault((sid,str(tid),legacy),[]).append(event)
                 continue
-            if not sid or tid is None or namespace not in ('thread_function_index','sqlite_row_id'):continue
+            if not sid or tid is None or namespace not in ('thread_function_index','sqlite_row_id','state_index'):continue
             by_event.setdefault((sid,str(tid),namespace,str(event.get('id'))),[]).append(event)
+            if track.get('kind')!='slice':continue
             if event.get('source_call_index') is not None:
                 by_index.setdefault((sid,str(tid),str(event['source_call_index'])),[]).append(event)
             call=event.get('source_row_id') if namespace=='sqlite_row_id' else event.get('source_call_index')
@@ -370,6 +371,12 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
             saved=by_event.get(key,[])
             if len(saved)!=1:continue
             matches.extend(saved)
+            if ref.get('start_ns') is not None and ref.get('end_ns') is not None:
+                a=max(view['start_ns'],ref['start_ns']);b=min(view['end_ns'],ref['end_ns'])
+                if a<b:
+                    span=dict(start_ms=(a-view['start_ns'])/1e6,end_ms=(b-view['start_ns'])/1e6,
+                              thread_id=ref['thread_id'],source_id=source)
+                    if span not in ref_ranges.setdefault(key,[]):ref_ranges[key].append(span)
             if 'ranges' in ref:
                 ranges=ref_ranges.setdefault(key,[])
                 for span in ref['ranges']:

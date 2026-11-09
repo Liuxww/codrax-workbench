@@ -109,7 +109,7 @@ def test_art_unknown_owner_sentinel_is_not_a_linux_thread():
     assert 'owner_tid' not in event and event['owner_tid_raw']=='18446744073709551615'
 
 
-def test_lock_types_are_distinct_and_same_type_collects_locations_in_details():
+def test_lock_types_and_locations_keep_separate_groups():
     intern=dict(name='Lock contention on InternTable lock (owner tid: 42)',start_ns=0,end_ns=10_000_000)
     other=dict(name='Lock contention on thread list lock (owner tid: 43)',start_ns=10_000_000,end_ns=20_000_000)
     monitor=dict(name='monitor contention with owner Worker (318)',start_ns=20_000_000,end_ns=30_000_000)
@@ -117,10 +117,10 @@ def test_lock_types_are_distinct_and_same_type_collects_locations_in_details():
                  lock_kind='java_monitor',trace_markers=[intern],impact_duration_ms=12)
     extra=dict(root_cause_id='android_monitor_wait',trace_markers=[intern,other,monitor])
     result=append_explanations([primary],[extra])
-    assert len(result)==2 and result[0]['root_cause']=='Java锁竞争'
+    assert len(result)==3 and result[0]['root_cause']=='Java锁竞争'
     assert result[0]['root_cause_id']=='art_runtime_lock'
-    assert result[0]['trace_markers']==[intern,other] and result[0]['impact_duration_ms']==12
-    assert len(result[0]['lock_groups'])==2
-    assert result[1]['root_cause_id']=='java_monitor'
-    assert result[1]['root_cause']=='Java Monitor锁竞争'
+    assert result[0]['trace_markers']==[intern] and result[0]['impact_duration_ms']==12
+    assert result[1]['trace_markers']==[other] and result[1]['root_cause_id']=='art_runtime_lock'
+    assert result[2]['root_cause_id']=='java_monitor'
+    assert result[2]['root_cause']=='Java Monitor锁竞争'
     assert append_explanations(result,[extra])==result

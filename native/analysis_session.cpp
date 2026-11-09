@@ -177,7 +177,7 @@ struct ScopePacket {
     }
     evidence=std::make_unique<perfsage::analysis::EvidencePacket>(store,window.tid,window.start_ns,window.end_ns,calls,names,call_states,totals[1],columns.scopes,dependency!=nullptr,nullptr,nullptr,
         perfsage::analysis::resolve_priority_semantics({},store.metadata.at("source_format").text(),
-            platform==1?"aosp":platform==2?"harmony":platform==3?"guest":"all").direction);
+            platform==1?"aosp":platform==2?"harmony":platform==3?"guest":"all").direction,policy.wake_minimum_ns);
     const auto priority_domain=evidence->priority_flags[3];
     evidence->runnable[0]=double(priority_domain!=0&&policy.low_priority_known[priority_domain]);
     evidence->runnable[2]=policy.low_priority_threshold[priority_domain];

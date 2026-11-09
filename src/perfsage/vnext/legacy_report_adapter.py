@@ -983,6 +983,7 @@ def _saved_frame_conclusions(finding, explanations=()):
         row = dict(root_cause=_hypothesis_title(primary),
                    root_cause_id=primary.get('mechanism', 'unknown'), rank=1,
                    evidence=_hypothesis_detail(primary))
+        if primary.get('id'):row['native_decision_id']=primary['id']
         for field in ('status', 'impact_duration_ns', 'root_cause_display', 'scheduler_state',
                       'impact_threshold_ns', 'impact_admission', 'io_detail', 'lock_events',
                       'merged_explanations', 'code_guidance', 'supply_output_rule'):
@@ -1050,6 +1051,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         local_observation=frame_local_observation(finding)
         if local_observation:target['frame_local_observation']=local_observation
         # Presentation only: causal admission and measurement belong to C++.
+        if hypothesis.get('id'):target['analysis_results'][0]['native_decision_id']=hypothesis['id']
         for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if frame_analysis:
@@ -1166,7 +1168,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         for lock_cause in target['analysis_results']:
             if lock_cause.get('lock_kind') not in JAVA_LOCK_KINDS:continue
             markers=lock_cause.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
-            lock_cause['lock_owners']=java_lock_owners(finding,markers)
+            if 'lock_owners' not in lock_cause:
+                lock_cause['lock_owners']=java_lock_owners(finding,markers)
         primary_rank = 1
         if profile.get('problem_overview_enabled'):
             from .problem_overview import cause_summary,normalize_supplementary,order_frame_conclusions
@@ -1177,6 +1180,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         # rows after overview accounting, without another causal investigation.
         from .native_supplementary_projection import append_native_supplementary,append_content_submission_summaries
         target['analysis_results']=append_native_supplementary(target['analysis_results'],finding)
+        if any(row.get('decision_id')==hypothesis.get('id') for row in
+               (finding.get('lock_conclusion_projection') or {}).get('decisions',[])):
+            target['root_cause']=target['analysis_results'][0]['root_cause']
         target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
         from .native_supplementary_projection import append_native_investigation_evidence
         target['analysis_results']=append_native_investigation_evidence(target['analysis_results'],finding)

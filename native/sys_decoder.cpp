@@ -16,6 +16,7 @@
 #include <charconv>
 #include <string_view>
 #include "fact_store.h"
+#include "lock_owner_resolution.h"
 #include "trace_source_metadata.h"
 #include "event_decode_registry.h"
 #include "mapped_input.h"
@@ -579,17 +580,28 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             const auto timestamp=std::get<0>(cursor);
             if(timestamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
-            // Strict event-time selection happens before field decoding,
-            // strings, Event/Fields allocation or any Builder state update.
+            // Outside-window markers supply compact identity pairs only;
+            // never update scheduler state, marker stacks or full fact payloads.
             if(metadata_only==3&&!builder.retains(static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1)&&
                     !perfsage::facts::source_resource_event(event_names.at(id))) {
+                if(format.marker) {
+                    try {
+                        std::int64_t tid=0;std::string marker;
+                        for(const auto& field:format.fields) {
+                            if(field.name=="common_pid")tid=reader.signed_integer(record,length,field);
+                            else if(field.name=="buf"||field.name=="buffer"||field.name=="str")marker=reader.field(record,length,field);
+                        }
+                        const auto process=processes.find(tid);
+                        perfsage::analysis::observe_lock_namespace(builder.store,tid,process==processes.end()?0:process->second,marker);
+                    } catch(const std::runtime_error&) { /* No usable identity evidence; preserve strict fact selection. */ }
+                }
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);++skipped_outside_windows;continue;
             }
             if(metadata_only==1) {
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);
-                if(!decode_plan.supplement)continue; // no scheduler payload/body allocation
+                if(!decode_plan.supplement&&!format.marker)continue; // identity markers remain compact source facts
             }
             if(metadata_only==2&&!format.marker&&event_names.at(id)!="trace_event_clock_sync"&&event_names.at(id)!="sched_process_fork"&&event_names.at(id)!="sched_process_exit"&&event_names.at(id)!="sched_process_free"&&event_names.at(id)!="task_newtask") {
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
@@ -680,6 +692,11 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             }
             if(body_size>max_line)throw FactsBudgetExceeded("decoded event exceeds record budget");
             const auto name=names.find(e.tid);e.name=e.tid==0?"<idle>":name==names.end()?"<...>":name->second;
+            if(format.marker) {
+                const auto process=processes.find(e.tid);
+                perfsage::analysis::observe_lock_namespace(builder.store,e.tid,process==processes.end()?0:process->second,e.body);
+                if(metadata_only==3&&!builder.retains(e.stamp,e.stamp+1))continue;
+            }
             if(first_observed<0)first_observed=e.stamp;last_observed=e.stamp;
             if(metadata_only==1) {
                 const bool marker=format.marker;
