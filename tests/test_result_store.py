@@ -12,6 +12,28 @@ def fixture():
             'states':[[0,200,'running']]}) for i in range(5)])
 
 
+def test_plain_result_preserves_uint64_and_float_types(tmp_path):
+    # Native source fingerprints can exceed the signed 64-bit range. They may
+    # precede even unselected fields in legacy/non-indexed result JSON.
+    fingerprint=18036515526495372179
+    row=dict(observation_id='startup',result=dict(status='ok',duration_ms=1.25,
+        fingerprint=[fingerprint,2**64-1],nested={'ratio':0.1}))
+    value=dict(source_identity={'fingerprint':[fingerprint,2**64-1]},
+               duration_ms=2.5,findings=[row],tail=True)
+    path=tmp_path/'result.json';path.write_text(json.dumps(value),encoding='utf8')
+    reader=ResultReader(path)
+    assert reader.has_field('tail')
+    assert reader.read()==value
+    assert reader.read_metadata()=={k:v for k,v in value.items() if k!='findings'}
+    rows=list(reader.iter_findings())
+    assert rows==[row]
+    assert type(rows[0]['result']['fingerprint'][0]) is int
+    assert type(rows[0]['result']['duration_ms']) is float
+    assert type(rows[0]['result']['nested']['ratio']) is float
+    assert type(reader.read_metadata()['duration_ms']) is float
+    json.dumps(rows)
+
+
 def test_standalone_roundtrip_and_mutability(tmp_path):
     value=fixture();before=deepcopy(value);path=tmp_path/'analysis.json'
     write_result(path,value)
