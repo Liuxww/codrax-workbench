@@ -155,6 +155,16 @@ def _clone_json(value):
     return value
 
 
+def _json_events(stream):
+    """Keep arbitrary-width JSON integers and json.load-compatible floats."""
+    import ijson
+    from decimal import Decimal
+    # use_float=True also narrows integers in the YAJL backend (on Windows,
+    # uint64 native fingerprints can overflow even when the field is skipped).
+    for prefix,event,value in ijson.parse(stream,use_float=False):
+        yield prefix,event,float(value) if isinstance(value,Decimal) else value
+
+
 def write_result(path,value):
     from .result_writer import write_indexed
     return write_indexed(path,value)
@@ -192,7 +202,7 @@ class ResultReader:
         except ImportError:
             with self._open() as stream:return name in json.load(stream)
         with self._open() as stream:
-            for prefix,event,value in ijson.parse(stream,use_float=True):
+            for prefix,event,value in _json_events(stream):
                 if prefix=='' and event=='map_key' and value==name:return True
                 if prefix=='' and event=='map_key' and value==POOL and self.index_start is not None:return False
         return False
@@ -206,7 +216,7 @@ class ResultReader:
         selected=None if keys is None else set(keys)
         result={};current=None;builder=None
         with self._open() as stream:
-            for prefix,event,value in ijson.parse(stream,use_float=True):
+            for prefix,event,value in _json_events(stream):
                 if prefix=='' and event=='map_key':
                     if builder is not None:result[current]=builder.value
                     current=value
@@ -457,7 +467,7 @@ class ResultReader:
                 if len(path)>2 and path[0]=='findings':
                     by_position.setdefault(path[1],[]).append(['finding']+path[2:])
         with self._open() as stream:
-            events=ijson.parse(stream,use_float=True)
+            events=_json_events(stream)
             for prefix,event,value in events:
                 if prefix=='findings' and event=='start_array':break
             else:return
