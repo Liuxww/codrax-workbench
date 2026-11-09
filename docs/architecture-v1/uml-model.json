@@ -585,6 +585,7 @@
         "register_public_lifecycles(typed_binder, task_markers, actor_lifetimes): SourceHandle",
         "select_lifecycle_function_names(unique_names): native transport candidate bytes; not identity verdicts",
         "query_public_lifecycles(source, scope, ancestors, limit): LinkedWaitsAndTaskSegments",
+        "public lifecycle actor names: saved waiting_thread_name and worker_thread_name from exact source TIDs; optional, no process-name inference",
         "read_task_context(result): PreviousExecutionAndObservedWakeNotReadiness",
         "read_block_sites(result): BoundedCallsiteObservationsNotWaitEdges",
         "register_async_observed(raw_prints, materialized_spans, retention): SourceHandle",
@@ -1345,7 +1346,9 @@
     "FrameExplanationPipeline": {
       "kind": "module",
       "members": [
-        "frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions"
+        "frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions",
+        "blocking Running fallback: shared native thread_high_load after specific verdicts; Sleep, lock owner, IPC and task dependency; propagate supported child with existing wait contribution cap",
+        "IPC lifecycle and endpoint facts only; no IPC-specific stages, worker verdicts, recursion or worker-summary queries; shared Sleep dependency analysis retained"
       ]
     },
     "SupplementaryDecision": {
@@ -1359,7 +1362,8 @@
         "running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members",
         "file_descriptor_paths(process, fd, open/close lifetime): path source index",
         "running_fallback_states(state amounts, duration): core states, maximum three",
-        "select_sparse_blocker_work(rows, scheduler facts): promote / point index"
+        "select_sparse_blocker_work(rows, scheduler facts): promote / point index",
+        "blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work-call coverage and Unknown scheduler portions cannot veto; no main-frame rule change"
       ]
     },
     "SparseBlockerExplanation": {
@@ -1459,7 +1463,7 @@
         "bind(existing_frame_kernel): native evidence inputs",
         "Java lock eligibility: measured blocked time >= shared wakeup minimum; default 250us; no separate lock threshold",
         "project(native_verdicts): conclusion evidence; no further queries",
-          "Java lock wait_detail.source_call: exact source-local call ID, waiting TID, bounds and marker closure",
+        "Java lock wait_detail.source_call: exact source-local call ID, waiting TID, bounds and marker closure",
         "wait impact projection: impact_duration_ns aliases measured impact_ns; missing is not zero",
         "public_explanations(scope): measured stage roles; no independent causal admission",
         "RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null",
@@ -1577,8 +1581,8 @@
       "kind": "cpp",
       "members": [
         "project_native_frame_explanations(result, manifest): saved report decisions",
-          "project_lock_conclusions: source-call-linked admitted lock groups; covered/residual intervals and renderer-only alias indices",
-          "lock title: lock group + greatest saved supported owner impact; all other Sleep verdicts stay in details; no root/budget policy change",
+        "project_lock_conclusions: source-call-linked admitted lock groups; covered/residual intervals and renderer-only alias indices",
+        "lock title: lock group + greatest saved supported owner impact; all other Sleep verdicts stay in details; no root/budget policy change",
         "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary",
         "IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded",
         "Running family 7 texture_upload / CPU Running only; preserve graphics API family2 and generic marker6 non-causal; native matcher excludes parameter-only names",

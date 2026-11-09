@@ -136,6 +136,8 @@ class PublicationService <<service>> {
 }
 class FrameExplanationPipeline <<module>> {
   +frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions
+  +blocking Running fallback: shared native thread_high_load after specific verdicts; Sleep, lock owner, IPC and task dependency; propagate supported child with existing wait contribution cap
+  +IPC lifecycle and endpoint facts only; no IPC-specific stages, worker verdicts, recursion or worker-summary queries; shared Sleep dependency analysis retained
 }
 class SparseBlockerExplanation <<module>> {
   +sparse_blocker_explanations(finding, policy): encode / project supplementary causes
@@ -150,6 +152,7 @@ class SupplementaryDecision <<C++>> {
   +file_descriptor_paths(process, fd, open/close lifetime): path source index
   +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
+  +blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work-call coverage and Unknown scheduler portions cannot veto; no main-frame rule change
 }
 class ResultReader <<adapter>> {
   +read(keys?): independent expanded projection

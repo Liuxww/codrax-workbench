@@ -26,6 +26,10 @@ def trace(path,kind='io',*,start=.999,wake=1.050,file=False):
 
 
 def execute(root,path,*,constraints=None,budget=None,cancelled=None):
+    text=path.read_text(encoding='utf8')
+    if 'Choreographer#doFrame 9' not in text:
+        path.write_text('com.example.guest10-10 (10) [000] .... 0.997000000: print: B|10|Choreographer#doFrame 9\n'
+            'com.example.guest10-10 (10) [000] .... 0.998000000: print: E\n'+text,encoding='utf8')
     config=_config();config['frame_platform']='aosp'
     if constraints is not None:config['constraints']=constraints
     if budget:config['budgets'].update(budget)
@@ -33,7 +37,8 @@ def execute(root,path,*,constraints=None,budget=None,cancelled=None):
     manifest=dict(run_id='blocker-state',config=config,sources=[descriptor],metrics=[],local_scopes=[],comparison_context={})
     request=_request(manifest,'blocker-state','blocker-state',native_unit.implementation_identity())
     request['input_assets']=[dict(descriptor,cache_directory=str(root/'facts'))]
-    return _finding(native_unit.execute(request,**({} if cancelled is None else dict(cancelled=cancelled))))
+    outcome=native_unit.execute(request,**({} if cancelled is None else dict(cancelled=cancelled)))
+    return next(f for f in outcome['analysis']['findings'] if f['scope'].get('do_frame_vsync_id')==10)
 
 
 def child(finding):return finding['sleep_investigation']['top_blocker']['result']
@@ -77,12 +82,12 @@ def test_complete_running_without_calls_shares_thread_high_load(tmp_path):
     primary=value['primary_conclusion']
     assert primary['mechanism']=='thread_high_load' and primary['status']=='supported'
     assert primary['function'] is None and primary['function_detail'] is None
-    assert primary['causal_claim'] is False and primary['impact_duration_ns'] is None
+    assert primary['causal_claim'] is False and primary['impact_duration_ns']==88_000_000
     assert primary['observed_work_ns']==88_000_000
     assert value['blocker_state_observation']['summary']=='CPU执行'
     assert root(finding)['root_cause_display']['title']==primary['title']
     title=finding['primary_conclusion']['root_cause_display']['title']
-    assert title.endswith('阻塞') and '，' not in title
+    assert title.endswith('线程高负载')
 
 
 def test_d_without_lock_is_observed_wait_never_supported_lock(tmp_path):
@@ -92,7 +97,7 @@ def test_d_without_lock_is_observed_wait_never_supported_lock(tmp_path):
     assert observation['components'][0]['label']=='不可中断阻塞等待'
     assert '锁竞争' not in observation['summary']
     title=finding['primary_conclusion']['root_cause_display']['title']
-    assert title.endswith('阻塞') and '，' not in title
+    assert '锁竞争' not in title
 
 
 def test_large_unknown_never_claims_complete_scope_or_high_load(tmp_path):
@@ -115,7 +120,7 @@ def test_existing_device_inode_identity_is_retained_without_filename(tmp_path):
 
 def test_excluded_io_is_not_promoted_by_fallback(tmp_path):
     value=child(execute(tmp_path,trace(tmp_path/'excluded.ftrace',start=1.002029167),constraints=dict(exclude_mechanisms=['io_blocking'])))
-    assert value['primary_conclusion']['status']!='supported'
+    assert not(value['primary_conclusion']['mechanism']=='io_blocking' and value['primary_conclusion']['status']=='supported')
     observation=value.get('blocker_state_observation') or {}
     assert not any(row['state']=='io' for row in observation.get('components',[]))
 

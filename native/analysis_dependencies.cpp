@@ -1,5 +1,6 @@
 #include "analysis_dependencies.h"
 #include "priority_semantics.h"
+#include "unit_thread_work_observation.h"
 
 #include "marker_semantics.h"
 #include "state_queries.h"
@@ -113,6 +114,7 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         detail["sleep_segment_count"]=I(segments?segments->size():0);
         detail["status"]=detail.at("root_cause").at("status").text()=="supported"?"supported":"insufficient";
         detail["reason"]="native_scoped_dependency_investigation";
+        perfsage::unit::bind_blocking_running_fallback(hypothesis,detail);
         hypothesis["sleep_detail"]=std::move(detail);
     };
     if(!finding.at("primary_conclusion").null())bind(finding["primary_conclusion"]);

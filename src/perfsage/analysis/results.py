@@ -126,7 +126,8 @@ def _wait_evidence_text(h):
             return with_observed_states(describe(context)+'；'+wait_evidence_text(nested))
         if nested.get('running_clue') and not sleep.get('cause'):return with_observed_states(wait_evidence_text(nested))
         return with_observed_states('%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested)))
-    if h.get('mechanism')=='thread_high_load' and h.get('evidence_kind')=='observed_thread_running_without_work_calls':
+    if h.get('mechanism')=='thread_high_load' and h.get('evidence_kind') in (
+            'observed_thread_running_without_work_calls','observed_thread_running_without_specific_cause'):
         return '已观测线程 Running %.3f ms'%(h['observed_work_ns']/1e6)
     f=h.get('function_detail') or {}
     if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])

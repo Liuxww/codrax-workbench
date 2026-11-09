@@ -104,7 +104,8 @@ def _response_preview(view,endpoint):
 def _mark_startup_running(view,finding,cause):
     verdict=cause['state_hypothesis']
     if (verdict.get('mechanism')!='thread_high_load' or
-            verdict.get('evidence_kind')!='observed_thread_running_without_work_calls'):
+            verdict.get('evidence_kind') not in ('observed_thread_running_without_work_calls',
+                                                'observed_thread_running_without_specific_cause')):
         return
     source=finding.get('source_id')
     if not source or view.get('source_id')!=source or verdict.get('source_id',source)!=source:return

@@ -94,7 +94,8 @@ std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
         {"network_response_wait","网络响应等待"},{"network_transfer","网络响应接收耗时"},
         {"network_processing","网络响应处理耗时"},{"network_wait","网络等待阻塞关键路径"}};
     if(const auto found=labels.find(mechanism);found!=labels.end())return found->second;
-    if(mechanism=="thread_high_load"&&str(hypothesis,"evidence_kind")=="observed_thread_running_without_work_calls") {
+    if(mechanism=="thread_high_load"&&(str(hypothesis,"evidence_kind")=="observed_thread_running_without_work_calls"||
+            str(hypothesis,"evidence_kind")=="observed_thread_running_without_specific_cause")) {
         const auto title=str(hypothesis,"title");return title.empty()?"线程高负载":title;
     }
     if(mechanism=="unknown_cpu_execution"&&str(hypothesis,"evidence_kind")=="observed_running_with_insufficient_function_coverage")

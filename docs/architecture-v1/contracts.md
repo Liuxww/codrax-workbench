@@ -8281,6 +8281,20 @@ lock_dependency_results 保存组、线程、精确区间与共用分析回执�
 不得产生同步等待根因。worker_analysis 保留五状态、实际函数与供给回执；不能把
 服务线程 Running 改称纯业务执行或整个 IPC 墙钟。现有根因顺序与共用准入门槛保持。
 
+2026-11-09 同步 IPC Running 归因统一为既有阻塞类结论，停止生成
+`ipc_worker_running` 特殊根因。已有生命周期回执仍决定等待关系和贡献区间；C++复用
+`worker_summary.running_conclusion`，有支持的工作结论时沿 `sleep_dependency` 输出
+“等待线程被服务线程阻塞，具体原因”；否则用既有 `synchronous_wait` 保留已实测阻塞，
+明确服务线程具体原因尚未确认，不把累计Running升级为某个函数高负载。多个已支持的
+局部工作结论只取影响最大者作标题，完整回执保留。具体原因的影响复用普通Sleep的
+`min(等待贡献, 具体原因影响)`，不能将全部服务Running计为供给或单个函数影响；
+具体原因不足时只保留原已测阻塞贡献。9.083ms等既有贡献、阈值、预算、
+调用计量及同请求箭头不变。生命周期事实可附带按原始TID取得的
+`waiting_thread_name`、`worker_thread_name`；缺名显示TID，不从进程名猜测服务线程。
+Python/JS沿用现有阻塞结论、IPC证据详情和缩略图投影，模板、样式与导出C ABI不变。
+同机制并入已有根因时，Python详情合并保留现有 `waiting_thread_id` 字段，与
+`investigation_detail.worker_tid` 一起保持双方身份；不改变原合并决策或首因计量。
+
 最终原生 preview_selection 纳入已准入依赖线程及函数轨道。状态高亮使用源、TID、
 state_index 事件身份和保存的贡献区间；IPC 请求箭头使用原生命周期端点及证据引用，
 kind=ipc，不能伪称唤醒。Python/JS 只消费这些可选 JSON 回执，不重新判定根因、
@@ -8342,3 +8356,29 @@ running_conclusion/deep_result 活动镜像或 lock_owners[].states_ns/analysis�
 身份、区间、来源与可用性信息，不复制worker_results。已有阻塞链、锁等待计量、
 原始点位证据及根因详情保留。旧保存数据的owner_analysis仅由标题兼容读取，不再生产。
 Python不再为原生lock_dependency_analysis生成活动说明。导出C ABI和事实缓存不变。
+
+
+2026-11-09 阻塞线程Running统一兜底：普通Sleep、锁持有线程、同步IPC及任务依赖复用
+原生blocking_running_fallback。当既有实测Running达到分析范围阈值且没有更具体的
+supported函数、供给、优先级反转、IO或等待根因时，输出thread_high_load，证据类型为
+observed_thread_running_without_specific_cause。函数存在但各自未达标、函数覆盖率、
+未选择Running为首要状态及部分调度状态未知均不能否决已测Running。未知区间不计入
+Running，不推算缺失数据。具体根因、线程与机制排除、查询预算、身份与精确区间保持有效。
+父Sleep投影同步更新supported状态，贡献取既有已准入等待贡献与子Running影响的较小值，
+不得扩大配对差值、等待区间或零贡献。锁子调查首结论保留该兜底，不再被旧unknown覆盖。
+Python仅格式化名称及已测Running详情，不重复实现决策；C ABI、事实缓存、主帧未知CPU
+规则与报告样式不变。独立migration_validation_only Session接口不在本次变更范围。
+
+
+2026-11-09 删除IPC专属补充根因生成：取代以上IPC worker_summary结论路径。
+IPC生命周期的投递、服务端排队、回包及服务线程Running/Runnable/D/IO不再生成
+独立结论；Binder函数与endpoint pair匹配生成ipc_delivery的入口同步删除。
+共用scenario与supplementary_work C ABI保持输入验证和布局兼容，但不再为IPC
+生成候选、阶段、状态结论或递归深挖列表。非IPC任务/锁/函数规则不变。
+生命周期接入仍保留IPC原始请求身份、起止、双方线程及endpoint关联，停止为IPC
+补充结论查询worker_results/worker_states、频率、函数、优先级或递归生命周期。
+共用Sleep实际调度依赖调查独立运行，继续输出线程阻塞及具体根因；不从删除的
+IPC结论补造贡献。报告模板不变，旧已保存结果不自动清除；需重新分析生成新结果。
+
+同期删除较早的binder_wait（同步Binder调用阻塞绘帧）和harmony_ipc_wait
+（IPC请求等待阻塞关键帧）规则及其专用函数匹配，避免同类结论从另一入口重现。

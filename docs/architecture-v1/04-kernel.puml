@@ -100,6 +100,7 @@ class FactIndex <<C++>> {
   +register_public_lifecycles(typed_binder, task_markers, actor_lifetimes): SourceHandle
   +select_lifecycle_function_names(unique_names): native transport candidate bytes; not identity verdicts
   +query_public_lifecycles(source, scope, ancestors, limit): LinkedWaitsAndTaskSegments
+  +public lifecycle actor names: saved waiting_thread_name and worker_thread_name from exact source TIDs; optional, no process-name inference
   +read_task_context(result): PreviousExecutionAndObservedWakeNotReadiness
   +read_block_sites(result): BoundedCallsiteObservationsNotWaitEdges
   +register_async_observed(raw_prints, materialized_spans, retention): SourceHandle
@@ -321,6 +322,7 @@ class SupplementaryDecision <<C++>> {
   +file_descriptor_paths(process, fd, open/close lifetime): path source index
   +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
+  +blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work-call coverage and Unknown scheduler portions cannot veto; no main-frame rule change
 }
 class EvidencePacket <<C++>> {
   +assemble_selected_scope(source, window): compact columns

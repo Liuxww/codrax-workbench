@@ -3775,8 +3775,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             if(!dependency_detail->null()) {
                 const auto bind=[&](Value& row) {
                     const auto mechanism=value_text(row.at("mechanism"));
-                    if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait")
+                    if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait") {
                         row["sleep_detail"]=*dependency_detail;
+                        bind_blocking_running_fallback(row,row["sleep_detail"]);
+                    }
                 };
                 bind(projected.finding["primary_conclusion"]);
                 for(auto& row:projected.finding["hypotheses"].items())bind(row);

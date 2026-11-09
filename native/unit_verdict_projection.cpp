@@ -447,7 +447,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     const auto running_witness=shared_running?
         perfsage::select_running_witness(*node.running,*running,required,node.excluded_mechanisms):perfsage::RunningWitness{};
     auto primary_state=output.plans[0];
-    if(scope.purpose=="wait_dependency_blocker") {
+    if(blocking_thread_scope(scope.purpose)) {
         const auto selected=perfsage::select_dependency_state(output.verdicts,primary_state,required);
         if(selected>=0)primary_state=selected;
     }
@@ -455,7 +455,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     const auto primary_verdict=output.verdicts+primary_state*4;
     const bool no_positive_pair=output.plans[3]!=0;
     const auto primary_code=no_positive_pair?-1:primary_state==0&&shared_running?running_witness.mechanism:primary_verdict[0];
-    const auto primary_amount=scope.purpose=="wait_dependency_blocker"?
+    const auto primary_amount=blocking_thread_scope(scope.purpose)?
         output.plans[(primary_state+1)*4+1]:output.plans[1];
     const auto primary_impact=primary_state==0&&shared_running?running_witness.impact:primary_verdict[1];
     const auto query_coverage=query_metadata.at("coverage");
@@ -687,7 +687,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         state_branches.emplace_back(row);
         const auto identity=value_text(row.at("root_cause_id"));
         if((std::find(order.begin(),order.end(),state)!=order.end()||
-                (scope.purpose=="wait_dependency_blocker"&&state_supported&&impact>=required))&&
+                (blocking_thread_scope(scope.purpose)&&state_supported&&impact>=required))&&
                 conclusion_ids.insert(identity).second)decisions.emplace_back(row);
     }
     if(running_function_unconfirmed) {
@@ -901,8 +901,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"exclusive_dominance_threshold",.60},{"cumulative_top_two_threshold",.80},{"max_states",3}};
     selection["branches"]=std::move(state_branches);
     Value blocker_observation;
-    if(scope.purpose=="wait_dependency_blocker"&&!node.guard&&allowed_thread&&
-            value_text(query_metadata.at("fact_family_status").at("function_calls"))=="queried") {
+    if(blocking_thread_scope(scope.purpose)&&!node.guard&&allowed_thread) {
         // Reuse the already calculated selection; do not copy all branches or
         // select/renormalize states a second time when coverage is incomplete.
         Array components,observed_states;std::string summary;
@@ -929,30 +928,27 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                 {"selected_states",std::move(observed_states)},{"components",std::move(components)},
                 {"summary",std::move(summary)},{"causal_claim",false},{"coverage",query_coverage}};
         }
-        // A few instrumented calls must not hide mostly uninstrumented work.
-        // This is an observation only; an admitted specific cause keeps priority.
+        // A blocking thread can be busy across many small instrumented calls.
+        // Only a supported specific cause suppresses the thread-level fallback.
         bool specific=false;
-        for(const auto& row:decisions)if(value_text(row.at("status"))=="supported"){specific=true;break;}
-        I covered=0;
-        const bool measured=measured_running_coverage(evidence,covered)==nullptr;
-        if(primary_state==0&&coverage_complete&&
-                evidence.states_ns[0]>=required&&
-                value_text(primary.at("status"))!="supported"&&
-                !mechanism_excluded(policy,"thread_high_load")&&!mechanism_excluded(policy,"function_load")&&
-                !mechanism_excluded(policy,"unknown_cpu_execution")&&
-                measured&&sparse_running_eligible(evidence.states_ns[0],covered)&&
-                !thread_running_rejection(specific,
-                    mechanism_excluded(policy,"cpu_supply")||mechanism_excluded(policy,"interrupt_pressure"),
-                    false,evidence.running.size>0)) {
-            const auto name=value_text(query_metadata.at("thread_name"));
-            const auto observed=output.function_counts[0]>0?sparse_running_observation(evidence.states_ns[0],covered):
-                thread_running_observation(name.empty()?"线程 "+std::to_string(scope.tid):name,evidence.states_ns[0]);
+        for(const auto& row:decisions) {
+            const auto mechanism=value_text(row.at("mechanism"));
+            if(value_text(row.at("status"))=="supported"&&mechanism!="unknown"&&
+                    mechanism!="unknown_cpu_execution"&&mechanism!="thread_high_load"){specific=true;break;}
+        }
+        const auto name=value_text(query_metadata.at("thread_name"));
+        auto observed=blocking_running_fallback(name.empty()?"线程 "+std::to_string(scope.tid):name,
+            evidence.states_ns[0],required,specific,
+            mechanism_excluded(policy,"thread_high_load")||mechanism_excluded(policy,"function_load"),evidence.running.size>0);
+        if(!observed.null()) {
             for(const auto& field:std::get<Object>(observed.data))primary[field.first]=field.second;
-            primary["reason"]=output.function_counts[0]>0?"native_observed_running_with_sparse_work_calls":
-                "native_observed_thread_running_without_work_calls";
-            primary["causal_claim"]=false;primary["impact_duration_ns"]=Value();
-            primary["candidate_impact_ns"]=I(0);
             primary["supply_counterfactual"]=Value();primary["running_clue"]=Value();primary["running_mechanism"]=Value();
+            primary["priority_detail"]=Value();primary["io_detail"]=Value();primary["wait_detail"]=Value();
+            if(std::holds_alternative<Object>(primary["decision_audit"].data)) {
+                primary["decision_audit"]["outcome"]="supported";
+                primary["decision_audit"]["reason"]="native_observed_blocker_running_without_specific_cause";
+            }
+            decisions.insert(decisions.begin(),primary);
         }
     }
     result.finding=Object{{"conclusion_impact_policy",perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope))},

@@ -10299,3 +10299,71 @@ G:/codrax_test/validation/priority-detail-990-20261109冻结修改前源码、�
 Windows原生库538项源码/头文件哈希一致；未改原生实现，不需重建。未跑75份全量、
 部署、提交或自动打开报告；合成SYS不代表真实二进制Trace或Linux现场验收。
 回退使用本轮独立补丁和冻结源码，重新投影原结果即可，无数据或缓存迁移。
+
+### 2026-11-09：975 IPC执行结论统一为普通阻塞根因
+
+C++停止发布ipc_worker_running，复用已计算worker_summary支持结论生成普通
+sleep_dependency；具体原因不足时以synchronous_wait保留已测阻塞，不将Running
+升级为业务函数高负载。具体原因影响复用wait_impact并取与等待贡献的min，完整服务
+Running及五状态回执不变。LifecycleFactsSource按原TID附带双方名称；Python合并
+详情保留现有waiting_thread_id，防止并入已有机制时丢失调用方身份。同步契约及
+事实索引/补充归因所属类图，未改模板、样式、导出C ABI、取证范围或预算。
+
+G:/codrax_test/validation/ipc-blocking-975-20261109冻结修改前源码、原生库及结果，
+候选结果独立保留；交付为delivery-final原生库和after-final定向结果。Windows实际
+原生构建及324项回归通过，含32项TXT/合成SYS、整帧/窗口、同步/单向、函数/供给/
+具体原因不足及计量边界用例。最终4份真实文本Trace共23帧与冻结结果对照，975从
+“IPC服务线程执行耗时”改为“ease.cloudmusic被binder阻塞，阻塞线程根因待确认”，
+9.083ms、全部轨道及2条关系不变；其服务线程没有达到门槛的具体工作结论，不能
+杜撰原因。具体供给/函数改取min口径，原worker_analysis、贡献区间及查询事实一致。
+除IPC输出、名称字段、1689原同机制重复槽位合并及编号变化、实现指纹和计时外，
+原生finding一致。990/1391/1826/1243/1680根因与计量保持，1115 IPC按既有机制合并
+到详情，保留双方TID/服务回执；最终已发布关联结论使其箭头1→2、供给条1→3，新增
+元素均核验最终结论归属，未恢复无结论的箭头或供给。7帧原JS详情/缩略图实际渲染及
+样式一致检查通过。25份冻结文件及538项交付原生源码/头文件哈希一致。
+未执行75份全量、部署、提交或自动打开报告，不声明真实二进制Trace或Linux现场验收。
+回退使用本轮独立补丁及冻结配对库，按原配置定向重跑；无数据库或缓存迁移。
+
+
+### 2026-11-09 阻塞线程实测Running统一兜底
+
+问题：小函数各自未达标、函数覆盖存在或调度状态部分缺失，导致阻塞线程已测Running
+没有线程级结论；父Sleep未同步子兜底状态，锁调查首条旧unknown还会覆盖新结论。
+实现：共用C++ blocking_running_fallback，在普通Sleep、锁、IPC/任务依赖现有查询结果
+上判定；具体supported机制优先，否则实测Running达范围阈值时输出线程高负载。
+不新增查询、预算、缓存或ABI，不把Unknown计入Running；父等待按原贡献上限绑定。
+Python仅投影名称与Running详情。报告JS、样式及独立migration-validation Session不变。
+
+证据：G:/codrax_test/validation/blocking-running-fallback-20261109。最终原生增量构建成功，
+538项源码/依赖指纹一致；C++贡献上限/排除/阈值单测通过；394项相关回归全部通过，
+包括Sleep/锁48组文本和合成SYS、IPC单向/同步及具体函数/供给优先、取消与预算。
+4个真实文本Trace定向重跑23帧成功，6帧兜底条目更新，所有条目影响时长保持；975
+从待确认改为binder线程高负载，9.083ms不变。9帧标准报告JS实际渲染通过，缩略图
+几何/事实不变，相关文字随新结论更新。未运行75份全量、Linux部署或现场二进制采集。
+
+回退：保留source-before、before、before-library和本次独立task.patch；仅反向应用
+本次补丁并使用before-library重新生成定向结果，不覆盖其他未提交改动。未提交或部署。
+
+
+### 2026-11-09 删除IPC专属补充根因
+
+按用户要求删除IPC专属结论机制，不再与共用Sleep阻塞根因并行生成。移除生命周期
+投递/排队/回包及服务线程Running/Runnable/D/IO结论、递归深挖入口、函数与endpoint
+匹配的ipc_delivery，以及binder_wait/harmony_ipc_wait旧规则。底层scenario与
+supplementary_work保留ABI布局和输入验证，IPC输入不再产生结论或递归列表。
+生命周期接入保留原始请求、双方线程、区间和事件证据，但不再查询IPC worker_results、
+worker_states、函数/频率/优先级摘要或递归生命周期。共用Sleep分析及任务/锁规则保留。
+
+验证：G:/codrax_test/validation/remove-ipc-conclusions-20261109。最终原生构建成功，
+538项源码/依赖指纹一致；C++底层阶段、状态、投递移除及普通函数计量smoke通过；
+404项相关回归通过，另2项文本/SYS完整证据检查确认IPC关联保留而额外查询为零。
+4份真实文本Trace定向重跑23帧成功，所有共用hypotheses逐字段一致，帧边界、调度
+状态和Unknown统计保持。1689删除第五条IPC服务线程CPU调度延迟，第四条3.292ms
+保留；975原IPC补充binder高负载条目同步删除，保留共用RenderThread阻塞结论。
+1115原IPC补充RenderThread条目和派生箭头/供给投影同步去除；原共用根因保留。
+9帧标准报告实际JS渲染通过，报告JS/CSS未改；仅删除已撤销IPC结论对应证据投影。
+未运行75份全量、真实现场二进制Trace或Linux部署验收，未提交/推送/部署。
+
+部署需重建并加载新原生库、重新生成分析结果，旧结果不自动清除。回退用本次独立
+task.patch反向应用并加载before-library，避免覆盖其他未提交修改；before原生结果
+与source-before均已冻结校验，本次重新生成的报告投影单独保留。

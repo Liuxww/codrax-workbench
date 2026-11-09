@@ -349,6 +349,11 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         poll(control);const auto family=get(record,"family").text();
         if(family!="task"&&family!="ipc"&&family!="lock")continue;
         const I worker=get(record,"worker_tid").integer(-1);if(worker<=0)continue;
+        if(const auto* name=store.thread_name(tid))record["waiting_thread_name"]=*name;
+        if(const auto* name=store.thread_name(worker))record["worker_thread_name"]=*name;
+        // IPC relationships remain facts for the shared blocking analysis.
+        // Do not query or recursively analyze workers for removed IPC explanations.
+        if(family=="ipc")continue;
         Value results=Value::array(),worker_states=Value::array();
         // One bounded batch per record, including disjoint ranges, consumes
         // one existing query slot; no slot per individual lock marker.
@@ -439,7 +444,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         record["waiting_context"]=priority(store,tid,previous_end,data_->priority_direction);
     }
     for(auto& record:records.items()) {
-        const auto family=get(record,"family").text();if(family!="task"&&family!="ipc"&&family!="lock")continue;
+        const auto family=get(record,"family").text();if(family!="task"&&family!="lock")continue;
         if(std::holds_alternative<bool>(get(record,"observation_only").data)&&std::get<bool>(get(record,"observation_only").data))continue;
         const I worker=get(record,"worker_tid").integer(-1);if(worker<=0)continue;
         auto next_excluded=excluded;const auto& identity=get(record,"public_lifecycle_id");

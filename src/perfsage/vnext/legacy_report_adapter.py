@@ -619,6 +619,9 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''
+    if hypothesis.get('mechanism')=='thread_high_load':
+        from ..analysis.results import wait_evidence_text
+        return wait_evidence_text(hypothesis)
     if hypothesis.get('mechanism')=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {}
         nested=detail.get('root_cause') or {}

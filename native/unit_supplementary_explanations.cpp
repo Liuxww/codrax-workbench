@@ -13,6 +13,7 @@
 #include "scenario_investigation.h"
 #include "supplementary_work.h"
 #include "unit_frame_explanations.h"
+#include "unit_thread_work_observation.h"
 #include "unit_json.h"
 #include "unit_cause_identity.h"
 #include "unit_operations.h"
@@ -187,7 +188,8 @@ std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& co
   return measured;
 }
 // Common numeric thread analysis over a bounded lifecycle fact receipt.
-V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control) {
+V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control,
+        const std::string& label,bool fallback_allowed) {
   A functions;O states;A running;
   static const char* labels[]={"running","runnable","sleep","d","io"};
   for(const auto* label:labels) {
@@ -234,6 +236,9 @@ V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control
     const auto index=order.at(std::size_t(selected[0]));conclusion["function"]=f(loads.at(std::size_t(index)),"name");
     conclusion["function_detail"]=loads.at(std::size_t(index));
   }
+  auto fallback=blocking_running_fallback(label,states["running"].integer(),minimum,
+      witness.supported&&witness.mechanism<2,!fallback_allowed,!bounds.empty());
+  if(!fallback.null())conclusion=std::move(fallback);
   I known=0;for(const auto& entry:states)known+=entry.second.integer();
   return O{{"thread_id",f(raw,"thread_id")},{"start_ns",start},{"end_ns",end},{"states_ns",std::move(states)},
     {"requested_ns",requested},{"unknown_ns",requested-known},{"running_conclusion",conclusion},{"frequency_coverage",ratios[0]},
@@ -451,10 +456,6 @@ const Rule rules[] = {
      "_-]?reclaim|try_to_free_pages|do_try_to_free_pages|handle_mm_fault|major_"
      "page_fault)(?:\\b|[ (])",
      "memory_pressure", 0, false, false},
-    {"binder_wait", "同步 Binder 调用阻塞绘帧",
-     "^(?:BinderProxy[.#]transact|IPCThreadState::transact|binder_transaction)("
-     "?:\\b|[ (])",
-     "binder_wait", 1, false, true},
     {"android_monitor_wait", "Java Monitor 锁等待阻塞绘帧",
      "^(?:monitor contention|Lock contention|art::Monitor::Enter)(?:\\b|[ (])",
      "lock_wait", 1, false, true},
@@ -502,11 +503,6 @@ const std::string OH_RUNNING_ANIMATION =
 const std::string OH_ANIMATE = "^(?:Animate|FlushAnimation)(?:\\b|[ (])";
 const std::string OH_ACQUIRE =
     "^(?:AcquireBuffer|WaitFence|WaitForFence)(?:\\b|[ (])";
-const std::string OH_IPC_WAIT =
-    "^(?:IPCObjectProxy::SendRequest|BinderInvoker::SendRequest|"
-    "DBinderBaseInvoker::SendOrWaitForCompletion)(?:\\b|[ (])";
-const std::string OH_PROXY_METHOD =
-    "\\b([A-Za-z][A-Za-z0-9_]*Proxy::[A-Za-z][A-Za-z0-9_]*)\\b";
 const std::string IMAGE_FILE = "(?<![\\w])([^\\s;={},<>\"\\']+\\.(?:png|jpe?g|"
                                "webp|gif|bmp|heic|heif|avif))(?![\\w])";
 
@@ -519,7 +515,6 @@ const std::map<std::string, std::string> blocker_labels = {
     {"texture_upload", "纹理上传"},
     {"memory_reclaim", "内存回收/缺页"},
     {"android_repeated_traversal", "重复布局遍历"},
-    {"binder_wait", "同步 Binder 等待"},
     {"compose_recomposition", "Compose 重组"},
     {"class_loading", "类加载"},
     {"bufferqueue_wait", "BufferQueue 等待"},
@@ -531,7 +526,6 @@ const std::map<std::string, std::string> blocker_labels = {
     {"harmony_animation", "动画计算"},
     {"harmony_buffer_wait", "Buffer/Fence 等待"},
     {"harmony_ffrt_wait", "FFRT 任务等待"},
-    {"harmony_ipc_wait", "IPC 请求等待"},
     {"android_monitor_wait", "Java Monitor 锁等待"},
     {"android_rv_bind", "RecyclerView 列表项绑定"},
     {"android_rv_create", "视图创建/布局膨胀"},
@@ -858,31 +852,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       candidate(out, "harmony_buffer_wait", "Buffer/Fence 等待阻塞合成",
                 matching(own, OH_ACQUIRE), harmony, "buffer_wait",
                 true);
-    auto ipc = matching(own, OH_IPC_WAIT),
-         proxy = matching(own, OH_PROXY_METHOD);
-    std::vector<Slice> proven;
-    for (const auto &row : proxy)
-      if (row.wait > 0)
-        for (const auto &pair :
-             rows(f(f(facts(finding), "binder_context"), "pairs")))
-          if (integer(pair, "sender_tid", -1) == row.tid &&
-              row.start <= integer(pair, "start_ns", -1) &&
-              integer(pair, "start_ns", -1) < row.end) {
-            proven.push_back(row);
-            break;
-          }
-    std::string title = "IPC 请求等待阻塞关键帧";
-    if (!proven.empty() && ipc.empty()) {
-      std::smatch match;
-      if (std::regex_search(proven.front().name, match,
-                            std::regex(OH_PROXY_METHOD)))
-        title = match[1].str() + " IPC 请求等待阻塞关键帧";
-    }
-    ipc.insert(ipc.end(), proven.begin(), proven.end());
-    candidate(out, "harmony_ipc_wait", title, ipc,
-              "https://github.com/openharmony/communication_ipc/blob/master/"
-              "README.md",
-              "ipc_wait", true);
+
   }
   std::map<std::string, std::vector<Slice>> interrupts;
   std::map<std::string, I> overlaps;
@@ -1688,6 +1658,8 @@ I wait_impact(const V &value) {
 }
 std::string hypothesis_title(const V &value) {
   const auto mechanism = text(value, "mechanism");
+  if(mechanism=="thread_high_load"&&thread_running_evidence(text(value,"evidence_kind")))
+    return text(value,"title");
   if (mechanism == "function_load") {
     auto name = text(value, "function");
     if (name.empty())
@@ -1739,6 +1711,8 @@ std::string hypothesis_title(const V &value) {
   return "原因待确认";
 }
 std::string wait_evidence(const V &value) {
+  if(text(value,"mechanism")=="thread_high_load"&&thread_running_evidence(text(value,"evidence_kind")))
+    return "已观测线程 Running "+fixed(double(integer(value,"observed_work_ns"))/1e6)+" ms";
   const auto &function = f(value, "function_detail");
   if (!function.null())
     return text(function, "name") + "：Running " +
@@ -3068,20 +3042,16 @@ const std::vector<WorkRule> work_rules = {
 A function_work_causes(const V &finding, const V &policy,
                        const ControlView &control) {
   const auto &functions = rows(f(facts(finding), "functions"));
-  const auto &pairs =
-      rows(f(f(facts(finding), "scenario_evidence"), "endpoint_pairs"));
   const I start = integer(finding, "start_ns"),
           end = integer(finding, "end_ns"), tid = integer(finding, "thread_id"),
           minimum = 1;
   const auto measured=exclusive_calls(functions,control);
-  std::vector<I> packed, states, selectors, endpoints;
+  std::vector<I> packed, states, selectors;
   std::vector<std::regex> patterns;
   for (const auto &rule : work_rules) {
     patterns.emplace_back(rule.pattern);
     selectors.push_back(rule.selector);
   }
-  const std::regex ipc(
-      R"(BinderProxy[.#]transact|IPCThreadState::transact|IPCObjectProxy::SendRequest|BinderInvoker::SendRequest)");
   static const std::vector<std::string> names{"running", "runnable", "sleep",
                                               "d", "io"};
   for (std::size_t i = 0; i < functions.size(); ++i) {
@@ -3095,14 +3065,13 @@ A function_work_causes(const V &finding, const V &policy,
     const bool work = !perfsage::non_stack_marker(
                    name, flag(f(function, "async_marker"))),
                eligible = work && flag(f(function, "marker_complete"), true) &&
-                          integer(function, "thread_id", tid) == tid,
-               ipc_eligible = work && std::regex_search(name, ipc);
-    if (!(mask && eligible) && !ipc_eligible)
+                          integer(function, "thread_id", tid) == tid;
+    if (!(mask && eligible))
       continue;
     const I position = I(packed.size() / 6);
     packed.insert(packed.end(),
                   {I(i), integer(function, "start_ns"),
-                   integer(function, "end_ns"), mask, eligible, ipc_eligible});
+                   integer(function, "end_ns"), mask, eligible, 0});
     const auto &intervals = f(function, "state_intervals_ns");
     for (std::size_t state = 0; state < names.size(); ++state)
       for (const auto &span : rows(f(intervals, names[state].c_str()))) {
@@ -3116,9 +3085,6 @@ A function_work_causes(const V &finding, const V &policy,
                       {position, I(state), values.first, values.second});
       }
   }
-  for (const auto &pair : pairs)
-    endpoints.insert(endpoints.end(),
-                     {integer(pair, "start_ns"), integer(pair, "end_ns")});
   PerfsageSupplementaryScope request{2,
                                      start,
                                      end,
@@ -3129,8 +3095,8 @@ A function_work_causes(const V &finding, const V &policy,
                                      states.size() / 4,
                                      selectors.data(),
                                      selectors.size(),
-                                     endpoints.data(),
-                                     pairs.size()};
+                                     nullptr,
+                                     0};
   void *raw = nullptr;
   if (perfsage_analyze_supplementary_work(&request, &raw))
     throw std::runtime_error("native function work scope rejected");
@@ -3182,14 +3148,6 @@ A function_work_causes(const V &finding, const V &policy,
       source = rule.source;
       detail = O{{"calls", calls}};
       if(execution){detail["inclusive_running_ns"]=inclusive;detail["measurement_basis"]="exclusive_running";}
-    } else {
-      const auto &pair = pairs.at(std::size_t(code - I(work_rules.size())));
-      id = "ipc_delivery";
-      title = "IPC请求投递等待";
-      source = "https://perfetto.dev/docs/data-sources/cpu-scheduling";
-      detail = O{{"transaction", f(pair, "transaction")},
-                 {"evidence_refs", f(pair, "evidence_lines")},
-                 {"claim", "delivery_only_not_service_owner"}};
     }
     if(!execution)detail["intervals"] = spans[code];
     output.emplace_back(
@@ -3219,8 +3177,9 @@ A function_work_causes(const V &finding, const V &policy,
 A investigated_causes(const V &, const V &, const ControlView &, I depth = 0);
 A scenario_causes(const V &finding, const V &policy, const ControlView &control,
                   I depth) {
-  const auto &records =
-      rows(f(f(facts(finding), "scenario_evidence"), "records"));
+  A records;
+  for(const auto& record:rows(f(f(facts(finding), "scenario_evidence"), "records")))
+    if(text(record,"family")!="ipc")records.push_back(record);
   A out;
   if (records.empty())
     return out;
@@ -3242,20 +3201,11 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
     const auto &record = records[index];
     const auto family = text(record, "family");
     const I code = family == "task"   ? 0
-                   : family == "ipc"  ? 1
                    : family == "lock" ? 2
                                       : -1;
     I values[10] = {code, 0, 0, 0, 0, 0, 0, 0, 1, -1};
     double priority[6] = {};
     V priority_detail = O{};
-    if (code == 1) {
-      const auto &flags = f(record, "flags");
-      if (!flags.null() &&
-          (!std::holds_alternative<I>(flags.data) || flags.integer() < 0 ||
-           flags.integer() > 4294967295LL))
-        throw std::invalid_argument("IPC flags must be uint32 or absent");
-      values[9] = flags.integer(-1);
-    }
     if (code >= 0) {
       try {
         const auto &relationship = f(record, "relationship");
@@ -3288,13 +3238,6 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
             values[4] = timestamp(f(record, "ready_ns"));
             values[5] = timestamp(f(record, "start_ns"));
             values[6] = timestamp(f(record, "end_ns"));
-          } else if (code == 1) {
-            values[3] = timestamp(f(record, "sent_ns"));
-            values[4] = timestamp(f(record, "received_ns"));
-            values[5] = timestamp(f(record, "start_ns"));
-            values[6] = timestamp(f(record, "end_ns"));
-            values[7] = timestamp(f(record, "reply_received_ns"));
-            values[8] = f(record, "reply_to").json() == f(record, "id").json();
           } else {
             values[3] = values[4] = values[5] =
                 timestamp(f(record, "start_ns"));
@@ -3397,10 +3340,11 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
                                             {"end_ns", columns[1][index + 2]}});
   static const std::vector<std::pair<std::string, std::string>> stages{
       {"task_dependency_wait", "任务依赖等待"},
-      {"task_queue_wait", "任务排队等待"},
-      {"ipc_delivery", "IPC请求投递等待"},
-      {"ipc_service_queue", "IPC服务端排队等待"},
-      {"ipc_reply", "IPC回包等待"}};
+      {"task_queue_wait", "任务排队等待"}};
+  std::vector<bool> specific_records(records.size(),false);
+  for(std::size_t offset=0;offset<sizes[0];offset+=7)
+    if(columns[0][offset+1]==11||columns[0][offset+1]==14)
+      specific_records.at(std::size_t(columns[0][offset]))=true;
   static const std::vector<std::string> names{"running", "runnable", "sleep",
                                               "d", "io"};
   for (std::size_t index = 0; index < sizes[0]; index += 7) {
@@ -3439,8 +3383,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
                                          : "阻塞等待";
       key = family + "_worker_" + state;
       title = (family == "task"  ? "异步任务"
-               : family == "ipc" ? "IPC服务线程"
-                                 : "持锁关联线程") +
+               : "持锁关联线程") +
               std::string(label);
       detail = O{{"id", f(record, "id")},
                  {"worker_tid", f(record, "worker_tid")},
@@ -3451,11 +3394,16 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           detail[entry.first] = entry.second;
     }
     detail["intervals"] = spans[row[6]];
-    for(const char* field:{"sent_ns","received_ns","start_ns","end_ns","reply_received_ns","source_positions","service_boundary","lifecycle_contract","ownership_boundary"})
+    for(const char* field:{"sent_ns","received_ns","start_ns","end_ns","reply_received_ns","source_positions","service_boundary","lifecycle_contract","ownership_boundary","waiting_thread_name","worker_thread_name"})
       if(!f(record,field).null())detail[field]=f(record,field);
     A worker_analysis;
-    if(stage>=10)for(const auto& worker:rows(f(record,"worker_results")))
-      worker_analysis.push_back(worker_summary(worker,integer(worker,"start_ns"),integer(worker,"end_ns"),threshold(finding,policy),control));
+    if(stage>=10)for(const auto& worker:rows(f(record,"worker_results"))) {
+      auto label=text(record,"worker_thread_name");
+      if(label.empty())label="线程"+std::to_string(integer(record,"worker_tid"));
+      worker_analysis.push_back(worker_summary(worker,integer(worker,"start_ns"),integer(worker,"end_ns"),
+          threshold(finding,policy),control,label,!specific_records[record_index]&&
+              !excluded(finding,"thread_high_load")&&!excluded(finding,"function_load")));
+    }
     if(!worker_analysis.empty())detail["worker_analysis"]=std::move(worker_analysis);
     if (family == "lock") {
       O dependency;
@@ -3486,6 +3434,40 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           {"trace_markers", A{}},
           {"investigation_detail", detail},
           {"semantic_tracks", tracks}});
+    if(family=="task"&&stage==10) {
+      // The lifecycle proves the wait edge. Reuse its already-computed worker
+      // verdict; Running alone must not manufacture a more specific cause.
+      V root;I largest=-1;
+      for(const auto& worker:rows(f(detail,"worker_analysis"))) {
+        const auto& verdict=f(worker,"running_conclusion");
+        if(text(verdict,"status")=="supported"&&integer(verdict,"impact_duration_ns")>largest) {
+          root=verdict;largest=integer(verdict,"impact_duration_ns");
+        }
+      }
+      const bool supported=!root.null();
+      if(supported) {
+        auto& function=root["function_detail"];
+        if(!function.null()&&f(function,"exclusive_running_ns").null())
+          function["exclusive_running_ns"]=f(function,"running_ns");
+        root["candidate_impact_ns"]=f(root,"impact_duration_ns");
+      }
+      auto waiting=text(record,"waiting_thread_name"),worker=text(record,"worker_thread_name");
+      if(waiting.empty())waiting="线程"+std::to_string(tid);
+      if(worker.empty())worker="线程"+std::to_string(integer(record,"worker_tid"));
+      const std::string mechanism=supported?"sleep_dependency":"synchronous_wait";
+      const I impact=supported?std::min(row[4],wait_impact(root)):row[4];
+      const V sleep=O{{"blocked_function",waiting},{"blocker_thread_id",f(record,"worker_tid")},
+          {"blocker_thread_name",worker},{"contribution_ns",row[4]},{"root_cause",root}};
+      const V verdict=O{{"mechanism",mechanism},{"status","supported"},{"thread_id",tid},
+          {"source_id",f(finding,"source_id")},{"impact_duration_ns",impact},{"sleep_detail",sleep}};
+      auto& cause=out.back();
+      title=waiting+"被"+worker+"阻塞，"+(supported?hypothesis_title(root):"阻塞线程根因待确认");
+      cause["root_cause_id"]=mechanism;cause["root_cause"]=title;cause["status"]="supported";
+      cause["state_hypothesis"]=verdict;
+      cause["impact_duration_ns"]=impact;cause["impact_duration_ms"]=double(impact)/1e6;
+      cause["evidence"]=title+"；影响时长 "+fixed(double(impact)/1e6)+" ms"+
+          (supported?"；"+wait_evidence(root):"；已实测服务线程Running，具体根因尚未确认");
+    }
   }
   if (depth <
       std::max<I>(0,

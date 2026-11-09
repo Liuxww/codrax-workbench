@@ -12,10 +12,24 @@ from test_native_parallel_1_sources_scopes import _config, _source
 from test_sys_native_facts import capture
 
 
+def test_ipc_merged_into_existing_mechanism_keeps_waiting_thread_identity():
+    from perfsage.analysis.conclusion_merge import merge_conclusions
+    primary=dict(root_cause='供给不足',root_cause_id='cpu_supply',status='supported',
+        root_cause_scope='frame_thread',thread_id=100,impact_duration_ns=20_000_000)
+    dependency=dict(root_cause='app被binder阻塞，供给不足',root_cause_id='cpu_supply',status='supported',
+        root_cause_scope='blocking_dependency',thread_id=200,waiting_thread_id=100,
+        impact_duration_ns=5_000_000,investigation_detail=dict(id='public-ipc:7',worker_tid=200))
+    merged=merge_conclusions([primary,dependency])
+    assert len(merged)==1
+    assert merged[0]['root_cause']=='供给不足' and merged[0]['impact_duration_ns']==20_000_000
+    assert merged[0]['waiting_thread_id']==100 and merged[0]['investigation_detail']['worker_tid']==200
+
+
 @pytest.mark.parametrize('runnable,known,worker,direction,inversion',[
     (10,1,130,1,1),(10,1,110,2,1),(10,1,110,1,0),
     (10,0,130,1,0),(0,1,130,1,None)])
-def test_lifecycle_priority_inversion_does_not_require_runnable_dominance(runnable,known,worker,direction,inversion):
+@pytest.mark.parametrize('family',[0,1,2])
+def test_lifecycle_priority_inversion_does_not_require_runnable_dominance(runnable,known,worker,direction,inversion,family):
     from perfsage.interval_ops import native_library
     from perfsage.analysis.decision_kernel import _bound
     ip=ctypes.POINTER(ctypes.c_int64)
@@ -24,7 +38,7 @@ def test_lifecycle_priority_inversion_does_not_require_runnable_dominance(runnab
             ('minimum',ctypes.c_int64),('records',ip),('record_count',ctypes.c_size_t),
             ('links',ip),('link_count',ctypes.c_size_t),('states',ip),('state_count',ctypes.c_size_t),
             ('priorities',ctypes.POINTER(ctypes.c_double))]
-    records=(ctypes.c_int64*10)(1,1,1,0,0,0,100,100,1,0)
+    records=(ctypes.c_int64*10)(family,1,1,0,0,0,100,100,1,0)
     links=(ctypes.c_int64*3)(0,0,100)
     states=(ctypes.c_int64*8)(0,0,0,100-runnable,0,1,100-runnable,100)
     priorities=(ctypes.c_double*6)(1,120,known,worker,1,direction)
@@ -34,6 +48,9 @@ def test_lifecycle_priority_inversion_does_not_require_runnable_dominance(runnab
     try:
         columns=(ip*4)();sizes=(ctypes.c_size_t*4)()
         assert _bound(library,'perfsage_scenario_columns',(ctypes.c_void_p,ctypes.POINTER(ip),ctypes.POINTER(ctypes.c_size_t)))(handle,columns,sizes)==0
+        if family==1:
+            assert list(sizes)==[0,0,0,0]  # IPC facts never create conclusions or recursive work.
+            return
         scheduling=[list(columns[0][i:i+7]) for i in range(0,sizes[0],7) if columns[0][i+1]==11]
         assert ([r[5] for r in scheduling] if scheduling else None)==([inversion] if inversion is not None else None)
     finally:
@@ -141,7 +158,9 @@ def test_native_group_impact_and_owner_activity(tmp_path, format, window, mode):
 @pytest.mark.parametrize('format', ['text_ftrace','openharmony_sys'])
 @pytest.mark.parametrize('window', [None,200])
 @pytest.mark.parametrize('oneway', [False,True])
-def test_ipc_worker_identity_and_saved_state_evidence(tmp_path,format,window,oneway):
+@pytest.mark.parametrize('split', [False,True])
+@pytest.mark.parametrize('frequency', [False,True])
+def test_ipc_facts_do_not_generate_supplementary_causes(tmp_path,format,window,oneway,split,frequency):
     events=[]
     def event(ms,tid,body):events.append((ms,len(events),tid,body))
     def span(a,b,tid,name):
@@ -152,6 +171,12 @@ def test_ipc_worker_identity_and_saved_state_evidence(tmp_path,format,window,one
         event(210,tid,f'sched_switch: prev_pid={tid} prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
     span(-1,0,100,'Choreographer#doFrame 41');span(0,200,100,'Choreographer#doFrame 42')
     span(10,110,100,'binder transaction');span(20,100,200,'parcelDeserialize')
+    if split:
+        for part in range(10):span(20+part*8,28+part*8,200,f'parcelPart{chr(65+part)}')
+    if frequency:
+        event(-100,200,'cpu_frequency: state=3000000 cpu_id=1')
+        event(-50,200,'cpu_frequency: state=1000000 cpu_id=1')
+        event(220,200,'cpu_frequency: state=3000000 cpu_id=1')
     event(11,100,f'binder_transaction: transaction=7 dest_proc=200 dest_thread=200 reply=0 flags={int(oneway)}')
     event(12,100,'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
     event(20,200,'binder_transaction_received: transaction=7')
@@ -178,18 +203,32 @@ def test_ipc_worker_identity_and_saved_state_evidence(tmp_path,format,window,one
     req.update(final_frame_results=True,frame_cards_only=True,input_assets=[dict(source,cache_directory=str(tmp_path/'facts'))])
     if window is not None:req['frame_fact_window_ms']=window
     result=native_unit.execute(req);finding=next(f for f in result['analysis']['findings'] if f['scope'].get('do_frame_vsync_id')==42)
-    ipc=[c for c in finding['native_frame_explanations'] if c['root_cause_id']=='ipc_worker_running']
-    if oneway:
-        assert not ipc
-        return
-    cause=ipc[0]
-    assert cause['thread_id']==cause['root_cause_thread_id']==200
-    assert cause['root_cause_scope']=='blocking_dependency'
-    assert cause['impact_duration_ns']==80_000_000
-    assert cause['trace_event_refs']
-    assert cause['investigation_detail']['worker_analysis'][0]['running_conclusion']['function']=='parcelDeserialize'
+    causes=finding['native_frame_explanations']
+    assert not any((c.get('root_cause_id','').startswith('ipc_') or c.get('root_cause_id') in ('binder_wait','harmony_ipc_wait')) or
+                   c.get('investigation_parent',{}).get('family')=='ipc' for c in causes)
     page=next(f for f in prepare(result,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==42)
-    chart=page['frame_card']['trace_evidence']['target']
-    assert any(t['thread_id']==200 and t['kind']=='slice' for t in chart['tracks'])
-    assert any(e['kind']=='ipc' for e in chart['relations'])
-    assert any(e.get('label')=='IPC服务线程执行耗时' for e in chart['evidence_events'])
+    assert not any('IPC服务线程' in c['root_cause'] or c.get('root_cause_id','').startswith('ipc_')
+                   for c in page['frame_card']['target']['analysis_results'])
+
+
+@pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
+def test_ipc_retains_request_facts_without_extra_worker_queries(tmp_path,monkeypatch,format):
+    execute=native_unit.execute
+    class EvidenceVerified(Exception):
+        pass
+    def inspect(request):
+        # Full evidence output exposes counters omitted from final card storage.
+        for key in ('final_frame_results','frame_cards_only','output_profile'):
+            request.pop(key,None)
+        result=execute(request)
+        finding=next(f for f in result['analysis']['findings'] if f['scope'].get('do_frame_vsync_id')==42)
+        scene=finding['native_frame_work_facts']['scenario_evidence']
+        records=[r for r in scene['records'] if r.get('family')=='ipc']
+        assert records and scene['queries']==0
+        for record in records:
+            assert record['evidence_refs'] and record['relationship'] and record['worker_thread_name']
+            assert 'worker_results' not in record and 'worker_states' not in record
+        raise EvidenceVerified()
+    monkeypatch.setattr(native_unit,'execute',inspect)
+    with pytest.raises(EvidenceVerified):
+        test_ipc_facts_do_not_generate_supplementary_causes(tmp_path,format,200,False,True,False)

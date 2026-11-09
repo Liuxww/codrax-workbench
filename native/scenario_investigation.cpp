@@ -68,28 +68,15 @@ PERFSAGE_KERNEL int perfsage_analyze_scenarios(const PerfsageScenarioScope* inpu
         const auto* row=input->records+i*10;const auto index=static_cast<int64_t>(i);
         auto bounds=intersect(links[i],input->start,input->end);if (bounds.empty()) continue;
         if(row[9]<-1 || row[9]>4294967295LL)return 2;
-        // AOSP16 IBinder.h:79 FLAG_ONEWAY=1; IPCThreadState.cpp:1100-1102.
-        // OH6 BinderInvoker::SendRequest:186-192, OnTransactionComplete:1177-1179
-        // (pinned blobs/excerpts in public_ipc_ffrt_candidates.json).
-        // TF_ONE_WAY can wait for driver completion, but never authorizes
-        // attribution of remote business execution/reply to this caller.
-        // Evaluate before lifecycle completeness: one-way has no business reply.
-        if(row[0]==1 && row[9]>=0 && (row[9]&1)) {
-            result->columns[2].insert(result->columns[2].end(),{index,7});continue;
-        }
+        // IPC is evidence only; worker causes use the shared blocking kernel.
+        if(row[0]==1)continue;
         if (!row[1]) {result->columns[2].insert(result->columns[2].end(),{index,0});continue;}
         const auto family=row[0];bool order=row[3]<=row[4]&&row[4]<=row[5]&&row[5]<=row[6];
-        if (family==1) order=order&&row[6]<=row[7];
         if (family<0 || family>2 || row[2]<-1 || row[2]>2) return 2;
         if (!order) {result->columns[2].insert(result->columns[2].end(),{index,family+1});continue;}
-        if (family==1 && !row[8]) {result->columns[2].insert(result->columns[2].end(),{index,5});continue;}
         if (family==0) {
             emit(*result,index,0,row[3],row[4],intersect(bounds,row[3],row[4]),input->minimum);
             emit(*result,index,1,row[4],row[5],intersect(bounds,row[4],row[5]),input->minimum);
-        } else if (family==1) {
-            emit(*result,index,2,row[3],row[4],intersect(bounds,row[3],row[4]),input->minimum);
-            emit(*result,index,3,row[4],row[5],intersect(bounds,row[4],row[5]),input->minimum);
-            emit(*result,index,4,row[6],row[7],intersect(bounds,row[6],row[7]),input->minimum);
         }
         if (row[2]!=1) {result->columns[2].insert(result->columns[2].end(),{index,row[2]<0?6:row[2]==0?3:4});continue;}
         result->columns[3].push_back(index);

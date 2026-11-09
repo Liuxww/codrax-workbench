@@ -12,7 +12,8 @@ def mechanism_label(hypothesis, *, normalize_thread, normalize_caller=None):
     if mechanism=='function_load':
         detail=hypothesis.get('function_detail') or {}
         return str(hypothesis.get('function') or detail.get('name') or '线程')+'高负载'
-    if mechanism=='thread_high_load' and hypothesis.get('evidence_kind')=='observed_thread_running_without_work_calls':
+    if mechanism=='thread_high_load' and hypothesis.get('evidence_kind') in (
+            'observed_thread_running_without_work_calls','observed_thread_running_without_specific_cause'):
         return hypothesis.get('title') or '线程高负载'
     if mechanism=='lock_contention':
         caller=(hypothesis.get('wait_detail') or {}).get('caller')
