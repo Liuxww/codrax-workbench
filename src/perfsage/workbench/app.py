@@ -39,7 +39,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def lifespan(app):
         try:yield
         finally:await run_in_threadpool(result_archives.pool.shutdown,wait=True)
-    app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+    app=FastAPI(title='codrax API',docs_url='/docs',redoc_url=None,openapi_url='/openapi.json',lifespan=lifespan)
     from .ui_assets import load_ui
     release, index_html, ui_assets = load_ui()
     runtime_root=Path(__file__).resolve().parents[3]
@@ -86,7 +86,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         response.headers['X-Request-ID']=rid
         response.headers['X-Workbench-Release']=release
         if 'Content-Security-Policy' not in response.headers:
-            response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+            if request.url.path==app.docs_url:
+                response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; img-src 'self' data: https://fastapi.tiangolo.com; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+            else:
+                response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
         return response
 
     @app.exception_handler(WorkbenchError)
