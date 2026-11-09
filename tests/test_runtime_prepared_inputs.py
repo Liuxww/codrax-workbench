@@ -34,6 +34,36 @@ def test_metadata_reuses_catalog_and_streams_map_without_mutating_configuration(
     assert inputs.configuration=={}
 
 
+def test_empty_maps_keep_explicit_inventory_without_converter(tmp_path,monkeypatch):
+    from perfsage.vnext import io_converter
+    objects,inputs,metadata=fixture(tmp_path);metadata['maps']=[]
+    result=acquire(objects,reference(objects,metadata),inputs,tmp_path/'prepared',access_domain='project')
+    source=dict(result['source_contexts'][inputs.targets[0]],path=inputs.targets[0])
+    assert source['io_map_files']==[] and 'io_map_file' not in source
+    monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('node invoked inode adapter'))
+    config=io_converter.prepared_directory_config(None,[source],enable=True)
+    maps=io_converter.DirectoryMaps(tmp_path/'analysis',[source],config,cancelled=lambda:False)
+    reply=maps.resolve(dict(records=[dict(conversion_id='io',data_directory=source['data_directory'],
+        raw_identity=dict(dev='8:0',ino=42))]))['io']
+    assert reply['status']=='unresolved'
+    assert maps.errors=={} and result['prepared_local_tools']==metadata['prepared_local_tools']
+
+
+def test_partial_node_maps_do_not_cover_unassigned_source(tmp_path):
+    objects,_,metadata=fixture(tmp_path)
+    trace=objects.put(BytesIO(b'trace-two'),schema_version='codrax-trace-source/1',access_domain='project')
+    inputs=materialize(objects,dict(configuration={},inputs=[
+        dict(side='target',name='one.ftrace',source_id='source-one',ref=asdict(trace)),
+        dict(side='baseline',name='two.ftrace',source_id='source-two',ref=asdict(trace))]),
+        tmp_path/'two-inputs',access_domain='project',require_bindings=True)
+    metadata['contexts']['source-two']=dict(data_directory='/logical/Test_002',case_directory='/logical/Test_002')
+    metadata['prepared_local_tools']['coverage'].append(dict(side='baseline',data_directory='/logical/Test_002'))
+    result=acquire(objects,reference(objects,metadata),inputs,tmp_path/'prepared',access_domain='project')
+    assert result['source_contexts'][inputs.targets[0]]['io_map_prepared'] is True
+    missing=result['source_contexts'][inputs.baselines[0]]
+    assert missing['io_map_files']==[] and not missing.get('io_map_file')
+
+
 @pytest.mark.parametrize('problem',['missing_context','failed_coverage','foreign_scope','duplicate_map','case_mismatch'])
 def test_invalid_metadata_does_not_reach_engine(tmp_path,problem):
     objects,inputs,metadata=fixture(tmp_path)

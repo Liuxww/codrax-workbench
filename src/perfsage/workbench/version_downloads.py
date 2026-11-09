@@ -123,7 +123,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
                     failed_traces[key]=dict(name=item['name'],kind='trace',error_code=exc.code,
                         message=exc.code,retryable=exc.retryable,selection_id=group['selection_id'],
                         item_id=item['id'],acquisition_attempts=getattr(exc,'acquisition_attempts',1))
-            elif admitted_kind=='operations' and exc.code=='object_unavailable':
+            elif admitted_kind in ('operations','io_map') and exc.code=='object_unavailable':
                 with store.db(write=True) as db:
                     saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
                     saved.setdefault('version_unavailable_auxiliary',{})[key]=exc.code
@@ -159,10 +159,10 @@ def prepare_version_dataset(store,job,cancelled,progress):
     from .zip_uploads import expand
     limits=_limits(frozen.get('limits'))
     expanded=expand(store,dataset,frozen.get('sources',[]),limits,cancelled)
-    # An empty acquired selection is valid only as an explicit failure ledger.
-    # Do not replace exhausted transfer errors with invalid_input_sources.
+    # Missing optional auxiliaries may leave metadata-only preparation empty.
+    # Trace acquisition still needs usable inputs or an explicit failure ledger.
     proposed=(_discover(store,dataset,dict(frozen,sources=expanded),cancelled,limits)
-              if expanded or not failed_traces else
+              if expanded or (not metadata_only and not failed_traces) else
               dict(schema=1,frozen=True,complete=False,entries=[],candidates=[],errors=[]))
     for group,item,_,kind in downloads:
         failure=failed_traces.get(encode([group['selection_id'],item['id']]))

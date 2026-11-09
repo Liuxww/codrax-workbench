@@ -24,7 +24,10 @@ def prepared_directory_config(value,sources,*,enable=False):
     Workbench already enables prepared maps automatically. Low-level callers
     retain their explicit disabled IO setting unless enable=True is supplied.
     """
-    if not (enable or (value or {}).get('enabled')) or not any(source.get('io_map_prepared') for source in sources):
+    if not (enable or (value or {}).get('enabled')) or not any(
+            source.get('io_map_prepared') or
+            (source.get('prepared_source_id') and source.get('io_map_files')==[]
+             and not source.get('io_map_file')) for source in sources):
         return value
     if (value or {}).get('enabled') and value.get('mode')=='directory_map':
         return value

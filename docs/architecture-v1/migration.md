@@ -1,5 +1,32 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-09 可选 inode 辅助输入
+
+版本下载将 io_map 的 object_unavailable 与操作列表一样保存为缺失记录并继续。
+prepared_metadata 共用版本上下文装配，在辅助文件均缺失时仍隔离来源；增加缺失映射
+警告。VersionSourceLifecycle 复用同一上下文，后续 Trace 下载不再次请求已知缺失的
+辅助文件。worker 仅对成功完成的版本 metadata_only 准备允许空资产列表。
+io_converter 识别带 prepared_source_id 的显式空 inode 清单，复用 directory_map
+的 unresolved 行为；没有新增 Python 根因决策或 C++ 规则、接口、类关系。
+
+复现证据：修改前 inode HTTP 404 导致准备任务 object_unavailable。验证采用 G 盘
+隔离数据、当前 Python 3.12 服务环境和当前源码增量构建的原生 DLL，记录位于
+G:\codrax_test\validation\inode-optional-20261109。构建校验并复用83个生产对象，
+不等同于修改或重编译 C++ 决策。新增用例包含双类辅助缺失、后续生命周期、节点空／
+部分映射，以及真实 filemap 事件的合成 Trace 通过 C++ execute/tools/apply 保留
+60 ms IO 等待和原始身份。不代表真实 Trace 或现场验收。
+准备／节点消费54项通过，原生IO集中回归36项通过。批量回归夹具补上当前已必填的
+test_case_names=['music'] 后4项通过，覆盖并发、失败重试、取消、恢复与临时文件清理。
+记录分别为 preparation-final.xml（另含修正夹具前4项提交失败）、native-final.xml
+与 batch-final.xml；合计94项相关检查通过。
+扩展 IO 回归的5项旧业务断言失败已在隔离进程恢复修改前配置选择逻辑后复现，
+见 baseline-io.xml；未修改冻结输出或扩大为这些问题的修复。
+
+部署使用包含以上 Python 文件的完整运行包并沿用配对原生库；不需要数据库迁移，
+部署后对先前失败数据执行现有重新准备。历史报告不自动改写。回退使用上一完整运行包；
+新保存的空清单和缺失记录沿用原有格式，但旧代码可能再次阻断无 inode 数据。
+本轮未重启服务或部署到现场。
+
 ## 2026-11-05 逐帧 agent 结论与正文双交付
 
 部署时配对更新 Python、报告资源和重建的原生库，使用支持 typed 根因及 --report-md 的

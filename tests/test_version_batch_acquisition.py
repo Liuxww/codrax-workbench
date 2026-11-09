@@ -75,7 +75,7 @@ def owner(tmp_path,local_tool,provider):
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('batch','batch',json.dumps(profile)))
     reply=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=[ack['id']],profile_id='batch',
-        kind='trace',mode='frame_duration',request_key='analysis'))
+        kind='trace',mode='frame_duration',request_key='analysis',test_case_names=['music']))
     assert reply.status_code==202,reply.text
     with app.state.store.db(write=True) as db:
         db.execute("UPDATE jobs SET attempt=1,status='running',projection=? WHERE id=?",

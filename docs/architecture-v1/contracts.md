@@ -1,5 +1,20 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-09 版本输入允许缺少 inode 映射
+
+inode 映射为可选辅助输入。版本获取仅对 operations/io_map 的明确
+object_unavailable 沿用 version_unavailable_auxiliary 缺失记录；鉴权、超时、内容校验、
+转换工具错误和取消保持原处理。版本元数据准备即使无辅助资产，也可在 complete、
+prepared_metadata 已产生且无输入错误时完成；不放宽普通准备任务的无输入失败判定。
+辅助数据均缺失时按数据集、selection_id 和 path_prefix 保留独立逻辑目录及空清单。
+
+prepared_source_id 标识的已准备来源可以 io_map_files=[] 表达无映射，省略
+io_map_file/io_map_prepared；分析装配选择既有 directory_map 路径，不扫描原目录或
+执行转换工具。普通来源的转换配置及低层显式禁用设置保持。缺失目录返回 unresolved，
+保留原始 dev/ino、Trace 已有路径、IO 计量和原生首因；不得借用其他目录或双侧映射。
+maps=[] 与部分来源无 map 引用沿用既有节点输入契约；已登记映射丢失或校验失败仍拒绝。
+准备警告复用 warnings 展示。无新数据库结构、跨语言 DTO、C ABI 或分析规则。
+
 ## 2026-11-05 逐帧 agent 正文与结构化选择的独立交付
 
 CLI request_prompt/root-causes-out 接入同时请求显式 --report-md agent-answer.md。

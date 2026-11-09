@@ -48,7 +48,9 @@ def download_server():
         def do_GET(self):
             state['calls'].append(self.path)
             if state.get('header_delay'):time.sleep(state['header_delay'])
-            if state['failure'] and self.path.endswith(state['failure']):self.send_error(404);return
+            failures=state['failure']
+            if failures and self.path.endswith(tuple(failures) if isinstance(failures,list) else failures):
+                self.send_error(state.get('failure_status',404));return
             data=(state['payload'] if self.path.endswith('operations.zip') else
                   json.dumps({'8:1':{'42':'/data/music'}}).encode() if self.path.endswith('io-map.json') else TRACE)
             self.send_response(200);self.send_header('Content-Length',str(len(data)+(20 if state.get('truncated') else 0)));self.end_headers()
@@ -177,23 +179,68 @@ def test_version_preparation_downloads_only_auxiliary_and_reuses_generated_facts
     assert all(row['prepared_context']['io_map_prepared'] for row in result['entries'] if row['kind']=='trace')
 
 
-@pytest.mark.parametrize('failure',('operations.zip','io-map.json'))
-def test_missing_auxiliary_blocks_ready(tmp_path,local_tool,download_server,failure):
+@pytest.mark.parametrize('failure',('operations.zip','io-map.json',['operations.zip','io-map.json']))
+def test_missing_auxiliary_keeps_data_ready(tmp_path,local_tool,download_server,failure):
     state,url=download_server;state['failure']=failure;configure_paths(local_tool,url)
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'paths'},headers=headers).json()
     job=run_prepare(app,ack['id'])
+    assert job['status']=='completed'
+    with app.state.store.db() as db:
+        data=db.execute('SELECT status,manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()
+    assert data['status']=='ready'
+    metadata=json.loads(data['manifest'])['prepared_metadata']
     if failure=='operations.zip':
-        assert job['status']=='completed'
-        with app.state.store.db() as db:
-            data=db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()
-        metadata=json.loads(data[0])['prepared_metadata']
         assert metadata['scopes']==[]
         assert metadata['warnings'][0]['code']=='operation_list_unavailable'
     else:
-        assert job['status']=='failed'
-        with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
+        assert metadata['maps']==[]
+        assert any(row['code']=='inode_mapping_unavailable' for row in metadata['warnings'])
+
+
+@pytest.mark.parametrize('both_missing',[False,True])
+def test_missing_inode_metadata_is_reused_by_analysis_lifecycle(tmp_path,local_tool,download_server,monkeypatch,both_missing):
+    from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
+    from perfsage.vnext import io_converter
+    state,url=download_server;state['failure']=['operations.zip','io-map.json'] if both_missing else 'io-map.json'
+    configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    groups=[group(client,headers,base,side) for side in ('target','baseline')]
+    ack=client.post(base+'/version-import',json=dict(groups=groups,request_key='missing'),headers=headers).json()
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    before=list(state['calls'])
+    with app.state.store.db() as db:
+        job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(ack['job_id'],)).fetchone())
+    request=dict(dataset_ids=[ack['id']],configuration={},dataset_roles={})
+    lifecycle=VersionSourceLifecycle(app.state.store,job,request,lambda:False,lambda *a,**k:None)
+    try:
+        sources=lifecycle.sources
+        assert len(sources)==4
+        assert len({row['data_directory'] for row in sources})==2
+        assert all(row['io_map_files']==[] and not row.get('io_map_file') for row in sources)
+        monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('missing inode invoked converter'))
+        config=io_converter.prepared_directory_config(None,sources,enable=True)
+        assert config['enabled'] and config['mode']=='directory_map'
+        maps=io_converter.DirectoryMaps(tmp_path/'analysis',sources,config,cancelled=lambda:False)
+        replies=maps.resolve(dict(records=[dict(conversion_id=str(i),data_directory=row['data_directory'],
+            raw_identity=dict(dev='8:1',ino=42)) for i,row in enumerate(sources)]))
+        assert all(row['status']=='unresolved' for row in replies.values())
+        acquired=lifecycle.acquire(sources,lambda:None)
+        assert all(row['status']!='failed' for row in acquired)
+    finally:lifecycle.close()
+    assert [path for path in state['calls'][len(before):] if not path.endswith('.ftrace')]==[]
+
+
+@pytest.mark.parametrize('status',[401,403,500])
+def test_inode_download_errors_still_fail_preparation(tmp_path,local_tool,download_server,status):
+    state,url=download_server;state.update(failure='io-map.json',failure_status=status)
+    configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    ack=client.post(base+'/version-import',json=dict(groups=[group(client,headers,base)],request_key='failed'),headers=headers).json()
+    job=run_prepare(app,ack['job_id'])
+    assert job['status']=='failed'
+    assert job['error_code']==('authentication_failed' if status in (401,403) else 'provider_unavailable')
 
 
 @pytest.mark.parametrize('path',('../a','a/../b','a/%252e%252e/b','http://evil/a','a\\b','a?x'))
