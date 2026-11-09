@@ -15,6 +15,12 @@ io_map_file/io_map_prepared；分析装配选择既有 directory_map 路径，�
 maps=[] 与部分来源无 map 引用沿用既有节点输入契约；已登记映射丢失或校验失败仍拒绝。
 准备警告复用 warnings 展示。无新数据库结构、跨语言 DTO、C ABI 或分析规则。
 
+现场 inode.txt 下载返回 HTTP 500 时，仅 io_map 的该状态降级为 inode_download_failed
+警告，保留文件名、原始 HTTP 状态及原因，不写入永久缺失记录；重新准备仍会再次获取。
+操作列表／Trace 的500、鉴权及其他错误保持既有处理。下载异常保留原始因果链，日志
+标明 kind，统一对外503不替代原始HTTP状态。仅元数据且无辅助资产时，已完成且无错误
+的版本准备发布 ready；普通无输入及实际 Trace 获取失败不因此放行。
+
 ## 2026-11-05 逐帧 agent 正文与结构化选择的独立交付
 
 CLI request_prompt/root-causes-out 接入同时请求显式 --report-md agent-answer.md。

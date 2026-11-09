@@ -100,7 +100,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event,Lock
     from ..query_runtime import bounded_results
-    stop=Event();guard=Lock();failed_traces={}
+    stop=Event();guard=Lock();failed_traces={};failed_maps={}
     def stopped():return stop.is_set() or cancelled()
     def download_one(value):
         nonlocal done
@@ -114,15 +114,21 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 LOG.warning('stage=operation_download selection_id=%s status=%s',group['selection_id'],
                             'unavailable_cached' if key in unavailable else 'acquired')
         except WorkbenchError as exc:
-            if admitted_kind=='operations':
-                LOG.warning('stage=operation_download selection_id=%s status=failed error_code=%s retryable=%s',
-                            group['selection_id'],exc.code,exc.retryable)
+            LOG.warning('stage=version_download selection_id=%s kind=%s status=failed error_code=%s retryable=%s reason=%s',
+                        group['selection_id'],admitted_kind,exc.code,exc.retryable,exc.message)
             if stopped():raise WorkbenchError('cancelled',409) from None
             if admitted_kind=='trace' and source_failure(exc):
                 with guard:
                     failed_traces[key]=dict(name=item['name'],kind='trace',error_code=exc.code,
                         message=exc.code,retryable=exc.retryable,selection_id=group['selection_id'],
                         item_id=item['id'],acquisition_attempts=getattr(exc,'acquisition_attempts',1))
+            elif admitted_kind=='io_map' and exc.code=='provider_unavailable' and getattr(exc,'http_status',None)==500:
+                # The optional inode endpoint can return HTTP 500 when it
+                # cannot supply a map. Retain the reason, but never cache a
+                # transient server error as a permanently missing object.
+                with guard:
+                    failed_maps[key]=dict(selection_id=group['selection_id'],side=group['side'],
+                        error_code=exc.code,http_status=exc.http_status,message=exc.message,retryable=exc.retryable)
             elif admitted_kind in ('operations','io_map') and exc.code=='object_unavailable':
                 with store.db(write=True) as db:
                     saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
@@ -172,6 +178,18 @@ def prepare_version_dataset(store,job,cancelled,progress):
         db.execute('UPDATE datasets SET manifest=?,request=? WHERE id=?',
                    (encode(proposed),encode(frozen),job['dataset_id']))
     manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress,workers=max(1,int(allocation)))
+    metadata=manifest.get('prepared_metadata')
+    if metadata is not None:
+        warnings=[row for row in metadata.get('warnings',[]) if row.get('code')!='inode_download_failed']
+        if failed_maps:
+            warnings.append(dict(code='inode_download_failed',
+                message='inode 辅助文件下载返回 HTTP 500，未获取映射；继续分析并保留原始 dev/inode 身份。',
+                errors=[failed_maps[key] for key in sorted(failed_maps)]))
+        if warnings!=metadata.get('warnings',[]):
+            manifest=dict(manifest,prepared_metadata=dict(metadata,warnings=warnings))
+            if cancelled():raise WorkbenchError('cancelled',409)
+            with store.db(write=True) as db:
+                db.execute('UPDATE datasets SET manifest=? WHERE id=?',(encode(manifest),job['dataset_id']))
     # Preserve failed Trace records while allowing valid siblings to publish.
     # Auxiliary preparation and an entirely unusable selection still fail.
     if manifest.get('errors'):
