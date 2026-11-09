@@ -95,11 +95,15 @@ def _display_hypothesis(finding):
 
 
 def wait_evidence_text(h):
+    text=_wait_evidence_text(h)
+    if h.get('mechanism')=='priority_inversion':
+        from .result_formatting import priority_pair_text
+        text=priority_pair_text(h)+'；'+text
     context=h.get('thread_business_context')
     if context:
         from .thread_business import describe
-        return describe(context)+'；'+_wait_evidence_text(h)
-    return _wait_evidence_text(h)
+        return describe(context)+'；'+text
+    return text
 
 
 def _wait_evidence_text(h):

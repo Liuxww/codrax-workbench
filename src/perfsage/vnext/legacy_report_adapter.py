@@ -653,23 +653,14 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
             return '；'.join('优先级 %s：%.2f ms' % (
                 row.get('scheduler_priority'),_number(row.get('duration_ns'))/1e6) for row in durations)
     if hypothesis.get('mechanism')=='priority_inversion':
+        from ..analysis.result_formatting import priority_pair_text
         detail=hypothesis.get('priority_detail') or {}
-        relation=hypothesis.get('priority_relation')
-        # Parent witnesses own these priorities; priority_detail describes the child.
-        if relation is not None:
-            waiting=relation.get('waiting_priority')
-            blocker=relation.get('blocker_priority')
-        else:
-            waiting=detail.get('waiting_thread_priority')
-            blocker=detail.get('blocker_thread_priority')
         runnable=hypothesis.get('observed_ns')
         if runnable is None:runnable=detail.get('runnable_ns')
         runnable_text=('Runnable %.2f ms' % (runnable/1e6)
                        if isinstance(runnable,(int,float)) and not isinstance(runnable,bool)
                        else 'Runnable 时长未记录')
-        return '等待线程优先级 %s；阻塞线程优先级 %s；%s' % (
-            waiting if waiting is not None else '未记录',
-            blocker if blocker is not None else '未记录',runnable_text)
+        return priority_pair_text(hypothesis)+'；'+runnable_text
     if hypothesis.get('mechanism')=='cpu_scheduling_delay':
         parts=[]
         observed=hypothesis.get('observed_ns')
