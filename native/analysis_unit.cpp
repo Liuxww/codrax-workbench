@@ -451,21 +451,30 @@ Value investigation_policy(const Value& config,const std::string& kind){
 }
 
 Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlView& control,bool explanations_ready=false) {
+    const auto unit_identity=outcome.at("unit_identity").text();
+    const char* substage="analysis";
+    try {
     auto& analysis=outcome["analysis"];
     const bool cards_only=analysis.at("frame_card_schema").text()=="frame-card-checkpoint/1";
+    substage="project_frame_explanations";
     if(!explanations_ready)project_native_frame_explanations(analysis,manifest,control,{},false);
+    substage="compose_receipt";
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},{"kind","trace"},
         {"unit_identity",outcome.at("unit_identity")},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
         {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
         {"source_identities",source_identities(manifest)},{"payload",analysis.at("completed_population_summary")}};
     Value frozen=Object{{"manifest",manifest},{"kind","trace"},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
         {"output_profile","report"}};
+    substage="summarize_completed_population";
     auto summary=cards_only?Value(Object{}):summarize_completed_population(Array{receipt},frozen,control);
+    substage="merge_summary";
     for(const auto* key:{"population_discovery","representative_plan","deep_investigation_plan","hypothesis_validation",
             "impact_attribution","pattern_impact_attribution","groups","formal_groups","coverage","grouping_coverage",
             "cross_frame_patterns","history_reviews"})
         if(!summary.at(key).null())analysis[key]=std::move(summary[key]);
+    substage="complete_single_cohort_report";
     if(!cards_only)complete_single_cohort_report(analysis,manifest,control);
+    substage="complete_findings";
     analysis["schema"]="perfsage-vnext-analysis/1";analysis["frame_result_schema"]="completed-frame-results/1";
     analysis["unit_count"]=I(1);analysis["units"]=Array{Object{{"unit_identity",outcome.at("unit_identity")},
         {"analysis_fingerprint",outcome.at("analysis_fingerprint")}}};
@@ -486,7 +495,9 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         const auto* pending=std::get_if<bool>(&row.at("completed_investigation_pending").data);
         row["frame_result_complete"]=!(pending&&*pending);
     }
+    substage="compact_completed_frame_results";
     compact_completed_frame_results(analysis,control);
+    substage="project_frame_cards";
     if(cards_only) {
         // Application-selection status is displayed in the report even when
         // no frame exists. Preserve its factual label, not the inventory.
@@ -511,10 +522,15 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
         analysis=std::move(page);
     }
+    substage="compose_outcome";
     receipt["payload"]=Object{};receipt["budget_receipt"]=Object{};
     outcome["receipt"]=std::move(receipt);
     outcome["continuation"]=Object{{"investigation",Object{{"eligible_observation_ids",Array{}}}}};
     return outcome;
+    }catch(const std::bad_variant_access& error){
+        const auto stage=std::string("finalize_frames substage=")+substage+" unit_identity="+unit_identity;
+        throw StageVariantError(stage.c_str(),error.what());
+    }
 }
 
 Value execute_unit(const Value& request,const ControlView& input_control){
