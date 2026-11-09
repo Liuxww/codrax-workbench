@@ -8,7 +8,7 @@ vm.createContext(context);
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/frame_trace_evidence.js'),'utf8'),context);
 vm.runInContext(source.slice(source.indexOf('const SHOW_FRAME_KEY_EVIDENCE'),source.indexOf('  const setOptions =')),context);
 for(const name of ['groupLockEvents','savedIoObjects','compactCauseEvidence','mergedConclusionDetails',
-  'sourceCodeGuidance','analysisResultList','targetFrameAnalysis','pairedFrameAnalysis',
+  'sourceCodeGuidance','workerEvidence','analysisResultList','targetFrameAnalysis','pairedFrameAnalysis',
   'getFrameFirstConclusion','getFrameSearchText','frameCauseUnresolved']){
   const code=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));
   assert(code,`missing report helper ${name}`);vm.runInContext(code[0],context);
