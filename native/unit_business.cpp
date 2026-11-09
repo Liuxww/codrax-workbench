@@ -30,6 +30,11 @@ const V& f(const V& row,const std::string& key){
 const A& rows(const V& value){static const A empty;const auto* result=std::get_if<A>(&value.data);return result?*result:empty;}
 V fallback(const V& value,V otherwise){return value.null()?std::move(otherwise):value;}
 bool truth(const V& value){const auto* flag=std::get_if<bool>(&value.data);return flag&&*flag;}
+[[noreturn]] void frame_type_error(const char* substage,const Value& finding,const std::bad_variant_access& error){
+    throw std::runtime_error(std::string("native frame value type mismatch: flow=project_native_frame_explanations substage=")+
+        substage+" source_id="+f(finding,"source_id").text()+" observation_id="+f(finding,"observation_id").text()+
+        " tid="+std::to_string(f(finding,"thread_id").integer(-1))+" original="+error.what());
+}
 std::optional<double> number(const V& value){
     if(const auto* n=std::get_if<I>(&value.data))return double(*n);
     if(const auto* n=std::get_if<double>(&value.data);n&&std::isfinite(*n))return *n;
@@ -275,13 +280,18 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         [&](const std::string& id,Value row){common.put(id,row);},workspace);
     phase("explanation_merge");
     findings.transform([&](Value& finding){
+        const char* substage="frame_explanation_target";
+        try {
         if(!frame_explanation_target(finding))return;
         const auto id=f(finding,"observation_id").text();
         Value causes=common.get(id).value_or(V(A{}));
         // Typed producer-wait intervals own this supplementary ID; retain old
         // point explanations as merged evidence without using their wall time.
+        substage="buffer_dependency_explanations";
         causes=merge_frame_explanations(buffer_dependency_explanations(finding,control),causes,finding,control);
+        substage="diagnose_oh_frame";
         auto oh=diagnose_oh_frame(finding,control);
+        substage="merge_oh_frame_explanations";
         if(!oh.detail.null()) {
             finding["oh_frame_diagnosis"]=std::move(oh.detail);
             // Preserve every established supplementary producer's decision.
@@ -292,7 +302,9 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
             for(auto& cause:oh.explanations.items())
                 if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
         }
+        substage="project_blocking_evidence";
         project_blocking_evidence(causes,finding,control);
+        substage="admit_frame_explanations";
         const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
         A admitted,rejected;
         for(auto cause:causes.items()) {
@@ -341,15 +353,21 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
             }
         }
         finding["native_frame_explanation_audit"]=A{};
+        }catch(const std::bad_variant_access& error){frame_type_error(substage,finding,error);}
     });
     }
     findings.transform([&](Value& finding){
+        const char* substage="gate_trace_finding";
+        try {
         facts::gate_trace_finding(finding,f(f(finding,"query_coverage"),"trace_integrity"));
+        substage="project_conclusion_display";
         grouping::project_conclusion_display(finding);
+        substage="remove_optimization_advice";
         if(!optimization_advice){
             auto& fields=std::get<O>(finding.data);
             fields.erase("native_optimization_proposals");fields.erase("native_optimization_audit");
         }
+        }catch(const std::bad_variant_access& error){frame_type_error(substage,finding,error);}
     });
     if(optimization_advice){
         project_optimization_advice(findings,control,f(manifest,"sources"));
