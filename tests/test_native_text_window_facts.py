@@ -173,9 +173,10 @@ def test_200ms_window_skips_payload_retained_by_legacy_500ms(tmp_path,stamp):
     path=tmp_path/'target.ftrace'
     # Not a catalogue event: the first pass only reads this event's header.
     # Both timestamps are outside +/-200ms but inside +/-500ms of the frame.
+    # Idle remains window-local; frequency now intentionally survives clipping.
     with path.open('ab') as stream:
         stream.write(('com.example.app-100 (100) [000] .... '+stamp+
-                      ': cpu_frequency: state=').encode()+b'\xff cpu_id=0\n')
+                      ': cpu_idle: state=').encode()+b'\xff cpu_id=0\n')
     sha=hashlib.sha256(path.read_bytes()).hexdigest()
     bounded['input_assets'][0]['sha256']=sha
     bounded['manifest']['sources'][0]['sha256']=sha

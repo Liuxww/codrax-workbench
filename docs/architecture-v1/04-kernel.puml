@@ -75,6 +75,7 @@ class KernelSession <<C++>> {
   +merge_investigation(current, incoming, authorized requests): successful promotion replaces exact-key main/joined receipts with same parent ordinal/source/observation; failed checks stay in diagnostic attempt_receipts; unrelated conflicts rejected
   +record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round
   +all_detected_jank/1: every target/baseline jank deep on first pass; reuse original all-profile facts; no representative or residual-branch admission; stored receipt IDs remain aliases
+  +dependency wait admission: final frame floor independent of 1ns candidate measurement; below-floor lock cannot terminate a valid wait chain; inactive nodes preserve states and are not_checked, never zero/not_applicable
   +source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots
   +reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication
   +reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial
@@ -310,6 +311,8 @@ class CancellationView <<C++>> {
 class SupplementaryDecision <<C++>> {
   +sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead
   +running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking
+  +select_running_witness(scope, result, impact_minimum, exclusions): shared native winner for kernel dependency propagation and verdict projection; preserve legacy tie order and wait contribution caps
+  +select_dependency_state(numeric verdicts, preferred, floor): retain admitted preferred state; otherwise strongest supported state; parent wait contribution and priority context stay authoritative
   +Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged
   +running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members
   +file_descriptor_paths(process, fd, open/close lifetime): path source index
@@ -330,7 +333,7 @@ class EvidencePacket <<C++>> {
 class NativeFactStore <<C++>> {
   +state_rows / function_rows / point_rows: borrowed const facts
   +decode_text_payload(validated header offsets): UTF-8 and scheduler integrity only; marker semantics parsed once by Builder
-  +SYS/text catalogue/window builders: default 200ms, explicit legacy 500ms strict-event-time/1; text header-only grammar shares lexer ABI 3 and reuses Builder scheduler-name priority; skip outside payloads before allocation; isolate disjoint windows; no recovery spill; compact call indices preserve physical source positions
+  +SYS/text window builders: 200/500ms event windows retain source-level compact frequency/limit timelines; skip other outside payloads; shared Builder resource rule does not advance observation clocks or bridge scheduler/marker gaps; original source positions retained
   +event_decode_registry.h: shared payload whitelist; validated headers for unused events
   +decode_statistics: runtime-only; never persisted as fact or fabricated on recovery
   +metadata_family / point_families: read-only native views
@@ -410,10 +413,11 @@ class NativeFrameSupplementary <<C++>> {
   +supplementary_frame_explanations(cohort, policy): ordered additions
   +detected baseline jank (positive count): reuse target supplementary admission, scheduler, participant and Buffer producers; normal/reference scopes remain excluded; preserve primary and budgets
   +participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged
-  +AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims
+  +execution mechanisms: per-call exclusive_frame_work / ordinary exclusive kernel; inclusive Running is non-additive context; blocking uses observed state unions
+  +HiTrace semantic names; closed markers remain eligible with partial scheduler coverage; shared scope floor, no top-two or family cap; causal identities retained
   +merge_frame_explanations(existing, causes, context): shared numeric merger
   +project_blocking_evidence(merged causes, mutable finding): dependency frequency sources become dependency_supply_evidence on matching wait conclusions; saved thread intervals only, no independent root or new query
-  +admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration
+  +admit(shared scoped_impact_threshold): frame 5%, startup policy; retain unknown duration facts
 }
 class NativeExplanationProjection <<C++>> {
   +project_native_frame_explanations(result, manifest): saved report decisions
@@ -735,7 +739,7 @@ class FrameWorkAnalysis <<C++>> {
   +borrow participant ScopeEvidence and raw mechanism measurements; unique source/thread/call identity
   +observed scheduler facts only: Unknown remains card accounting; no analysis/comparison/estimate/advice gate; marker closure remains independent
   +exclude only proven delegated main Sleep; full same-frame renderer
-  +one frame state selection, impact threshold and stable root decision
+  +state selection is diagnostic order only; every supported mechanism uses the frame impact threshold and stable root decision
   +shared supply source decomposition; cumulative CPU work is not wall-clock benefit
   +persist frame-work-analysis/1 and candidate audit; shared exclusive Running coverage; retain work_observation with per-thread ranges; final root admission authorizes fallback; Python formats only
 }

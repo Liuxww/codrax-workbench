@@ -4,6 +4,7 @@
 #define BOOST_CONTAINER_NO_LIB
 #include <boost/container/map.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <variant>
 #include <stdexcept>
@@ -12,6 +13,9 @@
 #include <utility>
 
 namespace perfsage::facts {
+// Resource state survives business-window clipping; queries still integrate
+// only their requested ranges. The full compact timeline preserves references.
+bool source_resource_event(std::string_view) noexcept;
 // Opaque boundary identities may contain device/inode integers wider than I64.
 // Keep decimal integer spelling exact; never use floating point for identities.
 struct IdentityInteger {std::string decimal;};

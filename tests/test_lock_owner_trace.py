@@ -1,6 +1,40 @@
 from copy import deepcopy
 
+import pytest
+
 from perfsage.vnext.lock_owner_trace import mark_lock_owner_relations
+
+
+@pytest.mark.parametrize('lock_kind',['java_monitor','art_runtime_lock','mixed_java_locks'])
+def test_native_selection_keeps_render_and_all_selected_dependencies(lock_kind):
+    from perfsage.vnext.lock_owner_trace import focus_lock_owner_tracks
+    selection=dict(schema='native-preview-selection/1',source_id='source',authoritative=True,
+                   fixed_thread_ids=[1,2],causal_thread_ids=[42,43],relation_ids=['wake'])
+    chart=dict(main_thread_key='1',source_id='source',preview_selection=selection,
+               tracks=[dict(thread_key=str(tid),thread_id=tid,kind=kind,
+                            events=[dict(id=f'{tid}-{kind}',start_ms=0,end_ms=10)])
+                       for tid in (1,2,42,43,99) for kind in ('state','slice')],
+               relations=[dict(id='wake',source_thread='42',target_thread='1'),
+                          dict(id='coincident',source_thread='99',target_thread='1')],
+               evidence_events=[dict(id='1-slice',rank=1)],thread_order=['1','2','42','43','99'])
+    render=deepcopy([track for track in chart['tracks'] if track['thread_id']==2])
+    focus_lock_owner_tracks(chart,[dict(lock_kind=lock_kind)])
+    assert {track['thread_id'] for track in chart['tracks']}=={1,2,42,43}
+    assert [track for track in chart['tracks'] if track['thread_id']==2]==render
+    assert chart['thread_order']==['1','2','42','43']
+    assert [edge['id'] for edge in chart['relations']]==['wake']
+    assert chart['event_count']==8
+    assert 'display_scope' not in chart
+    before=deepcopy(chart)
+    focus_lock_owner_tracks(chart,[dict(lock_kind=lock_kind)])
+    assert chart==before
+
+
+def test_invalid_native_selection_is_not_silently_treated_as_legacy():
+    from perfsage.vnext.lock_owner_trace import focus_lock_owner_tracks
+    chart=dict(preview_selection=dict(schema='native-preview-selection/1',authoritative=True))
+    with pytest.raises(ValueError,match='native preview selection'):
+        focus_lock_owner_tracks(chart,[dict(lock_kind='java_monitor')])
 
 
 def test_explicit_owner_arrow_connects_wait_to_owner_state_and_is_idempotent():

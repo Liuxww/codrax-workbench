@@ -130,7 +130,8 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
 }
 static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
     const int64_t* initial,size_t initial_count,PerfsageFrameOutput* output,
-    int64_t* postorder,size_t* postorder_count,void** handle,int64_t impact_minimum=-1) try {
+    int64_t* postorder,size_t* postorder_count,void** handle,int64_t impact_minimum=-1,
+    int64_t wait_admission_minimum=-1) try {
     if (!nodes || !count || !output || !postorder || !postorder_count || !handle ||
         (initial_count&&!initial)) return 2;
     *handle=nullptr;*postorder_count=0;
@@ -261,8 +262,10 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
         if (wait[0] && wait[1] && !wait[5] && node.child>=0 &&
                 node.running && node.running->functions) {
             const auto duration=node.running->functions->duration;
+            const auto wait_minimum=wait_admission_minimum>=0?wait_admission_minimum:
+                impact_minimum>=0?impact_minimum:perfsage::conclusion_impact_threshold(0,duration);
             if (duration>0 && duration<=9007199254740991LL &&
-                    out.java_impact<(impact_minimum>=0?impact_minimum:perfsage::conclusion_impact_threshold(0,duration)) &&
+                    out.java_impact<wait_minimum &&
                     wait[4]>0) wait[0]=0;
         }
         const auto status=perfsage_sleep_investigation_plan(wait.data(),path.data(),path.size(),node.maximum,out.wait_plan);
@@ -322,6 +325,14 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
     *handle=result.release();return 0;
 } catch (...) {return 4;}
 
+int64_t perfsage::select_dependency_state(const int64_t* verdicts,int64_t preferred,int64_t minimum) {
+    const auto valid=[&](int64_t state){return state>=0&&state<5&&verdicts[state*4+2]&&verdicts[state*4+3];};
+    if(valid(preferred)&&verdicts[preferred*4+1]>=std::max<int64_t>(1,minimum))return preferred;
+    int64_t chosen=-1;
+    for(int64_t state=0;state<5;++state)if(valid(state)&&verdicts[state*4+1]>=std::max<int64_t>(1,minimum)&&
+            (chosen<0||verdicts[state*4+1]>verdicts[chosen*4+1]))chosen=state;
+    return chosen>=0?chosen:valid(preferred)?preferred:-1;
+}
 namespace {
 struct StateWitness {int64_t mechanism=-1,impact=0;bool supported=false,known=true;};
 int64_t state_amount(const PerfsageFrameNode& node,int64_t state) {
@@ -329,7 +340,7 @@ int64_t state_amount(const PerfsageFrameNode& node,int64_t state) {
     return 0;
 }
 StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_t state,
-    const int64_t* excluded,size_t depth=0) {
+    const int64_t* excluded,int64_t impact_minimum=-1,size_t depth=0,int64_t wait_minimum=-1) {
     const auto& node=frame.nodes[index];const auto& out=frame.output[index];StateWitness result;
     if (node.guard || !out.active || depth>frame.count) return result;
     size_t selected=index;
@@ -340,12 +351,10 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
     const auto& local=frame.nodes[selected];const auto& calculated=frame.output[selected];
     if (state==0 && out.running_complete) {
         const auto& running=*node.running_output;
-        if (running.integers[0]==1) result={1,running.integers[4],true,true};
-        else if (running.integers[0]==2) result={8,0,true,true};
-        else if (running.integers[0]==3) {
-            const auto& f=*running.functions;const auto position=f.selection[0];
-            if (position>=0 && f.selection[1]) result={0,f.groups[f.order[position]*6+1],true,true};
-        }
+        const auto minimum=impact_minimum>=0?std::max<int64_t>(1,impact_minimum):
+            perfsage::conclusion_impact_threshold(0,node.running->functions->duration);
+        const auto witness=perfsage::select_running_witness(*node.running,running,minimum,excluded);
+        result={witness.mechanism,witness.impact,witness.supported,true};
     } else if (state==1) {
         result=calculated.runnable_branch==1?
             StateWitness{5,depth?0:calculated.priority_choices[2],true,true}:
@@ -364,7 +373,17 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
             const auto child=static_cast<size_t>(node.child);
             if (!out.wait_plan[1] && frame.output[child].active) {
                 const auto branch=frame.output[child].plans[0];
-                nested=state_witness(frame,child,branch,excluded,depth+1);
+                std::array<StateWitness,5> choices;
+                std::array<int64_t,20> verdicts{};
+                for(int64_t state=0;state<5;++state) {
+                    choices[state]=state_witness(frame,child,state,excluded,impact_minimum,depth+1,wait_minimum);
+                    const auto& value=choices[state];
+                    const std::array<int64_t,4> row{{value.mechanism,value.impact,value.supported,value.known}};
+                    std::copy(row.begin(),row.end(),verdicts.begin()+state*4);
+                }
+                const auto chosen=perfsage::select_dependency_state(verdicts.data(),branch,
+                    wait_minimum>=0?wait_minimum:impact_minimum);
+                if(chosen>=0)nested=choices[chosen];
                 // Projection selects the first supported, non-excluded network
                 // explanation only when the child's primary is insufficient.
                 // Reuse the same ordered raw mechanism rows, not its text.
@@ -379,8 +398,15 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
                     }
                 }
             }
-            if (out.blocker_priority[0]==1) nested={9,state_amount(frame.nodes[child],1),true,true};
-            else if (out.blocker_priority[0]==2) nested={7,state_amount(frame.nodes[child],1),true,true};
+            const auto runnable=state_amount(frame.nodes[child],1);
+            const auto admission=std::max<int64_t>(1,wait_minimum>=0?wait_minimum:impact_minimum);
+            // A below-floor priority candidate must not displace an already
+            // admitted concrete witness (e.g. frame 2808's supply explanation).
+            if (out.blocker_priority[0]==1&&!excluded[9]&&
+                    (runnable>=admission||!nested.supported||nested.impact<admission))
+                nested={9,runnable,true,true};
+            else if (out.blocker_priority[0]==2&&!excluded[7]&&(!nested.supported||state_amount(frame.nodes[child],1)>nested.impact))
+                nested={7,state_amount(frame.nodes[child],1),true,true};
             if (!nested.known) result.known=false;
             else if (nested.supported) {
                 // Preserve wait_impact's zero-contribution fallback to the
@@ -479,8 +505,9 @@ struct FrameBatchResult {
 };
 }
 int perfsage::analyze_frames_with_impact_threshold(const PerfsageFrameRequest* requests,
-    size_t count,int64_t impact_minimum,void** handle) try {
+    size_t count,int64_t impact_minimum,void** handle,int64_t wait_admission_minimum) try {
     if(impact_minimum < -1 || impact_minimum > 9007199254740991LL)return 2;
+    if(wait_admission_minimum < -1 || wait_admission_minimum > 9007199254740991LL)return 2;
     if (!handle || (count&&!requests)) return 2;
     *handle=nullptr;
     auto result=std::make_unique<FrameBatchResult>();
@@ -489,7 +516,7 @@ int perfsage::analyze_frames_with_impact_threshold(const PerfsageFrameRequest* r
         const auto& request=requests[i];
         const auto code=analyze_frame(request.nodes,request.count,
             request.initial,request.initial_count,request.output,request.postorder,
-            request.postorder_count,&result->frames[i],impact_minimum);
+            request.postorder_count,&result->frames[i],impact_minimum,wait_admission_minimum);
         if (code) return code;
         // The kernel owns final state/dependency decisions. The adapter only
         // restores source labels in the already computed postorder.
@@ -498,7 +525,7 @@ int perfsage::analyze_frames_with_impact_threshold(const PerfsageFrameRequest* r
             if (!excluded) return 2;
             for (size_t k=0;k<17;++k) if (excluded[k]!=0 && excluded[k]!=1) return 2;
             for (int64_t state=0;state<5;++state) {
-                const auto verdict=state_witness(request,node,state,excluded);
+                const auto verdict=state_witness(request,node,state,excluded,impact_minimum,0,wait_admission_minimum);
                 auto* row=request.output[node].verdicts+state*4;
                 row[0]=verdict.mechanism;row[1]=verdict.impact;
                 row[2]=verdict.supported;row[3]=verdict.known;

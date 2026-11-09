@@ -104,6 +104,15 @@ namespace perfsage {
 // admitted estimated impact, 2 additionally crosses the frame deadline.
 // The caller supplies the shared scope impact threshold (frame 10%, startup 10ms).
 int running_supply_output_rule(const PerfsageRunningScope&,const PerfsageRunningResult&,int64_t impact_minimum);
+// Native-only shared Running choice. Mechanism codes match frame verdicts;
+// equal impacts retain the legacy branch's first candidate.
+struct RunningWitness {
+    int64_t mechanism=-1,impact=0;
+    bool supported=false;
+    int supply_rule=0;
+};
+RunningWitness select_running_witness(const PerfsageRunningScope&,const PerfsageRunningResult&,
+    int64_t impact_minimum,const int64_t* excluded);
 }
 
 // Each bounded raw-pair decision is synchronous and independent. Candidate

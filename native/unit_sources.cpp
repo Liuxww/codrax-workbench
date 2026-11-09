@@ -812,7 +812,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
                     if(in_window||builder.catalogue_only)remember_header(row,raw_line);
                     if(!in_window)++skipped_window;
-                    if(in_window&&(!builder.catalogue_only||catalogue_event)) {
+                    if((in_window||perfsage::facts::source_resource_event(kind))&&(!builder.catalogue_only||catalogue_event)) {
                     if(header_only&&!names_only) {
                         const auto payload_rc=perfsage_decode_ftrace_payload(raw_line.data(),raw_line.size(),&row);
                         if(payload_rc)throw std::runtime_error("selected text payload decoding failed with status "+std::to_string(payload_rc));
@@ -865,7 +865,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     if(builder.selected_windows) {
         Array ranges;for(const auto& range:builder.windows)ranges.emplace_back(Array{range.first,range.second});
         builder.store.metadata["fact_windows"]=std::move(ranges);
-        builder.store.metadata["fact_selection_policy"]="strict-event-time/1";
+        builder.store.metadata["fact_selection_policy"]="event-time-with-source-resource-state/2";
     }
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";

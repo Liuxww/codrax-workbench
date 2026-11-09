@@ -7,6 +7,7 @@
 #include "frequency_conclusion_impact.h"
 #include "kernel_api.h"
 #include "marker_semantics.h"
+#include "hitrace_name.h"
 #include "scenario_investigation.h"
 #include "supplementary_work.h"
 #include "unit_frame_explanations.h"
@@ -166,16 +167,32 @@ struct Slice {
   std::vector<Span> waiting{};
   std::string source_id{},original_name{};
   V function_ref{};
+  I exclusive_running = 0;
 };
+std::string measurement_key(const V& row) {
+  return V(A{f(row,"thread_id"),f(row,"id"),f(row,"name"),f(row,"start_ns"),f(row,"end_ns")}).json();
+}
+std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& control={}) {
+  A runs;std::map<I,std::vector<Span>> by_thread;
+  for(const auto& row:rows(functions))
+    for(const auto& span:rows(f(f(row,"state_intervals_ns"),"running")))
+      if(rows(span).size()==2)by_thread[integer(row,"thread_id")].emplace_back(rows(span)[0].integer(),rows(span)[1].integer());
+  for(auto& thread:by_thread)for(const auto& span:unite(std::move(thread.second)))
+    runs.emplace_back(O{{"thread_id",thread.first},{"start_ns",span.first},{"end_ns",span.second}});
+  std::map<std::string,I> measured;
+  const auto calls=exclusive_frame_work(functions,runs,control,true);
+  for(const auto& row:rows(calls))measured[measurement_key(row)]=integer(row,"running_ns");
+  return measured;
+}
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
   const auto tid = integer(finding, "thread_id", -1),
              start = integer(finding, "start_ns"),
              end = integer(finding, "end_ns");
   const auto append_rows=[&](const A& selected_rows) {
+  const auto measured=exclusive_calls(selected_rows);
   for (const auto &row : selected_rows) {
-    if (!flag(f(row, "complete"), true) ||
-        !flag(f(row, "marker_complete"), true) ||
+    if (!flag(f(row, "marker_complete"), true) ||
         perfsage::non_stack_marker(text(row, "name"),
                                    flag(f(row, "async_marker"))))
       continue;
@@ -191,9 +208,7 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
             b = std::min(right, integer(row, "end_ns"));
     if (b <= a)
       continue;
-    auto name = text(row, "name");
-    if (name.compare(0, 2, "H:") == 0)
-      name = name.substr(2);
+    auto name = std::string(perfsage::hitrace_name(text(row, "name")));
     if (name.empty())
       continue;
     const auto &states = f(row, "states_ns");
@@ -201,6 +216,8 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
                    integer(states, "sleep") + integer(states, "io") +
                        integer(states, "d"),{}});
     auto& saved=out.back();saved.source_id=text(finding,"source_id");
+    const auto amount=measured.find(measurement_key(row));
+    if(amount!=measured.end())saved.exclusive_running=amount->second;
     if(saved.source_id.empty())saved.source_id=text(f(f(finding,"scope_identity"),"observation"),"source_id");
     saved.original_name=text(row,"name");
     if(!f(row,"id").null()&&!saved.source_id.empty())saved.function_ref=O{
@@ -311,30 +328,27 @@ void annotate_work(V& cause,const Candidate& row) {
     {"device_source_location_verified",false}};
 }
 void candidate(std::vector<Candidate> &output, const std::string &id,
-               const std::string &title, const std::vector<Slice> &value,
-               I minimum, const std::string &source, const std::string &family,
+               const std::string &title, const std::vector<Slice> &value, const std::string &source, const std::string &family,
                bool wait = false, std::string detail = {},
                const std::vector<Slice> *mark = nullptr) {
-  auto selected = value;
-  if (wait)
-    selected.erase(
-        std::remove_if(selected.begin(), selected.end(),
-                       [&](const Slice &row) { return row.wait < minimum; }),
-        selected.end());
-  const I amount = wall(selected);
-  if (selected.empty() || amount < minimum)
-    return;
-  I impact = amount;
-  if (wait) {
-    I sum = 0;
-    for (const auto &row : selected)
-      sum += row.wait;
-    impact = std::min(amount, sum);
-    detail = "调用区间内调度等待";
+  const auto& selected=value;
+  if(selected.empty())return;
+  I impact=0;std::set<std::tuple<I,I,I,std::string>> counted;
+  std::vector<Span> observed;
+  for(const auto& row:selected) {
+    if(counted.emplace(row.tid,row.start,row.end,row.original_name).second)
+      impact+=row.exclusive_running;
+    const auto& spans=wait?row.waiting:row.running;
+    observed.insert(observed.end(),spans.begin(),spans.end());
   }
+  if(wait)impact=duration(observed);
+  if(!detail.empty())detail+="；";
+  detail+=wait?"实测阻塞等待并集":"独占 Running；含子调用 Running 并集 "+fixed(double(duration(observed))/1e6)+" ms（上下文，不叠加）";
   output.push_back({id, title, family, source, detail, impact,
-                    wait ? impact : amount, I(selected.size()),
+                    impact, I(counted.size()),
                     selected.front().name, markers(mark ? *mark : selected), {}});
+  output.back().measurement=wait?"blocking_wait":"running";
+  if(wait)output.back().contribution_intervals=span_rows(unite(observed));
 }
 const std::string guide =
     "https://developer.android.com/topic/performance/measuring-performance";
@@ -347,7 +361,6 @@ struct Rule {
   const char *id;
   const char *title;
   const char *pattern;
-  I minimum;
   const char *family;
   int platform;
   bool render, wait;
@@ -358,66 +371,62 @@ const Rule rules[] = {
      "])(?:glCompileShader|compileShader|shader_compile|Shader\\."
      "CreateGPUProgram|CompileShader|compileProgram|createGraphicsPipeline|"
      "vkCreateGraphicsPipelines|compilePipeline)(?:\\b|[ (])",
-     2000000, "gpu_compile", 0, true, false},
+     "gpu_compile", 0, true, false},
     {"gc_pause", "GC 停顿阻塞绘帧",
      "(?:WaitForGcToComplete|SuspendAll|GC pause|StopTheWorld|WaitForGC)",
-     2000000, "runtime_gc", 0, false, false},
+     "runtime_gc", 0, false, false},
     {"jit_compile", "JIT 编译占用关键帧",
      "(?:^|[.#: ])(?:JitCompile|CompileMethod|JIT "
      "compilation|JitCompiler)(?:\\b|[ (])",
-     3000000, "runtime_compile", 0, false, false},
+     "runtime_compile", 0, false, false},
     {"image_decode", "图片解码",
      "(?:BitmapFactory[.#]decode(?:FileDescriptor|File|Resource|Stream|"
      "ByteArray)?|ImageDecoder[#.]decode(?:Bitmap|Drawable)|"
      "decodeFileDescriptor|decodeBitmap|SkCodec::getPixels|SkAndroidCodec::"
      "getAndroidPixels|ImageSource.*Decode|decodeImage)(?:\\b|[ (])",
-     3000000, "resource_codec", 0, false, false},
+     "resource_codec", 0, false, false},
     {"image_encode", "图片编码",
      "(?:Bitmap[.#]compress|Sk(?:Png|Jpeg|Webp|Avif)Encoder::Encode|"
      "encodeBitmap|encodeImage)(?:\\b|[ (])",
-     3000000, "resource_codec", 0, false, false},
+     "resource_codec", 0, false, false},
     {"texture_upload", "纹理上传占用关键帧",
-     "(?:glTexImage2D|glTexSubImage2D|uploadTexture|UploadBitmap)", 3000000,
-     "gpu_upload", 0, true, false},
+     "(?:glTexImage2D|glTexSubImage2D|uploadTexture|UploadBitmap)", "gpu_upload", 0, true, false},
     {"memory_reclaim", "内存回收/缺页阻塞关键帧",
      "(?:direct[ "
      "_-]?reclaim|try_to_free_pages|do_try_to_free_pages|handle_mm_fault|major_"
      "page_fault)(?:\\b|[ (])",
-     3000000, "memory_pressure", 0, false, false},
+     "memory_pressure", 0, false, false},
     {"binder_wait", "同步 Binder 调用阻塞绘帧",
      "^(?:BinderProxy[.#]transact|IPCThreadState::transact|binder_transaction)("
      "?:\\b|[ (])",
-     2000000, "binder_wait", 1, false, true},
+     "binder_wait", 1, false, true},
     {"android_monitor_wait", "Java Monitor 锁等待阻塞绘帧",
      "^(?:monitor contention|Lock contention|art::Monitor::Enter)(?:\\b|[ (])",
-     2000000, "lock_wait", 1, false, true},
+     "lock_wait", 1, false, true},
     {"compose_recomposition", "Compose 重组占用关键帧",
-     "^(?:Compose[: ]recompose|recompose|Recomposer\\.runRecompose)(?:\\b|[ (])", 5000000,
-     "ui_layout", 1, false, false},
+     "^(?:Compose[: ]recompose|recompose|Recomposer\\.runRecompose)(?:\\b|[ (])", "ui_layout", 1, false, false},
     {"class_loading", "类加载占用关键帧",
      "^(?:ClassLinker::FindClass|ClassLoader\\.loadClass|dex2oat)(?:\\b|[ (])",
-     5000000, "class_loading", 1, false, false},
+     "class_loading", 1, false, false},
     {"android_rv_bind", "RecyclerView 列表项绑定占用关键帧",
-     "^(?:RV OnBindView|RecyclerView[.#]onBindViewHolder)(?:\\b|[ (])", 5000000,
-     "list_binding", 1, false, false},
+     "^(?:RV OnBindView|RecyclerView[.#]onBindViewHolder)(?:\\b|[ (])", "list_binding", 1, false, false},
     {"android_rv_create", "视图创建/布局膨胀占用关键帧",
      "^(?:RV "
      "CreateView|RecyclerView[.#]onCreateViewHolder|LayoutInflater[.#]inflate)("
      "?:\\b|[ (])",
-     5000000, "list_creation", 1, false, false},
+     "list_creation", 1, false, false},
     {"bufferqueue_wait", "BufferQueue 等待阻塞提交",
-     "^(?:dequeueBuffer|queueBuffer|eglSwapBuffers)(?:\\b|[ (])", 2000000,
-     "buffer_wait", 1, true, true},
+     "^(?:dequeueBuffer|queueBuffer|eglSwapBuffers)(?:\\b|[ (])", "buffer_wait", 1, true, true},
     {"harmony_page_load", "页面路由/代码加载占用关键帧",
      "^(?:PageRouterManager::LoadPage|JsiDeclarativeEngine::LoadPageSource)(?:"
      "\\b|[ (])",
-     5000000, "page_loading", 2, false, false},
+     "page_loading", 2, false, false},
     {"harmony_rs_marshal", "渲染指令打包/发送拖长绘帧",
-     "^(?:MarshRSTransferData|SendCommands)(?:\\b|[ (])", 5000000, "rs_marshal",
+     "^(?:MarshRSTransferData|SendCommands)(?:\\b|[ (])", "rs_marshal",
      2, false, false},
     {"harmony_ffrt_wait", "FFRT 任务等待阻塞关键帧",
      "^(?:ffrt(?:::|_)(?:wait|task_wait)|FFRT[: ](?:Wait|TaskWait))\\b",
-     2000000, "ffrt_wait", 2, false, true},
+     "ffrt_wait", 2, false, true},
 };
 const std::string ANDROID_TRAVERSAL =
     "^(?:performTraversals|performMeasure|performLayout|ViewRootImpl[.#]"
@@ -555,9 +564,8 @@ void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& 
       const std::string source=(androidx?
           "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/":
           "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/")+location;
-      candidate(out,spec.id,spec.title,entry.second,1,source,spec.id);
-      auto& result=out.back();result.impact=result.measured=measured;
-      result.contribution_intervals=span_rows(intervals);result.detail=spec.boundary;
+      candidate(out,spec.id,spec.title,entry.second,source,spec.id,spec.wait);
+      auto& result=out.back();result.detail+="；"+std::string(spec.boundary);
       result.direction=spec.direction;result.measurement=spec.wait?"blocking_wait":"running";
       result.verification="按同操作、同内容和同尺寸比较该机制实测贡献及实际呈现；嵌套区间去重，不能与父调用或另一线程墙钟相加";
     }
@@ -597,7 +605,6 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       selected.erase(std::remove_if(selected.begin(),selected.end(),[](const auto& row){
         return perfsage::aosp::work(row.name)==perfsage::aosp::Work::image_decode;
       }),selected.end());
-    bool measured_aosp=false;
     if(kind=="android"&&(std::string(rule.id)=="compose_recomposition"||
         std::string(rule.id)=="android_rv_bind"||std::string(rule.id)=="android_rv_create")) {
       for(const auto& row:own) {
@@ -610,10 +617,6 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         if(std::none_of(selected.begin(),selected.end(),[&](const auto& other){
             return other.tid==row.tid&&other.start==row.start&&other.end==row.end&&other.name==row.name;}))
           selected.push_back(row);
-        // Preserve old oracle labels while new source-backed spellings require
-        // measured CPU, never allocate their waiting wall time to execution.
-        measured_aosp=measured_aosp||row.name=="inflate"||
-            perfsage::aosp::prefix(row.name,"RV on")||perfsage::aosp::prefix(row.name,"Recomposer:");
       }
     }
     std::string source = rule.platform == 2 ? harmony : guide;
@@ -628,17 +631,12 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     else if (id == "harmony_ffrt_wait")
       source = "https://github.com/openharmony/docs/blob/master/en/"
                "application-dev/dfx/hitrace.md";
-    candidate(out, rule.id, rule.title, selected, rule.minimum, source,
+    std::map<I,std::vector<Slice>> by_thread;
+    for(const auto& row:selected)by_thread[row.tid].push_back(row);
+    for(const auto& entry:by_thread) {
+    const auto& selected=entry.second;
+    candidate(out, rule.id, rule.title, selected, source,
               rule.family, rule.wait);
-    if(measured_aosp&&!out.empty()&&out.back().id==rule.id) {
-      std::vector<Span> spans;
-      for(const auto& row:selected)spans.insert(spans.end(),row.running.begin(),row.running.end());
-      spans=unite(spans);const auto work=duration(spans);
-      if(work<rule.minimum){out.pop_back();continue;}
-      out.back().impact=out.back().measured=work;
-      out.back().contribution_intervals=span_rows(spans);
-      out.back().detail="点位内实测 Running 并集，排除等待和未覆盖时间";
-    }
     if (!out.empty() && out.back().id == rule.id &&
         (std::string(rule.id) == "image_decode" ||
          std::string(rule.id) == "image_encode")) {
@@ -672,20 +670,18 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         item.marks = markers(selected, 8);
       }
     }
+    }
   }
-  const I frame =
-      std::max<I>(1, integer(finding, "end_ns") - integer(finding, "start_ns"));
   if (kind == "android") {
     auto traversals = matching(own, ANDROID_TRAVERSAL),
          triggers = matching(own, ANDROID_DIRTY);
-    if ((!triggers.empty() || traversals.size() > 1) &&
-        wall(traversals) >= std::max<I>(5000000, frame / 6)) {
+    if ((!triggers.empty() || traversals.size() > 1) && !traversals.empty()) {
       auto marks = triggers;
       marks.insert(marks.end(), traversals.begin(), traversals.end());
       candidate(out, "android_repeated_traversal",
                 traversals.size() > 1 ? "布局请求触发重复遍历"
                                       : "布局请求引发长时间遍历",
-                traversals, 5000000, guide, "ui_layout", false,
+                traversals, guide, "ui_layout", false,
                 std::to_string(triggers.size()) + " 次布局触发打点", &marks);
     }
     // Repeated callbacks must belong to the same unambiguous application
@@ -719,12 +715,9 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       std::vector<Span> spans;
       for(const auto& row:passes)spans.insert(spans.end(),row.running.begin(),row.running.end());
       spans=unite(spans);const I work=duration(spans);
-      if(work>=std::max<I>(5000000,frame/6)) {
-        candidate(out,"android_repeated_traversal","重复遍历占用关键帧",passes,
-            5000000,guide,"ui_layout");
-        out.back().impact=out.back().measured=work;
-        out.back().contribution_intervals=span_rows(spans);
-        out.back().detail="独立 traversal 回调阶段的实测 Running；嵌套 measure/layout 不计重复遍历";
+      if(work>0) {
+        candidate(out,"android_repeated_traversal","重复遍历占用关键帧",passes,guide,"ui_layout");
+        out.back().detail+="；独立 traversal 回调；嵌套 measure/layout 不计重复遍历";
       }
     }
   } else if (kind == "openharmony") {
@@ -749,7 +742,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                                    integer(run, "end_ns"));
     const auto layout_running = intersect(unite(layout_spans), unite(running_spans));
     const I layout_work = duration(layout_running);
-    if (ordered && layout_work >= std::max<I>(8000000, frame / 6)) {
+    if (ordered && layout_work > 0) {
       std::vector<std::string> nodes;
       const std::regex node(R"(\bname:([^,\s\]]+))");
       for (const auto &row : dirty) {
@@ -775,13 +768,11 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       auto marks = flush;
       marks.insert(marks.end(), dirty.begin(), dirty.end());
       marks.insert(marks.end(), layouts.begin(), layouts.end());
-      candidate(out, "harmony_dirty_layout", title, layouts, 8000000,
+      candidate(out, "harmony_dirty_layout", title, layouts,
                 "https://gitee.com/openharmony/arkui_ace_engine/blob/"
                 "d894d724f800e970f54073c13b20d0bd299854ee/frameworks/core/"
                 "pipeline_ng/pipeline_context.cpp",
                 "ui_layout", false, detail, &marks);
-      out.back().impact = out.back().measured = layout_work;
-      out.back().contribution_intervals = span_rows(layout_running);
       const std::regex marker_id(R"(\bid:([^,\s\]]+))");
       for(const auto& row:dirty) {
         std::smatch match,id;if(!std::regex_search(row.name,match,node))continue;
@@ -799,24 +790,24 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
              {"harmony_custom_build", "自定义组件构建占用关键帧",
               OH_CUSTOM_BUILD}}) {
       auto selected = matching(own, std::get<2>(definition));
-      if (selected.size() >= 2)
+      if (!selected.empty())
         candidate(out, std::get<0>(definition), std::get<1>(definition),
-                  selected, 5000000, harmony, "ui_layout");
+                  selected, harmony, "ui_layout");
     }
     if (!matching(own, OH_RUNNING_ANIMATION).empty())
       candidate(out, "harmony_animation", "动画计算占用关键帧",
-                matching(own, OH_ANIMATE), 5000000, harmony, "animation");
+                matching(own, OH_ANIMATE), harmony, "animation");
     if (std::any_of(own.begin(), own.end(), [](const Slice &row) {
           return row.name.find("RSMainThread::") != std::string::npos;
         }))
       candidate(out, "harmony_buffer_wait", "Buffer/Fence 等待阻塞合成",
-                matching(own, OH_ACQUIRE), 2000000, harmony, "buffer_wait",
+                matching(own, OH_ACQUIRE), harmony, "buffer_wait",
                 true);
     auto ipc = matching(own, OH_IPC_WAIT),
          proxy = matching(own, OH_PROXY_METHOD);
     std::vector<Slice> proven;
     for (const auto &row : proxy)
-      if (row.wait >= 2000000)
+      if (row.wait > 0)
         for (const auto &pair :
              rows(f(f(facts(finding), "binder_context"), "pairs")))
           if (integer(pair, "sender_tid", -1) == row.tid &&
@@ -833,7 +824,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         title = match[1].str() + " IPC 请求等待阻塞关键帧";
     }
     ipc.insert(ipc.end(), proven.begin(), proven.end());
-    candidate(out, "harmony_ipc_wait", title, ipc, 2000000,
+    candidate(out, "harmony_ipc_wait", title, ipc,
               "https://github.com/openharmony/communication_ipc/blob/master/"
               "README.md",
               "ipc_wait", true);
@@ -857,13 +848,11 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     }
   }
   for (const auto &entry : interrupts)
-    if (overlaps[entry.first] >= 3000000) {
+    if (overlaps[entry.first] > 0) {
       candidate(out, "kernel_irq_" + entry.first,
-                "IRQ " + entry.first + " 占用关键线程所在 CPU", entry.second,
-                3000000, trace, "kernel_irq");
+                "IRQ " + entry.first + " 占用关键线程所在 CPU", entry.second, trace, "kernel_irq");
       if (!out.empty() && out.back().id == "kernel_irq_" + entry.first)
-        out.back().measured = out.back().impact =
-            std::min(out.back().impact, overlaps[entry.first]);
+        {out.back().measured = out.back().impact = overlaps[entry.first];out.back().measurement="interrupt_overlap";}
     }
   if (blockers) {
     const auto &raw = facts(finding);
@@ -881,7 +870,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     const auto &selected = dependencies ? rows(*dependencies) : fallback;
     for (const auto &blocker : selected) {
       const I contribution = integer(blocker, "contribution_ns");
-      if (contribution < 2000000 || rows(f(blocker, "functions")).empty())
+      if (contribution <= 0 || rows(f(blocker, "functions")).empty())
         continue;
       V child = O{{"scope", f(finding, "scope")},
                   {"thread_id", f(blocker, "thread_id")},
@@ -1282,9 +1271,7 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
           std::set<std::string> seen;
           for (const auto &function : functions)
             if (text(function, "name") == selected_name &&
-                flag(f(function, "complete"), true) &&
-                flag(f(function, "scheduler_coverage_complete"),
-                     flag(f(function, "complete"), true))) {
+                flag(f(function, "marker_complete"), true)) {
               auto bounds = spans;
               if (bounds.empty())
                 bounds.emplace_back(integer(function, "start_ns"),
@@ -1672,7 +1659,6 @@ A repeated_locks(const V &finding, I minimum) {
   for (const auto &function : rows(f(facts(finding), "functions"))) {
     if (perfsage::non_stack_marker(text(function, "name"),
                                    flag(f(function, "async_marker"))) ||
-        !flag(f(function, "complete"), true) ||
         !flag(f(function, "marker_complete"), true) ||
         integer(function, "thread_id", integer(finding, "thread_id")) !=
             integer(finding, "thread_id"))
@@ -2411,11 +2397,11 @@ A mechanism_causes(const V &finding, const V *baseline,
     for (const auto &row : candidates(*baseline))
       references[row.id] = row;
   A out;
-  std::set<std::string> families;
+  std::set<std::pair<std::string,I>> emitted;
   for (const auto &row : ordered) {
-    if (row.impact < threshold(finding, policy) || families.count(row.family))
+    const I tid=row.marks.empty()?integer(finding,"thread_id"):integer(row.marks.front(),"thread_id");
+    if (row.impact < threshold(finding, policy) || !emitted.emplace(row.id,tid).second)
       continue;
-    families.insert(row.family);
     std::string evidence = row.marker + " " +
                            fixed(double(row.measured) / 1e6) + " ms，" +
                            std::to_string(row.calls) + " 次";
@@ -2434,6 +2420,9 @@ A mechanism_causes(const V &finding, const V *baseline,
            double(std::nearbyint(double(row.impact) / 10000)) / 100.},
           {"impact_duration_ns", row.impact},
           {"source", "trace_mechanism"},
+          {"impact_kind","measured"},{"impact_is_additive",false},
+          {"measurement_basis",row.measurement=="running"?"exclusive_running":row.measurement},
+          {"scheduler_state",row.measurement},
           {"trace_markers", row.marks}}));
     if(!row.marks.empty()&&integer(row.marks.front(),"thread_id")!=integer(finding,"thread_id")) {
       out.back()["thread_id"]=f(row.marks.front(),"thread_id");
@@ -2444,8 +2433,6 @@ A mechanism_causes(const V &finding, const V *baseline,
           O{{"intervals", row.contribution_intervals}};
     if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
     annotate_work(out.back(),row);
-    if (out.size() == 2)
-      break;
   }
   return out;
 }
@@ -2495,15 +2482,33 @@ V public_cause(const V &witness, const V &finding) {
                            {"thread_id", f(row, "thread_id")},
                            {"start_ns", f(row, "start_ns")},
                            {"end_ns", f(row, "end_ns")}});
+  // Public recognizers own semantic identity; execution uses the same
+  // per-call exclusive projection as ordinary function causes.
+  const auto& functions=f(facts(finding),"functions");
+  const auto measured=exclusive_calls(functions);
+  I impact=0;std::set<std::string> counted;
+  for(const auto& function:rows(functions)) {
+    const auto key=measurement_key(function);const auto amount=measured.find(key);
+    if(amount==measured.end()||!counted.insert(key).second)continue;
+    if(std::any_of(markers.begin(),markers.end(),[&](const V& marker){
+        return text(marker,"name")==text(function,"name")&&
+          integer(marker,"thread_id")==integer(function,"thread_id")&&
+          integer(marker,"start_ns")<=integer(function,"start_ns")&&
+          integer(marker,"end_ns")>=integer(function,"end_ns");
+      }))impact+=amount->second;
+  }
   V cause =
       O{{"root_cause", f(*rule, "title")},
         {"root_cause_id", id},
         {"source", "deterministic_public_mechanism"},
         {"supplementary", true},
         {"evidence", text(*rule, "title") + "；实测状态贡献 " +
-                         fixed(double(integer(witness, "impact_ns")) / 1e6) +
+                         fixed(double(impact) / 1e6) +
                          " ms；" + text(*rule, "boundary")},
-        {"impact_duration_ms", double(integer(witness, "impact_ns")) / 1e6},
+        {"impact_duration_ms", double(impact) / 1e6},{"impact_duration_ns",impact},
+        {"impact_kind","measured"},{"impact_is_additive",false},{"measurement_basis","exclusive_running"},
+        {"scheduler_state","running"},
+        {"measurement_context",O{{"inclusive_running_ns",f(witness,"impact_ns")},{"is_additive",false}}},
         {"thread_id", f(finding, "thread_id")},
         {"start_ns", f(finding, "start_ns")},
         {"end_ns", f(finding, "end_ns")},
@@ -2925,8 +2930,8 @@ A function_work_causes(const V &finding, const V &policy,
       rows(f(f(facts(finding), "scenario_evidence"), "endpoint_pairs"));
   const I start = integer(finding, "start_ns"),
           end = integer(finding, "end_ns"), tid = integer(finding, "thread_id"),
-          minimum = std::max<I>(
-              1, I(real(f(policy, "explanation_min_duration_ms"), 1) * 1e6));
+          minimum = 1;
+  const auto measured=exclusive_calls(functions,control);
   std::vector<I> packed, states, selectors, endpoints;
   std::vector<std::regex> patterns;
   for (const auto &rule : work_rules) {
@@ -2940,7 +2945,7 @@ A function_work_causes(const V &finding, const V &policy,
   for (std::size_t i = 0; i < functions.size(); ++i) {
     operation_analysis::check_cancelled(control);
     const auto &function = functions[i];
-    const auto name = text(function, "name");
+    const auto name = std::string(perfsage::hitrace_name(text(function, "name")));
     I mask = 0;
     for (std::size_t rule = 0; rule < patterns.size(); ++rule)
       if (std::regex_search(name, patterns[rule]))
@@ -3012,8 +3017,20 @@ A function_work_causes(const V &finding, const V &policy,
   }
   A output;
   for (std::size_t i = 0; i < sizes[0]; i += 3) {
-    const I code = columns[0][i], impact = columns[0][i + 1],
+    const I code = columns[0][i], inclusive = columns[0][i + 1],
             calls = columns[0][i + 2];
+    I impact=inclusive;
+    const bool execution=code<I(work_rules.size())&&work_rules.at(std::size_t(code)).selector==1;
+    if(execution) {
+      impact=0;std::set<std::string> seen;
+      for(const auto& function:functions) {
+        const auto key=measurement_key(function),name=std::string(perfsage::hitrace_name(text(function,"name")));
+        const auto amount=measured.find(key);
+        if(integer(function,"thread_id",tid)==tid&&amount!=measured.end()&&
+            std::regex_search(name,patterns.at(std::size_t(code)))&&seen.insert(key).second)impact+=amount->second;
+      }
+    }
+    if(impact<threshold(finding,policy))continue;
     std::string id, title, source;
     V detail;
     if (code < I(work_rules.size())) {
@@ -3022,6 +3039,7 @@ A function_work_causes(const V &finding, const V &policy,
       title = rule.title;
       source = rule.source;
       detail = O{{"calls", calls}};
+      if(execution){detail["inclusive_running_ns"]=inclusive;detail["measurement_basis"]="exclusive_running";}
     } else {
       const auto &pair = pairs.at(std::size_t(code - I(work_rules.size())));
       id = "ipc_delivery";
@@ -3031,7 +3049,7 @@ A function_work_causes(const V &finding, const V &policy,
                  {"evidence_refs", f(pair, "evidence_lines")},
                  {"claim", "delivery_only_not_service_owner"}};
     }
-    detail["intervals"] = spans[code];
+    if(!execution)detail["intervals"] = spans[code];
     output.emplace_back(
         O{{"root_cause", title},
           {"root_cause_id", id},
@@ -3043,6 +3061,8 @@ A function_work_causes(const V &finding, const V &policy,
                                 ? "；调用 " + std::to_string(calls) + " 次"
                                 : "")},
           {"impact_duration_ms", double(impact) / 1e6},
+          {"impact_duration_ns",impact},{"impact_kind","measured"},{"impact_is_additive",false},
+          {"measurement_basis",execution?"exclusive_running":"observed_state_union"},
           {"scheduler_state", code < I(work_rules.size()) && work_rules.at(std::size_t(code)).selector == 1 ? "running" : "mixed"},
           {"thread_id", tid},
           {"start_ns", start},
@@ -3424,7 +3444,8 @@ A investigated_causes(const V &finding, const V &policy,
       if (impact < threshold(finding, policy) || excluded(finding, id))
         continue;
       if (std::string(family) == "public_mechanisms") {
-        out.push_back(public_cause(witness, finding));
+        auto cause=public_cause(witness,finding);
+        if(integer(cause,"impact_duration_ns")>=threshold(finding,policy))out.push_back(std::move(cause));
         continue;
       }
       const auto title = work_titles.find(id);

@@ -226,7 +226,7 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
                 {"ranges",member(evidence.metadata,"ranges")},{"observed_running_ns",evidence.states_ns[0]},
                 {"covered_running_ns",amount},{"unexplained_running_ns",evidence.states_ns[0]-amount}});
         }
-        if(valid&&covered<work[0]-covered) {
+        if(valid&&sparse_running_eligible(work[0],covered)) {
             result.work_observation=sparse_running_observation(work[0],covered);
             result.work_observation["participants"]=std::move(details);
             result.work_observation["accounting"]="independent_thread_time";
@@ -250,10 +250,10 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
         const bool witnessed=member(candidate,"status").text()=="supported";
         const bool state_selected=member(candidate,"mechanism").text()=="cpu_supply"||
             yes(member(candidate,"supplementary"))||selected_states.count(member(candidate,"scheduler_state").text());
-        const bool admitted=witnessed&&state_selected&&amount>=required;
+        const bool admitted=witnessed&&amount>=required;
         candidate["state_selected"]=state_selected;
         candidate["impact_threshold_ns"]=required;
-        candidate["impact_admission"]=admitted?"frame_work_threshold":!state_selected?"frame_state_not_selected":witnessed?"below_frame_threshold":"insufficient_witness";
+        candidate["impact_admission"]=admitted?"frame_work_threshold":witnessed?"below_frame_threshold":"insufficient_witness";
         candidate["decision_scope"]="frame";candidate["frame_scope_identity"]=make_scope_identity(scope);
         candidate["status"]=admitted?"supported":"insufficient";
         if(witnessed&&!admitted)candidate["reason"]="measured_impact_below_frame_threshold";

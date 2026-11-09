@@ -581,7 +581,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
             // Strict event-time selection happens before field decoding,
             // strings, Event/Fields allocation or any Builder state update.
-            if(metadata_only==3&&!builder.retains(static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1)) {
+            if(metadata_only==3&&!builder.retains(static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1)&&
+                    !perfsage::facts::source_resource_event(event_names.at(id))) {
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);++skipped_outside_windows;continue;
             }
@@ -711,7 +712,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             perfsage::facts::Array selected;
             for(const auto& range:builder.windows)selected.emplace_back(perfsage::facts::Array{range.first,range.second});
             builder.store.metadata["fact_windows"]=std::move(selected);
-            builder.store.metadata["fact_selection_policy"]="strict-event-time/1";
+            builder.store.metadata["fact_selection_policy"]="event-time-with-source-resource-state/2";
         }
         *output=perfsage::facts::own(std::move(builder.store));return 0;
     }catch(const FactsBudgetExceeded& e){sys_facts_error=e.what();return 3;}

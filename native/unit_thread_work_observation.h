@@ -4,6 +4,9 @@
 #include <string>
 
 namespace perfsage::unit {
+inline bool sparse_running_eligible(std::int64_t running,std::int64_t covered) {
+    return running>0&&covered>=0&&covered<=running&&covered<running-covered;
+}
 inline const char* thread_running_rejection(bool specific_supported,bool excluded,
         bool work_calls_present,bool running_intervals_available) {
     if(specific_supported)return "absolute_specific_cause_has_priority";

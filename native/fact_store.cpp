@@ -432,6 +432,9 @@ void Builder::change(std::int64_t tid,std::int64_t stamp,int kind,std::int64_t l
         store.states[tid].push_back({old->second.start,stamp,old->second.line,line,old->second.cpu,old->second.state});
     active[tid]={stamp,line,cpu,kind};
 }
+bool source_resource_event(std::string_view kind) noexcept {
+    return kind=="cpu_frequency"||kind=="cpu_frequency_limits";
+}
 void Builder::consume(Event e){
     if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
     if(e.line<=0)throw std::runtime_error("event source line must be positive");
@@ -439,7 +442,18 @@ void Builder::consume(Event e){
     normalize(e.kind);normalize(e.name);normalize(e.body);
     for(auto& field:e.fields)normalize(field.second);
     if(selected_windows) {
-        if(!retains(e.stamp,e.stamp+1))return;
+        if(!retains(e.stamp,e.stamp+1)) {
+            // Keep source resource state without advancing the selected
+            // observation clock, scheduler, marker stacks or IO lifetimes.
+            if(source_resource_event(e.kind)) {
+                try{event(e);}catch(const IntegerRangeError&){throw;}
+                catch(const std::runtime_error& error){
+                    if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
+                    issue(e.line,error.what());
+                }
+            }
+            return;
+        }
         // Disjoint windows are separate observations: never carry a marker,
         // scheduler episode or pending IO through an unobserved gap.
         const auto previous=std::lower_bound(windows.begin(),windows.end(),store.last,

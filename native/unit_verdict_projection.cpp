@@ -6,6 +6,7 @@
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
 #include "unit_thread_work_observation.h"
+#include "frame_work_analysis.h"
 
 #include <algorithm>
 #include <array>
@@ -440,13 +441,23 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const Value& query_metadata,const Value& policy,
         const std::vector<FunctionDelta>* function_deltas,I impact_minimum) {
     const auto duration=std::max<I>(0,scope.end_ns-scope.start_ns);
-    const auto primary_state=output.plans[0];
+    const auto required=impact_minimum==0?I(1):impact_minimum>0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
+    const bool shared_running=running&&node.running&&output.running_complete&&!node.paired&&!node.guard&&
+        root_thread_allowed(policy,scope.tid)&&observed_scheduler_scope(query_metadata.at("coverage"));
+    const auto running_witness=shared_running?
+        perfsage::select_running_witness(*node.running,*running,required,node.excluded_mechanisms):perfsage::RunningWitness{};
+    auto primary_state=output.plans[0];
+    if(scope.purpose=="wait_dependency_blocker") {
+        const auto selected=perfsage::select_dependency_state(output.verdicts,primary_state,required);
+        if(selected>=0)primary_state=selected;
+    }
     if(primary_state<0||primary_state>=5)throw std::runtime_error("native frame returned invalid primary state");
     const auto primary_verdict=output.verdicts+primary_state*4;
     const bool no_positive_pair=output.plans[3]!=0;
-    const auto primary_code=no_positive_pair?-1:primary_verdict[0];
-    const auto primary_amount=output.plans[1];
-    const auto primary_impact=primary_verdict[1];
+    const auto primary_code=no_positive_pair?-1:primary_state==0&&shared_running?running_witness.mechanism:primary_verdict[0];
+    const auto primary_amount=scope.purpose=="wait_dependency_blocker"?
+        output.plans[(primary_state+1)*4+1]:output.plans[1];
+    const auto primary_impact=primary_state==0&&shared_running?running_witness.impact:primary_verdict[1];
     const auto query_coverage=query_metadata.at("coverage");
     const bool coverage_complete=observed_scheduler_scope(query_coverage);
     const bool allowed_thread=root_thread_allowed(policy,scope.tid);
@@ -460,7 +471,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     };
     const bool primary_excluded=!no_positive_pair&&mechanism_excluded(policy,mechanism(primary_code,primary_state));
     const bool primary_supported=!no_positive_pair&&allowed_thread&&!primary_excluded&&
-        primary_verdict[2]!=0;
+        (primary_state==0&&shared_running?running_witness.supported:primary_verdict[2]!=0);
     const bool primary_known=primary_verdict[3]!=0&&coverage_complete;
     const auto primary_status=!allowed_thread||primary_excluded?std::string("insufficient"):
         status_for(primary_state,primary_supported,primary_known,primary_amount,coverage_complete);
@@ -472,10 +483,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const auto role=link.role;
         if(role=="render"||role=="renderthread"||role=="render_thread")render_tid=link.tid;
     }
-    const auto required=impact_minimum==0?I(1):impact_minimum>0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
-    const int supply_rule=running&&node.running&&!node.paired&&!node.guard&&allowed_thread&&
-        coverage_complete&&!mechanism_excluded(policy,"cpu_supply")?
-        perfsage::running_supply_output_rule(*node.running,*running,required):0;
+    const int supply_rule=running_witness.supply_rule;
     evidence_value["public_mechanisms"]=packet.public_explanations(scope.start_ns,scope.end_ns,
         I(required),scope.tid,frame_identity,scope.tid,render_tid);
     const bool running_function_unconfirmed=!no_positive_pair&&primary_state==0&&
@@ -491,7 +499,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"wait_detail",Value()},{"io_detail",Value()},{"sleep_detail",Value()},
         {"supply_counterfactual",Value()},{"running_clue",Value()},
         {"running_mechanism",Value()},{"thread_business_context",Value()}};
-    if(primary_state==0&&primary_code==0&&running&&running->integers&&running->integers[0]==3) {
+    if(primary_state==0&&primary_code==0&&running&&running->integers&&(running->integers[0]==1||running->integers[0]==3)) {
         const auto detail=selected_function_detail(evidence,running,true,
             perfsage::unit::startup_impact(scope)?required:-1);
         if(!detail.null()) {
@@ -610,7 +618,9 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     for(const auto state:all_states) {
         const auto* verdict=output.verdicts+state*4;
         const bool state_no_positive=output.plans[(state+1)*4+3]!=0;
-        const auto code=state_no_positive?-1:verdict[0],impact=verdict[1],supported=verdict[2],known=verdict[3];
+        const I code=state_no_positive?-1:state==0&&shared_running?running_witness.mechanism:verdict[0];
+        const I impact=state==0&&shared_running?running_witness.impact:verdict[1];
+        const I supported=state==0&&shared_running?I(running_witness.supported):verdict[2],known=verdict[3];
         const auto amount=output.plans[(state+1)*4+1];
         const bool state_supported=!state_no_positive&&allowed_thread&&supported!=0;
         const auto state_mechanism=state_no_positive?std::string("unknown"):mechanism(code,state);
@@ -634,7 +644,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             row["action"]="apply_mechanism_constraint";
             row["outcome"]="stop";
         }
-    if(state==0&&code==0&&running&&running->integers&&running->integers[0]==3) {
+    if(state==0&&code==0&&running&&running->integers&&(running->integers[0]==1||running->integers[0]==3)) {
             const auto detail=selected_function_detail(evidence,running,false,
                 perfsage::unit::startup_impact(scope)?required:-1);
             if(!detail.null()) {
@@ -676,7 +686,9 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         if(state==primary_state)row=primary;
         state_branches.emplace_back(row);
         const auto identity=value_text(row.at("root_cause_id"));
-        if(std::find(order.begin(),order.end(),state)!=order.end()&&conclusion_ids.insert(identity).second)decisions.emplace_back(row);
+        if((std::find(order.begin(),order.end(),state)!=order.end()||
+                (scope.purpose=="wait_dependency_blocker"&&state_supported&&impact>=required))&&
+                conclusion_ids.insert(identity).second)decisions.emplace_back(row);
     }
     if(running_function_unconfirmed) {
         const auto& clue=primary.at("running_mechanism");
@@ -703,12 +715,14 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     for(I state=0;state<5;++state) {
         const auto* verdict=output.verdicts+state*4;
         const bool state_no_positive=output.plans[(state+1)*4+3]!=0;
-        const auto code=state_no_positive?-1:verdict[0],supported=verdict[2],known=verdict[3];
+        const I code=state_no_positive?-1:state==0&&shared_running?running_witness.mechanism:verdict[0];
+        const I supported=state==0&&shared_running?I(running_witness.supported):verdict[2],known=verdict[3];
+        const I selected_impact=state==0&&shared_running?running_witness.impact:verdict[1];
         const auto amount=output.plans[(state+1)*4+1];
         const auto identity=state_no_positive?std::string("unknown"):mechanism(code,state);
         const bool excluded=!state_no_positive&&mechanism_excluded(policy,identity);
         const auto status=state_no_positive?std::string("insufficient"):
-            receipt_status_for(amount>0,supported!=0&&(verdict[1]>=required||
+            receipt_status_for(amount>0,supported!=0&&(selected_impact>=required||
                 (state==0&&code==1&&supply_rule==2)),known!=0,coverage_complete);
         Array checked_families{"scheduler_states"};
         if(state==0)checked_families.insert(checked_families.end(),{"function_calls","running_intervals"});
@@ -835,8 +849,9 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         if(!replaced)decisions.emplace_back(candidate);
         // The old deadline branch short-circuited workload selection. Its
         // independently measured function now remains a separate candidate.
-        if(running->integers[0]==1&&!mechanism_excluded(policy,"function_load")&&
-                running->functions&&running->functions->selection&&running->functions->selection[1]) {
+        if((running->integers[0]==1||running->integers[0]==3)&&!mechanism_excluded(policy,"function_load")&&
+                running->functions&&running->functions->selection&&running->functions->selection[1]&&
+                std::none_of(decisions.begin(),decisions.end(),[](const Value& row){return value_text(row.at("mechanism"))=="function_load";})) {
             const auto detail=selected_function_detail(evidence,running,true,
                 perfsage::unit::startup_impact(scope)?required:-1);
             const auto amount=value_integer(value_field(detail,"exclusive_running_ns"));
@@ -887,7 +902,6 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     selection["branches"]=std::move(state_branches);
     Value blocker_observation;
     if(scope.purpose=="wait_dependency_blocker"&&!node.guard&&allowed_thread&&
-            output.function_counts[0]==0&&
             value_text(query_metadata.at("fact_family_status").at("function_calls"))=="queried") {
         // Reuse the already calculated selection; do not copy all branches or
         // select/renormalize states a second time when coverage is incomplete.
@@ -906,7 +920,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             observed_states.emplace_back(kStates[std::size_t(state)]);
             components.emplace_back(std::move(component));
         }
-        if(!components.empty()) {
+        if(!components.empty()&&output.function_counts[0]==0) {
             blocker_observation=Object{{"schema","native-blocker-state-observation/1"},
                 {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
                 {"coverage_basis","exact_dependency_contribution_ranges"},
@@ -915,23 +929,27 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                 {"selected_states",std::move(observed_states)},{"components",std::move(components)},
                 {"summary",std::move(summary)},{"causal_claim",false},{"coverage",query_coverage}};
         }
-        // Match the existing frame-local uninstrumented Running rule: exact
-        // identity, complete scheduler scope, threshold, no specific supported
-        // work cause and no work-call evidence. Never infer this from partial
-        // coverage, even when the known Running share happens to be dominant.
+        // A few instrumented calls must not hide mostly uninstrumented work.
+        // This is an observation only; an admitted specific cause keeps priority.
         bool specific=false;
         for(const auto& row:decisions)if(value_text(row.at("status"))=="supported"){specific=true;break;}
+        I covered=0;
+        const bool measured=measured_running_coverage(evidence,covered)==nullptr;
         if(primary_state==0&&coverage_complete&&
                 evidence.states_ns[0]>=required&&
                 value_text(primary.at("status"))!="supported"&&
                 !mechanism_excluded(policy,"thread_high_load")&&!mechanism_excluded(policy,"function_load")&&
+                !mechanism_excluded(policy,"unknown_cpu_execution")&&
+                measured&&sparse_running_eligible(evidence.states_ns[0],covered)&&
                 !thread_running_rejection(specific,
                     mechanism_excluded(policy,"cpu_supply")||mechanism_excluded(policy,"interrupt_pressure"),
-                    output.function_counts[0]>0,evidence.running.size>0)) {
+                    false,evidence.running.size>0)) {
             const auto name=value_text(query_metadata.at("thread_name"));
-            const auto observed=thread_running_observation(name.empty()?"线程 "+std::to_string(scope.tid):name,evidence.states_ns[0]);
+            const auto observed=output.function_counts[0]>0?sparse_running_observation(evidence.states_ns[0],covered):
+                thread_running_observation(name.empty()?"线程 "+std::to_string(scope.tid):name,evidence.states_ns[0]);
             for(const auto& field:std::get<Object>(observed.data))primary[field.first]=field.second;
-            primary["reason"]="native_observed_thread_running_without_work_calls";
+            primary["reason"]=output.function_counts[0]>0?"native_observed_running_with_sparse_work_calls":
+                "native_observed_thread_running_without_work_calls";
             primary["causal_claim"]=false;primary["impact_duration_ns"]=Value();
             primary["candidate_impact_ns"]=I(0);
             primary["supply_counterfactual"]=Value();primary["running_clue"]=Value();primary["running_mechanism"]=Value();

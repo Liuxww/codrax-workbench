@@ -2032,7 +2032,7 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
         if((work_calls||unresolved_main)&&!excluded[1]&&!excluded[8]&&evidence.running.size>0) {
             // Only split an unresolved main-frame observation. Existing
             // absolute/relative causes and non-main thread observations retain priority.
-            if(!unresolved_main)
+            if(!unresolved_main&&scope.purpose!="wait_dependency_blocker")
                 return reject("sparse_running_not_unresolved_main_frame");
             for(const auto& name:value_array(constraint_policy(policy).at("exclude_mechanisms")))
                 if(value_text(name)=="unknown_cpu_execution")return reject("work_mechanism_excluded");
@@ -2043,7 +2043,7 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
                 return reject("running_not_selected");
             const I running=evidence.states_ns[0];I covered=0;
             if(const auto* reason=measured_running_coverage(evidence,covered))return reject(reason);
-            if(covered>=running-covered)return reject("function_coverage_not_sparse");
+            if(!sparse_running_eligible(running,covered))return reject("function_coverage_not_sparse");
             conclusion=sparse_running_observation(running,covered);
         } else {
             if(const auto* reason=thread_running_rejection(false,excluded[1]||excluded[8],work_calls,evidence.running.size>0))
@@ -3450,6 +3450,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(const auto& span:wait_exact)dependency_scopes.insert(dependency_scopes.end(),{span.first,span.second});
             perfsage::analysis::DependencyRequest dependency_request;
             dependency_request.conclusion_minimum_ns=joint_measurement?1:difference_witness?1:startup_objective?perfsage::unit::startup_impact_minimum_ns:-1;
+            if(joint_measurement)dependency_request.wait_admission_minimum_ns=perfsage::unit::scoped_impact_threshold(scope);
             dependency_request.thread_id=scope.tid;dependency_request.start_ns=scope.start_ns;
             dependency_request.end_ns=scope.end_ns;dependency_request.scopes=dependency_scopes.data();
             dependency_request.scope_count=wait_exact.size();
@@ -3510,11 +3511,18 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             }
             projected=std::move(root_projection);
             const auto& dependency_primary=dependency_result.primary_conclusion.at("primary_conclusion");
-            if(!dependency_primary.at("sleep_detail").null()) {
+            const Value* dependency_detail=&dependency_primary.at("sleep_detail");
+            if(dependency_detail->null())for(const auto& row:value_array(dependency_result.primary_conclusion.at("hypotheses"))) {
+                const auto mechanism=value_text(row.at("mechanism"));
+                if((mechanism=="sleep_dependency"||mechanism=="synchronous_wait")&&!row.at("sleep_detail").null()) {
+                    dependency_detail=&row.at("sleep_detail");break;
+                }
+            }
+            if(!dependency_detail->null()) {
                 const auto bind=[&](Value& row) {
                     const auto mechanism=value_text(row.at("mechanism"));
                     if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait")
-                        row["sleep_detail"]=dependency_primary.at("sleep_detail");
+                        row["sleep_detail"]=*dependency_detail;
                 };
                 bind(projected.finding["primary_conclusion"]);
                 for(auto& row:projected.finding["hypotheses"].items())bind(row);

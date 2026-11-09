@@ -8,7 +8,7 @@ import pytest
 from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,PAGE_SIZE
 
 
-def capture(path,events,names=None,processes=None):
+def capture(path,events,names=None,processes=None,cpus=None):
     schemas={}
     for _,kind,_,fields in events:
         schema=schemas.setdefault(kind,{})
@@ -26,9 +26,14 @@ def capture(path,events,names=None,processes=None):
         formats.append(('name: %s\nID: %d\nformat:\n%s\nprint fmt: ignored\n' % (kind,code,'\n'.join(declarations))).encode())
         layouts[kind]=(code,layout,offset)
     pages=[];page=bytearray(PAGE_SIZE);position=PAGE_HEADER.size;base=1_000_000_000
+    cpus=[0]*len(events) if cpus is None else cpus
+    assert len(cpus)==len(events)
+    current_cpu=cpus[0] if cpus else 0
     def flush():
-        PAGE_HEADER.pack_into(page,0,base,position-PAGE_HEADER.size,0);pages.append(bytes(page))
-    for stamp,kind,tid,fields in events:
+        PAGE_HEADER.pack_into(page,0,base,position-PAGE_HEADER.size,current_cpu);pages.append(bytes(page))
+    for (stamp,kind,tid,fields),cpu in zip(events,cpus):
+        if cpu!=current_cpu:
+            flush();page=bytearray(PAGE_SIZE);position=PAGE_HEADER.size;current_cpu=cpu
         code,layout,size=layouts[kind];payload=bytearray(size);struct.pack_into('<H2xi',payload,0,code,tid)
         for key,typ,offset,width in layout:
             value=fields.get(key,'' if typ=='char' else 0)

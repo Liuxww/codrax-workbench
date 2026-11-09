@@ -51,6 +51,15 @@ def mark_lock_owner_relations(chart, start_ns, causes):
 
 def focus_lock_owner_tracks(chart, causes):
     """Keep proven ownership and other displayed causes, not coincident threads."""
+    from .native_preview_projection import enforce_preview_selection, native_preview_selection
+    if native_preview_selection(chart) is not None:
+        # The native frame selection owns the complete chart membership.
+        # A lock detail must not hide fixed render tracks or other selected
+        # dependency paths, or add a relation outside that saved selection.
+        selected=enforce_preview_selection(chart)
+        chart.clear()
+        chart.update(selected)
+        return
     if not any(cause.get('lock_kind') in JAVA_LOCK_KINDS for cause in causes):
         return
     owners=[relation for relation in chart.get('relations') or [] if relation.get('kind')=='lock_owner']

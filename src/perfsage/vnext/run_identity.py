@@ -53,7 +53,7 @@ def _analysis_fingerprint(manifest,backend):
             sleep_display='blocker-relation-fallback/1',
             **({'capability_snapshot':evolution} if evolution is not None else {}),
             trace_facts=TRACE_FACT_VERSION,
-            **({'fact_window_policy':'strict-event-time-both-side-anomalies/2'}
+            **({'fact_window_policy':'event-time-source-resource-state/3'}
                if manifest.get('config',{}).get('frame_fact_window_ms') is not None else {}),
             trace_parser=TRACE_PARSER_VERSION,
             trace_adapters=TRACE_ADAPTER_VERSION,

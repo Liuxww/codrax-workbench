@@ -13,6 +13,8 @@ Value effective_frame_marker_history(Value history,const Value& batches,
     const Value& profiles);
 // Scope-bounded facts only. Numeric exclusive accounting and aggregation are
 // delegated to the same kernel used by the retained Python oracle.
+// by_call retains call identity for semantic mechanisms; the default grouped
+// output and its ordering remain unchanged.
 Value exclusive_frame_work(const Value& functions,const Value& target_running_intervals,
-    const ControlView&);
+    const ControlView&,bool by_call=false);
 }
