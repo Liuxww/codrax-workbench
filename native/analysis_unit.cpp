@@ -233,7 +233,13 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
            original->at("side").json()!=cursor->at("side").json()||
            original->at("metric_kind").json()!=cursor->at("metric_kind").json()||
            original->at("source_id").json()!=cursor->at("source_id").json())
-            throw std::runtime_error("incremental root promotion does not match an authorized shallow scope");
+            throw std::runtime_error(std::string("incremental root promotion does not match an authorized shallow scope")+
+                "; observation="+cursor->at("observation_id").text()+
+                "; authorized="+(authorized?"true":"false")+
+                "; original_depth="+(original==existing_findings.end()?"missing":original->at("analysis_depth").text())+
+                "; incoming_depth="+cursor->at("analysis_depth").text()+
+                "; same_scope="+(original!=existing_findings.end()&&same_scope_identity(original->at("scope_identity"),cursor->at("scope_identity"))?"true":"false")+
+                "; same_promotion_scope="+(!root_promotion||(original!=existing_findings.end()&&same_scope_identity(original->at("scope_identity"),promotion.at("original_scope_identity")))?"true":"false"));
         promoted_observations.insert(cursor->at("observation_id").json());
         promoted_scopes.insert(canonical_scope_identity(cursor->at("scope_identity")).json());
         promoted_receipt_owners.insert(owner_key(cursor->at("scope_identity")));

@@ -1,6 +1,7 @@
 #include "unit_scope_identity.h"
 #include "analysis_evidence.h"
 #include "unit_investigation.h"
+#include "frame_work_analysis.h"
 
 #include <algorithm>
 #include <cassert>
@@ -636,8 +637,34 @@ void assert_joint_cohort_is_recomputed() {
 }
 }
 
+static void assert_final_work_observation_priority() {
+    Value local=Object{{"closed_scope",true},
+        {"constraints_applied",true},{"impact_threshold_ns",I(5000000)},
+        {"conclusion",Object{{"status","supported"},{"mechanism","unknown_cpu_execution"}}}};
+    Value finding=Object{{"start_ns",I(0)},{"end_ns",I(100000000)},
+        {"hypotheses",Array{}},{"frame_local_conclusion",std::move(local)}};
+    const auto eligible=[&](){return std::get<bool>(finding.at("frame_local_conclusion").at("eligible").data);};
+    finalize_frame_work_observation(finding);require(eligible(),"no final cause retains work observation");
+    finding["hypotheses"]=Array{Object{{"mechanism","sleep_dependency"},{"status","supported"},
+        {"impact_duration_ns",I(35000000)}}};
+    finalize_frame_work_observation(finding);require(eligible(),"incomplete wait cannot block CPU observation");
+    require(finding.at("hypotheses").items()[0].at("status").text()=="insufficient","incomplete wait retained as evidence");
+    finding["hypotheses"]=Array{Object{{"mechanism","function_load"},{"function","measure"},
+        {"status","supported"},{"impact_duration_ns",I(20000000)}}};
+    finalize_frame_work_observation(finding);require(!eligible(),"specific final root retains priority");
+    finding["hypotheses"].items()[0]["impact_duration_ns"]=20000000.0;
+    finalize_frame_work_observation(finding);require(!eligible(),"floating numeric impacts keep existing root priority");
+    finding["hypotheses"].items()[0]["status"]="insufficient";
+    finalize_frame_work_observation(finding);require(eligible(),"rejected final root restores retained CPU observation");
+    finding["native_frame_explanations"]=Array{Object{{"root_cause_id","shader_compile"},
+        {"status","supported"},{"impact_admission","admitted"},{"impact_duration_ms",20.0}}};
+    finalize_frame_work_observation(finding);require(!eligible(),"final supplementary root retains priority");
+    finding["native_frame_explanations"]=Array{};
+    finalize_frame_work_observation(finding);require(eligible(),"removed supplementary root restores observation");
+}
 int main() {
     try {
+        assert_final_work_observation_priority();
         assert_fence_scope_identity_fingerprint();
         std::cerr<<"case: assert_resource_contract\n";
         assert_resource_contract();

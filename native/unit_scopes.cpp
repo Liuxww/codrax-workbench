@@ -1,4 +1,5 @@
 #include "unit_scope_identity.h"
+#include "analysis_dependencies.h"
 #include "unit_jank_features.h"
 #include "analysis_unit_contract.h"
 #include <filesystem>
@@ -608,9 +609,14 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<std::pair<I,I>,ReceiveIdentity> receive_ids;
     std::set<I> receive_threads;
     const auto& store=*source.store;
+    std::map<std::pair<I,I>,std::vector<perfsage::analysis::FrameFunctionRef>> render_frames;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
         for(const auto& fn:thread.second) {
+            if(fn.closed&&fn.end>fn.start&&!fn.asynchronous) {
+                const I identity=perfsage::analysis::render_frame_identity(fn.name);
+                if(identity>=0)render_frames[{*pid,identity}].push_back({thread.first,&fn});
+            }
             // Reuse the existing marker walk. No scheduler decoding or extra
             // Trace pass is needed for exact same-thread/process/frame-ID links.
             if(fn.closed&&fn.end>fn.start&&!fn.asynchronous&&
@@ -694,11 +700,36 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                     if(last-first==1)callback_start=*first;
                 }
                 const auto count=counted_frames.find({thread.first,I(index)});
-                if(count!=counted_frames.end())windows.emplace(row_index,perfsage::unit::AospFrameWindow{
-                    fn.end-jank_severity_ns(count->second,jank_period_ms(detection)),count->second,Basis::jank_counter});
+                if(count!=counted_frames.end()) {
+                    const I counted_start=fn.end-jank_severity_ns(count->second,jank_period_ms(detection));
+                    windows.emplace(row_index,perfsage::unit::AospFrameWindow{
+                        std::min(fn.start,counted_start),count->second,
+                        fn.start<counted_start?Basis::jank_and_actual_frame:Basis::jank_counter});
+                }
                 else if(callback_start)windows.emplace(row_index,perfsage::unit::AospFrameWindow{*callback_start,-1,Basis::on_vsync});
                 else if(fn.pid>0&&previous_process==fn.pid&&previous_frame_end>=0&&previous_frame_end<=fn.start)
                     windows.emplace(row_index,perfsage::unit::AospFrameWindow{previous_frame_end,-1,Basis::previous_do_frame_end});
+                const auto window=windows.find(row_index);
+                if(window!=windows.end()) {
+                    window->second.end_ns=fn.end;
+                    const auto renders=render_frames.find({fn.pid,identity});
+                    if(renders!=render_frames.end()) {
+                        auto render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,fn.end,renders->second);
+                        // An exact unique same-process/frame ID may start after
+                        // doFrame returns. Do not use proximity or another frame.
+                        std::size_t render_count=0;I render_end=fn.end;
+                        for(const auto& row:renders->second)if(row.thread_id!=thread.first) {
+                            ++render_count;render_end=std::max(render_end,row.function->end);
+                        }
+                        if(render.status!="linked"&&render_count==1) {
+                            const I end=render_end;
+                            render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,end,renders->second);
+                        }
+                        if(render.status=="linked")window->second.end_ns=std::max(fn.end,render.task_end_ns);
+                    }
+                    if(window->second.end_ns>fn.end&&window->second.jank_frames>=0)
+                        window->second.basis=Basis::jank_and_actual_frame;
+                }
             }
             if(kind=="aosp"){previous_frame_end=fn.end;previous_process=fn.pid;}
             output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1,
@@ -5068,7 +5099,14 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         metadata["do_frame_start_ns"]=frame.start_ns;metadata["do_frame_end_ns"]=frame.end_ns;
         scope.observation["frame_window_status"]=metadata.at("frame_window_status");
         if(available) {
-            scope.start_ns=window->second.start_ns;scope.end_ns=frame.end_ns;
+            scope.start_ns=window->second.start_ns;
+            scope.end_ns=window->second.end_ns>=frame.end_ns?window->second.end_ns:frame.end_ns;
+            metadata["analysis_start_ns"]=scope.start_ns;metadata["analysis_end_ns"]=scope.end_ns;
+            metadata["analysis_end_basis"]="max_same_frame_draw_and_do_frame_end";
+            if(window->second.jank_frames>=0) {
+                metadata["declared_jank_frames"]=window->second.jank_frames;
+                metadata["jank_frame_period_ms"]=static_cast<double>(jank_period_ms(jank));
+            }
             if(window->second.basis==AospFrameWindowBasis::on_vsync)metadata["on_vsync_start_ns"]=scope.start_ns;
             if(window->second.basis==AospFrameWindowBasis::previous_do_frame_end)metadata["previous_do_frame_end_ns"]=scope.start_ns;
         } else metadata["frame_window_reason"]="counter_callback_and_previous_frame_unavailable";

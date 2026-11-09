@@ -72,8 +72,8 @@ def test_one_frame_threshold_full_work_and_supply_hierarchy(tmp_path,short_wait)
     assert whole['work_states_ns']['running']==sum(p['states_ns']['running'] for p in parts)
     main=next(p for p in parts if p['thread_id']==100)
     assert main['states_ns']['sleep']==frame['states_ns']['sleep']-whole['delegated_main_sleep_ns']
-    if short_wait:assert whole['delegated_main_sleep_ns']==9_000_000
-    else:assert whole['delegated_main_sleep_ns']==79_000_000
+    if short_wait:assert whole['delegated_main_sleep_ns']==8_000_000
+    else:assert whole['delegated_main_sleep_ns']==73_000_000
     supply=whole['supply']
     assert supply['status']=='estimated'
     assert 0<supply['limit_saved_ns']<=supply['frequency_total_saved_ns']<=supply['impact_duration_ns']

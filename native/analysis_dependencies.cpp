@@ -1016,12 +1016,28 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
         start,end,output.data(),capacity,&count);
     if(code){result.status=code==3?"partition_capacity_exceeded":"handoff_unavailable";return result;}
     if(!count){result.status="no_complete_post_and_wait";return result;}
+    // A same-frame association does not delegate time before/after the actual
+    // renderer callback. Keep that part of postAndWait on the main thread.
+    const auto& renderer=*render_functions.front();
+    auto append_interval=[&](I tid,I a,I b) {
+        if(a>=b)return;
+        if(!result.intervals.empty()&&result.intervals.back().owner_tid==tid&&
+                result.intervals.back().end_ns==a)result.intervals.back().end_ns=b;
+        else result.intervals.push_back({tid,a,b});
+        add_checked(tid==render_tid?result.render_owned_ns:result.main_owned_ns,b-a);
+    };
     I cursor=start;
     for(std::size_t i=0;i<count;++i) {
         const I owner=output[i*3],a=output[i*3+1],b=output[i*3+2];
         if((owner!=0&&owner!=1)||a!=cursor||b<=a||b>end){result.status="invalid_responsibility_partition";result.intervals.clear();return result;}
-        cursor=b;const I tid=owner?render_tid:main_tid;
-        result.intervals.push_back({tid,a,b});add_checked(owner?result.render_owned_ns:result.main_owned_ns,b-a);
+        cursor=b;
+        const I overlap_start=std::max(a,renderer.start),overlap_end=std::min(b,renderer.end);
+        if(!owner||overlap_start>=overlap_end)append_interval(main_tid,a,b);
+        else {
+            append_interval(main_tid,a,overlap_start);
+            append_interval(render_tid,overlap_start,overlap_end);
+            append_interval(main_tid,overlap_end,b);
+        }
     }
     if(cursor!=end||result.main_owned_ns+result.render_owned_ns!=end-start) {
         result.status="invalid_responsibility_partition";result.intervals.clear();

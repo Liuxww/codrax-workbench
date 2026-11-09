@@ -237,12 +237,12 @@ int main() {
             {"coverage",Object{{"complete",true}}}}};
     Value validation_policy=policy;validation_policy["_native_execution"]=Object{{"round",2},{"last_round",true}};
     EmptyQuery query;
-    // The last extraction round still produces requests for the controller to
-    // execute. Only its subsequent finalize-only pass publishes terminal state.
+    // Full-population root admission needs no residual representative query,
+    // including on the last round. Validation only consumes existing facts.
     const auto last_round_population=validate_population(plan,evidence,comparisons,
         investigation,query,validation_policy,budget,control);
-    assert(!last_round_population.complete);
-    assert(!last_round_population.next_requests.empty());
+    assert(last_round_population.complete);
+    assert(last_round_population.next_requests.empty());
     validation_policy["_native_execution"]["finalize_only"]=true;
     // A signature-specific negative receipt alone is not proof that its trace,
     // thread and event families were completely checked.
@@ -284,8 +284,8 @@ int main() {
                 hypothesis.at("target_supported_observation_ids").items().size()==2;
     assert(shared_mechanism_across_operations);
     const auto& representative_plan=population.analysis_fields.at("representative_plan");
-    for(const auto& group:representative_plan.at("groups").items())
-        assert(group.at("representatives").items().size()<=3);
+    assert(representative_plan.at("status").text()=="disabled");
+    assert(representative_plan.at("groups").items().empty());
 
     ScopePlan fence_plan;
     auto ordinary=metric_observation("metric-ordinary","target-a","target","exec-a",1);

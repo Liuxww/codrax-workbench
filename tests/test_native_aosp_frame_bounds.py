@@ -1,0 +1,77 @@
+"""One native frame boundary for analysis, loading and published card duration."""
+import hashlib
+import re
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext.native_execution import _request
+from perfsage.vnext.frame_card_records import prepare
+from test_native_parallel_1_sources_scopes import _config, _source
+from test_sys_native_facts import capture
+
+
+@pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
+@pytest.mark.parametrize('window', [None, 200])
+@pytest.mark.parametrize('count,renders,expected_end', [
+    (2, [], 100),
+    (2, [(101, 100, 80, 120)], 120),
+    (2, [(101, 100, 110, 130)], 130),
+    (2, [(100, 100, 70, 71), (101, 100, 110, 130)], 130),
+    (2, [(101, 100, 40, 60)], 100),
+    (2, [(101, 200, 80, 120)], 100),
+    (2, [(101, 100, 80, 120), (102, 100, 90, 130)], 100),
+    (9, [], 100),
+])
+def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count, renders, expected_end):
+    events = []
+    def event(ms, tid, pid, body):
+        name = 'com.example.app' if tid == 100 else 'RenderThread' if tid else 'swapper'
+        events.append((ms, f'{name}-{tid} ({pid}) [000] .... {1+ms/1000:.9f}: {body}\n'))
+    event(-20, 0, 0, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
+    event(-1, 100, 100, 'print: B|100|Choreographer#doFrame 41')
+    event(0, 100, 100, 'print: E')
+    event(0, 100, 100, 'print: B|100|Choreographer#doFrame 42')
+    event(1, 100, 100, 'print: B|100|longWork')
+    event(90, 100, 100, 'print: E')
+    event(95, 100, 100, f'print: B|100|jank_event_sync: jank_frames={count}')
+    event(96, 100, 100, 'print: E')
+    event(100, 100, 100, 'print: E')
+    event(150, 100, 100, 'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
+    for tid, pid, start, end in renders:
+        event(start, tid, pid, f'print: B|{pid}|DrawFrames 42')
+        event(end, tid, pid, 'print: E')
+    lines = [line for _, line in sorted(events, key=lambda item: item[0])]
+    if format == 'text_ftrace':
+        path = tmp_path / 'bounds.ftrace'; path.write_text(''.join(lines), encoding='utf8')
+    else:
+        rows = []
+        for line in lines:
+            tid, stamp, kind, body = re.search(r'-(\d+) \(\d+\).*? ([\d.]+): (\w+): (.*)', line).groups()
+            fields = {'buf': body} if kind == 'print' else {
+                key: int(value) if value.lstrip('-').isdigit() else value
+                for key, value in re.findall(r'(\w+)=([^\s]+)', body)}
+            rows.append((round(float(stamp)*1e9), kind, int(tid), fields))
+        path = capture(tmp_path / 'bounds.sys', rows,
+                       names={100: 'com.example.app', **{t: 'RenderThread' for t, _, _, _ in renders if t != 100}},
+                       processes={100: 100, **{t: p for t, p, _, _ in renders}})
+    source = _source('bounds', path, format=format, platform='all',
+                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    config = _config(); config['frame_platform'] = 'guest'
+    manifest = dict(run_id='bounds', config=config, sources=[source], metrics=[], local_scopes=[], comparison_context={})
+    request = _request(manifest, 'bounds', 'bounds', native_unit.implementation_identity(), output_profile='report')
+    request.update(final_frame_results=True, frame_cards_only=True,
+                   input_assets=[dict(source, cache_directory=str(tmp_path / 'facts'))])
+    if window is not None: request['frame_fact_window_ms'] = window
+    result = prepare(native_unit.execute(request), manifest)
+    row = next(f for f in result['analysis']['findings'] if f['frame_card']['target']['vsync_id'] == 42)
+    link = next(link for link in row['frame_card']['trace_evidence']['target']['frame_links']
+                if link['frame_identity'] == 42 and link['thread_id'] == 100)
+    actual_start = link['start_ns']
+    expected_start = actual_start + min(0, 100-count*16)*1_000_000
+    assert row['start_ns'] == expected_start
+    assert row['end_ns'] == actual_start + expected_end*1_000_000
+    assert row['frame_card']['target']['frame_duration_ms'] == expected_end-min(0, 100-count*16)
+    assert link['end_ns']-actual_start == 100_000_000
+    # The detector still admits one 100ms doFrame; analysis extends independently.
+    assert row['count'] == 1

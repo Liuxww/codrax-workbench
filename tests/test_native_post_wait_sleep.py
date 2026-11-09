@@ -48,11 +48,11 @@ def test_delegated_main_sleep_is_only_investigated_on_renderer(tmp_path, wakeup,
                    if f['thread_id'] == 100 and f.get('frame_responsibility_status') == 'linked')
     assert finding['states_ns']['sleep'] == 79_000_000
     assert finding['frame_display_states_ns']['sleep'] == 79_000_000
-    assert finding['frame_responsibility']['delegated_sleep_ns'] == 79_000_000
-    assert finding['analysis_states_ns']['sleep'] == 0
+    assert finding['frame_responsibility']['delegated_sleep_ns'] == 73_000_000
+    assert finding['analysis_states_ns']['sleep'] == 6_000_000
     assert not any(h.get('thread_id')==100 and h.get('scheduler_state')=='sleep' and h.get('status')=='supported' for h in finding['hypotheses'])
     assert finding['primary_conclusion']['decision_audit']['coverage']['unknown_ns'] == finding['frame_analysis']['unknown_ns']
-    assert not (finding.get('sleep_investigation') or {}).get('segments')
+    assert (finding.get('sleep_investigation') or {}).get('segments')
     render = finding['frame_components'][0]['finding']
     assert render['thread_id'] == 101
     investigation = render.get('sleep_investigation') or {}
@@ -73,7 +73,10 @@ def test_final_renderer_keeps_wait_evidence_without_duplicate_main_chain(tmp_pat
     frames = [f for f in analysis['findings'] if f.get('frame_components')]
     assert frames
     for frame in frames:
-        assert not (frame.get('sleep_investigation') or {}).get('segments')
+        # The compact final report need not serialize every dependency segment;
+        # its effective main Sleep must still retain the non-overlapping 6 ms.
+        assert frame['analysis_states_ns']['sleep'] == 6_000_000
+        assert frame['frame_responsibility']['delegated_sleep_ns'] == 73_000_000
         render = frame['frame_components'][0]['finding']
         assert render['thread_id'] == 101
         if wakeup:
@@ -94,4 +97,4 @@ def test_full_renderer_evidence_survives_source_eviction(tmp_path):
         assert frame['frame_responsibility']['render_observed_ns'] == 73_000_000
         for track in frame['frame_trace_window']['tracks']:
             if track['thread_id'] == 101 and track['kind'] == 'state':
-                assert track['coverage']['requested_ns'] == 73_000_000
+                assert track['coverage']['requested_ns'] == 79_000_000

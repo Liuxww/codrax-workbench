@@ -12,8 +12,13 @@ struct FrameWorkParticipant {
 };
 struct FrameWorkAnalysis {
     Value metadata=Value::object();
+    Value work_observation;
     facts::Array decisions,receipts;
 };
+// Exclusive measured work coverage; no priority or publication decisions.
+const char* measured_running_coverage(const ScopeEvidence&,I& covered);
+// Re-evaluate retained observations after final, evidence-complete admission.
+void finalize_frame_work_observation(Value&,const char* priority_reason="published_specific_explanation_has_priority");
 FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor&,
-    const std::vector<FrameWorkParticipant>&,const ControlView&);
+    const std::vector<FrameWorkParticipant>&,const ControlView&,bool allow_work_observation=false);
 }

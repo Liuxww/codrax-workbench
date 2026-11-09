@@ -5,8 +5,10 @@
 #include "unit_conclusion_impact.h"
 #include "unit_scope_identity.h"
 #include "value_array.h"
+#include "unit_thread_work_observation.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <set>
 #include <stdexcept>
 
@@ -33,8 +35,80 @@ Object states(const std::array<I,5>& a) {
     for(std::size_t i=0;i<5;++i)out[names[i]]=a[i];return out;
 }
 }
+const char* measured_running_coverage(const ScopeEvidence& evidence,I& covered) {
+    covered=0;const I running=evidence.states_ns[0];
+    bool calls=false;for(std::size_t i=0;i<evidence.calls.size/9;++i)calls|=evidence.calls.data[i*9+7]==1;
+    if(evidence.function_loads.size%6||(evidence.function_loads.size&&!evidence.function_loads.data)||
+            (calls&&!evidence.function_loads.size))return "work_measurement_unavailable";
+    for(std::size_t i=0;i<evidence.function_loads.size;i+=6) {
+        const I amount=evidence.function_loads.data[i+3];
+        if(amount<0||amount>running-covered)return "work_coverage_invalid";
+        covered+=amount;
+    }
+    return nullptr;
+}
+namespace {
+bool complete_wait_cause(const Value& cause) {
+    const auto id=member(cause,"mechanism").text().empty()?member(cause,"root_cause_id").text():member(cause,"mechanism").text();
+    if(id!="sleep_dependency"&&id!="synchronous_wait")return true;
+    const auto& detail=member(cause,"sleep_detail");
+    return member(detail,"blocker_thread_id").integer()>0&&member(detail,"contribution_ns").integer()>0;
+}
+bool admitted_cause(const Value& cause,I minimum) {
+    const auto id=member(cause,"mechanism").text().empty()?member(cause,"root_cause_id").text():member(cause,"mechanism").text();
+    const auto admission=member(cause,"impact_admission").text();
+    const auto status=member(cause,"status").text();
+    if((status!="supported"&&!(status.empty()&&admission=="admitted"))||id.empty()||id=="unknown"||
+            id=="unknown_cpu_execution"||id=="thread_high_load"||
+            yes(member(cause,"excluded_by_constraint"))||!complete_wait_cause(cause))return false;
+    if(admission=="below_threshold"||admission=="below_frame_threshold"||admission=="frame_state_not_selected"||
+            admission=="insufficient_witness"||admission=="not_quantified"||admission=="trace_integrity_incomplete")return false;
+    if(id=="function_load"&&member(cause,"function").text().empty()&&
+            member(member(cause,"function_detail"),"name").text().empty())return false;
+    if(member(cause,"supply_output_rule").text()=="threshold_crossing"||admission=="frequency_source_model")return true;
+    const auto& amount=member(cause,"impact_duration_ns").null()?member(cause,"impact_ns"):member(cause,"impact_duration_ns");
+    if(const auto* n=std::get_if<double>(&amount.data))return std::isfinite(*n)&&*n>=double(minimum);
+    if(!amount.null())return amount.integer(-1)>=minimum;
+    const auto& ms=member(cause,"impact_duration_ms");
+    if(const auto* n=std::get_if<double>(&ms.data))return std::isfinite(*n)&&*n>=double(minimum)/1e6;
+    if(const auto* n=std::get_if<I>(&ms.data))return double(*n)>=double(minimum)/1e6;
+    return false;
+}
+}
+void finalize_frame_work_observation(Value& finding,const char* priority_reason) {
+    auto* fields=std::get_if<Object>(&finding.data);if(!fields)return;
+    const auto found=fields->find("frame_local_conclusion");if(found==fields->end())return;
+    auto& local=found->second;
+    if(!std::holds_alternative<Object>(local.data)||member(local,"reason").text()=="not_frame_scope")return;
+    // Preserve incomplete wait candidates as audit evidence, not positive roots.
+    const auto validate_wait=[](Value& cause) {
+        if(member(cause,"status").text()=="supported"&&!complete_wait_cause(cause)) {
+            cause["status"]="insufficient";cause["reason_code"]="dependency_evidence_incomplete";
+            cause["reason"]="dependency_evidence_incomplete";
+        }
+    };
+    validate_wait(finding["primary_conclusion"]);
+    if(auto* rows=std::get_if<Array>(&finding["hypotheses"].data))for(auto& row:*rows)validate_wait(row);
+    if(member(member(member(finding,"query_coverage"),"trace_integrity"),"status").text()=="loss_observed") {
+        local["eligible"]=false;local["status"]="insufficient";local["reason"]="trace_capture_integrity_incomplete";return;
+    }
+    I minimum=member(local,"impact_threshold_ns").integer();
+    if(minimum<=0) {
+        if(member(finding,"start_ns").integer(-1)<0||member(finding,"end_ns").integer(-1)<=member(finding,"start_ns").integer())return;
+        minimum=scoped_impact_threshold(finding);
+    }
+    bool specific=false;
+    for(const auto* field:{"hypotheses","native_frame_explanations"})
+        for(const auto& cause:value_array(member(finding,field)))specific|=admitted_cause(cause,minimum);
+    if(specific) {
+        local["eligible"]=false;local["status"]="insufficient";local["reason"]=priority_reason;return;
+    }
+    if(!yes(member(local,"closed_scope"))||!yes(member(local,"constraints_applied"))||
+            member(member(local,"conclusion"),"status").text()!="supported")return;
+    local["eligible"]=true;local["status"]="supported";local["reason"]="native_absolute_scope_work_observation";
+}
 FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
-        const std::vector<FrameWorkParticipant>& participants,const ControlView& control) {
+        const std::vector<FrameWorkParticipant>& participants,const ControlView& control,bool allow_work_observation) {
     if(participants.empty())throw std::invalid_argument("frame analysis has no participants");
     FrameWorkAnalysis result;const I required=scoped_impact_threshold(scope);
     std::array<I,5> work{};I unknown=0,requested=0;bool complete=true,supply_complete=true,supply_allowed=true;
@@ -140,6 +214,25 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
     std::set<std::string> selected_states;
     static const char* state_names[]={"running","runnable","sleep","d","io"};
     for(I index=0;index<selected_count;++index)selected_states.insert(state_names[selected[std::size_t(index)]]);
+    if(allow_work_observation&&selected_states.count("running")&&work[0]>=required) {
+        I covered=0;bool valid=true;Array details;
+        for(const auto& part:participants) {
+            I amount=0;const auto& evidence=*part.evidence;
+            valid&=measured_running_coverage(evidence,amount)==nullptr&&
+                observed_scheduler_scope(evidence.metadata.at("coverage"))&&
+                evidence.metadata.at("fact_family_status").at("function_calls").text()=="queried";
+            add(covered,amount);
+            details.emplace_back(Object{{"thread_id",part.tid},{"thread_role",part.role},
+                {"ranges",member(evidence.metadata,"ranges")},{"observed_running_ns",evidence.states_ns[0]},
+                {"covered_running_ns",amount},{"unexplained_running_ns",evidence.states_ns[0]-amount}});
+        }
+        if(valid&&covered<work[0]-covered) {
+            result.work_observation=sparse_running_observation(work[0],covered);
+            result.work_observation["participants"]=std::move(details);
+            result.work_observation["accounting"]="independent_thread_time";
+            result.work_observation["impact_duration_ns"]=Value();
+        }
+    }
     const bool running_witness=std::any_of(candidates.begin(),candidates.end(),[&](const Value& row){
         return member(row,"scheduler_state").text()=="running"&&member(row,"status").text()=="supported"&&
             member(row,"impact_duration_ns").integer(member(row,"impact_ns").integer())>=required;

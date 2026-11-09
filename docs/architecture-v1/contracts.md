@@ -8098,3 +8098,74 @@ observed_scheduler_scope统一校验调度收据的范围计量与真实源完�
 全未知调度范围仍继续标记、计数、墙钟及机制调查，不因known_ns为0退出。所有CPU耗时、
 单次成本和差值均按已观测区间计算，合计可为0；这不将未知区间归入任何状态，
 也不把已观测合计声明为实际完整CPU总量。CPU高负载根因仍须已有正向CPU计量。
+
+## 2026-11-08 postAndWait 与同帧 DrawFrames 责任区间交集
+
+本条替代此前“完整 postAndWait 内的主线程 Sleep 全部排除”的规定。
+可靠的同进程、唯一同帧关联仅确认参与线程，不授权转交整段等待。
+plan_post_and_wait 将既有完整 postAndWait 分区与该同帧 DrawFrames 的
+实际 [start,end) 取交集，再裁剪到主线程帧范围；其余部分归还主线程。
+仅交集中的原始 Sleep 从主线程根因选择和依赖调查中排除。无交集和端点
+相接不转交时间。分区有序、无重叠、相邻同属合并，总长度等于主线程帧范围。
+原始调度统计、未知调度处理、完整 RenderThread 取证范围及整帧准入规则不变。
+普通查询与比较索引入口共用该 C++ 规划器，不新增 Python 决策或 C ABI。
+原生 artifact 身份隔离结果复用；旧结果保留，修复后需重新分析才生效。
+
+## 2026-11-08 同一 RenderThread 的绘帧与依赖分析缩略图范围
+
+固定 renderer 轨道除完整同帧 DrawFrames 外，还展示已保存的主线程依赖图中
+该 RenderThread 实际调查过的节点区间。C++ 仅为预览合并这些半开区间，复用
+事实查询生成状态和调用树；不把节点包络中的间隙当作调查范围，不增加线程或
+推断新的依赖。frame_components、frame_analysis、责任分区、根因及其顺序均不变。
+preview 的 scope_ranges/coverage 表示展示的事实并集，不能再与仅对应同帧绘制
+回调的 render_observed_ns 混同。原始分析计量和取证范围不因补画而扩展。
+
+## 2026-11-08 未知 CPU 工作观测在最终根因准入后发布
+
+普通帧和整帧联合分析共用 C++ measured_running_coverage 独占计量，函数覆盖
+仍严格低于50%、Running仍满足既有状态选择与影响门槛；身份、约束、marker闭合、
+取消及完整性规则保留。未知调度状态不限制已观测事实，不补为任何已知状态。
+frame_local_conclusion.conclusion 可保留尚未获发布授权的计量候选；eligible/status
+决定能否展示。高优先级候选最终失效后，finalize_frame_work_observation 必须能
+重新授权该候选；不再只单向撤销。supported 但缺少阻塞线程/贡献证据的 Sleep
+候选降为 insufficient 调查线索，不阻断兜底；明确准入的具体根因保持优先级。
+联合分析观测保留 participants(thread_id,thread_role,ranges,observed_running_ns,
+covered_running_ns,unexplained_running_ns) 和 accounting=independent_thread_time。
+主/渲染线程分别计量后累计CPU工作；不构造函数调用，不声明具体执行内容或回归影响，
+impact_duration_ns=null、causal_claim=false。Python仅透传线程身份和格式化说明。
+新增内部 C++ FrameWorkAnalysis.work_observation 及最终授权函数，不改变 C ABI。
+原生artifact身份隔离旧结果，旧报告不自动重写；发布需配对原生库与Python投影。
+
+## 2026-11-08 AOSP实际帧边界与卡片时长
+
+普通帧分析开始为min(同帧doFrame.start, jank_frames换算开始)，对应计数有效时
+保留其原始计数/周期作为严重度事实；没有有效计数时保留既有onVsync/前帧边界。
+分析结束为max(doFrame.end, 唯一同进程同帧DrawFrames.end)。关联复用原生身份
+解析与唯一性验证，不按邻近时间或其他帧扩大范围；不可靠关联保留doFrame.end。
+FrameDirectory的原始doFrame行及检测准入、计数不变；AospFrameWindow增加内部
+end_ns，并以jank_and_actual_frame标明计数窗口经真实边界扩展的情况。
+目录规划、窗口事实加载、基线取证及帧卡片共用该分析区间；卡片显示end-start，
+不再用较短的jank_frames严重度替代。analysis_start_ns/analysis_end_ns记录分析
+边界，do_frame_start_ns/do_frame_end_ns继续记录原始点位，不混用。
+调整后的FrameWork影响阈值随实际分析范围计算；函数、调度等计量重新取证。
+普通帧与匹配基线共用此边界，不修改匹配算法优先级，不改变C ABI。
+旧结果通过原生artifact身份隔离，报告不自动重写；发布需重新分析方能体现新范围。
+
+## 2026-11-08 所有丢帧首轮深度分析
+
+普通 Trace 任务范围内全部目标及基线丢帧进入共用 C++ 根因调查。取消代表帧抽样、
+非代表帧浅层分流、按已有根因调度分支扩展及同组已有结论即停止补查的准入规则。
+原始根因规则、顺序、影响门槛、帧边界和检测计数保持既有定义；全量调查不保证每帧
+都有确定根因，取证失败、取消和预算不足必须保留具体原因。
+复用原始 profile=all 的事实列，不为每个原始帧重新查询一次。匹配基线参考、
+正常对照及显式历史验证继续按各自请求身份执行，不属于代表帧抽样。
+Fence 窗口长帧／多短帧业务选择和启动入口不因本规则扩大；外部 agent 强度不变。
+
+深度计划新增 analysis_policy=all_detected_jank/1 和 target_observation_ids。
+保留现有代表计划字段作为存量收据读取兼容别名：representative_plan.status=disabled、
+groups 为空、representative_frames=0；representative_observation_ids 及深度计划的
+representative_target_ids 表示全部目标调查 ID，不再表示被抽样的子集。
+旧 max_representatives_per_group/max_residual_representatives_per_branch 配置不再影响
+原生调查，默认配置删除；不新增 Python 调查规则或默认回退。
+任务图直接连接群体扫描与全量深度调查。运行策略指纹增加 all-detected-jank/1，
+结合实际原生库身份隔离旧浅层完成帧；已发布历史报告不改写。

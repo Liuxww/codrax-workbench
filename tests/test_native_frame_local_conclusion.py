@@ -58,10 +58,10 @@ def test_actual_native_scope_and_report_keep_observation_separate(tmp_path,case,
     if case=='leaf':
         assert row['hypotheses'][0]['status']=='supported'
         assert row['hypotheses'][0]['function']=='measure'
-        assert local['reason']=='published_cause_has_priority'
+        assert local['reason']=='published_specific_explanation_has_priority'
     if case=='runnable':
         assert row['states_ns']['runnable']>row['states_ns']['running']
-        assert local['reason'] in ('running_not_selected_or_below_threshold','published_cause_has_priority')
+        assert local['reason'] in ('running_not_selected_or_below_threshold','published_specific_explanation_has_priority')
     if case=='partial':
         assert row['unknown_ns']>0 and local['eligible'] is True
     before=deepcopy(analysis)
@@ -131,6 +131,10 @@ def test_sparse_points_keep_other_roots_and_ignore_scheduler_gap(tmp_path,case):
     row=next(f for f in analysis['findings'] if f.get('metric_kind')=='jank' and f.get('scope',{}).get('do_frame_vsync_id')==42)
     assert row['frame_local_conclusion']['eligible'] is (case=='partial')
     if case=='partial':assert row['frame_local_conclusion']['conclusion']['mechanism']=='unknown_cpu_execution'
+    elif case=='leaf':
+        # Keep the measured candidate for final re-evaluation, without publishing
+        # it alongside the already admitted specific function root.
+        assert row['frame_local_conclusion']['conclusion']['mechanism']=='function_load'
     elif case!='supply':assert row['frame_local_conclusion']['conclusion'] is None
     if case=='leaf':assert row['hypotheses'][0]['function']=='measure'
     if case=='supply':assert any(h['status']=='supported' for h in row['hypotheses']) or row['native_frame_explanations']

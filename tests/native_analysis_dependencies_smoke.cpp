@@ -306,6 +306,25 @@ void test_cancellation_and_frame_handoff() {
     assert(plan.intervals[0].owner_tid==1&&plan.intervals[1].owner_tid==2&&plan.intervals[2].owner_tid==1);
     assert(plan.main_owned_ns==600000&&plan.render_owned_ns==400000);
     assert(plan.main_owned_ns+plan.render_owned_ns==1000000);
+    // A postAndWait [200000,600000) only delegates its actual overlap with
+    // the same-frame renderer. Disjoint and touching callbacks keep all Sleep.
+    for(const auto bounds:std::vector<std::array<I,3>>{
+            {300000,500000,200000},{0,400000,200000},
+            {400000,900000,200000},{600000,900000,0},{0,200000,0}}) {
+        auto clipped=base_store();
+        clipped.functions[2][0].start=bounds[0];clipped.functions[2][0].end=bounds[1];
+        const auto actual=perfsage::analysis::plan_post_and_wait(clipped,1,2,0,1000000,7,
+            perfsage::analysis::FramePlatform::android);
+        assert(actual.status=="linked"&&actual.render_owned_ns==bounds[2]);
+        assert(actual.main_owned_ns+actual.render_owned_ns==1000000);
+        I cursor=0;
+        for(const auto& interval:actual.intervals) {
+            assert(interval.start_ns==cursor&&interval.end_ns>cursor);
+            if(interval.owner_tid==2)assert(interval.start_ns>=bounds[0]&&interval.end_ns<=bounds[1]);
+            cursor=interval.end_ns;
+        }
+        assert(cursor==1000000);
+    }
     const auto disabled=perfsage::analysis::plan_post_and_wait(store,1,2,0,1000000,7,
         perfsage::analysis::FramePlatform::harmony);
     assert(disabled.status=="not_applicable"&&disabled.intervals.empty());

@@ -10,6 +10,7 @@
 #include "unit_buffer_dependencies.h"
 #include "unit_optimization_advisor.h"
 #include "unit_conclusion_impact.h"
+#include "frame_work_analysis.h"
 #include "frequency_conclusion_impact.h"
 #include <algorithm>
 #include <array>
@@ -323,28 +324,12 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         causes=std::move(admitted);
         finding["native_frame_explanation_evidence"]=std::move(rejected);
         finding["native_frame_explanations"]=std::move(causes);
-        // Final admitted explanations/updated primary verdicts take priority
-        // over a provisional frame-local work observation. This changes only
-        // its display authorization, never existing roots or statistics.
-        if(truth(f(f(finding,"frame_local_conclusion"),"eligible"))) {
-            const auto& primary=rows(f(finding,"hypotheses"));
-            const bool confirmed=std::any_of(primary.begin(),primary.end(),[](const V& row){
-                return f(row,"status").text()=="supported";});
-            const bool specific=std::any_of(rows(f(finding,"native_frame_explanations")).begin(),
-                rows(f(finding,"native_frame_explanations")).end(),[](const V& row){
-                    return !perfsage::analysis::frequency_source_explanation(row)||f(row,"status").text()=="supported";
-                });
-            if(confirmed||specific) {
-                finding["frame_local_conclusion"]["eligible"]=false;
-                finding["frame_local_conclusion"]["status"]="insufficient";
-                finding["frame_local_conclusion"]["reason"]="published_specific_explanation_has_priority";
-            }
-        }
         finding["native_frame_explanation_audit"]=A{};
     });
     }
     findings.transform([&](Value& finding){
         facts::gate_trace_finding(finding,f(f(finding,"query_coverage"),"trace_integrity"));
+        finalize_frame_work_observation(finding);
         grouping::project_conclusion_display(finding);
         if(!optimization_advice){
             auto& fields=std::get<O>(finding.data);

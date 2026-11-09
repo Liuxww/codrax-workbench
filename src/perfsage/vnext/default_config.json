@@ -68,8 +68,6 @@
   },
   "iterative_analysis": {
     "max_rounds": 3,
-    "max_representatives_per_group": 3,
-    "max_residual_representatives_per_branch": 3,
     "max_normal_control_frames_per_source": 16,
     "cross_frame_validation": {
       "min_control_frames": 5,

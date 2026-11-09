@@ -959,7 +959,7 @@ void append_reference_frame_link(ScopeDescriptor& scope,I frame_identity) {
     const auto& metadata=member(scope.observation,"scope");
     auto basis=value_text(member(scope.observation,"analysis_window_basis"));
     if(basis.empty())basis=value_text(member(metadata,"analysis_window_basis"));
-    const bool severity=basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="on_vsync_to_do_frame_end"||
+    const bool severity=basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end"||basis=="on_vsync_to_do_frame_end"||
         basis=="previous_do_frame_end_to_do_frame_end";
     const auto start=severity?value_int(member(metadata,"do_frame_start_ns"),scope.start_ns):scope.start_ns;
     const auto end=severity?value_int(member(metadata,"do_frame_end_ns"),scope.end_ns):scope.end_ns;
@@ -1030,7 +1030,11 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     std::map<std::pair<I,I>,FrameWindow> frame_windows;
     for(const auto& link:scope.frame_links)if(link.tid==scope.tid&&link.frame_identity>=0&&
             link.start_ns<scope.end_ns&&link.end_ns>scope.start_ns) {
-        const I start=std::max(scope.start_ns,link.start_ns),end=std::min(scope.end_ns,link.end_ns);
+        const I start=std::max(scope.start_ns,link.start_ns);
+        const auto& metric_scope=member(member(scope.observation,"metric"),"scope");
+        const I analysis_end=value_int(member(metric_scope,"analysis_end_ns"),
+            value_int(member(member(scope.observation,"scope"),"analysis_end_ns"),link.end_ns));
+        const I end=std::min(scope.end_ns,std::max(link.end_ns,analysis_end));
         if(start>=end)continue;
         const auto key=std::make_pair(link.frame_identity,start);
         auto [it,inserted]=frame_windows.emplace(key,FrameWindow{link.frame_identity,start,end});
@@ -1073,17 +1077,19 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
         if(responsibility.status!="linked")return fail(responsibility.status);
         render_ranges_by_tid[association.thread_id].push_back({association.thread_id,
             association.task_start_ns,association.task_end_ns});
-        I cursor=frame.start;bool has_transfer=false;
+        I cursor=frame.start;
         for(const auto& interval:responsibility.intervals) {
             if(interval.start_ns!=cursor||interval.end_ns<=interval.start_ns||interval.end_ns>frame.end)
                 return fail("invalid_responsibility_partition");
             cursor=interval.end_ns;
             if(interval.owner_tid==association.thread_id) {
-                transfers.push_back({interval.start_ns,interval.end_ns,frame.identity});has_transfer=true;
+                transfers.push_back({interval.start_ns,interval.end_ns,frame.identity});
             } else if(interval.owner_tid!=scope.tid)return fail("responsibility_owner_mismatch");
         }
         if(cursor!=frame.end)return fail("invalid_responsibility_partition");
-        if(has_transfer)identities_by_tid[association.thread_id].push_back(frame.identity);
+        // The exact renderer remains associated even when its overlap with
+        // postAndWait is empty and no main-thread Sleep is delegated.
+        identities_by_tid[association.thread_id].push_back(frame.identity);
     }
     if(transfers.empty()&&render_ranges_by_tid.empty())return fail("no_complete_post_and_wait");
     std::sort(transfers.begin(),transfers.end(),[](const auto& a,const auto& b){
@@ -1996,8 +2002,6 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
             value_int(coverage.at("requested_ns"),duration)!=duration||
             value_text(evidence.metadata.at("fact_family_status").at("function_calls"))!="queried")
         return reject("scope_coverage_incomplete");
-    for(const auto& row:value_array(finding.at("hypotheses")))
-        if(value_text(row.at("status"))=="supported")return reject("published_cause_has_priority");
     const auto excluded=excluded_mechanisms(policy);
     if(excluded[0])return reject("work_mechanism_excluded");
     for(const auto& name:value_array(constraint_policy(policy).at("exclude_mechanisms")))
@@ -2006,7 +2010,8 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
     if(value_text(primary.at("state"))!="running"||evidence.states_ns[0]<required)
         return reject("running_not_selected_or_below_threshold");
     Value conclusion;
-    if(value_text(primary.at("mechanism"))=="function_load"&&value_text(primary.at("status"))=="supported") {
+    if(value_text(primary.at("mechanism"))=="function_load"&&value_text(primary.at("status"))=="supported"&&
+            value_int(primary.at("function_detail").at("exclusive_running_ns"),0)>=required) {
         const auto name=value_text(primary.at("function"));
         const auto& detail=primary.at("function_detail");
         if(name.empty()||value_int(detail.at("exclusive_running_ns"),0)<required)
@@ -2019,17 +2024,12 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
             {"evidence_kind","measured_function_running"}};
     } else {
         // Frame-local unknown execution includes both zero and sparse work calls.
-        bool specific=false,work_calls=false;
-        for(const auto& row:value_array(absolute.decisions))
-            if(value_text(row.at("status"))=="supported"){specific=true;break;}
-        if(!specific&&!excluded[1]&&!excluded[8])for(std::size_t i=0;i<evidence.calls.size/9;++i)
+        bool work_calls=false;
+        if(!excluded[1]&&!excluded[8])for(std::size_t i=0;i<evidence.calls.size/9;++i)
             if(evidence.calls.data[i*9+7]==1){work_calls=true;break;}
         const auto* pid=source.store->process_id(scope.tid);
-        const auto& published=finding.at("primary_conclusion");
-        const bool unresolved_main=pid&&*pid==scope.tid&&
-            value_text(published.at("status"))!="supported"&&
-            value_text(primary.at("status"))!="supported";
-        if((work_calls||unresolved_main)&&!specific&&!excluded[1]&&!excluded[8]&&evidence.running.size>0) {
+        const bool unresolved_main=pid&&*pid==scope.tid;
+        if((work_calls||unresolved_main)&&!excluded[1]&&!excluded[8]&&evidence.running.size>0) {
             // Only split an unresolved main-frame observation. Existing
             // absolute/relative causes and non-main thread observations retain priority.
             if(!unresolved_main)
@@ -2041,24 +2041,12 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
                 throw std::runtime_error("sparse Running state selection failed");
             if(std::find(selected.begin(),selected.begin()+count,I(0))==selected.begin()+count)
                 return reject("running_not_selected");
-            // The existing measurement excludes wrappers and counts nested
-            // work exclusively. No extra Trace query or call-array copy.
-            if(evidence.function_loads.size%6||
-                    (evidence.function_loads.size&&!evidence.function_loads.data)||
-                    (work_calls&&!evidence.function_loads.size))
-                return reject("work_measurement_unavailable");
-            // Call column 8 repeats scheduler completeness, already checked
-            // for the entire scope above; it is not a marker B/E validity flag.
             const I running=evidence.states_ns[0];I covered=0;
-            for(std::size_t i=0;i<evidence.function_loads.size;i+=6) {
-                const I amount=evidence.function_loads.data[i+3];
-                if(amount<0||amount>running-covered)return reject("work_coverage_invalid");
-                covered+=amount;
-            }
+            if(const auto* reason=measured_running_coverage(evidence,covered))return reject(reason);
             if(covered>=running-covered)return reject("function_coverage_not_sparse");
             conclusion=sparse_running_observation(running,covered);
         } else {
-            if(const auto* reason=thread_running_rejection(specific,excluded[1]||excluded[8],work_calls,evidence.running.size>0))
+            if(const auto* reason=thread_running_rejection(false,excluded[1]||excluded[8],work_calls,evidence.running.size>0))
                 return reject(reason);
             // Unknown frequency is not evidence of insufficient supply; a measured
             // supply/interrupt primary above already prevents this fallback.
@@ -2633,21 +2621,16 @@ void refresh_fence_window_contributions(InvestigationResults& investigation,cons
     investigation.display_evidence["fence_window_contributions"]=fence_contribution_receipts(plan,investigation);
 }
 
-static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescriptor& scope,
-        const ScopeEvidence& measured,const Value& comparison,ScopeQueryPort& query,const ControlView& control,
-        bool short_fence=false) {
+static Value short_fence_scope_finding(const SourceEntry& source,const ScopeDescriptor& scope,
+        const ScopeEvidence& measured,const Value& comparison,ScopeQueryPort& query,const ControlView& control) {
     const auto& wrapped=member(scope.observation,"metric");
     const auto& metric=std::holds_alternative<Object>(wrapped.data)?wrapped:scope.observation;
     const auto observation=member(scope.observation,"observation_id").null()?
         member(scope.observation,"id"):member(scope.observation,"observation_id");
     Object states;for(std::size_t state=0;state<kStateNames.size();++state)
         states[kStateNames[state]]=measured.states_ns[state];
-    Value primary=Object{{"mechanism","unknown"},{"root_cause_id","unknown"},
-        {"status","insufficient"},{"reason","deep_analysis_not_requested"},
-        {"impact_ns",Value()},{"candidate_impact_ns",I(0)},{"causal_claim",false}};
-    // Short Fence candidates are observations for the window submission/draw
-    // rules, not individual anomalous frames requiring common root analysis.
-    if(short_fence)primary=Value::object();
+    // Short Fence observations use window submission rules, not frame roots.
+    Value primary=Value::object();
     Value finding=Object{{"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
         {"start_time_us",scope.start_ns/1000},
         {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},{"frame_end_ns",scope.end_ns},
@@ -2656,7 +2639,7 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
         {"source_id",source.descriptor.at("source_id")},{"side",source.descriptor.at("side")},
         {"trace_id",member(scope.observation,"trace_id").null()?member(source.descriptor,"trace_id"):
             member(scope.observation,"trace_id")},
-        {"scope_identity",scope_identity(scope)},{"analysis_depth",short_fence?"window":"shallow"},
+        {"scope_identity",scope_identity(scope)},{"analysis_depth","window"},
         {"query_profile",member(measured.metadata,"profile")},{"analysis_status","measured"},
         {"mechanism_check_complete",false},
         {"analysis_purpose",scope.purpose=="jank"?Value("frame_root_cause"):Value(scope.purpose)},
@@ -2664,8 +2647,8 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
         {"functions",compact_function_groups(measured)},{"grouping_call_structure",grouping_call_structure(measured)},
         {"primary_conclusion",primary},{"hypotheses",Array{}},{"validation_hypotheses",Array{}},
         {"decision_ids",Array{}},{"confirmed_impact_ns",Value()},{"causal_claim",false},
-        {"investigation_plan",Object{{"profile",short_fence?"window":"shallow"},
-            {"reason",short_fence?"short_frames_use_window_submission_rules":"outside_frozen_representative_plan"},
+        {"investigation_plan",Object{{"profile","window"},
+            {"reason","short_frames_use_window_submission_rules"},
             {"fact_families",member(measured.metadata,"fact_families")}}},
         {"comparison",comparison}};
     for(const auto* key:{"metric_kind","metric_id","count","scope","sample_id","metric_definition_id","definition_revision"})
@@ -2758,10 +2741,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(id.empty()||!completed_frames.emplace(id,&saved).second)
             throw std::invalid_argument("invalid completed frame identity");
     }
-    std::set<std::string> population_scope_ids;
-    for(const auto& row:value_array(member(comparison.deep_investigation_plan,"representative_population")))
-        if(!value_text(member(row,"observation_id")).empty())
-            population_scope_ids.insert(value_text(member(row,"observation_id")));
     if(evidence.scopes.size()!=plan.scopes.size())throw std::invalid_argument("evidence set does not align with scope plan");
     const auto& source_failures=value_array(plan.diagnostics.at("source_failures"));
     if(!source_failures.empty())diagnostics.emplace_back(Object{{"status","insufficient"},
@@ -2868,33 +2847,13 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             type_stage="short_fence_observation_projection";
             Value paired=Value::object();
             for(const auto& item:comparison.items)if(item.target_scope==i){paired=item.comparison;break;}
-            findings.push_back(shallow_scope_finding(source,scope,*measured,paired,query,control,true));
+            findings.push_back(short_fence_scope_finding(source,scope,*measured,paired,query,control));
             continue;
         }
         std::string effective_profile=requested_profile;
-        bool planner_measurement_only=false;
-        if(effective_profile.empty()) {
-            const auto& frozen=comparison.deep_investigation_plan;
-            const bool has_frozen_plan=std::holds_alternative<Array>(member(frozen,"representative_fact_ids").data)||
-                std::holds_alternative<Array>(member(frozen,"representative_target_ids").data);
-            if(has_frozen_plan&&population_scope_ids.count(current_id)) {
-                const auto id=value_text(member(scope.observation,"observation_id").null()?
-                    member(scope.observation,"id"):member(scope.observation,"observation_id"));
-                bool admitted=false;
-                for(const auto* key:{"representative_fact_ids","representative_target_ids"})
-                    for(const auto& candidate:value_array(member(frozen,key)))admitted|=candidate.text()==id;
-                effective_profile=admitted?"all":"shallow";
-                planner_measurement_only=!admitted;
-            }
-        }
-        if(effective_profile.empty())effective_profile=value_text(member(measured->metadata,"profile"));
-        if(planner_measurement_only) {
-            type_stage="shallow_scope_projection";
-            Value paired=Value::object();
-            for(const auto& item:comparison.items)if(item.target_scope==i){paired=item.comparison;break;}
-            findings.push_back(shallow_scope_finding(source,scope,*measured,paired,query,control));
-            continue;
-        }
+        // Root janks always receive the shared deep investigation. Explicit
+        // narrow profiles still belong to dependency/reference queries.
+        if(effective_profile.empty())effective_profile="all";
         type_stage="query_joint_frame_evidence";
         auto joint=query_joint_frame_evidence(source,scope,*measured,query,control,effective_profile);
         const bool unified_frame=joint.ready&&!difference_witness&&!perfsage::unit::startup_impact(scope);
@@ -3723,7 +3682,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         projected.finding["thread_identity"]=Object{{"status",incarnations>1?"multiple_incarnations":
             incarnations==1?"single_incarnation":"lifecycle_unavailable"},{"incarnations",std::move(scope_lifecycles)}};
-        Array frame_decisions,frame_receipts;std::set<PreviewCauseBinding> preview_component_bindings;
+        Array frame_decisions,frame_receipts;Value joint_work_observation;
+        std::set<PreviewCauseBinding> preview_component_bindings;
         std::vector<Value> frame_measurements;frame_measurements.reserve(joint.components.size()+1);
         std::vector<FrameWorkParticipant> frame_participants;
         const auto retain_measurement=[&](I tid,const char* role,const ScopeEvidence* facts,const Value& finding) {
@@ -3971,7 +3931,16 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(unified_frame) {
             if(frame_participants.size()!=joint.components.size()+1)
                 throw std::runtime_error("frame participant measurement missing after query");
-            auto frame=analyze_frame_work(scope,frame_participants,control);
+            bool observation_allowed=!node.guard&&!lifecycle_ambiguous&&scope.purpose=="jank"&&
+                !excluded[0]&&!excluded[1]&&!excluded[8]&&
+                !projected.finding.at("source_id").text().empty()&&
+                !projected.finding.at("observation_id").text().empty()&&
+                (source.descriptor.at("status").text()=="observed"||source.descriptor.at("status").text()=="available");
+            for(const auto& part:frame_participants)observation_allowed&=thread_allowed(analysis_policy,part.tid);
+            for(const auto& name:value_array(constraint_policy(analysis_policy).at("exclude_mechanisms")))
+                if(name.text()=="thread_high_load"||name.text()=="unknown_cpu_execution")observation_allowed=false;
+            auto frame=analyze_frame_work(scope,frame_participants,control,observation_allowed);
+            joint_work_observation=std::move(frame.work_observation);
             frame.metadata["delegated_main_sleep_ns"]=member(joint.responsibility,"delegated_sleep_ns");
             frame.metadata["delegated_main_sleep_ranges"]=member(joint.responsibility,"delegated_sleep_ranges");
             projected.finding["frame_analysis"]=std::move(frame.metadata);
@@ -4047,6 +4016,36 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         // pre-audit copy with a different shape from hypotheses.front().
         if(!frame_decisions.empty())projected.finding["primary_conclusion"]=frame_decisions.front();
         type_stage="frame_preview";
+        // A renderer can also be a blocker outside its same-frame callback.
+        // Display the union of those already-investigated ranges on the existing
+        // renderer track; do not change the frame/component analysis evidence.
+        const auto& dependency_nodes=value_array(member(member(projected.finding,"wakeup_source_graph"),"nodes"));
+        for(std::size_t index=0;index<preview_participants.size();++index) {
+            if(value_text(tracks[index].at("thread_role"))!="render")continue;
+            auto& participant=preview_participants[index];
+            auto ranges=exact_ranges(*participant.second,participant.first);
+            const auto original_ranges=ranges;
+            for(const auto& node:dependency_nodes) {
+                if(value_int(member(node,"thread_id"),-1)!=participant.first.tid)continue;
+                const I a=value_int(member(node,"start_ns"),-1),b=value_int(member(node,"end_ns"),-1);
+                if(a>=0&&b>a)ranges.emplace_back(a,b);
+            }
+            std::sort(ranges.begin(),ranges.end());std::vector<std::pair<I,I>> joined;
+            for(const auto& range:ranges) {
+                if(!joined.empty()&&range.first<=joined.back().second)
+                    joined.back().second=std::max(joined.back().second,range.second);
+                else joined.push_back(range);
+            }
+            if(joined==original_ranges)continue;
+            ScopeRequest request;request.source_index=scope.source_index;request.tid=participant.first.tid;
+            request.profile=profile;request.identity=Object{{"purpose","render_preview_analyzed_ranges"}};
+            for(const auto& range:joined)request.ranges.push_back({request.tid,range.first,range.second});
+            auto facts=query.query(request);
+            if(!facts)throw std::runtime_error("renderer analyzed-range preview facts unavailable");
+            participant.first.start_ns=joined.front().first;participant.first.end_ns=joined.back().second;
+            participant.second=std::move(facts);
+            tracks[index]=make_track(participant.first,*participant.second,"render");
+        }
         auto preview_scope=scope;
         for(const auto& part:preview_participants) {
             preview_scope.start_ns=std::min(preview_scope.start_ns,part.first.start_ns);
@@ -4074,8 +4073,21 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         type_stage="frame_continuation_projection";
         projected.finding["continuation"]=candidate_continuation(projected.finding);
         type_stage="frame_local_conclusion_projection";
-        projected.finding["frame_local_conclusion"]=unified_frame?Value():frame_local_conclusion(source,scope,*measured,
+        if(unified_frame) {
+            const bool eligible=!joint_work_observation.null();
+            projected.finding["frame_local_conclusion"]=Object{
+                {"schema","native-frame-local-conclusion/1"},{"domain","frame_local_absolute"},
+                {"source_id",projected.finding.at("source_id")},{"observation_id",projected.finding.at("observation_id")},
+                {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
+                {"eligible",eligible},{"status",eligible?"supported":"insufficient"},
+                {"closed_scope",eligible},{"constraints_applied",eligible},{"causal_claim",false},
+                {"regression_impact_ns",Value()},{"impact_threshold_ns",scoped_impact_threshold(scope)},
+                {"observed_running_ns",member(joint_work_observation,"observed_work_ns")},
+                {"reason",eligible?"native_absolute_scope_work_observation":"frame_work_observation_not_eligible"},
+                {"conclusion",std::move(joint_work_observation)}};
+        } else projected.finding["frame_local_conclusion"]=frame_local_conclusion(source,scope,*measured,
             absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
+        finalize_frame_work_observation(projected.finding,"published_cause_has_priority");
         project_saved_content(projected.finding,scope.observation,source,control);
         facts::gate_trace_finding(projected.finding,source.store->metadata.at("trace_integrity"));
         grouping::project_conclusion_display(projected.finding);

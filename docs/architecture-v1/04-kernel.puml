@@ -52,7 +52,7 @@ class KernelSession <<C++>> {
   +resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved
   +associate_window_desktop(scope cohort): shared unique same-source click matching; preserve clipped startup association; no response before selected window
   +scope identity: recorded Trace thread/process names; explicit business application takes precedence
-  +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals exclude only delegated main Sleep from decisions/dependencies; full observed main facts and full same-frame renderer analysis retained
+  +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
   +frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs
   +conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy
@@ -74,6 +74,7 @@ class KernelSession <<C++>> {
   +promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt
   +merge_investigation(current, incoming, authorized requests): successful promotion replaces exact-key main/joined receipts with same parent ordinal/source/observation; failed checks stay in diagnostic attempt_receipts; unrelated conflicts rejected
   +record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round
+  +all_detected_jank/1: every target/baseline jank deep on first pass; reuse original all-profile facts; no representative or residual-branch admission; stored receipt IDs remain aliases
   +source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots
   +reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication
   +reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial
@@ -109,7 +110,7 @@ class FactIndex <<C++>> {
 }
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
-  +AOSP analysis windows: reuse marker/directory walks; typed FrameDirectory.aosp_windows chooses valid jank counter > exact same-thread/process/frame-ID onVsync > preceding same-thread/process doFrame.end; raw directory/detector/counts unchanged; matching/report/evidence share window; unavailable first frame has null duration and no query
+  +AOSP analysis windows: reuse marker/directory walks; typed FrameDirectory.aosp_windows(start,end,basis): min(actual doFrame start, valid counter start); end=max(doFrame end, unique same-process/frame-ID DrawFrames end); otherwise preserve onVsync/previous-frame start; raw directory/detector/counts unchanged; loading/matching/report/evidence share window; unavailable first frame has null duration and no query
   +requested_application(native existing plan): full name/comm suffix15; startup discovery ignores inherited hard filter; prefer observed startup identity over window input labels; app-only scopes or per-window default restoration; remap selected associations; per-source application_check with ambiguous/incomplete states
   +select_fence_application(window temporal candidates): historical single/focus/intersection-union Running rank; zero/tie unresolved; requested application with frames wins, otherwise restore default window selection; explicit TID stays binding; source index caches references only
   +append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference
@@ -398,12 +399,12 @@ class NativeFrameWorkFacts <<C++>> {
 }
 class NativeFrameLocalConclusion <<C++>> {
   +authorize(existing absolute kernel result, exact scope, policy): frame-local observation
-  +explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0
+  +explicit domain / source / observation / tid / half-open scope; observed scheduler facts; Unknown does not veto
   +specific function first; zero-call unresolved main frames -> unknown CPU execution; non-main thread work retained; no synthetic call
-  +shared thread_running_rejection / thread_running_observation with complete no-work-call blocker Running; specific causes and exclusions first
+  +shared measured_running_coverage for ordinary and joint frames; retain facts before final priority checks; explicit exclusions preserved
   +unresolved main frame only: Running selected by shared single/multi-state rules; eligible exclusive function coverage in [0,50%); unknown_cpu_execution; no new query
-  +covered/unexplained Running and coverage_ratio; display-count split only; no regression impact; final specific explanations revoke authorization
-  +causal_claim=false; relative hypotheses / primary / statistics unchanged
+  +covered/unexplained Running and coverage_ratio; retained candidate; final complete specific roots suppress publication; final rejection restores observation
+  +causal_claim=false; preserve admitted roots/order; incomplete wait candidates remain evidence; fallback has no fabricated regression impact
 }
 class NativeFrameSupplementary <<C++>> {
   +supplementary_frame_explanations(cohort, policy): ordered additions
@@ -736,7 +737,7 @@ class FrameWorkAnalysis <<C++>> {
   +exclude only proven delegated main Sleep; full same-frame renderer
   +one frame state selection, impact threshold and stable root decision
   +shared supply source decomposition; cumulative CPU work is not wall-clock benefit
-  +persist frame-work-analysis/1 and candidate audit; Python formats only
+  +persist frame-work-analysis/1 and candidate audit; shared exclusive Running coverage; retain work_observation with per-thread ranges; final root admission authorizes fallback; Python formats only
 }
 TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate
 SourceQueryGeneration *-- CpuFrequencyDomains : one immutable domain index; bounded common frequency evidence
