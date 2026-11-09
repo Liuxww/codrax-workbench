@@ -137,7 +137,7 @@ def test_codrax_requires_deep_extraction_but_can_inspect_incomplete_local_covera
     assert shallow['reason']=='deep_analysis_not_completed'
     incomplete=_delegation_eligibility(eligibility_finding(unknown_ns=1),config)
     assert incomplete['eligible'] is True
-    assert incomplete['local_coverage_gap']=='scheduler_coverage_incomplete'
+    assert 'local_coverage_gap' not in incomplete
 
 
 def test_cross_frame_anomaly_discovery_never_delegates_to_codrax():

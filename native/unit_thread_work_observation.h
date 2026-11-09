@@ -12,7 +12,7 @@ inline const char* thread_running_rejection(bool specific_supported,bool exclude
     if(!running_intervals_available)return "running_intervals_unavailable";
     return nullptr;
 }
-// Shared JSON observation for uninstrumented, completely observed Running.
+// Shared JSON observation for uninstrumented, observed Running.
 // Eligibility remains with the existing scope/constraint/state-selection gates.
 inline facts::Value thread_running_observation(const std::string& label,std::int64_t running_ns) {
     return facts::Object{{"mechanism","thread_high_load"},{"root_cause_id","thread_high_load"},

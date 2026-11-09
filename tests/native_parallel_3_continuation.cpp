@@ -123,7 +123,7 @@ void test_incremental_resume_matches_uninterrupted_and_grants_once() {
     auto first=call(source,make_request(),make_budget(1),identity(),execution(),state);
     assert(first.result.status==perfsage::analysis::DependencyStatus::unresolved);
     assert(!as_array(first.continuation.at("frontier")).empty());
-    assert(!as_array(first.continuation.at("quality_gaps")).empty());
+    assert(as_array(first.continuation.at("quality_gaps")).empty());
     auto after_first=state;
 
     auto second=call(source,make_request(),make_budget(1),identity(),
@@ -149,7 +149,7 @@ void test_incremental_resume_matches_uninterrupted_and_grants_once() {
     assert(completed.result.status==perfsage::analysis::DependencyStatus::ready);
     assert(as_array(completed.continuation.at("frontier")).empty());
     assert(as_array(completed.continuation.at("eligible_observation_ids")).empty());
-    assert(!as_array(completed.continuation.at("quality_gaps")).empty());
+    assert(as_array(completed.continuation.at("quality_gaps")).empty());
 
     auto full_store=chain_store();perfsage::analysis::DependencySource full_source(full_store);
     Value full_state=Value::object();

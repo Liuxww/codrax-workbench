@@ -301,6 +301,8 @@ static int measure_function_scope(
     std::vector<int64_t> bounds,running,offsets{0},child_bounds,child_running,identities;
     for (size_t i=0;i<count;++i) {
         const auto* row=input->calls+i*9;
+        // Scope assembly supplies marker closure here; scheduler Unknown is
+        // retained in coverage/call_states and never disqualifies known work.
         if (row[7]!=1 || !row[8]) continue;
         bounds.insert(bounds.end(),row,row+2);running.push_back(row[2]);
         identities.insert(identities.end(),{row[6],row[5]});

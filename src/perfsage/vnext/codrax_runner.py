@@ -148,12 +148,6 @@ def _deterministic_impact_ns(finding):
     return sum(impacts.values())
 
 
-def _evidence_complete(finding):
-    from .hypothesis_validation import evidence_coverage_gap
-    gap=evidence_coverage_gap(finding)
-    return gap is None,gap
-
-
 def _delegation_eligibility(finding,config):
     """Codrax is a residual single-frame specialist, not a global analyst."""
     base=dict(eligible=False,reason=None,required_explanation_ns=0,
@@ -168,7 +162,6 @@ def _delegation_eligibility(finding,config):
         return dict(base,reason='thread_or_frame_window_unavailable')
     if not (finding.get('selection') or {}).get('selected'):
         return dict(base,reason='not_selected_for_investigation')
-    complete,coverage_gap=_evidence_complete(finding)
     if finding.get('analysis_depth')!='deep':
         return dict(base,reason='deep_analysis_not_completed')
     # Incomplete local event coverage is exactly a reason to ask the specialist
@@ -178,8 +171,7 @@ def _delegation_eligibility(finding,config):
     ratio=explained/required if required else 1.0
     residual=max(0,required-explained)
     detail=dict(base,required_explanation_ns=required,deterministic_impact_ns=explained,
-                explained_ratio=round(ratio,6),residual_ns=residual,
-                local_evidence_complete=complete,local_coverage_gap=coverage_gap)
+                explained_ratio=round(ratio,6),residual_ns=residual)
     if ratio>config['max_deterministic_explained_ratio']:
         return dict(detail,reason='deterministic_contribution_not_small')
     if residual<float(config['min_residual_duration_ms'])*1_000_000:

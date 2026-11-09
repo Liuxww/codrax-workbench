@@ -106,7 +106,7 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
         std::size_t polled=0;
         for(const auto& row:calls) {
             if((polled++&1023u)==0)check_cancelled(control);
-            if(!work(row)||!flag(field(row,"complete"))||!flag(field(row,"scheduler_coverage_complete"),flag(field(row,"complete"))))continue;
+            if(!work(row)||!flag(field(row,"marker_complete"),true))continue;
             const auto left=integer(&field(row,"start_ns")),right=integer(&field(row,"end_ns"));
             if(!left||!right||*left<0||*right<*left||*right>maximum)throw std::invalid_argument("invalid native frame-work function interval");
             bounds.insert(bounds.end(),{*left,*right});amounts.push_back(integer_or(field(field(row,"states_ns"),"running")));

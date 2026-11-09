@@ -23,6 +23,13 @@ int main() {
     assert(scope.at("pre_frame_included_ns").integer()==30000000);
     assert(scope.at("accounted_duration_ns").integer()==35000000);
     assert(scope.at("unattributed_sleep_ns").integer()==10000000);
+    auto gap_store=store;
+    gap_store.states[10][0].end=120000000;
+    WindowSubmissionIndex gap_index(gap_store,control);
+    const auto gap_scope=gap_index.pre_frame_scope(frame,control);
+    assert(std::get<bool>(gap_scope.at("complete").data));
+    assert(gap_scope.at("unknown_ns").integer()==10000000);
+    assert(gap_scope.at("accounted_duration_ns").integer()==25000000);
     store.functions[10].erase(store.functions[10].begin());
     WindowSubmissionIndex partial(store,control);scope=partial.pre_frame_scope(frame,control);
     assert(scope.at("status").text()=="incomplete");

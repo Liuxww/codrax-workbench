@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "unit_scope_identity.h"
 #include "function_load_identity.h"
 #include "unit_verdict_projection.h"
@@ -79,9 +80,6 @@ void add_checked(I& total,I value,const char* label) {
     if(value<0||value>9007199254740991LL-total)
         throw std::runtime_error(std::string(label)+" exceeds native integer range");
     total+=value;
-}
-bool value_bool(const Value& value,bool fallback=false) {
-    const auto* result=std::get_if<bool>(&value.data);return result?*result:fallback;
 }
 bool mechanism_excluded(const Value& policy,const std::string& identity) {
     const auto& frozen=value_field(policy,"_constraints");
@@ -450,7 +448,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     const auto primary_amount=output.plans[1];
     const auto primary_impact=primary_verdict[1];
     const auto query_coverage=query_metadata.at("coverage");
-    const bool coverage_complete=value_bool(query_coverage.at("complete"),false);
+    const bool coverage_complete=observed_scheduler_scope(query_coverage);
     const bool allowed_thread=root_thread_allowed(policy,scope.tid);
     const I requested_coverage=value_integer(query_coverage.at("requested_ns"),duration);
     const I known_coverage=std::accumulate(evidence.states_ns.begin(),evidence.states_ns.end(),I(0));
@@ -699,7 +697,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                 {"checked_fact_families",Array{"function_calls","running_intervals"}},
                 {"coverage",coverage_detail()},{"impact_ns",value_field(clue,"impact_duration_ns")},
                 {"budget",Object{{"status","not_applicable"},{"reason","native_running_mechanism_has_no_separate_budget"}}},
-                {"gaps",coverage_complete?Array{}:Array{"scheduler_state_coverage_incomplete"}}});
+                {"gaps",Array{}}});
         }
     }
     for(I state=0;state<5;++state) {
@@ -771,7 +769,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                 {"coverage",coverage_detail()},{"impact_ns",impact},
                 {"budget",Object{{"status","not_applicable"},
                     {"reason","native_mechanism_kernel_has_no_separate_budget"}}},
-                {"gaps",coverage_complete?Array{}:Array{"scheduler_state_coverage_incomplete"}}};
+                {"gaps",Array{}}};
             if(!signature.null())receipt["signature_key"]=signature;
             receipts.emplace_back(std::move(receipt));
         }
@@ -813,7 +811,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             {"coverage",coverage_detail()},{"impact_ns",item.second},
             {"budget",Object{{"status","not_applicable"},
                 {"reason","native_mechanism_kernel_has_no_separate_budget"}}},
-            {"gaps",coverage_complete?Array{}:Array{"scheduler_state_coverage_incomplete"}}};
+            {"gaps",Array{}}};
         if(!signature.null())receipt["signature_key"]=signature;
         receipts.emplace_back(std::move(receipt));
     }
@@ -923,7 +921,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         // coverage, even when the known Running share happens to be dominant.
         bool specific=false;
         for(const auto& row:decisions)if(value_text(row.at("status"))=="supported"){specific=true;break;}
-        if(primary_state==0&&coverage_complete&&unknown_coverage==0&&known_coverage==requested_coverage&&
+        if(primary_state==0&&coverage_complete&&
                 evidence.states_ns[0]>=required&&
                 value_text(primary.at("status"))!="supported"&&
                 !mechanism_excluded(policy,"thread_high_load")&&!mechanism_excluded(policy,"function_load")&&

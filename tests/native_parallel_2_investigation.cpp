@@ -408,7 +408,11 @@ void assert_frame_local_running_without_work_calls() {
 
     auto partial=function_store(10,0,100000000,5000000,95000000,"work");
     partial->functions[10].clear();partial->states[10]={{0,50000000,1,1,0,1}};
-    require(!std::get<bool>(run(partial).at("frame_local_conclusion").at("eligible").data),"unknown scheduler half cannot be filled as Running");
+    const auto partial_result=run(partial);
+    const auto& partial_local=partial_result.at("frame_local_conclusion");
+    require(std::get<bool>(partial_local.at("eligible").data),"known Running remains eligible");
+    require(partial_local.at("observed_running_ns").integer()==50000000,"unknown half is not filled as Running");
+    require(partial_local.at("coverage").at("unknown_ns").integer()==50000000,"unknown accounting is retained");
     require(!std::get<bool>(run(no_calls,policy(Object{{"allowed_thread_ids",Array{I(20)}}})).at("frame_local_conclusion").at("eligible").data),
         "thread constraint cannot be bypassed by local display");
     require(!std::get<bool>(run(no_calls,policy(Object{{"exclude_mechanisms",Array{"function_load"}}})).at("frame_local_conclusion").at("eligible").data),
@@ -510,13 +514,15 @@ void assert_incremental_profiles_and_identity() {
         policy(),budget,{shallow},control);
     require(shallow_result.findings.items().size()==1,"one shallow control finding");
     const auto& shallow_finding=shallow_result.findings.items()[0];
-    require(shallow_finding.at("analysis_status").text()=="unassessed","shallow data is not a mechanism check");
+    require(shallow_finding.at("analysis_status").text()!="unassessed","scheduler Unknown does not veto shallow facts");
+    require(shallow_finding.at("analysis_depth").text()=="shallow","query depth remains shallow");
+    require(shallow_finding.at("unknown_ns").integer()==100000000,"unknown scope remains explicit");
     require(shallow_finding.at("analysis_purpose").text()=="normal_control","control purpose preserved");
     require(shallow_finding.at("target_jank_frame").data.index()==1&&
         !std::get<bool>(shallow_finding.at("target_jank_frame").data),"normal control is not jank");
     require(shallow_finding.at("confirmed_impact_ns").null(),"control has no confirmed impact");
     for(const auto& receipt:shallow_result.explanation_receipts.items())
-        require(receipt.at("status").text()=="not_checked","shallow mechanism receipt");
+        require(receipt.at("status").text()!="refuted","shallow facts cannot certify a negative mechanism check");
 
     // Shallow is not synonymous with no evidence. Retain measured positive
     // work through the same rules while withholding complete negative checks.
@@ -622,7 +628,7 @@ void assert_joint_cohort_is_recomputed() {
     require(responsibility.at("main_owned_ns").integer()+
         responsibility.at("render_owned_ns").integer()==responsibility.at("total_owned_ns").integer(),
         "joint ownership is an exact responsibility partition");
-    require(target_finding.at("states_ns").at("sleep").integer()==0,
+    require(target_finding.at("analysis_states_ns").at("sleep").integer()==0,
         "postAndWait sleep is removed from main-owned scheduler totals");
     for(const auto& diagnostic:result.diagnostics.at("items").items())
         require(diagnostic.at("reason").text()!="comparison_joint_responsibility_measurement_unavailable",

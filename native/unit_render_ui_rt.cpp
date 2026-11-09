@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "unit_render_ui_rt.h"
 #include "unit_conclusion_impact.h"
 #include "public_mechanisms.h"
@@ -92,7 +93,7 @@ Value local_work(const Value& finding,I start,I end,const ControlView& control) 
         if(yes(get(fn,"is_async"))||yes(get(fn,"async_marker")))continue;
         ++matched;if(work.size()==8)continue;
         const I running=get(get(fn,"states_ns"),"running").integer(-1);
-        const bool covered=yes(get(fn,"scheduler_coverage_complete"))&&get(fn,"unknown_ns").integer(-1)==0;
+        const bool covered=yes(get(fn,"marker_complete"));
         if(running>b-a)throw std::invalid_argument("render local work exceeds its scope");
         // Source-call and function-row locate the unmodified raw marker, including N.
         // No node/object generation or successful output is inferred from its text.
@@ -125,7 +126,7 @@ Value stage_record(const Stage& stage,const Value& finding,I start,I end,
     }
     const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
     const auto& coverage=get(finding,"query_coverage");
-    const bool covered=yes(get(coverage,"complete"))&&get(coverage,"unknown_ns").integer(-1)==0;
+    const bool covered=observed_scheduler_scope(coverage);
     const auto& responsibility=get(finding,"frame_responsibility");
     const bool transferred=get(responsibility,"status").text()=="linked"&&
         get(responsibility,"accounting").text()=="responsibility_path";

@@ -170,7 +170,7 @@ struct ScopePacket {
         const auto original=sources[i*2+1];
         if(original<0||std::size_t(original)>=functions.size())throw std::runtime_error("invalid source call identity");
         // Endpoint completeness and scheduler completeness are independent.
-        calls[i*9+8]=calls[i*9+8]&&functions[std::size_t(original)].closed;
+        calls[i*9+8]=functions[std::size_t(original)].closed;
         if(calls[i*9+6]>=0&&std::size_t(calls[i*9+6])<names.size()&&
             (perfsage::binder_transport_wrapper(names[std::size_t(calls[i*9+6])])||
              perfsage::frame_envelope_wrapper(names[std::size_t(calls[i*9+6])])))calls[i*9+7]=2;
@@ -219,7 +219,7 @@ struct ScopePacket {
     node.wait_facts=wait.data();node.running=&running_scope;node.running_output=&running_output;
     node.auxiliary=&evidence->auxiliary;node.mechanisms=&evidence->mechanisms;
     node.supplementary=&evidence->supplementary;
-    node.guard=totals[0]+totals[1]+totals[2]+totals[3]+totals[4]==0;
+    node.guard=0; // no scheduler-based scope veto; mechanisms use their measured facts
     incarnations=0;
     const auto* lives_family=store.metadata_family("thread_lifecycles");
     const Value missing;

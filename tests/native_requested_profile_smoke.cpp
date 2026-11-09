@@ -271,9 +271,8 @@ int main() {
         Value partial_budget=Value::object();
         const auto partial=investigate_requested_scopes(sources,roots,partial_evidence,
             initial,*query,policy,partial_budget,{promotion},control);
-        REQUIRE(partial.findings.items().empty());
-        REQUIRE(partial.explanation_receipts.items().empty());
-        REQUIRE(!partial.diagnostics.at("items").items().front().at("attempt_receipts").items().empty());
+        REQUIRE(!partial.findings.items().empty());
+        REQUIRE(!partial.explanation_receipts.items().empty());
         // The population planner does not own startup/explicit-window work.
         // Empty representative membership must not revoke that entry's deep
         // authorization simply because the same result contains a plan.

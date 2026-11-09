@@ -3,7 +3,7 @@ import hashlib
 
 import pytest
 
-from test_native_parallel_1_sources_scopes import _execute, _source
+from test_native_parallel_1_sources_scopes import _execute, _source, _config
 
 
 def presentation_trace(path, *, different_layers=False, second_thread=False, presented=True, conflict=False,
@@ -65,6 +65,37 @@ def analyze(tmp_path, **options):
     finding=result['findings'][0]
     hints=[row for row in finding['content_submission_summaries'] if row.get('display_as_conclusion')]
     return result,finding,hints
+
+
+def test_window_rebinding_preserves_planned_content_identity(tmp_path):
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    path=presentation_trace(tmp_path/'identity.ftrace')
+    prefix=[]
+    for i in range(20):
+        stamp=.1+i*.002
+        prefix.extend([f'VideoOutput-102 (100) [000] .... {stamp:.9f}: print: B|100|earlier_work\n',
+                       f'VideoOutput-102 (100) [000] .... {stamp+.001:.9f}: print: E\n'])
+    path.write_text(''.join(prefix)+path.read_text(encoding='utf8'),encoding='utf8')
+    source=_source('identity',path,platform='guest',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    findings=[]
+    for windowed in (False,True):
+        manifest=dict(run_id='identity',config=_config('jank_event_sync'),sources=[source],
+                      metrics=[],local_scopes=[],comparison_context={})
+        request=_request(manifest,'identity','identity',native_unit.implementation_identity())
+        request['input_assets']=[dict(source,cache_directory=str(tmp_path/str(windowed)))]
+        if windowed:request['frame_fact_window_ms']=200
+        analysis=native_unit.execute(request)['analysis']
+        findings.append(next(row for row in analysis['findings'] if row['metric_kind']=='jank'))
+    full,window=findings
+    planned=window['scope_identity']['observation']['content_path_validation']['paths'][0]['producer']
+    frozen=full['scope_identity']['observation']['content_path_validation']['paths'][0]['producer']
+    assert planned['source_call_index']==frozen['source_call_index']
+    original=full['content_path_validation']['paths'][0]['producer']
+    rebound=window['content_path_validation']['paths'][0]['producer']
+    assert original['source_call_index']!=rebound['source_call_index']
+    for field in ('thread_id','source_line','start_ns','end_ns'):
+        assert original[field]==rebound[field]
 
 
 @pytest.mark.parametrize('second_thread',[False,True])

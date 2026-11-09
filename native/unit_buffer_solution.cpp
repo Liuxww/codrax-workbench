@@ -44,7 +44,7 @@ SolutionEvidence prepare_buffer_release_change(const Value& witnesses,const Valu
     if(!cycle)return fail("native_same_buffer_generation_missing");
     if(yes(at(*cycle,"calls_truncated")))return fail("pre_release_call_evidence_truncated");
     const auto* last=call(*cycle,at(contract,"last_use"));const auto* work=call(*cycle,at(contract,"independent_work"));
-    if(!last||!work||last==work||!yes(at(*last,"scheduler_coverage_complete"))||!yes(at(*work,"scheduler_coverage_complete"))||
+    if(!last||!work||last==work||
        at(*last,"end_ns").integer()>at(*work,"start_ns").integer()||
        at(*work,"end_ns").integer()>at(at(*cycle,"release"),"start_ns").integer()||at(*work,"running_ns").integer()<=0)
         return fail("last_use_or_independent_work_not_observed_in_order");

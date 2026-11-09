@@ -129,10 +129,10 @@ def test_thread_constraint_and_zero_depth_do_not_start_fallback_investigation(tm
     assert not (finding.get('primary_conclusion',{}).get('sleep_detail') or {}).get('blocker_state_observation')
 
 
-def test_incomplete_running_is_only_an_observation_not_high_load(tmp_path):
+def test_incomplete_running_keeps_measured_high_load(tmp_path):
     value=child(execute(tmp_path,trace(tmp_path/'partial-running.ftrace','running',start=1.050)))
     assert value['query_coverage']['complete'] is False and value['unknown_ns']==48_000_000
-    assert value['primary_conclusion']['mechanism']!='thread_high_load'
+    assert value['primary_conclusion']['mechanism']=='thread_high_load'
     observation=value['blocker_state_observation']
     assert observation['coverage']['complete'] is False and observation['summary']=='CPU执行'
     assert observation['components'][0]['observed_ns']==40_000_000

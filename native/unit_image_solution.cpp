@@ -62,7 +62,7 @@ void scan_output_size(const Value& f,I tid,I bound_start,I bound_end,OutputSize&
         const auto raw=at(row,"name").text();
         I width=0,height=0;
         if(!decoded_dimensions(perfsage::aosp::name(raw),width,height))continue;
-        if(!yes(at(row,"marker_complete"))||!yes(at(row,"scheduler_coverage_complete"))||
+        if(!yes(at(row,"marker_complete"))||
            yes(at(row,"is_async"))||non_stack_marker(raw,yes(at(row,"async_marker"))))continue;
         const I start=at(row,"start_ns").integer(-1),end=at(row,"end_ns").integer(-1);
         if(start<bound_start||end>bound_end||end<=start)continue;

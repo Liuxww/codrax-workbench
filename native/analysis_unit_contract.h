@@ -189,7 +189,9 @@ struct ScopeEvidence {
     std::shared_ptr<const void> lifetime;
     std::array<I,5> states_ns{}; // Running, Runnable, Sleep, D, IO.
     I unknown_ns=0;
-    ColumnView<I> calls; // Existing source-query call layout, nine columns.
+    // Nine source-query columns; column 8 is marker closure for computation.
+    // Raw scheduler coverage remains separately available in call_states.
+    ColumnView<I> calls;
     ColumnView<I> call_states; // Six measured state/coverage columns per call.
     ColumnView<I> source_calls; // query index, original source-call identity.
     ColumnView<I> running; // query index, start, end.

@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "unit_scope_identity.h"
 #include "function_load_identity.h"
 #include "value_array.h"
@@ -362,7 +363,7 @@ void append_runnable_contention(Value& resource,const Value& observed,
             const auto* name=store.thread_name(other);
             totals[(name?*name:std::string("线程"))+" (TID "+std::to_string(other)+")"]=amount;
         }
-        const bool complete=!truncated&&cpu_known&&unknown_ns==0;
+        const bool complete=!truncated&&cpu_known;
         detail["status"]=complete?"observed":"partial";
         detail["evidence_source"]=supplement?"supplemented":"reused";
         detail["truncated"]=truncated;detail["cpu_known"]=cpu_known;
@@ -768,6 +769,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         } else local=found->second;
         (void)q;
     }
+    const auto call_source=sources_->acquire(source_index);
+    const auto& original_functions=call_source.store->function_rows(tid);
     if(calls_requested)for(std::size_t i=0;i<keys.size()/2;++i) {
         if((i&4095u)==0u)check_cancel(control_);
         const I q=keys[i*2],source_call=keys[i*2+1];
@@ -780,7 +783,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         const auto global=query_name_codes[std::size_t(q)][std::size_t(row[6])];
         const auto found=global_to_local.find(global);
         if(found==global_to_local.end())throw std::runtime_error("native query name is missing from its dictionary");
-        for(std::size_t col=0;col<9;++col)scoped_calls[std::size_t(q)].push_back(col==6?found->second:row[col]);
+        for(std::size_t col=0;col<9;++col)scoped_calls[std::size_t(q)].push_back(col==6?found->second:col==8?I(original_functions[std::size_t(source_call)].closed):row[col]);
         for(std::size_t col=0;col<6;++col)values[1].push_back(call_states[i*6+col]);
         values[2].insert(values[2].end(),{q,source_call});
     }
@@ -879,7 +882,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         runnable_running_threads.push_back(std::move(normalized));
     }
     Array fact_families{"scheduler_states"};
-    Object fact_family_status{{"scheduler_states",unknown==0&&total_known==requested_ns?"queried":"partial"}};
+    Object fact_family_status{{"scheduler_states","queried"}}; // queried scope and raw scheduler coverage are independent
     if(calls_requested)fact_families.insert(fact_families.end(),
         {"function_calls","running_intervals","function_loads"});
     if(calls_requested) {
@@ -1401,12 +1404,24 @@ void append_content_preview_participant(const SourceEntry& source,const ScopeDes
         {"coverage",Object{{"complete",known==window.end_ns-window.start_ns&&count<=180}}}});
     participants.emplace_back(std::move(local),std::move(evidence));
 }
+void project_saved_content(Value& finding,const Value& observation,const SourceEntry& source,
+        const ControlView& control) {
+    for(const char* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"}) {
+        if(member(observation,key).null())continue;
+        finding[key]=member(observation,key);
+        if(source.store&&std::string_view(key)!="presentation_validation")
+            rebind_content_references(finding[key],*source.store,
+                value_text(source.descriptor.at("source_id")),control);
+    }
+}
 Value append_saved_content_preview_participants(const SourceEntry& source,const ScopeDescriptor& scope,
         ScopeQueryPort& query,Array& tracks,
         std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& preview_participants,
         WindowPreviewSeeds& content_seeds,const ControlView& control) {
     Value content_preview_audit;const auto* store=source.store;
-    const auto& content_paths=member(member(scope.observation,"content_path_validation"),"paths");
+    auto content_paths=member(member(scope.observation,"content_path_validation"),"paths");
+    if(store&&!content_paths.null())rebind_content_references(content_paths,*store,
+        value_text(source.descriptor.at("source_id")),control);
         if(!value_array(content_paths).empty())if(auto* native=dynamic_cast<UnitQueryPort*>(&query)) {
             for(const auto& part:preview_participants)content_seeds.roles_by_thread[part.first.tid]=part.first.tid==scope.tid?"main":"render";
             content_preview_audit=collect_content_preview_seeds(*store,content_paths,
@@ -1713,7 +1728,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             states.push_back(std::move(projected));
         }
         observed+=observed_count;emitted+=I(states.size());truncated|=observed_count>I(states.size());
-        coverage_complete&=value_bool(raw.at("coverage").at("complete"),false);
+        coverage_complete&=observed_scheduler_scope(raw.at("coverage"));
         if(!states.empty()) {
             Array omitted;I omitted_ns=0;
             for(std::size_t i=0;i<all_states.size();++i)if(!selected.count(i)) {
@@ -1977,7 +1992,7 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
         return reject("scope_identity_or_constraint_incomplete");
     const auto& coverage=evidence.metadata.at("coverage");
     const auto known=std::accumulate(evidence.states_ns.begin(),evidence.states_ns.end(),I(0));
-    if(!value_bool(coverage.at("complete"),false)||evidence.unknown_ns!=0||known!=duration||
+    if(!observed_scheduler_scope(coverage)||
             value_int(coverage.at("requested_ns"),duration)!=duration||
             value_text(evidence.metadata.at("fact_family_status").at("function_calls"))!="queried")
         return reject("scope_coverage_incomplete");
@@ -2059,7 +2074,7 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
     result["eligible"]=true;result["status"]="supported";
     result["closed_scope"]=true;result["constraints_applied"]=true;
     result["coverage"]=Object{{"requested_ns",duration},{"known_ns",known},
-        {"unknown_ns",I(0)},{"complete",true}};
+        {"unknown_ns",evidence.unknown_ns},{"complete",value_bool(coverage.at("complete"))}};
     result["reason"]="native_absolute_scope_work_observation";
     result["conclusion"]=std::move(conclusion);
     return result;
@@ -2206,9 +2221,7 @@ bool family_facts_complete(const Value& finding) {
 }
 Value candidate_continuation(const Value& finding) {
     const auto& coverage=member(finding,"query_coverage");
-    const bool range_complete=value_bool(member(coverage,"complete"),false)&&
-        value_int(member(coverage,"unknown_ns"),1)==0&&
-        value_int(member(coverage,"known_ns"),-1)==value_int(member(coverage,"requested_ns"),-2);
+    const bool range_complete=observed_scheduler_scope(coverage);
     const bool deep=value_text(finding.at("analysis_depth"))=="deep";
     const bool events_complete=deep&&range_complete&&family_facts_complete(finding);
     Array gaps;const auto quality_count=value_int(member(member(finding,"source_status"),"quality_issue_count"),0);
@@ -2229,9 +2242,6 @@ Value candidate_continuation(const Value& finding) {
     Array reasons;
     if(frontier>0)reasons.emplace_back(Object{{"code","wakeup_node_budget_exhausted"},
         {"scope",Object{{"thread_id",thread_id},{"frontier",Value(frontier_rows)}}}});
-    if(value_int(member(finding,"unknown_ns"),0)>0)
-        gaps.emplace_back(Object{{"code","scheduler_coverage_incomplete"},
-            {"unknown_ns",member(finding,"unknown_ns")}});
     for(const auto& gap:gaps)reasons.emplace_back(Object{{"code","source_quality_gap"},{"detail",gap}});
     if(dependency_partial&&frontier==0)reasons.emplace_back(Object{{"code","dependency_investigation_incomplete"},
         {"detail",member(finding,"dependency_diagnostic")}});
@@ -2263,9 +2273,6 @@ Value candidate_continuation(const Value& finding) {
 Value evidence_coverage_gap(const Value& finding) {
     if(value_text(member(finding,"analysis_depth"))!="deep")return "deep_analysis_not_completed";
     const auto& result=member(finding,"result");
-    const auto& result_unknown=member(result,"unknown_ns");
-    const auto unknown=result_unknown.null()?member(finding,"unknown_ns"):result_unknown;
-    if(value_int(unknown,-1)!=0)return "scheduler_coverage_incomplete";
     const auto& existing_continuation=member(result,"continuation");
     const auto continuation=existing_continuation.null()?candidate_continuation(finding):existing_continuation;
     const auto& coverage=member(continuation,"completed_coverage");
@@ -2503,14 +2510,14 @@ Value fence_contribution_receipts(const ScopePlan& plan,const InvestigationResul
             if(same_scope_identity(member(row,"scope_identity"),identity)){finding=&row;break;}
         const auto& gap=member(planned_frame_decision(scope),"present_fence_gap");
         const I left=value_int(member(gap,"start_ns"),-1),right=value_int(member(gap,"end_ns"),-1);
-        bool complete=finding&&left>=0&&right>left&&value_int(member(*finding,"unknown_ns"),-1)==0;
+        bool complete=finding&&left>=0&&right>left;
         bool checked=false;
         for(const auto& receipt:value_array(investigation.explanation_receipts)) {
             if(!same_scope_identity(member(receipt,"scope"),identity))continue;
             checked=true;
             const auto status=value_text(member(receipt,"status"));
             const auto budget=value_text(member(member(receipt,"budget"),"status"));
-            if(!value_bool(member(member(receipt,"coverage"),"complete"))||status=="not_checked"||
+            if(!observed_scheduler_scope(member(receipt,"coverage"))||status=="not_checked"||
                budget=="unavailable"||budget=="exhausted"||budget=="budget_exhausted")complete=false;
         }
         complete=complete&&checked;
@@ -2672,8 +2679,7 @@ static Value shallow_scope_finding(const SourceEntry& source,const ScopeDescript
         {"selected",value_text(source.descriptor.at("side"))=="target"&&
             value_text(member(metric,"metric_kind"))=="jank"&&value_int(member(metric,"count"),0)>0}};
     finding["selection"]=std::move(selection);
-    for(const auto* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"})
-        if(!member(scope.observation,key).null())finding[key]=member(scope.observation,key);
+    project_saved_content(finding,scope.observation,source,control);
     const auto ranges=exact_ranges(measured,scope);
     const auto* name=source.store->thread_name(scope.tid);
     Array tracks{Object{{"thread_id",scope.tid},{"thread_role",scope.frame_links.empty()?"thread":"main"},
@@ -2781,9 +2787,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(!only_observation.empty()&&current_id!=only_observation)continue;
         if(scope.source_index>=sources.entries.size())throw std::invalid_argument("scope source index is out of range");
         const auto& source=sources.acquire(scope.source_index);
-        for(const char* key:{"content_path_validation","content_paths","content_submission_summaries"})
-            if(source.store&&!member(scope.observation,key).null())rebind_content_references(scope.observation[key],
-                *source.store,value_text(source.descriptor.at("source_id")),control);
+        // Scope observations are frozen authorization identities. Store-local
+        // call indices are rebound only in preview/output evidence copies.
         auto measured=evidence.scopes[i];
         if(const auto cached=completed_frames.find(current_id);requested_profile.empty()&&!difference_witness&&cached!=completed_frames.end()) {
             const auto& saved=*cached->second;
@@ -3204,11 +3209,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         // Marker segment count is unrelated evidence and must not synthesize
         // a blocker/child relationship.
         wait.fill(0);wait[6]=scope.tid;
-        const bool scheduler_coverage_complete=value_bool(measured->metadata.at("coverage").at("complete"),false);
         // Unknown portions do not erase positive witnesses in measured work.
         // Per-mechanism receipts still retain incomplete coverage, so this
         // does not authorize refutation or complete explanation claims.
-        node.guard=std::accumulate(measured->states_ns.begin(),measured->states_ns.end(),I(0))==0;
+        node.guard=0; // known state quantities drive rules; Unknown never aborts the scope
         const bool root_thread_allowed=thread_allowed(analysis_policy,scope.tid);
         if(!root_thread_allowed) {
             node.guard=1;
@@ -3216,9 +3220,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 {"status","insufficient"},{"reason","thread_excluded_by_constraint"},
                 {"thread_id",scope.tid}});
         }
-        if(!scheduler_coverage_complete)diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
-            {"status","insufficient"},{"reason","scheduler_scope_coverage_incomplete"},
-            {"coverage",measured->metadata.at("coverage")}});
         bool lifecycle_available=false;
         auto scope_lifecycles=scope_lifecycle_evidence(*store,scope,lifecycle_available);
         const auto incarnations=scope_lifecycles.size();
@@ -4075,8 +4076,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         type_stage="frame_local_conclusion_projection";
         projected.finding["frame_local_conclusion"]=unified_frame?Value():frame_local_conclusion(source,scope,*measured,
             absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
-        for(const auto* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"})
-            if(!member(scope.observation,key).null())projected.finding[key]=member(scope.observation,key);
+        project_saved_content(projected.finding,scope.observation,source,control);
         facts::gate_trace_finding(projected.finding,source.store->metadata.at("trace_integrity"));
         grouping::project_conclusion_display(projected.finding);
         findings.push_back(std::move(projected.finding));
@@ -4582,13 +4582,8 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         if(!range_identity_matches) {unassessed("incremental_scope_identity_mismatch",nullptr);continue;}
         const bool full_profile=request.profile=="all"||request.profile=="deep";
         const auto& measured_coverage=measured->metadata.at("coverage");
-        const bool complete=value_bool(measured_coverage.at("complete"),false)&&
-            value_int(measured_coverage.at("requested_ns"),-1)==requested_ns&&
-            value_int(measured_coverage.at("known_ns"),-1)==requested_ns&&
-            value_int(measured_coverage.at("unknown_ns"),-1)==0;
-        if(value_int(measured_coverage.at("known_ns"),0)==0) {
-            unassessed("incremental_scheduler_coverage_unavailable",measured.get());continue;
-        }
+        const bool complete=observed_scheduler_scope(measured_coverage)&&
+            value_int(measured_coverage.at("requested_ns"),-1)==requested_ns;
         const bool shallow_reference=request.profile=="shallow"&&
             (purpose=="normal_control"||purpose=="baseline_frame_reference");
         if(!full_profile&&!shallow_reference) {
@@ -5044,7 +5039,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         preview["source_open_marker_count"]=I(store.open_markers);
         if(store.open_markers)preview["source_gap"]="unclosed_source_markers_not_localized_in_fact_store";
         preview["status"]=value_bool(preview.at("truncated"))||value_bool(preview.at("relations_truncated"))||
-            store.open_markers||!value_bool(preview.at("coverage_complete"))?"partial":"complete";
+            store.open_markers?"partial":"complete";
         if(main<=0)preview["identity_gap"]="application_thread_identity_unavailable";
         Array application_observations;
         if(seeds)for(const auto& frame:seeds->application_frames) {

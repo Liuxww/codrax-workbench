@@ -80,3 +80,17 @@ def test_long_wall_time_without_scheduler_evidence_is_not_confirmed(tmp_path):
     assert finding['conclusion_impact_policy']=='startup-absolute-impact/1'
     assert not any(h.get('status')=='supported' and h.get('function')=='makeApplication'
         for h in finding['hypotheses'])
+
+
+def test_startup_uses_known_function_running_despite_scheduler_gap(tmp_path):
+    path = workload(tmp_path/'partial-startup.ftrace', 675_139_000, 66_181_000)
+    rows = path.read_text(encoding='utf8').replace(
+        '0.960000000:', '1.020000000:').splitlines(keepends=True)
+    rows.sort(key=lambda line: float(line.split('.... ')[1].split(':')[0]))
+    path.write_text(''.join(rows), encoding='utf8')
+    analysis = _execute(tmp_path, [_source('partial-startup', path)], kind='startup')['analysis']
+    finding = analysis['startup_calculations']['findings'][0]
+    assert finding['unknown_ns'] > 0
+    assert finding['primary_conclusion']['status'] == 'supported'
+    assert finding['primary_conclusion']['function'] == 'makeApplication'
+    assert finding['primary_conclusion']['impact_duration_ns'] == 56_181_000

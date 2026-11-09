@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "frame_work_analysis.h"
 #include "analysis_core.h"
 #include "function_load_identity.h"
@@ -52,8 +53,8 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
         const auto& frequency=member(evidence.metadata,"frequency_supply");
         const I running=evidence.states_ns[0];
         const bool has_supply=!member(supply,"compute_saved_ns").null();
-        bool measured=running==0||(has_supply&&member(supply,"covered_running_ns").integer()==running&&evidence.unknown_ns==0);
-        supply_complete&=measured&&yes(member(coverage,"complete"));
+        bool measured=running==0||(has_supply&&member(supply,"covered_running_ns").integer()==running);
+        supply_complete&=measured&&observed_scheduler_scope(coverage);
         supply_allowed&=yes(member(finding,"frame_work_supply_allowed"));
         perfsage::FrameSupplyMeasurement numeric{};numeric.running=running;
         if(has_supply&&running>0) {
@@ -103,7 +104,7 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
         }
     }
     const auto totals=perfsage::sum_frame_supply(supply_parts);
-    const bool estimated=supply_complete&&complete&&totals.covered==totals.running;
+    const bool estimated=supply_complete&&totals.covered==totals.running;
     Value supply=Object{{"schema","frame-work-supply/1"},{"status",estimated?"estimated":"partial"},
         {"impact_basis","cumulative_cpu_work"},{"impact_is_additive",false},
         {"observed_running_ns",totals.running},{"covered_running_ns",totals.covered},

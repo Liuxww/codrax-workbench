@@ -5,6 +5,7 @@
 // One complete function-evidence scope. All columns are borrowed for this call;
 // no file names, HTTP objects, Python dictionaries or Trace ownership enter here.
 // Calls: start,end,running,node,parent,call_identity,name,kind,eligible (9 columns).
+// eligible describes valid marker endpoints, never scheduler-state coverage.
 // Name and identity codes preserve equality; lexical ranks preserve Unicode order.
 struct PerfsageFunctionScope {
     uint64_t abi_version;

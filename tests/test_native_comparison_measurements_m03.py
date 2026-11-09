@@ -161,6 +161,26 @@ def test_same_count_changed_cpu_cost_uses_running_not_frame_wall(tmp_path):
     assert row['target_cpu_per_call_ns'] != 80000000  # frame wall is not work CPU
 
 
+def test_scheduler_gap_outside_work_does_not_disable_measured_cpu_comparison(tmp_path):
+    request, manifest = request_for(tmp_path,
+        [(41, 1000000000, 80000000, [('BusinessPaint', 100000)])],
+        [(901, 1000000000, 10000000, [('BusinessPaint', 50000)])])
+    for source, asset in zip(manifest['sources'], request['input_assets']):
+        path = Path(source['path'])
+        rows = path.read_text(encoding='utf8').replace(
+            '0.900000000:', '1.000050000:').splitlines(keepends=True)
+        rows.sort(key=lambda line: float(line.split('.... ')[1].split(':')[0]))
+        path.write_text(''.join(rows), encoding='utf8')
+        source['sha256'] = asset['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    document = measurement(native_unit.execute(request)['analysis'])
+    assert all(row['unknown_ns'] > 0 and row['status'] == 'observed'
+               for row in document['measurements'])
+    work = _work(_pair(document))
+    assert work['target_cpu_per_call_ns'] == 100000
+    assert work['baseline_cpu_per_call_ns'] == 50000
+    assert work['cpu_per_call_delta_ns'] == 50000
+
+
 def test_unknown_workload_or_clock_preserves_count_delta_but_refuses_cpu_delta(tmp_path):
     request, _ = request_for(tmp_path,
         [(41, 1000000000, 80000000, [('BusinessPaint', 50000), ('BusinessPaint', 50000)])],
@@ -174,15 +194,15 @@ def test_unknown_workload_or_clock_preserves_count_delta_but_refuses_cpu_delta(t
     assert row['cpu_per_call_delta_ns'] is None and row['cpu_per_call_delta_status'] == 'incomparable'
 
 
-def test_scheduler_absence_is_partial_not_measured_zero(tmp_path):
+def test_scheduler_absence_preserves_observed_zero_and_unknown_accounting(tmp_path):
     request, _ = request_for(tmp_path,
         [(41, 1000000000, 80000000, [('BusinessPaint', 50000)])],
         [(901, 1000000000, 10000000, [('BusinessPaint', 50000)])], scheduler=False)
     document = measurement(native_unit.execute(request)['analysis'])
-    assert document['population']['target']['observed_frames'] == 0
-    assert document['population']['target']['partial_frames'] == 1
-    assert all(row['status'] == 'partial' and row['unknown_ns'] > 0 for row in document['measurements'])
-    assert all(work['exclusive_running_per_call_ns'] is None for row in document['measurements'] for work in row['work'])
+    assert document['population']['target']['observed_frames'] == 1
+    assert document['population']['target']['partial_frames'] == 0
+    assert all(row['status'] == 'observed' and row['unknown_ns'] > 0 for row in document['measurements'])
+    assert all(work['exclusive_running_per_call_ns'] == 0 for row in document['measurements'] for work in row['work'])
 
 
 def test_cancel_and_replay_preserve_frozen_measurement_identity(tmp_path):

@@ -2447,6 +2447,7 @@
       "kind": "cpp",
       "members": [
         "borrow participant ScopeEvidence and raw mechanism measurements; unique source/thread/call identity",
+        "observed scheduler facts only: Unknown remains card accounting; no analysis/comparison/estimate/advice gate; marker closure remains independent",
         "exclude only proven delegated main Sleep; full same-frame renderer",
         "one frame state selection, impact threshold and stable root decision",
         "shared supply source decomposition; cumulative CPU work is not wall-clock benefit",

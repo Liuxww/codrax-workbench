@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "unit_scope_identity.h"
 #include <cstddef>
 #include "unit_startup_observations.h"
@@ -803,7 +804,7 @@ std::string exact_signature_display(const V& row) {
 }
 bool complete_receipt(const V& row) {
     const auto* coverage=get(row,"coverage");
-    return coverage&&truthy(get(*coverage,"complete"));
+    return coverage&&observed_scheduler_scope(*coverage);
 }
 V history_metric_definition(const V& observation) {
     const auto& payload=metric_payload(observation);
@@ -1015,7 +1016,6 @@ struct SignatureAssessment {std::string status,reason;V impact;};
 std::string validation_gap(const V* finding) {
     if(!finding||str(*finding,"analysis_depth")!="deep")return "deep_analysis_not_completed";
     const auto* nested=get(*finding,"result");const auto& result=nested&&object(nested)?*nested:*finding;
-    if(int_at(result,"unknown_ns")!=0)return "scheduler_coverage_incomplete";
     const auto* continuation=get(result,"continuation");
     if(!continuation)continuation=get(*finding,"continuation");
     const auto* coverage=continuation?get(*continuation,"completed_coverage"):nullptr;
@@ -1783,7 +1783,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 {"observation_id",observation.empty()?V():V(observation)},
                 {"scope_identity",identity},{"thread_id",scope.tid},
                 {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
-                {"measurement_status",!measured?V("unavailable"):measured->unknown_ns?V("partial"):V("measured")},
+                {"measurement_status",!measured?V("unavailable"):V("measured")},
                 {"unknown_ns",measured?V(measured->unknown_ns):V()},{"frame_links",V(std::move(links))}});
             const auto found=findings_by_scope.find(identity.json());if(found==findings_by_scope.end())continue;
             for(const auto* finding:found->second) {
@@ -3585,7 +3585,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             {"side",view_side},{"metric_kind",observation_metric_kind(observation,descriptor.purpose)},
             {"scope",copy(observation_scope(observation))},{"selected",observation_selected(observation)},
             {"metric_definition_id",copy(get(metric_payload(observation),"metric_definition_id"))},
-            {"measurement_status",!measured?V("unavailable"):measured->unknown_ns?V("partial"):V("measured")}};
+            {"measurement_status",!measured?V("unavailable"):V("measured")}};
         if(measured)view["measurement"]=V(O{{"states_ns",V(O{{"running",measured->states_ns[0]},
             {"runnable",measured->states_ns[1]},{"sleep",measured->states_ns[2]},
             {"d",measured->states_ns[3]},{"io",measured->states_ns[4]}})},
@@ -3623,7 +3623,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         if(extra) {
             view["request_identity"]=extra->request.identity;
             view["measurement_status"]=!extra->evidence?V("unavailable"):
-                extra->evidence->unknown_ns?V("partial"):V("measured");
+                V("measured");
             const auto finding=requested_findings.find(canonical_request_identity(extra->request.identity).json());
             if(finding!=requested_findings.end()) {
                 view["hypotheses"]=copy(get(*finding->second,"hypotheses"));
@@ -3674,7 +3674,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         }
         view["request_identity"]=extra.request.identity;
         view["measurement_status"]=!extra.evidence?V("unavailable"):
-            extra.evidence->unknown_ns?V("partial"):V("measured");
+            V("measured");
         if(extra.evidence)view["measurement"]=V(O{{"states_ns",V(O{
             {"running",extra.evidence->states_ns[0]},{"runnable",extra.evidence->states_ns[1]},
             {"sleep",extra.evidence->states_ns[2]},{"d",extra.evidence->states_ns[3]},
@@ -3934,7 +3934,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             {"source_index",static_cast<std::int64_t>(item.request.source_index)},
             {"thread_id",item.request.tid},{"profile",item.request.profile},
             {"ranges",V(std::move(ranges))},
-            {"status",!item.evidence?V("unavailable"):item.evidence->unknown_ns?V("partial"):V("measured")},
+            {"status",!item.evidence?V("unavailable"):V("measured")},
             {"unknown_ns",item.evidence?V(item.evidence->unknown_ns):V()},
             {"coverage",item.evidence?copy(get(item.evidence->metadata,"coverage")):V()}});
     }

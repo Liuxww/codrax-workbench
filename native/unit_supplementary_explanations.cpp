@@ -3143,8 +3143,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
               workers.empty() ? 0
               : std::any_of(workers.begin(), workers.end(),
                             [](const V &worker) {
-                              return integer(worker, "unknown_ns") > 0 ||
-                                     text(f(worker, "thread_identity"),
+                              return text(f(worker, "thread_identity"),
                                           "status") == "multiple_incarnations";
                             })
                   ? 2

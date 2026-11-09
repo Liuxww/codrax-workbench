@@ -67,7 +67,7 @@ def test_saved_native_report_uses_original_three_page_template_without_recomputa
     assert len(costs)==1 and costs[0]['impact_ms']==73.085
 
 
-@pytest.mark.parametrize('scheduler,expected',[(True,'PASS'),(False,'PARTIAL')])
+@pytest.mark.parametrize('scheduler,expected',[(True,'PASS'),(False,'PASS')])
 def test_target_only_startup_is_not_incomplete_just_because_there_is_no_baseline(tmp_path,scheduler,expected):
     text=STARTUP_TRACE.read_text(encoding='utf8')
     if scheduler:
@@ -79,6 +79,10 @@ def test_target_only_startup_is_not_incomplete_just_because_there_is_no_baseline
     outcome=_execute(tmp_path,[_source('s',path)],kind='startup')
     calculation=outcome['analysis']['startup_calculations']
     assert calculation['status']==expected
+    if not scheduler:
+        assert calculation['findings'][0]['unknown_ns'] > 0
+        assert not any(h.get('mechanism')=='function_load' and h.get('status')=='supported'
+                       for h in calculation['findings'][0]['hypotheses'])
     diagnostics=outcome['diagnostics']['investigation']
     assert not any(d.get('reason')=='comparison_measurement_or_state_deltas_incomplete' for d in diagnostics['items'])
     assert len(calculation['startups'])==1

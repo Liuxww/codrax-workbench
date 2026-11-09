@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "unit_operations_detail.h"
 #include "function_load_identity.h"
 #include "unit_frame_matching.h"
@@ -177,9 +178,9 @@ const ScopeEvidence* evidence_for(const EvidenceSet& evidence,std::size_t index)
     return index<evidence.scopes.size()?evidence.scopes[index].get():nullptr;
 }
 bool complete_measurement(const ScopeEvidence* evidence) {
-    if(!evidence||evidence->unknown_ns!=0)return false;
+    if(!evidence)return false;
     const auto* coverage=get(evidence->metadata,"coverage");
-    return coverage&&truthy(get(*coverage,"complete"));
+    return coverage&&observed_scheduler_scope(*coverage);
 }
 std::optional<std::int64_t> metric_count(const V& observation) {
     const auto& payload=metric_payload(observation);
@@ -1039,7 +1040,7 @@ struct Measurement {
  std::array<I,5> states{};I unknown=0;bool additive=false;std::vector<Work> work;I omitted=0;
 };
 bool scheduler_complete(const ScopeEvidence& e){
- const auto* coverage=get(e.metadata,"coverage");return e.unknown_ns==0&&coverage&&boolean(get(*coverage,"complete"));
+ return complete_measurement(&e);
 }
 // Borrow already-computed numeric groups. Source-call identity prevents the
 // same work call split across ownership ranges from becoming several calls.

@@ -767,6 +767,7 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         poll_cancelled(cancelled,i);
         const auto* call=calls.data()+i*9;
         if(call[6]<0||std::size_t(call[6])>=names.size())throw std::invalid_argument("invalid function label");
+        // Scope-call eligibility is marker closure, independent of scheduler gaps.
         const auto& name=names[std::size_t(call[6])];const bool stack=call[7]!=0,complete=call[8]!=0;
         const auto& classification=classifications[std::size_t(call[6])];
         if(call[5]<0||std::size_t(call[5])>=source_functions.size())

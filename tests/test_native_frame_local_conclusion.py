@@ -40,7 +40,7 @@ def trace(path, *, leaf=False, runnable=False, partial=False, work=(), supply=Fa
 
 @pytest.mark.parametrize('case,eligible,mechanism',[
     ('uninstrumented',True,'unknown_cpu_execution'),('leaf',False,None),
-    ('runnable',False,None),('partial',False,None)])
+    ('runnable',False,None),('partial',True,'unknown_cpu_execution')])
 def test_actual_native_scope_and_report_keep_observation_separate(tmp_path,case,eligible,mechanism):
     path=trace(tmp_path/(case+'.ftrace'),leaf=case=='leaf',runnable=case=='runnable',partial=case=='partial')
     analysis=execute(tmp_path,[_source('s',path,platform='guest')],'guest')
@@ -53,7 +53,7 @@ def test_actual_native_scope_and_report_keep_observation_separate(tmp_path,case,
     if eligible:
         assert local['conclusion']['mechanism']==mechanism
         assert local['conclusion']['function'] is None
-        assert local['observed_running_ns']==100_000_000
+        assert local['observed_running_ns']==row['states_ns']['running']
         assert local['causal_claim'] is False and local['regression_impact_ns'] is None
     if case=='leaf':
         assert row['hypotheses'][0]['status']=='supported'
@@ -63,7 +63,7 @@ def test_actual_native_scope_and_report_keep_observation_separate(tmp_path,case,
         assert row['states_ns']['runnable']>row['states_ns']['running']
         assert local['reason'] in ('running_not_selected_or_below_threshold','published_cause_has_priority')
     if case=='partial':
-        assert row['unknown_ns']>0 and local['reason']=='scope_coverage_incomplete'
+        assert row['unknown_ns']>0 and local['eligible'] is True
     before=deepcopy(analysis)
     report=adapt(analysis)
     frame=next(f for f in report['frame']['items'] if f['frame_key']==row['observation_id'])
@@ -124,13 +124,14 @@ def test_sparse_coverage_boundary_counts_all_distinct_work(tmp_path,covered,elig
 
 
 @pytest.mark.parametrize('case',['partial','runnable','leaf','supply'])
-def test_sparse_points_never_override_other_roots_or_incomplete_scheduler(tmp_path,case):
+def test_sparse_points_keep_other_roots_and_ignore_scheduler_gap(tmp_path,case):
     path=trace(tmp_path/'protected.ftrace',work=[(1_100_000,1_500_000,'smallWork')],
         partial=case=='partial',runnable=case=='runnable',leaf=case=='leaf',supply=case=='supply')
     analysis=execute(tmp_path,[_source('s',path,platform='guest')],'guest')
     row=next(f for f in analysis['findings'] if f.get('metric_kind')=='jank' and f.get('scope',{}).get('do_frame_vsync_id')==42)
-    assert row['frame_local_conclusion']['eligible'] is False
-    if case!='supply':assert row['frame_local_conclusion']['conclusion'] is None
+    assert row['frame_local_conclusion']['eligible'] is (case=='partial')
+    if case=='partial':assert row['frame_local_conclusion']['conclusion']['mechanism']=='unknown_cpu_execution'
+    elif case!='supply':assert row['frame_local_conclusion']['conclusion'] is None
     if case=='leaf':assert row['hypotheses'][0]['function']=='measure'
     if case=='supply':assert any(h['status']=='supported' for h in row['hypotheses']) or row['native_frame_explanations']
 

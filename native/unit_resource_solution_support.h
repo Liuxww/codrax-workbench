@@ -28,7 +28,7 @@ inline void locate(const Value& f,I tid,const Value& binding,const Value*& selec
            hitrace_name(at(fn,"name").text())!=at(binding,"name").text()||
            at(fn,"start_ns").integer(-1)!=at(binding,"start_ns").integer(-2)||
            at(fn,"end_ns").integer(-1)!=at(binding,"end_ns").integer(-2))continue;
-        if(!yes(at(fn,"marker_complete"))||!yes(at(fn,"scheduler_coverage_complete"))||
+        if(!yes(at(fn,"marker_complete"))||
            yes(at(fn,"is_async"))||non_stack_marker(at(fn,"name").text(),yes(at(fn,"async_marker")))||
            at(fn,"end_ns").integer()<=at(fn,"start_ns").integer())continue;
         // Identical views of the same call can appear in component projections.

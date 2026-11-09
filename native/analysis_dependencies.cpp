@@ -632,21 +632,6 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
             for(std::size_t state=0;state<5;++state)add_checked(data.queried_states[node][state],values[base+state]);
             add_checked(queried_unknown[node],values[base+5]);
         }
-        for(std::size_t node=0;node<count;++node)if(queried_unknown[node]>0) {
-            Array exact;for(const auto& scope:data.scopes[node])
-                exact.emplace_back(Object{{"start_ns",scope.start_ns},{"end_ns",scope.end_ns}});
-            quality_gaps.emplace_back(Object{{"code","scheduler_coverage_incomplete"},
-                {"plan_node",I(node)},{"thread_id",data.nodes[node*6+1]},
-                {"unknown_ns",queried_unknown[node]},{"exact_scopes",std::move(exact)}});
-        }
-        if(root.facts.unknown_ns>0) {
-            Array exact;for(std::size_t i=0;i<request.scope_count;++i)
-                exact.emplace_back(Object{{"start_ns",request.scopes[i*2]},{"end_ns",request.scopes[i*2+1]}});
-            if(exact.empty())exact.emplace_back(Object{{"start_ns",request.start_ns},{"end_ns",request.end_ns}});
-            quality_gaps.emplace_back(Object{{"code","root_scheduler_coverage_incomplete"},
-                {"thread_id",request.thread_id},{"unknown_ns",root.facts.unknown_ns},
-                {"exact_scopes",std::move(exact)}});
-        }
         for(std::size_t node=0;node<count;++node) {
             const auto first=data.ranges[node*2],request_count=data.ranges[node*2+1];
             if(first<0||request_count<0||std::size_t(first+request_count)>data.requests.size()/5)

@@ -36,10 +36,6 @@ def blocker_state_text(observation):
         if obj:text+='（'+obj+'）'
         measured.append(text)
     if not measured:return ''
-    coverage=observation.get('coverage') or {}
-    unknown=coverage.get('unknown_ns') if isinstance(coverage,dict) else None
-    if isinstance(unknown,(int,float)) and not isinstance(unknown,bool) and math.isfinite(unknown) and unknown>0:
-        measured.append('未知 %.3f ms'%(unknown/1e6))
     return '阻塞线程状态：'+'；'.join(measured)
 
 
