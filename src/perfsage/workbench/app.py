@@ -292,7 +292,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         account=await run_in_threadpool(auth.register,value['username'],value['password'],request.client.host if request.client else 'local')
         return {'user':account}
 
-    @app.post(API+'/login')
+    @app.post(API+'/login',summary='登录工作台',
+              description='提交用户名和密码。成功后浏览器保存会话 Cookie；返回的 csrf 用于后续写请求的 X-CSRF-Token。',
+              openapi_extra={'requestBody':{'required':True,'content':{'application/json':{
+                  'schema':{'type':'object','required':['username','password'],'additionalProperties':False,
+                            'properties':{'username':{'type':'string','title':'用户名'},
+                                          'password':{'type':'string','format':'password','title':'密码'}}},
+                  'example':{'username':'your-account','password':'your-password'}}}}})
     async def login(request:Request):
         if request.headers.get('origin') not in origins:raise WorkbenchError('origin_rejected',403)
         value=await body(request,('username','password'),('username','password'))
