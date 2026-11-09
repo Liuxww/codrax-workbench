@@ -55,6 +55,7 @@ class KernelSession <<C++>> {
   +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
   +frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs
+  +wake relation root_decision_ids: union native owner identities across shared and nested paths; saved final conclusion identities or exact same-source relation refs project arrows after report folding; retain tracks and old unowned previews
   +conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy
   +startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions
   +harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation

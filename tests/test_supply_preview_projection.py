@@ -113,6 +113,8 @@ def test_main_render_and_confirmed_blocker_use_their_saved_frequency_witnesses()
     finding['sleep_investigation']=dict(blocker_ranking=[dict(thread_id=30,contribution_ns=4_000_000,result=blocker),
         dict(thread_id=40,contribution_ns=0,result=dict(blocker,thread_id=40)),
         dict(thread_id=50,contribution_ns=4_000_000,result=dict(blocker,thread_id=50,primary_conclusion=dict(root,status='insufficient')))])
+    causes.append(dict(rank=3,state_hypothesis=dict(mechanism='sleep_dependency',
+        sleep_detail=dict(blocker_thread_id=30,root_cause=root))))
     before=deepcopy((chart,finding,causes))
     bands=project_supply_bands(chart,finding,causes)['supply_bands']
     assert [(b['thread_id'],b['total_impact_ms']) for b in bands]==[(10,1.24),(20,.5),(30,.25)]
@@ -126,12 +128,13 @@ def test_saved_frequency_cap_is_marked_separately_from_render_supply():
         compute_scale=.5,compute_ratio=.25,saved_ns=250_000)
     finding['native_frame_explanations']=[dict(root_cause_id='resource_frequency_cap',status='supported',
         thread_id=10,rank=3,investigation_detail=dict(saved_ns=250_000,intervals=[row]))]
-    bands=project_supply_bands(chart,finding,causes)['supply_bands']
+    bands=project_supply_bands(chart,finding,causes+finding['native_frame_explanations'])['supply_bands']
     assert len(bands)==2
     cap=bands[-1]
     assert cap['label']=='限频' and cap['thread_id']==10 and cap['total_impact_ms']==.25
     assert cap['segments'][0]['estimated_impact_ms']==pytest.approx(.25)
     assert cap['unknown']==[]
+    assert all(b.get('label')!='限频' for b in project_supply_bands(chart,finding,causes)['supply_bands'])
 
 
 @pytest.mark.parametrize('kind,label',[('resource_frequency_cap','限频'),('frequency_ramp_delay','提频慢')])
@@ -146,7 +149,10 @@ def test_dependency_frequency_marks_only_saved_worker_interval(kind,label):
         start_ns=0,end_ns=2_000_000,rank=2,investigation_parent=dict(worker_tid=20),
         investigation_detail=dict(saved_ns=640_000,intervals=[row]))]
     before=deepcopy(finding)
-    bands=project_supply_bands(chart,finding,[])['supply_bands']
+    causes=[dict(rank=2,state_hypothesis=dict(mechanism='sleep_dependency',
+        dependency_supply_evidence=finding['dependency_supply_evidence']))]
+    assert project_supply_bands(chart,finding,[]) is chart
+    bands=project_supply_bands(chart,finding,causes)['supply_bands']
     assert all(band['thread_id']==20 for band in bands)
     mark=next(band for band in bands if band.get('label')==label)
     assert mark['rank']==2
@@ -154,4 +160,52 @@ def test_dependency_frequency_marks_only_saved_worker_interval(kind,label):
     assert mark['total_impact_ms']==.64
     assert finding==before
     chart['preview_selection']=dict(authoritative=True,fixed_thread_ids=[10],causal_thread_ids=[])
-    assert project_supply_bands(chart,finding,[]) is chart
+    assert project_supply_bands(chart,finding,causes) is chart
+
+
+@pytest.mark.parametrize('selected',['none','work','priority'])
+def test_investigated_supply_is_not_a_published_dependency(selected,monkeypatch):
+    chart,finding,_=sample()
+    supply=dict(mechanism='cpu_supply',status='supported',impact_duration_ns=250_000)
+    worker=dict(thread_id=20,primary_conclusion=supply,hypotheses=[supply],
+        resource_context=finding['native_frame_work_facts']['resource_context'])
+    finding['sleep_investigation']=dict(blocker_ranking=[dict(thread_id=20,contribution_ns=4_000_000,result=worker)])
+    root=dict(mechanism='function_load' if selected=='work' else 'priority_inversion',status='supported')
+    causes=[] if selected=='none' else [dict(rank=2,state_hypothesis=dict(mechanism='sleep_dependency',
+        sleep_detail=dict(blocker_thread_id=20,root_cause=root)))]
+    def forbidden(*a,**kw):raise AssertionError('unpublished supply must not aggregate frequency intervals')
+    monkeypatch.setattr('perfsage.vnext.supply_preview_projection._saved_blockers',forbidden)
+    before=deepcopy((chart,finding,causes))
+    assert project_supply_bands(chart,finding,causes) is chart
+    assert (chart,finding,causes)==before
+
+
+def test_canonical_lock_details_keep_selected_supply_not_unrelated_candidates():
+    chart,finding,_=sample()
+    root=dict(mechanism='cpu_supply',status='supported',impact_duration_ns=250_000)
+    worker=dict(source_id='A',thread_id=20,resource_context=finding['native_frame_work_facts']['resource_context'],
+        primary_conclusion=root,hypotheses=[root])
+    causes=[dict(rank=4,root_cause_id='art_runtime_lock',blocking_chain=[dict(thread_id=20,result=worker)])]
+    band=project_supply_bands(chart,finding,causes)['supply_bands'][0]
+    assert (band['thread_id'],band['rank'],band['total_impact_ms'])==(20,4,.25)
+    worker['source_id']='B'
+    assert project_supply_bands(chart,finding,causes) is chart
+
+
+@pytest.mark.parametrize('mismatch',[None,'source','thread','range'])
+def test_compact_lock_supply_resolves_only_exact_saved_scope(mismatch):
+    chart,finding,_=sample()
+    root=dict(id='supply',mechanism='cpu_supply',status='supported',impact_duration_ns=250_000)
+    worker=dict(source_id='A',thread_id=20,start_ns=0,end_ns=5_000_000,
+        primary_conclusion=root,hypotheses=[dict(root)])
+    facts=dict(worker,resource_context=finding['native_frame_work_facts']['resource_context'])
+    if mismatch=='source':facts['source_id']='B'
+    if mismatch=='thread':facts['thread_id']=30
+    if mismatch=='range':facts['end_ns']-=1
+    finding['sleep_investigation']=dict(blocker_ranking=[dict(thread_id=20,contribution_ns=4_000_000,result=facts)])
+    causes=[dict(rank=4,root_cause_id='art_runtime_lock',blocking_chain=[dict(thread_id=20,result=worker)])]
+    result=project_supply_bands(chart,finding,causes)
+    if mismatch:assert result is chart
+    else:
+        assert len(result['supply_bands'])==1
+        assert result['supply_bands'][0]['total_impact_ms']==.25

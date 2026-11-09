@@ -22,16 +22,53 @@ def _saved_blockers(finding,depth=0):
         yield from _saved_blockers(saved,depth+1)
 
 
-def _worker_cause_rank(causes,tid,default=1):
+def _published_contexts(finding,causes):
+    """Follow only dependency roots exposed by the final conclusion details."""
+    source=finding.get('source_id')
+    native={row['id']:row for row in [finding.get('primary_conclusion') or {}]+list(finding.get('hypotheses') or [])
+            if row.get('id')}
+    seen=set()
+    def walk(row,owner,tid,rank,dependency=False,depth=0):
+        if not isinstance(row,dict) or depth>=8:return
+        root=row.get('state_hypothesis') or native.get(row.get('native_decision_id')) or row
+        if (row.get('source_id',source)!=source or root.get('source_id',source)!=source or
+                owner.get('source_id',source)!=source or root.get('status','supported')!='supported'):return
+        tid=root.get('thread_id',row.get('thread_id',tid))
+        if not dependency and tid!=finding.get('thread_id'):return
+        key=id(owner),root.get('id') or id(root),tid,rank,dependency
+        if key in seen:return
+        seen.add(key)
+        yield root,owner,tid,rank,dependency
+        detail=root.get('sleep_detail') or row.get('sleep_detail') or {}
+        child=detail.get('root_cause');worker=detail.get('blocker_thread_id')
+        if isinstance(child,dict) and type(worker) is int:
+            investigation=_sleep_investigation(owner);top=investigation.get('top_blocker') or {}
+            for blocker in investigation.get('blocker_ranking') or []:
+                if blocker.get('thread_id')!=worker or blocker.get('contribution_ns',0)<=0:continue
+                saved=blocker.get('result') or (top.get('result') if top.get('thread_id')==worker else {}) or {}
+                if saved.get('thread_id',worker)==worker:
+                    yield from walk(child,saved,worker,rank,True,depth+1)
+                break
+        for chain in row.get('blocking_chain') or root.get('blocking_chain') or []:
+            saved=chain.get('result') or {};worker=chain.get('thread_id')
+            if type(worker) is not int or saved.get('thread_id',worker)!=worker:continue
+            for selected in [saved.get('primary_conclusion') or {}]+list(saved.get('hypotheses') or []):
+                if selected.get('status')=='supported':
+                    yield from walk(selected,saved,worker,rank,True,depth+1)
     for cause in causes:
-        native=cause.get('state_hypothesis') or cause
-        for _ in range(8):
-            detail=native.get('sleep_detail') or {}
-            if detail.get('blocker_thread_id')==tid:return cause.get('rank',default)
-            native=detail.get('root_cause') or {}
-        if any(row.get('thread_id')==tid for row in cause.get('blocking_chain') or []):
-            return cause.get('rank',default)
-    return default
+        yield from walk(cause,finding,finding.get('thread_id'),cause.get('rank',1))
+
+
+def _supply_owner(finding,owner,tid):
+    """Resolve compact published lock details to their saved, exact scope facts."""
+    if (owner.get('resource_context') or {}).get('frequency_supply'):return owner
+    bounds=owner.get('start_ns'),owner.get('end_ns')
+    if not all(type(stamp) is int for stamp in bounds):return owner
+    for blocker,saved in _saved_blockers(finding):
+        if (blocker.get('thread_id')==tid and saved.get('thread_id',tid)==tid and
+                saved.get('source_id',finding.get('source_id'))==finding.get('source_id') and
+                (saved.get('start_ns'),saved.get('end_ns'))==bounds):return saved
+    return owner
 
 
 def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,dependency=False,observation=False):
@@ -142,15 +179,18 @@ def project_supply_bands(chart,finding,causes):
         saved=component.get('finding') or {}
         if saved.get('source_id')==source:
             result=project_supply_bands(result,saved,causes)
-    explanations=list(finding.get('native_frame_explanations') or [])
-    explanations.extend(finding.get('dependency_supply_evidence') or [])
-    for explanation in explanations:
+    contexts=list(_published_contexts(finding,causes))
+    explanations=[]
+    for root,owner,tid,rank,dependency in contexts:
+        explanations.append((root,owner,rank,dependency))
+        explanations.extend((row,owner,rank,True) for row in root.get('dependency_supply_evidence') or [])
+    for explanation,owner,rank,dependency in explanations:
         kind=explanation.get('root_cause_id')
         if (kind not in ('resource_frequency_cap','frequency_ramp_delay') or
                 explanation.get('status')!='supported' or
                 explanation.get('source_id',source)!=source):continue
         tid=explanation.get('thread_id')
-        dependency=bool(explanation.get('investigation_parent'))
+        dependency=dependency or bool(explanation.get('investigation_parent'))
         if not dependency and tid!=finding.get('thread_id'):continue
         selection=chart.get('preview_selection') or {}
         if selection.get('authoritative') is True and tid not in (
@@ -165,14 +205,6 @@ def project_supply_bands(chart,finding,causes):
             intervals.append(dict(row,compute_ratio=1-saved/(b-a)))
         amount=detail.get('saved_ns')
         if not _finite(amount):continue
-        rank=explanation.get('rank',1)
-        if dependency:
-            for owner in [finding.get('primary_conclusion') or {}]+list(causes):
-                evidence=(owner.get('state_hypothesis') or owner).get('dependency_supply_evidence') or []
-                if any(row.get('thread_id')==tid and row.get('root_cause_id')==kind and
-                       row.get('investigation_detail')==detail for row in evidence):
-                    rank=owner.get('rank',1)
-                    break
         cause=dict(root_cause_id='cpu_supply',thread_id=tid,
             impact_duration_ns=amount,rank=rank)
         scoped=dict(finding,thread_id=tid,start_ns=explanation.get('start_ns',finding.get('start_ns')),
@@ -180,7 +212,9 @@ def project_supply_bands(chart,finding,causes):
         if dependency:
             # The base bar uses saved worker facts even if its primary root is
             # work/IO rather than supply. Frequency evidence owns the outline.
-            for blocker,saved in _saved_blockers(finding):
+            workers=([(dict(thread_id=tid),_supply_owner(finding,owner,tid))]
+                if owner.get('thread_id')==tid else _saved_blockers(owner))
+            for blocker,saved in workers:
                 if blocker.get('thread_id')!=tid or saved.get('source_id',source)!=source:continue
                 scoped=dict(scoped,native_frame_work_facts=dict(resource_context=saved.get('resource_context') or {}))
                 result=_project_thread_supply_band(result,scoped,[dict(cause,impact_duration_ns=0)],
@@ -193,20 +227,19 @@ def project_supply_bands(chart,finding,causes):
         result=_project_thread_supply_band(result,scoped,[cause],
             supply=dict(schema='cpu-frequency-supply/1',intervals=intervals),
             label='限频' if kind=='resource_frequency_cap' else '提频慢',dependency=dependency)
-    for blocker,saved in _saved_blockers(finding):
-        root=next((h for h in [saved.get('primary_conclusion') or {}]+list(saved.get('hypotheses') or [])
-            if h.get('mechanism')=='cpu_supply' and h.get('status')=='supported'),{})
-        tid=blocker.get('thread_id')
+    for root,saved,tid,rank,dependency in contexts:
+        if not dependency:continue
         selection=chart.get('preview_selection') or {}
         if selection.get('authoritative') is True and tid not in (
                 (selection.get('fixed_thread_ids') or [])+(selection.get('causal_thread_ids') or [])):continue
         if (root.get('mechanism')!='cpu_supply' or root.get('status')!='supported' or
-                not blocker.get('contribution_ns',0)>0 or type(tid) is not int or
+                type(tid) is not int or
                 saved.get('thread_id',tid)!=tid or saved.get('source_id',source)!=source):continue
+        saved=_supply_owner(finding,saved,tid)
         scoped=dict(saved,source_id=source,thread_id=tid,
             native_frame_work_facts=dict(resource_context=saved.get('resource_context') or {}))
         cause=dict(root,root_cause_id='cpu_supply',thread_id=tid,
-            rank=_worker_cause_rank(causes,tid))
+            rank=rank)
         result=_project_thread_supply_band(result,scoped,[cause],label='阻塞链供给不足',dependency=True)
     if isinstance(result,dict) and result.get('supply_bands'):
         bands=result['supply_bands']

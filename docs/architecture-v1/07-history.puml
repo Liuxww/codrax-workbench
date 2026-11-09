@@ -74,7 +74,7 @@ class HistoryComparison <<value>> {
 class ReportProjector <<service>> {
   +project application_checks into overview; native absence/ambiguity keeps default results
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
-  +saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision
+  +saved supply display: supply_preview_projection -> saved-supply-band/1; final cause IDs and exposed Sleep/lock detail own supply/cap/ramp witnesses, never unreferenced blocker candidates; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision
   +saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries
   +render(view): ArtifactRef
   +overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged
@@ -143,6 +143,8 @@ class SparseBlockerExplanation <<module>> {
 class SupplementaryDecision <<C++>> {
   +sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead
   +running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking
+  +select_running_witness(scope, result, impact_minimum, exclusions): shared native winner for kernel dependency propagation and verdict projection; preserve legacy tie order and wait contribution caps
+  +select_dependency_state(numeric verdicts, preferred, floor): retain admitted preferred state; otherwise strongest supported state; parent wait contribution and priority context stay authoritative
   +Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged
   +running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members
   +file_descriptor_paths(process, fd, open/close lifetime): path source index

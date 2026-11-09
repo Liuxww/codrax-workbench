@@ -1469,12 +1469,19 @@ PreviewCauseBinding preview_cause_binding(const Value& identity,I tid,const Valu
     return {identity.json(),tid,value_text(member(cause,"mechanism")),member(cause,"signature_key").json(),
         value_int(member(member(cause,"sleep_detail"),"blocker_thread_id"),-1)};
 }
+void bind_preview_root(Value& edge,const std::string& id) {
+    if(id.empty())return;
+    auto& ids=edge["root_decision_ids"];if(ids.null())ids=Array{};
+    if(std::none_of(ids.items().begin(),ids.items().end(),[&](const Value& saved){return value_text(saved)==id;}))ids.push(id);
+}
 Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView& control,
         const std::set<PreviewCauseBinding>* component_bindings=nullptr) {
     Array selected;std::set<std::tuple<I,I,I,I>> seen_edges;
+    std::map<std::tuple<I,I,I,I>,std::size_t> selected_edges;
     bool truncated=false;std::set<std::tuple<const Value*,I,I>> missing_paths;
-    struct Selection {const Value *conclusion,*investigation;I tid;I blocker=-1,start=-1,end=-1;};
+    struct Selection {const Value *conclusion,*investigation;I tid;I blocker=-1,start=-1,end=-1;std::string root_id;};
     std::vector<Selection> work;
+
     const auto publish=[&](const Value& owner,I fallback,bool component=false) {
         const I tid=value_int(member(owner,"thread_id"),fallback);
         const auto& direct_record=member(owner,"sleep_investigation");
@@ -1485,10 +1492,10 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
         };
         const auto& primary=member(owner,"primary_conclusion");
         if(!primary.null()&&value_int(member(primary,"thread_id"),tid)==tid&&admitted(primary))
-            work.push_back({&primary,&record,tid});
+            work.push_back({&primary,&record,tid,-1,-1,-1,value_text(member(primary,"id"))});
         for(const auto& row:value_array(member(owner,"hypotheses")))
             if(value_int(member(row,"thread_id"),tid)==tid&&value_text(member(row,"status"))=="supported"&&
-                    !value_bool(member(row,"excluded_by_constraint"))&&admitted(row))work.push_back({&row,&record,tid});
+                    !value_bool(member(row,"excluded_by_constraint"))&&admitted(row))work.push_back({&row,&record,tid,-1,-1,-1,value_text(member(row,"id"))});
         // Startup's saved supplementary chain is already published evidence.
         // Reuse the same original wake-path selector as frame conclusions;
         // do not expand the preview to every investigated candidate blocker.
@@ -1502,7 +1509,7 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
                         const I start=value_int(member(chain,"wait_start_ns"),-1),end=value_int(member(chain,"wait_end_ns"),-1);
                         if(blocker>0&&blocker!=tid&&start>=0&&end>start&&
                                 value_text(member(chain,"relation"))=="scoped_wakeup_dependency_contribution")
-                            work.push_back({&root,&record,tid,blocker,start,end});
+                            work.push_back({&root,&record,tid,blocker,start,end,value_text(member(root,"id"))});
                     }
     };
     publish(finding,root_tid);
@@ -1511,10 +1518,10 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
     for(const auto* field:{"frame_components","aosp_frame_context_components"})
         for(const auto& component:value_array(member(finding,field)))
             publish(member(component,"finding"),value_int(member(component,"thread_id"),root_tid),true);
-    std::set<std::tuple<const Value*,const Value*,I,I,I,I>> visited;
+    std::set<std::tuple<const Value*,const Value*,I,I,I,I,std::string>> visited;
     for(std::size_t cursor=0;cursor<work.size();++cursor) {
         check_cancel(control);const auto item=work[cursor];
-        if(!visited.emplace(item.conclusion,item.investigation,item.tid,item.blocker,item.start,item.end).second)continue;
+        if(!visited.emplace(item.conclusion,item.investigation,item.tid,item.blocker,item.start,item.end,item.root_id).second)continue;
         const auto mechanism=value_text(member(*item.conclusion,"mechanism"));
         if(item.blocker<0&&mechanism!="sleep_dependency"&&mechanism!="synchronous_wait")continue;
         const auto& detail=member(*item.conclusion,"sleep_detail");
@@ -1574,14 +1581,19 @@ Value conclusion_preview_graph(const Value& finding,I root_tid,const ControlView
                 const auto& edge=edges[index];const auto& lines=value_array(member(edge,"source_lines"));
                 const auto key=std::make_tuple(value_int(member(edge,"wakee_tid"),-1),value_int(member(edge,"waker_tid"),-1),
                     value_int(lines[0],-1),value_int(lines[1],-1));
-                if(!seen_edges.insert(key).second)continue;
-                if(selected.size()>=64){truncated=true;continue;}selected.push_back(edge);
+                if(!seen_edges.insert(key).second) {
+                    const auto saved=selected_edges.find(key);
+                    if(saved!=selected_edges.end())bind_preview_root(selected[saved->second],item.root_id);
+                    continue;
+                }
+                if(selected.size()>=64){truncated=true;continue;}
+                auto saved=edge;bind_preview_root(saved,item.root_id);selected_edges.emplace(key,selected.size());selected.push_back(std::move(saved));
             }
         }
         if(!found_path)missing_paths.emplace(item.investigation,item.tid,blocker);
         const auto& child=member(*contribution,"result");
         const auto& next=member(detail,"root_cause");
-        if(!next.null())work.push_back({&next,&member(child,"sleep_investigation"),blocker});
+        if(!next.null())work.push_back({&next,&member(child,"sleep_investigation"),blocker,-1,-1,-1,item.root_id});
     }
     const I excluded=I(seen_edges.size()-selected.size());
     return Object{{"edges",std::move(selected)},{"truncated",truncated},{"excluded_relation_count",excluded},{"unavailable_path_count",I(missing_paths.size())},
@@ -1600,16 +1612,19 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     bool truncated=false,coverage_complete=true;std::set<I> visible,base_threads;
     std::set<std::string> seen_relations;
     for(const auto& part:participants){visible.insert(part.first.tid);base_threads.insert(part.first.tid);}
-    const auto append_wake=[&](I tid,const facts::Wake& wake) {
-        if(wake.stamp<scope.start_ns||wake.stamp>=scope.end_ns)return;
+    const auto append_wake=[&](I tid,const facts::Wake& wake)->Value* {
+        if(wake.stamp<scope.start_ns||wake.stamp>=scope.end_ns)return nullptr;
         const auto id="sched_wakeup:"+std::to_string(wake.waker)+":"+std::to_string(tid)+":"+
             std::to_string(wake.stamp)+":"+std::to_string(wake.line);
-        if(!seen_relations.insert(id).second)return;
-        ++relation_count;if(relations.size()>=64)return;
+        if(!seen_relations.insert(id).second) {
+            for(auto& saved:relations)if(value_text(member(saved,"id"))==id)return &saved;
+            return nullptr;
+        }
+        ++relation_count;if(relations.size()>=64)return nullptr;
         const std::size_t needed=std::size_t(!visible.count(tid))+
             std::size_t(wake.waker!=tid&&!visible.count(wake.waker));
         if(visible.size()>visible_thread_limit||needed>visible_thread_limit-visible.size()) {
-            truncated=true;++unavailable_relations;return;
+            truncated=true;++unavailable_relations;return nullptr;
         }
         visible.insert(tid);visible.insert(wake.waker);
         relations.emplace_back(Object{{"id",id},{"evidence_id",id},{"kind","wakeup"},
@@ -1618,6 +1633,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             {"wait_state",wake.state==3?"sleep":wake.state==4?"d":wake.state==5?"io":"unknown"},
             {"source_lines",Array{Value(wake.wait_line),Value(wake.line)}},
             {"source_anchor_status","unavailable"},{"target_anchor_status","unavailable"}});
+        return &relations.back();
     };
     // These are already-proven scoped edges, not a new wake-chain search.
     // Graph ends may be clipped: resolve the actual recorded wake before
@@ -1648,7 +1664,11 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         for(;it!=wakes.end()&&it->stamp<scope.end_ns;++it) {
             if(it->waker==waker&&it->line==value_int(lines[1],-1)&&
                     it->wait_line==value_int(lines[0],-1)) {
-                append_wake(tid,*it);matched=true;break;
+                if(auto* saved=append_wake(tid,*it))for(const auto& id:value_array(member(edge,"root_decision_ids"))) {
+                    auto& ids=(*saved)["root_decision_ids"];if(ids.null())ids=Array{};
+                    if(std::none_of(ids.items().begin(),ids.items().end(),[&](const Value& old){return value_text(old)==value_text(id);}))ids.push(id);
+                }
+                matched=true;break;
             }
         }
         if(!matched)++unavailable_relations;
@@ -2699,7 +2719,9 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
     Array causal_ids;for(const I tid:causal)if(tid>0)causal_ids.emplace_back(tid);selection["causal_thread_ids"]=std::move(causal_ids);
     for(const auto& edge:value_array(member(extra,"relations"))) {
         auto& relations=preview["relations"].items();
-        if(std::none_of(relations.begin(),relations.end(),[&](const Value& row){return value_text(member(row,"id"))==value_text(member(edge,"id"));}))relations.push_back(edge);
+        auto saved=std::find_if(relations.begin(),relations.end(),[&](const Value& row){return value_text(member(row,"id"))==value_text(member(edge,"id"));});
+        if(saved==relations.end())relations.push_back(edge);
+        else for(const auto& id:value_array(member(edge,"root_decision_ids")))bind_preview_root(*saved,value_text(id));
         auto& ids=selection["relation_ids"].items();
         if(std::none_of(ids.begin(),ids.end(),[&](const Value& id){return value_text(id)==value_text(member(edge,"id"));}))ids.push_back(member(edge,"id"));
     }
@@ -2797,7 +2819,11 @@ void refresh_published_previews(const SourceSet& sources,Value& findings,const C
         std::set<std::string> relations;
         for(const auto& edge:value_array(member(preview,"relations")))relations.insert(value_text(member(edge,"id")));
         for(const auto& original:value_array(member(extra,"relations"))) {
-            if(!relations.insert(value_text(member(original,"id"))).second)continue;
+            if(!relations.insert(value_text(member(original,"id"))).second) {
+                for(auto& saved:preview["relations"].items())if(value_text(member(saved,"id"))==value_text(member(original,"id")))
+                    for(const auto& id:value_array(member(original,"root_decision_ids")))bind_preview_root(saved,value_text(id));
+                continue;
+            }
             auto edge=original;
             for(const auto* side:{"source","target"}) {
                 const std::string id_key=std::string(side)+"_event_id",status_key=std::string(side)+"_anchor_status";

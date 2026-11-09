@@ -44,6 +44,31 @@ def raw_context(refkind='thread_function_index'):
                 closed=True,clipped=False,open_end=False)])],relations=[])
 
 
+@pytest.mark.parametrize('selected,expected',[(False,False),(True,True)])
+def test_native_relation_ownership_follows_final_ids_without_pruning_threads(selected,expected):
+    raw=raw_context();raw['tracks'].append(dict(raw['tracks'][0],thread_id=20,thread_key='20'))
+    raw['relations']=[dict(id='wake',kind='wakeup',source_id='A',source_thread='20',target_thread='10',
+        source_ns=110_000_000,target_ns=110_000_000,root_decision_ids=['sleep-a','sleep-b'])]
+    raw['preview_selection']=dict(schema='native-preview-selection/1',source_id='A',authoritative=True,
+        fixed_thread_ids=[10,20],causal_thread_ids=[],relation_ids=['wake'])
+    chart=preview_window(raw);before=deepcopy(chart)
+    cause=dict(root_cause='saved native conclusion',native_decision_id='sleep-b' if selected else 'work')
+    marked=mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[cause])
+    assert bool(marked['relations'])==expected
+    assert marked['tracks']==before['tracks'] and chart==before
+
+
+def test_native_relation_can_be_owned_by_explicit_same_source_final_reference():
+    raw=raw_context();raw['relations']=[dict(id='wake',kind='wakeup',source_id='A',source_thread='10',
+        target_thread='10',source_ns=110_000_000,target_ns=110_000_000,root_decision_ids=['child'])]
+    chart=preview_window(raw)
+    ref=dict(id='wake',kind='wakeup',source_id='A',source_thread='10',target_thread='10')
+    cause=dict(root_cause='lock',trace_relation_refs=[ref])
+    assert mark_raw_preview(chart,dict(source_id='A'),{},[cause])['relations']
+    cause['trace_relation_refs']=[dict(ref,source_id='B')]
+    assert not mark_raw_preview(chart,dict(source_id='A'),{},[cause])['relations']
+
+
 def row(raw=None):
     value=dict(window=dict(row=2,start_ms=100,end_ms=120,application_name='app',source_id='A'),
         status='analyzed',conclusion='unchanged native conclusion',details=[],

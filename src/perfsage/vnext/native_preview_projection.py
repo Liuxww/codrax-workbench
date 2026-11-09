@@ -242,7 +242,54 @@ def raw_preview_index(chart):
 
 def mark_raw_preview(chart,finding,hypothesis,causes,primary_rank=1):
     view=deepcopy(chart)
-    return enforce_preview_selection(_mark_raw_view(view,finding,hypothesis,causes,primary_rank))
+    view=_mark_raw_view(view,finding,hypothesis,causes,primary_rank)
+    return enforce_preview_selection(_final_relation_selection(view,causes))
+
+
+def _final_relation_selection(view,causes):
+    """Consume native edge ownership after the final conclusion list is folded.
+
+    Native membership remains the upper bound. Thread/function facts stay intact;
+    no wake search, root decision or title/name matching happens here.
+    """
+    covered=[edge for edge in view.get('relations') or [] if 'root_decision_ids' in edge]
+    if not covered:return view  # Saved previews without ownership retain their contract.
+    for edge in covered:
+        ids=edge['root_decision_ids']
+        if not isinstance(ids,list) or not ids or any(not isinstance(v,str) or not v for v in ids):
+            raise ValueError('invalid native relation root identities')
+    source=view.get('source_id');decision_ids=set();references=[];pending=list(causes);seen=set()
+    while pending:
+        row=pending.pop()
+        if not isinstance(row,dict) or id(row) in seen:continue
+        seen.add(id(row))
+        if row.get('source_id') not in (None,'',source):continue
+        for key in ('native_decision_id','id'):
+            if isinstance(row.get(key),str) and row[key]:decision_ids.add(row[key])
+        references.extend(row.get('trace_relation_refs') or [])
+        native=row.get('state_hypothesis')
+        if isinstance(native,dict):pending.append(native)
+        child=(row.get('sleep_detail') or {}).get('root_cause')
+        if isinstance(child,dict):pending.append(child)
+        for chain in row.get('blocking_chain') or []:
+            pending.append(chain.get('root_cause'))
+            saved=chain.get('result') or {}
+            pending.extend(root for root in [saved.get('primary_conclusion')]+list(saved.get('hypotheses') or [])
+                           if isinstance(root,dict) and root.get('status')=='supported')
+    explicit,_=_recorded_relation_matches(view,references)
+    referenced={str(edge['id']) for edge in explicit}
+    retained=[edge for edge in view.get('relations') or [] if 'root_decision_ids' not in edge or
+              decision_ids.intersection(edge['root_decision_ids']) or str(edge['id']) in referenced]
+    ids={str(edge['id']) for edge in retained}
+    view['relations']=retained
+    for field in ('evidence_relations','selection_relations'):
+        if field in view:view[field]=[key for key in view[field] if str(key) in ids]
+    if 'evidence_relation_marks' in view:
+        view['evidence_relation_marks']=[mark for mark in view['evidence_relation_marks'] if str(mark.get('id')) in ids]
+    selection=native_preview_selection(view)
+    if selection is not None:
+        view['preview_selection']=dict(selection,relation_ids=[key for key in selection['relation_ids'] if str(key) in ids])
+    return view
 
 
 def _saved_cause_calls(source,finding,cause,by_index):

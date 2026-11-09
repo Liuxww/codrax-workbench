@@ -537,6 +537,7 @@
         "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
         "frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs",
+        "wake relation root_decision_ids: union native owner identities across shared and nested paths; saved final conclusion identities or exact same-source relation refs project arrows after report folding; retain tracks and old unowned previews",
         "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
         "harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation",
@@ -1244,7 +1245,7 @@
       "members": [
         "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
-        "saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
+        "saved supply display: supply_preview_projection -> saved-supply-band/1; final cause IDs and exposed Sleep/lock detail own supply/cap/ramp witnesses, never unreferenced blocker candidates; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
         "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
         "render(view): ArtifactRef",
         "overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged",
