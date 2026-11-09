@@ -78,4 +78,3 @@ def test_measured_running_survives_small_functions_and_missing_scheduler_parts(t
     if mode=='gap':assert root['unknown_ns']>0
     card=next(f['frame_card'] for f in prepare(result,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==42)
     assert any('线程高负载' in c['root_cause'] for c in card['target']['analysis_results'])
-
