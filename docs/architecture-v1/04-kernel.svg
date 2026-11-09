@@ -29,47 +29,47 @@
 <!-- LocalKernelClient -->
 <g id="node2" class="node">
 <title>LocalKernelClient</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="5820.3,-1815.6 5820.3,-1815.6 9565.98,-1815.6 9565.98,-1815.6 5820.3,-1815.6"/>
-<polygon fill="none" stroke="#9ca3af" points="5820.3,-933 5820.3,-1857.6 9565.98,-1857.6 9565.98,-933 5820.3,-933"/>
-<polygon fill="#f3f4f6" stroke="none" points="5821.3,-1815.6 5821.3,-1856.6 9564.98,-1856.6 9564.98,-1815.6 5821.3,-1815.6"/>
-<text xml:space="preserve" text-anchor="start" x="7664.55" y="-1839.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;adapter&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="7637.54" y="-1826" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">LocalKernelClient</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1795.6" font-family="Consolas" font-size="12.00">+open(facts, context): SessionHandle</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1765.2" font-family="Consolas" font-size="12.00">+analyze_batch(session, batch, cancel): ResultBatchRef</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1734.8" font-family="Consolas" font-size="12.00">+close(session): void</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1704.4" font-family="Consolas" font-size="12.00">+execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1674" font-family="Consolas" font-size="12.00">+execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1643.6" font-family="Consolas" font-size="12.00">+Trace&#45;only defer_frame_explanations: final native reduction owns supplements; preserve local roots/dependencies/budgets; tools and direct callers remain complete</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1613.2" font-family="Consolas" font-size="12.00">+reduce_unit_receipts(ordered_refs, frozen_input, cancel, optional_progress): NativeUnitOutcome [serialized observational callback; fixed counters; no business output changes]</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1582.8" font-family="Consolas" font-size="12.00">+ordered durable receipts; replay committed callback without recomputation</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1552.4" font-family="Consolas" font-size="12.00">+freeze explicit historical revisions once; resume uses the same snapshot</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1522" font-family="Consolas" font-size="12.00">+ToolSession: ordered durable admission journal and cancellable transport; replay successful replies</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1491.6" font-family="Consolas" font-size="12.00">+prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1461.2" font-family="Consolas" font-size="12.00">+materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1430.8" font-family="Consolas" font-size="12.00">+DirectoryMaps: prepared input overrides legacy IO mode; load once per directory, shared read&#45;only lookup; IO&#45;only has no ToolSession/admission journal</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1400.4" font-family="Consolas" font-size="12.00">+plan_io(cancel): native IO identity/occurrence plan independent of model budget; io_mapping ABI 1; model preanalysis unchanged until common native apply</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1370" font-family="Consolas" font-size="12.00">+tool_transport projects narrow context; C++ apply_updates returns identity&#45;bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1339.6" font-family="Consolas" font-size="12.00">+ABI&#45;1 capability transport_abi=1: transient shared&#45;fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1309.2" font-family="Consolas" font-size="12.00">+tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1278.8" font-family="Consolas" font-size="12.00">+production dispatch has no Python analysis&#45;controller fallback; recorded oracle artifacts are read&#45;only</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1248.4" font-family="Consolas" font-size="12.00">+retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1218" font-family="Consolas" font-size="12.00">+Python owns input acquisition, durable recovery and report presentation only</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1187.6" font-family="Consolas" font-size="12.00">+reduce transient reduction_workspace = task run directory; outside frozen/cache identity</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1157.2" font-family="Consolas" font-size="12.00">+legacy stream ABI 1 retains INT_MAX; separately negotiated stream64 ABI 1 permits signed&#45;int64 cumulative bytes with 64KiB callbacks; Python requires capability, full chunk acceptance and integer receipt count, no silent fallback; same cancellation and ownership contract</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1126.8" font-family="Consolas" font-size="12.00">+native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1096.4" font-family="Consolas" font-size="12.00">+Trace reduction findings: one&#45;pass ijson decoding into invocation&#45;owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1066" font-family="Consolas" font-size="12.00">+Fence reduce stream subtree codec/2: explicit paired request; bounded header; aliases in body stream; restore before public return</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1035.6" font-family="Consolas" font-size="12.00">+High frame intensity: Python freezes codrax.analysis_intensity=high; C++ admits all valid target/baseline jank findings and reserves all without residual/ratio sampling; deterministic first root unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1005.2" font-family="Consolas" font-size="12.00">+Medium frame intensity: C++ supported_root and impact admission select unresolved target/baseline frames; reserve all without sampling; low disables model dispatch; existing first roots remain unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-974.8" font-family="Consolas" font-size="12.00">+Frame agent transport: native SYS/ftrace frame +/&#45;200ms attachment, absolute half&#45;open clock, export failure stops; perfsage&#45;preanalysis/2 keeps the complete selected finding including frame_analysis and participant evidence, no handoff clipping; C++ owned materialize exports admitted full findings only, Python validates schema/identity; request.json and prompt share input_guide for units, scopes, coverage, delegated Sleep and cumulative CPU work; whole request over 12KiB uses CLI &#45;&#45;log/log_query without dropping facts; preserve typed roots and public answer</text>
-<text xml:space="preserve" text-anchor="start" x="5829.3" y="-944.4" font-family="Consolas" font-size="12.00">+Frame agent apply: identity&#45;bound ordinary codrax_agent conclusions; proven &#45;&gt; supported, unproven &#45;&gt; insufficient; all insufficient &#45;&gt; unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="5820.3,-1838.6 5820.3,-1838.6 9565.98,-1838.6 9565.98,-1838.6 5820.3,-1838.6"/>
+<polygon fill="none" stroke="#9ca3af" points="5820.3,-956 5820.3,-1880.6 9565.98,-1880.6 9565.98,-956 5820.3,-956"/>
+<polygon fill="#f3f4f6" stroke="none" points="5821.3,-1838.6 5821.3,-1879.6 9564.98,-1879.6 9564.98,-1838.6 5821.3,-1838.6"/>
+<text xml:space="preserve" text-anchor="start" x="7664.55" y="-1862.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;adapter&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="7637.54" y="-1849" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">LocalKernelClient</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1818.6" font-family="Consolas" font-size="12.00">+open(facts, context): SessionHandle</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1788.2" font-family="Consolas" font-size="12.00">+analyze_batch(session, batch, cancel): ResultBatchRef</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1757.8" font-family="Consolas" font-size="12.00">+close(session): void</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1727.4" font-family="Consolas" font-size="12.00">+execute(unit_request, cancellation): ConclusionBatchRef [single native computation; migration in progress]</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1697" font-family="Consolas" font-size="12.00">+execute_unit(frozen_request, cancel): NativeUnitOutcome [production wiring implemented; integrated acceptance pending]</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1666.6" font-family="Consolas" font-size="12.00">+Trace&#45;only defer_frame_explanations: final native reduction owns supplements; preserve local roots/dependencies/budgets; tools and direct callers remain complete</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1636.2" font-family="Consolas" font-size="12.00">+reduce_unit_receipts(ordered_refs, frozen_input, cancel, optional_progress): NativeUnitOutcome [serialized observational callback; fixed counters; no business output changes]</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1605.8" font-family="Consolas" font-size="12.00">+ordered durable receipts; replay committed callback without recomputation</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1575.4" font-family="Consolas" font-size="12.00">+freeze explicit historical revisions once; resume uses the same snapshot</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1545" font-family="Consolas" font-size="12.00">+ToolSession: ordered durable admission journal and cancellable transport; replay successful replies</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1514.6" font-family="Consolas" font-size="12.00">+prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1484.2" font-family="Consolas" font-size="12.00">+materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1453.8" font-family="Consolas" font-size="12.00">+DirectoryMaps: prepared input overrides legacy IO mode; load once per directory, shared read&#45;only lookup; IO&#45;only has no ToolSession/admission journal</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1423.4" font-family="Consolas" font-size="12.00">+plan_io(cancel): native IO identity/occurrence plan independent of model budget; io_mapping ABI 1; model preanalysis unchanged until common native apply</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1393" font-family="Consolas" font-size="12.00">+tool_transport projects narrow context; C++ apply_updates returns identity&#45;bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1362.6" font-family="Consolas" font-size="12.00">+ABI&#45;1 capability transport_abi=1: transient shared&#45;fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1332.2" font-family="Consolas" font-size="12.00">+tools(plan/apply, outcome, cancel): NativeUnitOutcome [metadata only; no source reparse]</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1301.8" font-family="Consolas" font-size="12.00">+production dispatch has no Python analysis&#45;controller fallback; recorded oracle artifacts are read&#45;only</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1271.4" font-family="Consolas" font-size="12.00">+retired Python parse/query/root/validation/continuation stages; window compatibility delegates complete native units</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1241" font-family="Consolas" font-size="12.00">+Python owns input acquisition, durable recovery and report presentation only</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1210.6" font-family="Consolas" font-size="12.00">+reduce transient reduction_workspace = task run directory; outside frozen/cache identity</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1180.2" font-family="Consolas" font-size="12.00">+legacy stream ABI 1 retains INT_MAX; separately negotiated stream64 ABI 1 permits signed&#45;int64 cumulative bytes with 64KiB callbacks; Python requires capability, full chunk acceptance and integer receipt count, no silent fallback; same cancellation and ownership contract</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1149.8" font-family="Consolas" font-size="12.00">+native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1119.4" font-family="Consolas" font-size="12.00">+Trace reduction findings: one&#45;pass ijson decoding into invocation&#45;owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1089" font-family="Consolas" font-size="12.00">+Fence reduce stream subtree codec/2: explicit paired request; bounded header; aliases in body stream; restore before public return</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1058.6" font-family="Consolas" font-size="12.00">+High frame intensity: Python freezes codrax.analysis_intensity=high; C++ admits all valid target/baseline jank findings and reserves all without residual/ratio sampling; deterministic first root unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-1028.2" font-family="Consolas" font-size="12.00">+Medium frame intensity: C++ supported_root and impact admission select unresolved target/baseline frames; reserve all without sampling; low disables model dispatch; existing first roots remain unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-997.8" font-family="Consolas" font-size="12.00">+Frame agent transport: native SYS/ftrace frame +/&#45;200ms attachment, absolute half&#45;open clock, export failure stops; perfsage&#45;preanalysis/2 keeps the complete selected finding including frame_analysis and participant evidence, no handoff clipping; C++ owned materialize exports admitted full findings only, Python validates schema/identity; request.json and prompt share input_guide for units, scopes, coverage, delegated Sleep and cumulative CPU work; whole request over 12KiB uses CLI &#45;&#45;log/log_query without dropping facts; preserve typed roots and public answer</text>
+<text xml:space="preserve" text-anchor="start" x="5829.3" y="-967.4" font-family="Consolas" font-size="12.00">+Frame agent apply: identity&#45;bound ordinary codrax_agent conclusions; proven &#45;&gt; supported, unproven &#45;&gt; insufficient; all insufficient &#45;&gt; unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates</text>
 </g>
 <!-- LocalKernelClient&#45;&gt;KernelClientPort -->
 <g id="edge3" class="edge">
 <title>LocalKernelClient&#45;&gt;KernelClientPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8092.75,-1857.43C8734.5,-2601.46 9925.54,-3982.3 9925.54,-3982.3 9925.54,-3982.3 10277.56,-4025.98 10612.58,-4067.55"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8096.29,-1880.39C8738.87,-2618.76 9925.54,-3982.3 9925.54,-3982.3 9925.54,-3982.3 10277.56,-4025.98 10612.58,-4067.55"/>
 <polygon fill="none" stroke="#6b7280" points="10612.2,-4070.33 10620.49,-4068.53 10612.89,-4064.77 10612.2,-4070.33"/>
-<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-3938.58" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
+<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-3939" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">implements</text>
 </g>
 <!-- KernelSession -->
 <g id="node3" class="node">
@@ -121,35 +121,36 @@
 <!-- LocalKernelClient&#45;&gt;KernelSession -->
 <g id="edge4" class="edge">
 <title>LocalKernelClient&#45;&gt;KernelSession</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8517.45,-1857.49C8998.98,-2127.82 9612.36,-2472.16 10131.71,-2763.72"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="10130.07,-2766 10138.42,-2767.48 10132.81,-2761.12 10130.07,-2766"/>
-<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-2619.22" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C ABI / borrowed buffers</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M8527.17,-1880.49C9003.29,-2144.66 9605.9,-2479.02 10119.04,-2763.72"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="10117.66,-2766.16 10126.02,-2767.59 10120.38,-2761.27 10117.66,-2766.16"/>
+<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-2627.98" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">C ABI / borrowed buffers</text>
 </g>
 <!-- SupplementaryDecision -->
 <g id="node19" class="node">
 <title>SupplementaryDecision</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="10542.42,-1407.8 10542.42,-1407.8 11873.35,-1407.8 11873.35,-1407.8 10542.42,-1407.8"/>
-<polygon fill="none" stroke="#9ca3af" points="10542.42,-1102.8 10542.42,-1449.8 11873.35,-1449.8 11873.35,-1102.8 10542.42,-1102.8"/>
-<polygon fill="#f3f4f6" stroke="none" points="10543.42,-1407.8 10543.42,-1448.8 11872.35,-1448.8 11872.35,-1407.8 10543.42,-1407.8"/>
-<text xml:space="preserve" text-anchor="start" x="11185.6" y="-1431.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="11136.72" y="-1418.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">SupplementaryDecision</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1387.8" font-family="Consolas" font-size="12.00">+sparse_running_clue(exclusive loads, observed Running, threshold, marker): non&#45;causal lead</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1357.4" font-family="Consolas" font-size="12.00">+running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1327" font-family="Consolas" font-size="12.00">+select_running_witness(scope, result, impact_minimum, exclusions): shared native winner for kernel dependency propagation and verdict projection; preserve legacy tie order and wait contribution caps</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1296.6" font-family="Consolas" font-size="12.00">+select_dependency_state(numeric verdicts, preferred, floor): retain admitted preferred state; otherwise strongest supported state; parent wait contribution and priority context stay authoritative</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1266.2" font-family="Consolas" font-size="12.00">+Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1235.8" font-family="Consolas" font-size="12.00">+running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1205.4" font-family="Consolas" font-size="12.00">+file_descriptor_paths(process, fd, open/close lifetime): path source index</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1175" font-family="Consolas" font-size="12.00">+running_fallback_states(state amounts, duration): core states, maximum three</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1144.6" font-family="Consolas" font-size="12.00">+select_sparse_blocker_work(rows, scheduler facts): promote / point index</text>
-<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1114.2" font-family="Consolas" font-size="12.00">+blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work&#45;call coverage and Unknown scheduler portions cannot veto; no main&#45;frame rule change</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="10542.42,-1438 10542.42,-1438 11873.35,-1438 11873.35,-1438 10542.42,-1438"/>
+<polygon fill="none" stroke="#9ca3af" points="10542.42,-1102.6 10542.42,-1480 11873.35,-1480 11873.35,-1102.6 10542.42,-1102.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="10543.42,-1438 10543.42,-1479 11872.35,-1479 11872.35,-1438 10543.42,-1438"/>
+<text xml:space="preserve" text-anchor="start" x="11185.6" y="-1462.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="11136.72" y="-1448.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">SupplementaryDecision</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1418" font-family="Consolas" font-size="12.00">+sparse_running_clue(exclusive loads, observed Running, threshold, marker): non&#45;causal lead</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1387.6" font-family="Consolas" font-size="12.00">+running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1357.2" font-family="Consolas" font-size="12.00">+select_running_witness(scope, result, impact_minimum, exclusions): shared native winner for kernel dependency propagation and verdict projection; preserve legacy tie order and wait contribution caps</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1326.8" font-family="Consolas" font-size="12.00">+select_dependency_state(numeric verdicts, preferred, floor): retain admitted preferred state; otherwise strongest supported state; parent wait contribution and priority context stay authoritative</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1296.4" font-family="Consolas" font-size="12.00">+Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1266" font-family="Consolas" font-size="12.00">+running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1235.6" font-family="Consolas" font-size="12.00">+file_descriptor_paths(process, fd, open/close lifetime): path source index</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1205.2" font-family="Consolas" font-size="12.00">+running_fallback_states(state amounts, duration): core states, maximum three</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1174.8" font-family="Consolas" font-size="12.00">+select_sparse_blocker_work(rows, scheduler facts): promote / point index</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1144.4" font-family="Consolas" font-size="12.00">+blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work&#45;call coverage and Unknown scheduler portions cannot veto; no main&#45;frame rule change</text>
+<text xml:space="preserve" text-anchor="start" x="10551.42" y="-1114" font-family="Consolas" font-size="12.00">+whole&#45;frame matched main/RT: direct admitted function work supersedes its internal Sleep wrapper; retain candidate audit; external dependencies unchanged</text>
 </g>
 <!-- LocalKernelClient&#45;&gt;SupplementaryDecision -->
 <g id="edge27" class="edge">
 <title>LocalKernelClient&#45;&gt;SupplementaryDecision</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M9565.89,-1331.89C9912.63,-1320.15 10253.34,-1308.6 10533.66,-1299.11"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="10533.36,-1301.92 10541.26,-1298.85 10533.17,-1296.32 10533.36,-1301.92"/>
-<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-1333.75" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">numeric supplementary selection</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M9565.89,-1350.63C9912.63,-1338.09 10253.34,-1325.77 10533.66,-1315.64"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="10533.37,-1318.45 10541.26,-1315.37 10533.17,-1312.86 10533.37,-1318.45"/>
+<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-1352.39" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">numeric supplementary selection</text>
 </g>
 <!-- NativeUnitRequest -->
 <g id="node23" class="node">
@@ -174,9 +175,9 @@
 <!-- LocalKernelClient&#45;&gt;NativeUnitRequest -->
 <g id="edge36" class="edge">
 <title>LocalKernelClient&#45;&gt;NativeUnitRequest</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M9565.79,-1454.85C9781.13,-1461.71 9925.54,-1466.3 9925.54,-1466.3 9925.54,-1466.3 12490.23,-1466.3 12490.23,-1466.3 12490.23,-1466.3 12861.69,-1377.3 12861.69,-1377.3 12861.69,-1377.3 13104.62,-1321.88 13337.87,-1268.68"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M9565.79,-1483.72C9781.13,-1491.25 9925.54,-1496.3 9925.54,-1496.3 9925.54,-1496.3 12490.23,-1496.3 12490.23,-1496.3 12490.23,-1496.3 12861.69,-1377.3 12861.69,-1377.3 12861.69,-1377.3 13104.62,-1321.88 13337.87,-1268.68"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="13338.21,-1271.47 13345.39,-1266.96 13336.97,-1266.01 13338.21,-1271.47"/>
-<text xml:space="preserve" text-anchor="middle" x="11207.88" y="-1469.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">freeze descriptors; one native unit call</text>
+<text xml:space="preserve" text-anchor="middle" x="11207.88" y="-1499.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">freeze descriptors; one native unit call</text>
 </g>
 <!-- ReductionInputStore -->
 <g id="node50" class="node">
@@ -198,9 +199,9 @@
 <!-- LocalKernelClient&#45;&gt;ReductionInputStore -->
 <g id="edge78" class="edge">
 <title>LocalKernelClient&#45;&gt;ReductionInputStore</title>
-<path fill="none" stroke="#6b7280" d="M8044.24,-1866C8594.31,-2605.55 9598.98,-3956.3 9598.98,-3956.3 9598.98,-3956.3 9925.54,-4300.3 9925.54,-4300.3 9925.54,-4300.3 10361.06,-4418.58 10724.29,-4517.23"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="8044.26,-1866.02 8038.83,-1864.08 8038.53,-1858.32 8043.96,-1860.26 8044.26,-1866.02"/>
-<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-4267.82" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">call&#45;scoped verified byte snapshots; no all&#45;input tree</text>
+<path fill="none" stroke="#6b7280" d="M8047.01,-1888.64C8597.67,-2622.63 9598.98,-3957.3 9598.98,-3957.3 9598.98,-3957.3 9925.54,-4300.3 9925.54,-4300.3 9925.54,-4300.3 10361.06,-4418.58 10724.29,-4517.23"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="8047.05,-1888.7 8041.61,-1886.78 8041.29,-1881.02 8046.73,-1882.94 8047.05,-1888.7"/>
+<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-4267.93" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">call&#45;scoped verified byte snapshots; no all&#45;input tree</text>
 </g>
 <!-- ReductionRowMap -->
 <g id="node52" class="node">
@@ -221,9 +222,9 @@
 <!-- LocalKernelClient&#45;&gt;ReductionRowMap -->
 <g id="edge81" class="edge">
 <title>LocalKernelClient&#45;&gt;ReductionRowMap</title>
-<path fill="none" stroke="#6b7280" d="M9576.14,-1124.39C9785.74,-1094.22 9925.54,-1074.1 9925.54,-1074.1 9925.54,-1074.1 12490.23,-1009.3 12490.23,-1009.3 12490.23,-1009.3 12890.37,-950.7 13241.47,-899.29"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="9576.18,-1124.39 9571.88,-1128.24 9566.68,-1125.76 9570.97,-1121.9 9576.18,-1124.39"/>
-<text xml:space="preserve" text-anchor="middle" x="11207.88" y="-1077.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">global row payload spill; stable sorted key index</text>
+<path fill="none" stroke="#6b7280" d="M9576.14,-1127.15C9785.74,-1094.73 9925.54,-1073.1 9925.54,-1073.1 9925.54,-1073.1 12490.23,-1009.3 12490.23,-1009.3 12490.23,-1009.3 12890.37,-950.7 13241.47,-899.29"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="9576.16,-1127.15 9571.91,-1131.04 9566.68,-1128.62 9570.93,-1124.72 9576.16,-1127.15"/>
+<text xml:space="preserve" text-anchor="middle" x="11207.88" y="-1076.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">global row payload spill; stable sorted key index</text>
 </g>
 <!-- ReductionFindings -->
 <g id="node56" class="node">
@@ -246,8 +247,8 @@
 <!-- LocalKernelClient&#45;&gt;ReductionFindings -->
 <g id="edge82" class="edge">
 <title>LocalKernelClient&#45;&gt;ReductionFindings</title>
-<path fill="none" stroke="#6b7280" d="M9576.09,-1023.62C9591.01,-1020.67 9598.98,-1019.1 9598.98,-1019.1 9598.98,-1019.1 10313.52,-937.42 10789.93,-882.96"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="9576.22,-1023.59 9572.13,-1027.66 9566.8,-1025.46 9570.89,-1021.39 9576.22,-1023.59"/>
+<path fill="none" stroke="#6b7280" d="M9576.09,-1023.9C9591.01,-1020.77 9598.98,-1019.1 9598.98,-1019.1 9598.98,-1019.1 10313.52,-937.42 10789.93,-882.96"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="9576.2,-1023.87 9572.15,-1027.99 9566.8,-1025.84 9570.84,-1021.73 9576.2,-1023.87"/>
 <text xml:space="preserve" text-anchor="middle" x="9745.76" y="-1022.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">owns complete rows through final 64KiB output stream</text>
 </g>
 <!-- NativeOwnedOutcome -->
@@ -267,9 +268,9 @@
 <!-- LocalKernelClient&#45;&gt;NativeOwnedOutcome -->
 <g id="edge89" class="edge">
 <title>LocalKernelClient&#45;&gt;NativeOwnedOutcome</title>
-<path fill="none" stroke="#6b7280" d="M8775.77,-928.99C9344.74,-683.69 9925.54,-433.3 9925.54,-433.3 9925.54,-433.3 10489.75,-383.54 10869.39,-350.06"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="8775.77,-928.99 8772.63,-933.82 8766.96,-932.79 8770.1,-927.95 8775.77,-928.99"/>
-<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-576.24" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">tool units retain one complete native result until checkpoint stream</text>
+<path fill="none" stroke="#6b7280" d="M8750.58,-951.96C9327.47,-697.31 9925.54,-433.3 9925.54,-433.3 9925.54,-433.3 10489.75,-383.54 10869.39,-350.06"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="8750.84,-951.84 8747.74,-956.71 8742.06,-955.72 8745.16,-950.85 8750.84,-951.84"/>
+<text xml:space="preserve" text-anchor="middle" x="9745.76" y="-579.57" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">tool units retain one complete native result until checkpoint stream</text>
 </g>
 <!-- FactIndex -->
 <g id="node4" class="node">
@@ -669,9 +670,9 @@
 <!-- KernelSession&#45;&gt;NativeUnitRequest -->
 <g id="edge37" class="edge">
 <title>KernelSession&#45;&gt;NativeUnitRequest</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11739.55,-2768.43C12211.91,-2235.35 12828.69,-1539.3 12828.69,-1539.3 12828.69,-1539.3 12861.69,-1377.3 12861.69,-1377.3 12861.69,-1377.3 13104.62,-1321.88 13337.87,-1268.68"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M11748.54,-2768.28C12219.7,-2245.28 12828.69,-1569.3 12828.69,-1569.3 12828.69,-1569.3 12861.69,-1377.3 12861.69,-1377.3 12861.69,-1377.3 13104.62,-1321.88 13337.87,-1268.68"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="13338.21,-1271.47 13345.39,-1266.96 13336.97,-1266.01 13338.21,-1271.47"/>
-<text xml:space="preserve" text-anchor="middle" x="12675.96" y="-1849.06" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">consume frozen input; no Python analysis callbacks</text>
+<text xml:space="preserve" text-anchor="middle" x="12675.96" y="-1874.03" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">consume frozen input; no Python analysis callbacks</text>
 </g>
 <!-- NativeUnitOutcome -->
 <g id="node24" class="node">

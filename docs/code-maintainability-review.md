@@ -10367,3 +10367,31 @@ worker_states、函数/频率/优先级摘要或递归生命周期。共用Sleep
 部署需重建并加载新原生库、重新生成分析结果，旧结果不自动清除。回退用本次独立
 task.patch反向应用并加载before-library，避免覆盖其他未提交修改；before原生结果
 与source-before均已冻结校验，本次重新生成的报告投影单独保留。
+
+
+### 2026-11-09 同帧工作根因直接输出（第六项）
+
+问题：主线程与匹配RenderThread已统一计量，但内部Sleep依赖仍带同一函数根因，
+后续合并保留包装，使975显示主线程被RT阻塞而不是Texture upload高负载。
+在C++ analyze_frame_work统一准入处检查本帧参与线程和已有达标的同函数直接候选，
+将重复内部等待保留为审计，不发布成独立根因；未匹配本帧或无直接候选的依赖保留。
+Python首因投影消费原生线程归属，C++语义解释保留该归属，并避免已发布的整帧
+RenderThread函数再次生成分类根因。未增加查询、计量、预算、框架或报告样式。
+
+证据：G:/codrax_test/validation/same-frame-direct-cause-975-20261109。最终原生
+构建和538项源码指纹通过，423项回归全部通过，包括文本/SYS、窗口、同帧及其他帧
+依赖对照。4个真实文本Trace定向重跑23帧，975及1064从主线程被RT阻塞改为直接
+Texture upload高负载，分别8.284ms和9.735ms，所有对应影响保持；其余根因名称
+和影响未变。9帧标准报告JS渲染通过，975保留RenderThread切片，内部箭头移除；
+报告JS/CSS未改。before/source-before/before-library及task.patch用于独立回退。
+
+用户后续明确要求更新本地服务并执行full75单版本及baseline24版本对比（卓易通应用、
+丢帧、雷达）。新版本位于outputs/workbench-local/deployments/same-frame-direct-20261109，
+1000项运行文件验证、两个服务解释器预检和实际健康检查通过；DB与环境回退副本位于
+同一validation目录。两项分析已通过正常认证HTTP接口提交，其最终状态另见service-
+single.json及service-comparison.json，不将定向通过代替全量结果。未提交/推送或部署Linux。
+
+2026-11-09 本地服务批量验收完成：full75单版本与full75/baseline24版本对比两任务均
+completed、接入错误0；目标75份/162条记录，基线24份/57条记录。HTML发布、原始
+报告校验和、双方统计及服务健康检查通过，证据见同目录FINAL-RESULT.json/RESULT.md。
+对比操作总结保留一处基线根因覆盖限制（8帧中1帧根因未明确），未补造结论或扩大修复。

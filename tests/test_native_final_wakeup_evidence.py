@@ -43,9 +43,9 @@ def test_final_root_identity_owns_wakeup_without_hiding_render_tracks(tmp_path,f
     if window is not None:request['frame_fact_window_ms']=window
     outcome=native_unit.execute(request)
     raw=next(f for f in outcome['analysis']['findings'] if f['scope'].get('do_frame_vsync_id')==42)
-    raw_edges=raw['frame_trace_window']['relations'];assert raw_edges
-    sleep=next(h for h in raw['hypotheses'] if h['mechanism']=='sleep_dependency' and h['status']=='supported')
-    assert any(sleep['id'] in e.get('root_decision_ids',[]) for e in raw_edges)
+    # Same-frame renderer work is a direct frame root, not a blocking root.
+    assert not any(h['mechanism']=='sleep_dependency' and h['status']=='supported' for h in raw['hypotheses'])
+    assert not raw['frame_trace_window']['relations']
     f=next(f for f in prepare(outcome,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==42)
     card=f['frame_card'];chart=card['trace_evidence']['target'];roots=card['target']['analysis_results']
     assert {t['thread_id'] for t in chart['tracks']}=={100,101}
@@ -54,5 +54,6 @@ def test_final_root_identity_owns_wakeup_without_hiding_render_tracks(tmp_path,f
         assert [c['root_cause'] for c in roots]==['layout高负载']
         assert not chart['relations'] and not chart['preview_selection']['relation_ids']
     else:
-        assert any(c.get('native_decision_id')==sleep['id'] for c in roots)
-        assert chart['relations'] and chart['preview_selection']['relation_ids']
+        assert any(c['thread_id']==101 and c['root_cause_id'] in ('function_load','shader_compile') for c in roots)
+        assert not any('被RenderThread阻塞' in c['root_cause'] for c in roots)
+        assert not chart['relations'] and not chart['preview_selection']['relation_ids']

@@ -8382,3 +8382,17 @@ IPC结论补造贡献。报告模板不变，旧已保存结果不自动清除�
 
 同期删除较早的binder_wait（同步Binder调用阻塞绘帧）和harmony_ipc_wait
 （IPC请求等待阻塞关键帧）规则及其专用函数匹配，避免同类结论从另一入口重现。
+
+
+2026-11-09 同帧内部等待工作根因去重：整帧analyze_frame_work已持有主线程及匹配
+RenderThread的实测候选；当帧内等待指向参与线程，嵌套根因为supported函数高负载，
+且该线程已有同一归一化函数、达到整帧门槛的直接实测根因时，仅发布直接函数根因。
+等待包装保留candidate_audit，impact_admission=internal_frame_dependency，原因
+same_frame_function_already_measured_on_participant，不另发布为主线程被RT阻塞。
+函数原始名称、source_call_refs、Running计量、影响及整帧排序沿用直接候选，不相加。
+未匹配本帧的RT、其他外部线程、没有达标直接函数的依赖及其他机制保持既有规则。
+仅在已有整帧统一决策边界生效，不改输入、查询、预算、启动或配对差值规则与报告样式。
+
+同帧直接RenderThread函数首因的线程归属必须投影原生verdict.thread_id/thread_role/
+root_cause_scope，不能默认替换为主线程。已作为整帧直接函数发布的RenderThread
+高负载，其running_mechanism语义分类保留在原生详情，不再重复发布成另一条根因。

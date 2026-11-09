@@ -153,6 +153,7 @@ class SupplementaryDecision <<C++>> {
   +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
   +blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work-call coverage and Unknown scheduler portions cannot veto; no main-frame rule change
+  +whole-frame matched main/RT: direct admitted function work supersedes its internal Sleep wrapper; retain candidate audit; external dependencies unchanged
 }
 class ResultReader <<adapter>> {
   +read(keys?): independent expanded projection

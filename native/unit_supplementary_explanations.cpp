@@ -1954,12 +1954,16 @@ A scheduler_causes(const V &finding, const V &policy) {
   all.insert(all.end(), branches.begin(), branches.end());
   for (const auto &branch : all) {
     auto mechanism = f(branch, "running_mechanism");
+    // The whole-frame renderer function is already a published work root.
+    // Its semantic classification remains attached to that verdict as detail.
+    if(text(branch,"decision_scope")=="frame"&&text(branch,"thread_role")=="render"&&
+        text(branch,"mechanism")=="function_load")continue;
     if (mechanism.null() ||
         (!f(analysis, "selected_states").null() &&
          !selected.count("running")) ||
         excluded(finding, text(mechanism, "root_cause_id")))
       continue;
-    mechanism["thread_id"] = f(finding, "thread_id");
+    mechanism["thread_id"] = f(branch,"thread_id").null()?f(finding,"thread_id"):f(branch,"thread_id");
     mechanism["supplementary"] = true;
     out.push_back(mechanism);
     break;

@@ -1046,7 +1046,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if local_observation:target['frame_local_observation']=local_observation
         # Presentation only: causal admission and measurement belong to C++.
         if hypothesis.get('id'):target['analysis_results'][0]['native_decision_id']=hypothesis['id']
-        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule'):
+        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule',
+                      'thread_id','thread_role','root_cause_scope'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if frame_analysis:
             target['frame_analysis']=frame_analysis
