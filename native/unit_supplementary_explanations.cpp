@@ -369,7 +369,11 @@ std::vector<Candidate> read_candidate_cache(V value) {
   }
   return output;
 }
-void annotate_work(V& cause,const Candidate& row) {
+void annotate_candidate(V& cause,const Candidate& row) {
+  O detail;
+  if(!row.contribution_intervals.empty())detail["intervals"]=row.contribution_intervals;
+  if(!row.component_observations.empty())detail["component_observations"]=row.component_observations;
+  if(!detail.empty())cause["investigation_detail"]=std::move(detail);
   if(row.direction.empty())return;
   cause["optimization_direction"]=row.direction;cause["verification"]=row.verification;
   cause["impact_kind"]="measured";cause["scheduler_state"]=row.measurement;
@@ -2548,11 +2552,7 @@ A mechanism_causes(const V &finding, const V *baseline,
       out.back()["thread_id"]=f(row.marks.front(),"thread_id");
       out.back()["thread_role"]="render";
     }
-    if (!row.contribution_intervals.empty())
-      out.back()["investigation_detail"] =
-          O{{"intervals", row.contribution_intervals}};
-    if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
-    annotate_work(out.back(),row);
+    annotate_candidate(out.back(),row);
   }
   return out;
 }
@@ -3681,11 +3681,7 @@ A investigated_causes(const V &finding, const V &policy,
                              row.detail},
             {"impact_duration_ms", double(row.impact) / 1e6},
             {"trace_markers", row.marks}});
-      if (!row.contribution_intervals.empty())
-        out.back()["investigation_detail"] =
-            O{{"intervals", row.contribution_intervals}};
-      if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
-      annotate_work(out.back(),row);
+      annotate_candidate(out.back(),row);
     }
   if (depth <
       std::max<I>(

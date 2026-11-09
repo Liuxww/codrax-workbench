@@ -1,5 +1,32 @@
 # 代码可维护性检视与改造边界
 
+## 2026-11-09 鸿蒙布局组件详情的空值访问修复
+
+远端补充日志指向 finalize_frames / project_frame_explanations。实际原生复现发现：
+harmony_dirty_layout 是 Running 候选，contribution_intervals 可以为空，而
+CustomNodeUpdate name:Widget,id:4 等标记会产生 component_observations。
+旧投影仅在有区间时创建 investigation_detail，却继续向其 null 值写入组件信息，
+触发 bad_variant_access（标准库错误正文随工具链不同）。普通候选和依赖线程候选
+有两处相同写法；本次复用既有候选注释组合点统一组装详情对象，再一次写入。
+保留组件名称、原始局部实例ID、线程及调用引用，不补造等待区间，不改变首因、
+计量、门槛、优先级、预算、缓存版本或 ABI。
+
+改前/改后均完整重建 Windows 原生库；83 个生产对象中改后复用82个、重编译1个，
+两份构建指纹仅 unit_supplementary_explanations.cpp 不同。文本/SYS × 直接/延后
+整理四项，以及实际调度/唤醒关系的依赖线程一项，改前均复现同类错误，改后均通过。
+相关原生/窗口/锁/完成帧/报告回归128项通过；另2项旧字段断言失败在改前库同样复现：
+kernel_wait_context 及 native_frame_work_facts 缺失，不修改冻结输出或扩大本次修复。
+此前诊断用例补齐 report 输入契约，显式输入校验错误仍保留原文。
+
+同一4份不触发故障的合成鸿蒙Trace、配置和本机环境，改前/改后完整逐帧输出一致，
+仅排除 runnable_contention.elapsed_ns 运行探针。普通样例预热后5次原生API含传输调用
+中位耗时386.56/121.65ms；这是局部环境观测，不能归因成吞吐提升。
+证据及配套库位于 G:/codrax_test/validation/finalize-error-20261109。
+本次是合成输入原生验收，未取得远端原Trace，不代替现场确认；未部署服务。
+
+部署须从更新后的cleanup源码在目标平台重建并配套加载原生库，重启后重跑原失败任务；
+历史失败任务不会自动重写。回退恢复本次候选详情投影改动并使用此前配套库。
+
 ## 2026-11-09 独立帧结果整理的类型错误上下文
 
 远端调用栈定位到 NativeOwnedOutcome.finalize_frames；未取得失败 Trace，
