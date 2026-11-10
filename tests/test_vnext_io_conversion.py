@@ -161,7 +161,15 @@ def test_io_converter_failure_is_a_visible_quality_gap_and_does_not_drop_raw_fac
     assert 'conversion' not in row['result']['kernel_wait_context']['io_requests'][0]
 
 
-def test_engine_runs_io_conversion_before_investigation_and_records_task(tmp_path):
+def test_engine_runs_io_conversion_before_investigation_and_publishes_frame_card(tmp_path,monkeypatch):
+    from perfsage.vnext import io_converter
+    execute=io_converter._execute
+    conversions=[]
+    def record_conversion(folder,request,config,**kwargs):
+        converted=execute(folder,request,config,**kwargs)
+        conversions.append((request,converted))
+        return converted
+    monkeypatch.setattr(io_converter,'_execute',record_conversion)
     def line(t,event,body,tid=10):
         return 'main-%d ( 100) [000] .... %s: %s: %s\n' % (tid,t,event,body)
     trace=tmp_path/'io.trace'
@@ -188,31 +196,33 @@ def test_engine_runs_io_conversion_before_investigation_and_records_task(tmp_pat
         'record_id':'j1','side':'target','metric_kind':'jank','metric_definition_id':'jank',
         'definition_revision':'1','count':1,'locations':[{'trace_id':trace.name,'thread_id':10,
         'unit':'us','start':1000000,'end':1030000}]}]}),encoding='utf-8')
-    config=tmp_path/'config.json';config.write_text(json.dumps({'io_conversion':{
+    config=tmp_path/'config.json';config.write_text(json.dumps({
+        'jank_detection':{'mode':'trace_marker','marker':{
+            'name':'IOFrame','match':'exact','rule':'duration','threshold_ms':20}},
+        'io_conversion':{
         'enabled':True,'semantic_version':'fixture-engine/1','executable':sys.executable,
         'args':[str(converter),'--request-json','{request_json}','--result-json','{output_json}']}}),encoding='utf-8')
     run=create_run([trace],tmp_path/'workspace',metrics=metrics,config_path=config,workers=1)
     result=analyze_run(run,workers=1)
-    assert result['io_conversion']['mapped']==1
+    assert len(conversions)==1
+    request,converted=conversions[0]
+    assert len(request['records'])==1
+    reply=converted['records'][request['records'][0]['conversion_id']]
+    assert reply['status']=='mapped'
+    assert reply['mapped']['display_name']=='catalog.db'
     finding=next(row for row in result['findings']
-                 if row['primary_conclusion']['root_cause_id']=='io_blocking')
+                 if row['frame_card']['target']['analysis_results'][0]['root_cause_id']=='io_blocking')
     # Conversion enriches saved facts and report display; it must not rewrite
     # the kernel's diagnosis, signature or measured IO contribution.
-    cause=finding['primary_conclusion']
-    assert cause==finding['hypotheses'][0]
-    assert cause['io_detail']['file']=='dev 8:0 ino 42'
+    cause=finding['frame_card']['target']['analysis_results'][0]
+    assert cause['rank']==1 and cause['status']=='supported'
+    assert cause['io_detail']['file']=='catalog.db'
     assert cause['io_detail']['impact_duration_ns']==20_000_000
-    request=finding['result']['kernel_wait_context']['io_requests'][0]
-    assert request['conversion']['status']=='mapped'
-    assert request['conversion']['mapped']['display_name']=='catalog.db'
-    node=next(row for row in result['task_graph']['nodes'] if row['kind']=='io_conversion')
-    assert node['status']=='succeeded' and node['mapped']==1
-    from perfsage.vnext.reconciliation import build_reconciliation
-    assert not (run/'reconciliation.json').exists()
-    build_reconciliation(run)
-    reconciliation=json.loads((run/'reconciliation.json').read_text(encoding='utf-8'))
-    assert reconciliation['io_conversion']['mapped']==1
-    assert 'catalog.db' in (run/'report.html').read_text(encoding='utf-8')
+    assert cause['io_detail']['file_identity_kind']=='device_inode'
+    saved=json.loads((run/'analysis.json').read_text(encoding='utf-8'))
+    saved_cause=saved['findings'][0]['frame_card']['target']['analysis_results'][0]
+    assert saved_cause==cause
+    assert 'catalog.db' in (run/'codrax-report.html').read_text(encoding='utf-8')
 
 
 def test_io_converter_cancel_reaps_active_process(tmp_path, monkeypatch):

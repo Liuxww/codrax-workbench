@@ -47,10 +47,11 @@ int main() {
     assert(stage(r,1).at("local_duration_ns").null());
     f=finding();f["evidence"]["public_mechanisms"].items()[2]["baseline_digest"]="wrong";
     assert(stage(project(f),2).at("impact_duration_ns").null());
-    f=finding();f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(9);
+    // The shared frame policy is ceil(5% of the scope): 5 ns here.
+    f=finding();f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(4);
     assert(stage(project(f),2).at("impact_duration_ns").null());
-    f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(10);
-    assert(stage(project(f),2).at("impact_duration_ns").integer()==10);
+    f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(5);
+    assert(stage(project(f),2).at("impact_duration_ns").integer()==5);
     f=finding();auto duplicate=f.at("evidence").at("public_mechanisms").items()[2];
     f["evidence"]["public_mechanisms"].push(duplicate);
     assert(stage(project(f),2).at("status").text()=="conflicting_witnesses");

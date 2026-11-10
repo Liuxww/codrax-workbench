@@ -2,6 +2,7 @@
 #include "unit_json.h"
 #include "unit_business.h"
 #include "unit_frame_explanations.h"
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -15,15 +16,34 @@ using O = facts::Object;
 using A = facts::Array;
 using I = std::int64_t;
 
+// Match the production fact receipt: each call owns measured scheduler
+// intervals and an identity, including synchronous parent/child links.
+void running(Value& row, A intervals) {
+  auto& facts=row["native_frame_work_facts"];
+  facts["resource_context"]["target_running_intervals"]=intervals;
+  for(auto& call:facts["functions"].items()) {
+    A spans;I amount=0;
+    for(const auto& run:intervals) {
+      if(run.at("thread_id").integer()!=call.at("thread_id").integer())continue;
+      const I a=std::max(call.at("start_ns").integer(),run.at("start_ns").integer());
+      const I b=std::min(call.at("end_ns").integer(),run.at("end_ns").integer());
+      if(a<b){spans.emplace_back(A{a,b});amount+=b-a;}
+    }
+    call["states_ns"]=O{{"running",amount}};
+    call["state_intervals_ns"]=O{{"running",std::move(spans)}};
+  }
+}
 Value finding() {
-  return parse_json(R"({"observation_id":"frame","side":"target","metric_kind":"jank",
+  auto row=parse_json(R"({"observation_id":"frame","side":"target","metric_kind":"jank",
     "thread_id":10,"start_ns":0,"end_ns":100000000,"scope":{"platform":"openharmony"},
     "native_frame_work_facts":{"functions":[
-      {"name":"FlushDirtyNodeUpdate","start_ns":0,"end_ns":1000000,"thread_id":10},
-      {"name":"CustomNodeUpdate name:Widget","start_ns":100000,"end_ns":900000,"thread_id":10},
-      {"name":"FlushLayoutTask","start_ns":1000000,"end_ns":91000000,"thread_id":10}],
+      {"id":1,"name":"FlushDirtyNodeUpdate","start_ns":0,"end_ns":1000000,"thread_id":10},
+      {"id":2,"parent_id":1,"name":"CustomNodeUpdate name:Widget","start_ns":100000,"end_ns":900000,"thread_id":10},
+      {"id":3,"name":"FlushLayoutTask","start_ns":1000000,"end_ns":91000000,"thread_id":10}],
       "resource_context":{"target_running_intervals":[
         {"start_ns":1000000,"end_ns":21000000,"thread_id":10}]}}})");
+  running(row,row.at("native_frame_work_facts").at("resource_context").at("target_running_intervals").items());
+  return row;
 }
 Value solve(const Value &row) {
   return supplementary_frame_explanations(A{row}, O{}, ControlView{});
@@ -52,10 +72,9 @@ int main(int argc, char **argv) {
   const auto cause = dirty(solve(original));
   assert(!cause.null());
   assert(std::get<double>(cause.at("impact_duration_ms").data) == 20.0);
-  const auto &spans = cause.at("investigation_detail").at("intervals").items();
-  assert(spans.size() == 1);
-  assert(spans[0].at("start_ns").integer() == 1000000);
-  assert(spans[0].at("end_ns").integer() == 21000000);
+  assert(cause.at("measurement_basis").text()=="exclusive_running");
+  // Inclusive scheduler spans are context, not exclusive call intervals.
+  assert(cause.at("evidence").text().find("20.00 ms（上下文，不叠加）")!=std::string::npos);
   // Raw evidence stays a full marker, not a fabricated CPU-only call.
   assert(cause.at("trace_markers").items().back().at("end_ns").integer() == 91000000);
   assert(original.json() == before);
@@ -115,25 +134,31 @@ int main(int argc, char **argv) {
   assert(final.at("frame_local_conclusion").at("reason").text()=="published_specific_explanation_has_priority");
   assert(final.at("hypotheses").json()==pending.at("hypotheses").json());
   auto row = original;
-  auto &facts = row["native_frame_work_facts"];
-  facts["resource_context"]["target_running_intervals"] = A{};
+  row["native_frame_work_facts"]["functions"].items()[2]["states_ns"]=O{};
+  row["native_frame_work_facts"]["functions"].items()[2]["state_intervals_ns"]=O{};
+  assert(dirty(solve(row)).null()); // thread Running cannot replace call measurements
+  row=original;
+  running(row,A{});
   assert(dirty(solve(row)).null()); // no wall-time fallback
-  facts["resource_context"]["target_running_intervals"] = A{
-      O{{"start_ns", I(1000000)}, {"end_ns", I(3000000)}, {"thread_id", I(10)}}};
+  running(row,A{O{{"start_ns", I(1000000)}, {"end_ns", I(3000000)}, {"thread_id", I(10)}}});
   assert(dirty(solve(row)).null()); // long marker, mostly waiting
   row = original;
-  row["native_frame_work_facts"]["resource_context"]["target_running_intervals"].items()[0]["thread_id"] = I(11);
+  running(row,A{O{{"start_ns", I(1000000)}, {"end_ns", I(21000000)}, {"thread_id", I(11)}}});
   assert(dirty(solve(row)).null()); // another thread cannot supply CPU
   row = original;
   auto &functions = row["native_frame_work_facts"]["functions"].items();
   functions.push_back(functions.back()); // nested/duplicate intervals do not sum
   assert(std::get<double>(dirty(solve(row)).at("impact_duration_ms").data) == 20.0);
-  row = original;
-  row["native_frame_work_facts"]["resource_context"]["target_running_intervals"] = A{
-      O{{"start_ns", I(91000000)}, {"end_ns", I(100000000)}, {"thread_id", I(10)}}};
+  row=original;
+  row["native_frame_work_facts"]["functions"].items().push_back(O{{"id",I(4)},{"parent_id",I(3)},
+      {"name","BusinessChild"},{"start_ns",I(1000000)},{"end_ns",I(11000000)},{"thread_id",I(10)}});
+  running(row,A{O{{"start_ns",I(1000000)},{"end_ns",I(21000000)},{"thread_id",I(10)}}});
+  assert(std::get<double>(dirty(solve(row)).at("impact_duration_ms").data)==10.0);
+  row=original;
+  running(row,A{O{{"start_ns", I(91000000)}, {"end_ns", I(100000000)}, {"thread_id", I(10)}}});
   assert(dirty(solve(row)).null()); // half-open boundary: touching is not overlap
   row = original;
-  row["native_frame_work_facts"]["functions"].items()[2]["complete"] = false;
+  row["native_frame_work_facts"]["functions"].items()[2]["marker_complete"] = false;
   assert(dirty(solve(row)).null());
   std::cout << "dirty-layout measured Running smoke passed\n";
 }

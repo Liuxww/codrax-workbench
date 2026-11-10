@@ -10760,3 +10760,29 @@ Trace 或 Linux。证据位于 G:/codrax_test/validation/publish-io-conversion-2
 部署更新 source_runtime.py 与 retired-source.json 的配套版本后重跑原更新命令，
 README 已同步。候选归档可从本次更新目录 retired-source/native 查验；原安装及
 现用服务不在该清理范围。回退使用既有上一固定代次，不修改或伪造构建收据。
+
+## 2026-11-11 原生 smoke 修复与本机服务更新
+
+本次发布先复现 `native_dirty_layout_running` 失败：旧夹具只有线程 Running，
+未提供现行逐函数排他计量所需的调用状态与父子身份；更新夹具及上下文断言后，
+原有重复调用反例进一步发现 `exclusive_calls` 将同一物理调用的重复事实累计。
+C++ 逐调用适配层按已有 measurement_key 去重后再委托共用排他内核，保留聚合内核
+对分段时间的既有累加语义，不改准入门槛、首因优先级、预算或缓存协议。
+新增同步子调用扣除对照：20 ms 布局包含 10 ms 子调用时，自身贡献为 10 ms；
+重复调用仍为 20 ms。缺失调用测量、等待、错误线程、半开边界、取消与清理均验证。
+
+全量 smoke 另发现 UI/RT 用例仍使用旧 10% 门槛，改为现行 5% 的上下边界断言。
+IO 集成用例迁至现行帧卡片发布协议，真实转换调用、20 ms IO 根因、保存结果与
+HTML 一致性均验证；不恢复已删除的旧结果、任务图或 reconciliation 汇总字段。
+本次无跨语言接口或类关系变化，未重生成冻结输出基线。
+
+生产原生构建及 32 项 smoke、273 项 Python 回归和 3 项前端回归通过。
+原生 smoke 同时执行资源索引、4000 来源驻留及 1000 次 UI/RT 投影计时；
+这些合成检查不作为真实 Trace 吞吐或性能无回退结论。本次未重跑真实 Trace，未部署 Linux。
+使用 `G:/codrax_test/start-service.py` 切换本机固定代次至 `latest-workspace-20261111`；
+2012 文件配对预检通过，实际服务进程源码与 DLL 路径匹配，首页、health、OpenAPI 均为 200。
+部署回执、构建及回归记录位于 `G:/codrax_test/validation/service-update-20261111`。
+旧代次 `semantic-chat-routing-20261110-r2`、数据库快照及原环境副本保留；
+需要回退时先等待活动任务结束，按回执核对服务身份后停服，恢复该目录的
+`service-environment.before-r2.json` 至原配置路径，再用既有 start-service.py 启动并检查 health。
+源码回退仅逆向核对本节涉及的逐调用适配与三份测试，不重置其他未提交修改。

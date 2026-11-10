@@ -176,14 +176,20 @@ std::string measurement_key(const V& row) {
   return V(A{f(row,"thread_id"),f(row,"id"),f(row,"name"),f(row,"start_ns"),f(row,"end_ns")}).json();
 }
 std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& control={}) {
-  A runs;std::map<I,std::vector<Span>> by_thread;
-  for(const auto& row:rows(functions))
+  A runs,unique;std::set<std::string> seen;std::map<I,std::vector<Span>> by_thread;
+  // This adapter requests one measurement per physical call. Repeated fact
+  // rows must not be summed by the shared aggregate projection before the
+  // candidate merger has a chance to deduplicate that same call.
+  for(const auto& row:rows(functions)) {
+    if(!seen.insert(measurement_key(row)).second)continue;
+    unique.push_back(row);
     for(const auto& span:rows(f(f(row,"state_intervals_ns"),"running")))
       if(rows(span).size()==2)by_thread[integer(row,"thread_id")].emplace_back(rows(span)[0].integer(),rows(span)[1].integer());
+  }
   for(auto& thread:by_thread)for(const auto& span:unite(std::move(thread.second)))
     runs.emplace_back(O{{"thread_id",thread.first},{"start_ns",span.first},{"end_ns",span.second}});
   std::map<std::string,I> measured;
-  const auto calls=exclusive_frame_work(functions,runs,control,true);
+  const auto calls=exclusive_frame_work(unique,runs,control,true);
   for(const auto& row:rows(calls))measured[measurement_key(row)]=integer(row,"running_ns");
   return measured;
 }
