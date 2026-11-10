@@ -3,6 +3,7 @@
 #include "unit_json.h"
 #include "unit_operations.h"
 #include "unit_supplementary_explanations.h"
+#include "trace_source_metadata.h"
 
 #include <cassert>
 #include <fstream>
@@ -183,6 +184,17 @@ void cause_display_core() {
     }
     auto unsupported=wait;unsupported["sleep_detail"]["root_cause"]["status"]="insufficient";
     assert(g::display_title(unsupported)=="H:ExecuteJS被wk阻塞");
+    auto integrity_wait=wait;
+    integrity_wait["impact_duration_ns"]=12000000;
+    integrity_wait["sleep_detail"]["root_cause"]["priority_detail"]=Object{{"target_priority",40}};
+    perfsage::facts::gate_trace_conclusion(integrity_wait,Object{{"status","loss_observed"}});
+    const auto signature=g::concrete_signature(integrity_wait).json();
+    g::project_cause_display(integrity_wait);
+    assert(g::display_title(integrity_wait)=="H:ExecuteJS被wk阻塞，CPU调度延迟（Trace完整性不足，根因待确认）");
+    assert(integrity_wait.at("status").text()=="insufficient");
+    assert(integrity_wait.at("impact_duration_ns").null());
+    assert(integrity_wait.at("sleep_detail").at("root_cause").at("priority_detail").at("target_priority").integer()==40);
+    assert(g::concrete_signature(integrity_wait).json()==signature);
     auto thread_wait=unsupported;
     thread_wait["sleep_detail"]["blocked_subject"]=Object{{"kind","thread"},{"name","MainThread"}};
     assert(g::display_title(thread_wait)=="MainThread被wk阻塞");

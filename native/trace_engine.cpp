@@ -662,6 +662,10 @@ static int sleep_source_plan_impl(const void* handle,int64_t tid,int64_t start,i
         plan->nodes.emplace_back();auto& node=plan->nodes.back();
         node.extras.columns[3].push_back(-1);
         if (stop) break;
+        // These are the selected blocker's state totals, not the waiter's.
+        // An unresolved terminal Sleep has no selected blocker, but still
+        // publishes the fixed-width evidence envelope consumed upstream.
+        node.extras.columns[1].assign(5,0);
         --budget;int64_t skipped=0;
         std::vector<int64_t> bounds,aggregate_ranks,aggregate_spans;
         const auto found=source.episodes.find(tid);

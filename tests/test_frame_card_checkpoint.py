@@ -99,6 +99,31 @@ def test_visible_projection_keeps_nested_io_and_drops_investigation_graphs():
     assert root==dict(sleep_detail=dict(root_cause=dict(io_detail=dict(path='/data/a',count=2))))
 
 
+@pytest.mark.parametrize('mechanism', ['priority_inversion','cpu_scheduling_delay','function_load'])
+@pytest.mark.parametrize('status', ['supported','insufficient'])
+def test_visible_projection_preserves_non_io_blocker_evidence(mechanism,status):
+    child=dict(mechanism=mechanism,status=status,impact_duration_ns=None,
+        reason='trace_capture_integrity_incomplete',priority_relation=dict(waiting_priority=53,blocker_priority=40),
+        priority_detail=dict(competitors=[dict(thread_id=90,overlap_ns=4000000)]),
+        function_detail=dict(name='work',exclusive_running_ns=20000000,calls=1))
+    sleep=dict(blocker_thread_id=20,blocker_thread_name='worker',contribution_ns=23000000,
+        root_cause=child,blocker_state_observation=dict(schema='native-blocker-state-observation/1',
+            components=[dict(label='Runnable',observed_ns=4000000)]))
+    row=dict(root_cause='blocked',status=status,impact_duration_ns=None,
+        state_hypothesis=dict(sleep_detail=sleep,investigation={'large':'discard'}),sleep_detail=sleep,
+        merged_explanations=[dict(sleep_detail=sleep)])
+    page=dict(target=dict(analysis_results=[row]),baseline=dict(analysis_results=[row]),difference_results=[row])
+    before=copy.deepcopy(page)
+    projected=visible_card(page)
+    for result in (projected['target']['analysis_results'][0],projected['baseline']['analysis_results'][0],
+                   projected['difference_results'][0]):
+        assert result['sleep_detail']==sleep
+        assert result['state_hypothesis']==dict(sleep_detail=sleep)
+        assert result['merged_explanations']==[dict(sleep_detail=sleep)]
+        assert result['impact_duration_ns'] is None and result['status']==status
+    assert page==before
+
+
 def test_enabled_llm_retains_its_scoped_tool_plan(tmp_path,monkeypatch):
     from test_native_tool_boundary import unresolved,call
     execute=native_unit.execute

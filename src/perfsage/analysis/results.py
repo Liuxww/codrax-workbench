@@ -96,6 +96,8 @@ def _display_hypothesis(finding):
 
 def wait_evidence_text(h):
     text=_wait_evidence_text(h)
+    if h.get('reason')=='trace_capture_integrity_incomplete':
+        text='Trace 完整性不足；根因待确认，影响时长未量化。以下为调查记录，其中原有估计不作为有效影响量：'+text
     if h.get('mechanism')=='priority_inversion':
         from .result_formatting import priority_pair_text
         text=priority_pair_text(h)+'；'+text

@@ -407,12 +407,11 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
             }
             const auto runnable=state_amount(frame.nodes[child],1);
             const auto admission=std::max<int64_t>(1,wait_minimum>=0?wait_minimum:impact_minimum);
-            // A below-floor priority candidate must not displace an already
-            // admitted concrete witness (e.g. frame 2808's supply explanation).
-            if (out.blocker_priority[0]==1&&!excluded[9]&&
-                    (runnable>=admission||!nested.supported||nested.impact<admission))
+            // Below-floor scheduler candidates cannot cap a later admitted
+            // worker explanation, including the observed-Running fallback.
+            if (out.blocker_priority[0]==1&&!excluded[9]&&runnable>=admission)
                 nested={9,runnable,true,true};
-            else if (out.blocker_priority[0]==2&&!excluded[7]&&(!nested.supported||state_amount(frame.nodes[child],1)>nested.impact))
+            else if (out.blocker_priority[0]==2&&!excluded[7]&&runnable>=admission&&(!nested.supported||runnable>nested.impact))
                 nested={7,state_amount(frame.nodes[child],1),true,true};
             if (!nested.known) result.known=false;
             else if (nested.supported) {

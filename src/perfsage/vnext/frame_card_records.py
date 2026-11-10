@@ -19,24 +19,18 @@ def visible_card(page):
         if 'diagnostics' in page['difference_investigation']:
             page['difference_investigation']['diagnostics']=[{'reason':row.get('reason')}
                 for row in value['diagnostics'] if isinstance(row,dict)]
-    def io_tree(value):
-        if not isinstance(value,dict):return None
-        result={key:value[key] for key in ('io_detail','io_objects') if value.get(key)}
-        for key in ('state_hypothesis',):
-            nested=io_tree(value.get(key))
-            if nested:result[key]=nested
-        nested=io_tree((value.get('sleep_detail') or {}).get('root_cause'))
-        if nested:result['sleep_detail']={'root_cause':nested}
-        merged=[out for row in value.get('merged_explanations',[]) if (out:=io_tree(row))]
-        if merged:result['merged_explanations']=merged
-        return result
     def cause(value):
         if not isinstance(value,dict):return value
-        result=dict(value)
-        for key in ('state_hypothesis','sleep_detail','merged_explanations'):
-            result.pop(key,None)
-        result.update({key:value for key,value in io_tree(value).items()
-            if key in ('state_hypothesis','sleep_detail','merged_explanations')})
+        # Verdicts and measured blocker evidence are part of the visible
+        # conclusion even when integrity gates deny a quantified impact.
+        # Remove execution graphs, not non-IO evidence or nested verdicts.
+        result={key:item for key,item in value.items() if key not in
+            ('investigation','sleep_investigation','dependency_continuation')}
+        for key in ('state_hypothesis','sleep_detail'):
+            if isinstance(result.get(key),dict):result[key]=cause(result[key])
+        if isinstance(result.get('root_cause'),dict):result['root_cause']=cause(result['root_cause'])
+        if isinstance(result.get('merged_explanations'),list):
+            result['merged_explanations']=[cause(row) for row in result['merged_explanations']]
         return result
     for name in ('target','baseline'):
         if isinstance(page.get(name),dict):

@@ -618,7 +618,11 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
         return '；'.join(filter(None,[hypothesis.get('cause')]+list(hypothesis.get('evidence') or [])))
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
-    if hypothesis.get('status')!='supported':return ''
+    if hypothesis.get('status')!='supported':
+        if hypothesis.get('reason')=='trace_capture_integrity_incomplete':
+            from ..analysis.results import wait_evidence_text
+            return wait_evidence_text(hypothesis)
+        return ''
     if hypothesis.get('mechanism')=='thread_high_load':
         from ..analysis.results import wait_evidence_text
         return wait_evidence_text(hypothesis)
@@ -980,7 +984,9 @@ def _saved_frame_conclusions(finding, explanations=()):
         if primary.get('id'):row['native_decision_id']=primary['id']
         for field in ('status', 'impact_duration_ns', 'root_cause_display', 'scheduler_state',
                       'impact_threshold_ns', 'impact_admission', 'io_detail', 'lock_events',
-                      'merged_explanations', 'code_guidance', 'supply_output_rule'):
+                      'merged_explanations', 'code_guidance', 'supply_output_rule',
+                      'sleep_detail','priority_detail','priority_relation','dependency_priority_relation',
+                      'wait_detail','function_detail','supply_counterfactual','reason','blocker_state_observation'):
             if field in primary:
                 row[field] = primary[field]
         from ..analysis.evidence_dedup import primary_function_evidence
@@ -1047,7 +1053,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         # Presentation only: causal admission and measurement belong to C++.
         if hypothesis.get('id'):target['analysis_results'][0]['native_decision_id']=hypothesis['id']
         for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule',
-                      'thread_id','thread_role','root_cause_scope'):
+                      'thread_id','thread_role','root_cause_scope','sleep_detail','priority_detail',
+                      'priority_relation','dependency_priority_relation','wait_detail','function_detail',
+                      'io_detail','supply_counterfactual','reason','blocker_state_observation'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if frame_analysis:
             target['frame_analysis']=frame_analysis

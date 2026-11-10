@@ -44,5 +44,6 @@ def test_final_card_keeps_both_saved_parent_priorities(tmp_path,format,window,pl
     assert (relation['waiting_priority'],relation['blocker_priority'])==(waiting,worker)
     card=next(f['frame_card'] for f in prepare(outcome,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==10)
     result=next(c for c in card['target']['analysis_results'] if c.get('native_decision_id')==cause['id'])
+    assert result['sleep_detail']['root_cause']['priority_relation']==relation
     assert '等待线程优先级 %s'%relation['waiting_priority'] in result['evidence']
     assert '阻塞线程优先级 %s'%relation['blocker_priority'] in result['evidence']

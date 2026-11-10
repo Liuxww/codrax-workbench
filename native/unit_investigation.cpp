@@ -3706,7 +3706,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(const auto& span:wait_exact)dependency_scopes.insert(dependency_scopes.end(),{span.first,span.second});
             perfsage::analysis::DependencyRequest dependency_request;
             dependency_request.conclusion_minimum_ns=joint_measurement?1:difference_witness?1:startup_objective?perfsage::unit::startup_impact_minimum_ns:-1;
-            if(joint_measurement)dependency_request.wait_admission_minimum_ns=perfsage::unit::scoped_impact_threshold(scope);
+            // A below-floor priority witness must not displace an admitted
+            // worker cause before the parent applies this same frame floor.
+            if(joint_measurement||(!difference_witness&&!startup_objective))
+                dependency_request.wait_admission_minimum_ns=perfsage::unit::scoped_impact_threshold(scope);
             dependency_request.thread_id=scope.tid;dependency_request.start_ns=scope.start_ns;
             dependency_request.ancestry=scope.dependency_ancestry.data();dependency_request.ancestry_count=scope.dependency_ancestry.size();
             dependency_request.end_ns=scope.end_ns;dependency_request.scopes=dependency_scopes.data();

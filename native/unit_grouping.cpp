@@ -195,7 +195,17 @@ std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
             const auto& nested=field(detail,"root_cause");
             if(display) {
                 const auto relation=subject+"被"+blocker+"阻塞";
-                if(mechanism!="sleep_dependency"||str(nested,"status")!="supported")return relation;
+                if(mechanism!="sleep_dependency"||str(nested,"status")!="supported") {
+                    // A capture-integrity downgrade is not an absence of
+                    // investigation. Keep its saved candidate visible without
+                    // promoting the saved child verdict to a causal claim.
+                    if(str(nested,"reason")=="trace_capture_integrity_incomplete") {
+                        const auto reason=label_at(nested,depth+1,true);
+                        if(reason!="原因待确认")return relation+"，"+reason+"（Trace完整性不足，根因待确认）";
+                        return relation+"，阻塞线程根因待确认（Trace完整性不足）";
+                    }
+                    return relation;
+                }
                 const auto reason=label_at(nested,depth+1,true);
                 return reason=="原因待确认"?relation:relation+"，"+reason;
             }

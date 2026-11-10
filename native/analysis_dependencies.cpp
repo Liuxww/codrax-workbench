@@ -109,7 +109,7 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
                 std::holds_alternative<Object>(worker.at("blocker_state_observation").data))
             detail["blocker_state_observation"]=worker.at("blocker_state_observation");
         detail["observed_dependency_contribution_ns"]=observed;
-        detail["contribution_ns"]=impact>=0?std::min(impact,observed):observed;
+        detail["contribution_ns"]=std::min(impact>=0?impact:hypothesis.at("observed_ns").integer(observed),observed);
         const auto* segments=std::get_if<Array>(&blocker.at("segment_contributions").data);
         detail["sleep_segment_count"]=I(segments?segments->size():0);
         detail["status"]=detail.at("root_cause").at("status").text()=="supported"?"supported":"insufficient";
@@ -809,12 +809,12 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                             const auto runnable=frame_facts[frame_index-1].frame_states_ns[1];
                             const auto admission=std::max<I>(1,request.wait_admission_minimum_ns>=0?
                                 request.wait_admission_minimum_ns:request.conclusion_minimum_ns);
-                            const bool priority_admitted=runnable>=admission||chosen<0||worker_output.verdicts[chosen*4+1]<admission;
-                            const bool priority_used=(branch==1&&!parent.excluded_mechanisms[9]&&priority_admitted)||(branch==2&&!parent.excluded_mechanisms[7]&&
+                            const bool priority_admitted=runnable>=admission;
+                            const bool priority_used=(branch==1&&!parent.excluded_mechanisms[9]&&priority_admitted)||(branch==2&&!parent.excluded_mechanisms[7]&&priority_admitted&&
                                 (chosen<0||chosen==1||runnable>worker_output.verdicts[chosen*4+1]));
                             record["top_blocker"]["priority_relation"]=Object{
                                 {"kernel_branch",branch},{"applied",I(priority_used&&
-                                    output.verdicts[2*4+2]!=0)},
+                                    output.verdicts[2*4+2]!=0&&output.verdicts[2*4+1]>=admission)},
                                 {"impact_ns",Value(output.verdicts[2*4+1])},
                                 {"waiting_thread_id",parent.tid},
                                 {"blocker_thread_id",record.at("top_blocker").at("thread_id")},

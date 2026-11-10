@@ -86,3 +86,15 @@ def test_actual_native_priority_witness_reaches_report_detail(tmp_path):
     text = _hypothesis_detail(cause)
     assert text == '等待线程优先级 52.0；阻塞线程优先级 20.0；Runnable 时长未记录'
     assert '等待线程优先级 52.0；阻塞线程优先级 20.0' in wait_evidence_text(cause)
+
+
+def test_integrity_downgrade_keeps_priority_evidence_explicitly_unconfirmed():
+    from perfsage.analysis.results import wait_evidence_text
+    child=dict(mechanism='priority_inversion',status='insufficient',
+        reason='trace_capture_integrity_incomplete',impact_duration_ns=None,
+        priority_relation=dict(waiting_priority=53,blocker_priority=40),
+        priority_detail=dict(target_priority=40,competitors=[]))
+    text=wait_evidence_text(child)
+    assert 'Trace 完整性不足' in text and '根因待确认' in text and '影响时长未量化' in text
+    assert '等待线程优先级 53' in text and '阻塞线程优先级 40' in text
+    assert _hypothesis_detail(child)==text
