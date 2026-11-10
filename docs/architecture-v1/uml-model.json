@@ -1583,6 +1583,8 @@
       "kind": "cpp",
       "members": [
         "project_native_frame_explanations(result, manifest): saved report decisions",
+        "oh_function_object_evidence: bounded exact-call attribution text for the selected function; no new verdict",
+        "coalesce_oh_build_explanations: remove a single-call duplicate only with equal source/thread/call/range/self work",
         "project_lock_conclusions: source-call-linked admitted lock groups; covered/residual intervals and renderer-only alias indices",
         "lock title: lock group + greatest saved supported owner impact; all other Sleep verdicts stay in details; no root/budget policy change",
         "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary",
@@ -4031,6 +4033,12 @@
           "OhObjectBindings",
           "composition",
           "transient ScopeEvidence ownership, no serialized object tables"
+        ],
+        [
+          "NativeExplanationProjection",
+          "OhObjectBindings",
+          "dependency",
+          "bounded selected-function text; exact fragments; primary unchanged"
         ]
       ]
     },

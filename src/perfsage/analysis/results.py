@@ -132,7 +132,9 @@ def _wait_evidence_text(h):
             'observed_thread_running_without_work_calls','observed_thread_running_without_specific_cause'):
         return '已观测线程 Running %.3f ms'%(h['observed_work_ns']/1e6)
     f=h.get('function_detail') or {}
-    if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
+    if f:
+        text='%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
+        return text+'；'+f['object_evidence'] if f.get('object_evidence') else text
     lock=h.get('wait_detail') or {}
     if lock:
         from .result_formatting import impact_text

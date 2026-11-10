@@ -7,6 +7,7 @@
 #include "unit_conclusion_impact.h"
 #include "unit_thread_work_observation.h"
 #include "frame_work_analysis.h"
+#include "oh_object_evidence.h"
 
 #include <algorithm>
 #include <array>
@@ -316,6 +317,8 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
         detail["workload_details"]=std::move(work);
         detail["workload_measurement"]="exclusive_running/1";
     }
+    const auto objects=oh_function_object_evidence(evidence,detail);
+    if(!objects.empty())detail["object_evidence"]=objects;
     return detail;
 }
 Value supply_detail(const PerfsageRunningResult* running,const PerfsageRunningScope* scope,const Value& frequency_supply) {

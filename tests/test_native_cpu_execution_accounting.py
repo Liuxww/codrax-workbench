@@ -69,6 +69,11 @@ def test_cpu_explanations_exclude_observed_children(tmp_path, format, window, fa
         data['frame_fact_window_ms'] = window
     finding = next(f for f in native_unit.execute(data)['analysis']['findings'] if f['metric_kind'] == 'jank')
     causes = {c['root_cause_id']: c for c in finding.get('native_frame_explanations', [])}
+    if family == 'oh_build':
+        # Both producers prove the same single call. Keep the original specific
+        # root while preserving its self-Running and threshold behavior.
+        assert mechanism not in causes
+        mechanism = 'harmony_custom_build'
     if below:
         assert mechanism not in causes
     else:

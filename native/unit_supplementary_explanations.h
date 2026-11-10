@@ -17,6 +17,9 @@ void project_lock_conclusions(Value &finding, const ControlView &);
 // Scope-bounded facts only. Produces appended causes, never changes a primary.
 Value merge_frame_explanations(const Value &existing, const Value &causes,
                                const Value &context, const ControlView &);
+// A proven single-call CustomNode build may also be emitted by the OH CPU
+// producer. Keep the specific explanation only when exact evidence agrees.
+void coalesce_oh_build_explanations(Value&,const Value& finding,const ControlView&);
 Value supplementary_frame_explanations(const Value &findings,
                                        const Value &policy,
                                        const ControlView &);

@@ -296,6 +296,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         for(const auto& cause:causes.items())existing.insert(f(cause,"root_cause_id").text());
         for(auto& cause:oh.items())
             if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
+        coalesce_oh_build_explanations(causes,finding,control);
         A context_evidence,ranked_causes;
         for(auto cause:causes.items()) {
             if(truth(f(cause,"context_only"))) {

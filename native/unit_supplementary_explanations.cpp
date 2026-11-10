@@ -2366,6 +2366,49 @@ bool placeholder(const std::string &title) {
   return perfsage_conclusion_placeholder(title.c_str())==1;
 }
 } // namespace
+void coalesce_oh_build_explanations(Value& causes,const Value& finding,const ControlView& control) {
+  operation_analysis::check_cancelled(control);
+  auto* all=std::get_if<A>(&causes.data);if(!all)return;
+  const auto source=text(finding,"source_id");if(source.empty())return;
+  std::set<std::size_t> merged;
+  for(std::size_t i=0;i<all->size();++i) {
+    auto& specific=(*all)[i];
+    if(text(specific,"root_cause_id")!="harmony_custom_build"||
+        text(specific,"measurement_basis")!="exclusive_running"||
+        !std::holds_alternative<I>(f(specific,"impact_duration_ns").data)||
+        integer(specific,"impact_duration_ns")<=0)continue;
+    const auto& markers=rows(f(specific,"trace_markers"));
+    if(markers.size()!=1)continue; // No inference from truncated marker lists.
+    const auto& ref=f(markers.front(),"source_function_ref");
+    if(text(ref,"schema")!="native-work-function-ref/1"||
+        text(ref,"field")!="native_frame_work_facts.functions"||text(ref,"source_id")!=source||
+        integer(ref,"id",-1)<0||integer(ref,"thread_id",-1)<0||
+        integer(ref,"end_ns")<=integer(ref,"start_ns"))continue;
+    for(std::size_t j=0;j<all->size();++j) {
+      const auto& generic=(*all)[j];
+      if(i==j||merged.count(j)||text(generic,"root_cause_id")!="oh_ui_build_execution"||
+          text(generic,"measurement_basis")!="exclusive_running"||
+          !std::holds_alternative<I>(f(generic,"impact_duration_ns").data)||
+          integer(generic,"impact_duration_ns")!=integer(specific,"impact_duration_ns")||
+          integer(generic,"thread_id",-1)!=integer(ref,"thread_id",-2))continue;
+      const auto& references=rows(f(f(generic,"investigation_detail"),"references"));
+      if(references.size()!=1)continue;
+      const auto& candidate=references.front();
+      if(integer(candidate,"call_id",-2)!=integer(ref,"id",-1)||
+          integer(candidate,"start_ns",-2)!=integer(ref,"start_ns",-1)||
+          integer(candidate,"end_ns",-2)!=integer(ref,"end_ns",-1))continue;
+      // Same original source/thread/call/range and exact measured self work.
+      // This is not a global alias between build, lazy-build and reuse roots.
+      if(f(specific,"code_provenance").null()&&!f(generic,"code_provenance").null())
+        specific["code_provenance"]=f(generic,"code_provenance");
+      merged.insert(j);
+    }
+  }
+  if(merged.empty())return;
+  A kept;kept.reserve(all->size()-merged.size());
+  for(std::size_t i=0;i<all->size();++i)if(!merged.count(i))kept.push_back(std::move((*all)[i]));
+  causes=std::move(kept);
+}
 Value merge_frame_explanations(const Value &existing, const Value &causes,
                                const Value &context,
                                const ControlView &control) {

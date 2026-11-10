@@ -101,7 +101,10 @@ def test_ui_stages_preserve_ui_statistics_and_primary(tmp_path):
     assert 'oh_frame_diagnosis' not in finding
     assert 'native_oh_dependency_facts' not in finding
     assert finding['primary_conclusion']['impact_duration_ns']>0
-    assert any(c['root_cause_id']=='oh_ui_build_execution' for c in finding['native_frame_explanations'])
+    causes={c['root_cause_id']:c for c in finding['native_frame_explanations']}
+    assert 'harmony_custom_build' in causes
+    assert 'oh_ui_build_execution' not in causes
+    assert causes['harmony_custom_build']['measurement_basis']=='exclusive_running'
 
 
 def test_capture_loss_does_not_publish_confirmed_stage_explanations(tmp_path):

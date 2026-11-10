@@ -697,10 +697,11 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
     if hypothesis.get('mechanism')=='function_load' and detail:
         exclusive_ms=_number(detail.get('exclusive_running_ns'))/1e6
         impact_ms=exclusive_ms if impact_override_ns is None else _number(impact_override_ns)/1e6
-        return ('%s：Running %.2f ms，调用 %d 次，影响时长 %.2f ms' % (
+        text=('%s：Running %.2f ms，调用 %d 次，影响时长 %.2f ms' % (
             detail.get('name') or hypothesis.get('function') or '线程',
             exclusive_ms,
             int(_number(detail.get('calls'))),impact_ms))
+        return text+'；'+detail['object_evidence'] if detail.get('object_evidence') else text
     return duration_text_ms(hypothesis.get('reason')) or '证据不足'
 
 
