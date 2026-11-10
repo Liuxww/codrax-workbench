@@ -50,3 +50,17 @@ def test_subthreshold_and_invalid_intervals_are_not_claimed():
     assert measure(finding([function('RSMainThread::ProcessCommandUni',b=100)]))==[]
     bad=function('RSMainThread::ProcessCommandUni');bad['state_intervals_ns']={'running':[[10,5]]}
     with pytest.raises(ValueError):measure(finding([bad]))
+
+
+@pytest.mark.parametrize('name', ['H:JIT::Compiler frontend', 'H:JIT::Compiler backend'])
+def test_ark_jit_uses_existing_identity_with_ark_source(name):
+    result = measure(finding([function(name)]))
+    assert len(result) == 1 and result[0]['root_cause_id'] == 'jit_compile'
+    assert result[0]['code_provenance']['path'] == 'ecmascript/jit/jit_task.cpp'
+    assert measure(finding([function(name, tid=11)])) == []
+    assert measure(finding([function(name, state='sleep')])) == []
+    assert measure(finding([function(name, complete=False)])) == []
+
+
+def test_ark_jit_compile_wrapper_is_not_execution_alias():
+    assert measure(finding([function('H:JIT::Compile:businessMethod')])) == []

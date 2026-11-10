@@ -45,6 +45,11 @@ bool art_jit_execution(std::string_view text) {
 bool art_app_image_update(std::string_view text) {
     return text=="AppImage:Updating";
 }
+bool ark_jit_execution(std::string_view text) {
+    // Jit::Compile also posts tasks and can wait. Only these reviewed task
+    // bodies are execution scopes; a similarly named wrapper is not an alias.
+    return text=="JIT::Compiler frontend"||text=="JIT::Compiler backend";
+}
 }
 PERFSAGE_KERNEL int perfsage_public_mechanisms_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_public_mechanism_role(const char* identity) {
@@ -59,7 +64,7 @@ PERFSAGE_KERNEL int perfsage_public_mechanism_role(const char* identity) {
 PERFSAGE_KERNEL int perfsage_public_mechanisms_needs_states(const char* name) {
     if(!name)return 0;
     const std::string_view raw(name),clean=perfsage::hitrace_name(raw);
-    if(ffrt_executor(clean)||art_jit_execution(clean)||art_app_image_update(clean))return 1;
+    if(ffrt_executor(clean)||art_jit_execution(clean)||ark_jit_execution(clean)||art_app_image_update(clean))return 1;
     if(clean.compare(0,18,"CommitLayers rate:")==0)return 1;
     for(const auto* symbol:{"postAndWait","syncFrameState","FlushLayoutTask","FlushRenderTask","RSMainThread::ProcessCommandUni","CommitLayers rate:"})
         if(named(clean,symbol))return 1;
@@ -85,7 +90,7 @@ PERFSAGE_KERNEL int perfsage_transaction_identities(const char* const* names,siz
     std::copy(packed.begin(),packed.end(),output);return 0;
 } catch(const std::bad_alloc&){return 4;} catch(...){return 2;}
 PERFSAGE_KERNEL const char* perfsage_public_mechanisms_baseline() {
-    return "abf1654d9f4e3770a99557cd35ae22e9254e19c474c34262b79d6f8c66d0f2d2";
+    return "280a9d7679b662a5041020729973223b9ed5f27f6cf9020277a51cdddd2e824a";
 }
 PERFSAGE_KERNEL int perfsage_public_mechanisms(const PublicFunction* functions,size_t count,
     int64_t start,int64_t end,int64_t minimum,int64_t frame_id,int64_t main_tid,int64_t render_tid,int64_t analysis_tid,
@@ -108,8 +113,8 @@ PERFSAGE_KERNEL int perfsage_public_mechanisms(const PublicFunction* functions,s
         auto& ranges=entry.second;std::sort(ranges.begin(),ranges.end());
         for(size_t i=1;i<ranges.size();++i)ranges[i].second=std::max(ranges[i].second,ranges[i-1].second);
     }
-    std::array<std::vector<perfsage::Span>,9> spans;
-    std::array<std::vector<int64_t>,9> markers;
+    std::array<std::vector<perfsage::Span>,10> spans;
+    std::array<std::vector<int64_t>,10> markers;
     for (size_t i=0;i<count;++i) {
         const auto& f=functions[i];if(!f.complete)continue;
         // Decode once per pass, rather than reparsing the producer envelope
@@ -133,6 +138,7 @@ PERFSAGE_KERNEL int perfsage_public_mechanisms(const PublicFunction* functions,s
         if(analysis_tid>=0 && f.tid==analysis_tid && ffrt_executor(name))rule=6;
         if(analysis_tid>=0 && f.tid==analysis_tid && art_jit_execution(name))rule=7;
         if(analysis_tid>=0 && f.tid==analysis_tid && art_app_image_update(name))rule=8;
+        if(analysis_tid>=0 && f.tid==analysis_tid && ark_jit_execution(name))rule=9;
         if(rule<0)continue;
         bool found=false;
         for(size_t j=0;j<f.state_count;++j) {

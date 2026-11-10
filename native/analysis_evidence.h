@@ -117,7 +117,7 @@ struct EvidencePacket {
     std::vector<std::int64_t> gc_functions,gc_states,gc_segments,gc_workers,running;
     std::vector<std::int64_t> network_functions,network_states;
     std::vector<std::int64_t> supplementary_functions,supplementary_states,supplementary_endpoints;
-    std::array<std::int64_t,13> supplementary_rules{{1,28,28,31,1,1,1,1,1,1,31,31,31}};
+    std::array<std::int64_t,13> supplementary_rules{{1,28,28,31,1,1,1,1,1,1,28,31,31}};
     std::vector<std::int64_t> interrupt_values;
     std::vector<std::string> interrupt_names;
     std::vector<double> priorities;

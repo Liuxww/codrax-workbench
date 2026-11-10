@@ -41,7 +41,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_card_projection='native-final-frame-card/1',
             root_cause_semantics='reviewed-marker-display-and-exact-stage-merge/1',
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
-            gc_wait_explanations='scoped-worker-evidence/1',
+            gc_wait_explanations='observed-wait-exclusive-runtime/2',
             oh_radar_association='recorded-receive-ancestor/2',
             oh_radar_window='skipped-time-or-actual-start-to-receive-end/1',
             oh_frame_events='arkui-touch-ability/1',

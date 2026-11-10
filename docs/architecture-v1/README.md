@@ -376,3 +376,11 @@ node docs/architecture-v1/render-uml.cjs --png
 这些验证仅覆盖设计模型与图册，不表示目标接口已有实现或 4000 Trace 性能已达标。本轮没有变更生产分析代码、数据库或服务。
 
 2026-11-07 独立图层提示沿用帧根因与总览问题条目。普通帧按独立提交按需关联有界宿主 RS/Fence，实际呈现需完整原始链；同层合并、异层分项，未确认的提交保留帧级调查数据，不写入其他根因详情。契约与迁移细则见同日条目。
+
+2026-11-10 shared runtime update: supplementary CPU causes use function-exclusive
+Running and the existing admission floor. The OH-only stage/node/transaction
+context collector and report product are retired; historical descriptions of
+that product below are superseded by contracts.md. OH object attribution remains
+bounded transient query evidence and short text on existing conclusions. GC waits
+require observed waiting; Ark GC/JIT execution points reuse existing root IDs.
+This cleanup publication is not a local-service deployment or wall-time acceptance.

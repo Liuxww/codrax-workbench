@@ -2,6 +2,8 @@
 #include "resource_measurement_index.h"
 #include "priority_semantics.h"
 #include "interval_sets.h"
+#include "marker_semantics.h"
+#include "transaction_identity.h"
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -53,11 +55,21 @@ I code(std::vector<std::string>& names,const std::string& name) {
     if(found!=names.end())return found-names.begin();names.push_back(name);return I(names.size()-1);
 }
 int gc_kind(const std::string& name) {
+    // Reviewed Ark execution scopes, not a wildcard for every GC-looking name.
+    // Child helpers remain independent work unless they have their own GC point.
+    const auto semantic=perfsage::hitrace_name(name);
+    static const std::regex ark_execution(
+        R"(^(?:PartialGC::(?:RunPhases[01](?:;.*)?|Initialize|Mark|Sweep|Evacuate|Finish)|FullGC::(?:RunPhases(?:;.*)?|Initialize|Mark|Sweep|Finish)|GC::(?:MarkOldToNew|MarkRoots|ProcessOldToNew|ProcessNativeDelete|MarkJitCodeMap))$)");
+    if((semantic.compare(0,11,"PartialGC::")==0||semantic.compare(0,8,"FullGC::")==0||
+            semantic.compare(0,4,"GC::")==0)&&
+            std::regex_match(semantic.begin(),semantic.end(),ark_execution))return 1;
     static const std::array<std::regex,3> patterns{{
         std::regex(R"(^(?:GC:\s*Wait For Completion(?:\s+\w+)*|(?:art::gc::Heap::)?WaitForGcToComplete(?:Locked)?|WaitForGC)(?:$|[ (]))",std::regex::icase),
         std::regex(R"(^(?:(?:Alloc|Background|Explicit|NativeAlloc|CollectorTransition)\s+)?(?:young\s+)?(?:concurrent copying|concurrent mark sweep|mark sweep|semi-space|mark compact)\s+GC$)",std::regex::icase),
         std::regex(R"(^(?:ProcessMarkStack|CopyingPhase|ScanImmuneSpaces|VisitConcurrentRoots|ClearFromSpace|SweepArray|ProcessReferences|Suspending mutator threads|Mutator threads suspended(?: for ScopedPause)?|Resuming mutator threads)$)")}};
-    for(std::size_t i=0;i<patterns.size();++i)if(std::regex_search(name,patterns[i]))return int(i);return -1;
+    for(std::size_t i=0;i<patterns.size();++i)
+        if(std::regex_search(semantic.begin(),semantic.end(),patterns[i]))return int(i);
+    return -1;
 }
 int network_kind(const std::string& name) {
     // Order is the existing mechanism ABI, not a new list of root names.
@@ -1101,7 +1113,7 @@ Value EvidencePacket::public_explanations(I start,I end,I minimum,I tid,I frame,
     // to perform another investigation or causal decision.
     static const char* names[]={"aosp_render_sync_wait","aosp_render_state_sync","oh_ui_layout_execution",
         "oh_ui_render_task_execution","oh_rs_command_execution","oh_hardware_commit_execution","oh_ffrt_executor_cpu",
-        "jit_compile","art_app_image_update_cpu"};
+        "jit_compile","art_app_image_update_cpu","jit_compile"};
     Array output;std::size_t position=1;
     for(I i=0;i<packed[0];++i) {
         if(position+3>written)throw std::runtime_error("truncated public mechanism result");
@@ -1120,6 +1132,7 @@ Value EvidencePacket::public_explanations(I start,I end,I minimum,I tid,I frame,
             {"evidence_kind",perfsage_public_mechanism_role(names[kind])==1?"stage_measurement":"mechanism_witness"},
             {"causal_status","not_established"},
             {"markers",std::move(markers)},{"baseline_digest",perfsage_public_mechanisms_baseline()}});
+        if(kind==9)output.back()["source_key"]="oh-ark-jit";
     }
     if(position!=written)throw std::runtime_error("trailing public mechanism result");
     check_cancelled(cancelled);

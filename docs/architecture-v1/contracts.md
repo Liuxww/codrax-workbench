@@ -8553,3 +8553,24 @@ Python 只追加原生文本，不解析身份、重算贡献或改变根因准�
 调用／范围、且排他 Running 纳秒值完全相同时，保留既有具体构建说明及位置并补充
 源码出处，去掉重复通用说明。多调用、截断、缺少身份、不同贡献不合并；两种机制不做
 全局别名。原始首因、统计口径、公开 C ABI 与事实缓存格式不变。
+
+## 2026-11-10 共用 GC 等待准入与 Ark 执行点
+
+GC 与 JIT 保持共用根因身份，不新增平台根因。通用 GC 暂停候选和 runtime_pause
+仅计实际 Sleep/D/IO 等待，不以 Running 或 Runnable 充当等待。GC 等待专用证据
+仍使用现有实际 Sleep 和依赖约定，原始第一根因保持原判定。
+GC 执行与 JIT 补充判定复用 ScopeEvidence.function_loads 的原始名称排他 Running
+列，与报告逐调用排他投影一致；包含式区间仅作上下文，不用于 CPU 根因准入。
+
+Ark GC 只接受已审阅的 PartialGC/FullGC 操作和明确 GC 内部点位；通用业务子调用
+不因处于 GC 包装层内而被重新分配。Ark JIT 仅识别 JitTask 的 frontend/backend
+执行点，不把 JIT::Compile 投递/等待包装层作为别名，也不凭他线程时间重叠归因。
+公共机制数值码末尾追加 Ark JIT 来源变体，根因仍是 jit_compile；旧码顺序不变。
+原生证据可追加 source_key=oh-ark-jit，引用对应 Ark 源码与指导，Python只投影。
+C ABI、事实缓存、数据库结构不变；分析身份与公共机制基线版本隔离旧结果。
+
+GC/JIT 已准入后，仅当次级 function_load 的全部合格调用均由同一运行时证据中的
+原始 source_call_id、线程、原名和范围覆盖，且排他贡献可核对时，才标为
+not_applicable/covered_by_mechanism；原测量保留，贡献转入运行时解释详情。
+该处理在供给排序和第一根因选择结束后执行，绝不吸收第一条结论；调用引用超过16、
+缺身份、部分覆盖或机制未准入时不合并。不按父子包含或同名推断归属。

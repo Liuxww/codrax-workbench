@@ -438,6 +438,60 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
 }
 }
 
+// The query has already measured eligible calls by their original raw label.
+// Reuse that exact exclusive column; never remeasure intervals or normalize IDs.
+I marker_exclusive_running(const ScopeEvidence& evidence,const Value& markers) {
+    if(evidence.function_loads.size!=evidence.names.size*6)
+        throw std::runtime_error("invalid measured function columns for runtime work");
+    std::set<std::string> selected;
+    for(const auto& marker:value_array(markers))
+        if(value_integer(marker.at("thread_id"),-1)==evidence.scope.tid)
+            selected.insert(value_text(marker.at("name")));
+    I impact=0;
+    for(std::size_t i=0;i<evidence.names.size;++i)
+        if(selected.count(evidence.names.data[i]))
+            add_checked(impact,evidence.function_loads.data[i*6+3],"runtime exclusive Running");
+    return impact;
+}
+
+// Refine only secondary function explanations whose complete eligible call set
+// is explicitly selected by this admitted runtime witness. Keep the primary and
+// every raw measurement; names or ancestor containment alone are insufficient.
+void absorb_runtime_function(Object& runtime,Array& decisions,const ScopeEvidence& evidence,
+        const Value& markers,I impact) {
+    if(value_text(runtime.at("status"))!="supported"||evidence.source_calls.size/2!=evidence.calls.size/9)return;
+    Array covered;
+    for(std::size_t position=1;position<decisions.size();++position) {
+        auto& candidate=decisions[position];
+        if(value_text(candidate.at("mechanism"))!="function_load"||value_text(candidate.at("status"))!="supported")continue;
+        const auto& detail=candidate.at("function_detail");
+        const auto key=value_text(detail.at("name"));const I amount=value_integer(detail.at("exclusive_running_ns"));
+        if(key.empty()||amount<=0||amount>impact||value_integer(candidate.at("impact_duration_ns"))!=amount)continue;
+        Array references;bool complete=true;
+        for(std::size_t i=0;i<evidence.calls.size/9;++i) {
+            const auto* call=evidence.calls.data+i*9;
+            if(call[7]!=1||!call[8]||call[6]<0||std::size_t(call[6])>=evidence.names.size||
+                    perfsage::analysis::function_load_key(evidence.names.data[call[6]])!=key)continue;
+            const I source_call=evidence.source_calls.data[i*2+1];
+            const bool selected=std::any_of(value_array(markers).begin(),value_array(markers).end(),[&](const Value& marker) {
+                return value_integer(marker.at("source_call_id"),-1)==source_call&&
+                    value_integer(marker.at("thread_id"),-1)==evidence.scope.tid&&
+                    value_text(marker.at("name"))==evidence.names.data[call[6]]&&
+                    value_integer(marker.at("start_ns"))<=call[0]&&value_integer(marker.at("end_ns"))>=call[1];
+            });
+            if(!selected||references.size()>=16){complete=false;break;}
+            references.emplace_back(source_call);
+        }
+        if(!complete||references.empty())continue;
+        covered.emplace_back(Object{{"name",key},{"exclusive_running_ns",amount},{"source_call_ids",std::move(references)},
+            {"object_evidence",detail.at("object_evidence")}});
+        candidate["status"]="not_applicable";
+        candidate["reason"]="function_work_already_accounted_by_runtime_mechanism";
+        candidate["covered_by_mechanism"]=runtime.at("mechanism");
+    }
+    if(!covered.empty())runtime["evidence"]["covered_functions"]=std::move(covered);
+}
+
 ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
         const perfsage::analysis::EvidencePacket& packet,const PerfsageFrameOutput& output,
         const PerfsageFrameNode& node,const PerfsageRunningResult* running,
@@ -769,13 +823,20 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             // Generic pipeline/executor occupancy remains evidence. A specific
             // child mechanism must independently satisfy its own root rule.
             if(perfsage_public_mechanism_role(id.c_str())==1)continue;
-            const auto impact=value_integer(value.at("impact_ns"));if(impact<required)continue;
+            const auto impact=id=="jit_compile"?marker_exclusive_running(evidence,value.at("markers")):
+                value_integer(value.at("impact_ns"));
+            if(impact<required)continue;
+            Value support=value;
+            if(id=="jit_compile") {
+                support["inclusive_running_ns"]=value.at("impact_ns");
+                support["impact_ns"]=impact;support["measurement_basis"]="exclusive_running";
+            }
             conclusion_ids.insert(id);
             const auto support_status=coverage_complete?"supported":"insufficient";
-            const auto signature=mechanism_signature(id,value);
+            const auto signature=mechanism_signature(id,support);
             Object row{{"root_cause_id",id},{"mechanism",id},{"status",support_status},
                 {"reason",coverage_complete?"mechanism_markers_and_scheduler_states_support":"scheduler_state_coverage_incomplete"},
-                {"supplementary",true},{"impact_ns",impact},{"evidence",value}};
+                {"supplementary",true},{"impact_ns",impact},{"evidence",support}};
             if(!signature.null()) {
                 row["signature_key"]=signature;
                 row["trace_markers"]=value_field(value,"markers");
@@ -808,11 +869,14 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             if(!duplicate)selected_markers.push_back(marker);
         }
     }
+    if(gc_impacts.count("gc_execution"))
+        gc_impacts["gc_execution"]=marker_exclusive_running(evidence,gc_markers_by_kind["gc_execution"]);
     for(const auto& item:gc_impacts) {
         const std::string id=item.first=="gc_completion_wait"?"gc_completion_wait":"gc_execution";
         if(conclusion_ids.count(id)||item.second<required||!allowed_thread||mechanism_excluded(policy,id))continue;
         conclusion_ids.insert(id);Value detail=Object{{"kind",item.first},{"impact_ns",item.second},
             {"markers",gc_markers_by_kind[item.first]}};
+        if(id=="gc_execution")detail["measurement_basis"]="exclusive_running";
         const auto signature=mechanism_signature(id,detail);
         const auto support_status=coverage_complete?"supported":"insufficient";
         Object decision{{"root_cause_id",id},{"mechanism",id},{"status",support_status},
@@ -953,6 +1017,14 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             }
             decisions.insert(decisions.begin(),primary);
         }
+    }
+    // Supply ranking can append a secondary function after runtime witnesses.
+    // Refine only after that selection has finalized the original primary.
+    for(auto& decision:decisions) {
+        const auto id=value_text(decision.at("mechanism"));
+        if(id=="gc_execution"||id=="jit_compile")
+            absorb_runtime_function(std::get<Object>(decision.data),decisions,evidence,
+                decision.at("evidence").at("markers"),value_integer(decision.at("impact_ns")));
     }
     result.finding=Object{{"conclusion_impact_policy",perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope))},
         {"scope_identity",scope_identity(scope)},

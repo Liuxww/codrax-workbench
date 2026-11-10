@@ -91,7 +91,7 @@ def measure(finding,policy=None):
         markers=[dict(functions[int(index)]) for index in out[position:position+count]];position+=count
         rule=spec['mechanisms'][code];source=spec['sources'][rule['source']]
         evidence_kind='stage_measurement' if role(rule['id'].encode())==1 else 'mechanism_witness'
-        guide=spec.get('guidance',{}).get(rule['id']) or {}
+        guide=rule.get('guidance') or spec.get('guidance',{}).get(rule['id']) or {}
         location=dict(repository=source['repository'],commit=source['commit'],blob=source['blob'],
             path=source['path'],symbol=rule['symbol'],line=guide.get('line'),end_line=guide.get('end_line'),
             url=source['url']+('#L%s'%guide['line'] if guide.get('line') else ''),

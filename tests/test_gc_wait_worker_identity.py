@@ -8,8 +8,7 @@ def test_old_gc_conclusions_have_a_different_analysis_identity(monkeypatch):
     stable_id=run_identity.stable_id
 
     def previous_identity(kind,payload):
-        implementation={key:value for key,value in payload['implementation'].items()
-                        if key!='gc_wait_explanations'}
+        implementation=dict(payload['implementation'],gc_wait_explanations='scoped-worker-evidence/1')
         return stable_id(kind,dict(payload,implementation=implementation))
 
     monkeypatch.setattr(run_identity,'stable_id',previous_identity)

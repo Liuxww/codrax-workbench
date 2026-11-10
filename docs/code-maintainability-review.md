@@ -10647,3 +10647,33 @@ DLL 相对第一批增加 22528 字节；最终配对包 1002 文件校验通过
 验收、原始波动与独立回退补丁见
 `G:/codrax_test/validation/oh-object-binding-p2-20261110`；运行包可回退至第一批隔离包，
 当前服务仍使用原配对包。源码撤销只按本批 task.patch 逆向核对，不重置其他未提交改动。
+
+## 2026-11-10 Shared GC/JIT runtime fixes
+
+GC wait admission excludes Running/Runnable; GC/JIT execution decisions and reports
+reuse function-exclusive Running. Reviewed Ark GC and JIT execution points extend
+existing root identities. Exact-call secondary contributions retain object context;
+the original first conclusion and thresholds remain unchanged.
+
+The P2-based paired candidate passed 164 targeted cases and all 75 real Traces
+(10 unchanged first conclusions). One existing report fixture failure was reproduced
+on the old library. Report artifacts shrank by 38 bytes; peak working set increased
+about 2.8 MiB. End-to-end wall-time acceptance did not pass; CPU counter checks do
+not replace that acceptance. This publication does not switch the local service.
+Rebased native/test verification is recorded separately under
+G:/codrax_test/validation/oh-analysis-publish-20261110. No database or fact migration
+is required; deployment/rollback must use a matching Python/native release.
+
+Selective publication verification against cleanup 1e055ef5 completed: all 84
+production units built; 384 targeted tests and six C++ checks passed. The one report
+fixture failure has the same empty-supplement assertion as the prior old-library
+reproduction. Eight positive real Traces completed with 10 unchanged first roots,
+thresholds and state measurements; GC remained 12.048 ms and retained the original
+ClockStatusView/node 818 contribution. See VALIDATION.json in the directory above.
+
+The publication was then rebased onto cleanup 058f1a9b to retain the independently
+published blocker-evidence fix. The matching native library was rebuilt (84 units,
+77 reused / 7 compiled). Expanded verification passed 554 cases and all six C++
+checks; the same old empty-supplement fixture remains the sole targeted failure.
+Eight real Traces were rerun: all 10 first roots, thresholds, state measurements,
+GC contribution and object binding checks remained consistent. No service switch.
