@@ -14,6 +14,15 @@ def primary_function_evidence(finding, hypothesis):
         return {}
     name = (hypothesis.get('function_detail') or {}).get('name') or hypothesis.get('function')
     markers = []
+    recorded=(hypothesis.get('function_detail') or {}).get('source_call_refs')
+    if recorded is not None:
+        # Native refs already carry the exact participant scope, including RT
+        # work after main doFrame. Never select another thread by name alone.
+        for ref in recorded:
+            if ref.get('end_ns',0)>ref.get('start_ns',0):
+                markers.append(dict(name=name,**{key:ref[key] for key in
+                    ('source_id','thread_id','source_call_id','start_ns','end_ns') if key in ref}))
+        return dict(primary_function=name,primary_function_markers=markers)
     if not name or finding.get('start_ns') is None or finding.get('end_ns') is None:
         return dict(primary_function=name, primary_function_markers=markers)
     # Native report functions are grouped measurements, not call provenance.

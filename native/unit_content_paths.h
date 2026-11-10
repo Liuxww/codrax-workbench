@@ -24,7 +24,10 @@ public:
     std::vector<ContentProducer> reverse_fence(I start_ns,I end_ns,I lookback_ns,
         const std::string& application,const ControlView&,Value* diagnostics=nullptr,
         const std::set<I>& confirmed_application_pids={}) const;
-    Value observe(I pid,I start_ns,I end_ns,const ControlView&) const;
+    Value observe(I pid,I start_ns,I end_ns,const ControlView&,I presentation_end_ns=-1) const;
+    // Ordinary application frames request host evidence only after observing
+    // independent submissions. Bounded host indices and Binder facts are reused.
+    Value observe_presented(I pid,I start_ns,I end_ns,const ControlView&) const;
     // Exact selected PresentFence batch, independent of application Buffer
     // linkage. RS tasks require the same process and unique vsync cycle.
     Value fence_stages(I start_ns,I end_ns,I lookback_ns,bool harmony,const ControlView&) const;
@@ -57,6 +60,8 @@ public:
     Value fence_wait_pairs(I start_ns,I end_ns,std::size_t limit,const ControlView&) const;
 private:
     struct Data;
+    ContentPathIndex(const facts::Store&,const ControlView&,I application_pid,
+        I lower_ns,I upper_ns,const ContentPathIndex* shared_services);
     // Backward chain for one observed PresentFence wait. The Fence-window entry
     // and in-window submission association share it, so both apply the same
     // Binder/queue/sequence/cycle/batch gates.
@@ -69,6 +74,9 @@ private:
 Value collect_content_preview_seeds(const facts::Store&,const Value& native_paths,
     const std::string& source_id,I start_ns,I end_ns,std::size_t per_thread_limit,
     WindowPreviewSeeds&,const ControlView&,I display_lower_ns=-1);
+// Rebase source-owned raw call identities after a selected-window Store is
+// materialized. Match the recorded source line and original bounds exactly.
+void rebind_content_references(Value&,const facts::Store&,const std::string& source_id,const ControlView&);
 // Shared hard lower bound for proven preview prefix seeds; analysis range is unchanged.
 I bounded_window_preview_limit(I refresh_period_ns) noexcept;
 I bounded_window_preview_lower(const facts::Store&,I start_ns,I refresh_period_ns) noexcept;

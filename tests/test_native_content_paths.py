@@ -46,10 +46,9 @@ def test_radar_independent_submission_is_shared_and_cannot_clear_unverified_jank
     summary=findings[0]['content_submission_summaries']
     assert len(summary)==1 and summary[0]['submitted_frame_count']==1
     target=payload['frame']['items'][0]['target']
-    assert target['analysis_results'][-1]['root_cause']==classification['paths'][0]['description']
-    assert target['analysis_results'][-1]['submitted_frame_count']==1
-    assert target['analysis_results'][-1]['causal_claim'] is False
-    assert '未丢帧' not in target['analysis_results'][-1]['root_cause']
+    assert summary[0]['display_as_conclusion'] is False
+    assert not any(row.get('source')=='native_content_submission' for row in target['analysis_results'])
+    assert all('独立提交调查记录' not in (row.get('evidence_details') or '') for row in target['analysis_results'])
     before = findings[0]['primary_conclusion']
     content_trace(path, independent=False)
     source['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -214,8 +213,9 @@ def test_fence_range_has_one_saved_submission_summary_and_keeps_original_primary
     published=mode_result(analysis,dict(window_rows=[calculation['window']]),'fence-gap')
     payload=build_fence_window_payload(dict(published,trace_count=1))
     results=payload['frame']['items'][0]['target']['analysis_results']
-    assert results[-1]['root_cause']==summaries[0]['root_cause']
-    assert results[-1]['submitted_frame_count']==1
+    assert summaries[0]['display_as_conclusion'] is False
+    assert not any(row.get('source')=='native_content_submission' for row in results)
+    assert all('独立提交调查记录' not in (row.get('evidence_details') or '') for row in results)
     assert results[0]['root_cause_id']!='content_submission_observed'
 
 
@@ -309,7 +309,7 @@ def jank_fence_trace(path):
 
 @pytest.mark.parametrize('platform',['guest','aosp','android'])
 @pytest.mark.parametrize('mode',['jank_event_sync','frame_duration'])
-def test_non_fence_application_scope_does_not_query_or_materialize_rs_pipeline(tmp_path,platform,mode):
+def test_non_fence_application_scope_queries_bounded_rs_only_for_observed_submission(tmp_path,platform,mode):
     path = jank_fence_trace(tmp_path / 'jank-fence.ftrace')
     source = _source('jank-fence', path, platform=platform,
                      sha256=hashlib.sha256(path.read_bytes()).hexdigest())
@@ -317,19 +317,26 @@ def test_non_fence_application_scope_does_not_query_or_materialize_rs_pipeline(t
     assert findings
     for finding in findings:
         chart=finding['result']['frame_trace_window']
-        assert not {300,301,302,303}.intersection(t['thread_id'] for t in chart['tracks'])
-        assert not {300,301,302,303}.intersection(chart['preview_selection']['fixed_thread_ids'])
+        validation=finding.get('content_path_validation')
+        if validation:
+            assert validation['pipeline_association']=='on_demand_bounded_host_evidence'
+            bounds=validation['association_bounds']
+            assert bounds['analysis_start_ns']==finding['start_ns']
+            assert bounds['analysis_end_ns']==finding['end_ns']
+            assert bounds['end_ns']-bounds['start_ns']<1_000_000_000
+        else:
+            assert not {300,301,302,303}.intersection(t['thread_id'] for t in chart['tracks'])
     if mode!='jank_event_sync':return
     classification = findings[0]['content_path_validation']
     assert classification['status'] == 'independent_submission_observed'
     path_row = classification['paths'][0]
     assert path_row['producer_tid'] == 102
-    assert classification['pipeline_association']=='not_requested_application_frame'
-    assert not any(key in path_row for key in ('queue_id','buffer_sequence','present_fence','composition','commit','acquire'))
+    assert classification['pipeline_association']=='on_demand_bounded_host_evidence'
+    assert all(key in path_row for key in ('queue_id','buffer_sequence','present_fence','composition','commit','acquire'))
     assert classification['presentation_claim'] is False
     summaries = findings[0]['content_submission_summaries']
     assert summaries[0]['submitted_frame_count'] == 1
-    assert summaries[0]['fence_linked_frame_count'] == 0
+    assert summaries[0]['fence_linked_frame_count'] == 1
     assert summaries[0]['presentation_claim'] is False
 
 

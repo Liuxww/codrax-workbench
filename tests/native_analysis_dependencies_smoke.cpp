@@ -306,6 +306,25 @@ void test_cancellation_and_frame_handoff() {
     assert(plan.intervals[0].owner_tid==1&&plan.intervals[1].owner_tid==2&&plan.intervals[2].owner_tid==1);
     assert(plan.main_owned_ns==600000&&plan.render_owned_ns==400000);
     assert(plan.main_owned_ns+plan.render_owned_ns==1000000);
+    // A postAndWait [200000,600000) only delegates its actual overlap with
+    // the same-frame renderer. Disjoint and touching callbacks keep all Sleep.
+    for(const auto bounds:std::vector<std::array<I,3>>{
+            {300000,500000,200000},{0,400000,200000},
+            {400000,900000,200000},{600000,900000,0},{0,200000,0}}) {
+        auto clipped=base_store();
+        clipped.functions[2][0].start=bounds[0];clipped.functions[2][0].end=bounds[1];
+        const auto actual=perfsage::analysis::plan_post_and_wait(clipped,1,2,0,1000000,7,
+            perfsage::analysis::FramePlatform::android);
+        assert(actual.status=="linked"&&actual.render_owned_ns==bounds[2]);
+        assert(actual.main_owned_ns+actual.render_owned_ns==1000000);
+        I cursor=0;
+        for(const auto& interval:actual.intervals) {
+            assert(interval.start_ns==cursor&&interval.end_ns>cursor);
+            if(interval.owner_tid==2)assert(interval.start_ns>=bounds[0]&&interval.end_ns<=bounds[1]);
+            cursor=interval.end_ns;
+        }
+        assert(cursor==1000000);
+    }
     const auto disabled=perfsage::analysis::plan_post_and_wait(store,1,2,0,1000000,7,
         perfsage::analysis::FramePlatform::harmony);
     assert(disabled.status=="not_applicable"&&disabled.intervals.empty());
@@ -622,9 +641,56 @@ void test_buffer_lifecycle_cancellation() {
 }
 }
 
+void test_unexecuted_child_keeps_observed_facts() {
+    auto store=base_store();
+    auto root=prepare_frame({{0,0,1000000,0,0}},1);root.node.guard=1;
+    I prepared=0;
+    const auto result=perfsage::analysis::analyze_dependencies(store,request_for(),budget_for(),
+        std::move(root),[&](const DependencyNodeFacts& facts) {
+            ++prepared;
+            auto child=prepare_frame(facts.frame_states_ns,facts.thread_id);
+            child.project=[](const DependencyNodeFacts&,const PerfsageFrameOutput&)->Value {
+                throw std::runtime_error("unexecuted child must not project zero verdicts");
+            };
+            return child;
+        });
+    assert(prepared==1);
+    const auto& child=result.investigation.at("top_blocker").at("result");
+    assert(child.at("status").text()=="not_checked");
+    assert(child.at("reason").text()=="dependency_node_not_executed");
+    assert(child.at("states_ns").at("running").integer()==1000000);
+    assert(child.at("primary_conclusion").at("status").text()=="insufficient");
+}
+
+void test_independent_state_selection_and_priority() {
+    std::array<std::int64_t,20> rows{};
+    rows[0]=0;rows[1]=2000000;rows[2]=0;rows[3]=1;
+    rows[4]=7;rows[5]=47085000;rows[6]=1;rows[7]=1;
+    assert(perfsage::select_dependency_state(rows.data(),0,30658700)==1);
+    rows[2]=1;rows[1]=70000000;
+    assert(perfsage::select_dependency_state(rows.data(),0,30658700)==0);
+    rows[1]=2000000;
+    assert(perfsage::select_dependency_state(rows.data(),0,30658700)==1);
+    rows[6]=0;
+    assert(perfsage::select_dependency_state(rows.data(),0,30658700)==0);
+    const std::int64_t states[]{70192000,47085000,0,0,296000};
+    std::int64_t flags[]{1,1,1,2,0},output[4]{};
+    assert(!perfsage_blocker_priority(states,47085000,53,20,flags,output));
+    assert(output[0]==1&&output[1]==1&&output[2]==0);
+    flags[3]=1;
+    assert(!perfsage_blocker_priority(states,47085000,10,120,flags,output));
+    assert(output[0]==1&&output[2]==0);
+    assert(!perfsage_blocker_priority(states,47085000,120,120,flags,output));
+    assert(output[0]==2&&output[1]==0);
+    flags[2]=0;
+    assert(!perfsage_blocker_priority(states,47085000,10,120,flags,output));
+    assert(output[0]!=1);
+}
 int main() {
     try {
+        test_independent_state_selection_and_priority();
         test_saved_sleep_hypothesis_without_optional_priority_relation();
+        test_unexecuted_child_keeps_observed_facts();
         test_single_dependency();test_recursive_cycle_and_sleep_accounting();
         test_unknown_and_budget_termination();test_depth_budget_termination();
         test_missing_child_builder_preserves_unknown();test_cancellation_and_frame_handoff();

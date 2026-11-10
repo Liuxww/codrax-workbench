@@ -96,7 +96,7 @@ def _recorded_relation_matches(view,references):
             lines=[int(item) for item in text.split(',')] if text and all(
                 item.isdigit() for item in text.split(',')) else []
         matches=[edge for edge in view.get('relations') or [] if
-            str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner') and
+            str(edge.get('source_id') or '')==source and edge.get('kind') in ('wakeup','lock_owner','ipc') and
             edge.get('kind')==reference.get('kind') and
             str(edge.get('source_thread'))==str(reference.get('source_thread')) and
             str(edge.get('target_thread'))==str(reference.get('target_thread')) and
@@ -214,7 +214,7 @@ def raw_preview_index(chart):
     """Build one bounded saved-identity index, shared by a window's causes."""
     by_index={};by_call={};by_event={}
     for track in chart.get('tracks') or []:
-        if track.get('kind')!='slice':continue
+        if track.get('kind') not in ('slice','state'):continue
         for event in track.get('events') or []:
             namespace=event.get('refkind') or track.get('refkind')
             sid=str(event.get('source_id') or track.get('source_id') or chart.get('source_id') or '')
@@ -230,8 +230,9 @@ def raw_preview_index(chart):
                     and event.get('source_call_index') is None):
                 by_index.setdefault((sid,str(tid),legacy),[]).append(event)
                 continue
-            if not sid or tid is None or namespace not in ('thread_function_index','sqlite_row_id'):continue
+            if not sid or tid is None or namespace not in ('thread_function_index','sqlite_row_id','state_index'):continue
             by_event.setdefault((sid,str(tid),namespace,str(event.get('id'))),[]).append(event)
+            if track.get('kind')!='slice':continue
             if event.get('source_call_index') is not None:
                 by_index.setdefault((sid,str(tid),str(event['source_call_index'])),[]).append(event)
             call=event.get('source_row_id') if namespace=='sqlite_row_id' else event.get('source_call_index')
@@ -241,7 +242,54 @@ def raw_preview_index(chart):
 
 def mark_raw_preview(chart,finding,hypothesis,causes,primary_rank=1):
     view=deepcopy(chart)
-    return enforce_preview_selection(_mark_raw_view(view,finding,hypothesis,causes,primary_rank))
+    view=_mark_raw_view(view,finding,hypothesis,causes,primary_rank)
+    return enforce_preview_selection(_final_relation_selection(view,causes))
+
+
+def _final_relation_selection(view,causes):
+    """Consume native edge ownership after the final conclusion list is folded.
+
+    Native membership remains the upper bound. Thread/function facts stay intact;
+    no wake search, root decision or title/name matching happens here.
+    """
+    covered=[edge for edge in view.get('relations') or [] if 'root_decision_ids' in edge]
+    if not covered:return view  # Saved previews without ownership retain their contract.
+    for edge in covered:
+        ids=edge['root_decision_ids']
+        if not isinstance(ids,list) or not ids or any(not isinstance(v,str) or not v for v in ids):
+            raise ValueError('invalid native relation root identities')
+    source=view.get('source_id');decision_ids=set();references=[];pending=list(causes);seen=set()
+    while pending:
+        row=pending.pop()
+        if not isinstance(row,dict) or id(row) in seen:continue
+        seen.add(id(row))
+        if row.get('source_id') not in (None,'',source):continue
+        for key in ('native_decision_id','id'):
+            if isinstance(row.get(key),str) and row[key]:decision_ids.add(row[key])
+        references.extend(row.get('trace_relation_refs') or [])
+        native=row.get('state_hypothesis')
+        if isinstance(native,dict):pending.append(native)
+        child=(row.get('sleep_detail') or {}).get('root_cause')
+        if isinstance(child,dict):pending.append(child)
+        for chain in row.get('blocking_chain') or []:
+            pending.append(chain.get('root_cause'))
+            saved=chain.get('result') or {}
+            pending.extend(root for root in [saved.get('primary_conclusion')]+list(saved.get('hypotheses') or [])
+                           if isinstance(root,dict) and root.get('status')=='supported')
+    explicit,_=_recorded_relation_matches(view,references)
+    referenced={str(edge['id']) for edge in explicit}
+    retained=[edge for edge in view.get('relations') or [] if 'root_decision_ids' not in edge or
+              decision_ids.intersection(edge['root_decision_ids']) or str(edge['id']) in referenced]
+    ids={str(edge['id']) for edge in retained}
+    view['relations']=retained
+    for field in ('evidence_relations','selection_relations'):
+        if field in view:view[field]=[key for key in view[field] if str(key) in ids]
+    if 'evidence_relation_marks' in view:
+        view['evidence_relation_marks']=[mark for mark in view['evidence_relation_marks'] if str(mark.get('id')) in ids]
+    selection=native_preview_selection(view)
+    if selection is not None:
+        view['preview_selection']=dict(selection,relation_ids=[key for key in selection['relation_ids'] if str(key) in ids])
+    return view
 
 
 def _saved_cause_calls(source,finding,cause,by_index):
@@ -259,6 +307,17 @@ def _saved_cause_calls(source,finding,cause,by_index):
         if len(saved)==1:matches.extend(saved)
     if (cause.get('schema')!='content-submission-summary/1' or
             cause.get('root_cause_id')!='content_submission_observed'):return matches
+    if cause.get('presentation_claim') is True:
+        for ref in cause.get('presentation_refs') or []:
+            if ref.get('source_context')!='containing_native_source' or ref.get('source_id',source)!=source:continue
+            saved=by_index.get((source,str(ref.get('thread_id')),str(ref.get('source_call_index'))),[])
+            if len(saved)!=1:continue
+            event=saved[0]
+            if (event.get('refkind')!=ref.get('refkind') or event.get('source_line')!=ref.get('source_line') or
+                    event.get('original_start_ns')!=ref.get('start_ns') or
+                    event.get('original_end_ns')!=ref.get('end_ns')):continue
+            matches.append(event)
+        return matches
     validation=finding.get('content_path_validation') or {}
     if validation.get('schema')!='content-path-validation/1':return matches
     left=cause.get('start_ns');right=cause.get('end_ns')
@@ -359,6 +418,12 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
             saved=by_event.get(key,[])
             if len(saved)!=1:continue
             matches.extend(saved)
+            if ref.get('start_ns') is not None and ref.get('end_ns') is not None:
+                a=max(view['start_ns'],ref['start_ns']);b=min(view['end_ns'],ref['end_ns'])
+                if a<b:
+                    span=dict(start_ms=(a-view['start_ns'])/1e6,end_ms=(b-view['start_ns'])/1e6,
+                              thread_id=ref['thread_id'],source_id=source)
+                    if span not in ref_ranges.setdefault(key,[]):ref_ranges[key].append(span)
             if 'ranges' in ref:
                 ranges=ref_ranges.setdefault(key,[])
                 for span in ref['ranges']:
@@ -522,7 +587,11 @@ def preview_window(facts):
                          duration_ms=None if item['duration_ns'] is None else item['duration_ns']/1e6)
             if row['kind']=='state':event['name']=event['name'].capitalize()
             events.append(event)
-        track['events']=events;tracks.append(track)
+        track['events']=events
+        if 'omitted_state_ranges' in row:
+            track['omitted_state_ranges']=[dict(start_ms=(span['start_ns']-start)/1e6,
+                end_ms=(span['end_ns']-start)/1e6) for span in row['omitted_state_ranges']]
+        tracks.append(track)
     relations=[]
     for row in facts.get('relations') or []:
         relation={key:value for key,value in row.items() if key not in ('source_ns','target_ns')}

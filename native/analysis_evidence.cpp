@@ -689,7 +689,8 @@ std::vector<const IoAccessFact*> IoAccessIndex::file_accesses(I tid,I start,I en
 EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         const std::vector<I>& calls,const std::vector<std::string>& names,
         const std::vector<I>& call_states,I runnable_duration,const std::vector<std::pair<I,I>>& scopes,
-        bool exact_scopes,const std::uint32_t* cancelled,const IoSourceIndex* io_index,I scheduler_priority_direction) {
+        bool exact_scopes,const std::uint32_t* cancelled,const IoSourceIndex* io_index,I scheduler_priority_direction,I minimum_lock_wait_ns) {
+    if(minimum_lock_wait_ns<0)throw std::invalid_argument("invalid minimum lock wait");
     evidence_thread_id=tid;
     this->cancelled=cancelled;
     if(store.metadata.at("source_ref_kind").text()=="sqlite_row_id"||
@@ -767,6 +768,7 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         poll_cancelled(cancelled,i);
         const auto* call=calls.data()+i*9;
         if(call[6]<0||std::size_t(call[6])>=names.size())throw std::invalid_argument("invalid function label");
+        // Scope-call eligibility is marker closure, independent of scheduler gaps.
         const auto& name=names[std::size_t(call[6])];const bool stack=call[7]!=0,complete=call[8]!=0;
         const auto& classification=classifications[std::size_t(call[6])];
         if(call[5]<0||std::size_t(call[5])>=source_functions.size())
@@ -788,10 +790,17 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         public_source_lines.push_back(original.line);
         diagnostics.insert(diagnostics.end(),{I(stack),I(complete)});
         if(stack&&!segments.empty()&&classification.java) {
+            I wait_ns=0;
+            for(std::size_t j=0;j<segments.size();j+=2)
+                wait_ns+=std::max<I>(0,std::min(call[1],segments[j+1])-std::max(call[0],segments[j]));
+            if(wait_ns>=minimum_lock_wait_ns) {
             std::string caller="Java";
             for(std::sregex_iterator p(name.begin(),name.end(),location),last;p!=last;++p)
                 caller=(*p)[1].str()+":"+(*p)[2].str();
             java_callers.push_back(caller);java.insert(java.end(),{I(java_callers.size()-1),0,call[0],call[1]});
+            java_source_calls.emplace_back(Object{{"source_call_id",call[5]},{"thread_id",tid},
+                {"start_ns",call[0]},{"end_ns",call[1]},{"marker_complete",complete&&original.closed}});
+            }
         }
         const auto kind=classification.gc;
         if(stack&&complete&&kind>=0) {
@@ -973,7 +982,8 @@ Value EvidencePacket::project(const PerfsageFrameOutput& output) const {
     Value result=Object{{"d_waits",Array{}},{"io_files",Array{}},{"gc",Array{}},{"network",Array{}},{"supplementary",Array{}},{"diagnostics",Array{}}};
     if(output.java_index>=0)result["java_lock"]=Object{{"caller",java_callers.at(std::size_t(output.java_index))},
         {"impact_ns",output.java_impact},{"impact_duration_ns",output.java_impact},
-        {"intervals",intervals(output.auxiliary_columns[0],output.auxiliary_sizes[0],2)}};
+        {"intervals",intervals(output.auxiliary_columns[0],output.auxiliary_sizes[0],2)},
+        {"source_call",java_source_calls.at(std::size_t(output.java_index))}};
     for(std::size_t i=0;i<output.auxiliary_sizes[1];i+=2) {
         poll_cancelled(cancelled,i);
         const auto* r=output.auxiliary_columns[1]+i;

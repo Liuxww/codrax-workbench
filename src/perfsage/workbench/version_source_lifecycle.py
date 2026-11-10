@@ -9,7 +9,7 @@ from .storage import encode
 from .version_provider import create_provider
 from .version_units import execution_identity,capture_name
 from .input_inventory import input_kind
-from .prepared_metadata import contexts,attach_prepared_map
+from .prepared_metadata import version_contexts,attach_prepared_map
 from .version_transfer import source_failure
 from . import version_trace_files
 from ..vnext.contracts import stable_id
@@ -106,7 +106,9 @@ class VersionSourceLifecycle:
                     row.update(entry.get('prepared_context') or {},side=entry['side'])
                     self.sources.append(row)
                 continue
-            manifest=json.loads(data['manifest'] or '{}');grouped=contexts(manifest.get('entries',[]))
+            manifest=json.loads(data['manifest'] or '{}')
+            grouped=version_contexts(manifest.get('entries',[]),frozen['version_groups'],
+                self.store.project_dir(data['project_id'])/'metadata'/data['id'])
             prepared_maps={row['data_directory']:row['path'] for row in (manifest.get('prepared_metadata') or {}).get('maps',[])}
             for group in frozen['version_groups']:
                 for item in group['items']:

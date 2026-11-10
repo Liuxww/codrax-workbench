@@ -202,18 +202,14 @@ int main() {
             const auto& finding=first.findings.items()[index];
             REQUIRE(finding.at("observation_id").text()=="root-"+std::to_string(index));
             REQUIRE(finding.at("query_profile").text()=="all");
-            REQUIRE(finding.at("analysis_depth").text()==(index==0?"deep":"shallow"));
-            if(index>0) {
-                REQUIRE(finding.at("sleep_investigation").null());
-                REQUIRE(finding.at("dependency_remaining_nodes").null());
-                REQUIRE(finding.at("hypotheses").items().empty());
-                REQUIRE(!finding.at("frame_trace_window").at("tracks").items().empty());
-            }
+            // Even a legacy frozen subset cannot downgrade another root.
+            REQUIRE(finding.at("analysis_depth").text()=="deep");
+            REQUIRE(!finding.at("sleep_investigation").null());
         }
-        REQUIRE(std::get<O>(first.continuation.at("dependency_queries").data).size()==1);
+        REQUIRE(std::get<O>(first.continuation.at("dependency_queries").data).size()==roots.scopes.size());
 
-        // A subsequent all request authorizes only one shallow root. Original
-        // business/physical identity and comparison survive the promotion.
+        // Stored legacy promotion requests retain their explicit scope checks.
+        // This compatibility API is not used to select current root janks.
         const auto& promoted=roots.scopes[1];
         const Value original_identity=O{{"ordinal",I(promoted.ordinal)},
             {"source_index",I(promoted.source_index)},{"thread_id",promoted.tid},
@@ -271,9 +267,8 @@ int main() {
         Value partial_budget=Value::object();
         const auto partial=investigate_requested_scopes(sources,roots,partial_evidence,
             initial,*query,policy,partial_budget,{promotion},control);
-        REQUIRE(partial.findings.items().empty());
-        REQUIRE(partial.explanation_receipts.items().empty());
-        REQUIRE(!partial.diagnostics.at("items").items().front().at("attempt_receipts").items().empty());
+        REQUIRE(!partial.findings.items().empty());
+        REQUIRE(!partial.explanation_receipts.items().empty());
         // The population planner does not own startup/explicit-window work.
         // Empty representative membership must not revoke that entry's deep
         // authorization simply because the same result contains a plan.

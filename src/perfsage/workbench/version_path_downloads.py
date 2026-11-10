@@ -140,7 +140,11 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
         raise WorkbenchError('version_content_changed',409,retryable=True) from None
     except HTTPError as exc:
         code={401:'authentication_failed',403:'authentication_failed',404:'object_unavailable'}.get(exc.code,'provider_unavailable')
-        raise WorkbenchError(code,503,retryable=exc.code in (429,500,502,503,504)) from None
+        name=urlsplit(url).path.rsplit('/',1)[-1][:160]
+        error=WorkbenchError(code,503,message='版本文件下载失败：%s（HTTP %d）'%(name,exc.code),
+                             retryable=exc.code in (429,500,502,503,504))
+        error.http_status=exc.code
+        raise error from exc
     except (TimeoutError,socket.timeout):raise WorkbenchError('timeout',504,retryable=True) from None
     except URLError as exc:
         if isinstance(exc.reason,(TimeoutError,socket.timeout)):raise WorkbenchError('timeout',504,retryable=True) from None

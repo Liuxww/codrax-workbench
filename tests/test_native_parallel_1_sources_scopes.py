@@ -213,7 +213,7 @@ def test_detector_threshold_duplicate_and_excluded_thread_semantics_are_stable(t
     assert aosp[0]["record_id"] != harmony[0]["record_id"]
     assert aosp[0]["definition_revision"] != "1"
     assert harmony[0]["definition_revision"] == \
-        "harmony-radar/filter-zero-skipped-gt100/1"
+        "harmony-radar/filter-zero-skipped-gt100/2-delay-window"
     expected_revision = stable_id("event-sync-rule", dict(
         jank_frames_gt=6, jank_frame_period_ms=16,
         detector_version="jank-detection/11-radar-event-authority"))

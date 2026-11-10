@@ -181,14 +181,14 @@ def test_unrelated_thread_is_not_assumed_to_be_a_blocker():
     assert output[0]['merged_explanations'][0]['root_cause_scope']=='unresolved'
 
 
-def test_java_same_group_in_opposite_scopes_shares_one_public_conclusion():
+def test_java_same_site_on_different_waiters_keeps_independent_accounting():
     name='monitor contention with owner Worker (12) at void foo() waiters=1 blocking from foo'
     first=cause('lock_contention',thread_id=7);first['trace_markers']=[marker(name=name)]
     extra=cause('android_monitor_wait',thread_id=10);extra['trace_markers']=[marker(tid=10,name=name)]
     output=append_explanations([first],[extra],context=frame_context())
-    assert len(output)==1 and output[0]['root_cause_id']=='java_monitor'
-    assert output[0]['root_cause_scopes']==['frame_thread','blocking_dependency']
-    assert len(output[0]['lock_events'])==2
+    assert len(output)==2 and all(row['root_cause_id']=='java_monitor' for row in output)
+    assert [row['root_cause_scope'] for row in output]==['frame_thread','blocking_dependency']
+    assert all(len(row['lock_events'])==1 for row in output)
 
 
 def test_primary_lock_kind_from_its_hypothesis_uses_the_same_registry_as_markers():
@@ -198,8 +198,9 @@ def test_primary_lock_kind_from_its_hypothesis_uses_the_same_registry_as_markers
     extra=cause('android_monitor_wait')
     extra['trace_markers']=[marker(name='Lock contention on InternTable lock (owner tid: 42)')]
     output=append_explanations([first],[extra],context=context)
-    assert len(output)==1 and output[0]['root_cause_id']=='art_runtime_lock'
+    assert len(output)==2 and all(row['root_cause_id']=='art_runtime_lock' for row in output)
     assert output[0]['root_cause']=='lock_contention' and output[0]['impact_duration_ms']==4
+    assert 'lock_group' not in output[0] and output[1].get('lock_group')
 
 
 def test_same_root_collects_distinct_requests_in_details_for_known_scope():
@@ -209,15 +210,16 @@ def test_same_root_collects_distinct_requests_in_details_for_known_scope():
     assert len(output)==1 and output[0]['request_ids']==['one','two']
 
 
-def test_distinct_java_lock_locations_are_retained_as_events_in_one_root():
+def test_distinct_java_lock_groups_keep_their_own_measurements():
     first=cause('android_monitor_wait',thread_id=7)
     extra=cause('android_monitor_wait',thread_id=8)
     first['trace_markers']=[marker(name='monitor contention at foo() waiters=1')]
     extra['trace_markers']=[marker(tid=8,name='monitor contention at bar() waiters=2')]
     output=append_explanations([first],[extra],context=frame_context())
-    assert len(output)==1 and output[0]['root_cause_id']=='java_monitor'
-    assert len(output[0]['lock_events'])==2 and len(output[0]['lock_groups'])==2
-    assert 'lock_group' not in output[0]
+    assert len(output)==2 and all(row['root_cause_id']=='java_monitor' for row in output)
+    assert all(len(row['lock_events'])==1 and row.get('lock_group') for row in output)
+    assert [row['impact_duration_ms'] for row in output]==[4,4]
+    assert append_explanations(output,[],context=frame_context())==output
 
 
 def test_problem_summary_counts_shared_conclusion_once():

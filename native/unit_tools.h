@@ -189,7 +189,8 @@ inline V materialize(const V& outcome,const V& reservation){
             {"frame",O{{"thread_id",f.at("thread_id")},{"start_time_us",f.at("start_ns").integer()/1000},
                 {"end_time_us",f.at("end_ns").integer()/1000},{"locator",O{}}}},
             {"metric",O{{"kind",f.at("metric_kind")},{"metric_id",f.at("metric_id")},{"count",f.at("count")}}},
-            {"scope",f.at("scope")},{"preliminary",f.at("primary_conclusion")},{"preanalysis",f.at("result")},
+            {"scope",f.at("scope")},{"preliminary",f.at("primary_conclusion")},
+            {"preanalysis",O{{"schema","perfsage-preanalysis/2"},{"finding",f}}},
             {"explanation_budget",O{{"required_explanation_ns",audit.at("required_explanation_ns")},
                 {"deterministic_impact_ns",audit.at("deterministic_impact_ns")}}},
             {"required_result_schema","perfsage-codrax-frame-result/1"}};

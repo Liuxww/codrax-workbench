@@ -44,26 +44,19 @@ def build(sources, observations, decisions, groups, optimizations, constraints=N
         coverage_ratio=population_discovery.get('coverage_ratio',0))
     edges.append(dict(source=selected,target=population,
                       condition='selected_shallow_population_available'))
-    representative_plan=representative_plan or {}
-    representatives=node('select_representatives','robust-medoid-contrast-counterexample/1',
-        groups=len(representative_plan.get('groups') or []),
-        selected_frames=representative_plan.get('representative_frames',0),
-        population_frames=representative_plan.get('selected_target_frames',0))
-    edges.append(dict(source=population,target=representatives,
-                      condition='ranked_population_candidates_available'))
     deep_investigation_plan=deep_investigation_plan or {}
     deep_count=sum(row.get('analysis_depth')=='deep' for row in observations)
     profiles={}
     for row in observations:
         profile=(row.get('investigation_plan') or {}).get('profile')
         if profile:profiles[profile]=profiles.get(profile,0)+1
-    deep=node('deep_investigation','representative_then_population_validation/1',observations=deep_count,
-              representative_targets=len(deep_investigation_plan.get('representative_target_ids') or []),
-              supported_representatives=len(deep_investigation_plan.get('supported_representative_ids') or []),
+    deep=node('deep_investigation','all_detected_jank/1',observations=deep_count,
+              planned_targets=len(deep_investigation_plan.get('target_observation_ids') or
+                                  deep_investigation_plan.get('representative_target_ids') or []),
               validation_targets=len(deep_investigation_plan.get('validation_target_ids') or []),
               deferred_targets=len(deep_investigation_plan.get('deferred_target_ids') or []),profiles=profiles)
-    edges.append(dict(source=representatives,target=deep,
-                      condition='representative_seed_or_hypothesis_validation_candidate'))
+    edges.append(dict(source=population,target=deep,
+                      condition='all_detected_jank_requires_deep_investigation'))
     io_conversion=io_conversion or {'enabled':False,'requested':0,'mapped':0,'status':'disabled'}
     converted=node('io_conversion','optional-batch-file-contract/1',status=io_conversion.get('status','disabled'),
         enabled=io_conversion.get('enabled',False),requested=io_conversion.get('requested',0),

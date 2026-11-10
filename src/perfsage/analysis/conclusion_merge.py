@@ -8,8 +8,8 @@ _IP=ctypes.POINTER(ctypes.c_int64)
 _DETAILS=('network_detail','gc_detail','wait_detail','investigation_detail','state_hypothesis')
 _RECORD_DETAILS=_DETAILS+('phase_work_detail','sparse_function_clue','function_detail','io_detail','priority_detail','running_clue',
     'lock_wait_event_count','wait_intervals_ns','markers_truncated','investigation_parent',
-    'code_guidance','code_provenance','transaction_batches','investigation_path','blocking_chain','blocking_status')
-_CAUSAL=('network_detail','gc_detail','wait_detail','state_hypothesis','explanation_of_primary')
+    'code_guidance','code_provenance','transaction_batches','investigation_path','blocking_chain','blocking_status','waiting_thread_id')
+_CAUSAL=('network_detail','gc_detail','wait_detail','state_hypothesis','explanation_of_primary','lock_group')
 _SCOPES=('unresolved','frame_thread','blocking_dependency')
 
 
@@ -121,7 +121,7 @@ def _plan(causes):
             if key in ('thread_id','owner_tid'):value=str(value)
             if key in qualifier and qualifier[key]!=value:identity_valid=False
             else:qualifier[key]=value
-        for key in ('thread_id','request_id','transaction','file','owner_tid'):
+        for key in ('thread_id','request_id','transaction','file','owner_tid','lock_group'):
             if cause.get(key) is not None:qualify(key,cause[key])
         for field in _DETAILS:
             detail=hypothesis.get(field) or cause.get(field) or {}

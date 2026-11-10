@@ -1,4 +1,18 @@
 """Shared result labels, evidence and impact projections (no Trace queries)."""
+def frame_supply_evidence(supply):
+    """Describe saved native frame work; never infer a wall-clock saving."""
+    if supply.get('schema') != 'frame-work-supply/1':
+        return None
+    amount = supply.get('impact_duration_ns')
+    if amount is None:
+        return '整帧供给计量不完整；已知累计 CPU 工作损失 %.3f ms，未确认总量' % (supply.get('known_saved_ns', 0)/1e6)
+    return ('整帧累计 CPU 供给损失（估算） %.3f ms；其中频率损失 %.3f ms'
+            '（限频 %.3f ms、提频慢 %.3f ms），核簇供给损失 %.3f ms；不等于帧墙钟收益') % (
+        amount/1e6, supply.get('frequency_total_saved_ns', 0)/1e6,
+        supply.get('limit_saved_ns', 0)/1e6, supply.get('ramp_saved_ns', 0)/1e6,
+        supply.get('cluster_saved_ns', 0)/1e6)
+
+
 from .rules import normalize_thread_name, normalize_caller_symbol
 from .labels import mechanism_label
 from .model_candidates import is_llm_candidate
@@ -81,11 +95,15 @@ def _display_hypothesis(finding):
 
 
 def wait_evidence_text(h):
+    text=_wait_evidence_text(h)
+    if h.get('mechanism')=='priority_inversion':
+        from .result_formatting import priority_pair_text
+        text=priority_pair_text(h)+'；'+text
     context=h.get('thread_business_context')
     if context:
         from .thread_business import describe
-        return describe(context)+'；'+_wait_evidence_text(h)
-    return _wait_evidence_text(h)
+        return describe(context)+'；'+text
+    return text
 
 
 def _wait_evidence_text(h):
@@ -108,7 +126,8 @@ def _wait_evidence_text(h):
             return with_observed_states(describe(context)+'；'+wait_evidence_text(nested))
         if nested.get('running_clue') and not sleep.get('cause'):return with_observed_states(wait_evidence_text(nested))
         return with_observed_states('%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested)))
-    if h.get('mechanism')=='thread_high_load' and h.get('evidence_kind')=='observed_thread_running_without_work_calls':
+    if h.get('mechanism')=='thread_high_load' and h.get('evidence_kind') in (
+            'observed_thread_running_without_work_calls','observed_thread_running_without_specific_cause'):
         return '已观测线程 Running %.3f ms'%(h['observed_work_ns']/1e6)
     f=h.get('function_detail') or {}
     if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
@@ -122,7 +141,7 @@ def _wait_evidence_text(h):
         return 'IO对象：%s；%s；影响时长 %s'%(io_object_label(io) or '未记录文件路径或 dev/ino',
             '%s次'%io['count'] if io.get('count') is not None else '次数未记录',impact_text(io,h))
     supply=h.get('supply_counterfactual') or {}
-    if supply:return '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
+    if supply:return frame_supply_evidence(supply) or '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
     priority=h.get('priority_detail') or {}
     if priority:
         selected=next((priority[key] for key in ('target_priority','selected_priority','blocker_thread_priority')

@@ -41,6 +41,7 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
     # Presentation only: late native additions/title projection can leave an
     # unresolved slot after append_explanations has already done its cleanup.
     details_only=bool(unresolved and any(row is not unresolved and row.get('root_cause') and
+        not (row.get('source')=='native_content_submission' and row.get('presentation_claim') is True) and
         row.get('status') not in ('insufficient','candidate','unavailable') for row in rows))
     if details_only:rows=[row for row in rows if row is not unresolved]
     if primary_first:

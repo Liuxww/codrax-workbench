@@ -27,6 +27,7 @@ button,input,select{font:inherit}
 .page-heading h1{margin:0;font-size:28px;color:var(--text-strong)}
 .page-heading p{margin:6px 0 0;color:var(--text-muted);font-size:14px}
 .metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:18px}
+.metric-grid>.metric-card:only-child{grid-column:1 / -1}
 .metric-card,.panel,.frame-card{background:var(--panel-bg);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
 .metric-card{padding:20px 22px}
 .metric-card-emphasis{background:linear-gradient(180deg,#fff,#f8fbff)}

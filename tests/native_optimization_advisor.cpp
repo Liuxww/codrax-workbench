@@ -55,8 +55,7 @@ void nested_scope_advice() {
     assert(scopes[0].at("bounds_semantics").text()=="bounding_only_not_contiguous_query");
     assert(proposal.at("parent_scope_ref").at("thread_id").integer()==100);
     auto partial=nested_cookie();partial["sleep_investigation"]["top_blocker"]["result"]["query_coverage"]["complete"]=false;
-    auto rejected=run(partial);assert(proposals(rejected).empty());
-    assert(!rejected.at("native_optimization_audit").at("gaps").items().empty());
+    auto retained=run(partial);assert(proposals(retained).size()==1);
     auto wrong=nested_cookie();wrong["sleep_investigation"]["top_blocker"]["result"]["thread_id"]=201;
     assert(proposals(run(wrong)).empty());
     auto unsupported=nested_cookie();unsupported["primary_conclusion"]["sleep_detail"]["root_cause"]["status"]="insufficient";
@@ -97,7 +96,7 @@ int main() {
     rv["native_frame_work_facts"]["functions"].items()[0]["is_async"]=true;assert(proposals(run(rv)).empty());
     rv["native_frame_work_facts"]["functions"].items()[0]["is_async"]=false;
     rv["native_frame_work_facts"]["functions"].items()[0]["scheduler_coverage_complete"]=false;
-    assert(proposals(run(rv)).empty());
+    assert(proposals(run(rv)).size()==1);
     auto buffer=finding("bufferqueue_wait");assert(proposals(run(buffer)).empty());
     buffer["native_frame_work_facts"]["buffer_backpressure"]=Object{{"thread_id",100},{"episodes",Array{Object{{"release_links",Array{
         Object{{"queue_identity_confirmed",true},{"queue_id","18446744073709551614"},{"buffer_sequence","7"}}}}}}}};

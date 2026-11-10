@@ -1,5 +1,48 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-10 鸿蒙雷达延迟窗口
+
+在已有C++ ScopePlanner/共用根因查询链路修改取证范围，Python只增加分析指纹，
+不新增回退或独立业务规则。原始ReceiveVsync身份、调用范围和一帧一次计数保留；
+报告和调查消费扩展后的纳秒半开区间。契约及ScopePlanner UML同步更新。
+部署须使用配对Python源码和本轮原生库；新任务不复用旧窗口结果，历史报告不改写。
+回退使用上一完整运行包，已有新报告保留其版本与范围。验证记录见
+G:\codrax_test\validation\oh-radar-window-20261110；验证完成情况在维护记录补充。
+
+## 2026-11-09 可选 inode 辅助输入
+
+版本下载将 io_map 的 object_unavailable 与操作列表一样保存为缺失记录并继续。
+prepared_metadata 共用版本上下文装配，在辅助文件均缺失时仍隔离来源；增加缺失映射
+警告。VersionSourceLifecycle 复用同一上下文，后续 Trace 下载不再次请求已知缺失的
+辅助文件。worker 仅对成功完成的版本 metadata_only 准备允许空资产列表。
+io_converter 识别带 prepared_source_id 的显式空 inode 清单，复用 directory_map
+的 unresolved 行为；没有新增 Python 根因决策或 C++ 规则、接口、类关系。
+
+复现证据：修改前 inode HTTP 404 导致准备任务 object_unavailable。验证采用 G 盘
+隔离数据、当前 Python 3.12 服务环境和当前源码增量构建的原生 DLL，记录位于
+G:\codrax_test\validation\inode-optional-20261109。构建校验并复用83个生产对象，
+不等同于修改或重编译 C++ 决策。新增用例包含双类辅助缺失、后续生命周期、节点空／
+部分映射，以及真实 filemap 事件的合成 Trace 通过 C++ execute/tools/apply 保留
+60 ms IO 等待和原始身份。不代表真实 Trace 或现场验收。
+准备／节点消费54项通过，原生IO集中回归36项通过。批量回归夹具补上当前已必填的
+test_case_names=['music'] 后4项通过，覆盖并发、失败重试、取消、恢复与临时文件清理。
+记录分别为 preparation-final.xml（另含修正夹具前4项提交失败）、native-final.xml
+与 batch-final.xml；合计94项相关检查通过。
+扩展 IO 回归的5项旧业务断言失败已在隔离进程恢复修改前配置选择逻辑后复现，
+见 baseline-io.xml；未修改冻结输出或扩大为这些问题的修复。
+
+部署使用包含以上 Python 文件的完整运行包并沿用配对原生库；不需要数据库迁移，
+部署后对先前失败数据执行现有重新准备。历史报告不自动改写。回退使用上一完整运行包；
+新保存的空清单和缺失记录沿用原有格式，但旧代码可能再次阻断无 inode 数据。
+本轮未重启服务或部署到现场。
+
+现场补充：inode.txt 对象下载接口实际返回 HTTP 500，原404兼容未覆盖。补充仅对
+io_map HTTP500保留警告并继续，不缓存为永久缺失；原HTTP状态、文件名及异常链保留。
+补齐元数据无辅助资产时数据集ready判定。验证需通过真实HTTP首次准备、持续500时
+重新准备、接口恢复后重新获取，以及操作列表500／鉴权失败仍阻断；不以普通404用例
+代替该现场返回码。map500.xml记录19项通过；map500-retry.xml记录持续500重试及
+接口恢复补验2项通过。仍不代表远端接口或现场部署验收。
+
 ## 2026-11-05 逐帧 agent 结论与正文双交付
 
 部署时配对更新 Python、报告资源和重建的原生库，使用支持 typed 根因及 --report-md 的
@@ -4325,3 +4368,195 @@ C++ 在已有轻扫匹配特征上先决定每个目标帧的路径。已有配�
 分析指纹升级 exact-operation-thread-event-routing/7-existing-facts-reference，解析
 缓存和轻扫提取版本不变。部署原生库和配套 Python／报告资源后重跑生效；旧结果
 不自动重算。回退整套上一版本及原生库，缓存由分析指纹隔离。
+
+## 2026-11-07 独立图层呈现提示
+
+普通 AOSP/guest 帧先查询应用内独立提交，仅存在候选时按有界时间窗查询宿主 RS/Fence。
+复用 ContentPathIndex 的 Binder、queue/sequence、合成周期及原始引用；同源有界视图最多缓存
+8 份，Binder 索引按需建立并共享。不得提前建立全 Trace RS/Fence 关联结果。
+实际呈现需要同一 queue 提交代次、消费节点、合成周期、批次节点、RecordFlushTime 与
+RecordBufferTime 的原始 timestamp 及对应 Fence 等待区间一致。单独提交、同批次或 wait
+结束均不能升级为呈现证明；冲突/缺失保留帧级调查数据，不写入其他根因详情。补证上下文为帧窗前后有界 200 ms，
+分析和提交计数仍使用原半开区间。
+同源、同进程、queue、node、display 身份相同的链合并，跨线程也合并；不同图层分别追加。
+提示沿用 content-submission-summary/1 和原帧根因列表，display_as_conclusion 标明原生准入，
+presentation_claim 只说明该图层的已记录呈现，causal_claim=false，用户可感知影响仍未确认。
+原首因、主要根因分布和丢帧检测计数保持原口径，已有问题清单可以汇总这些追加提示。
+Python/JS 只投影保存事实与原始引用；不按线程名、名称相似或时间最近推断呈现。
+选窗 Store 重建后按同源原始行号、线程和原始起止完整身份重绑定调用索引。
+
+
+## 2026-11-07 整帧联合分析实施
+
+新增 C++ frame_work_analysis 只消费参与线程的既有计量及机制证据，收敛整帧最终
+准入和排序；unit_investigation 负责范围装配及调用。analysis_core 共用累计工作量
+供给运算，unit_verdict_projection 提供未做局部门槛过滤的机制计量；supplementary
+不再把线程供给或1ms限频重新追加为独立根因。Python仅保存和格式化整帧输出。
+
+契约字段、影响口径和有意业务变化见同日 contracts 条目。部署须替换本次新增/修改
+原生文件、构建注册、配对DLL及报告投影，并更新运行清单；历史已完成结果不覆盖。
+回退按同一备份恢复上述整组文件和运行清单，再通过 G:/codrax_test/start-service.py
+启动。不得只回退Python或只换DLL，也不新增默认静默回退或新的服务进程机制。
+
+## 2026-11-08 逐帧完整前置证据交接
+
+采用perfsage-preanalysis/2完整finding封装，替代有界摘要和仅result的owned输出。
+Python两条入口与C++ owned materialize同步；导出小Trace及取消、准入和计划身份不变。
+codrax-integration/14-complete-frame-preanalysis及兼容执行器codrax-frame/8隔离旧交接缓存。
+须发布配对原生库和Python运行包；旧owned前置输出显式拒绝，不自动重写历史任务。
+回退恢复上一套运行包和原生库，不把schema2请求交给仅支持旧摘要协议的运行包。
+验证完整深层/长文本/列表、实际整帧及参与线程原生记录、owned与字典入口一致性、
+JSON/日志附件实际子进程读取、字段单位与证据边界，以及取消和旧生产者拒绝。
+本轮不恢复全量Trace实验；此次单独推送源代码，服务部署另行执行。实际验证记录保存在G盘。
+
+## 2026-11-08 已观测事实分析与未知调度展示分离
+
+用户明确要求：未知调度状态只在每帧调度状态卡片保留，不作为计量、调查、根因准入、
+机制验证、版本对比、估算、排序、优化建议或统计汇总的独立限制。未知时间不补成任何
+已知状态，不重新归一化状态比例。机制仍须具有既有正向/排除证据；标记未闭合、线程
+身份歧义、真实源丢失、查询范围/事实族缺失、预算与取消条件保持独立有效。
+
+C++ ScopeEvidence.calls九列布局保持，列8明确为原始marker闭合资格；低层source-query
+列8仍记录原始调度覆盖，装配时通过source_call identity读取闭合标记。call_states第六列
+与coverage保留原始未知计量。数值内核只消费有效调用和已观测Running区间，子调用
+扣减继续使用原半开区间与并集算法。无C ABI布局变化、无Python业务回退。
+
+observed_scheduler_scope统一校验调度收据的范围计量与真实源完整性，不要求unknown为0；
+原始coverage.complete不改写。供给估算仍须已有频率事实，累计CPU收益不冒充帧墙钟收益。
+原生调查、增量深查、帧/Fence/启动、对比与建议共同使用已观测事实；Python仅做报告和
+交接投影，不再将调度未知写成其他输出的否决理由。
+
+本次为有意业务变更，不重生成冻结基线。历史结果不改写；部署须重建并加载原生库后
+重新分析，沿实现身份隔离旧完成结果。回退恢复本次源码差异及旧库，保留原Trace、
+配置和报告。验证与真实11帧差异另记维护记录，不以构造回归代替真实Trace验收。
+
+全未知调度范围仍继续标记、计数、墙钟及机制调查，不因known_ns为0退出。所有CPU耗时、
+单次成本和差值均按已观测区间计算，合计可为0；这不将未知区间归入任何状态，
+也不把已观测合计声明为实际完整CPU总量。CPU高负载根因仍须已有正向CPU计量。
+
+## 2026-11-08 postAndWait 与同帧 DrawFrames 责任区间交集
+
+本条替代此前“完整 postAndWait 内的主线程 Sleep 全部排除”的规定。
+可靠的同进程、唯一同帧关联仅确认参与线程，不授权转交整段等待。
+plan_post_and_wait 将既有完整 postAndWait 分区与该同帧 DrawFrames 的
+实际 [start,end) 取交集，再裁剪到主线程帧范围；其余部分归还主线程。
+仅交集中的原始 Sleep 从主线程根因选择和依赖调查中排除。无交集和端点
+相接不转交时间。分区有序、无重叠、相邻同属合并，总长度等于主线程帧范围。
+原始调度统计、未知调度处理、完整 RenderThread 取证范围及整帧准入规则不变。
+普通查询与比较索引入口共用该 C++ 规划器，不新增 Python 决策或 C ABI。
+原生 artifact 身份隔离结果复用；旧结果保留，修复后需重新分析才生效。
+
+## 2026-11-08 未知 CPU 工作观测在最终根因准入后发布
+
+普通帧和整帧联合分析共用 C++ measured_running_coverage 独占计量，函数覆盖
+仍严格低于50%、Running仍满足既有状态选择与影响门槛；身份、约束、marker闭合、
+取消及完整性规则保留。未知调度状态不限制已观测事实，不补为任何已知状态。
+frame_local_conclusion.conclusion 可保留尚未获发布授权的计量候选；eligible/status
+决定能否展示。高优先级候选最终失效后，finalize_frame_work_observation 必须能
+重新授权该候选；不再只单向撤销。supported 但缺少阻塞线程/贡献证据的 Sleep
+候选降为 insufficient 调查线索，不阻断兜底；明确准入的具体根因保持优先级。
+联合分析观测保留 participants(thread_id,thread_role,ranges,observed_running_ns,
+covered_running_ns,unexplained_running_ns) 和 accounting=independent_thread_time。
+主/渲染线程分别计量后累计CPU工作；不构造函数调用，不声明具体执行内容或回归影响，
+impact_duration_ns=null、causal_claim=false。Python仅透传线程身份和格式化说明。
+新增内部 C++ FrameWorkAnalysis.work_observation 及最终授权函数，不改变 C ABI。
+原生artifact身份隔离旧结果，旧报告不自动重写；发布需配对原生库与Python投影。
+
+## 2026-11-08 AOSP实际帧边界与卡片时长
+
+普通帧分析开始为min(同帧doFrame.start, jank_frames换算开始)，对应计数有效时
+保留其原始计数/周期作为严重度事实；没有有效计数时保留既有onVsync/前帧边界。
+分析结束为max(doFrame.end, 唯一同进程同帧DrawFrames.end)。关联复用原生身份
+解析与唯一性验证，不按邻近时间或其他帧扩大范围；不可靠关联保留doFrame.end。
+FrameDirectory的原始doFrame行及检测准入、计数不变；AospFrameWindow增加内部
+end_ns，并以jank_and_actual_frame标明计数窗口经真实边界扩展的情况。
+目录规划、窗口事实加载、基线取证及帧卡片共用该分析区间；卡片显示end-start，
+不再用较短的jank_frames严重度替代。analysis_start_ns/analysis_end_ns记录分析
+边界，do_frame_start_ns/do_frame_end_ns继续记录原始点位，不混用。
+调整后的FrameWork影响阈值随实际分析范围计算；函数、调度等计量重新取证。
+普通帧与匹配基线共用此边界，不修改匹配算法优先级，不改变C ABI。
+旧结果通过原生artifact身份隔离，报告不自动重写；发布需重新分析方能体现新范围。
+
+## 2026-11-08 取消代表帧调查门禁
+
+全量准入直接落在 unit_population.cpp 与 unit_investigation.cpp 的共用 C++ 路径；
+原根因计算不迁回 Python。普通帧首轮调查完成后再做群体统计和基线／历史验证，
+不以该组已支持的根因或分支决定其他帧是否进入调查。
+保留存量收据字段别名，新增全量计划身份，同步跨单元归并与任务图。
+现有正常对照、历史查询及 Fence 独立窗口契约保持；不以本次需求扩大分析输入。
+部署须配对更新 Python 策略指纹及原生库；旧报告冻结。回退使用本轮 source-before
+与 before 库恢复本次改动，保留其他已存在的未提交修改。构建及验证证据记录在
+G:/codrax_test/validation/all-jank-deep-1378-20261108，性能比较使用同一 Trace/配置。
+
+## 2026-11-08 等待链提前结束与未执行状态修复
+
+局部修复共用C++依赖调查和帧内核：候选计量使用原门槛，等待计划的锁优先判断
+单独消费实际整帧准入门槛。未执行子节点保留已观测事实并明确未检查，不再产生
+不适用结论。C ABI不改，必须重建使用内部头文件的原生对象并验证实际调用链。
+部署配对本轮原生库；实际artifact身份隔离旧完成帧。回退使用
+G:/codrax_test/validation/small-lock-wait-2461-20261108 的before库和source-before补丁，
+保留已有未提交修改与原75份报告。仅对2461所在Trace进行真实前后对照。
+
+## 2026-11-08 Running候选回传修复
+
+复用analysis_core的既有供给准入，新增内部select_running_witness数值函数，供帧内核
+与结论投影共用。取消两处独立选择造成的局部与上游影响量分歧，不在Python修正规则。
+不改变输入范围、门槛、预算、取消及等待贡献裁剪，不新增基础设施或跨语言接口。
+须重建原生库并验证文本、二进制和实际2808调用链；仅重跑2808所在Trace。
+冻结结果、旧原生库和source-before位于
+G:/codrax_test/validation/running-witness-2808-20261108；部署使用本轮配对原生库，
+回退使用该目录的独立补丁及before库，不能覆盖其他未提交修改。
+
+## 2026-11-08 1391 独立状态根因与资源窗口修复
+
+本轮为有意业务修复：取消状态占比对已支持根因的否决、取消优先级反转的Runnable
+主导条件、共用跨状态依赖选择，并补齐文本/SYS的源级频率事实与稀疏点位兜底。
+复用现有Builder、数值时间线、CpuFrequencyDomains和Running覆盖积分；不新增调度
+框架、配置或Python业务判定。事实版本升级，部署须配对原生库与Python身份代码。
+冻结原生库、1391与2808修改前结果及源码快照位于
+G:/codrax_test/validation/state-witness-1391-20261108。仅对两份Trace定点重跑，原75份
+报告保持。回退使用该目录的独立补丁、旧库与旧身份代码，保留无关未提交修改。
+真实Trace结果、定向回归及二进制兼容检查须分别记录，不能以静态检查代替实际原生
+调用或把合成SYS验证当作现场二进制Trace验收。
+
+## 2026-11-08 锁组与 IPC 工作线程证据修复
+
+在现有 C++ 生命周期事实、共用执行计量和原生预览投影中修复；不新增 Python 根因
+规则、调度服务或配置项。锁组完整事实先计量后截断，持锁活动与已证实依赖分开。
+服务线程归属及 IPC 请求关系使用源级生命周期回执，报告只读可选字段。
+修改前源码、原生库及三份 Trace 结果冻结在
+G:/codrax_test/validation/full75-supplementary-20261108/lock-ipc-fix。
+仅重跑该目录记录的三份来源，覆盖990、两份1115及1139回归，不执行75份全量分析。
+部署须配对本轮原生库与报告资产；回退使用 source-before、before-library 与独立补丁，
+不得覆盖无关未提交修改。实际文本 Trace、合成文本/SYS和前端验证分别记录。
+
+## 2026-11-08 补充机制计量统一
+
+仅调整已有C++补充解释职责，不扩展Python根因规则或引入调度框架。
+逐调用与按名称聚合复用同一独占投影；语义识别、实测等待和资源估算各保留其事实边界。
+冻结源码、原生库、1139所在Trace的7帧修改前结果及定点对比位于
+G:/codrax_test/validation/mechanism-ledger-1139-20261108。只重跑该Trace，现有75份
+结果仅作离线清点，不执行全量重分析。部署使用本轮原生库，回退使用冻结旧库和本轮
+独立补丁；不能覆盖其他未提交修改。文本/SYS合成用例与真实文本Trace验证分别记录。
+
+## 2026-11-08 持锁线程查找与共用 Sleep 深入分析
+
+在当前原生路径增加直接 owner、容器映射及实际等待结束处唤醒三种查找来源；
+使用现有深入分析入口处理同锁组的精确责任区间，不移植 codrax agent 的一跳或
+Sleep 主导限制。锁结论保留，下钻与选择分开，继续执行原有预算和取消契约。
+源级紧凑身份映射由文本与 SYS 的现有扫描提供，事实身份升级到版本23。
+导出 C ABI 不变；部署需配对本轮原生库、事实身份代码和详情字段读取。
+修改前结果、源码与库冻结在 G:/codrax_test/validation/lock-owner-sleep-20261108；
+仅定点处理2107、1689、2316及990、两份1115、1139所在的三份来源，不重跑75份。
+回退使用该目录的独立补丁与 before-library，保留无关未提交修改。报告样式保持。
+
+## 2026-11-08 锁标题与重复等待结论统一
+
+Java 等待原生证据补齐源调用身份；具体锁组与调度路径依此共享同一等待事件。
+原生在准入后保存合并/残余投影，Python 仅消费索引回执，不迁入根因判断。
+锁标题复用已有 Sleep 深入结果，支持供给、高负载、优先级、IO 等共用标签。
+本轮修改前源码、库及24份定向来源结果冻结在
+G:/codrax_test/validation/lock-conclusion-unify-20261108；只定向验证已发现的27帧
+及990、两份1115、1139，不执行75份全量分析，也不改报告样式。
+导出 C ABI 与 Trace 事实版本不变；配对原生库和Python投影，原生实现摘要使新旧
+分析缓存分开。回退用本轮独立补丁及冻结库，不覆盖其他未提交修改。

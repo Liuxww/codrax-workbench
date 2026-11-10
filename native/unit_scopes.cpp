@@ -1,4 +1,5 @@
 #include "unit_scope_identity.h"
+#include "analysis_dependencies.h"
 #include "unit_jank_features.h"
 #include "analysis_unit_contract.h"
 #include <filesystem>
@@ -608,9 +609,14 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<std::pair<I,I>,ReceiveIdentity> receive_ids;
     std::set<I> receive_threads;
     const auto& store=*source.store;
+    std::map<std::pair<I,I>,std::vector<perfsage::analysis::FrameFunctionRef>> render_frames;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
         for(const auto& fn:thread.second) {
+            if(fn.closed&&fn.end>fn.start&&!fn.asynchronous) {
+                const I identity=perfsage::analysis::render_frame_identity(fn.name);
+                if(identity>=0)render_frames[{*pid,identity}].push_back({thread.first,&fn});
+            }
             // Reuse the existing marker walk. No scheduler decoding or extra
             // Trace pass is needed for exact same-thread/process/frame-ID links.
             if(fn.closed&&fn.end>fn.start&&!fn.asynchronous&&
@@ -694,11 +700,36 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                     if(last-first==1)callback_start=*first;
                 }
                 const auto count=counted_frames.find({thread.first,I(index)});
-                if(count!=counted_frames.end())windows.emplace(row_index,perfsage::unit::AospFrameWindow{
-                    fn.end-jank_severity_ns(count->second,jank_period_ms(detection)),count->second,Basis::jank_counter});
+                if(count!=counted_frames.end()) {
+                    const I counted_start=fn.end-jank_severity_ns(count->second,jank_period_ms(detection));
+                    windows.emplace(row_index,perfsage::unit::AospFrameWindow{
+                        std::min(fn.start,counted_start),count->second,
+                        fn.start<counted_start?Basis::jank_and_actual_frame:Basis::jank_counter});
+                }
                 else if(callback_start)windows.emplace(row_index,perfsage::unit::AospFrameWindow{*callback_start,-1,Basis::on_vsync});
                 else if(fn.pid>0&&previous_process==fn.pid&&previous_frame_end>=0&&previous_frame_end<=fn.start)
                     windows.emplace(row_index,perfsage::unit::AospFrameWindow{previous_frame_end,-1,Basis::previous_do_frame_end});
+                const auto window=windows.find(row_index);
+                if(window!=windows.end()) {
+                    window->second.end_ns=fn.end;
+                    const auto renders=render_frames.find({fn.pid,identity});
+                    if(renders!=render_frames.end()) {
+                        auto render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,fn.end,renders->second);
+                        // An exact unique same-process/frame ID may start after
+                        // doFrame returns. Do not use proximity or another frame.
+                        std::size_t render_count=0;I render_end=fn.end;
+                        for(const auto& row:renders->second)if(row.thread_id!=thread.first) {
+                            ++render_count;render_end=std::max(render_end,row.function->end);
+                        }
+                        if(render.status!="linked"&&render_count==1) {
+                            const I end=render_end;
+                            render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,end,renders->second);
+                        }
+                        if(render.status=="linked")window->second.end_ns=std::max(fn.end,render.task_end_ns);
+                    }
+                    if(window->second.end_ns>fn.end&&window->second.jank_frames>=0)
+                        window->second.basis=Basis::jank_and_actual_frame;
+                }
             }
             if(kind=="aosp"){previous_frame_end=fn.end;previous_process=fn.pid;}
             output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1,
@@ -1065,10 +1096,24 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
                 {"status","range_split_by_observed_application_threads"}});
             continue;
         }
-        if(identity>=0)matched=exact_frame(candidates,tid,identity,start,end);
-        if(!matched)matched=exact_frame(candidates,tid,-1,start,end);
+        const auto& metadata=metric.at("scope");
+        const bool harmony_delay=text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
+        I frame_start=start,frame_end=end;
+        if(harmony_delay) {
+            frame_start=metadata.at("receive_vsync_start_ns").integer();
+            frame_end=metadata.at("receive_vsync_end_ns").integer();
+            // Match the recorded callback, never another frame in the wider evidence window.
+            matched=exact_frame(candidates,tid,-1,frame_start,frame_end);
+        } else {
+            if(identity>=0)matched=exact_frame(candidates,tid,identity,start,end);
+            if(!matched)matched=exact_frame(candidates,tid,-1,start,end);
+        }
         const auto begin=plan.scopes.size();
         add_scope(plan,*source,tid,start,end,Value(std::move(observation)),purpose,candidates);
+        if(harmony_delay) {
+            const auto* vsync=integer(metadata.at("vsync_id"));
+            plan.scopes.back().frame_links={{tid,vsync?*vsync:-1,frame_start,frame_end,"main"}};
+        }
         Value association=Object{{"metric_index",std::int64_t(metric_index)},
             {"location_index",std::int64_t(location_index)},
             {"scope_ordinal",std::int64_t(begin)},
@@ -2946,6 +2991,10 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 if(filter_type!=0||skipped<=100) {
                     ++std::get<I>(counters["harmony_below_threshold"].data);continue;
                 }
+                const auto skipped_ns=skipped*1000000.0L;
+                if(!std::isfinite(skipped_ns)||skipped_ns>=static_cast<long double>((std::numeric_limits<I>::max)())) {
+                    ++std::get<I>(counters["harmony_invalid_fields"].data);continue;
+                }
                 I parent=function.parent;std::optional<std::size_t> receive;
                 std::set<I> visited;
                 while(parent>=0&&std::uint64_t(parent)<functions.size()&&visited.insert(parent).second) {
@@ -2967,6 +3016,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
                 Object event{{"name",function.name},{"start_ns",function.start},{"end_ns",function.end},
                     {"skipped_frame_time_ms",static_cast<double>(skipped)},
+                    {"skipped_frame_time_ns",round_nonnegative_i64(static_cast<double>(skipped_ns))},
                     {"page_name",page&&!trim_space(*page).empty()?Value(trim_space(*page)):Value()},
                     {"window_name",window?Value(trim_space(*window)):Value()}};
                 static const std::regex ns_value(R"(^\s*([0-9]+)\s*\(ns\)\s*$)",std::regex::icase);
@@ -2991,29 +3041,38 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             if(found==sources.acquire(source).store->functions.end()||index>=found->second.size())continue;
             const auto& frame=found->second[index];FrameRef frame_ref{0,tid,bucket.second.vsync,
                 frame.start,frame.end,static_cast<I>(index),frame.pid,frame.name,"harmony"};
-            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",frame.start,frame.end,0);
+            const auto longest=std::max_element(bucket.second.events.begin(),bucket.second.events.end(),[](const Value& a,const Value& b){
+                return a.at("skipped_frame_time_ns").integer()<b.at("skipped_frame_time_ns").integer();});
+            const I delay=longest->at("skipped_frame_time_ns").integer();
+            if(frame.end<(std::numeric_limits<I>::min)()+delay)
+                throw std::runtime_error("Harmony radar skipped-time window start overflows int64");
+            const I analysis_start=std::min(frame.start,frame.end-delay);
+            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",analysis_start,frame.end,0);
             const I source_call=function_identity(*sources.acquire(source).store,index,frame);
             const Value frame_identity=Array{Value(tid),Value(source_call),Value(frame.start),Value(frame.end)};
             const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
             const auto record_id=perfsage::unit::stable_identity("harmony-radar",
                 Array{Value(source_id),frame_identity});
-            const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/1";
+            const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/2-delay-window";
             set_metric_identity(metric,record_id,radar_revision);
             auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
             scope["detector"]="jank_event_sync";scope["platform"]="openharmony";
             scope["vsync_id"]=bucket.second.vsync>=0?Value(bucket.second.vsync):Value();
             scope["app_vsync_timestamp_ns"]=bucket.second.now>=0?Value(bucket.second.now):Value();
-            scope["filter_type"]=0;scope["skipped_frame_time_ms"]=bucket.second.events.front().at("skipped_frame_time_ms");
+            scope["filter_type"]=0;scope["skipped_frame_time_ms"]=longest->at("skipped_frame_time_ms");
+            scope["severity_window_ns"]=delay;
+            scope["receive_vsync_start_ns"]=frame.start;scope["receive_vsync_end_ns"]=frame.end;
+            scope["analysis_start_ns"]=analysis_start;scope["analysis_end_ns"]=frame.end;
             scope["window_name"]=bucket.second.events.front().at("window_name");
             scope["page_name"]=bucket.second.events.front().at("page_name");
             scope["frame_association"]="receive_vsync_ancestor";
-            scope["analysis_window_basis"]="receive_vsync_interval";
+            scope["analysis_window_basis"]="skipped_time_or_actual_start_to_receive_end";
             scope["radar_events"]=bucket.second.events;
             auto& record=std::get<Object>(metric.data);
             record["calculation"]="one_reported_receive_vsync_frame; severity_is_not_frame_count";
             record["definition_revision"]=radar_revision;
             record["authority"]="trace_marker";
-            record["duration_ns"]=frame.end-frame.start;
+            record["duration_ns"]=frame.end-analysis_start;
             const auto metric_index=plan.metrics.items().size();
             add_external_metric(plan,directory,sources,metric,metric_index,frame_refs,control);
             if(source<detector_diagnostics.size()) {
@@ -4990,7 +5049,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     for(auto& scope:plan.scopes) {
         if(scope.purpose!="jank"||scope.source_index>=sources.entries.size())continue;
         const auto& wrapped=scope.observation.at("metric");
-        if(!object(wrapped)||!object(wrapped.at("scope"))||text(wrapped.at("scope").at("detector"))!="jank_event_sync")continue;
+        if(!object(wrapped)||!object(wrapped.at("scope")))continue;
         const auto& source=sources.acquire(scope.source_index);if(!source.store)continue;
         const auto* pid=source.store->process_id(scope.tid);
         const bool application_only=kind!="fence-gap"&&kind!="fence-window"&&
@@ -4998,7 +5057,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         if(application_only&&(!pid||*pid<=0))continue;
         auto& index=application_only?application_content_indices[scope.source_index][*pid]:content_indices[scope.source_index];
         if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control,application_only?*pid:-1);
-        const auto validation=index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
+        const auto validation=application_only?
+            index->observe_presented(*pid,scope.start_ns,scope.end_ns,control):
+            index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
         if(!validation.at("paths").items().empty()) {
             scope.observation["content_path_validation"]=validation;
             scope.observation["content_submission_summaries"]=validation.at("submission_summaries");
@@ -5066,7 +5127,14 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         metadata["do_frame_start_ns"]=frame.start_ns;metadata["do_frame_end_ns"]=frame.end_ns;
         scope.observation["frame_window_status"]=metadata.at("frame_window_status");
         if(available) {
-            scope.start_ns=window->second.start_ns;scope.end_ns=frame.end_ns;
+            scope.start_ns=window->second.start_ns;
+            scope.end_ns=window->second.end_ns>=frame.end_ns?window->second.end_ns:frame.end_ns;
+            metadata["analysis_start_ns"]=scope.start_ns;metadata["analysis_end_ns"]=scope.end_ns;
+            metadata["analysis_end_basis"]="max_same_frame_draw_and_do_frame_end";
+            if(window->second.jank_frames>=0) {
+                metadata["declared_jank_frames"]=window->second.jank_frames;
+                metadata["jank_frame_period_ms"]=static_cast<double>(jank_period_ms(jank));
+            }
             if(window->second.basis==AospFrameWindowBasis::on_vsync)metadata["on_vsync_start_ns"]=scope.start_ns;
             if(window->second.basis==AospFrameWindowBasis::previous_do_frame_end)metadata["previous_do_frame_end_ns"]=scope.start_ns;
         } else metadata["frame_window_reason"]="counter_callback_and_previous_frame_unavailable";

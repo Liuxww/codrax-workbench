@@ -62,13 +62,11 @@ PERFSAGE_KERNEL int perfsage_analyze_supplementary_work(const PerfsageSupplement
     if (!input->function_count) {*output=result.release();return 0;}
     std::vector<Spans> combined(input->rule_count);
     std::vector<std::vector<int64_t>> markers(input->rule_count),missing(input->rule_count);
-    std::vector<size_t> ipc;
     const auto allowed=(uint64_t(1)<<input->rule_count)-1;
     for (size_t i=0;i<input->function_count;++i) {
         const auto* row=input->functions+i*6;
         // The old rule loop validated these fields only when rules existed.
         if (input->rule_count && (row[0]<0 || row[3]<0)) return 2;
-        if (row[5]) ipc.push_back(i);
         if (!row[4]) continue;
         auto mask=static_cast<uint64_t>(row[3]) & allowed;
         if (!mask) continue;
@@ -109,18 +107,6 @@ PERFSAGE_KERNEL int perfsage_analyze_supplementary_work(const PerfsageSupplement
     for (size_t rule=0;rule<input->rule_count;++rule) {
         for (auto index:missing[rule]) result->columns[3].insert(result->columns[3].end(),{static_cast<int64_t>(rule),index});
         if (!emit(*result,static_cast<int64_t>(rule),std::move(combined[rule]),markers[rule],input->minimum)) return 2;
-    }
-    for (size_t pair=0;pair<input->endpoint_count;++pair) {
-        const auto a=input->endpoints[pair*2],b=input->endpoints[pair*2+1];
-        Spans waits;std::vector<int64_t> markers;
-        for (auto i:ipc) {
-            const auto* row=input->functions+i*6;
-            if (!(row[1]<=a && a<row[2])) continue;
-            markers.push_back(row[0]);
-            for (size_t state=2;state<5;++state) waits.insert(waits.end(),states[i][state].begin(),states[i][state].end());
-        }
-        if (!emit(*result,static_cast<int64_t>(input->rule_count+pair),
-            intersect(std::max(input->start,a),std::min(input->end,b),waits),markers,input->minimum)) return 2;
     }
     *output=result.release();return 0;
 } catch (...) {return 4;}

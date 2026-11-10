@@ -483,8 +483,10 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
             errors=manifest.get('errors',[])
             progress('prepare',input_error_count=len(errors),
                             input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])
+            metadata_ready=bool(request.get('metadata_only') and dataset_request.get('version_groups')
+                                and manifest.get('complete') and manifest.get('prepared_metadata') and not errors)
             status=('cancelled' if cancellation_requested(store,job_id,attempt) else
-                    'failed' if not manifest.get('entries') else 'partial' if errors else 'completed')
+                    'failed' if not manifest.get('entries') and not metadata_ready else 'partial' if errors else 'completed')
             if status=='failed':error_code='no_supported_inputs'
         else:
             from .worker_capacity import analysis_trace_count

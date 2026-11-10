@@ -43,6 +43,43 @@ bool equal(const Value& actual,const Value& expected) {
 }
 void cause_display_core() {
     namespace g=perfsage::unit::grouping;
+    {
+        Value load=Object{{"mechanism","function_load"},{"status","supported"},{"function","work"},
+            {"impact_duration_ns",std::int64_t(10000000)}};
+        Value supply=Object{{"mechanism","cpu_supply"},{"status","supported"},
+            {"impact_duration_ns",std::int64_t(20000000)}};
+        Value io=Object{{"mechanism","io_blocking"},{"status","supported"},
+            {"impact_duration_ns",std::int64_t(30000000)},{"io_detail",Object{{"thread_name","workerB"}}}};
+        Value lock=Object{{"root_cause_id","art_runtime_lock"},{"root_cause","ART Test锁竞争"},
+            {"lock_group",Array{"art_runtime_lock","Test lock"}},
+            {"owner_analysis",Array{
+                Object{{"thread_name","workerA"},{"analysis",Array{Object{{"deep_result",Object{
+                    {"primary_conclusion",load},{"hypotheses",Array{load,supply}}}}}}}},
+                Object{{"thread_name","workerB"},{"analysis",Array{Object{{"deep_result",Object{
+                    {"primary_conclusion",io},{"hypotheses",Array{io}}}}}}}}}}};
+        const auto details=lock.at("owner_analysis").json();
+        g::project_cause_display(lock);
+        assert(lock.at("root_cause_display").at("title").text()=="ART Test锁竞争，workerB线程IO阻塞");
+        assert(lock.at("owner_analysis").json()==details);
+        lock["owner_analysis"].items()[1]["analysis"].items()[0]["deep_result"]["primary_conclusion"]["status"]="insufficient";
+        lock["owner_analysis"].items()[1]["analysis"].items()[0]["deep_result"]["hypotheses"]=Array{};
+        g::project_cause_display(lock);
+        assert(lock.at("root_cause_display").at("title").text()=="ART Test锁竞争，workerA线程供给不足");
+        auto& result=lock["owner_analysis"].items()[0]["analysis"].items()[0]["deep_result"];
+        result["primary_conclusion"]["impact_duration_ns"]=std::int64_t(20000000);
+        g::project_cause_display(lock);
+        assert(lock.at("root_cause_display").at("title").text()=="ART Test锁竞争，workerA线程work高负载");
+        const auto once=lock.json();g::project_cause_display(lock);assert(lock.json()==once);
+        // New output reuses the canonical chain; old owner_analysis is read-only compatibility.
+        lock["blocking_chain"]=Array{Object{{"thread_id",std::int64_t(33)},{"thread_name","canonical"},
+            {"relation","lock_wait_dependency"},{"result",Object{{"primary_conclusion",load},{"hypotheses",Array{load}}}}}};
+        g::project_cause_display(lock);
+        assert(lock.at("root_cause_display").at("title").text()=="ART Test锁竞争，canonical线程work高负载");
+        std::get<Object>(lock.data).erase("owner_analysis");
+        const auto chain=lock.at("blocking_chain").json();g::project_cause_display(lock);
+        assert(lock.at("blocking_chain").json()==chain);
+        assert(lock.at("root_cause_display").at("title").text()=="ART Test锁竞争，canonical线程work高负载");
+    }
     const auto load=[](const char* name) {return Value(Object{{"mechanism","function_load"},{"status","supported"},
         {"function",name},{"impact_duration_ns",std::int64_t(12000000)}});};
     auto a=load("H:UIVsyncTask[timestamp:168284551794][vsyncID:3054][instanceID:700000]");

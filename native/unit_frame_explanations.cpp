@@ -86,12 +86,13 @@ std::string frame_marker_template(std::string text) {
     const auto start=result.find_first_not_of(" \r\n\t"),end=result.find_last_not_of(" \r\n\t");return start==std::string::npos?std::string():result.substr(start,end-start+1);
 }
 
-Value exclusive_frame_work(const Value& input,const Value& target_running_intervals,const ControlView& control) {
+Value exclusive_frame_work(const Value& input,const Value& target_running_intervals,const ControlView& control,bool by_call) {
     std::map<std::string,A> threads;for(const auto& row:rows(input)) {
         if(!object(&row))throw std::invalid_argument("native frame work needs raw function objects");
         threads[tid_key(row)].push_back(row);
     }
     std::map<std::string,V> combined;
+    std::map<std::string,const V*> originals;
     for(const auto& thread:threads) {
         const auto& calls=thread.second;std::map<std::string,const V*> markers;
         for(const auto& row:calls)if(!work(row)&&!field(row,"id").null())markers[id_key(row,"id")]=&row;
@@ -106,7 +107,7 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
         std::size_t polled=0;
         for(const auto& row:calls) {
             if((polled++&1023u)==0)check_cancelled(control);
-            if(!work(row)||!flag(field(row,"complete"))||!flag(field(row,"scheduler_coverage_complete"),flag(field(row,"complete"))))continue;
+            if(!work(row)||!flag(field(row,"marker_complete"),true))continue;
             const auto left=integer(&field(row,"start_ns")),right=integer(&field(row,"end_ns"));
             if(!left||!right||*left<0||*right<*left||*right>maximum)throw std::invalid_argument("invalid native frame-work function interval");
             bounds.insert(bounds.end(),{*left,*right});amounts.push_back(integer_or(field(field(row,"states_ns"),"running")));
@@ -114,6 +115,7 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
                 integer_or(field(*child,"start_ns"),*left),integer_or(field(*child,"end_ns"),*right)});
                 child_running.push_back(integer_or(field(field(*child,"states_ns"),"running")));}
             offsets.push_back(I(child_running.size()));auto name=perfsage::analysis::function_load_key(str(row,"name"));if(name.empty())name="未知叶子函数";
+            if(by_call){name=thread.first+"|"+call_key(row);originals.emplace(name,&row);}
             const auto inserted=names.emplace(name,I(names.size()));if(inserted.second)ordered_names.push_back(name);
             if(!field(row,"id").null())source_ids[name].push_back(field(row,"id"));
             const auto call=call_ids.emplace(call_key(row),I(call_ids.size()));identities.insert(identities.end(),{inserted.first->second,call.first->second});
@@ -128,6 +130,7 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
             throw std::runtime_error("native exclusive frame-work accounting rejected measured facts");
         for(std::size_t i=0;i<ordered_names.size();++i) {
             auto& result=combined[ordered_names[i]];if(result.null())result=O{{"name",ordered_names[i]},{"calls",0},{"running_ns",0},{"wall_ns",0},{"inclusive_running_ns",0},{"inclusive_wall_ns",0},{"leaf_calls",0},{"complete",true},{"source_ids",A{}}};
+            if(by_call)for(const char* key:{"id","thread_id","start_ns","end_ns","name"})result[key]=field(*originals.at(ordered_names[i]),key);
             auto identifiers=rows(field(result,"source_ids"));const auto& added=source_ids[ordered_names[i]];identifiers.insert(identifiers.end(),added.begin(),added.end());result["source_ids"]=std::move(identifiers);
             const std::array<const char*,6> fields{{"calls","running_ns","wall_ns","inclusive_running_ns","inclusive_wall_ns","leaf_calls"}};
             for(std::size_t k=0;k<fields.size();++k)result[fields[k]]=checked_add(integer_or(field(result,fields[k])),output[i*6+k]);

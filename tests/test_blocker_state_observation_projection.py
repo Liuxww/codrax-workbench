@@ -19,7 +19,8 @@ def test_unresolved_dependency_displays_native_summary_without_promoting_status(
     before=deepcopy(row)
     assert _hypothesis_title(row)=='postAndWait被wk:0/-20/0/12阻塞，IO等待、CPU执行'
     text=wait_evidence_text(row)
-    assert all(value in text for value in ('IO等待 21.919 ms','CPU执行 20.404 ms','未知 0.029 ms','dev 8:0 ino 0x2a'))
+    assert all(value in text for value in ('IO等待 21.919 ms','CPU执行 20.404 ms','dev 8:0 ino 0x2a'))
+    assert '未知' not in text
     assert row==before and row['status']=='insufficient'
     assert row['sleep_detail']['contribution_ns']==23_000_000
 

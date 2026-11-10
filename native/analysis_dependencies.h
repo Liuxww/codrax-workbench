@@ -85,6 +85,7 @@ struct DependencyRequest {
     const std::int64_t* ancestry=nullptr;std::size_t ancestry_count=0;
     std::uint32_t* cancelled=nullptr;
     bool joint_frame_scope=false;
+    std::int64_t wait_admission_minimum_ns=-1; // Final scope floor; independent of candidate measurement.
 };
 
 enum class DependencyStatus { ready, unresolved, cancelled };
@@ -190,7 +191,10 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store&,std::int64_t main
 
 // Match exactly one complete same-process AOSP frame on each thread, then use
 // the existing native postAndWait partition kernel. Returned half-open slices
-// are disjoint and sum to the frame window; no caller adds thread durations.
+// are disjoint and sum to the frame window; only the intersection of a complete
+// postAndWait and the exact renderer callback belongs to the renderer. The rest
+// remains main-thread work, including Sleep dependency investigation.
+// No caller adds thread durations.
 FrameResponsibilityPlan plan_post_and_wait(const facts::Store&,std::int64_t main_tid,
     std::int64_t render_tid,std::int64_t start_ns,std::int64_t end_ns,
     std::int64_t frame_identity,FramePlatform);

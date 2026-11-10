@@ -65,9 +65,13 @@ struct PerfsageFrameRequest {
 // own dependency ancestry, guards and output storage; no budget is shared.
 PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest*,size_t,void**);
 namespace perfsage {
+// Select from five numeric verdicts. A supported preferred state retains its
+// place when it reaches the caller's floor; otherwise use the strongest witness.
+int64_t select_dependency_state(const int64_t* verdicts,int64_t preferred,int64_t minimum);
 // Native host only. -1 retains per-node frame admission; a nonnegative value
 // supplies an explicit objective's absolute measured-impact floor. C ABI stays unchanged.
-int analyze_frames_with_impact_threshold(const PerfsageFrameRequest*,size_t,int64_t,void**);
+int analyze_frames_with_impact_threshold(const PerfsageFrameRequest*,size_t,int64_t,void**,
+    int64_t wait_admission_minimum=-1);
 }
 PERFSAGE_KERNEL void perfsage_frames_result_free(void*);
 

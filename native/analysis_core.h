@@ -1,9 +1,11 @@
 #pragma once
 #include "kernel_api.h"
+#include <vector>
 
 // One complete function-evidence scope. All columns are borrowed for this call;
 // no file names, HTTP objects, Python dictionaries or Trace ownership enter here.
 // Calls: start,end,running,node,parent,call_identity,name,kind,eligible (9 columns).
+// eligible describes valid marker endpoints, never scheduler-state coverage.
 // Name and identity codes preserve equality; lexical ranks preserve Unicode order.
 struct PerfsageFunctionScope {
     uint64_t abi_version;
@@ -92,10 +94,25 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     const PerfsageRunningScope*, PerfsageRunningResult*);
 
 namespace perfsage {
+  struct FrameSupplyMeasurement {
+      int64_t running=0,covered=0,compute=0,frequency=0,limit=0,ramp=0,cluster=0;
+  };
+  // Sum measured CPU work, retaining parallel participants. This is never a
+  // wall-clock counterfactual or a deadline-crossing proof.
+  FrameSupplyMeasurement sum_frame_supply(const std::vector<FrameSupplyMeasurement>&);
 // Independent of function/interrupt precedence: 0 unavailable, 1 rank by
 // admitted estimated impact, 2 additionally crosses the frame deadline.
 // The caller supplies the shared scope impact threshold (frame 10%, startup 10ms).
 int running_supply_output_rule(const PerfsageRunningScope&,const PerfsageRunningResult&,int64_t impact_minimum);
+// Native-only shared Running choice. Mechanism codes match frame verdicts;
+// equal impacts retain the legacy branch's first candidate.
+struct RunningWitness {
+    int64_t mechanism=-1,impact=0;
+    bool supported=false;
+    int supply_rule=0;
+};
+RunningWitness select_running_witness(const PerfsageRunningScope&,const PerfsageRunningResult&,
+    int64_t impact_minimum,const int64_t* excluded);
 }
 
 // Each bounded raw-pair decision is synchronous and independent. Candidate

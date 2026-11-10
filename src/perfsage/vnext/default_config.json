@@ -58,7 +58,7 @@
     "low_priority_min_runnable_ratio": 0.5,
     "function_load_min_duration_ms": 1.0,
     "function_load_min_running_ratio": 0.1,
-    "sleep_wakeup_min_duration_us": 100
+    "sleep_wakeup_min_duration_us": 250
   },
   "analysis_policy": {},
   "startup_analysis": {
@@ -68,8 +68,6 @@
   },
   "iterative_analysis": {
     "max_rounds": 3,
-    "max_representatives_per_group": 3,
-    "max_residual_representatives_per_branch": 3,
     "max_normal_control_frames_per_source": 16,
     "cross_frame_validation": {
       "min_control_frames": 5,

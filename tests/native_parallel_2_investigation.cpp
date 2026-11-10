@@ -1,6 +1,7 @@
 #include "unit_scope_identity.h"
 #include "analysis_evidence.h"
 #include "unit_investigation.h"
+#include "frame_work_analysis.h"
 
 #include <algorithm>
 #include <cassert>
@@ -408,7 +409,11 @@ void assert_frame_local_running_without_work_calls() {
 
     auto partial=function_store(10,0,100000000,5000000,95000000,"work");
     partial->functions[10].clear();partial->states[10]={{0,50000000,1,1,0,1}};
-    require(!std::get<bool>(run(partial).at("frame_local_conclusion").at("eligible").data),"unknown scheduler half cannot be filled as Running");
+    const auto partial_result=run(partial);
+    const auto& partial_local=partial_result.at("frame_local_conclusion");
+    require(std::get<bool>(partial_local.at("eligible").data),"known Running remains eligible");
+    require(partial_local.at("observed_running_ns").integer()==50000000,"unknown half is not filled as Running");
+    require(partial_local.at("coverage").at("unknown_ns").integer()==50000000,"unknown accounting is retained");
     require(!std::get<bool>(run(no_calls,policy(Object{{"allowed_thread_ids",Array{I(20)}}})).at("frame_local_conclusion").at("eligible").data),
         "thread constraint cannot be bypassed by local display");
     require(!std::get<bool>(run(no_calls,policy(Object{{"exclude_mechanisms",Array{"function_load"}}})).at("frame_local_conclusion").at("eligible").data),
@@ -510,13 +515,15 @@ void assert_incremental_profiles_and_identity() {
         policy(),budget,{shallow},control);
     require(shallow_result.findings.items().size()==1,"one shallow control finding");
     const auto& shallow_finding=shallow_result.findings.items()[0];
-    require(shallow_finding.at("analysis_status").text()=="unassessed","shallow data is not a mechanism check");
+    require(shallow_finding.at("analysis_status").text()!="unassessed","scheduler Unknown does not veto shallow facts");
+    require(shallow_finding.at("analysis_depth").text()=="shallow","query depth remains shallow");
+    require(shallow_finding.at("unknown_ns").integer()==100000000,"unknown scope remains explicit");
     require(shallow_finding.at("analysis_purpose").text()=="normal_control","control purpose preserved");
     require(shallow_finding.at("target_jank_frame").data.index()==1&&
         !std::get<bool>(shallow_finding.at("target_jank_frame").data),"normal control is not jank");
     require(shallow_finding.at("confirmed_impact_ns").null(),"control has no confirmed impact");
     for(const auto& receipt:shallow_result.explanation_receipts.items())
-        require(receipt.at("status").text()=="not_checked","shallow mechanism receipt");
+        require(receipt.at("status").text()!="refuted","shallow facts cannot certify a negative mechanism check");
 
     // Shallow is not synonymous with no evidence. Retain measured positive
     // work through the same rules while withholding complete negative checks.
@@ -622,7 +629,7 @@ void assert_joint_cohort_is_recomputed() {
     require(responsibility.at("main_owned_ns").integer()+
         responsibility.at("render_owned_ns").integer()==responsibility.at("total_owned_ns").integer(),
         "joint ownership is an exact responsibility partition");
-    require(target_finding.at("states_ns").at("sleep").integer()==0,
+    require(target_finding.at("analysis_states_ns").at("sleep").integer()==0,
         "postAndWait sleep is removed from main-owned scheduler totals");
     for(const auto& diagnostic:result.diagnostics.at("items").items())
         require(diagnostic.at("reason").text()!="comparison_joint_responsibility_measurement_unavailable",
@@ -630,8 +637,34 @@ void assert_joint_cohort_is_recomputed() {
 }
 }
 
+static void assert_final_work_observation_priority() {
+    Value local=Object{{"closed_scope",true},
+        {"constraints_applied",true},{"impact_threshold_ns",I(5000000)},
+        {"conclusion",Object{{"status","supported"},{"mechanism","unknown_cpu_execution"}}}};
+    Value finding=Object{{"start_ns",I(0)},{"end_ns",I(100000000)},
+        {"hypotheses",Array{}},{"frame_local_conclusion",std::move(local)}};
+    const auto eligible=[&](){return std::get<bool>(finding.at("frame_local_conclusion").at("eligible").data);};
+    finalize_frame_work_observation(finding);require(eligible(),"no final cause retains work observation");
+    finding["hypotheses"]=Array{Object{{"mechanism","sleep_dependency"},{"status","supported"},
+        {"impact_duration_ns",I(35000000)}}};
+    finalize_frame_work_observation(finding);require(eligible(),"incomplete wait cannot block CPU observation");
+    require(finding.at("hypotheses").items()[0].at("status").text()=="insufficient","incomplete wait retained as evidence");
+    finding["hypotheses"]=Array{Object{{"mechanism","function_load"},{"function","measure"},
+        {"status","supported"},{"impact_duration_ns",I(20000000)}}};
+    finalize_frame_work_observation(finding);require(!eligible(),"specific final root retains priority");
+    finding["hypotheses"].items()[0]["impact_duration_ns"]=20000000.0;
+    finalize_frame_work_observation(finding);require(!eligible(),"floating numeric impacts keep existing root priority");
+    finding["hypotheses"].items()[0]["status"]="insufficient";
+    finalize_frame_work_observation(finding);require(eligible(),"rejected final root restores retained CPU observation");
+    finding["native_frame_explanations"]=Array{Object{{"root_cause_id","shader_compile"},
+        {"status","supported"},{"impact_admission","admitted"},{"impact_duration_ms",20.0}}};
+    finalize_frame_work_observation(finding);require(!eligible(),"final supplementary root retains priority");
+    finding["native_frame_explanations"]=Array{};
+    finalize_frame_work_observation(finding);require(eligible(),"removed supplementary root restores observation");
+}
 int main() {
     try {
+        assert_final_work_observation_priority();
         assert_fence_scope_identity_fingerprint();
         std::cerr<<"case: assert_resource_contract\n";
         assert_resource_contract();

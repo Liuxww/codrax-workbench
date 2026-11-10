@@ -81,8 +81,9 @@ Value dependency_scope(const Value& finding,const cause_identity::RootPath& path
         context_path=record_path+"/result/";
     }
     const auto& coverage=at(*context,"query_coverage");
-    if(!yes(at(coverage,"complete"))||at(coverage,"unknown_ns").integer(-1)!=0||
-        at(coverage,"requested_ns").integer()<=0||rows(at(*record,"intervals")).empty())return Value();
+    // Exact dependency intervals below validate the diagnosis scope. Scheduler
+    // coverage is not an additional prerequisite for using its known facts.
+    if(at(coverage,"requested_ns").integer()<=0||rows(at(*record,"intervals")).empty())return Value();
     I measured=0,last=-1;
     for(const auto& span:rows(at(*record,"intervals"))) {
         const I a=at(span,"start_ns").integer(-1),b=at(span,"end_ns").integer(-1);
@@ -94,7 +95,7 @@ Value dependency_scope(const Value& finding,const cause_identity::RootPath& path
         {"source_id",source},{"observation_id",observation},{"thread_id",at(*context,"thread_id")},
         {"start_ns",at(*context,"start_ns")},{"end_ns",at(*context,"end_ns")},
         {"bounds_semantics","bounding_only_not_contiguous_query"},{"requested_ns",at(coverage,"requested_ns")},
-        {"unknown_ns",I(0)},{"complete",true},{"interval_ref",record_path+"/intervals"},
+        {"unknown_ns",at(coverage,"unknown_ns")},{"complete",true},{"interval_ref",record_path+"/intervals"},
         {"thread_identity_ref",context_path+"thread_identity"},{"parent_observation_ref","observation"}};
 }
 struct Evidence {
@@ -106,7 +107,7 @@ void append_evidence(const Value& finding,Evidence& evidence,const ControlView& 
     poll(c);const auto& raw=at(finding,"native_frame_work_facts");
     for(const auto& f:rows(at(raw,"functions"))) {
         poll(c);
-        if(yes(at(f,"marker_complete"))&&yes(at(f,"scheduler_coverage_complete"))&&
+        if(yes(at(f,"marker_complete"))&&
             !yes(at(f,"is_async"))&&!non_stack_marker(at(f,"name").text(),yes(at(f,"async_marker")))&&
             at(f,"end_ns").integer() > at(f,"start_ns").integer())evidence.functions.push_back(&f);
     }

@@ -17,7 +17,7 @@ def _row(identity,duration_ms=10,state='running',leaf='measure',kind='single_sid
 
 
 
-def test_task_graph_exposes_population_discovery_before_representatives():
+def test_task_graph_routes_all_jank_directly_to_deep_investigation():
     discovery={'candidates':[{}],'target_population':3,'investigation_frames':2,
                'deferred_frames':1,'coverage_ratio':.6667}
     deep_plan={'representative_target_ids':['a'],'supported_representative_ids':['a'],
@@ -26,8 +26,9 @@ def test_task_graph_exposes_population_discovery_before_representatives():
                            deep_investigation_plan=deep_plan)
     nodes={row['kind']:row for row in graph['nodes']}
     assert nodes['discover_population_anomalies']['deferred_frames']==1
-    edge=next(row for row in graph['edges'] if row['target']==nodes['select_representatives']['id'])
+    edge=next(row for row in graph['edges'] if row['target']==nodes['deep_investigation']['id'])
     assert edge['source']==nodes['discover_population_anomalies']['id']
-    assert nodes['deep_investigation']['representative_targets']==1
+    assert 'select_representatives' not in nodes
+    assert nodes['deep_investigation']['planned_targets']==1
     assert nodes['deep_investigation']['validation_targets']==2
     assert nodes['deep_investigation']['deferred_targets']==1

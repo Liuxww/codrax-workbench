@@ -522,7 +522,7 @@
         "Fence reduce stream subtree codec/2: explicit paired request; bounded header; aliases in body stream; restore before public return",
         "High frame intensity: Python freezes codrax.analysis_intensity=high; C++ admits all valid target/baseline jank findings and reserves all without residual/ratio sampling; deterministic first root unchanged",
         "Medium frame intensity: C++ supported_root and impact admission select unresolved target/baseline frames; reserve all without sampling; low disables model dispatch; existing first roots remain unchanged",
-        "Frame agent delivery: explicit --report-md publishes the public answer separately from typed root selection; retain answer_markdown and reason_code in the final frame card",
+        "Frame agent transport: native SYS/ftrace frame +/-200ms attachment, absolute half-open clock, export failure stops; perfsage-preanalysis/2 keeps the complete selected finding including frame_analysis and participant evidence, no handoff clipping; C++ owned materialize exports admitted full findings only, Python validates schema/identity; request.json and prompt share input_guide for units, scopes, coverage, delegated Sleep and cumulative CPU work; whole request over 12KiB uses CLI --log/log_query without dropping facts; preserve typed roots and public answer",
         "Frame agent apply: identity-bound ordinary codrax_agent conclusions; proven -> supported, unproven -> insufficient; all insufficient -> unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates"
       ]
     },
@@ -534,9 +534,10 @@
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",
         "associate_window_desktop(scope cohort): shared unique same-source click matching; preserve clipped startup association; no response before selected window",
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
-        "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals",
+        "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
-        "frame_preview_facts(final conclusions): select saved blocker paths before optional thread materialization; authoritative source-scoped IDs and unchanged display caps",
+        "frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs",
+        "wake relation root_decision_ids: union native owner identities across shared and nested paths; saved final conclusion identities or exact same-source relation refs project arrows after report folding; retain tracks and old unowned previews",
         "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
         "harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation",
@@ -556,6 +557,8 @@
         "promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt",
         "merge_investigation(current, incoming, authorized requests): successful promotion replaces exact-key main/joined receipts with same parent ordinal/source/observation; failed checks stay in diagnostic attempt_receipts; unrelated conflicts rejected",
         "record_population_rounds(actual controller passes): OrderedRounds; finalize-only is not a new extraction round",
+        "all_detected_jank/1: every target/baseline jank deep on first pass; reuse original all-profile facts; no representative or residual-branch admission; stored receipt IDs remain aliases",
+        "dependency wait admission: final frame floor independent of 1ns candidate measurement; below-floor lock cannot terminate a valid wait chain; inactive nodes preserve states and are not_checked, never zero/not_applicable",
         "source_probe(single Store, frozen source catalogue): BoundedDiagnosticsAndNativeMetricLocations; no roots",
         "reduce_receipts ownership: borrow verified unit analyses; project one batch/field at a time; after all evidence borrowers finish build ordered metadata-only receipt_index (native-analysis-unit-receipt-metadata/1; original schema/unit/fingerprint/kind/run/source headers, no payload/configuration/budget); durable checkpoint/continuation unchanged; consume owned receipts at publication",
         "reduce runtime: stage slots min(actual lease,2) -> ControlView.workers; C++ hard max4 /64MiB raw window; large or unknown files serial",
@@ -582,6 +585,7 @@
         "register_public_lifecycles(typed_binder, task_markers, actor_lifetimes): SourceHandle",
         "select_lifecycle_function_names(unique_names): native transport candidate bytes; not identity verdicts",
         "query_public_lifecycles(source, scope, ancestors, limit): LinkedWaitsAndTaskSegments",
+        "public lifecycle actor names: saved waiting_thread_name and worker_thread_name from exact source TIDs; optional, no process-name inference",
         "read_task_context(result): PreviousExecutionAndObservedWakeNotReadiness",
         "read_block_sites(result): BoundedCallsiteObservationsNotWaitEdges",
         "register_async_observed(raw_prints, materialized_spans, retention): SourceHandle",
@@ -589,6 +593,7 @@
         "decode_lock_markers(names): OrderedLockFieldsAndUnverifiedReportedOwnerIds",
         "register_lock_waits(markers, actor_lifetimes, states, wakes): SourceOwnedLockIndex",
         "query_lock_waits(scope, excluded, limit): OwnerWakeCorroboratedWaitIntervals",
+        "query owner activity: verified same-process lifetime; union bounded ranges per owner; immutable state/function/frequency receipts; sampled activity is not continuous ownership",
         "observed_threads(columns): ThreadObservationBatch",
         "capabilities(): CapabilitySet"
       ]
@@ -601,6 +606,10 @@
         "reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only",
         "ContentPathIndex(Store, control, application_pid=-1): positive PID indexes application submissions only; no RS/Fence indices or downstream batch association",
         "observe(pid, start, end): ContentPathValidation; non-Fence AOSP/guest jank keeps producer/task evidence; Fence and OH native retain the full pipeline",
+        "observe_presented(pid, start, end, control): demand-only bounded RS/Fence views after independent producer observation; at most 8 cached windows; shared lazy Binder services",
+        "presentation evidence: queue generation + consumed node + commit cycle/layer + exact flush timestamp + recorded present timestamp inside selected Fence wait",
+        "layer summaries: same source/process/queue/node/display merge across producers; separate layers append separate non-causal hints; original primary statistics preserved",
+        "rebind_content_references: source-owned original line/thread/bounds identity across selected-window Stores; no name or nearest-time match",
         "fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps; saved present_fence_wait context",
         "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",
@@ -670,7 +679,7 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
-        "AOSP analysis windows: reuse marker/directory walks; typed FrameDirectory.aosp_windows chooses valid jank counter > exact same-thread/process/frame-ID onVsync > preceding same-thread/process doFrame.end; raw directory/detector/counts unchanged; matching/report/evidence share window; unavailable first frame has null duration and no query",
+        "AOSP analysis windows: reuse marker/directory walks; typed FrameDirectory.aosp_windows(start,end,basis): min(actual doFrame start, valid counter start); end=max(doFrame end, unique same-process/frame-ID DrawFrames end); otherwise preserve onVsync/previous-frame start; raw directory/detector/counts unchanged; loading/matching/report/evidence share window; unavailable first frame has null duration and no query",
         "requested_application(native existing plan): full name/comm suffix15; startup discovery ignores inherited hard filter; prefer observed startup identity over window input labels; app-only scopes or per-window default restoration; remap selected associations; per-source application_check with ambiguous/incomplete states",
         "select_fence_application(window temporal candidates): historical single/focus/intersection-union Running rank; zero/tie unresolved; requested application with frames wins, otherwise restore default window selection; explicit TID stays binding; source index caches references only",
         "append_desktop_response(unique click, existing first-frame bound): native response_endpoint with exact Harmony transaction/RS/Fence or owned Android swap fallback; no dispatcher ownership inference",
@@ -679,6 +688,7 @@
         "application_platform(config, source side): selected frame directory and radar admission",
         "admit_fence_composition(parent, stage walls): selected long parent only; strict dominance over app and linked render/rs_render; preserve preview facts",
         "radar_frames_gt(optional explicit count): compare declared count only; countless OH markers diagnosed; absent keeps legacy defaults",
+        "Harmony radar evidence: [min(ReceiveVsync.start, ReceiveVsync.end-max(skipppedFrameTime)), ReceiveVsync.end); callback identity and raw bounds stay separate; one frame count; shared native queries and report window",
         "joint(main, render, composition, preframe): JointScope",
         "aosp_frame_context(unique task tail, completed predecessor): supplemental ranges; original responsibility unchanged",
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",
@@ -764,7 +774,8 @@
         "bind_saved_wait_subject(saved_work, wait_segments): source/thread/call reference; no new query; ancestor cap128",
         "preview_display_findings(canonical): selected relations and bounded headers; keep recovery evidence internal",
         "refresh_published_previews(SourceSet, findings, control): after published startup/sparse blocker conclusions, reuse recorded wake paths and bounded state tracks; release source owners before final serialization; preserve impacts and source identity",
-        "blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate"
+        "blocker_state_observation: reference already selected scheduler states; exact known/unknown; positive IO survives gaps; parent contribution separate",
+        "lock selection never stops bounded blocker analysis; native owner seed ancestry and remaining budget preserved"
       ]
     },
     "DifferenceInvestigator": {
@@ -1236,7 +1247,7 @@
       "members": [
         "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
-        "saved supply display: supply_preview_projection -> saved-supply-band/1; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
+        "saved supply display: supply_preview_projection -> saved-supply-band/1; final cause IDs and exposed Sleep/lock detail own supply/cap/ramp witnesses, never unreferenced blocker candidates; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
         "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
         "render(view): ArtifactRef",
         "overview issue list: merge exact title within metric kind; union saved metric identities via native project_counts; retain distinct evidence and scope labels; original analysis groups unchanged",
@@ -1336,7 +1347,9 @@
     "FrameExplanationPipeline": {
       "kind": "module",
       "members": [
-        "frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions"
+        "frame_mechanism_results(findings): per-frame supplementary decisions; no phase-reference, rare-work or layout recurrence additions",
+        "blocking Running fallback: shared native thread_high_load after specific verdicts; Sleep, lock owner, IPC and task dependency; propagate supported child with existing wait contribution cap",
+        "IPC lifecycle and endpoint facts only; no IPC-specific stages, worker verdicts, recursion or worker-summary queries; shared Sleep dependency analysis retained"
       ]
     },
     "SupplementaryDecision": {
@@ -1344,11 +1357,15 @@
       "members": [
         "sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead",
         "running_supply_output_rule(scope, result, impact_minimum): admit shared frame 10% / startup 10ms impact threshold OR strict deadline crossing; preserve evidence guards and stable impact ranking",
+        "select_running_witness(scope, result, impact_minimum, exclusions): shared native winner for kernel dependency propagation and verdict projection; preserve legacy tie order and wait contribution caps",
+        "select_dependency_state(numeric verdicts, preferred, floor): retain admitted preferred state; otherwise strongest supported state; parent wait contribution and priority context stay authoritative",
         "Running supply and independent function work coexist; native hypotheses order by saved impacts; paired delta rules unchanged",
         "running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members",
         "file_descriptor_paths(process, fd, open/close lifetime): path source index",
         "running_fallback_states(state amounts, duration): core states, maximum three",
-        "select_sparse_blocker_work(rows, scheduler facts): promote / point index"
+        "select_sparse_blocker_work(rows, scheduler facts): promote / point index",
+        "blocking_running_fallback: observed Running above scope floor, constraints and budget retained; work-call coverage and Unknown scheduler portions cannot veto; no main-frame rule change",
+        "whole-frame matched main/RT: direct admitted function work supersedes its internal Sleep wrapper; retain candidate audit; external dependencies unchanged"
       ]
     },
     "SparseBlockerExplanation": {
@@ -1446,7 +1463,9 @@
       "members": [
         "assemble_selected_scope(source, window): compact columns",
         "bind(existing_frame_kernel): native evidence inputs",
+        "Java lock eligibility: measured blocked time >= shared wakeup minimum; default 250us; no separate lock threshold",
         "project(native_verdicts): conclusion evidence; no further queries",
+        "Java lock wait_detail.source_call: exact source-local call ID, waiting TID, bounds and marker closure",
         "wait impact projection: impact_duration_ns aliases measured impact_ns; missing is not zero",
         "public_explanations(scope): measured stage roles; no independent causal admission",
         "RP28.P01/P02 design-only: GC execution and wait coexist; separate bounded STW observations/coverage; unknown totals remain null",
@@ -1460,7 +1479,7 @@
       "members": [
         "state_rows / function_rows / point_rows: borrowed const facts",
         "decode_text_payload(validated header offsets): UTF-8 and scheduler integrity only; marker semantics parsed once by Builder",
-        "SYS/text catalogue/window builders: default 200ms, explicit legacy 500ms strict-event-time/1; text header-only grammar shares lexer ABI 3 and reuses Builder scheduler-name priority; skip outside payloads before allocation; isolate disjoint windows; no recovery spill; compact call indices preserve physical source positions",
+        "SYS/text window builders: 200/500ms event windows retain source-level compact frequency/limit timelines; skip other outside payloads; shared Builder resource rule does not advance observation clocks or bridge scheduler/marker gaps; original source positions retained",
         "event_decode_registry.h: shared payload whitelist; validated headers for unused events",
         "decode_statistics: runtime-only; never persisted as fact or fabricated on recovery",
         "metadata_family / point_families: read-only native views",
@@ -1547,16 +1566,25 @@
         "supplementary_frame_explanations(cohort, policy): ordered additions",
         "detected baseline jank (positive count): reuse target supplementary admission, scheduler, participant and Buffer producers; normal/reference scopes remain excluded; preserve primary and budgets",
         "participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged",
-        "AOSP source work: CPU / blocking unions by participant; pinned guidance; no stage-wall GPU claims",
+        "execution mechanisms: per-call exclusive_frame_work / ordinary exclusive kernel; inclusive Running is non-additive context; blocking uses observed state unions",
+        "HiTrace semantic names; closed markers remain eligible with partial scheduler coverage; shared scope floor, no top-two or family cap; causal identities retained",
         "merge_frame_explanations(existing, causes, context): shared numeric merger",
+        "lock groups: full observed Sleep/D/IO union before display cap; group identity prevents coarse merge; owner/IPC Running reuse common exclusive and supply verdicts",
+        "Lock owner deep admission: union contribution >=10% of this lock wait union; >=250us base; descending contribution shares unchanged query budget; filtered receipt stays distinct from unconfirmed",
+        "Lock detail membership consumes saved deep-admission receipts; unselected sampled owners do not reappear; native explanation and existing worker detail avoid duplicate prose",
+        "Removed lock activity payload: no owner_analysis or per-marker state/analysis mirrors; title and preview reuse canonical blocking_chain.result; lock_owners retains narrow identity/range facts only",
+        "saved worker preview: admitted dependency tracks + exact state refs; typed IPC request endpoint relation, never an inferred wake",
+        "Published preview: resolve saved source/TID/call refs; retain cited calls before bounded context; include saved lock Sleep descendants and proven paths",
         "project_blocking_evidence(merged causes, mutable finding): dependency frequency sources become dependency_supply_evidence on matching wait conclusions; saved thread intervals only, no independent root or new query",
-        "admit(measured impact >= ceil(scope duration / 10)): retain rejected evidence and unknown duration"
+        "admit(shared scoped_impact_threshold): frame 5%, startup policy; retain unknown duration facts"
       ]
     },
     "NativeExplanationProjection": {
       "kind": "cpp",
       "members": [
         "project_native_frame_explanations(result, manifest): saved report decisions",
+        "project_lock_conclusions: source-call-linked admitted lock groups; covered/residual intervals and renderer-only alias indices",
+        "lock title: lock group + greatest saved supported owner impact; all other Sleep verdicts stay in details; no root/budget policy change",
         "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary",
         "IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded",
         "Running family 7 texture_upload / CPU Running only; preserve graphics API family2 and generic marker6 non-causal; native matcher excludes parameter-only names",
@@ -1915,14 +1943,14 @@
       "kind": "cpp",
       "members": [
         "authorize(existing absolute kernel result, exact scope, policy): frame-local observation",
-        "explicit domain / source / observation / tid / half-open scope; complete scheduler; unknown=0",
+        "explicit domain / source / observation / tid / half-open scope; observed scheduler facts; Unknown does not veto",
         "specific function first; zero-call unresolved main frames -> unknown CPU execution; non-main thread work retained; no synthetic call",
-        "shared thread_running_rejection / thread_running_observation with complete no-work-call blocker Running; specific causes and exclusions first",
+        "shared measured_running_coverage for ordinary and joint frames; retain facts before final priority checks; explicit exclusions preserved",
         "unresolved main frame only: Running selected by shared single/multi-state rules; eligible exclusive function coverage in [0,50%); unknown_cpu_execution; no new query",
-        "covered/unexplained Running and coverage_ratio; display-count split only; no regression impact; final specific explanations revoke authorization",
-        "causal_claim=false; relative hypotheses / primary / statistics unchanged"
+        "covered/unexplained Running and coverage_ratio; retained candidate; final complete specific roots suppress publication; final rejection restores observation",
+        "causal_claim=false; preserve admitted roots/order; incomplete wait candidates remain evidence; fallback has no fabricated regression impact"
       ],
-      "implementation": "native/unit_investigation.cpp; Python frame_local_projection validates explicit authorization only"
+      "implementation": "native/unit_investigation.cpp and frame_work_analysis.cpp; final publication in unit_business.cpp; Python validates authorization and preserves participant identities"
     },
     "FrozenPlannedDecision": {
       "kind": "value",
@@ -2437,6 +2465,26 @@
         "queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption",
         "per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint",
         "two existing preparation readers only; queued preparations consume no executor thread or Trace bytes"
+      ]
+    },
+    "FrameWorkAnalysis": {
+      "kind": "cpp",
+      "members": [
+        "borrow participant ScopeEvidence and raw mechanism measurements; unique source/thread/call identity",
+        "observed scheduler facts only: Unknown remains card accounting; no analysis/comparison/estimate/advice gate; marker closure remains independent",
+        "exclude only proven delegated main Sleep; full same-frame renderer",
+        "state selection is diagnostic order only; every supported mechanism uses the frame impact threshold and stable root decision",
+        "shared supply source decomposition; cumulative CPU work is not wall-clock benefit",
+        "persist frame-work-analysis/1 and candidate audit; shared exclusive Running coverage; retain work_observation with per-thread ranges; final root admission authorizes fallback; Python formats only"
+      ]
+    },
+    "NativeLockOwnerResolver": {
+      "kind": "cpp",
+      "implementation": "native/lock_owner_resolution.h/.cpp",
+      "members": [
+        "observe_lock_namespace(source, host tid/pid, marker): compact unique emitter identity pairs; owner fields never self-report",
+        "resolve_lock_owner(waiter, payload owner, exact wait): direct -> namespace mapping -> closing wake; retain provenance and ambiguity",
+        "seed existing Sleep deep analysis on exact grouped intervals; no duplicate root rules or new default budget"
       ]
     }
   },
@@ -3325,7 +3373,9 @@
         "CompletedFrameResults",
         "CompletedReportSource",
         "FrameCardProjection",
-        "FrameCardReport"
+        "FrameCardReport",
+        "FrameWorkAnalysis",
+        "NativeLockOwnerResolver"
       ],
       "edges": [
         [
@@ -3963,6 +4013,24 @@
           "CompletedReportSource",
           "dependency",
           "ordered final card stream"
+        ],
+        [
+          "KernelSession",
+          "FrameWorkAnalysis",
+          "dependency",
+          "整帧统一决策"
+        ],
+        [
+          "NativeLockOwnerResolver",
+          "NativeFactStore",
+          "dependency",
+          "compact identity and exact closing wake"
+        ],
+        [
+          "DependencyInvestigator",
+          "NativeLockOwnerResolver",
+          "dependency",
+          "resolved owner scopes reuse common Sleep analysis"
         ]
       ]
     },
@@ -4384,7 +4452,12 @@
         "StartupAgentHandoff"
       ],
       "edges": [
-        ["DirectReportSummaryTransport", "SavedStatistics", "dependency", "bind saved roots and frame membership; native integer projection, human Vsync evidence"],
+        [
+          "DirectReportSummaryTransport",
+          "SavedStatistics",
+          "dependency",
+          "bind saved roots and frame membership; native integer projection, human Vsync evidence"
+        ],
         [
           "VersionAgentSummary",
           "DirectReportSummaryTransport",

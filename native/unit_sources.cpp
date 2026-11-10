@@ -3,6 +3,7 @@
 #include "trace_source_metadata.h"
 #include "priority_semantics.h"
 #include "mapped_input.h"
+#include "lock_owner_resolution.h"
 #include "state_queries.h"
 #include "unit_clock.h"
 
@@ -332,16 +333,20 @@ Value source_identity(const Value& descriptor) {
     }
     return identity;
 }
+bool text_trace(const std::string& format,const std::string& path);
+
 Value parser_identity(const Value& descriptor,const Value& policy,const Value& input) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",7},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",8},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
     const auto format=descriptor.at("format").text();
     const auto prepared_format=input.at("format").text();
     const auto suffix=extension(descriptor.at("path").text());
+    if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,""))
+        identity["text_header_grammar"]="event-before-metadata/1";
     if(format=="trace_streamer_db"||format=="openharmony_sys_export"||
        prepared_format=="trace_streamer_db"||prepared_format=="openharmony_sys_export"||
        suffix==".db"||suffix==".sqlite") {
@@ -775,8 +780,6 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         const bool atrace_preamble=event_count==0&&
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
         if(line_size&&!atrace_preamble) {
-            if(raw_line.front()=='#'||raw_line.rfind("CPU:",0)==0||raw_line.rfind("CPU ",0)==0)
-                perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             NativeTraceLine row{};std::size_t required=0;
             const auto rc=(header_only?perfsage_lex_ftrace_headers:perfsage_lex_ftrace)(reinterpret_cast<const char*>(mapped.data+line_start),line_size,
                 &row,1,std::size_t(max_line),&required);
@@ -784,7 +787,9 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
                 throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
             }
-            if(required>0) {
+            if(!required) {
+                perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
+            } else {
                 if(required!=1)throw std::runtime_error("native text lexer returned an unexpected row count");
                 if(!row.valid) {
                     perfsage::facts::note_trace_loss(builder.store,"malformed_trace_line",1,std::int64_t(physical_line));
@@ -799,6 +804,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                     const auto kind=raw_line.substr(std::size_t(row.kind_start),std::size_t(row.kind_length));
                     const bool marker=kind=="print"||kind=="trace_marker"||kind=="tracing_mark_write"||
                         kind=="tracing_mark_write_xacct"||kind=="xacct_tracing_mark_write";
+                    if(marker)perfsage::analysis::observe_lock_namespace(builder.store,row.tid,header_process_id(raw_line,row),
+                        raw_line.substr(std::size_t(row.body_start),std::size_t(row.body_length)));
                     const auto point_end=row.timestamp_ns==(std::numeric_limits<I>::max)()?row.timestamp_ns:row.timestamp_ns+1;
                     const bool in_window=!builder.selected_windows||builder.retains(row.timestamp_ns,point_end);
                     const bool catalogue_event=marker||kind=="sched_process_fork"||kind=="sched_process_exit"||
@@ -808,7 +815,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
                     if(in_window||builder.catalogue_only)remember_header(row,raw_line);
                     if(!in_window)++skipped_window;
-                    if(in_window&&(!builder.catalogue_only||catalogue_event)) {
+                    if((in_window||perfsage::facts::source_resource_event(kind))&&(!builder.catalogue_only||catalogue_event)) {
                     if(header_only&&!names_only) {
                         const auto payload_rc=perfsage_decode_ftrace_payload(raw_line.data(),raw_line.size(),&row);
                         if(payload_rc)throw std::runtime_error("selected text payload decoding failed with status "+std::to_string(payload_rc));
@@ -861,7 +868,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     if(builder.selected_windows) {
         Array ranges;for(const auto& range:builder.windows)ranges.emplace_back(Array{range.first,range.second});
         builder.store.metadata["fact_windows"]=std::move(ranges);
-        builder.store.metadata["fact_selection_policy"]="strict-event-time/1";
+        builder.store.metadata["fact_selection_policy"]="event-time-with-source-resource-state/2";
     }
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
@@ -1907,7 +1914,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
     auto owner=build_system_store(mapped,descriptor,policy,max_bytes,max_events,max_line,control,true);
     auto& raw=perfsage::facts::mutable_view(owner.get());
     store.decode_statistics=raw.decode_statistics;
-    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","sys_sections"})
+    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","sys_sections","lock_namespace_processes","lock_namespace_threads"})
         if(!raw.metadata.at(key).null())store.metadata[key]=raw.metadata.at(key);
     // A clean/unknown raw supplement cannot erase loss reported by the export.
     if(!perfsage::facts::trace_integrity_complete(raw)) {

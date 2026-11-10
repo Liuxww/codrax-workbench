@@ -111,6 +111,9 @@ if a.report_html:
 assert Path(a.htrace).is_file()
 assert request['frame']['start_time_us']<request['frame']['end_time_us']
 with Path(a.counter).open('a',encoding='utf-8') as stream:stream.write(json.dumps(dict(id=request['observation_id'],side=request['trace']['side']))+'\\n')
+assert request['trace']['context_scoped'] and not request['trace']['binary']
+assert request['trace']['context_start_ns']==max(0,request['frame']['start_time_us']*1000-200000000)
+assert request['trace']['context_end_ns']==request['frame']['end_time_us']*1000+200000000
 cause=dict(rank=1,category='compute_supply_shortage',impact_seconds=.01,impact_caliber='effective_attribution',causal_qualifier='proven',summary='AGENT_HIGH_CONCLUSION',description='AGENT_HIGH_CONCLUSION',evidence=['fixture evidence'])
 Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='available',trace_root_causes=dict(schema_version=2,root_causes=[cause]))),encoding='utf-8')
 ''',encoding='utf-8')

@@ -950,11 +950,13 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                         db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                    (entry['asset_id'], dataset_id, dataset['project_id'], entry['name'], entry['path'], entry['sha256'], entry['size'], entry['side'], entry['kind'], entry['root_id'], entry['relative_path']))
                     capacity.check(db,dataset['project_id'],limits['max_project_bytes'])
-                    status = 'ready' if entries else 'failed'
+                    metadata_ready=bool(request.get('version_groups') and request.get('version_metadata_only')
+                                        and manifest.get('prepared_metadata') and not errors)
+                    status = 'ready' if entries or metadata_ready else 'failed'
                     codes={error['error_code'] for error in errors}
                     failure=next(iter(codes)) if len(codes)==1 else 'no_supported_inputs'
                     db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
-                               (encode(manifest), status, 'partial_inputs' if entries and errors else (failure if not entries else None), dataset_id))
+                               (encode(manifest), status, 'partial_inputs' if entries and errors else (failure if status=='failed' else None), dataset_id))
             return manifest
         except WorkbenchError as exc:
             with store.db(write=True) as db:

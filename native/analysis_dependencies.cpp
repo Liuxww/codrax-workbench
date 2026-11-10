@@ -1,5 +1,6 @@
 #include "analysis_dependencies.h"
 #include "priority_semantics.h"
+#include "unit_thread_work_observation.h"
 
 #include "marker_semantics.h"
 #include "state_queries.h"
@@ -66,7 +67,8 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         if(mechanism!="sleep_dependency"&&mechanism!="synchronous_wait")return;
         Value root;
         if(std::holds_alternative<Object>(worker.data))
-            root=worker.at("primary_conclusion").null()?worker:worker.at("primary_conclusion");
+            root=!worker.at("dependency_conclusion").null()?worker.at("dependency_conclusion"):
+                worker.at("primary_conclusion").null()?worker:worker.at("primary_conclusion");
         if(!std::holds_alternative<Object>(root.data)||root.at("mechanism").null())root=Value();
         if(root.null())root=Object{{"mechanism","unknown"},{"status","insufficient"},
             {"reason","blocker_root_not_confirmed"}};
@@ -82,13 +84,14 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         const bool local_specific=root.at("status").text()=="supported"&&
             local_mechanism!="unknown"&&local_mechanism!="cpu_scheduling_delay";
         if(local_specific&&has_priority_relation)root["dependency_priority_relation"]=relation;
-        if(!local_specific&&has_priority_relation&&relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)) {
-            root["local_mechanism"]=root.at("mechanism");
+        if(has_priority_relation&&relation.at("applied").integer()&&(priority_branch==1||priority_branch==2)&&
+                (priority_branch==1||!local_specific||relation.at("impact_ns").integer()>root.at("impact_duration_ns").integer())) {
+            const auto local=root;
             const char* mechanism=priority_branch==1?"priority_inversion":"cpu_scheduling_delay";
-            root["mechanism"]=mechanism;root["root_cause_id"]=mechanism;
-            root["status"]="supported";root["priority_relation"]=relation;
-            root["impact_duration_ns"]=relation.at("impact_ns");
-            root["candidate_impact_ns"]=relation.at("impact_ns");
+            root=Object{{"mechanism",mechanism},{"root_cause_id",mechanism},{"status","supported"},
+                {"local_mechanism",local.at("mechanism")},{"local_root_cause",local},
+                {"priority_relation",relation},{"impact_duration_ns",relation.at("impact_ns")},
+                {"candidate_impact_ns",relation.at("impact_ns")}};
             root["reason"]=priority_branch==1?
                 "parent native kernel supports priority inversion in this wait dependency":
                 "parent native kernel supports CPU scheduling delay in this wait dependency";
@@ -111,12 +114,15 @@ void bind_dependency_evidence(Value& finding,const Value& record) {
         detail["sleep_segment_count"]=I(segments?segments->size():0);
         detail["status"]=detail.at("root_cause").at("status").text()=="supported"?"supported":"insufficient";
         detail["reason"]="native_scoped_dependency_investigation";
+        perfsage::unit::bind_blocking_running_fallback(hypothesis,detail);
         hypothesis["sleep_detail"]=std::move(detail);
     };
     if(!finding.at("primary_conclusion").null())bind(finding["primary_conclusion"]);
     else if(!finding.at("mechanism").null())bind(finding);
     if(std::holds_alternative<Array>(finding.at("hypotheses").data))
         for(auto& row:finding["hypotheses"].items())bind(row);
+    if(std::holds_alternative<Array>(finding.at("frame_work_measurements").data))
+        for(auto& row:finding["frame_work_measurements"].items())bind(row);
 }
 
 std::vector<I> column(const void* owner,I index) {
@@ -483,7 +489,8 @@ DependencyResult run_root_only(PreparedDependencyFrame root,const DependencyRequ
     node.wait_facts=wait.data();PerfsageFrameOutput outputs[1]{output};PerfsageFrameNode nodes[1]{node};
     std::array<I,1> order{};std::size_t ordered=0;void* owner=nullptr;
     PerfsageFrameRequest frame{nodes,1,request.ancestry,request.ancestry_count,outputs,order.data(),&ordered};
-    const auto code=perfsage::analyze_frames_with_impact_threshold(&frame,1,request.conclusion_minimum_ns,&owner);
+    const auto code=perfsage::analyze_frames_with_impact_threshold(&frame,1,request.conclusion_minimum_ns,&owner,
+        request.wait_admission_minimum_ns);
     if(code) {
         result.primary_conclusion=Object{{"status","unknown"},{"causal_claim",false},
             {"reason","root frame evidence is unavailable"}};
@@ -632,21 +639,6 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
             for(std::size_t state=0;state<5;++state)add_checked(data.queried_states[node][state],values[base+state]);
             add_checked(queried_unknown[node],values[base+5]);
         }
-        for(std::size_t node=0;node<count;++node)if(queried_unknown[node]>0) {
-            Array exact;for(const auto& scope:data.scopes[node])
-                exact.emplace_back(Object{{"start_ns",scope.start_ns},{"end_ns",scope.end_ns}});
-            quality_gaps.emplace_back(Object{{"code","scheduler_coverage_incomplete"},
-                {"plan_node",I(node)},{"thread_id",data.nodes[node*6+1]},
-                {"unknown_ns",queried_unknown[node]},{"exact_scopes",std::move(exact)}});
-        }
-        if(root.facts.unknown_ns>0) {
-            Array exact;for(std::size_t i=0;i<request.scope_count;++i)
-                exact.emplace_back(Object{{"start_ns",request.scopes[i*2]},{"end_ns",request.scopes[i*2+1]}});
-            if(exact.empty())exact.emplace_back(Object{{"start_ns",request.start_ns},{"end_ns",request.end_ns}});
-            quality_gaps.emplace_back(Object{{"code","root_scheduler_coverage_incomplete"},
-                {"thread_id",request.thread_id},{"unknown_ns",root.facts.unknown_ns},
-                {"exact_scopes",std::move(exact)}});
-        }
         for(std::size_t node=0;node<count;++node) {
             const auto first=data.ranges[node*2],request_count=data.ranges[node*2+1];
             if(first<0||request_count<0||std::size_t(first+request_count)>data.requests.size()/5)
@@ -748,12 +740,22 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
         std::vector<I> order(frames.size());std::size_t order_count=0;Owned calculated(perfsage_frames_result_free);
         PerfsageFrameRequest frame_request{nodes.data(),nodes.size(),request.ancestry,request.ancestry_count,
             outputs.data(),order.data(),&order_count};
-        require(perfsage::analyze_frames_with_impact_threshold(&frame_request,1,request.conclusion_minimum_ns,&calculated.value),"dependency frame kernel");
+        require(perfsage::analyze_frames_with_impact_threshold(&frame_request,1,request.conclusion_minimum_ns,&calculated.value,
+            request.wait_admission_minimum_ns),"dependency frame kernel");
         check_cancel(request);
 
         std::vector<Value> conclusions(frames.size());
         for(std::size_t i=0;i<frames.size();++i) {
-            if(frames[i].project)conclusions[i]=frames[i].project(i?frame_facts[i-1]:root_facts,outputs[i]);
+            if(!outputs[i].active) {
+                const auto& facts=i?frame_facts[i-1]:root_facts;
+                Object states;constexpr const char* names[]={"running","runnable","sleep","d","io"};
+                for(std::size_t state=0;state<5;++state)states[names[state]]=facts.states_ns[state];
+                conclusions[i]=Object{{"status","not_checked"},{"reason","dependency_node_not_executed"},
+                    {"causal_claim",false},{"thread_id",facts.thread_id},{"states_ns",std::move(states)},
+                    {"unknown_ns",facts.unknown_ns},{"primary_conclusion",Object{{"mechanism","unknown"},
+                        {"status","insufficient"},{"reason","dependency_node_not_executed"}}}};
+            }
+            else if(frames[i].project)conclusions[i]=frames[i].project(i?frame_facts[i-1]:root_facts,outputs[i]);
             else conclusions[i]=Object{{"status","unknown"},{"causal_claim",false}};
         }
         Array records(count);I contributor_nodes=0;bool contributor_gap=false;
@@ -775,6 +777,19 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                         bind_dependency_evidence(child,records[std::size_t(child_id)]);
                     }
                     else if(child.null())child=Object{{"status","unknown"},{"causal_claim",false}};
+                    // Bind the exact kernel-selected state, rather than selecting
+                    // again from the child's published primary or formatted text.
+                    const auto chosen=perfsage::select_dependency_state(outputs[frame_index].verdicts,
+                        outputs[frame_index].plans[0],request.wait_admission_minimum_ns>=0?
+                            request.wait_admission_minimum_ns:request.conclusion_minimum_ns);
+                    static const char* state_names[]={"running","runnable","sleep","d","io"};
+                    const auto& selection=child.at("native_scheduler_selection");
+                    const auto* branches=std::holds_alternative<Object>(selection.data)?
+                        std::get_if<Array>(&selection.at("branches").data):nullptr;
+                    if(chosen>=0&&branches)for(const auto& branch:*branches)
+                        if(branch.at("scheduler_state").text()==state_names[chosen]) {
+                            child["dependency_conclusion"]=branch;break;
+                        }
                     record["top_blocker"]["result"]=std::move(child);
                     const auto parent_frame=plan_to_frame[i];
                     if(parent_frame<frames.size()) {
@@ -790,8 +805,15 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                                 blocker_priority=auxiliary.blocker_priorities[std::size_t(selected)*3+2];
                             else if(flags&&flags[1])blocker_priority=auxiliary.blocker_priority;
                             const I branch=output.blocker_priority[0];
+                            const auto& worker_output=outputs[frame_index];
+                            const auto runnable=frame_facts[frame_index-1].frame_states_ns[1];
+                            const auto admission=std::max<I>(1,request.wait_admission_minimum_ns>=0?
+                                request.wait_admission_minimum_ns:request.conclusion_minimum_ns);
+                            const bool priority_admitted=runnable>=admission||chosen<0||worker_output.verdicts[chosen*4+1]<admission;
+                            const bool priority_used=(branch==1&&!parent.excluded_mechanisms[9]&&priority_admitted)||(branch==2&&!parent.excluded_mechanisms[7]&&
+                                (chosen<0||chosen==1||runnable>worker_output.verdicts[chosen*4+1]));
                             record["top_blocker"]["priority_relation"]=Object{
-                                {"kernel_branch",branch},{"applied",I((branch==1||branch==2)&&
+                                {"kernel_branch",branch},{"applied",I(priority_used&&
                                     output.verdicts[2*4+2]!=0)},
                                 {"impact_ns",Value(output.verdicts[2*4+1])},
                                 {"waiting_thread_id",parent.tid},
@@ -1031,12 +1053,28 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
         start,end,output.data(),capacity,&count);
     if(code){result.status=code==3?"partition_capacity_exceeded":"handoff_unavailable";return result;}
     if(!count){result.status="no_complete_post_and_wait";return result;}
+    // A same-frame association does not delegate time before/after the actual
+    // renderer callback. Keep that part of postAndWait on the main thread.
+    const auto& renderer=*render_functions.front();
+    auto append_interval=[&](I tid,I a,I b) {
+        if(a>=b)return;
+        if(!result.intervals.empty()&&result.intervals.back().owner_tid==tid&&
+                result.intervals.back().end_ns==a)result.intervals.back().end_ns=b;
+        else result.intervals.push_back({tid,a,b});
+        add_checked(tid==render_tid?result.render_owned_ns:result.main_owned_ns,b-a);
+    };
     I cursor=start;
     for(std::size_t i=0;i<count;++i) {
         const I owner=output[i*3],a=output[i*3+1],b=output[i*3+2];
         if((owner!=0&&owner!=1)||a!=cursor||b<=a||b>end){result.status="invalid_responsibility_partition";result.intervals.clear();return result;}
-        cursor=b;const I tid=owner?render_tid:main_tid;
-        result.intervals.push_back({tid,a,b});add_checked(owner?result.render_owned_ns:result.main_owned_ns,b-a);
+        cursor=b;
+        const I overlap_start=std::max(a,renderer.start),overlap_end=std::min(b,renderer.end);
+        if(!owner||overlap_start>=overlap_end)append_interval(main_tid,a,b);
+        else {
+            append_interval(main_tid,a,overlap_start);
+            append_interval(render_tid,overlap_start,overlap_end);
+            append_interval(main_tid,overlap_end,b);
+        }
     }
     if(cursor!=end||result.main_owned_ns+result.render_owned_ns!=end-start) {
         result.status="invalid_responsibility_partition";result.intervals.clear();

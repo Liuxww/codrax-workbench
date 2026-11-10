@@ -436,12 +436,30 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }).join('');
   }
 
+  function workerEvidence(cause){
+    const detail=cause?.investigation_detail||{};
+    if(detail.worker_tid==null)return '';
+    const records=[{thread_id:detail.worker_tid,analysis:detail.worker_analysis||[],activity_status:'observed',ipc:true}];
+    const stateNames={running:'Running',runnable:'Runnable',sleep:'Sleep',d:'D',io:'IO'};
+    return `<details class="analysis-result-evidence" open><summary>IPC／任务依赖线程证据</summary><p>等待方 TID ${esc(cause.waiting_thread_id??'未提供')} → 服务／工作线程 TID ${esc(detail.worker_tid)}；关联 ${esc(detail.id||'未提供')}</p>${records.map(owner=>{
+      const analyses=Array.isArray(owner.analysis)?owner.analysis:[];
+      const missing={owner_process_or_lifetime_unconfirmed:'进程或生命周期未确认，需核对线程ID映射',linux_owner_tid_unconfirmed:'Linux线程ID未确认',owner_query_budget:'本轮有界查询预算已用完',no_observed_blocking_interval:'没有已观测阻塞区间'};
+      return `<div><strong>${esc(owner.thread_name||'线程')}（TID ${esc(owner.thread_id??'未确认')}）</strong>${analyses.length?analyses.map(row=>{
+        const root=row.running_conclusion||{},work=root.function;
+        const state=Object.entries(stateNames).filter(([key])=>Number.isFinite(row.states_ns?.[key])).map(([key,label])=>`${label} ${displayNumber(row.states_ns[key]/1e6)} ms`).join('；');
+        const supply=Number.isFinite(row.frequency_coverage)&&row.frequency_coverage>0&&Number.isFinite(row.compute_supply_ratio)?`<p>频点覆盖 ${esc(displayNumber(row.frequency_coverage*100))}%；运行区间供给 ${esc(displayNumber(row.compute_supply_ratio*100))}%</p>`:'';
+        return `<p>${esc(state)}</p>${supply}${root.status==='supported'&&work?`<p>实际工作：${esc(work)}；独占 Running ${esc(displayNumber((root.impact_duration_ns||0)/1e6))} ms</p>`:root.status==='supported'&&root.mechanism==='cpu_supply'?`<p>供给不足；估算差距 ${esc(displayNumber((root.impact_duration_ns||0)/1e6))} ms</p>`:root.status==='supported'?'<p>该线程的深入分析结论见上方调查说明。</p>':'<p>具体CPU调用原因尚未确认，状态事实保留。</p>'}`;
+      }).join(''):`<p>${esc(missing[owner.activity_reason]||'未取得该等待区间的活动证据')}</p>`}${owner.ownership_boundary?'<small>采样持锁者在等待期间的活动，不证明其连续持有整段锁。</small>':''}</div>`;
+    }).join('')}${Array.isArray(detail.evidence_refs)&&detail.evidence_refs.length?`<details><summary>原始证据引用</summary>${esc(detail.evidence_refs.join('；'))}</details>`:''}</details>`;
+  }
+
   function analysisResultList(results, title, evidenceFacts, matched){
     const seen=new Set();
-    // Compare conclusion text only; retain the first row and its original evidence rank.
+    // Keep independently measured lock groups; retain original evidence ranks.
     const rows=Array.isArray(results)?results.filter(r=>{
-      if(seen.has(r.root_cause))return false;
-      seen.add(r.root_cause);
+      const key=r.lock_group?JSON.stringify([r.root_cause_id,r.lock_group,r.root_cause_thread_id??r.thread_id]):r.root_cause;
+      if(seen.has(key))return false;
+      seen.add(key);
       return true;
     }).slice(0,5):[];
     if(!rows.length)return "";
@@ -455,6 +473,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
               ${r.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(r.evidence_details)}</p></details>`:""}
+            ${workerEvidence(r)}
             ${mergedConclusionDetails(r)}
             ${sourceCodeGuidance(r)}
             ${Array.isArray(r.priority_competitors)&&r.priority_competitors.length?`<div class="table-wrap"><table><thead><tr><th>Runnable 期间占用 CPU 的线程</th><th>线程 ID</th><th>占用时长</th></tr></thead><tbody>${r.priority_competitors.slice(0,5).map(row=>`<tr><td>${esc(row.thread_name||'未知线程')}</td><td>${esc(row.thread_id??'-')}</td><td>${esc(displayNumber(Number(row.running_ns||0)/1e6))} ms</td></tr>`).join('')}</tbody></table></div>`:""}

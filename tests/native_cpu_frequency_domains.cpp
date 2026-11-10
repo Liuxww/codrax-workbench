@@ -245,6 +245,37 @@ void assert_supply_output_rules() {
     require(perfsage_analyze_running_scope(&scope,&result)==0&&values[0]==1,
         "legacy supply-only callers may omit unused function output buffers");
 }
+void assert_shared_running_choice() {
+    PerfsageFunctionScope functions{};functions.abi_version=1;functions.name_count=1;
+    std::array<I,6> groups{{1,2242000,0,0,0,1}};
+    std::array<I,1> order{{0}};std::array<I,8> selection{{0,1,0,0,0,0,0,0}};
+    PerfsageFunctionResult work{groups.data(),order.data(),selection.data()};
+    std::array<I,8> values{{3,-1,22218000,22218000,7361977,104524023,100000000,0}};
+    std::array<double,2> ratios{{1.,.66865}};
+    PerfsageRunningResult result{&work,values.data(),ratios.data()};
+    PerfsageRunningScope scope{};scope.functions=&functions;scope.reference_frequency=1.;
+    scope.observed_duration=111886000;scope.blocker_scope=1;
+    std::array<I,17> excluded{};
+    auto chosen=perfsage::select_running_witness(scope,result,5950000,excluded.data());
+    require(chosen.mechanism==1&&chosen.impact==7361977&&chosen.supply_rule==1,"ranked supply wins over smaller function in shared choice");
+    groups[1]=8000000;chosen=perfsage::select_running_witness(scope,result,5950000,excluded.data());
+    require(chosen.mechanism==0&&chosen.impact==8000000,"larger function keeps precedence");
+    groups[1]=values[4];
+    require(perfsage::select_running_witness(scope,result,5950000,excluded.data()).mechanism==0,"function branch keeps equal-impact first choice");
+    values[0]=1;
+    require(perfsage::select_running_witness(scope,result,5950000,excluded.data()).mechanism==1,"legacy supply branch keeps equal-impact first choice");
+    values[0]=3;groups[1]=2242000;excluded[1]=1;
+    chosen=perfsage::select_running_witness(scope,result,1,excluded.data());
+    require(chosen.mechanism==0&&chosen.supply_rule==0,"excluded supply cannot replace measured function");
+    excluded[0]=1;
+    chosen=perfsage::select_running_witness(scope,result,1,excluded.data());
+    require(chosen.mechanism==0&&!chosen.supported,"rejected function retains identity for exclusion receipt");
+    excluded[0]=0;
+    excluded[1]=0;ratios[0]=.79;
+    require(perfsage::select_running_witness(scope,result,1,excluded.data()).mechanism==0,"missing frequency coverage keeps function");
+    ratios[0]=1.;functions.paired=1;
+    require(perfsage::select_running_witness(scope,result,1,excluded.data()).supply_rule==0,"paired delta scope cannot acquire absolute supply");
+}
 void assert_captured_metadata_and_integrity() {
     using namespace perfsage::facts;
     Store s;running(s,0);
@@ -309,7 +340,7 @@ void real_trace(const char* path) {
 int main(int argc,char** argv)try {
     assert_dynamic_domains();assert_caps_and_half_open();assert_full_frame_and_references();
     assert_disjoint_cap_ramp_and_unknown();assert_validation_and_cancel();assert_captured_metadata_and_integrity();
-    assert_partitioned_supply_accounting();assert_perf_mcp_compute_coefficients();assert_equivalent_running_coverage();assert_supply_output_rules();
+    assert_partitioned_supply_accounting();assert_perf_mcp_compute_coefficients();assert_equivalent_running_coverage();assert_supply_output_rules();assert_shared_running_choice();
     std::cout<<"native CPU frequency domain behavior PASS\n";
     for(int i=1;i<argc;++i)real_trace(argv[i]);
     return 0;

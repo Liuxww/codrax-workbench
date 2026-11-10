@@ -31,6 +31,21 @@ def contexts(entries):
     return result
 
 
+def version_contexts(entries,groups,root):
+    """Keep frozen version scopes even when neither auxiliary file exists."""
+    from .storage import encode
+    from .version_path_downloads import logical_path
+    result=contexts(entries)
+    for group in groups:
+        for item in group['items']:
+            if item['kind']!='trace':continue
+            prefix=item.get('path_prefix','')
+            key=encode([group['selection_id'],logical_path(prefix) if prefix else ''])
+            result.setdefault(key,dict(data_directory=str(Path(root)/('scope-'+request_digest(key)[:16])),
+                                       operation_files=[],io_map_files=[]))
+    return result
+
+
 def source_identities(request):
     """Key by selection group, never by analysis role: two groups may share an item id."""
     from .version_units import execution_identity
@@ -117,6 +132,20 @@ def _annotate_operation_coverage(metadata,sources):
     return metadata
 
 
+def _annotate_inode_coverage(metadata,sources):
+    metadata=dict(metadata)
+    mapped={row['data_directory'] for row in metadata.get('maps',[])}
+    missing=sorted({(source['side'],source['data_directory']) for source in sources
+                    if source['data_directory'] not in mapped})
+    warnings=[row for row in metadata.get('warnings',[]) if row.get('code')!='inode_mapping_unavailable']
+    if missing:
+        warnings.append(dict(code='inode_mapping_unavailable',
+            message='部分数据缺少 inode 映射，仍可继续分析；无法解析的文件保留原始 dev/inode 身份。',
+            sources=[dict(side=side,data_directory=directory) for side,directory in missing]))
+    metadata['warnings']=warnings
+    return metadata
+
+
 def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=None):
     """No Trace reading: invoke existing auxiliary adapters before publication."""
     entries=manifest['entries']
@@ -129,7 +158,8 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
         provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
     settings=json.loads(provider[0]) if provider else {}
     tool_dir=str(Path(settings['script']).parent) if settings.get('transport')=='local' else None
-    grouped=contexts(entries)
+    grouped=version_contexts(entries,request.get('version_groups',[]),
+                             store.project_dir(dataset['project_id'])/'metadata'/dataset['id'])
     # version_completed keys are [selection_id, candidate id]: both are needed for the
     # source identity, which must not be the analysis role.
     completed={asset:json.loads(key) for key,asset in request.get('version_completed',{}).items()}
@@ -180,7 +210,8 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
         # Validate derived map presence; missing artifacts are regenerated.
         if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
                 with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='hit',sources=len(sources)):
-                    return attach(manifest,_annotate_operation_coverage(old,sources),grouped,aliases,identities,capture_names,selections)
+                    metadata=_annotate_inode_coverage(_annotate_operation_coverage(old,sources),sources)
+                    return attach(manifest,metadata,grouped,aliases,identities,capture_names,selections)
     if cancelled():raise WorkbenchError('cancelled',409)
     # A compact project-owned location also works with Windows MAX_PATH.
     root=store.project_dir(dataset['project_id'])/'metadata'/request_digest([dataset['id'],identity])[:32]
@@ -234,7 +265,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
                     sources=len(sources),operations=len(local['scopes']),
                     formal_version_data=False),
                   source_kind='version' if request.get('version_groups') else 'shared')
-    metadata=_annotate_operation_coverage(metadata,sources)
+    metadata=_annotate_inode_coverage(_annotate_operation_coverage(metadata,sources),sources)
     if cancelled():raise WorkbenchError('cancelled',409)
     write_json(root/'metadata.json',metadata)
     if progress:progress('auxiliary_ready',operations=len(local['scopes']),inode_directories=len(maps))

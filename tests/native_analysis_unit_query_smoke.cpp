@@ -357,7 +357,7 @@ int main() {
     auto partial_investigated=investigate_scopes(partial_sources,plan,partial_evidence,
         partial_comparisons,*partial_query,analysis_policy,budget,control);
     assert(partial_investigated.findings.items().size()==1);
-    assert(partial_investigated.diagnostics.at("status").text()=="partial");
+    assert(partial_investigated.diagnostics.at("status").text()=="complete");
     for(const auto& decision:partial_investigated.findings.items()[0].at("hypotheses").items())
         assert(decision.at("status").text()!="supported");
     for(const auto& receipt:partial_investigated.explanation_receipts.items()) {
@@ -630,7 +630,10 @@ int main() {
     assert(joint_finding.at("frame_responsibility_status").text()=="linked");
     assert(joint_finding.at("frame_responsibility").at("main_owned_ns").integer()==210);
     assert(joint_finding.at("frame_responsibility").at("render_owned_ns").integer()==90);
-    assert(joint_finding.at("states_ns").at("sleep").integer()==0);
+    // Display states retain the main thread; responsibility accounting uses
+    // the existing separate analysis_states_ns field.
+    assert(joint_finding.at("states_ns").at("sleep").integer()==90);
+    assert(joint_finding.at("analysis_states_ns").at("sleep").integer()==0);
     assert(joint_finding.at("frame_components").items().size()==1);
     assert(joint_finding.at("frame_components").items()[0].at("thread_id").integer()==11);
     assert(joint_finding.at("frame_components").items()[0].at("frame_identities").items().size()==2);

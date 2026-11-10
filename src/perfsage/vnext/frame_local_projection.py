@@ -39,4 +39,8 @@ def frame_local_observation(finding):
             result[key] = conclusion[key]
         result['evidence'] += ' 函数覆盖 %.2f%%，未解释 %.2f ms；具体执行内容待定位。' % (
             conclusion['coverage_ratio'] * 100, conclusion['unexplained_running_ns'] / 1e6)
+        if conclusion.get('accounting') == 'independent_thread_time':
+            result['accounting'] = conclusion['accounting']
+            result['participants'] = conclusion['participants']
+            result['evidence'] += ' 主线程与渲染线程按区间分别计量；累计 CPU 工作量不等于帧墙钟耗时。'
     return result

@@ -52,7 +52,7 @@ def append_native_supplementary(existing,finding):
     candidates=[row for index,row in enumerate(finding.get('hypotheses') or [])
                 if (index>0 or row.get('supplementary')) and row.get('status')=='supported'
                 and not is_llm_candidate(row)]
-    if not candidates:return _append_agent_investigation_details(output,finding)
+    if not candidates:return _project_saved_lock_aliases(_append_agent_investigation_details(output,finding),finding)
     def key(row):
         normalized=identify_conclusions([row],finding)[0]
         return (normalized.get('root_cause_id'),normalized.get('root_cause_scope'))
@@ -89,7 +89,49 @@ def append_native_supplementary(existing,finding):
         if identity in seen:continue
         seen.add(identity)
         output.append(dict(row,rank=len(output)+1))
-    return _append_agent_investigation_details(output,finding)
+    return _project_saved_lock_aliases(_append_agent_investigation_details(output,finding),finding)
+
+
+def _project_saved_lock_aliases(existing,finding):
+    """Consume native source-call decisions; never match intervals or infer locks."""
+    plan=finding.get('lock_conclusion_projection') or {}
+    if plan.get('schema')!='native-lock-conclusion-projection/1':return existing
+    decisions={row['decision_id']:row for row in plan['decisions']}
+    causes=finding.get('native_frame_explanations') or []
+    def key(row):
+        group=row.get('lock_group')
+        return (tuple(group),row.get('thread_id')) if group else None
+    target_keys={key(causes[index]) for row in decisions.values() for index in row['target_indices']}
+    output=[];emitted={}
+    for row in existing:
+        identity=row.get('native_decision_id') or (row.get('state_hypothesis') or {}).get('id')
+        decision=decisions.get(identity)
+        if decision is None:
+            group=key(row)
+            if group in target_keys:
+                if group in emitted:continue
+                emitted[group]=len(output)
+            output.append(dict(row))
+            continue
+        for index in decision['target_indices']:
+            saved=causes[index];group=key(saved)
+            if group in emitted:
+                position=emitted[group];aliases=list(output[position].get('lock_wait_aliases') or [])
+                if decision not in aliases:aliases.append(decision)
+                output[position]=dict(output[position],lock_wait_aliases=aliases)
+                continue
+            emitted[group]=len(output)
+            projected=dict(saved,root_cause=_title(saved),rank=row.get('rank',len(output)+1))
+            projected['lock_wait_aliases']=[decision]
+            output.append(projected)
+        residual=decision.get('residual_verdict')
+        if residual and residual.get('status')=='supported':
+            from ..analysis.results import wait_evidence_text
+            output.append(dict(row,root_cause=_title(residual),state_hypothesis=residual,
+                native_decision_id=residual['id'],
+                wait_detail=residual['wait_detail'],impact_duration_ns=residual['impact_duration_ns'],
+                impact_admission=residual['impact_admission'],evidence=wait_evidence_text(residual)))
+    return [dict(row,rank=index+1) for index,row in enumerate(output)]
 
 
 def append_content_submission_summaries(existing,finding):
@@ -97,6 +139,9 @@ def append_content_submission_summaries(existing,finding):
     output=list(existing)
     from ..analysis.results import _native_display_title,_hypothesis_title
     for summary in finding.get('content_submission_summaries') or []:
+        if summary.get('display_as_conclusion') is False:
+            # Unverified submissions remain frame facts, not another cause's evidence.
+            continue
         if _native_display_title(summary):summary=dict(summary,root_cause=_hypothesis_title(summary))
         output.append(dict(summary,rank=len(output)+1,high_load_threads=[],priority_competitors=[]))
     return output

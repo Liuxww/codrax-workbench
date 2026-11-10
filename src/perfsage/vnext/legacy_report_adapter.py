@@ -619,6 +619,9 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''
+    if hypothesis.get('mechanism')=='thread_high_load':
+        from ..analysis.results import wait_evidence_text
+        return wait_evidence_text(hypothesis)
     if hypothesis.get('mechanism')=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {}
         nested=detail.get('root_cause') or {}
@@ -653,23 +656,14 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
             return '；'.join('优先级 %s：%.2f ms' % (
                 row.get('scheduler_priority'),_number(row.get('duration_ns'))/1e6) for row in durations)
     if hypothesis.get('mechanism')=='priority_inversion':
+        from ..analysis.result_formatting import priority_pair_text
         detail=hypothesis.get('priority_detail') or {}
-        relation=hypothesis.get('priority_relation')
-        # Parent witnesses own these priorities; priority_detail describes the child.
-        if relation is not None:
-            waiting=relation.get('waiting_priority')
-            blocker=relation.get('blocker_priority')
-        else:
-            waiting=detail.get('waiting_thread_priority')
-            blocker=detail.get('blocker_thread_priority')
         runnable=hypothesis.get('observed_ns')
         if runnable is None:runnable=detail.get('runnable_ns')
         runnable_text=('Runnable %.2f ms' % (runnable/1e6)
                        if isinstance(runnable,(int,float)) and not isinstance(runnable,bool)
                        else 'Runnable 时长未记录')
-        return '等待线程优先级 %s；阻塞线程优先级 %s；%s' % (
-            waiting if waiting is not None else '未记录',
-            blocker if blocker is not None else '未记录',runnable_text)
+        return priority_pair_text(hypothesis)+'；'+runnable_text
     if hypothesis.get('mechanism')=='cpu_scheduling_delay':
         parts=[]
         observed=hypothesis.get('observed_ns')
@@ -684,6 +678,9 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
         return '；'.join(parts) or duration_text_ms(hypothesis.get('reason')) or '已观察到 Runnable 等待调度'
     if hypothesis.get('mechanism')=='cpu_supply':
         supply=hypothesis.get('supply_counterfactual') or {}
+        from ..analysis.results import frame_supply_evidence
+        whole=frame_supply_evidence(supply)
+        if whole:return whole
         ratio=supply.get('supply_ratio')
         impact_ns=max(0,_number(supply.get('impact_duration_ns')))
         if ratio is not None:
@@ -980,6 +977,7 @@ def _saved_frame_conclusions(finding, explanations=()):
         row = dict(root_cause=_hypothesis_title(primary),
                    root_cause_id=primary.get('mechanism', 'unknown'), rank=1,
                    evidence=_hypothesis_detail(primary))
+        if primary.get('id'):row['native_decision_id']=primary['id']
         for field in ('status', 'impact_duration_ns', 'root_cause_display', 'scheduler_state',
                       'impact_threshold_ns', 'impact_admission', 'io_detail', 'lock_events',
                       'merged_explanations', 'code_guidance', 'supply_output_rule'):
@@ -1021,6 +1019,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         io_other_files = _io_other_files(hypothesis)
         other_functions = _other_running_functions(hypothesis)
         result = finding.get('result') or {}
+        frame_analysis=finding.get('frame_analysis') or result.get('frame_analysis')
         target_states = result.get('frame_display_states_ns', result.get('states_ns', {})) or {}
         target = dict(vsync_id=_frame_vsync(finding),
                       function_name=finding.get('top_function') or (
@@ -1046,8 +1045,12 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         local_observation=frame_local_observation(finding)
         if local_observation:target['frame_local_observation']=local_observation
         # Presentation only: causal admission and measurement belong to C++.
-        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule'):
+        if hypothesis.get('id'):target['analysis_results'][0]['native_decision_id']=hypothesis['id']
+        for field in ('status','impact_duration_ns','scheduler_state','impact_threshold_ns','impact_admission','supply_output_rule',
+                      'thread_id','thread_role','root_cause_scope'):
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
+        if frame_analysis:
+            target['frame_analysis']=frame_analysis
         if result.get('android_frame_scope') or result.get('joint_frame_scope'):
             target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
                                             else 'joint_thread_time')
@@ -1160,7 +1163,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         for lock_cause in target['analysis_results']:
             if lock_cause.get('lock_kind') not in JAVA_LOCK_KINDS:continue
             markers=lock_cause.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
-            lock_cause['lock_owners']=java_lock_owners(finding,markers)
+            if 'lock_owners' not in lock_cause:
+                lock_cause['lock_owners']=java_lock_owners(finding,markers)
         primary_rank = 1
         if profile.get('problem_overview_enabled'):
             from .problem_overview import cause_summary,normalize_supplementary,order_frame_conclusions
@@ -1171,6 +1175,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         # rows after overview accounting, without another causal investigation.
         from .native_supplementary_projection import append_native_supplementary,append_content_submission_summaries
         target['analysis_results']=append_native_supplementary(target['analysis_results'],finding)
+        if any(row.get('decision_id')==hypothesis.get('id') for row in
+               (finding.get('lock_conclusion_projection') or {}).get('decisions',[])):
+            target['root_cause']=target['analysis_results'][0]['root_cause']
         target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
         from .native_supplementary_projection import append_native_investigation_evidence
         target['analysis_results']=append_native_investigation_evidence(target['analysis_results'],finding)
@@ -1224,6 +1231,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
                                                        else 'joint_thread_time')
                 baseline_data['scheduler_threads']=_scheduler_threads(baseline)
+            baseline_frame_analysis=baseline.get('frame_analysis') or baseline_result.get('frame_analysis')
+            if baseline_frame_analysis:baseline_data['frame_analysis']=baseline_frame_analysis
             if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
                 baseline_data['frame_duration_ms']=None
                 baseline_data['frame_window_status']='unavailable'
@@ -1584,8 +1593,8 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         report['overview']['problem_aggregation_basis']='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
         report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
         if align_issue_list:
-            from .report_issue_projection import issues_from_core
-            report['overview']['issue_list']=issues_from_core(core)
+            from .report_issue_projection import issues_from_core,presentation_issues
+            report['overview']['issue_list']=issues_from_core(core)+presentation_issues(frames,target_total,by_id)
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution
         pages=page_distribution(result.get('metrics') or [],findings)

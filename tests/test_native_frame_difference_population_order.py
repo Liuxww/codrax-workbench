@@ -1,4 +1,4 @@
-"""Difference witnesses must not preempt later ordinary root promotions."""
+"""All paired janks are investigated before difference witnesses."""
 import re
 
 from test_native_frame_difference import trace
@@ -21,7 +21,7 @@ def _population(path, scratch, duration):
     path.write_text(''.join(chunks),encoding='utf-8')
 
 
-def test_low_intensity_paired_sleep_population_completes_promotions(tmp_path,monkeypatch):
+def test_low_intensity_paired_sleep_population_is_deep_without_sampling(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
     target,baseline=tmp_path/'target.ftrace',tmp_path/'baseline.ftrace'
     _population(target,tmp_path/'one.ftrace',.08)
@@ -36,5 +36,6 @@ def test_low_intensity_paired_sleep_population_completes_promotions(tmp_path,mon
     paired=[row for row in result['findings'] if row.get('side')=='target'
             and row.get('comparison',{}).get('frame_match',{}).get('status') in ('baseline_jank','baseline_normal')]
     assert len(paired)==6
+    assert all(row["analysis_depth"]=="deep" for row in paired)
     assert all(row['primary_conclusion'] for row in paired)
     assert all(row['comparison']['investigation']['schema']=='native-frame-difference/1' for row in paired)

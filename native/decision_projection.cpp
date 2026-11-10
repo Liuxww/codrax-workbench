@@ -48,8 +48,8 @@ PERFSAGE_KERNEL int perfsage_conclusion_identity(const char* name,const char* ki
         (std::string(name).compare(0,8,"blocker_")==0||std::string(name).compare(0,22,"sparse_blocker_running_")==0?2:0);
     return 0;
 } catch(...) {return -4;}
-// One owner per public conclusion ID in this frame. Scope and causal identities
-// describe evidence provenance; they do not partition public conclusions.
+// One owner per public conclusion ID, except independently measured lock groups.
+// Lock causal identities partition their accounting; other IDs retain grouping.
 // Rows: causal identity, title identity,
 // generic function, coarse explanation, eligible, complete marker evidence, scope.
 // Markers: conclusion,thread identity,function identity,start,end. Strings and
@@ -92,7 +92,8 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const ch
             for(const auto& identity:causal[i]){auto found=causal[j].find(identity.first);
                 if(found!=causal[j].end()&&found->second!=identity.second){conflict=true;break;}}
             const auto& a=evidence[j];const auto& b=evidence[i];
-            bool same=mechanisms[i]==mechanisms[j]&&!mechanisms[i].empty();
+            const bool lock=mechanisms[i]=="java_monitor"||mechanisms[i]=="art_runtime_lock"||mechanisms[i]=="mixed_java_locks";
+            bool same=mechanisms[i]==mechanisms[j]&&!mechanisms[i].empty()&&(!lock||current[0]==previous[0]);
             bool coarse=current[6]==previous[6]&&(!conflict||scoped)&&
                 previous[2]&&current[3]&&current[5]&&previous[5]&&!b.empty()&&
                 std::includes(a.begin(),a.end(),b.begin(),b.end());
@@ -112,10 +113,11 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const ch
     }
     // A generic root can acquire a concrete ID after another root with that ID
     // survived. Close those groups and flatten owners before publishing the plan.
-    std::map<std::string,int64_t> first;
+    std::map<std::pair<std::string,int64_t>,int64_t> first;
     for(size_t i=0;i<n;++i){
         if(selected[i]!=static_cast<int64_t>(i)||!rows[i*7+4]||mechanisms[i].empty()||unresolved_conclusion_title(titles[i]))continue;
-        auto inserted=first.emplace(mechanisms[i],static_cast<int64_t>(i));
+        const bool lock=mechanisms[i]=="java_monitor"||mechanisms[i]=="art_runtime_lock"||mechanisms[i]=="mixed_java_locks";
+        auto inserted=first.emplace(std::make_pair(mechanisms[i],lock?rows[i*7]:-1),static_cast<int64_t>(i));
         if(!inserted.second){selected[i]=inserted.first->second;decisions[i]=1;}
     }
     for(size_t i=0;i<n;++i){

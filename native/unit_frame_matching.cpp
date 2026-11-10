@@ -42,9 +42,12 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
         std::get<O>(scope.data).erase(field);
     const auto duration=int_at(frame,"_matching_duration_ns");
     const auto start=int_at(frame,"_frame_window_start_ns");
-    const auto end=*int_at(frame,"_vnext_end_ns");
+    const auto do_frame_end=*int_at(frame,"_vnext_end_ns");
+    const auto end=int_at(frame,"_frame_window_end_ns").value_or(do_frame_end);
     scope["do_frame_start_ns"]=frame.at("_vnext_start_ns");
-    scope["do_frame_end_ns"]=end;
+    scope["do_frame_end_ns"]=do_frame_end;
+    scope["analysis_start_ns"]=start?V(*start):V();scope["analysis_end_ns"]=end;
+    scope["analysis_end_basis"]="max_same_frame_draw_and_do_frame_end";
     scope["frame_window_status"]=start?"available":"unavailable";
     if(!start) {
         scope["analysis_window_basis"]="unavailable";
@@ -53,12 +56,12 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
         return;
     }
     const auto basis=str(frame,"_frame_window_basis");
-    if(basis=="severity_fixed_periods_ending_at_do_frame_end") {
+    if(basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end") {
         scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
         scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
         for(const auto* field:{"marker_start_ns","marker_end_ns","frame_association"})
             scope[field]=frame.at("_matching_jank_marker").at(field);
-        scope["severity_window_ns"]=*duration;
+        scope["severity_window_ns"]=frame.at("_matching_severity_ns").null()?V(*duration):frame.at("_matching_severity_ns");
     } else scope[basis=="on_vsync_to_do_frame_end"?"on_vsync_start_ns":"previous_do_frame_end_ns"]=*start;
     scope["analysis_window_basis"]=basis;
     request.identity["analysis_window_basis"]=basis;
@@ -714,8 +717,10 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         frame["function_cost"]=0.; // No observed duration: neutral numeric input, never raw doFrame cost.
         if(window==plan.frames->aosp_windows.end())continue;
         frame["_frame_window_start_ns"]=window->second.start_ns;
+        const I analysis_end=window->second.end_ns>=plan.frames->rows[i].end_ns?window->second.end_ns:plan.frames->rows[i].end_ns;
+        frame["_frame_window_end_ns"]=analysis_end;
         frame["_frame_window_basis"]=aosp_frame_window_basis(window->second.basis);
-        const auto duration=*int_at(frame,"_vnext_end_ns")-window->second.start_ns;
+        const auto duration=analysis_end-window->second.start_ns;
         frame["_matching_duration_ns"]=duration;
         frame["function_cost"]=double(duration)/1000000.;
     }
@@ -948,8 +953,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             const auto feature=index.find({str(frame,"_vnext_source_id"),*int_at(frame,"thread_id"),
                 *int_at(frame,"_vnext_vsync_id"),*int_at(frame,"_vnext_start_ns"),*int_at(frame,"_vnext_end_ns")});
             if(feature==index.end())continue;
-            const auto duration=*int_at(*feature->second,"matching_duration_ns");
+            const auto start=int_at(frame,"_frame_window_start_ns"),end=int_at(frame,"_frame_window_end_ns");
+            const auto duration=start&&end?*end-*start:*int_at(*feature->second,"matching_duration_ns");
             frame["_matching_duration_ns"]=duration;frame["function_cost"]=double(duration)/1000000.;
+            frame["_matching_severity_ns"]=feature->second->at("severity_window_ns");
             frame["_matching_jank_frames"]=feature->second->at("jank_frames");
             frame["_matching_jank_frame_period_ms"]=feature->second->at("jank_frame_period_ms");
             frame["_matching_jank_marker"]=O{{"marker_start_ns",feature->second->at("marker_start_ns")},
@@ -1101,7 +1108,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     const auto basis=str(frame,"_frame_window_basis");
                     const auto duration=int_at(frame,"_matching_duration_ns");
                     return O{{"actual_duration_ns",actual},{"matching_duration_ns",basis=="unavailable"?V():duration?V(*duration):V(actual)},
-                        {"duration_source",basis=="unavailable"?"unavailable":basis=="severity_fixed_periods_ending_at_do_frame_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
+                        {"duration_source",basis=="unavailable"?"unavailable":basis=="jank_counter_or_actual_start_to_frame_end"?"frame_bounds":basis=="severity_fixed_periods_ending_at_do_frame_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
                         {"jank_frames",copy(get(frame,"_matching_jank_frames"))},
                         {"detection_state_origin",has(frame,"_matching_state_origin")?frame.at("_matching_state_origin"):V("catalogue")}};
                 };

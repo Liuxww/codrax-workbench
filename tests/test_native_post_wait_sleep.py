@@ -1,4 +1,4 @@
-"""Keep observed main waits after postAndWait responsibility accounting."""
+"""Retain observed main states while investigating delegated waits only on RT."""
 import hashlib
 import re
 
@@ -27,7 +27,7 @@ def analyze_wait(tmp_path, wakeup, worker_calls, *, final=False, source_count=1)
     sources = [source]
     for number in range(1, source_count):
         copy = tmp_path / f'wait-{number}.ftrace'
-        copy.write_bytes(path.read_bytes() + f'\n# source {number}\n'.encode())
+        copy.write_bytes(path.read_bytes() + b'\n# tracer: nop\n')
         sources.append(_source(f'wait-{number}', copy, platform='all',
                                sha256=hashlib.sha256(copy.read_bytes()).hexdigest()))
     manifest = dict(run_id='wait', config=config, sources=sources, metrics=[], local_scopes=[], comparison_context={})
@@ -42,71 +42,59 @@ def analyze_wait(tmp_path, wakeup, worker_calls, *, final=False, source_count=1)
 
 @pytest.mark.parametrize('wakeup', [True, False])
 @pytest.mark.parametrize('worker_calls', [True, False])
-def test_delegated_main_sleep_still_investigates_original_wait(tmp_path, wakeup, worker_calls):
+def test_delegated_main_sleep_is_only_investigated_on_renderer(tmp_path, wakeup, worker_calls):
     analysis, _ = analyze_wait(tmp_path, wakeup, worker_calls)
     finding = next(f for f in analysis['findings'] + analysis['validation_findings']
                    if f['thread_id'] == 100 and f.get('frame_responsibility_status') == 'linked')
-    assert finding['frame_responsibility_status'] == 'linked'
-    assert finding['states_ns']['sleep'] == 0
-    assert finding['frame_display_states_ns']['sleep'] > 0
-    investigation = finding.get('sleep_investigation') or {}
-    assert investigation.get('segments'), investigation
-    assert investigation['top_blocker']['thread_id'] == (202 if wakeup else 101)
+    assert finding['states_ns']['sleep'] == 79_000_000
+    assert finding['frame_display_states_ns']['sleep'] == 79_000_000
+    assert finding['frame_responsibility']['delegated_sleep_ns'] == 73_000_000
+    assert finding['analysis_states_ns']['sleep'] == 6_000_000
+    assert not any(h.get('thread_id')==100 and h.get('scheduler_state')=='sleep' and h.get('status')=='supported' for h in finding['hypotheses'])
+    assert finding['primary_conclusion']['decision_audit']['coverage']['unknown_ns'] == finding['frame_analysis']['unknown_ns']
+    assert (finding.get('sleep_investigation') or {}).get('segments')
+    render = finding['frame_components'][0]['finding']
+    assert render['thread_id'] == 101
+    investigation = render.get('sleep_investigation') or {}
     if wakeup:
-        worker = investigation['top_blocker']
-        assert worker['thread_id'] == 202
+        assert render['states_ns']['sleep'] == 57_000_000
+        assert investigation.get('segments')
+
+        assert investigation['top_blocker']['thread_id'] == 202
         if not worker_calls:
-            result = worker['result']
-            assert result['primary_conclusion']['mechanism'] == 'thread_high_load'
-            assert result['primary_conclusion']['causal_claim'] is False
-            assert result['blocker_state_observation']['selected_states'] == ['running']
+            detail = next(h for h in render['frame_work_measurements'] if h.get('sleep_detail'))['sleep_detail']['root_cause']
+            assert detail['mechanism'] == 'thread_high_load'
+            assert detail['causal_claim'] is False
 
 
 @pytest.mark.parametrize('wakeup', [True, False])
-def test_final_sparse_blocker_names_waiter_and_draws_observed_wakeup_path(tmp_path, wakeup):
-    from perfsage.vnext.native_result_projection import trace_result
-    from perfsage.vnext.legacy_report_adapter import adapt
-    from test_native_multihop_preview import rendered_threads_and_arrows
-
-    analysis, manifest = analyze_wait(tmp_path, wakeup, False, final=True)
-    causes = [c for finding in analysis['findings']
-              for c in finding.get('native_frame_explanations', [])
-              if c.get('root_cause_id', '').startswith('sparse_blocker_running_')]
-    if not wakeup:
-        assert not causes
-        assert all(not (edge['source_thread'] == '202' and edge['target_thread'] == '101')
-                   for finding in analysis['findings']
-                   for edge in finding.get('frame_trace_window', {}).get('relations', []))
-        return
-    assert causes
-    expected = 'com.example.app被ResourceWorker阻塞，ResourceWorker高负载'
-    assert all(c['root_cause'] == expected for c in causes)
-    assert all(c['root_cause_display']['title'] == expected for c in causes)
-    assert all(c['investigation_detail']['specific_function_root_confirmed'] is False for c in causes)
-    payload = adapt(trace_result(analysis, manifest))
-    charts = [item['trace_evidence']['target'] for item in payload['frame']['items']
-              if item.get('trace_evidence') and any(
-                  row.get('root_cause') == expected for row in item['target'].get('analysis_results', []))]
-    assert charts
-    for chart in charts:
-        assert {(202, 101), (101, 100)} <= {
-            (int(edge['source_thread']), int(edge['target_thread'])) for edge in chart['relations']}
-        rendered = rendered_threads_and_arrows(chart)
-        assert {100, 101, 202} <= set(rendered['threads'])
-        assert rendered['arrows'] >= 2
+def test_final_renderer_keeps_wait_evidence_without_duplicate_main_chain(tmp_path, wakeup):
+    analysis, _ = analyze_wait(tmp_path, wakeup, False, final=True)
+    frames = [f for f in analysis['findings'] if f.get('frame_components')]
+    assert frames
+    for frame in frames:
+        # The compact final report need not serialize every dependency segment;
+        # its effective main Sleep must still retain the non-overlapping 6 ms.
+        assert frame['analysis_states_ns']['sleep'] == 6_000_000
+        assert frame['frame_responsibility']['delegated_sleep_ns'] == 73_000_000
+        render = frame['frame_components'][0]['finding']
+        assert render['thread_id'] == 101
+        if wakeup:
+            assert (render.get('sleep_investigation') or {}).get('segments')
+            assert render['sleep_investigation']['top_blocker']['thread_id'] == 202
+        assert all(not (edge['source_thread'] == '101' and edge['target_thread'] == '100')
+                   for edge in frame['frame_trace_window'].get('relations', []))
 
 
-def test_final_sparse_wakeup_paths_survive_source_eviction(tmp_path):
+def test_full_renderer_evidence_survives_source_eviction(tmp_path):
     analysis, _ = analyze_wait(tmp_path, True, False, final=True, source_count=6)
-    findings = [f for f in analysis['findings'] if any(
-        c.get('root_cause_id', '').startswith('sparse_blocker_running_')
-        for c in f.get('native_frame_explanations', []))]
     assert len(analysis['sources']) == 6
-    # The existing population plan chooses representatives; do not promote
-    # other sources just to draw their unselected candidate dependencies.
+    findings = [f for f in analysis['findings'] if f.get('frame_components')]
     assert findings
-    for finding in findings:
-        preview = finding['frame_trace_window']
-        assert {(202, 101), (101, 100)} <= {
-            (int(edge['source_thread']), int(edge['target_thread'])) for edge in preview['relations']}
-        assert all(edge['source_id'] == finding['source_id'] for edge in preview['relations'])
+    for frame in findings:
+        render = frame['frame_components'][0]['finding']
+        assert render['sleep_investigation']['top_blocker']['thread_id'] == 202
+        assert frame['frame_responsibility']['render_observed_ns'] == 73_000_000
+        for track in frame['frame_trace_window']['tracks']:
+            if track['thread_id'] == 101 and track['kind'] == 'state':
+                assert track['coverage']['requested_ns'] == 79_000_000

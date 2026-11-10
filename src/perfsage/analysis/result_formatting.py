@@ -3,6 +3,18 @@ import math
 import json
 
 
+def priority_pair_text(hypothesis):
+    """Use the saved parent witness; child priorities cannot replace it."""
+    relation=hypothesis.get('priority_relation')
+    if relation is not None:
+        waiting=relation.get('waiting_priority');blocker=relation.get('blocker_priority')
+    else:
+        detail=hypothesis.get('priority_detail') or {}
+        waiting=detail.get('waiting_thread_priority');blocker=detail.get('blocker_thread_priority')
+    return '等待线程优先级 %s；阻塞线程优先级 %s' % (
+        waiting if waiting is not None else '未记录',blocker if blocker is not None else '未记录')
+
+
 def impact_text(*records):
     for record in records:
         for key,scale in (('impact_duration_ns',1e6),('impact_ns',1e6),('impact_duration_ms',1)):
@@ -36,10 +48,6 @@ def blocker_state_text(observation):
         if obj:text+='（'+obj+'）'
         measured.append(text)
     if not measured:return ''
-    coverage=observation.get('coverage') or {}
-    unknown=coverage.get('unknown_ns') if isinstance(coverage,dict) else None
-    if isinstance(unknown,(int,float)) and not isinstance(unknown,bool) and math.isfinite(unknown) and unknown>0:
-        measured.append('未知 %.3f ms'%(unknown/1e6))
     return '阻塞线程状态：'+'；'.join(measured)
 
 

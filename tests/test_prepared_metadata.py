@@ -85,6 +85,22 @@ def test_missing_operation_adapter_degrades_to_case_without_inventing_operations
     with store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(dataset,)).fetchone()[0]=='ready'
 
 
+def test_missing_inode_preserves_operations_and_skips_converter_on_reuse(environment,monkeypatch):
+    from perfsage.vnext import io_converter
+    store,root=environment;tools=install_tools(store,root.parent/'tools')
+    dataset=shared(store,root)
+    (root/'music_1'/'inode'/'map.json').unlink()
+    monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('absent inode invoked converter'))
+    manifest=prepare_dataset(store,dataset)
+    metadata=manifest['prepared_metadata']
+    assert len(metadata['scopes'])==1 and metadata['maps']==[]
+    assert [row['code'] for row in metadata['warnings']]==['inode_mapping_unavailable']
+    context=next(row['prepared_context'] for row in manifest['entries'] if row['kind']=='trace')
+    assert context['io_map_files']==[] and not context.get('io_map_prepared')
+    assert prepare_dataset(store,dataset)==manifest
+    assert not (tools/'io_file_map.calls').exists()
+
+
 def test_partial_catalog_warns_for_later_execution_before_analysis_and_survives_reuse(environment):
     store,root=environment;tools=install_tools(store,root.parent/'tools')
     later=root/'music_2'

@@ -41,8 +41,10 @@ def _analysis_fingerprint(manifest,backend):
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
             gc_wait_explanations='scoped-worker-evidence/1',
             oh_radar_association='recorded-receive-ancestor/2',
+            oh_radar_window='skipped-time-or-actual-start-to-receive-end/1',
             oh_frame_events='arkui-touch-ability/1',
             frame_population='application-only-no-independent-rs/1',
+            frame_investigation='all-detected-jank/1',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
@@ -52,7 +54,7 @@ def _analysis_fingerprint(manifest,backend):
             sleep_display='blocker-relation-fallback/1',
             **({'capability_snapshot':evolution} if evolution is not None else {}),
             trace_facts=TRACE_FACT_VERSION,
-            **({'fact_window_policy':'strict-event-time-both-side-anomalies/2'}
+            **({'fact_window_policy':'event-time-source-resource-state/3'}
                if manifest.get('config',{}).get('frame_fact_window_ms') is not None else {}),
             trace_parser=TRACE_PARSER_VERSION,
             trace_adapters=TRACE_ADAPTER_VERSION,

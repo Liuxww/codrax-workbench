@@ -48,7 +48,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const lo=Math.max(0,region.start_ms-pad),hi=Math.min(w.duration_ms,region.end_ms+pad);
     const tracks=(w.tracks||[]).map(t=>({...t,events:t.events.filter(e=>e.end_ms>lo&&e.start_ms<hi)
       .map(e=>({...e,start_ms:Math.max(e.start_ms,lo)-lo,end_ms:Math.min(e.end_ms,hi)-lo,
-        clipped:e.clipped||e.start_ms<lo||e.end_ms>hi}))})).filter(t=>t.events.length);
+        clipped:e.clipped||e.start_ms<lo||e.end_ms>hi})),
+      omitted_state_ranges:(t.omitted_state_ranges||[]).filter(s=>s.end_ms>lo&&s.start_ms<hi)
+        .map(s=>({start_ms:Math.max(s.start_ms,lo)-lo,end_ms:Math.min(s.end_ms,hi)-lo}))})).filter(t=>t.events.length);
     const supplySpans=spans=>(spans||[]).filter(s=>s.end_ms>lo&&s.start_ms<hi).map(s=>({...s,
       start_ms:Math.max(s.start_ms,lo)-lo,end_ms:Math.min(s.end_ms,hi)-lo,
       clipped:s.clipped||s.start_ms<lo||s.end_ms>hi}));
@@ -204,7 +206,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   function rawRootRelation(w,relation){
     if(w.context_kind!=='requested_window_raw_facts')return true;
     return !!w.source_id&&String(relation.source_id||'')===String(w.source_id)&&
-      ['wakeup','lock_owner'].includes(relation.kind)&&
+      ['wakeup','lock_owner','ipc'].includes(relation.kind)&&
       (w.evidence_relations||[]).map(String).includes(String(relation.id));
   }
   function majorRelations(w,tracks){
@@ -288,7 +290,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         String(edge.source_thread),String(edge.target_thread)]);
       const owned=new Set((w.evidence_relation_marks||[]).map(relationKey));
       const relations=(w.relations||[]).filter(edge=>
-        !['wakeup','lock_owner'].includes(edge.kind)||owned.has(relationKey(edge)));
+        !['wakeup','lock_owner','ipc'].includes(edge.kind)||owned.has(relationKey(edge)));
       w={...w,relations,evidence_relations:relations.filter(edge=>owned.has(relationKey(edge))).map(edge=>edge.id)};
     }
     if(previewSelection(w))return selectedPreview(w);
@@ -314,7 +316,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const scoped=(w.phase_cause_regions||[]).some(region=>region.thread_name&&region.thread_name!=='主线程'&&region.thread_name===name);
       if(scoped||(track.events||[]).some(event=>marks.has(String(event.id))))keepThreads.add(String(track.thread_key));
     }
-    const relations=(w.relations||[]).filter(edge=>((edge.kind==='wakeup'||edge.kind==='lock_owner')&&
+    const relations=(w.relations||[]).filter(edge=>((edge.kind==='wakeup'||edge.kind==='lock_owner'||edge.kind==='ipc')&&
       explicit.has(String(edge.id)))||
       (edge.kind==='flow'&&context.has(String(edge.id||edge.evidence_id))));
     for(const edge of relations){
@@ -430,7 +432,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const relationNotes=new Map();
     for(const relation of displayedRelations){
       if(!byThread.has(relation.source_thread)||!byThread.has(relation.target_thread))continue;
-      const kind=relation.kind==='wakeup'?'唤醒':relation.kind==='lock_owner'?'锁持有关系':'事件关联';
+      const kind=relation.kind==='wakeup'?'唤醒':relation.kind==='lock_owner'?'锁持有关系':relation.kind==='ipc'?'IPC请求':'事件关联';
       const note=`${threadName(relation.source_thread)} → ${threadName(relation.target_thread)}：${kind}，${fmt(relation.source_ms+(w.axis_origin_ms||0))} → ${fmt(relation.target_ms+(w.axis_origin_ms||0))} ms`;
       for(const key of [relation.source_thread,relation.target_thread]){
         if(!relationNotes.has(key))relationNotes.set(key,new Set());
@@ -493,6 +495,12 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
               mergedMarks.get(span.event).get(span.mark).add(span.left+':'+span.right);
             }
           }
+        }
+        if(track.kind==='state')for(const span of track.omitted_state_ranges||[]){
+          const left=Math.max(0,span.start_ms),right=Math.min(duration,span.end_ms);
+          if(right<=left)continue;
+          const detail=`细碎调度状态已省略；本轨共省略 ${track.omitted_state_count} 段、${fmt(track.omitted_state_ns/1e6)} ms；不代表 Unknown`;
+          pieces.push(`<rect data-frame-trace-omitted="true" x="${x(left)}" y="${y}" width="${Math.max(.2,x(right)-x(left))}" height="18" fill="#cbd5e1" fill-opacity=".4" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button"><title>${esc(detail)}</title></rect>`);
         }
         track.events.forEach(e=>{
           const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';

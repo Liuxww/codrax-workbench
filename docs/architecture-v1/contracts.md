@@ -1,5 +1,47 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-10 鸿蒙雷达延迟取证窗口
+
+本条替代历史 OH 雷达仅查询 ReceiveVsync 实际区间的约定。保持 filterType=0、
+skipppedFrameTime 严格大于100ms及真实同线程 ReceiveVsync 栈祖先关联；同一调用
+多个合格点位仍计一个问题帧，原始点位全部保留，延迟取最大值而非求和或取第一项。
+C++ 以 ReceiveVsync.end 为分析右边界，左边界为
+min(ReceiveVsync.start, ReceiveVsync.end-max(skipppedFrameTime)*1000000)，
+使用纳秒半开区间；回调更长时保留完整回调。非有限或超出int64纳秒范围的延迟
+进入无效字段诊断，不截断伪造窗口。vsyncTime/timestamp只保留为原始证据，
+该边界为与卓易通雷达一致的取证约定，不声称已还原物理呈现延迟。
+
+scope明确保存receive_vsync_start_ns/end_ns、analysis_start_ns/end_ns、
+severity_window_ns和analysis_window_basis=skipped_time_or_actual_start_to_receive_end。
+duration_ns及查询/报告使用完整分析窗口；frame_links仍绑定原始ReceiveVsync，
+不因扩窗关联到邻帧。缺失可选now/vsyncId仍输出null，不补造身份。
+请求范围超出Trace覆盖时保留原范围及既有覆盖缺口，不将未知时间补为正常状态。
+不改变帧计数、雷达准入、显式帧数阈值或其他模式；扩窗后的根因允许随新增证据变化。
+度量record_id保留真实帧身份，definition_revision升级为
+harmony-radar/filter-zero-skipped-gt100/2-delay-window；分析指纹增加
+oh_radar_window=skipped-time-or-actual-start-to-receive-end/1，旧报告不原地改写。
+
+## 2026-11-09 版本输入允许缺少 inode 映射
+
+inode 映射为可选辅助输入。版本获取仅对 operations/io_map 的明确
+object_unavailable 沿用 version_unavailable_auxiliary 缺失记录；鉴权、超时、内容校验、
+转换工具错误和取消保持原处理。版本元数据准备即使无辅助资产，也可在 complete、
+prepared_metadata 已产生且无输入错误时完成；不放宽普通准备任务的无输入失败判定。
+辅助数据均缺失时按数据集、selection_id 和 path_prefix 保留独立逻辑目录及空清单。
+
+prepared_source_id 标识的已准备来源可以 io_map_files=[] 表达无映射，省略
+io_map_file/io_map_prepared；分析装配选择既有 directory_map 路径，不扫描原目录或
+执行转换工具。普通来源的转换配置及低层显式禁用设置保持。缺失目录返回 unresolved，
+保留原始 dev/ino、Trace 已有路径、IO 计量和原生首因；不得借用其他目录或双侧映射。
+maps=[] 与部分来源无 map 引用沿用既有节点输入契约；已登记映射丢失或校验失败仍拒绝。
+准备警告复用 warnings 展示。无新数据库结构、跨语言 DTO、C ABI 或分析规则。
+
+现场 inode.txt 下载返回 HTTP 500 时，仅 io_map 的该状态降级为 inode_download_failed
+警告，保留文件名、原始 HTTP 状态及原因，不写入永久缺失记录；重新准备仍会再次获取。
+操作列表／Trace 的500、鉴权及其他错误保持既有处理。下载异常保留原始因果链，日志
+标明 kind，统一对外503不替代原始HTTP状态。仅元数据且无辅助资产时，已完成且无错误
+的版本准备发布 ready；普通无输入及实际 Trace 获取失败不因此放行。
+
 ## 2026-11-05 逐帧 agent 正文与结构化选择的独立交付
 
 CLI request_prompt/root-causes-out 接入同时请求显式 --report-md agent-answer.md。
@@ -7958,3 +8000,441 @@ C++ 在已有轻扫匹配特征上先决定每个目标帧的路径。已有配�
 分析指纹升级 exact-operation-thread-event-routing/7-existing-facts-reference，解析
 缓存和轻扫提取版本不变。部署原生库和配套 Python／报告资源后重跑生效；旧结果
 不自动重算。回退整套上一版本及原生库，缓存由分析指纹隔离。
+
+## 2026-11-07 独立图层呈现提示
+
+普通 AOSP/guest 帧先查询应用内独立提交，仅存在候选时按有界时间窗查询宿主 RS/Fence。
+复用 ContentPathIndex 的 Binder、queue/sequence、合成周期及原始引用；同源有界视图最多缓存
+8 份，Binder 索引按需建立并共享。不得提前建立全 Trace RS/Fence 关联结果。
+实际呈现需要同一 queue 提交代次、消费节点、合成周期、批次节点、RecordFlushTime 与
+RecordBufferTime 的原始 timestamp 及对应 Fence 等待区间一致。单独提交、同批次或 wait
+结束均不能升级为呈现证明；冲突/缺失保留帧级调查数据，不写入其他根因详情。补证上下文为帧窗前后有界 200 ms，
+分析和提交计数仍使用原半开区间。
+同源、同进程、queue、node、display 身份相同的链合并，跨线程也合并；不同图层分别追加。
+提示沿用 content-submission-summary/1 和原帧根因列表，display_as_conclusion 标明原生准入，
+presentation_claim 只说明该图层的已记录呈现，causal_claim=false，用户可感知影响仍未确认。
+原首因、主要根因分布和丢帧检测计数保持原口径，已有问题清单可以汇总这些追加提示。
+Python/JS 只投影保存事实与原始引用；不按线程名、名称相似或时间最近推断呈现。
+选窗 Store 重建后按同源原始行号、线程和原始起止完整身份重绑定调用索引。
+
+
+## 2026-11-07 文本 ftrace 行分类
+
+文本 ftrace 在识别文件头和采集元数据之前先解析事件头，保留线程名首字符 `#`。
+无法解析且不符合已知元数据格式的记录进入既有损坏诊断。整源、窗口和文本导出
+共享此行分类。仅文本 ftrace 的事实解析身份增加 `text_header_grammar`，旧文本
+事实需要重新从原始输入解析。
+
+
+## 2026-11-07 空名同步 marker 不构成采集丢失
+
+合法 PID 的 `B|pid|` 名称为空时，仅保留线程调用栈配对占位，不生成函数事实、
+不提供进程身份推断、不清空已有调用栈，也不触发 source 级 trace_integrity 降级。
+对应 E 只弹出该占位；空名内部的正常调用继承最近的正常祖先，不能错关外层调用。
+生产事实构建及文本批量／流式兼容提取遵循相同约定；二进制 SYS marker 解码后
+复用生产 Builder，不新增另一套规则。既有深度预算、取消及非空损坏事件检查保留。
+ignored_empty_marker_count 记录被忽略的同步开始标记数量，不计为质量损失。
+解析身份 parser_generation 从 7 升为 8，事实存储布局与跨语言 ABI 不变。
+这项业务修正允许恢复此前被空名误伤的函数与根因，不能放宽根因证据或影响门槛。
+
+
+## 2026-11-07 同帧完整 RenderThread 与 Sleep 调查去重
+
+C++ query_joint_frame_evidence 保留主线程全范围计量，以同进程、同帧 ID 唯一
+DrawFrames 的 task_start_ns/task_end_ns 查询并调查完整 RenderThread；不再把
+postAndWait 的责任分区当作其取证范围。只有可靠关联后，主线程 Sleep 与完整
+postAndWait 交集从依赖调查 scopes 排除；Running/Runnable/D/IO 与调度统计保留。
+责任分区仅作交接标记；accounting=independent_thread_time，main_observed_ns 与
+render_observed_ns 分列，不相加作为帧墙钟。delegated_sleep_ranges/ns 记录去重事实。
+无可靠关联时不排除 Sleep。原生 artifact 身份参与恢复校验，旧窄范围结果不能复用。
+
+完整同帧 RenderThread 调用树不受普通 80 调用显示上限截断；任务外无关调用不扩入。
+缩略图范围为主线程与完整 RenderThread 范围的包络，主线程原分析边界不因此改变。
+RenderThread 全范围共用现有分析规则；主线程第一条结论顺序保留，线程计量独立。
+
+主线程结论选择同样排除 delegated_sleep_ns，避免重新生成该段 Sleep 的未确认根因；
+analysis_states_ns 显式记录用于选择的有效时长。states_ns、frame_display_states_ns
+及 scheduler_threads 继续保存全部原始调度计量，去重不改变原始时间覆盖。
+
+
+## 2026-11-07 整帧统一工作分析（替代线程独立准入）
+
+同进程、同帧 ID 唯一关联的主线程与完整 RenderThread 组成一个分析主体。
+主线程仅排除有完整 postAndWait 交接证据的 Sleep；其他状态和绘图原始事实保留。
+线程层查询既有 ScopeEvidence 并测量所有机制，1ns 仅为既有机制 ABI 的最小合法
+测量单位，不是发布门槛。FrameWorkAnalysis 借用计量列，统一执行既有状态选择、
+Running 回退、整帧5%影响准入与稳定排序；不把已局部过滤的结论拼接成整帧结论。
+相同名称的调用继续以 source/thread/call 标识区分。单线程、无可靠关联及显式差异
+调查复用原路径；目标和基线的同帧主体分别分析，既有配对与差异取证不扩大。
+
+frame_analysis.schema=frame-work-analysis/1；保留原始帧边界与检测计数，输出参与线程
+精确半开 ranges、有效 work_states_ns、调度 Unknown、work_coverage、整帧门槛、
+candidate_audit（含未准入原因）及 supply。主线程原始显示统计不受工作量累计影响。
+同线程查询范围必须不交叠，参与线程身份不可重复；缺失证据显式 partial，不能补0。
+
+supply.schema=frame-work-supply/1；总供给损失、频率损失、限频、提频慢与核簇损失
+来自同一批参与线程计量，并验证限频+提频慢不超过频率损失、频率损失不超过总量。
+供给不足按整帧门槛只准入一次；限频、提频慢保留为其来源明细，不再独立以1ms发布。
+已知分量与无法确认的总量分别保存。累计量的 impact_basis=cumulative_cpu_work，
+不同线程并行工作允许累计，但 counterfactual_estimate_ns、wall_clock_benefit_ns
+为 null；没有整帧依赖链时不能把累计工时用于墙钟收益或阈值穿越判断。
+Python 只保存、校验和格式化原生字段，不重新求和或准入。帧卡、基线缓存、报告、
+统计必须读取同一份原生最终结论。语义变化由配对原生 artifact 身份隔离恢复结果。
+
+这是用户确认的业务变化：线程局部门槛产生的结论（含首因）及统计可能改变；不重写
+历史任务和冻结基线。验收覆盖1689/4206原始Trace的整源及200ms路径、不验证500ms，
+同时覆盖并行CPU、同名调用、部分频率证据、两侧输入、保存恢复和取消后重跑。
+
+
+## 2026-11-07 Trace 缩略图调度状态优先级
+
+frame_preview 普通状态按时长降序、同长度按原顺序选择；保留既有证据锚点、IO 与 Unknown。
+沿用普通180条上下文及既有上限预算，有限预算优先保留长区间。省略片段通过
+omitted_state_ranges/count/ns 显式传递，Python 只换算相对时间，JS 绘制省略占位
+并明确区分 Unknown。状态事实、覆盖率、根因决策和分析范围不随绘图抽样改变。
+
+## 2026-11-08 逐帧 codrax agent 完整前置证据交接
+
+前置交接采用 perfsage-preanalysis/2：finding 为完整的已有单帧记录，不裁剪列表、
+字符串、字段、嵌套或总长度，也不把缺失/null改成0。frame_analysis、participants、
+frame_components[].finding、函数、依赖树、候选与审计及原记录预算/截断标志一并保留。
+完整交接不补齐采集缺失或原生阶段既有取证限制，不等于完整原始Trace。
+
+Python兼容入口和字典工具入口共用同一封装。C++ owned materialize仅导出已准入帧的
+完整记录及相同schema，不物化整批结果；Python只校验该schema和帧身份。旧版仅result
+的owned生产者显式拒绝，要求配对重建，不静默降级。完整前置记录不参与准入、排序、
+计划身份或原生apply比较；既有原生预算、取消、恢复和根因规则保持不变。
+
+实际request.json与提示词均含共用input_guide，解释源/目标侧、微秒定位与精确纳秒、
+半开区间、主线程/参与线程范围、Sleep去重、Unknown/coverage、候选状态和引用身份。
+累计CPU供给量与分量不等于墙钟收益，frame准入门槛与explanation_budget分别解释。
+明确关联的RenderThread尾部仍属本帧分析；附件外原生事实不能冒充附件复核证据。
+
+按完整请求大小选择既有CLI日志附件，12KiB只是传输切换门槛，不是证据截断预算。
+长原因留在JSON，附件提示词引用其路径；request-json执行器同样得到完整内容和字段说明。
+附件Trace仍为主线程帧前后各200ms、绝对时钟、所有线程；导出失败不启动agent。
+Windows超长命令显式报错并保留完整请求。读日志需按字段路径分页，不把查询片段当全量。
+交接职责仍为Python编排/C++ owned输出，不新增根因规则或跨语言ABI。
+
+## 2026-11-08 已观测事实分析与未知调度展示分离
+
+用户明确要求：未知调度状态只在每帧调度状态卡片保留，不作为计量、调查、根因准入、
+机制验证、版本对比、估算、排序、优化建议或统计汇总的独立限制。未知时间不补成任何
+已知状态，不重新归一化状态比例。机制仍须具有既有正向/排除证据；标记未闭合、线程
+身份歧义、真实源丢失、查询范围/事实族缺失、预算与取消条件保持独立有效。
+
+C++ ScopeEvidence.calls九列布局保持，列8明确为原始marker闭合资格；低层source-query
+列8仍记录原始调度覆盖，装配时通过source_call identity读取闭合标记。call_states第六列
+与coverage保留原始未知计量。数值内核只消费有效调用和已观测Running区间，子调用
+扣减继续使用原半开区间与并集算法。无C ABI布局变化、无Python业务回退。
+
+observed_scheduler_scope统一校验调度收据的范围计量与真实源完整性，不要求unknown为0；
+原始coverage.complete不改写。供给估算仍须已有频率事实，累计CPU收益不冒充帧墙钟收益。
+原生调查、增量深查、帧/Fence/启动、对比与建议共同使用已观测事实；Python仅做报告和
+交接投影，不再将调度未知写成其他输出的否决理由。
+
+本次为有意业务变更，不重生成冻结基线。历史结果不改写；部署须重建并加载原生库后
+重新分析，沿实现身份隔离旧完成结果。回退恢复本次源码差异及旧库，保留原Trace、
+配置和报告。验证与真实11帧差异另记维护记录，不以构造回归代替真实Trace验收。
+
+全未知调度范围仍继续标记、计数、墙钟及机制调查，不因known_ns为0退出。所有CPU耗时、
+单次成本和差值均按已观测区间计算，合计可为0；这不将未知区间归入任何状态，
+也不把已观测合计声明为实际完整CPU总量。CPU高负载根因仍须已有正向CPU计量。
+
+## 2026-11-08 postAndWait 与同帧 DrawFrames 责任区间交集
+
+本条替代此前“完整 postAndWait 内的主线程 Sleep 全部排除”的规定。
+可靠的同进程、唯一同帧关联仅确认参与线程，不授权转交整段等待。
+plan_post_and_wait 将既有完整 postAndWait 分区与该同帧 DrawFrames 的
+实际 [start,end) 取交集，再裁剪到主线程帧范围；其余部分归还主线程。
+仅交集中的原始 Sleep 从主线程根因选择和依赖调查中排除。无交集和端点
+相接不转交时间。分区有序、无重叠、相邻同属合并，总长度等于主线程帧范围。
+原始调度统计、未知调度处理、完整 RenderThread 取证范围及整帧准入规则不变。
+普通查询与比较索引入口共用该 C++ 规划器，不新增 Python 决策或 C ABI。
+原生 artifact 身份隔离结果复用；旧结果保留，修复后需重新分析才生效。
+
+## 2026-11-08 同一 RenderThread 的绘帧与依赖分析缩略图范围
+
+固定 renderer 轨道除完整同帧 DrawFrames 外，还展示已保存的主线程依赖图中
+该 RenderThread 实际调查过的节点区间。C++ 仅为预览合并这些半开区间，复用
+事实查询生成状态和调用树；不把节点包络中的间隙当作调查范围，不增加线程或
+推断新的依赖。frame_components、frame_analysis、责任分区、根因及其顺序均不变。
+preview 的 scope_ranges/coverage 表示展示的事实并集，不能再与仅对应同帧绘制
+回调的 render_observed_ns 混同。原始分析计量和取证范围不因补画而扩展。
+
+## 2026-11-08 未知 CPU 工作观测在最终根因准入后发布
+
+普通帧和整帧联合分析共用 C++ measured_running_coverage 独占计量，函数覆盖
+仍严格低于50%、Running仍满足既有状态选择与影响门槛；身份、约束、marker闭合、
+取消及完整性规则保留。未知调度状态不限制已观测事实，不补为任何已知状态。
+frame_local_conclusion.conclusion 可保留尚未获发布授权的计量候选；eligible/status
+决定能否展示。高优先级候选最终失效后，finalize_frame_work_observation 必须能
+重新授权该候选；不再只单向撤销。supported 但缺少阻塞线程/贡献证据的 Sleep
+候选降为 insufficient 调查线索，不阻断兜底；明确准入的具体根因保持优先级。
+联合分析观测保留 participants(thread_id,thread_role,ranges,observed_running_ns,
+covered_running_ns,unexplained_running_ns) 和 accounting=independent_thread_time。
+主/渲染线程分别计量后累计CPU工作；不构造函数调用，不声明具体执行内容或回归影响，
+impact_duration_ns=null、causal_claim=false。Python仅透传线程身份和格式化说明。
+新增内部 C++ FrameWorkAnalysis.work_observation 及最终授权函数，不改变 C ABI。
+原生artifact身份隔离旧结果，旧报告不自动重写；发布需配对原生库与Python投影。
+
+## 2026-11-08 AOSP实际帧边界与卡片时长
+
+普通帧分析开始为min(同帧doFrame.start, jank_frames换算开始)，对应计数有效时
+保留其原始计数/周期作为严重度事实；没有有效计数时保留既有onVsync/前帧边界。
+分析结束为max(doFrame.end, 唯一同进程同帧DrawFrames.end)。关联复用原生身份
+解析与唯一性验证，不按邻近时间或其他帧扩大范围；不可靠关联保留doFrame.end。
+FrameDirectory的原始doFrame行及检测准入、计数不变；AospFrameWindow增加内部
+end_ns，并以jank_and_actual_frame标明计数窗口经真实边界扩展的情况。
+目录规划、窗口事实加载、基线取证及帧卡片共用该分析区间；卡片显示end-start，
+不再用较短的jank_frames严重度替代。analysis_start_ns/analysis_end_ns记录分析
+边界，do_frame_start_ns/do_frame_end_ns继续记录原始点位，不混用。
+调整后的FrameWork影响阈值随实际分析范围计算；函数、调度等计量重新取证。
+普通帧与匹配基线共用此边界，不修改匹配算法优先级，不改变C ABI。
+旧结果通过原生artifact身份隔离，报告不自动重写；发布需重新分析方能体现新范围。
+
+## 2026-11-08 所有丢帧首轮深度分析
+
+普通 Trace 任务范围内全部目标及基线丢帧进入共用 C++ 根因调查。取消代表帧抽样、
+非代表帧浅层分流、按已有根因调度分支扩展及同组已有结论即停止补查的准入规则。
+原始根因规则、顺序、影响门槛、帧边界和检测计数保持既有定义；全量调查不保证每帧
+都有确定根因，取证失败、取消和预算不足必须保留具体原因。
+复用原始 profile=all 的事实列，不为每个原始帧重新查询一次。匹配基线参考、
+正常对照及显式历史验证继续按各自请求身份执行，不属于代表帧抽样。
+Fence 窗口长帧／多短帧业务选择和启动入口不因本规则扩大；外部 agent 强度不变。
+
+深度计划新增 analysis_policy=all_detected_jank/1 和 target_observation_ids。
+保留现有代表计划字段作为存量收据读取兼容别名：representative_plan.status=disabled、
+groups 为空、representative_frames=0；representative_observation_ids 及深度计划的
+representative_target_ids 表示全部目标调查 ID，不再表示被抽样的子集。
+旧 max_representatives_per_group/max_residual_representatives_per_branch 配置不再影响
+原生调查，默认配置删除；不新增 Python 调查规则或默认回退。
+任务图直接连接群体扫描与全量深度调查。运行策略指纹增加 all-detected-jank/1，
+结合实际原生库身份隔离旧浅层完成帧；已发布历史报告不改写。
+
+## 2026-11-08 小锁候选与未执行依赖节点
+
+联合帧候选计量继续保留1ns门槛，但不能用该计量门槛判定Java锁足以提前结束
+Sleep依赖调查。DependencyRequest.wait_admission_minimum_ns 传入实际整帧准入门槛，
+frame_engine 仅在锁低于该门槛且已有有效阻塞依赖时继续等待链。达到门槛的锁仍按
+既有优先级处理；普通、差异和启动的既有计量门槛不改变，不新增配置或Python规则。
+该参数为C++内部可选参数，导出C ABI结构与版本不变。
+
+依赖帧内核未执行的节点（output.active=0）不调用机制结论投影，也不把初始化零值
+解释成not_applicable。保存 status=not_checked、reason=dependency_node_not_executed，
+primary_conclusion.status=insufficient，并保留原始states_ns及unknown_ns；不伪造状态
+或支持结论。是否实际执行与事实是否已取到分别记录，预算、取消和父节点优先级保持。
+
+## 2026-11-08 Running结论与等待链回传一致性
+
+analysis_core::select_running_witness 在C++中共用Running候选选择：帧内核的依赖回传、
+局部结论、状态结论和调查回执消费同一选择结果。供给候选继续使用
+running_supply_output_rule；函数自身Running与供给估算按影响量选择，等值保留既有
+分支顺序，机制排除在选择前生效。报告保留供给和函数候选详情，不另建选择规则。
+调用方继续传入其既有影响门槛；父节点继续按实际等待贡献裁剪回传量，并执行整帧
+准入、优先级及责任区间规则。频率覆盖、差异帧与启动规则不扩张，供给影响继续标为
+heuristic_not_measured，不能表述为实测可缩短的墙钟。C ABI、配置和缓存语义版本不变。
+
+## 2026-11-08 源级频率事实与独立状态根因准入
+
+文本和SYS窗口解码共用source_resource_event谓词及Builder范围规则：cpu_frequency与
+cpu_frequency_limits保留源级紧凑时间线，频率域、参考最高频与核簇推定使用同一源级
+事实。查询仍只积分原责任区间，并沿用区间前最近频点；窗外资源事件不得推进业务
+观察起止、调度状态、函数栈或IO生命周期。其他窗外事件继续跳过，不载入整份Trace。
+fact_selection_policy改为event-time-with-source-resource-state/2，事实及运行身份同步
+升级，旧窗口事实不可被新语义缓存复用。输入验证、预算及取消保持。
+
+select_dependency_state消费五状态数值verdict：已支持且达到当前门槛的首选保留，否则
+选择达到门槛且影响最大的已支持状态，稳定处理同值；没有达标替代时保留原候选计量，
+不绕过最终准入。帧内核回传与依赖详情绑定消费同一选择，
+详情中保留局部根因和父线程优先级上下文，不能从格式化报告重新决定。父节点继续
+按实际等待贡献裁剪，不把未知执行观测当作定量因果证据。
+
+低优先级阻塞线程存在已观测Runnable等待且优先级语义明确时，按原依赖和影响门槛
+判断优先级反转，不再要求Runnable为最大状态。runnable_dominant仅作诊断事实保留。
+普通调度延迟不能盖过更强的已有具体解释；零Runnable不能产生相应结论。
+不足整帧门槛的优先级候选也不能盖过已达标的具体解释；2808的2.331ms Runnable
+不得替代其7.361977ms供给影响，父节点优先级回执须明确applied=0。
+整帧准入只使用有效机制证据、约束与原影响门槛；60%/80%状态选择保留为诊断顺序，
+不再否决其他状态根因。原有等值顺序及最终影响排序保持。
+
+稀疏点位阻塞线程复用独占Running覆盖计算和不足50%的既有观测规则；少量点位不
+封死未知CPU执行观测。明确的具体根因仍优先，观测不标记实测收益或伪造影响时长。
+上述变化在C++中实现；Python仅升级事实/运行身份。导出C ABI结构与版本不变。
+
+## 2026-11-08 补充机制的共用执行计量与准入
+
+补充机制只识别语义，不以墙钟替代执行影响。legacy/AOSP执行点位、函数执行规则及
+公共JIT/应用镜像执行解释复用exclusive_frame_work的逐调用投影，底层仍为常规函数
+分析使用的perfsage_exclusive_projection；默认按名称聚合的行为保持。等待继续使用
+已观测Sleep/D/IO区间并集，中断使用实际CPU重合量，资源收益保持既有估算语义。
+含子调用Running作为上下文保留，不能与独占贡献、父根因或其他线程墙钟叠加。
+执行补充项标记measurement_basis=exclusive_running与impact_is_additive=false；
+没有对应独占区间回执时不把父调用的包含区间作为独占贡献区间发布。
+
+点位闭合与调度完整性分开：marker_complete决定调用是否闭合，complete=false或
+scheduler_coverage_complete=false不能否决已知状态事实；未知部分不补为Running。
+识别使用既有hitrace_name契约，原始名称、行号及调用身份保留。
+移除机制最多两条、每个family最多一条和旧的2/3/5/8ms、frame/6幅度门槛；
+所有候选继续使用既有scoped_impact_threshold及约束、平台、线程关联和因果身份。
+同一机制/线程去重；重复遍历仍要求实际独立回调，IPC/任务/资源关联证据不放宽。
+原始首条根因、分析范围、状态事实、预算及导出C ABI不变。此为有意的统计业务修复，
+旧报告不重写，修改前结果单独冻结；原生实现身份区分新旧结果。
+
+## 2026-11-08 锁详情不得裁剪原生整帧缩略图
+
+包含native-preview-selection/1的图由既有enforce_preview_selection投影原生线程和
+关系集合。锁详情不得再次按持锁者、已标注根因或唤醒路径缩小该集合，固定RenderThread
+和其他原生选定依赖轨道必须保留；也不得追加原生集合外的关系。没有该契约的旧图继续
+沿用原锁详情聚焦行为。仅修复报告投影，不改变取证、根因、计量、C ABI或缓存身份。
+
+## 2026-11-08 锁组计量与生命周期工作线程回执
+
+锁组按 kind/key/等待线程区分；完整闭合点位与已观测 Sleep/D/IO 的半开区间交集
+先求并集计量，再截断展示点位。impact_duration_ns/ms 为同一实测值，墙钟仅作上下文，
+不继承父结论影响，不与父结论或其他锁组相加。分组身份参与原生及兼容投影的去重，
+不同锁组不能被同一机制的粗粒度合并吞掉；无计量回执时保留未量化状态。
+
+持锁点位的 owner ID 先核对同进程及生命周期，不能猜测 ART/容器 ID 与 Linux TID
+映射。源级查询按 owner 合并有界范围，复用原线程状态、函数与频率索引；同一工作
+线程计一个查询槽，同范围复用不可变回执，继续遵守取消及查询预算。观察记录不是
+所有权连续区间或新增因果边。owner_analysis 汇总同组同线程的不重叠观测，复用
+常规独占 Running 与供给决策；未知状态不补作 Running，也不屏蔽已知事实。
+
+2026-11-08 后续锁依赖修订：owner 识别依次使用点位直接身份、源内唯一的容器/宿主
+映射、实际阻塞片段结束处的唤醒边。容器 PID 与宿主 TGID 不同不得按同号直解；
+owner 字段不充当发射者自报 tid，歧义映射不猜测。缺少完整生命周期记录本身不否决
+已有线程事实，但已知身份冲突、跨生命周期和环路不允许生成错误关联。
+两种输入在现有扫描中保存紧凑身份对；窗口外仅补身份事实，不扩张分析责任区间。
+新增事实使用 trace-facts/23-lock-owner-namespace，旧事实缓存不能冒充新能力。
+
+锁分组与实测等待不变；查到的线程按同锁组的实际阻塞区间并集进入现有原生深入分析
+入口，复用同一 ScopeQueryPort、DependencySource、frame kernel 与结果投影。
+锁的结论选择与下钻分离：锁结论保留，下钻继续遵守祖先、深度、节点及取消预算。
+ScopeDescriptor.dependency_ancestry 为原生内部已定位锁线程的入口上下文，不是外部
+授权；锁分析沿用父范围剩余节点额度，不为各 owner 重置额度。
+lock_dependency_results 保存组、线程、精确区间与共用分析回执；未执行和未确认分开。
+结果挂到原锁详情，不另造锁线程 Running 决策，不与锁等待时长相加。
+来源为 wakeup_edge 时只能称关联阻塞线程；点位最后 owner 也不代表全程持有该锁。
+报告仅更新现有详情内容及错误兜底文字，不新增区块、字号或 CSS；原始首因保持。
+
+同步 IPC 的服务端影响只统计已有请求接收至回复发送与调用方实际等待的交集。
+服务线程结论归属 blocking_dependency，等待线程另存 waiting_thread_id；单向请求
+不得产生同步等待根因。worker_analysis 保留五状态、实际函数与供给回执；不能把
+服务线程 Running 改称纯业务执行或整个 IPC 墙钟。现有根因顺序与共用准入门槛保持。
+
+2026-11-09 同步 IPC Running 归因统一为既有阻塞类结论，停止生成
+`ipc_worker_running` 特殊根因。已有生命周期回执仍决定等待关系和贡献区间；C++复用
+`worker_summary.running_conclusion`，有支持的工作结论时沿 `sleep_dependency` 输出
+“等待线程被服务线程阻塞，具体原因”；否则用既有 `synchronous_wait` 保留已实测阻塞，
+明确服务线程具体原因尚未确认，不把累计Running升级为某个函数高负载。多个已支持的
+局部工作结论只取影响最大者作标题，完整回执保留。具体原因的影响复用普通Sleep的
+`min(等待贡献, 具体原因影响)`，不能将全部服务Running计为供给或单个函数影响；
+具体原因不足时只保留原已测阻塞贡献。9.083ms等既有贡献、阈值、预算、
+调用计量及同请求箭头不变。生命周期事实可附带按原始TID取得的
+`waiting_thread_name`、`worker_thread_name`；缺名显示TID，不从进程名猜测服务线程。
+Python/JS沿用现有阻塞结论、IPC证据详情和缩略图投影，模板、样式与导出C ABI不变。
+同机制并入已有根因时，Python详情合并保留现有 `waiting_thread_id` 字段，与
+`investigation_detail.worker_tid` 一起保持双方身份；不改变原合并决策或首因计量。
+
+最终原生 preview_selection 纳入已准入依赖线程及函数轨道。状态高亮使用源、TID、
+state_index 事件身份和保存的贡献区间；IPC 请求箭头使用原生命周期端点及证据引用，
+kind=ipc，不能伪称唤醒。Python/JS 只消费这些可选 JSON 回执，不重新判定根因、
+持锁身份或线程选择；固定 RenderThread 仍保留。导出 C ABI 不变，原生实现摘要
+区分新旧结果，旧结果缺字段时不在报告阶段补跑分析。
+
+2026-11-08 锁结论统一：EvidencePacket 的 Java 等待回执保留 source_call（源内
+source_call_id、waiting TID、半开区间和闭合事实）；锁组 lock_event_refs 在展示点位
+截断之前建立。源身份由所属 finding 约束，不能按名称、同号TID、相等时长或重叠区间
+猜测同一事件。原生 project_lock_conclusions 在共用影响准入之后生成
+native-lock-conclusion-projection/1：decision_id、已准入具体锁结论的 target_indices、
+covered/residual_intervals 及 residual_verdict。索引仅指当前 finding 的最终
+native_frame_explanations，不是跨文件持久化身份；原始 primary/hypotheses 决策不变。
+泛化锁等待完全覆盖时只展示具体锁组，局部覆盖仅投影未覆盖且达标的残余；残余证据
+仍在回执中保留。不同事件、线程、锁组分别保留，不把下游工作与等待时长叠加。
+Python 只消费已保存回执、保留最早展示位置并透传标题，旧结果无回执时不推断合并。
+锁标题使用实际锁名或点位业务位置，拼接现有 Sleep 线程深入分析的 supported 结论；
+标题只选同锁组所有关联线程中 impact_duration_ns 最大的 supported 根因；相等时
+沿用原有顺序，缺失影响量不冒充零。其余根因完整保留在详情，不改变分析准入、
+占比或主导状态规则。次数和影响时长只在详情。
+root_cause_display 为共用原生标题契约，报告 DOM、CSS、字体和布局不变。
+
+2026-11-08 锁等待与唤醒链共用 thresholds.sleep_wakeup_min_duration_us，默认250µs。
+原生查询预算将该值传入 EvidencePacket 和 LifecycleFactsSource；不新增锁等待配置。
+小于阈值的实测阻塞片段不查持锁线程、不做深入分析、不生成对应依赖箭头；
+等于阈值的保留。锁点位按作用域内实际 Sleep/D/IO 等待交集判断，不按点位墙钟时长；
+补充锁组在聚合前排除过小点位，避免多个微小等待累加后重新进入分析。
+原始调度状态及帧边界事实不删除，报告样式不变。文本与SYS共用原生规则。
+
+2026-11-08 预览证据补齐：refresh_lifecycle_worker_preview 从已准入结论及其合并详情
+读取 native-work-function-ref/1，按 source/TID/Store调用ID解析原始函数，优先保留
+引用的调用，再使用既有80调用容量补上下文；不按名称或邻近时间猜测调用。
+锁 owner_analysis.deep_result 中已支持的Sleep下游参与者沿用实际贡献区间，
+原始唤醒路径复用 conclusion_preview_graph，不重新调查或扩大根因决策预算。
+同线程区间求并集，保留固定主线程和RenderThread；更新原生preview_selection，
+Python/JS仍只投影原生保存事实。根因名称、顺序、计量及报告模板不变。
+
+2026-11-09 锁线程深挖按用户最终选择增加10%贡献过滤：同一锁组内，各线程实际
+等待贡献区间先求并集；不足该锁总实测等待并集10%的不进入深挖，等于阈值保留。
+250µs基础阈值继续独立生效。共享深挖预算按线程贡献降序使用，相同贡献保持既有
+顺序；不同锁组分别计算分母。锁组原有整帧准入、总等待计量和点位证据不变。
+过滤发生在查询及预算扣减之前，lock_dependency_results 保留 filtered 回执，含
+contribution_ns、lock_wait_ns、minimum_contribution_ns；报告不把它当成预算不足
+或未确认原因，不输出被过滤线程的深挖条目及派生轨道。文本/SYS共用原生规则。
+全部线程被过滤时 blocking_status=owner_contribution_filtered，明确保留实测锁等待，
+不得误写为身份缺失、预算不足或根因未确认。
+
+2026-11-09 详情过滤补齐：当原生 lock_dependency_results 已给出该组筛选结果，
+lock_owners 只投影其中未被 filtered 的线程；没有进入深挖候选的微小点位线程不能
+借详情重新出现。原始观察事实、锁等待总量和点位引用保留；达标但预算不足的回执
+仍按既有 not_checked 解释。缺该筛选回执的旧结果维持既有兼容行为。
+已有 owner_analysis 及原生调查说明的线程，Python名称格式化不再重复追加状态说明。
+线程深挖条目、说明文字和实际HTML均验证使用同一筛选集合，报告模板与样式不变。
+
+2026-11-09 删除锁活动区块后端载荷：split_lock 不再构造 owner_analysis、
+running_conclusion/deep_result 活动镜像或 lock_owners[].states_ns/analysis。
+根因仍使用10%/250µs规则下既有共用Sleep调查；标题选择与预览下游路径直接消费
+唯一的 blocking_chain[].result，不重复生成调查摘要。lock_owners只保存筛选后的
+身份、区间、来源与可用性信息，不复制worker_results。已有阻塞链、锁等待计量、
+原始点位证据及根因详情保留。旧保存数据的owner_analysis仅由标题兼容读取，不再生产。
+Python不再为原生lock_dependency_analysis生成活动说明。导出C ABI和事实缓存不变。
+
+
+2026-11-09 阻塞线程Running统一兜底：普通Sleep、锁持有线程、同步IPC及任务依赖复用
+原生blocking_running_fallback。当既有实测Running达到分析范围阈值且没有更具体的
+supported函数、供给、优先级反转、IO或等待根因时，输出thread_high_load，证据类型为
+observed_thread_running_without_specific_cause。函数存在但各自未达标、函数覆盖率、
+未选择Running为首要状态及部分调度状态未知均不能否决已测Running。未知区间不计入
+Running，不推算缺失数据。具体根因、线程与机制排除、查询预算、身份与精确区间保持有效。
+父Sleep投影同步更新supported状态，贡献取既有已准入等待贡献与子Running影响的较小值，
+不得扩大配对差值、等待区间或零贡献。锁子调查首结论保留该兜底，不再被旧unknown覆盖。
+Python仅格式化名称及已测Running详情，不重复实现决策；C ABI、事实缓存、主帧未知CPU
+规则与报告样式不变。独立migration_validation_only Session接口不在本次变更范围。
+
+
+2026-11-09 删除IPC专属补充根因生成：取代以上IPC worker_summary结论路径。
+IPC生命周期的投递、服务端排队、回包及服务线程Running/Runnable/D/IO不再生成
+独立结论；Binder函数与endpoint pair匹配生成ipc_delivery的入口同步删除。
+共用scenario与supplementary_work C ABI保持输入验证和布局兼容，但不再为IPC
+生成候选、阶段、状态结论或递归深挖列表。非IPC任务/锁/函数规则不变。
+生命周期接入仍保留IPC原始请求身份、起止、双方线程及endpoint关联，停止为IPC
+补充结论查询worker_results/worker_states、频率、函数、优先级或递归生命周期。
+共用Sleep实际调度依赖调查独立运行，继续输出线程阻塞及具体根因；不从删除的
+IPC结论补造贡献。报告模板不变，旧已保存结果不自动清除；需重新分析生成新结果。
+
+同期删除较早的binder_wait（同步Binder调用阻塞绘帧）和harmony_ipc_wait
+（IPC请求等待阻塞关键帧）规则及其专用函数匹配，避免同类结论从另一入口重现。
+
+
+2026-11-09 同帧内部等待工作根因去重：整帧analyze_frame_work已持有主线程及匹配
+RenderThread的实测候选；当帧内等待指向参与线程，嵌套根因为supported函数高负载，
+且该线程已有同一归一化函数、达到整帧门槛的直接实测根因时，仅发布直接函数根因。
+等待包装保留candidate_audit，impact_admission=internal_frame_dependency，原因
+same_frame_function_already_measured_on_participant，不另发布为主线程被RT阻塞。
+函数原始名称、source_call_refs、Running计量、影响及整帧排序沿用直接候选，不相加。
+未匹配本帧的RT、其他外部线程、没有达标直接函数的依赖及其他机制保持既有规则。
+仅在已有整帧统一决策边界生效，不改输入、查询、预算、启动或配对差值规则与报告样式。
+
+同帧直接RenderThread函数首因的线程归属必须投影原生verdict.thread_id/thread_role/
+root_cause_scope，不能默认替换为主线程。已作为整帧直接函数发布的RenderThread
+高负载，其running_mechanism语义分类保留在原生详情，不再重复发布成另一条根因。

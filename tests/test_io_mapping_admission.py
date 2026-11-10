@@ -71,6 +71,46 @@ def test_io_only_finishes_without_index_zero_or_budget_journal(tmp_path, monkeyp
     assert not (tmp_path / 'run' / 'native-tool-admission.json').exists()
 
 
+@pytest.mark.parametrize('mixed',[False,True])
+@pytest.mark.parametrize('mode',[None,'batch_requests','directory_map'])
+def test_missing_prepared_inode_keeps_native_io_root_and_identity(tmp_path,monkeypatch,mixed,mode):
+    from test_native_io_identity_scope import run_trace,TRACE,tools
+    from perfsage.vnext.native_io_mapping import resolve
+    outcome=run_trace(tmp_path,TRACE)
+    sources=outcome['analysis']['sources']
+    for source in sources:source.update(data_directory=str(tmp_path),io_map_files=[],prepared_source_id=source['source_id'])
+    if mixed:
+        mapping=tmp_path/'other.json';mapping.write_text('{"511:0":{"42":"/other/file"}}')
+        sources=sources+[dict(source_id='other',path=str(tmp_path/'other.ftrace'),
+            data_directory=str(tmp_path/'other'),io_map_file=str(mapping),io_map_prepared=True)]
+    original=deepcopy(outcome['analysis']['findings'])
+    previous=dict(enabled=True,mode=mode,semantic_version='legacy') if mode else None
+    config=io_converter.prepared_directory_config(previous,sources,enable=True)
+    assert config['enabled'] and config['mode']=='directory_map'
+    monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('missing inode invoked converter'))
+    maps=io_converter.DirectoryMaps(tmp_path/'run',sources,config,cancelled=lambda:False)
+    plan,replies=resolve(outcome,maps,lambda:False)
+    assert replies and all(row['status']=='unresolved' for row in replies)
+    updated=tools('apply',outcome,plan=plan,replies=dict(plan_identity=plan['plan_identity'],codrax=[],io=replies))
+    for before,after in zip(original,updated['analysis']['findings']):
+        assert after['primary_conclusion']==before['primary_conclusion']
+        assert after['states_ns']==before['states_ns']
+        assert after['states_ns']['io']==60_000_000
+        request=after['kernel_wait_context']['io_requests'][0]
+        assert request['dev']=='511:0' and request['ino_text']=='0x2a'
+        assert '/other/file' not in json.dumps(after)
+    assert updated['analysis']['status']==outcome['analysis']['status']
+    assert maps.errors=={}
+
+
+def test_empty_inode_inventory_does_not_enable_explicitly_disabled_low_level_conversion():
+    disabled=dict(enabled=False)
+    source=dict(io_map_files=[],prepared_source_id='prepared')
+    assert io_converter.prepared_directory_config(disabled,[source]) is disabled
+    legacy=dict(enabled=True,mode='batch_requests')
+    assert io_converter.prepared_directory_config(legacy,[dict(io_map_files=[])]) is legacy
+
+
 @pytest.mark.parametrize('payload,expected', [({'8:0': {'1': '/other'}}, 'unresolved'),
                                              ({'8:0': {'42': ''}}, 'failed')])
 def test_missing_and_invalid_mapping_keep_visible_quality_gap(tmp_path, payload, expected):

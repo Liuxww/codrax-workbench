@@ -37,6 +37,8 @@ I capture(std::string_view text,const char* expression) {
             R"(acquire buffer sequence:\s*([0-9]+))",R"(now:\s*([0-9]+))",R"(vsyncId:\s*([0-9]+))",
             R"(seq\s*=\s*([0-9]+))",R"(acquireTimeStamp\s*=\s*([0-9]+))",
             R"(size:\s*([0-9]+))",
+            R"(flushTimestamp:\s*([0-9]+))",R"(flushTimeStamp:\s*([0-9]+))",
+            R"(presentTimestamp:\s*([0-9]+))",
             R"(PresentFence_([0-9]+))",R"(PresentFence_[0-9]+\s+([0-9]+))"})out.emplace(pattern,std::regex(pattern));
         return out;
     }();
@@ -84,6 +86,10 @@ Value content_proof(const Function& f,const facts::Store& store) {
 }
 Value integer_or_null(I value) {return value>=0?Value(value):Value();}
 struct Pair {I sender,receiver,start,received,end=-1;};
+struct ServiceIndex {
+    std::map<I,std::vector<Pair>> rows;
+    std::map<I,std::vector<I>> prefix_end;
+};
 struct Flush {const Function* call;I queue,sequence;std::string name;};
 std::string node_identity(const Function& f,bool parent=false,bool draw=false) {
     static const std::regex node(R"(surfaceHandler\(id:\s*([0-9]+)\))"),ancestor(R"(parentNodeId\s*=\s*([0-9]+))"),
@@ -109,6 +115,33 @@ struct CommitWindowIndex {
     std::vector<I> starts,ends,tree;
 };
 }
+void rebind_content_references(Value& value,const facts::Store& store,const std::string& source,const ControlView& control) {
+    check(control);
+    if(auto* rows=std::get_if<Array>(&value.data)) {
+        for(auto& row:*rows)rebind_content_references(row,store,source,control);
+        return;
+    }
+    auto* object=std::get_if<Object>(&value.data);if(!object)return;
+    if(field(value,"source_context").text()=="containing_native_source"&&
+        (field(value,"source_id").null()||field(value,"source_id").text()==source)) {
+        const I tid=field(value,"thread_id").integer(-1),line=field(value,"source_line").integer(-1);
+        const I start=field(value,"start_ns").integer(-1),end=field(value,"end_ns").integer(-1);
+        const auto& calls=store.function_rows(tid);const Function* selected=nullptr;
+        auto cursor=std::lower_bound(calls.begin(),calls.end(),start,
+            [](const Function& fn,I stamp){return fn.start<stamp;});
+        for(;cursor!=calls.end()&&cursor->start==start;++cursor) {
+            if(cursor->tid!=tid||cursor->line!=line||cursor->end!=end)continue;
+            if(selected){selected=nullptr;break;}selected=&*cursor;
+        }
+        if(selected) {
+            const auto rebound=content_proof(*selected,store);
+            for(const char* key:{"source_call_index","source_row_id","original_parent_call_index","identity_status","refkind"})
+                value[key]=rebound.at(key);
+        }
+        return;
+    }
+    for(auto& row:*object)rebind_content_references(row.second,store,source,control);
+}
 struct ContentPathIndex::Data {
     const facts::Store* store;
     I application_pid=-1;
@@ -126,12 +159,57 @@ struct ContentPathIndex::Data {
     std::vector<Acquired> acquired;
     std::map<std::pair<I,I>,I> queue_first_row; // (pid, queue) -> first observed row
     std::vector<const Function*> fences,waits,vsync_requests;
+    std::map<std::pair<I,I>,std::vector<const Function*>> buffer_present_times;
     std::vector<I> wait_prefix_end;
     std::map<std::pair<I,I>,std::vector<const Function*>> draw_ids,rs_main_ids,rs_render_ids;
     std::map<std::pair<I,I>,std::vector<const Function*>> wait_streams;
     std::map<std::tuple<I,I,I>,std::vector<const Function*>> fence_keys;
-    std::map<I,std::vector<Pair>> services;
-    std::map<I,std::vector<I>> service_prefix_end;
+    mutable std::mutex service_mutex;
+    mutable std::shared_ptr<const ServiceIndex> service_index;
+    mutable std::mutex presentation_mutex;
+    mutable std::map<std::pair<I,I>,std::shared_ptr<const ContentPathIndex>> presentation_windows;
+    std::shared_ptr<const ServiceIndex> services(const ControlView& control) const {
+        std::lock_guard<std::mutex> lock(service_mutex);
+        if(service_index)return service_index;
+        auto index=std::make_shared<ServiceIndex>();
+        const auto& store=*this->store;
+        // Pair service entries with their stack-matching synchronous replies.
+        // An unmatched reply invalidates the active stack rather than guessing.
+            std::size_t visited=0;
+        struct Endpoint {I stamp,tid,peer,line;bool reply;Pair pair;};std::vector<Endpoint> endpoints;
+        {
+            for(const auto p:store.event_rows("binder_pairs")) {
+                if((visited++&1023u)==0)check(control);
+                const auto reply_value=p.at("reply");const auto* reply=std::get_if<I>(&reply_value.data);if(!reply)continue;
+                Pair pair{p.at("sender_tid").integer(-1),p.at("receiver_tid").integer(-1),
+                    p.at("start_ns").integer(-1),p.at("end_ns").integer(-1)};
+                if(pair.sender<=0||pair.receiver<=0||pair.start<0||pair.received<pair.start)continue;
+                const auto line_values=p.at("evidence_lines");const auto* lines=std::get_if<Array>(&line_values.data);
+                const I send_line=lines&&!lines->empty()?(*lines)[0].integer(-1):-1;
+                const I receive_line=lines&&lines->size()>1?(*lines)[1].integer(-1):-1;
+                if(*reply==0)endpoints.push_back({pair.received,pair.receiver,pair.sender,receive_line,false,pair});
+                else if(*reply==1)endpoints.push_back({pair.start,pair.sender,pair.receiver,send_line,true,pair});
+            }
+        }
+        std::stable_sort(endpoints.begin(),endpoints.end(),[](const auto& a,const auto& b){return std::tie(a.stamp,a.line)<std::tie(b.stamp,b.line);});
+        std::map<I,std::vector<Pair>> active;
+        for(const auto& endpoint:endpoints) {
+            if((visited++&1023u)==0)check(control);
+            auto& stack=active[endpoint.tid];
+            if(!endpoint.reply){stack.push_back(endpoint.pair);continue;}
+            if(stack.empty())continue;
+            if(stack.back().sender!=endpoint.peer){stack.clear();continue;}
+            auto service=stack.back();stack.pop_back();service.end=endpoint.stamp;
+            if(service.end>service.received)index->rows[service.receiver].push_back(service);
+        }
+        for(auto& group:index->rows) {
+            std::stable_sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b){return a.received<b.received;});
+            I end=-1;auto& prefix=index->prefix_end[group.first];
+            for(const auto& service:group.second){end=std::max(end,service.end);prefix.push_back(end);}
+        }
+        check(control);service_index=index;return index;
+    }
+
     mutable std::mutex commit_mutex;
     mutable std::shared_ptr<const CommitWindowIndex> commit_cache;
     std::shared_ptr<const CommitWindowIndex> commit_window(const ControlView& control) const {
@@ -166,6 +244,59 @@ struct ContentPathIndex::Data {
     }
 
     I pid(I tid) const {const auto* p=store->process_id(tid);return p?*p:-1;}
+    bool node_in_batch(const Acquired& acquired,const Function& composition,const ControlView& control) const {
+        if(acquired.node.empty())return false;
+        const auto& calls=store->function_rows(composition.tid);
+        auto cursor=std::lower_bound(calls.begin(),calls.end(),composition.start,
+            [](const Function& fn,I stamp){return fn.start<stamp;});
+        const auto token="layerId="+acquired.node+",";
+        for(;cursor!=calls.end()&&cursor->start<composition.end;++cursor) {
+            check(control);
+            if(has(*cursor,"RSRenderSurfaceLayer::GetDelegateMode in:")&&
+                cursor->name.find(token)!=std::string::npos)return true;
+        }
+        return false;
+    }
+    Value presentation(const Acquired& acquired,const Function& flush,const Function& composition,
+            const Function& commit,const Function& wait,const ControlView& control) const {
+        if(acquired.node.empty()||!node_in_batch(acquired,composition,control))return Value();
+        const I vsync=capture(commit.name,R"(vsyncId:\s*([0-9]+))");
+        if(vsync<0)return Value();
+        const auto& calls=store->function_rows(acquired.call->tid);
+        auto cursor=std::lower_bound(calls.begin(),calls.end(),acquired.call->end,
+            [](const Function& fn,I stamp){return fn.start<stamp;});
+        const Function* recorded_flush=nullptr;bool video=false;
+        for(;cursor!=calls.end()&&cursor->start<commit.start;++cursor) {
+            check(control);
+            const auto name=perfsage::hitrace_name(cursor->name);
+            if(name.rfind("AcquireBuffer name:",0)==0)break;
+            if(name=="video node: "+acquired.node)video=true;
+            if(name.rfind("RecordFlushTime ",0)!=0||capture(name,R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
+            if(recorded_flush)return Value();
+            recorded_flush=&*cursor;
+        }
+        if(!recorded_flush)return Value();
+        const I stamp=capture(recorded_flush->name,R"(flushTimestamp:\s*([0-9]+))");
+        if(stamp<flush.start||stamp>flush.end)return Value();
+        const auto records=buffer_present_times.find({pid(commit.tid),stamp});
+        if(records==buffer_present_times.end())return Value();
+        const Function* record=nullptr;I presented=-1;
+        for(const auto* row:records->second) {
+            check(control);
+            const I time=capture(row->name,R"(presentTimestamp:\s*([0-9]+))");
+            // The exact producer timestamp and selected Fence interval must
+            // agree. Merely returning from any Fence never proves presentation.
+            if(time<wait.start||time>wait.end||row->start<time)continue;
+            if(record&&presented!=time)return Value();
+            record=row;presented=time;
+        }
+        if(!record)return Value();
+        return Object{{"status","presented"},{"presented_ns",presented},{"flush_timestamp_ns",stamp},
+            {"display_id",capture(wait.name,R"(PresentFence_([0-9]+))")},
+            {"layer_kind",video?"video":"surface"},{"node_id",acquired.node},
+            {"flush_time_ref",proof(*recorded_flush)},{"present_time_ref",proof(*record)},
+            {"association","queue_generation_node_cycle_flush_timestamp_fence_interval"}};
+    }
     const Function* enclosing(const std::map<I,FunctionIndex>& groups,I tid,I stamp,bool unique=false) const {
         const auto group=groups.find(tid);if(group==groups.end())return nullptr;
         const Function* selected=nullptr;
@@ -232,6 +363,7 @@ struct ContentPathIndex::Data {
     }
     const Function* producer(I tid,I stamp,Array& edges,const ControlView& control,
                              std::string* failure=nullptr,bool render_request=false) const {
+        const auto service_index=services(control);
         std::set<std::pair<I,I>> visited;
         const auto missing=[&](const char* reason)->const Function* {
             if(failure)*failure=reason;return nullptr;
@@ -243,11 +375,11 @@ struct ContentPathIndex::Data {
         for(;;) {
             check(control);if(!visited.emplace(tid,stamp).second)return missing("binder_service_cycle");
             if(const auto* p=enclosing(render_request?draws:producers,tid,stamp,render_request))return p;
-            const auto group=services.find(tid);
-            if(group==services.end()&&!render_request)return missing("synchronous_binder_service_unavailable");
+            const auto group=service_index->rows.find(tid);
+            if(group==service_index->rows.end()&&!render_request)return missing("synchronous_binder_service_unavailable");
             const Pair* selected=nullptr;
-            if(group!=services.end()) {
-              const auto& ends=service_prefix_end.at(tid);
+            if(group!=service_index->rows.end()) {
+              const auto& ends=service_index->prefix_end.at(tid);
               const auto first=std::upper_bound(ends.begin(),ends.end(),stamp);
               for(std::size_t i=std::size_t(first-ends.begin());i<group->second.size();++i) {
                 const auto& service=group->second[i];if(service.received>stamp)break;
@@ -332,15 +464,24 @@ struct ContentPathIndex::Data {
     }
 };
 
-ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid) {
+ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid)
+    :ContentPathIndex(store,control,application_pid,-1,-1,nullptr) {}
+
+ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid,
+        I lower,I upper,const ContentPathIndex* shared_services) {
     auto data=std::make_shared<Data>();data->store=&store;data->application_pid=application_pid;std::size_t visited=0;
+    if(shared_services)data->service_index=shared_services->data_->services(control);
     for(const auto& thread:store.function_threads()) {
         if(application_pid>0) {
             const auto* pid=store.process_id(thread.first);
             if(!pid||*pid!=application_pid)continue;
         }
         I last_queue=-1,last_cycle=-1;const Function* last_acquire=nullptr;
-        for(const auto& f:thread.second) {
+        auto first=thread.second.begin();
+        if(lower>=0)first=std::lower_bound(first,thread.second.end(),lower,
+            [](const Function& fn,I stamp){return fn.start<stamp;});
+        for(auto cursor=first;cursor!=thread.second.end()&&(upper<0||cursor->start<upper);++cursor) {
+            const auto& f=*cursor;
             if((visited++&1023u)==0)check(control);
             if(!f.closed||f.end<f.start)continue;
             if(application_pid<=0&&has(f,"PresentFence_")) {
@@ -349,6 +490,10 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             }
             if(!usable(f))continue;
             const auto semantic=perfsage::hitrace_name(f.name);
+            if(application_pid<=0&&semantic.rfind("RecordBufferTime ",0)==0) {
+                const I stamp=capture(semantic,R"(flushTimeStamp:\s*([0-9]+))");
+                if(stamp>=0)data->buffer_present_times[{data->pid(f.tid),stamp}].push_back(&f);
+            }
             static const std::regex request(R"((^|::|#|\s)RequestNextVSync(?:\b|\())",std::regex::icase);
             if(application_pid<=0&&std::regex_search(semantic.begin(),semantic.end(),request))data->vsync_requests.push_back(&f);
             if(has(f,"ProducerSurfaceDelegator::QueueBuffer")||semantic.rfind("queueBuffer",0)==0||
@@ -472,39 +617,6 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
     for(const auto& flush:data->flushes)data->flush_ids[{data->pid(flush.call->tid),flush.queue,flush.sequence}].push_back(&flush);
     for(const auto& flush:data->flushes)data->flushes_by_resource[{flush.queue,flush.sequence}].push_back(&flush);
     for(const auto& acquired:data->acquired)data->acquisition_cycles[acquired.cycle].push_back(&acquired);
-    // Pair service entries with their stack-matching synchronous replies.
-    // An unmatched reply invalidates the active stack rather than guessing.
-    struct Endpoint {I stamp,tid,peer,line;bool reply;Pair pair;};std::vector<Endpoint> endpoints;
-    if(!data->flushes.empty()||!data->vsync_requests.empty()) {
-        for(const auto p:store.event_rows("binder_pairs")) {
-            if((visited++&1023u)==0)check(control);
-            const auto reply_value=p.at("reply");const auto* reply=std::get_if<I>(&reply_value.data);if(!reply)continue;
-            Pair pair{p.at("sender_tid").integer(-1),p.at("receiver_tid").integer(-1),
-                p.at("start_ns").integer(-1),p.at("end_ns").integer(-1)};
-            if(pair.sender<=0||pair.receiver<=0||pair.start<0||pair.received<pair.start)continue;
-            const auto line_values=p.at("evidence_lines");const auto* lines=std::get_if<Array>(&line_values.data);
-            const I send_line=lines&&!lines->empty()?(*lines)[0].integer(-1):-1;
-            const I receive_line=lines&&lines->size()>1?(*lines)[1].integer(-1):-1;
-            if(*reply==0)endpoints.push_back({pair.received,pair.receiver,pair.sender,receive_line,false,pair});
-            else if(*reply==1)endpoints.push_back({pair.start,pair.sender,pair.receiver,send_line,true,pair});
-        }
-    }
-    std::stable_sort(endpoints.begin(),endpoints.end(),[](const auto& a,const auto& b){return std::tie(a.stamp,a.line)<std::tie(b.stamp,b.line);});
-    std::map<I,std::vector<Pair>> active;
-    for(const auto& endpoint:endpoints) {
-        if((visited++&1023u)==0)check(control);
-        auto& stack=active[endpoint.tid];
-        if(!endpoint.reply){stack.push_back(endpoint.pair);continue;}
-        if(stack.empty())continue;
-        if(stack.back().sender!=endpoint.peer){stack.clear();continue;}
-        auto service=stack.back();stack.pop_back();service.end=endpoint.stamp;
-        if(service.end>service.received)data->services[service.receiver].push_back(service);
-    }
-    for(auto& group:data->services) {
-        std::stable_sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b){return a.received<b.received;});
-        I end=-1;auto& prefix=data->service_prefix_end[group.first];
-        for(const auto& service:group.second){end=std::max(end,service.end);prefix.push_back(end);}
-    }
     std::stable_sort(data->vsync_requests.begin(),data->vsync_requests.end(),
         [](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);});
     check(control);data_=std::move(data);
@@ -719,7 +831,8 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
         if(!selected){++rejected["queue_sequence_flush_generation_unavailable_in_lookback"];continue;}
         if(selected->name.empty()){++rejected["flush_surface_identity_unavailable"];continue;}
         if(commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
-             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos) {
+             commit_name.find(","+selected->name+",zorder:")==std::string_view::npos&&
+             !d.node_in_batch(acquisition,*composition,control)) {
             ++rejected["surface_not_confirmed_in_commit_batch"];continue;
         }
         Array edges;std::string failure_text;
@@ -749,6 +862,11 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
         linked.evidence["association"]="binder_queue_sequence_cycle_batch";
         linked.evidence["application_identity_basis"]=confirmed_process?"selected_frame_recorded_process":"recorded_package_or_process_name";
         linked.evidence["submission_witness"]="consumer_acquired";
+        const auto presented=d.presentation(acquisition,*selected->call,*composition,*commit,wait,control);
+        if(!presented.null()) {
+            linked.evidence["presentation"]=presented;
+            linked.evidence["presentation_claim"]=true;
+        }
         if(!acquisition.node.empty()) {
             linked.evidence["consumer_node"]=Object{{"node_id",acquisition.node},{"parent_node_id",acquisition.parent},
                 {"source",d.proof(*acquisition.call)},{"status","acquired_node_observed"}};
@@ -1173,8 +1291,9 @@ Value ContentPathIndex::fence_wait_pairs(I start,I end,std::size_t limit,const C
     return Object{{"status",pairs.empty()?"unavailable":"observed"},
         {"rows",std::move(pairs)},{"truncated",truncated}};
 }
-Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) const {
+Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control,I presentation_end) const {
     check(control);Array paths;const auto& d=*data_;std::set<std::tuple<I,I,I,std::string>> seen;
+    const I horizon=presentation_end>=end?presentation_end:end;
     if(pid>0&&start>=0&&end>start)for(const auto& group:d.producers)if(d.pid(group.first)==pid) {
         const auto& rows=group.second.rows;
         auto cursor=std::lower_bound(rows.begin(),rows.end(),start,
@@ -1203,7 +1322,7 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
         std::vector<const Function*> waits;std::set<std::pair<I,I>> seen_waits;
         const auto first=std::upper_bound(d.wait_prefix_end.begin(),d.wait_prefix_end.end(),start);
         for(std::size_t i=std::size_t(first-d.wait_prefix_end.begin());i<d.waits.size();++i) {
-            const auto* row=d.waits[i];if(row->start>=end)break;if(row->end<=start)continue;
+            const auto* row=d.waits[i];if(row->start>=horizon)break;if(row->end<=start)continue;
             const auto key=std::make_pair(capture(row->name,R"(PresentFence_([0-9]+))"),
                 capture(row->name,R"(PresentFence_[0-9]+\s+([0-9]+))"));
             if(key.first<0||key.second<0||!seen_waits.insert(key).second)continue;
@@ -1216,7 +1335,7 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
         std::map<std::string,I> rejected;
         for(const auto* wait:waits) {
             check(control);std::string failure;
-            auto linked=link_wait(*wait,lower,end,"",{},rejected,control,&failure);
+            auto linked=link_wait(*wait,lower,horizon,"",{},rejected,control,&failure);
             if(!failure.empty())continue;
             for(auto& row:linked) {
                 check(control);if(row.pid!=pid)continue;
@@ -1236,7 +1355,7 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
                     for(const auto* key:{"flush","acquire","acquire_queue","queue_id","buffer_sequence",
                         "submission_generation_ns","composition","commit","composition_context","present_fence",
                         "surface_name","association","application_identity_basis","submission_witness",
-                        "consumer_node","edges","gaps"})
+                        "consumer_node","edges","gaps","presentation","presentation_claim"})
                         if(!row.evidence.at(key).null())path[key]=row.evidence.at(key);
                     break;
                 }
@@ -1250,6 +1369,36 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control) 
         {"paths",std::move(paths)},{"visual_jank_disposition","unresolved"},{"presentation_claim",false},
         {"gaps",Array{"operation_target_set_unresolved","visible_timely_presentation_unresolved"}}};
     if(d.application_pid>0)result["pipeline_association"]="not_requested_application_frame";
+    return result;
+}
+
+Value ContentPathIndex::observe_presented(I pid,I start,I end,const ControlView& control) const {
+    auto observed=observe(pid,start,end,control);
+    if(observed.at("paths").items().empty())return observed;
+    // Native window context is already limited to 200 ms. Buckets share
+    // bounded source views between adjacent frames; never build a full RS index.
+    constexpr I context=200000000;
+    if(start<0||end<=start||end>(std::numeric_limits<I>::max)()-2*context)return observed;
+    const I lower=std::max<I>(0,start/context*context-context);
+    const I upper=(end/context+1)*context+context;
+    std::shared_ptr<const ContentPathIndex> selected;
+    {
+        std::lock_guard<std::mutex> lock(data_->presentation_mutex);
+        const auto key=std::make_pair(lower,upper);
+        const auto found=data_->presentation_windows.find(key);
+        if(found!=data_->presentation_windows.end())selected=found->second;
+        else {
+            selected=std::shared_ptr<const ContentPathIndex>(new ContentPathIndex(
+                *data_->store,control,-1,lower,upper,this));
+            check(control);
+            if(data_->presentation_windows.size()>=8)data_->presentation_windows.erase(data_->presentation_windows.begin());
+            data_->presentation_windows.emplace(key,selected);
+        }
+    }
+    auto result=selected->observe(pid,start,end,control,end+context);
+    result["pipeline_association"]="on_demand_bounded_host_evidence";
+    result["association_bounds"]=Object{{"start_ns",lower},{"end_ns",upper},
+        {"analysis_start_ns",start},{"analysis_end_ns",end},{"cached_window_limit",I(8)}};
     return result;
 }
 
@@ -1279,6 +1428,7 @@ Value summarize_content_submissions(const Value& paths,I start,I end,const Contr
         out.emplace_back(Object{{"schema","content-submission-summary/1"},
             {"root_cause_id","content_submission_observed"},{"root_cause",group.sample.at("description")},
             {"status","supported"},{"source","native_content_submission"},{"supplementary",true},
+            {"display_as_conclusion",false},
             {"causal_claim",false},{"presentation_claim",false},{"visual_jank_disposition","unresolved"},
             {"thread_id",std::get<1>(entry.first)},{"process_id",std::get<0>(entry.first)},
             {"thread_name",group.sample.at("thread_name")},
@@ -1287,6 +1437,76 @@ Value summarize_content_submissions(const Value& paths,I start,I end,const Contr
             {"count_basis","unique_producer_submission_in_half_open_range"},
             {"evidence","本分析范围内观察到 "+std::to_string(count)+" 次独立 Buffer 提交（按真实提交调用去重）；其中 "+
                 std::to_string(linked)+" 帧已关联 PresentFence 合成批次。逐 Buffer 及时呈现尚未完整验证，不据此排除丢帧。"}});
+    }
+    struct Layer {
+        Value sample;
+        bool ambiguous=false;
+        std::map<std::tuple<I,I,I>,const Value*> submissions;
+    };
+    std::map<std::tuple<I,I,std::string,I>,Layer> layers;
+    for(const auto& path:paths.items()) {
+        check(control);const auto& producer=field(path,"producer");
+        const auto& presentation=field(path,"presentation");
+        const I pid=field(path,"process_id").integer(-1),queue=field(path,"queue_id").integer(-1);
+        const auto node=field(field(path,"consumer_node"),"node_id").text();
+        const I a=field(producer,"start_ns").integer(-1),b=field(producer,"end_ns").integer(-1);
+        const I tid=field(producer,"thread_id").integer(-1);
+        if(pid<=0||queue<0||node.empty()||tid<=0||a<start||a>=end||b<=a)continue;
+        const I display=field(presentation,"display_id").integer(-1);
+        if(display<0)continue;
+        auto& layer=layers[{pid,queue,node,display}];
+        if(layer.sample.null())layer.sample=path;
+        const auto key=std::make_tuple(tid,a,b);
+        const auto old=layer.submissions.find(key);
+        if(old!=layer.submissions.end()&&field(field(*old->second,"presentation"),"presented_ns").integer(-1)!=
+                field(presentation,"presented_ns").integer(-1))layer.ambiguous=true;
+        else layer.submissions.emplace(key,&path);
+    }
+    for(const auto& entry:layers) {
+        check(control);const auto& layer=entry.second;if(layer.sample.null()||layer.ambiguous)continue;
+        const auto& sample=layer.sample;Array refs,threads;std::set<I> tids,times;std::set<std::string> seen_refs;
+        bool complete=true;
+        for(const auto& path:paths.items()) {
+            if(field(path,"process_id").integer(-1)!=std::get<0>(entry.first)||
+                field(path,"queue_id").integer(-1)!=std::get<1>(entry.first)||
+                field(field(path,"consumer_node"),"node_id").text()!=std::get<2>(entry.first))continue;
+            if(field(field(path,"presentation"),"status").text()!="presented")complete=false;
+        }
+        for(const auto& row:layer.submissions) {
+            const auto& path=*row.second;const auto& presentation=field(path,"presentation");
+            if(field(presentation,"status").text()!="presented"){complete=false;break;}
+            times.insert(field(presentation,"presented_ns").integer(-1));tids.insert(std::get<0>(row.first));
+            for(const char* role:{"producer","flush","acquire","acquire_queue","composition","commit","present_fence"}) {
+                const auto& ref=field(path,role);
+                if(!ref.null()&&seen_refs.insert(ref.json()).second)refs.push_back(ref);
+            }
+        }
+        if(!complete||times.empty()||*times.begin()<0)continue;
+        for(const I tid:tids)threads.emplace_back(tid);
+        I maximum_gap=0;
+        for(auto it=std::next(times.begin());it!=times.end();++it)maximum_gap=std::max(maximum_gap,*it-*std::prev(it));
+        const bool video=field(field(sample,"presentation"),"layer_kind").text()=="video";
+        std::string title=video?"独立视频层":"独立图层";
+        title+=times.size()>1?"持续呈现":"已呈现";
+        if(layers.size()>1)title+="（图层 "+std::get<2>(entry.first)+"，队列 "+
+            std::to_string(std::get<1>(entry.first))+"，屏幕 "+std::to_string(std::get<3>(entry.first))+"）";
+        std::string detail="本帧分析时段内，独立图层已有 "+std::to_string(times.size())+
+            " 笔 buffer 关联宿主 PresentFence 和实际呈现记录。";
+        if(times.size()>1)detail+="最大呈现间隔 "+std::to_string(double(maximum_gap)/1e6)+" ms。";
+        detail+="若当时正在滑动或点击，操作响应仍可能受影响；若停留观看视频，可能没有明显感知卡顿。请结合当时操作判断。";
+        out.emplace_back(Object{{"schema","content-submission-summary/1"},{"root_cause_id","content_submission_observed"},
+            {"root_cause",title},{"root_cause_display",Object{{"schema","native-root-cause-display/1"},
+                {"mechanism","content_submission_observed"},{"title",title}}},
+            {"status","supported"},{"source","native_content_submission"},{"supplementary",true},
+            {"display_as_conclusion",true},{"causal_claim",false},{"presentation_claim",true},
+            {"visual_jank_disposition","unresolved"},{"process_id",std::get<0>(entry.first)},
+            {"queue_id",std::get<1>(entry.first)},{"node_id",std::get<2>(entry.first)},
+            {"display_id",std::get<3>(entry.first)},{"thread_ids",std::move(threads)},
+            {"start_ns",start},{"end_ns",end},{"submitted_frame_count",I(layer.submissions.size())},
+            {"fence_linked_frame_count",I(layer.submissions.size())},{"presented_buffer_count",I(times.size())},
+            {"first_presented_ns",*times.begin()},{"last_presented_ns",*times.rbegin()},
+            {"max_presentation_gap_ns",maximum_gap},{"presentation_refs",std::move(refs)},
+            {"count_basis","source_process_queue_node_display_unique_submission"},{"evidence",detail}});
     }
     return out;
 }

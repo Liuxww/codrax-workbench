@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -261,9 +262,17 @@ static void parse_marker_fields(const char* data,std::size_t kind_a,std::size_t 
     const auto name_a=second+1;
     auto third=static_cast<std::size_t>(std::find(data+name_a,data+body_b,'|')-data);
     if (action=='B') {
-        if (name_a>=body_b) return;
+        auto name_b=body_b;
+        // An API tag/level suffix alone is still an empty name. Preserve
+        // existing name spans for every nonempty marker.
+        if (name_a+2<body_b && data[name_a]=='|' && (data[name_a+1]=='M'||data[name_a+1]=='I')) {
+            const auto stop=std::find(data+name_a+2,data+body_b,'|');
+            if (stop!=data+name_a+2 && std::all_of(data+name_a+2,stop,[](unsigned char c){return c>='0'&&c<='9';}))
+                name_b=name_a;
+        }
+        if (name_b==name_a && row.semantic_a<0) return;
         row.semantic_kind=MARKER_BEGIN;row.semantic_b=static_cast<std::int64_t>(name_a);
-        row.semantic_c=static_cast<std::int64_t>(body_b-name_a);row.semantic_status=1;return;
+        row.semantic_c=static_cast<std::int64_t>(name_b-name_a);row.semantic_status=1;return;
     }
     if (third>=body_b || third==name_a || third+1>=body_b) return;
     row.semantic_kind=action=='S' ? MARKER_ASYNC_BEGIN:MARKER_ASYNC_END;
@@ -276,7 +285,7 @@ static void parse_marker_fields(const char* data,std::size_t kind_a,std::size_t 
 
 
 static bool parse_header(const char* data,std::size_t begin,std::size_t end,PerfSageTraceLine& row,bool semantics=true) {
-    std::size_t a=begin,b=end;trim(data,a,b);if (a>=b || data[a]=='#') return false;
+    std::size_t a=begin,b=end;trim(data,a,b);if (a>=b) return false;
     std::size_t open=a,close=b;std::int64_t cpu=0;
     // comm can itself contain '[' (for example sdcu[0xe2b20000). Only a
     // numeric bracket identifies the CPU; inspect each candidate in one pass.
@@ -357,6 +366,23 @@ static std::int64_t header_tgid(const std::string& line,const PerfSageTraceLine&
     return number(line.data(),a,b,pid) && pid>0 ? pid : 0;
 }
 
+static bool is_ftrace_metadata(std::string_view line) {
+    if(line.rfind("CPU:",0)==0||line.rfind("CPU ",0)==0)return true;
+    if(line.empty()||line.front()!='#')return false;
+    line.remove_prefix(1);
+    const auto first=line.find_first_not_of(" \t");
+    if(first==std::string_view::npos)return true; // Trace header separator.
+    line.remove_prefix(first);
+    for(const auto* prefix:{"tracer:","entries-in-buffer/entries-written:","CPU:","CPU ",
+                            "LOST ","lost events:","/sys/devices/system/cpu/","TASK-PID"})
+        if(line.rfind(prefix,0)==0)return true;
+    // ftrace prints the flag legend as an arrow and the column guide as bars.
+    const auto text=line.find_first_not_of(" |/_->=\t");
+    return text==std::string_view::npos||
+        (text>0&&(line.substr(0,text).find("=>")!=std::string_view::npos||
+                  line.substr(text)=="delay"));
+}
+
 static int scan_rows(const char* data,std::size_t size,std::size_t max_line_bytes,
                      std::vector<PerfSageTraceLine>& rows,bool headers_only=false) {
     if (!data || (!headers_only&&!valid_utf8_without_nul(data,size))) return 5;
@@ -366,11 +392,13 @@ static int scan_rows(const char* data,std::size_t size,std::size_t max_line_byte
         auto end=i;if (end>start && data[end-1]=='\r') --end;
         if (end-start>max_line_bytes) return 3;
         std::size_t a=start,b=end;trim(data,a,b);
-        if (a<b && data[a]!='#') {
+        if (a<b) {
             PerfSageTraceLine row{};row.line_start=start;row.line_length=end-start;row.line_number=line;
             parse_header(data,start,end,row,!headers_only);
-            if(headers_only&&!valid_utf8_without_nul(data+start,row.valid?std::size_t(row.body_start)-start:end-start))return 5;
-            rows.push_back(row);
+            if(row.valid||!is_ftrace_metadata(std::string_view(data+a,b-a))) {
+                if(headers_only&&!valid_utf8_without_nul(data+start,row.valid?std::size_t(row.body_start)-start:end-start))return 5;
+                rows.push_back(row);
+            }
         }
         start=i+1;++line;
     }
@@ -447,6 +475,7 @@ static int scheduler_facts(const std::vector<PerfSageTraceLine>& rows,
 
 static int marker_facts(const char* data,const std::vector<PerfSageTraceLine>& rows,
                         std::vector<PerfSageFunctionInterval>& spans) {
+    const auto ignored=std::numeric_limits<std::size_t>::max();
     std::unordered_map<std::int64_t,std::vector<std::size_t>> stacks;
     std::unordered_map<std::string,std::vector<std::size_t>> asynchronous;
     auto key_for=[&](const PerfSageTraceLine& row) {
@@ -461,14 +490,18 @@ static int marker_facts(const char* data,const std::vector<PerfSageTraceLine>& r
         if (row.semantic_status!=1) return 2;
         if (row.semantic_kind==MARKER_BEGIN) {
             auto& stack=stacks[row.tid];if (stack.size()>=128) return 2;
-            const auto parent=stack.empty()?-1:static_cast<std::int64_t>(stack.back());
+            if (!row.semantic_c) {stack.push_back(ignored);continue;}
+            const auto ancestor=std::find_if(stack.rbegin(),stack.rend(),[&](auto index){return index!=ignored;});
+            const auto parent=ancestor==stack.rend()?-1:static_cast<std::int64_t>(*ancestor);
             spans.push_back({row.timestamp_ns,0,row.tid,row.tid,parent,
                 static_cast<std::uint64_t>(row.semantic_b),static_cast<std::uint64_t>(row.semantic_c),
                 0,0,row.line_number,0,0});
             stack.push_back(spans.size()-1);
         } else if (row.semantic_kind==MARKER_END) {
             auto& stack=stacks[row.tid];if (stack.empty()) return 2;
-            auto& span=spans[stack.back()];stack.pop_back();
+            const auto index=stack.back();stack.pop_back();
+            if (index==ignored) continue;
+            auto& span=spans[index];
             if (row.timestamp_ns<span.start_ns) return 3;
             span.end_ns=row.timestamp_ns;span.end_line=row.line_number;
         } else if (row.semantic_kind==MARKER_ASYNC_BEGIN) {
@@ -484,7 +517,8 @@ static int marker_facts(const char* data,const std::vector<PerfSageTraceLine>& r
             span.end_ns=row.timestamp_ns;span.end_line=row.line_number;span.finish_tid=row.tid;
         }
     }
-    for (const auto& item:stacks) if (!item.second.empty()) return 2;
+    for (const auto& item:stacks)
+        if (std::any_of(item.second.begin(),item.second.end(),[&](auto index){return index!=ignored;})) return 2;
     for (const auto& item:asynchronous) if (!item.second.empty()) return 2;
     return 1;
 }
@@ -572,7 +606,7 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
         }
         const auto prefix_pid=header_tgid(line,row);
         const auto observed_pid=prefix_pid>0 ? prefix_pid :
-            (row.semantic_status==1 && row.semantic_a>0 &&
+            (row.semantic_status==1 && row.semantic_a>0 && row.semantic_c>0 &&
              (row.semantic_kind==MARKER_BEGIN || row.semantic_kind==MARKER_ASYNC_BEGIN)
                 ? row.semantic_a : 0);
         if (row.tid>0 && observed_pid>0) {
@@ -677,7 +711,10 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
         if (row.semantic_kind==MARKER_BEGIN) {
             auto& stack=stacks[row.tid];
             if (stack.size()>=128) {++*quality_issues;stack.clear();continue;}
-            const auto parent=stack.empty()?-1:static_cast<std::int64_t>(stack.back());
+            const auto ignored=std::numeric_limits<std::size_t>::max();
+            if (!row.semantic_c) {stack.push_back(ignored);continue;}
+            const auto ancestor=std::find_if(stack.rbegin(),stack.rend(),[&](auto index){return index!=ignored;});
+            const auto parent=ancestor==stack.rend()?-1:static_cast<std::int64_t>(*ancestor);
             const auto offset=intern(line.data()+row.semantic_b,static_cast<std::size_t>(row.semantic_c));
             markers.push_back({row.timestamp_ns,0,row.tid,0,parent,offset,
                 static_cast<std::uint32_t>(row.semantic_c),line_number,0,0});
@@ -685,7 +722,9 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
         } else if (row.semantic_kind==MARKER_END) {
             auto& stack=stacks[row.tid];
             if (stack.empty()) {++*quality_issues;continue;}
-            auto& span=markers[stack.back()];stack.pop_back();
+            const auto index=stack.back();stack.pop_back();
+            if (index==std::numeric_limits<std::size_t>::max()) continue;
+            auto& span=markers[index];
             if (row.timestamp_ns<span.start_ns) {++*quality_issues;continue;}
             span.end_ns=row.timestamp_ns;span.finish_tid=row.tid;span.end_line=line_number;
         } else {
@@ -923,9 +962,10 @@ EXPORT int perfsage_lex_ftrace_headers(const char* data,std::size_t size,PerfSag
     if(!std::memchr(data,'\n',size)) {
         if(size>max_line_bytes)return 3;
         std::size_t a=0,b=size;if(b&&data[b-1]=='\r')--b;trim(data,a,b);
-        if(a==b||data[a]=='#'){*required=0;return 0;}
+        if(a==b){*required=0;return 0;}
         PerfSageTraceLine row{};row.line_length=b;row.line_number=1;
         parse_header(data,0,b,row,false);
+        if(!row.valid&&is_ftrace_metadata(std::string_view(data+a,b-a))){*required=0;return 0;}
         if(!valid_utf8_without_nul(data,row.valid?std::size_t(row.body_start):b))return 5;
         *required=1;if(capacity&&output)*output=row;
         return capacity?0:2;
@@ -1074,14 +1114,15 @@ EXPORT int perfsage_ftrace_export_text(const char* source,const char* destinatio
             if(line.size()>max_line){ftrace_export_error="ftrace line budget exceeded";return 3;}
             ++stats[0];PerfSageTraceLine row{};
             const bool event=parse_header(line.data(),0,line.size(),row,false);
-            const bool comment=!line.empty()&&line.front()=='#';
-            bool selected=(header||last_selected)&&comment;
+            std::size_t left=0,right=line.size();trim(line.data(),left,right);
+            const bool metadata=!event&&is_ftrace_metadata(std::string_view(line).substr(left,right-left));
+            bool selected=(header||last_selected)&&metadata;
             if(event) {
                 header=false;
                 selected=std::any_of(ranges.begin(),ranges.end(),[&](const auto& range){return range.first<=row.timestamp_ns&&row.timestamp_ns<range.second;});
                 last_selected=selected;
                 if(selected){++stats[1];if(stats[1]>max_events){ftrace_export_error="selected event budget exceeded";return 3;}}
-            } else if(!line.empty()&&!comment)++stats[3];
+            } else if(left<right&&!metadata)++stats[3];
             if(!selected)continue;
             if(line.size()+1>max_output-stats[4]){ftrace_export_error="output byte budget exceeded";return 3;}
             output.write(line.data(),static_cast<std::streamsize>(line.size()));output.put('\n');

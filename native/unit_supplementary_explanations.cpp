@@ -2,14 +2,18 @@
 #include "unit_reduction_inputs.h"
 #include "aosp_markers.h"
 #include "analysis_dependencies.h"
+#include "analysis_core.h"
+#include "cpu_frequency_domains.h"
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
 #include "frequency_conclusion_impact.h"
 #include "kernel_api.h"
 #include "marker_semantics.h"
+#include "hitrace_name.h"
 #include "scenario_investigation.h"
 #include "supplementary_work.h"
 #include "unit_frame_explanations.h"
+#include "unit_thread_work_observation.h"
 #include "unit_json.h"
 #include "unit_cause_identity.h"
 #include "unit_operations.h"
@@ -166,16 +170,89 @@ struct Slice {
   std::vector<Span> waiting{};
   std::string source_id{},original_name{};
   V function_ref{};
+  I exclusive_running = 0;
 };
+std::string measurement_key(const V& row) {
+  return V(A{f(row,"thread_id"),f(row,"id"),f(row,"name"),f(row,"start_ns"),f(row,"end_ns")}).json();
+}
+std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& control={}) {
+  A runs;std::map<I,std::vector<Span>> by_thread;
+  for(const auto& row:rows(functions))
+    for(const auto& span:rows(f(f(row,"state_intervals_ns"),"running")))
+      if(rows(span).size()==2)by_thread[integer(row,"thread_id")].emplace_back(rows(span)[0].integer(),rows(span)[1].integer());
+  for(auto& thread:by_thread)for(const auto& span:unite(std::move(thread.second)))
+    runs.emplace_back(O{{"thread_id",thread.first},{"start_ns",span.first},{"end_ns",span.second}});
+  std::map<std::string,I> measured;
+  const auto calls=exclusive_frame_work(functions,runs,control,true);
+  for(const auto& row:rows(calls))measured[measurement_key(row)]=integer(row,"running_ns");
+  return measured;
+}
+// Common numeric thread analysis over a bounded lifecycle fact receipt.
+V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control,
+        const std::string& label,bool fallback_allowed) {
+  A functions;O states;A running;
+  static const char* labels[]={"running","runnable","sleep","d","io"};
+  for(const auto* label:labels) {
+    std::vector<Span> spans;
+    for(const auto& row:rows(f(f(raw,"state_intervals_ns"),label)))if(rows(row).size()==2) {
+      const I a=std::max(start,rows(row)[0].integer()),b=std::min(end,rows(row)[1].integer());if(a<b)spans.emplace_back(a,b);
+    }
+    states[label]=duration(spans);
+  }
+  for(auto row:rows(f(raw,"functions"))) {
+    const I a=std::max(start,integer(row,"start_ns")),b=std::min(end,integer(row,"end_ns"));if(a>=b)continue;
+    row["start_ns"]=a;row["end_ns"]=b;O intervals,amounts;
+    for(const auto* label:labels) {A clipped;I amount=0;
+      for(const auto& span:rows(f(f(row,"state_intervals_ns"),label)))if(rows(span).size()==2) {
+        const I x=std::max(a,rows(span)[0].integer()),y=std::min(b,rows(span)[1].integer());if(x<y){clipped.emplace_back(A{x,y});amount+=y-x;}
+      }
+      intervals[label]=std::move(clipped);amounts[label]=amount;
+    }
+    row["state_intervals_ns"]=std::move(intervals);row["states_ns"]=std::move(amounts);functions.push_back(std::move(row));
+  }
+  std::vector<I> bounds,cpus;
+  for(const auto& row:rows(f(f(raw,"resource_context"),"target_running_intervals"))) {
+    const I a=std::max(start,integer(row,"start_ns")),b=std::min(end,integer(row,"end_ns"));if(a>=b)continue;
+    bounds.insert(bounds.end(),{a,b});cpus.push_back(integer(row,"cpu",-1));running.emplace_back(O{{"start_ns",a},{"end_ns",b}});
+  }
+  const I requested=integer(raw,"requested_ns",end-start);
+  const auto measured=exclusive_frame_work(functions,running,control);const auto& loads=rows(measured);
+  std::vector<I> groups,ranks,output(std::max<std::size_t>(1,loads.size()*6)),order(std::max<std::size_t>(1,loads.size()),-1);
+  std::map<std::string,I> names;for(const auto& row:loads)names.emplace(text(row,"name"),0);
+  I rank=0;for(auto& name:names)name.second=rank++;
+  for(const auto& row:loads){groups.insert(groups.end(),{integer(row,"calls"),integer(row,"running_ns"),integer(row,"wall_ns"),integer(row,"inclusive_running_ns"),integer(row,"inclusive_wall_ns"),integer(row,"leaf_calls")});ranks.push_back(names.at(text(row,"name")));}
+  std::vector<double> deltas(loads.size()*2);std::array<I,8> selected{},numeric{};std::array<double,2> ratios{};
+  PerfsageFunctionScope function{3,nullptr,0,nullptr,0,ranks.data(),deltas.data(),loads.size(),0,end-start,double(minimum)/1e6,0,nullptr,nullptr,groups.data()};
+  PerfsageFunctionResult function_result{output.data(),order.data(),selected.data()};
+  std::vector<I> freq_bounds,freq_cpus;std::vector<double> freq_values;
+  perfsage::analysis::normalized_frequency_columns(f(f(raw,"resource_context"),"frequency_supply"),freq_bounds,freq_cpus,freq_values);
+  PerfsageRunningScope scope{1,&function,bounds.data(),cpus.data(),cpus.size(),freq_bounds.data(),freq_cpus.data(),freq_values.data(),freq_values.size(),freq_values.empty()?0.:1.,nullptr,0,nullptr,0,requested,states["running"].integer(),0,0,0,0};
+  PerfsageRunningResult result{&function_result,numeric.data(),ratios.data()};
+  if(perfsage_analyze_running_scope(&scope,&result))throw std::runtime_error("native lifecycle thread analysis rejected measured facts");
+  const auto witness=perfsage::select_running_witness(scope,result,minimum,nullptr);
+  V conclusion=O{{"status",witness.supported?"supported":"insufficient"},{"mechanism",witness.mechanism==0?"function_load":witness.mechanism==1?"cpu_supply":"unknown_cpu_execution"},
+    {"impact_duration_ns",witness.impact},{"impact_kind",witness.mechanism==1?"estimated":"measured"}};
+  if(witness.supported&&witness.mechanism==0&&selected[0]>=0) {
+    const auto index=order.at(std::size_t(selected[0]));conclusion["function"]=f(loads.at(std::size_t(index)),"name");
+    conclusion["function_detail"]=loads.at(std::size_t(index));
+  }
+  auto fallback=blocking_running_fallback(label,states["running"].integer(),minimum,
+      witness.supported&&witness.mechanism<2,!fallback_allowed,!bounds.empty());
+  if(!fallback.null())conclusion=std::move(fallback);
+  I known=0;for(const auto& entry:states)known+=entry.second.integer();
+  return O{{"thread_id",f(raw,"thread_id")},{"start_ns",start},{"end_ns",end},{"states_ns",std::move(states)},
+    {"requested_ns",requested},{"unknown_ns",requested-known},{"running_conclusion",conclusion},{"frequency_coverage",ratios[0]},
+    {"compute_supply_ratio",ratios[1]},{"compute_saved_ns",numeric[4]},{"work_functions",measured}};
+}
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
   const auto tid = integer(finding, "thread_id", -1),
              start = integer(finding, "start_ns"),
              end = integer(finding, "end_ns");
   const auto append_rows=[&](const A& selected_rows) {
+  const auto measured=exclusive_calls(selected_rows);
   for (const auto &row : selected_rows) {
-    if (!flag(f(row, "complete"), true) ||
-        !flag(f(row, "marker_complete"), true) ||
+    if (!flag(f(row, "marker_complete"), true) ||
         perfsage::non_stack_marker(text(row, "name"),
                                    flag(f(row, "async_marker"))))
       continue;
@@ -191,9 +268,7 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
             b = std::min(right, integer(row, "end_ns"));
     if (b <= a)
       continue;
-    auto name = text(row, "name");
-    if (name.compare(0, 2, "H:") == 0)
-      name = name.substr(2);
+    auto name = std::string(perfsage::hitrace_name(text(row, "name")));
     if (name.empty())
       continue;
     const auto &states = f(row, "states_ns");
@@ -201,6 +276,8 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
                    integer(states, "sleep") + integer(states, "io") +
                        integer(states, "d"),{}});
     auto& saved=out.back();saved.source_id=text(finding,"source_id");
+    const auto amount=measured.find(measurement_key(row));
+    if(amount!=measured.end())saved.exclusive_running=amount->second;
     if(saved.source_id.empty())saved.source_id=text(f(f(finding,"scope_identity"),"observation"),"source_id");
     saved.original_name=text(row,"name");
     if(!f(row,"id").null()&&!saved.source_id.empty())saved.function_ref=O{
@@ -292,7 +369,11 @@ std::vector<Candidate> read_candidate_cache(V value) {
   }
   return output;
 }
-void annotate_work(V& cause,const Candidate& row) {
+void annotate_candidate(V& cause,const Candidate& row) {
+  O detail;
+  if(!row.contribution_intervals.empty())detail["intervals"]=row.contribution_intervals;
+  if(!row.component_observations.empty())detail["component_observations"]=row.component_observations;
+  if(!detail.empty())cause["investigation_detail"]=std::move(detail);
   if(row.direction.empty())return;
   cause["optimization_direction"]=row.direction;cause["verification"]=row.verification;
   cause["impact_kind"]="measured";cause["scheduler_state"]=row.measurement;
@@ -311,30 +392,27 @@ void annotate_work(V& cause,const Candidate& row) {
     {"device_source_location_verified",false}};
 }
 void candidate(std::vector<Candidate> &output, const std::string &id,
-               const std::string &title, const std::vector<Slice> &value,
-               I minimum, const std::string &source, const std::string &family,
+               const std::string &title, const std::vector<Slice> &value, const std::string &source, const std::string &family,
                bool wait = false, std::string detail = {},
                const std::vector<Slice> *mark = nullptr) {
-  auto selected = value;
-  if (wait)
-    selected.erase(
-        std::remove_if(selected.begin(), selected.end(),
-                       [&](const Slice &row) { return row.wait < minimum; }),
-        selected.end());
-  const I amount = wall(selected);
-  if (selected.empty() || amount < minimum)
-    return;
-  I impact = amount;
-  if (wait) {
-    I sum = 0;
-    for (const auto &row : selected)
-      sum += row.wait;
-    impact = std::min(amount, sum);
-    detail = "调用区间内调度等待";
+  const auto& selected=value;
+  if(selected.empty())return;
+  I impact=0;std::set<std::tuple<I,I,I,std::string>> counted;
+  std::vector<Span> observed;
+  for(const auto& row:selected) {
+    if(counted.emplace(row.tid,row.start,row.end,row.original_name).second)
+      impact+=row.exclusive_running;
+    const auto& spans=wait?row.waiting:row.running;
+    observed.insert(observed.end(),spans.begin(),spans.end());
   }
+  if(wait)impact=duration(observed);
+  if(!detail.empty())detail+="；";
+  detail+=wait?"实测阻塞等待并集":"独占 Running；含子调用 Running 并集 "+fixed(double(duration(observed))/1e6)+" ms（上下文，不叠加）";
   output.push_back({id, title, family, source, detail, impact,
-                    wait ? impact : amount, I(selected.size()),
+                    impact, I(counted.size()),
                     selected.front().name, markers(mark ? *mark : selected), {}});
+  output.back().measurement=wait?"blocking_wait":"running";
+  if(wait)output.back().contribution_intervals=span_rows(unite(observed));
 }
 const std::string guide =
     "https://developer.android.com/topic/performance/measuring-performance";
@@ -347,7 +425,6 @@ struct Rule {
   const char *id;
   const char *title;
   const char *pattern;
-  I minimum;
   const char *family;
   int platform;
   bool render, wait;
@@ -358,66 +435,58 @@ const Rule rules[] = {
      "])(?:glCompileShader|compileShader|shader_compile|Shader\\."
      "CreateGPUProgram|CompileShader|compileProgram|createGraphicsPipeline|"
      "vkCreateGraphicsPipelines|compilePipeline)(?:\\b|[ (])",
-     2000000, "gpu_compile", 0, true, false},
+     "gpu_compile", 0, true, false},
     {"gc_pause", "GC 停顿阻塞绘帧",
      "(?:WaitForGcToComplete|SuspendAll|GC pause|StopTheWorld|WaitForGC)",
-     2000000, "runtime_gc", 0, false, false},
+     "runtime_gc", 0, false, false},
     {"jit_compile", "JIT 编译占用关键帧",
      "(?:^|[.#: ])(?:JitCompile|CompileMethod|JIT "
      "compilation|JitCompiler)(?:\\b|[ (])",
-     3000000, "runtime_compile", 0, false, false},
+     "runtime_compile", 0, false, false},
     {"image_decode", "图片解码",
      "(?:BitmapFactory[.#]decode(?:FileDescriptor|File|Resource|Stream|"
      "ByteArray)?|ImageDecoder[#.]decode(?:Bitmap|Drawable)|"
      "decodeFileDescriptor|decodeBitmap|SkCodec::getPixels|SkAndroidCodec::"
      "getAndroidPixels|ImageSource.*Decode|decodeImage)(?:\\b|[ (])",
-     3000000, "resource_codec", 0, false, false},
+     "resource_codec", 0, false, false},
     {"image_encode", "图片编码",
      "(?:Bitmap[.#]compress|Sk(?:Png|Jpeg|Webp|Avif)Encoder::Encode|"
      "encodeBitmap|encodeImage)(?:\\b|[ (])",
-     3000000, "resource_codec", 0, false, false},
+     "resource_codec", 0, false, false},
     {"texture_upload", "纹理上传占用关键帧",
-     "(?:glTexImage2D|glTexSubImage2D|uploadTexture|UploadBitmap)", 3000000,
-     "gpu_upload", 0, true, false},
+     "(?:glTexImage2D|glTexSubImage2D|uploadTexture|UploadBitmap)", "gpu_upload", 0, true, false},
     {"memory_reclaim", "内存回收/缺页阻塞关键帧",
      "(?:direct[ "
      "_-]?reclaim|try_to_free_pages|do_try_to_free_pages|handle_mm_fault|major_"
      "page_fault)(?:\\b|[ (])",
-     3000000, "memory_pressure", 0, false, false},
-    {"binder_wait", "同步 Binder 调用阻塞绘帧",
-     "^(?:BinderProxy[.#]transact|IPCThreadState::transact|binder_transaction)("
-     "?:\\b|[ (])",
-     2000000, "binder_wait", 1, false, true},
+     "memory_pressure", 0, false, false},
     {"android_monitor_wait", "Java Monitor 锁等待阻塞绘帧",
      "^(?:monitor contention|Lock contention|art::Monitor::Enter)(?:\\b|[ (])",
-     2000000, "lock_wait", 1, false, true},
+     "lock_wait", 1, false, true},
     {"compose_recomposition", "Compose 重组占用关键帧",
-     "^(?:Compose[: ]recompose|recompose|Recomposer\\.runRecompose)(?:\\b|[ (])", 5000000,
-     "ui_layout", 1, false, false},
+     "^(?:Compose[: ]recompose|recompose|Recomposer\\.runRecompose)(?:\\b|[ (])", "ui_layout", 1, false, false},
     {"class_loading", "类加载占用关键帧",
      "^(?:ClassLinker::FindClass|ClassLoader\\.loadClass|dex2oat)(?:\\b|[ (])",
-     5000000, "class_loading", 1, false, false},
+     "class_loading", 1, false, false},
     {"android_rv_bind", "RecyclerView 列表项绑定占用关键帧",
-     "^(?:RV OnBindView|RecyclerView[.#]onBindViewHolder)(?:\\b|[ (])", 5000000,
-     "list_binding", 1, false, false},
+     "^(?:RV OnBindView|RecyclerView[.#]onBindViewHolder)(?:\\b|[ (])", "list_binding", 1, false, false},
     {"android_rv_create", "视图创建/布局膨胀占用关键帧",
      "^(?:RV "
      "CreateView|RecyclerView[.#]onCreateViewHolder|LayoutInflater[.#]inflate)("
      "?:\\b|[ (])",
-     5000000, "list_creation", 1, false, false},
+     "list_creation", 1, false, false},
     {"bufferqueue_wait", "BufferQueue 等待阻塞提交",
-     "^(?:dequeueBuffer|queueBuffer|eglSwapBuffers)(?:\\b|[ (])", 2000000,
-     "buffer_wait", 1, true, true},
+     "^(?:dequeueBuffer|queueBuffer|eglSwapBuffers)(?:\\b|[ (])", "buffer_wait", 1, true, true},
     {"harmony_page_load", "页面路由/代码加载占用关键帧",
      "^(?:PageRouterManager::LoadPage|JsiDeclarativeEngine::LoadPageSource)(?:"
      "\\b|[ (])",
-     5000000, "page_loading", 2, false, false},
+     "page_loading", 2, false, false},
     {"harmony_rs_marshal", "渲染指令打包/发送拖长绘帧",
-     "^(?:MarshRSTransferData|SendCommands)(?:\\b|[ (])", 5000000, "rs_marshal",
+     "^(?:MarshRSTransferData|SendCommands)(?:\\b|[ (])", "rs_marshal",
      2, false, false},
     {"harmony_ffrt_wait", "FFRT 任务等待阻塞关键帧",
      "^(?:ffrt(?:::|_)(?:wait|task_wait)|FFRT[: ](?:Wait|TaskWait))\\b",
-     2000000, "ffrt_wait", 2, false, true},
+     "ffrt_wait", 2, false, true},
 };
 const std::string ANDROID_TRAVERSAL =
     "^(?:performTraversals|performMeasure|performLayout|ViewRootImpl[.#]"
@@ -438,11 +507,6 @@ const std::string OH_RUNNING_ANIMATION =
 const std::string OH_ANIMATE = "^(?:Animate|FlushAnimation)(?:\\b|[ (])";
 const std::string OH_ACQUIRE =
     "^(?:AcquireBuffer|WaitFence|WaitForFence)(?:\\b|[ (])";
-const std::string OH_IPC_WAIT =
-    "^(?:IPCObjectProxy::SendRequest|BinderInvoker::SendRequest|"
-    "DBinderBaseInvoker::SendOrWaitForCompletion)(?:\\b|[ (])";
-const std::string OH_PROXY_METHOD =
-    "\\b([A-Za-z][A-Za-z0-9_]*Proxy::[A-Za-z][A-Za-z0-9_]*)\\b";
 const std::string IMAGE_FILE = "(?<![\\w])([^\\s;={},<>\"\\']+\\.(?:png|jpe?g|"
                                "webp|gif|bmp|heic|heif|avif))(?![\\w])";
 
@@ -455,7 +519,6 @@ const std::map<std::string, std::string> blocker_labels = {
     {"texture_upload", "纹理上传"},
     {"memory_reclaim", "内存回收/缺页"},
     {"android_repeated_traversal", "重复布局遍历"},
-    {"binder_wait", "同步 Binder 等待"},
     {"compose_recomposition", "Compose 重组"},
     {"class_loading", "类加载"},
     {"bufferqueue_wait", "BufferQueue 等待"},
@@ -467,7 +530,6 @@ const std::map<std::string, std::string> blocker_labels = {
     {"harmony_animation", "动画计算"},
     {"harmony_buffer_wait", "Buffer/Fence 等待"},
     {"harmony_ffrt_wait", "FFRT 任务等待"},
-    {"harmony_ipc_wait", "IPC 请求等待"},
     {"android_monitor_wait", "Java Monitor 锁等待"},
     {"android_rv_bind", "RecyclerView 列表项绑定"},
     {"android_rv_create", "视图创建/布局膨胀"},
@@ -555,9 +617,8 @@ void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& 
       const std::string source=(androidx?
           "https://android.googlesource.com/platform/frameworks/support/+/edd8bafb328feda384a1048242a66d77f12b6699/":
           "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/")+location;
-      candidate(out,spec.id,spec.title,entry.second,1,source,spec.id);
-      auto& result=out.back();result.impact=result.measured=measured;
-      result.contribution_intervals=span_rows(intervals);result.detail=spec.boundary;
+      candidate(out,spec.id,spec.title,entry.second,source,spec.id,spec.wait);
+      auto& result=out.back();result.detail+="；"+std::string(spec.boundary);
       result.direction=spec.direction;result.measurement=spec.wait?"blocking_wait":"running";
       result.verification="按同操作、同内容和同尺寸比较该机制实测贡献及实际呈现；嵌套区间去重，不能与父调用或另一线程墙钟相加";
     }
@@ -597,7 +658,6 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       selected.erase(std::remove_if(selected.begin(),selected.end(),[](const auto& row){
         return perfsage::aosp::work(row.name)==perfsage::aosp::Work::image_decode;
       }),selected.end());
-    bool measured_aosp=false;
     if(kind=="android"&&(std::string(rule.id)=="compose_recomposition"||
         std::string(rule.id)=="android_rv_bind"||std::string(rule.id)=="android_rv_create")) {
       for(const auto& row:own) {
@@ -610,10 +670,6 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         if(std::none_of(selected.begin(),selected.end(),[&](const auto& other){
             return other.tid==row.tid&&other.start==row.start&&other.end==row.end&&other.name==row.name;}))
           selected.push_back(row);
-        // Preserve old oracle labels while new source-backed spellings require
-        // measured CPU, never allocate their waiting wall time to execution.
-        measured_aosp=measured_aosp||row.name=="inflate"||
-            perfsage::aosp::prefix(row.name,"RV on")||perfsage::aosp::prefix(row.name,"Recomposer:");
       }
     }
     std::string source = rule.platform == 2 ? harmony : guide;
@@ -628,17 +684,12 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     else if (id == "harmony_ffrt_wait")
       source = "https://github.com/openharmony/docs/blob/master/en/"
                "application-dev/dfx/hitrace.md";
-    candidate(out, rule.id, rule.title, selected, rule.minimum, source,
+    std::map<I,std::vector<Slice>> by_thread;
+    for(const auto& row:selected)by_thread[row.tid].push_back(row);
+    for(const auto& entry:by_thread) {
+    const auto& selected=entry.second;
+    candidate(out, rule.id, rule.title, selected, source,
               rule.family, rule.wait);
-    if(measured_aosp&&!out.empty()&&out.back().id==rule.id) {
-      std::vector<Span> spans;
-      for(const auto& row:selected)spans.insert(spans.end(),row.running.begin(),row.running.end());
-      spans=unite(spans);const auto work=duration(spans);
-      if(work<rule.minimum){out.pop_back();continue;}
-      out.back().impact=out.back().measured=work;
-      out.back().contribution_intervals=span_rows(spans);
-      out.back().detail="点位内实测 Running 并集，排除等待和未覆盖时间";
-    }
     if (!out.empty() && out.back().id == rule.id &&
         (std::string(rule.id) == "image_decode" ||
          std::string(rule.id) == "image_encode")) {
@@ -672,20 +723,18 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         item.marks = markers(selected, 8);
       }
     }
+    }
   }
-  const I frame =
-      std::max<I>(1, integer(finding, "end_ns") - integer(finding, "start_ns"));
   if (kind == "android") {
     auto traversals = matching(own, ANDROID_TRAVERSAL),
          triggers = matching(own, ANDROID_DIRTY);
-    if ((!triggers.empty() || traversals.size() > 1) &&
-        wall(traversals) >= std::max<I>(5000000, frame / 6)) {
+    if ((!triggers.empty() || traversals.size() > 1) && !traversals.empty()) {
       auto marks = triggers;
       marks.insert(marks.end(), traversals.begin(), traversals.end());
       candidate(out, "android_repeated_traversal",
                 traversals.size() > 1 ? "布局请求触发重复遍历"
                                       : "布局请求引发长时间遍历",
-                traversals, 5000000, guide, "ui_layout", false,
+                traversals, guide, "ui_layout", false,
                 std::to_string(triggers.size()) + " 次布局触发打点", &marks);
     }
     // Repeated callbacks must belong to the same unambiguous application
@@ -719,12 +768,9 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       std::vector<Span> spans;
       for(const auto& row:passes)spans.insert(spans.end(),row.running.begin(),row.running.end());
       spans=unite(spans);const I work=duration(spans);
-      if(work>=std::max<I>(5000000,frame/6)) {
-        candidate(out,"android_repeated_traversal","重复遍历占用关键帧",passes,
-            5000000,guide,"ui_layout");
-        out.back().impact=out.back().measured=work;
-        out.back().contribution_intervals=span_rows(spans);
-        out.back().detail="独立 traversal 回调阶段的实测 Running；嵌套 measure/layout 不计重复遍历";
+      if(work>0) {
+        candidate(out,"android_repeated_traversal","重复遍历占用关键帧",passes,guide,"ui_layout");
+        out.back().detail+="；独立 traversal 回调；嵌套 measure/layout 不计重复遍历";
       }
     }
   } else if (kind == "openharmony") {
@@ -749,7 +795,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                                    integer(run, "end_ns"));
     const auto layout_running = intersect(unite(layout_spans), unite(running_spans));
     const I layout_work = duration(layout_running);
-    if (ordered && layout_work >= std::max<I>(8000000, frame / 6)) {
+    if (ordered && layout_work > 0) {
       std::vector<std::string> nodes;
       const std::regex node(R"(\bname:([^,\s\]]+))");
       for (const auto &row : dirty) {
@@ -775,13 +821,11 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
       auto marks = flush;
       marks.insert(marks.end(), dirty.begin(), dirty.end());
       marks.insert(marks.end(), layouts.begin(), layouts.end());
-      candidate(out, "harmony_dirty_layout", title, layouts, 8000000,
+      candidate(out, "harmony_dirty_layout", title, layouts,
                 "https://gitee.com/openharmony/arkui_ace_engine/blob/"
                 "d894d724f800e970f54073c13b20d0bd299854ee/frameworks/core/"
                 "pipeline_ng/pipeline_context.cpp",
                 "ui_layout", false, detail, &marks);
-      out.back().impact = out.back().measured = layout_work;
-      out.back().contribution_intervals = span_rows(layout_running);
       const std::regex marker_id(R"(\bid:([^,\s\]]+))");
       for(const auto& row:dirty) {
         std::smatch match,id;if(!std::regex_search(row.name,match,node))continue;
@@ -799,44 +843,20 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
              {"harmony_custom_build", "自定义组件构建占用关键帧",
               OH_CUSTOM_BUILD}}) {
       auto selected = matching(own, std::get<2>(definition));
-      if (selected.size() >= 2)
+      if (!selected.empty())
         candidate(out, std::get<0>(definition), std::get<1>(definition),
-                  selected, 5000000, harmony, "ui_layout");
+                  selected, harmony, "ui_layout");
     }
     if (!matching(own, OH_RUNNING_ANIMATION).empty())
       candidate(out, "harmony_animation", "动画计算占用关键帧",
-                matching(own, OH_ANIMATE), 5000000, harmony, "animation");
+                matching(own, OH_ANIMATE), harmony, "animation");
     if (std::any_of(own.begin(), own.end(), [](const Slice &row) {
           return row.name.find("RSMainThread::") != std::string::npos;
         }))
       candidate(out, "harmony_buffer_wait", "Buffer/Fence 等待阻塞合成",
-                matching(own, OH_ACQUIRE), 2000000, harmony, "buffer_wait",
+                matching(own, OH_ACQUIRE), harmony, "buffer_wait",
                 true);
-    auto ipc = matching(own, OH_IPC_WAIT),
-         proxy = matching(own, OH_PROXY_METHOD);
-    std::vector<Slice> proven;
-    for (const auto &row : proxy)
-      if (row.wait >= 2000000)
-        for (const auto &pair :
-             rows(f(f(facts(finding), "binder_context"), "pairs")))
-          if (integer(pair, "sender_tid", -1) == row.tid &&
-              row.start <= integer(pair, "start_ns", -1) &&
-              integer(pair, "start_ns", -1) < row.end) {
-            proven.push_back(row);
-            break;
-          }
-    std::string title = "IPC 请求等待阻塞关键帧";
-    if (!proven.empty() && ipc.empty()) {
-      std::smatch match;
-      if (std::regex_search(proven.front().name, match,
-                            std::regex(OH_PROXY_METHOD)))
-        title = match[1].str() + " IPC 请求等待阻塞关键帧";
-    }
-    ipc.insert(ipc.end(), proven.begin(), proven.end());
-    candidate(out, "harmony_ipc_wait", title, ipc, 2000000,
-              "https://github.com/openharmony/communication_ipc/blob/master/"
-              "README.md",
-              "ipc_wait", true);
+
   }
   std::map<std::string, std::vector<Slice>> interrupts;
   std::map<std::string, I> overlaps;
@@ -857,13 +877,11 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     }
   }
   for (const auto &entry : interrupts)
-    if (overlaps[entry.first] >= 3000000) {
+    if (overlaps[entry.first] > 0) {
       candidate(out, "kernel_irq_" + entry.first,
-                "IRQ " + entry.first + " 占用关键线程所在 CPU", entry.second,
-                3000000, trace, "kernel_irq");
+                "IRQ " + entry.first + " 占用关键线程所在 CPU", entry.second, trace, "kernel_irq");
       if (!out.empty() && out.back().id == "kernel_irq_" + entry.first)
-        out.back().measured = out.back().impact =
-            std::min(out.back().impact, overlaps[entry.first]);
+        {out.back().measured = out.back().impact = overlaps[entry.first];out.back().measurement="interrupt_overlap";}
     }
   if (blockers) {
     const auto &raw = facts(finding);
@@ -881,7 +899,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     const auto &selected = dependencies ? rows(*dependencies) : fallback;
     for (const auto &blocker : selected) {
       const I contribution = integer(blocker, "contribution_ns");
-      if (contribution < 2000000 || rows(f(blocker, "functions")).empty())
+      if (contribution <= 0 || rows(f(blocker, "functions")).empty())
         continue;
       V child = O{{"scope", f(finding, "scope")},
                   {"thread_id", f(blocker, "thread_id")},
@@ -972,6 +990,8 @@ Estimate savings(const A &runs, const A &points, double reference, I start,
 }
 A frequency_causes(const V &finding, const V &policy) {
   A out;
+  if(text(f(finding,"frame_analysis"),"schema")=="frame-work-analysis/1"||
+      text(finding,"decision_scope")=="frame_participant_measurement")return out;
   const auto &supply=f(f(facts(finding), "resource_context"), "frequency_supply");
   if(text(supply,"schema")!="cpu-frequency-supply/1")return out;
   const I minimum=std::max<I>(1,I(real(f(policy,"explanation_min_duration_ms"),1)*1e6));
@@ -1280,9 +1300,7 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
           std::set<std::string> seen;
           for (const auto &function : functions)
             if (text(function, "name") == selected_name &&
-                flag(f(function, "complete"), true) &&
-                flag(f(function, "scheduler_coverage_complete"),
-                     flag(f(function, "complete"), true))) {
+                flag(f(function, "marker_complete"), true)) {
               auto bounds = spans;
               if (bounds.empty())
                 bounds.emplace_back(integer(function, "start_ns"),
@@ -1484,60 +1502,148 @@ V classify_lock(V cause) {
   return cause;
 }
 std::string lock_title(const std::string &kind, const std::string &key) {
-  if (kind != "art_runtime_lock")
+  if (kind != "art_runtime_lock") {
+    std::smatch location;
+    if(std::regex_search(key,location,std::regex(R"(\(([^():]+)\.java:[^)]*\))")))
+      return location[1].str()+"锁竞争";
     return "Java Monitor锁竞争";
+  }
   return "ART " +
          std::regex_replace(key, std::regex(R"(\s+lock$)", std::regex::icase),
                             "") +
          "锁竞争";
 }
-A split_lock(const V &value) {
-  auto cause = classify_lock(value);
-  auto id = text(cause, "root_cause_id"), kind = text(cause, "lock_kind");
-  if (id != "android_monitor_wait" && id != "lock_contention")
-    return A{cause};
-  if (id == "lock_contention" && kind != "java_monitor" &&
-      kind != "art_runtime_lock" && kind != "mixed_java_locks")
-    return A{cause};
-  std::vector<std::pair<std::pair<std::string, std::string>, A>> groups;
-  for (const auto &event : lock_events(rows(f(cause, "trace_markers")))) {
-    const auto key = std::make_pair(event.kind, event.key);
-    auto found =
-        std::find_if(groups.begin(), groups.end(),
-                     [&](const auto &group) { return group.first == key; });
-    if (found == groups.end()) {
-      groups.push_back({key, {}});
-      found = groups.end() - 1;
+struct LockMeasurement {
+  std::string kind,key;I tid=0;A markers;std::vector<Span> waits,walls;
+};
+std::vector<LockMeasurement> measured_locks(const V& context,const ControlView& control) {
+  const I minimum=integer(f(facts(context),"scenario_evidence"),"lock_analysis_min_duration_ns");
+  A functions;
+  for(const auto& row:rows(f(facts(context),"functions")))
+    if(flag(f(row,"marker_complete"),true)&&!perfsage::non_stack_marker(text(row,"name"),flag(f(row,"is_async"))))
+      functions.push_back(row);
+  std::map<std::tuple<I,I,I,std::string>,const V*> by_call;
+  for(const auto& row:functions)by_call.emplace(std::make_tuple(integer(row,"thread_id",integer(context,"thread_id")),integer(row,"start_ns"),integer(row,"end_ns"),text(row,"name")),&row);
+  std::map<std::tuple<std::string,std::string,I>,std::size_t> positions;std::vector<LockMeasurement> out;
+  for(const auto& event:lock_events(functions)) {
+    operation_analysis::check_cancelled(control);
+    const auto& e=event.event;const I tid=integer(e,"thread_id",integer(context,"thread_id"));
+    const auto found=by_call.find({tid,integer(e,"start_ns"),integer(e,"end_ns"),text(e,"marker")});
+    if(found==by_call.end())continue;const auto& row=*found->second;
+    const I a=std::max(integer(context,"start_ns"),integer(row,"start_ns")),b=std::min(integer(context,"end_ns"),integer(row,"end_ns"));
+    if(a>=b)continue;
+    std::vector<Span> waits;
+    for(const char* state:{"sleep","d","io"})for(const auto& span:rows(f(f(row,"state_intervals_ns"),state)))
+      if(rows(span).size()==2){const I x=std::max(a,rows(span)[0].integer()),y=std::min(b,rows(span)[1].integer());if(x<y)waits.emplace_back(x,y);}
+    waits=unite(std::move(waits));if(duration(waits)<minimum)continue;
+    const auto key=std::make_tuple(event.kind,event.key,tid);auto inserted=positions.emplace(key,out.size());
+    if(inserted.second)out.push_back({event.kind,event.key,tid,{},{},{}});
+    auto& group=out[inserted.first->second];group.walls.emplace_back(a,b);
+    group.markers.emplace_back(O{{"name",f(row,"name")},{"thread_id",tid},{"start_ns",a},{"end_ns",b},
+      {"source_call_id",f(row,"id")},{"source_lines",f(row,"source_lines")}});
+    auto source_id=text(context,"source_id");if(source_id.empty())source_id=text(f(f(context,"scope_identity"),"observation"),"source_id");
+    if(!source_id.empty()&&!f(row,"id").null()) {
+      group.markers.back()["source_id"]=source_id;
+      group.markers.back()["source_function_ref"]=O{{"schema","native-work-function-ref/1"},{"source_id",source_id},
+        {"thread_id",tid},{"field","native_frame_work_facts.functions"},{"id",f(row,"id")},
+        {"parent_id",f(row,"parent_id")},{"source_lines",f(row,"source_lines")},{"start_ns",f(row,"start_ns")},{"end_ns",f(row,"end_ns")}};
     }
-    for (const auto &marker : rows(f(cause, "trace_markers")))
-      if (text(marker, "name") == text(event.event, "marker") &&
-          f(marker, "start_ns").json() == f(event.event, "start_ns").json() &&
-          f(marker, "end_ns").json() == f(event.event, "end_ns").json()) {
-        found->second.push_back(marker);
-        break;
-      }
-  }
-  if (groups.empty() || (groups.size() == 1 && id == "lock_contention"))
-    return A{cause};
-  A out;
-  for (const auto &group : groups) {
-    auto row = cause;
-    const auto identity =
-        "(" + repr(group.first.first) + ", " + repr(group.first.second) + ")";
-    row["root_cause_id"] = "java_lock_" + sha256_bytes(identity).substr(0, 12);
-    row["root_cause"] = lock_title(group.first.first, group.first.second);
-    row["lock_kind"] = group.first.first;
-    row["lock_group"] = A{group.first.first, group.first.second};
-    row["trace_markers"] = group.second;
-    if (groups.size() > 1)
-      row["impact_duration_ms"] = V();
-    row["evidence"] = "锁等待：" + group.first.second + "；观测到 " +
-                      std::to_string(group.second.size()) +
-                      " 个等待片段，位置及持锁线程见关键证据";
-    out.push_back(classify_lock(std::move(row)));
+    group.waits.insert(group.waits.end(),waits.begin(),waits.end());
   }
   return out;
 }
+std::string hypothesis_title(const V&);
+std::string wait_evidence(const V&);
+A split_lock(const V& value,const V& context,const std::vector<LockMeasurement>& measured,const ControlView& control) {
+  auto cause=classify_lock(value);const auto id=text(cause,"root_cause_id"),kind=text(cause,"lock_kind");
+  if(kind!="java_monitor"&&kind!="art_runtime_lock"&&kind!="mixed_java_locks")return A{cause};
+  std::set<std::pair<std::string,std::string>> wanted;
+  const auto& group=rows(f(cause,"lock_group"));
+  if(group.size()==2)wanted.emplace(group[0].text(),group[1].text());
+  else for(const auto& event:lock_events(rows(f(cause,"trace_markers"))))wanted.emplace(event.kind,event.key);
+  A out;
+  for(const auto& group:measured) {
+    operation_analysis::check_cancelled(control);
+    if(!wanted.count({group.kind,group.key}))continue;
+    I source_tid=integer(cause,"thread_id",integer(context,"thread_id"));
+    const auto& marks=rows(f(cause,"trace_markers"));if(f(cause,"thread_id").null()&&!marks.empty())source_tid=integer(marks.front(),"thread_id",source_tid);
+    if(group.tid!=source_tid)continue;
+    auto row=cause;auto spans=unite(group.waits);const I impact=duration(spans);
+    row["root_cause_id"]="java_lock_"+sha256_bytes("("+repr(group.kind)+", "+repr(group.key)+")").substr(0,12);
+    row["root_cause"]=lock_title(group.kind,group.key);row["lock_kind"]=group.kind;row["lock_group"]=A{group.kind,group.key};
+    row["thread_id"]=group.tid;row["impact_duration_ns"]=impact;row["impact_duration_ms"]=double(impact)/1e6;
+    row["impact_kind"]="measured";row["impact_is_additive"]=false;row["measurement_basis"]="observed_blocking_union";
+    row["scheduler_state"]="sleep";row["lock_wait_event_count"]=I(group.markers.size());
+    row["wait_intervals_ns"]=span_rows(spans);row["lock_wall_duration_ns"]=duration(group.walls);
+    row["investigation_detail"]=O{{"intervals",span_rows(spans)},{"wall_duration_ns",duration(group.walls)},{"measurement_basis","observed_blocking_union"}};
+    A event_refs;for(const auto& marker:group.markers)
+      event_refs.emplace_back(O{{"source_call_id",f(marker,"source_call_id")},{"thread_id",group.tid},
+        {"start_ns",f(marker,"start_ns")},{"end_ns",f(marker,"end_ns")}});
+    row["lock_event_refs"]=std::move(event_refs);
+    A markers=group.markers;if(markers.size()>16)markers.resize(16);row["trace_markers"]=std::move(markers);row["markers_truncated"]=group.markers.size()>16;
+    const auto& receipts=f(f(facts(context),"scenario_evidence"),"lock_dependency_results");
+    const bool selected_owners=std::holds_alternative<A>(receipts.data);
+    std::set<I> visible_owners;
+    for(const auto& receipt:rows(receipts))
+      if(f(receipt,"lock_group").json()==V(A{group.kind,group.key}).json()&&text(receipt,"analysis_status")!="filtered")
+        visible_owners.insert(integer(receipt,"thread_id"));
+    A owners;
+    for(const auto& observation:rows(f(f(facts(context),"scenario_evidence"),"lock_owner_observations")))
+      if(f(observation,"lock_group").json()==V(A{group.kind,group.key}).json()&&integer(observation,"thread_id",-1)>0&&
+         (!selected_owners||visible_owners.count(integer(observation,"thread_id")))) {
+        O identity;
+        for(const char* field:{"thread_id","thread_name","waiting_thread_id","owner_tid_raw","owner_source",
+                              "wake_source_line","marker","start_ns","end_ns","intervals","ownership_boundary",
+                              "activity_status","activity_reason"})
+          if(!f(observation,field).null())identity[field]=f(observation,field);
+        owners.emplace_back(std::move(identity));
+      }
+    A chain;I filtered_owners=0;
+    row["evidence"]="锁等待："+group.key+"；实测阻塞并集 "+fixed(double(impact)/1e6)+" ms；"+std::to_string(group.markers.size())+" 个片段；点位墙钟 "+fixed(double(duration(group.walls))/1e6)+" ms（不作为阻塞影响）";
+    for(const auto& receipt:rows(receipts)) {
+      if(f(receipt,"lock_group").json()!=V(A{group.kind,group.key}).json())continue;
+      const I worker=integer(receipt,"thread_id");auto result=f(receipt,"result");
+      if(text(receipt,"analysis_status")=="filtered") {
+        ++filtered_owners;
+        owners.erase(std::remove_if(owners.begin(),owners.end(),[&](const V& owner){return integer(owner,"thread_id")==worker;}),owners.end());
+        continue;
+      }
+      const auto& root=f(result,"primary_conclusion");const bool analyzed=text(receipt,"analysis_status")=="analyzed";
+      auto source=std::string("unresolved");
+      for(auto& owner:owners)if(integer(owner,"thread_id")==worker) {
+        source=text(owner,"owner_source");owner["activity_status"]=analyzed?"observed":"not_checked";
+        if(analyzed&&text(result,"thread_name").empty()&&!text(owner,"thread_name").empty())result["thread_name"]=f(owner,"thread_name");
+        owner["activity_reason"]=analyzed?"shared_sleep_investigation":text(receipt,"reason");
+      }
+      if(analyzed) {
+        chain.emplace_back(O{{"thread_id",worker},{"thread_name",f(result,"thread_name")},{"root_cause",root},
+          {"root_status",text(root,"status")},{"relation","lock_wait_dependency"},{"owner_source",source},
+          {"intervals",f(receipt,"intervals")},{"result",result}});
+        row["evidence"]=text(row,"evidence")+"；关联线程 "+text(result,"thread_name")+"（TID "+std::to_string(worker)+
+          "，"+(source=="contention_payload"?"锁点位记录":source=="ns_span_derivation"?"容器ID映射":"等待结束处唤醒推导")+
+          "）："+(text(root,"status")=="supported"?hypothesis_title(root)+"；"+wait_evidence(root):"具体根因尚未确认，已观测状态保留");
+        for(const auto& hypothesis:rows(f(result,"hypotheses")))
+          if(text(hypothesis,"status")=="supported"&&text(hypothesis,"mechanism")!=text(root,"mechanism"))
+            row["evidence"]=text(row,"evidence")+"；该线程同时存在："+hypothesis_title(hypothesis)+"；"+wait_evidence(hypothesis);
+      } else row["evidence"]=text(row,"evidence")+"；关联线程 TID "+std::to_string(worker)+" 尚未执行深入分析："+text(receipt,"reason");
+    }
+    row["lock_owners"]=std::move(owners);std::get<O>(row.data).erase("owner_analysis");
+    row["blocking_chain"]=std::move(chain);row["lock_dependency_analysis"]=true;
+    row["blocking_status"]=rows(f(row,"blocking_chain")).empty()?"blocker_unresolved":"dependency_observed";
+    if(filtered_owners>0&&rows(f(row,"lock_owners")).empty()&&rows(f(row,"blocking_chain")).empty()) {
+      row["blocking_status"]="owner_contribution_filtered";
+      row["evidence"]=text(row,"evidence")+"；关联线程贡献均不足该锁等待的10%，未执行深入分析；实测锁等待保留";
+    }
+    out.push_back(classify_lock(std::move(row)));
+  }
+  if(!out.empty())return out;
+  // Without complete measurement facts keep the original evidence unquantified;
+  // never copy a parent total into a child group or infer waits from wall time.
+  cause["impact_duration_ns"]=V();cause["impact_duration_ms"]=V();cause["status"]="insufficient";
+  cause["impact_admission"]="lock_wait_measurement_unavailable";
+  return A{cause};
+}
+
 I wait_impact(const V &value) {
   const auto &sleep = f(value, "sleep_detail");
   if (!sleep.null()) {
@@ -1556,6 +1662,8 @@ I wait_impact(const V &value) {
 }
 std::string hypothesis_title(const V &value) {
   const auto mechanism = text(value, "mechanism");
+  if(mechanism=="thread_high_load"&&thread_running_evidence(text(value,"evidence_kind")))
+    return text(value,"title");
   if (mechanism == "function_load") {
     auto name = text(value, "function");
     if (name.empty())
@@ -1607,6 +1715,8 @@ std::string hypothesis_title(const V &value) {
   return "原因待确认";
 }
 std::string wait_evidence(const V &value) {
+  if(text(value,"mechanism")=="thread_high_load"&&thread_running_evidence(text(value,"evidence_kind")))
+    return "已观测线程 Running "+fixed(double(integer(value,"observed_work_ns"))/1e6)+" ms";
   const auto &function = f(value, "function_detail");
   if (!function.null())
     return text(function, "name") + "：Running " +
@@ -1670,7 +1780,6 @@ A repeated_locks(const V &finding, I minimum) {
   for (const auto &function : rows(f(facts(finding), "functions"))) {
     if (perfsage::non_stack_marker(text(function, "name"),
                                    flag(f(function, "async_marker"))) ||
-        !flag(f(function, "complete"), true) ||
         !flag(f(function, "marker_complete"), true) ||
         integer(function, "thread_id", integer(finding, "thread_id")) !=
             integer(finding, "thread_id"))
@@ -1711,8 +1820,6 @@ A repeated_locks(const V &finding, I minimum) {
   }
   A out;
   for (const auto &group : groups) {
-    if (group.marks.size() < 2)
-      continue;
     const auto spans = unite(group.spans);
     const I impact = duration(spans);
     if (impact < minimum)
@@ -1733,7 +1840,7 @@ A repeated_locks(const V &finding, I minimum) {
           {"root_cause", lock_title(group.kind, group.key)},
           {"lock_kind", group.kind},
           {"lock_group", A{group.kind, group.key}},
-          {"evidence", "反复进入 Sleep；" + names + "，锁等待事件 " +
+          {"evidence", std::string(group.marks.size()>1?"反复进入 Sleep；":"进入 Sleep；") + names + "，锁等待事件 " +
                            std::to_string(group.marks.size()) +
                            " 次，实际 Sleep 区间并集 " +
                            fixed(double(impact) / 1e6) + " ms"},
@@ -1742,13 +1849,14 @@ A repeated_locks(const V &finding, I minimum) {
           {"lock_wait_event_count", I(group.marks.size())},
           {"markers_truncated", group.marks.size() > 16},
           {"wait_intervals_ns", span_rows(spans)},
-          {"investigation_trigger", "frequent_wait_transition"},
+          {"investigation_trigger", group.marks.size()>1?"frequent_wait_transition":"observed_lock_wait"},
           {"scheduler_state", "sleep"}}));
   }
   return out;
 }
 A participant_verdict_causes(const V& finding,const V& policy,const ControlView& control) {
   A out;
+  if(text(f(finding,"frame_analysis"),"schema")=="frame-work-analysis/1")return out;
   for(const auto& component:rows(f(finding,"frame_components"))) {
     operation_analysis::check_cancelled(control);
     const auto& saved=f(component,"finding");
@@ -1850,12 +1958,16 @@ A scheduler_causes(const V &finding, const V &policy) {
   all.insert(all.end(), branches.begin(), branches.end());
   for (const auto &branch : all) {
     auto mechanism = f(branch, "running_mechanism");
+    // The whole-frame renderer function is already a published work root.
+    // Its semantic classification remains attached to that verdict as detail.
+    if(text(branch,"decision_scope")=="frame"&&text(branch,"thread_role")=="render"&&
+        text(branch,"mechanism")=="function_load")continue;
     if (mechanism.null() ||
         (!f(analysis, "selected_states").null() &&
          !selected.count("running")) ||
         excluded(finding, text(mechanism, "root_cause_id")))
       continue;
-    mechanism["thread_id"] = f(finding, "thread_id");
+    mechanism["thread_id"] = f(branch,"thread_id").null()?f(finding,"thread_id"):f(branch,"thread_id");
     mechanism["supplementary"] = true;
     out.push_back(mechanism);
     break;
@@ -2140,7 +2252,7 @@ A prioritize(const A &input) {
 }
 V merge_details(V first, const V &extra) {
   for (const auto *key : {"trace_markers", "baseline_trace_markers",
-                          "semantic_tracks", "evidence_refs"}) {
+                          "semantic_tracks", "evidence_refs", "lock_event_refs"}) {
     A values = rows(f(first, key));
     for (const auto &value : rows(f(extra, key)))
       append_unique(values, value);
@@ -2218,12 +2330,13 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                                const Value &context,
                                const ControlView &control) {
   operation_analysis::check_cancelled(control);
+  const auto lock_measurements=measured_locks(context,control);
   A input;
   for (const auto &value : rows(existing))
-    for (auto row : split_lock(value))
+    for (auto row : split_lock(value,context,lock_measurements,control))
       input.push_back(identify(std::move(row), context));
   for (const auto &value : prioritize(rows(causes)))
-    for (auto row : split_lock(value))
+    for (auto row : split_lock(value,context,lock_measurements,control))
       input.push_back(identify(std::move(row), context));
   if (input.empty())
     return A{};
@@ -2266,7 +2379,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
         qualifier[key] = value;
     };
     for (const auto *key :
-         {"thread_id", "request_id", "transaction", "file", "owner_tid"})
+         {"thread_id", "request_id", "transaction", "file", "owner_tid", "lock_group"})
       if (!f(cause, key).null())
         qualify(key, f(cause, key));
     for (const auto *family : {"network_detail", "gc_detail", "wait_detail",
@@ -2313,7 +2426,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                   text(cause, "source") == "deterministic_public_mechanism" ||
                   text(cause, "source") == "trace_interval_work";
     for (const auto *key : {"network_detail", "gc_detail", "wait_detail",
-                            "state_hypothesis", "explanation_of_primary"})
+                            "state_hypothesis", "explanation_of_primary", "lock_group"})
       if (truth(f(cause, key)))
         coarse = false;
     // Frequency sources belong to a particular thread and Running interval.
@@ -2408,11 +2521,11 @@ A mechanism_causes(const V &finding, const V *baseline,
     for (const auto &row : candidates(*baseline))
       references[row.id] = row;
   A out;
-  std::set<std::string> families;
+  std::set<std::pair<std::string,I>> emitted;
   for (const auto &row : ordered) {
-    if (row.impact < threshold(finding, policy) || families.count(row.family))
+    const I tid=row.marks.empty()?integer(finding,"thread_id"):integer(row.marks.front(),"thread_id");
+    if (row.impact < threshold(finding, policy) || !emitted.emplace(row.id,tid).second)
       continue;
-    families.insert(row.family);
     std::string evidence = row.marker + " " +
                            fixed(double(row.measured) / 1e6) + " ms，" +
                            std::to_string(row.calls) + " 次";
@@ -2431,18 +2544,15 @@ A mechanism_causes(const V &finding, const V *baseline,
            double(std::nearbyint(double(row.impact) / 10000)) / 100.},
           {"impact_duration_ns", row.impact},
           {"source", "trace_mechanism"},
+          {"impact_kind","measured"},{"impact_is_additive",false},
+          {"measurement_basis",row.measurement=="running"?"exclusive_running":row.measurement},
+          {"scheduler_state",row.measurement},
           {"trace_markers", row.marks}}));
     if(!row.marks.empty()&&integer(row.marks.front(),"thread_id")!=integer(finding,"thread_id")) {
       out.back()["thread_id"]=f(row.marks.front(),"thread_id");
       out.back()["thread_role"]="render";
     }
-    if (!row.contribution_intervals.empty())
-      out.back()["investigation_detail"] =
-          O{{"intervals", row.contribution_intervals}};
-    if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
-    annotate_work(out.back(),row);
-    if (out.size() == 2)
-      break;
+    annotate_candidate(out.back(),row);
   }
   return out;
 }
@@ -2492,15 +2602,33 @@ V public_cause(const V &witness, const V &finding) {
                            {"thread_id", f(row, "thread_id")},
                            {"start_ns", f(row, "start_ns")},
                            {"end_ns", f(row, "end_ns")}});
+  // Public recognizers own semantic identity; execution uses the same
+  // per-call exclusive projection as ordinary function causes.
+  const auto& functions=f(facts(finding),"functions");
+  const auto measured=exclusive_calls(functions);
+  I impact=0;std::set<std::string> counted;
+  for(const auto& function:rows(functions)) {
+    const auto key=measurement_key(function);const auto amount=measured.find(key);
+    if(amount==measured.end()||!counted.insert(key).second)continue;
+    if(std::any_of(markers.begin(),markers.end(),[&](const V& marker){
+        return text(marker,"name")==text(function,"name")&&
+          integer(marker,"thread_id")==integer(function,"thread_id")&&
+          integer(marker,"start_ns")<=integer(function,"start_ns")&&
+          integer(marker,"end_ns")>=integer(function,"end_ns");
+      }))impact+=amount->second;
+  }
   V cause =
       O{{"root_cause", f(*rule, "title")},
         {"root_cause_id", id},
         {"source", "deterministic_public_mechanism"},
         {"supplementary", true},
         {"evidence", text(*rule, "title") + "；实测状态贡献 " +
-                         fixed(double(integer(witness, "impact_ns")) / 1e6) +
+                         fixed(double(impact) / 1e6) +
                          " ms；" + text(*rule, "boundary")},
-        {"impact_duration_ms", double(integer(witness, "impact_ns")) / 1e6},
+        {"impact_duration_ms", double(impact) / 1e6},{"impact_duration_ns",impact},
+        {"impact_kind","measured"},{"impact_is_additive",false},{"measurement_basis","exclusive_running"},
+        {"scheduler_state","running"},
+        {"measurement_context",O{{"inclusive_running_ns",f(witness,"impact_ns")},{"is_additive",false}}},
         {"thread_id", f(finding, "thread_id")},
         {"start_ns", f(finding, "start_ns")},
         {"end_ns", f(finding, "end_ns")},
@@ -2666,6 +2794,7 @@ A linked_stage_causes(const V &finding, const V &policy) {
                    {"cpu_quota", {"CPU配额限制等待", "cgroup_cpu_throttled"}},
                    {"frequency_cap", {"限频", "cpu_frequency_limits"}}};
         const auto definition = limits.find(kind);
+        if(kind=="frequency_cap"&&text(f(finding,"frame_analysis"),"schema")=="frame-work-analysis/1")continue;
         if (definition == limits.end() ||
             text(record, "evidence_kind") != definition->second.second)
           continue;
@@ -2917,26 +3046,22 @@ const std::vector<WorkRule> work_rules = {
 A function_work_causes(const V &finding, const V &policy,
                        const ControlView &control) {
   const auto &functions = rows(f(facts(finding), "functions"));
-  const auto &pairs =
-      rows(f(f(facts(finding), "scenario_evidence"), "endpoint_pairs"));
   const I start = integer(finding, "start_ns"),
           end = integer(finding, "end_ns"), tid = integer(finding, "thread_id"),
-          minimum = std::max<I>(
-              1, I(real(f(policy, "explanation_min_duration_ms"), 1) * 1e6));
-  std::vector<I> packed, states, selectors, endpoints;
+          minimum = 1;
+  const auto measured=exclusive_calls(functions,control);
+  std::vector<I> packed, states, selectors;
   std::vector<std::regex> patterns;
   for (const auto &rule : work_rules) {
     patterns.emplace_back(rule.pattern);
     selectors.push_back(rule.selector);
   }
-  const std::regex ipc(
-      R"(BinderProxy[.#]transact|IPCThreadState::transact|IPCObjectProxy::SendRequest|BinderInvoker::SendRequest)");
   static const std::vector<std::string> names{"running", "runnable", "sleep",
                                               "d", "io"};
   for (std::size_t i = 0; i < functions.size(); ++i) {
     operation_analysis::check_cancelled(control);
     const auto &function = functions[i];
-    const auto name = text(function, "name");
+    const auto name = std::string(perfsage::hitrace_name(text(function, "name")));
     I mask = 0;
     for (std::size_t rule = 0; rule < patterns.size(); ++rule)
       if (std::regex_search(name, patterns[rule]))
@@ -2944,14 +3069,13 @@ A function_work_causes(const V &finding, const V &policy,
     const bool work = !perfsage::non_stack_marker(
                    name, flag(f(function, "async_marker"))),
                eligible = work && flag(f(function, "marker_complete"), true) &&
-                          integer(function, "thread_id", tid) == tid,
-               ipc_eligible = work && std::regex_search(name, ipc);
-    if (!(mask && eligible) && !ipc_eligible)
+                          integer(function, "thread_id", tid) == tid;
+    if (!(mask && eligible))
       continue;
     const I position = I(packed.size() / 6);
     packed.insert(packed.end(),
                   {I(i), integer(function, "start_ns"),
-                   integer(function, "end_ns"), mask, eligible, ipc_eligible});
+                   integer(function, "end_ns"), mask, eligible, 0});
     const auto &intervals = f(function, "state_intervals_ns");
     for (std::size_t state = 0; state < names.size(); ++state)
       for (const auto &span : rows(f(intervals, names[state].c_str()))) {
@@ -2965,9 +3089,6 @@ A function_work_causes(const V &finding, const V &policy,
                       {position, I(state), values.first, values.second});
       }
   }
-  for (const auto &pair : pairs)
-    endpoints.insert(endpoints.end(),
-                     {integer(pair, "start_ns"), integer(pair, "end_ns")});
   PerfsageSupplementaryScope request{2,
                                      start,
                                      end,
@@ -2978,8 +3099,8 @@ A function_work_causes(const V &finding, const V &policy,
                                      states.size() / 4,
                                      selectors.data(),
                                      selectors.size(),
-                                     endpoints.data(),
-                                     pairs.size()};
+                                     nullptr,
+                                     0};
   void *raw = nullptr;
   if (perfsage_analyze_supplementary_work(&request, &raw))
     throw std::runtime_error("native function work scope rejected");
@@ -3008,8 +3129,20 @@ A function_work_causes(const V &finding, const V &policy,
   }
   A output;
   for (std::size_t i = 0; i < sizes[0]; i += 3) {
-    const I code = columns[0][i], impact = columns[0][i + 1],
+    const I code = columns[0][i], inclusive = columns[0][i + 1],
             calls = columns[0][i + 2];
+    I impact=inclusive;
+    const bool execution=code<I(work_rules.size())&&work_rules.at(std::size_t(code)).selector==1;
+    if(execution) {
+      impact=0;std::set<std::string> seen;
+      for(const auto& function:functions) {
+        const auto key=measurement_key(function),name=std::string(perfsage::hitrace_name(text(function,"name")));
+        const auto amount=measured.find(key);
+        if(integer(function,"thread_id",tid)==tid&&amount!=measured.end()&&
+            std::regex_search(name,patterns.at(std::size_t(code)))&&seen.insert(key).second)impact+=amount->second;
+      }
+    }
+    if(impact<threshold(finding,policy))continue;
     std::string id, title, source;
     V detail;
     if (code < I(work_rules.size())) {
@@ -3018,16 +3151,9 @@ A function_work_causes(const V &finding, const V &policy,
       title = rule.title;
       source = rule.source;
       detail = O{{"calls", calls}};
-    } else {
-      const auto &pair = pairs.at(std::size_t(code - I(work_rules.size())));
-      id = "ipc_delivery";
-      title = "IPC请求投递等待";
-      source = "https://perfetto.dev/docs/data-sources/cpu-scheduling";
-      detail = O{{"transaction", f(pair, "transaction")},
-                 {"evidence_refs", f(pair, "evidence_lines")},
-                 {"claim", "delivery_only_not_service_owner"}};
+      if(execution){detail["inclusive_running_ns"]=inclusive;detail["measurement_basis"]="exclusive_running";}
     }
-    detail["intervals"] = spans[code];
+    if(!execution)detail["intervals"] = spans[code];
     output.emplace_back(
         O{{"root_cause", title},
           {"root_cause_id", id},
@@ -3039,6 +3165,8 @@ A function_work_causes(const V &finding, const V &policy,
                                 ? "；调用 " + std::to_string(calls) + " 次"
                                 : "")},
           {"impact_duration_ms", double(impact) / 1e6},
+          {"impact_duration_ns",impact},{"impact_kind","measured"},{"impact_is_additive",false},
+          {"measurement_basis",execution?"exclusive_running":"observed_state_union"},
           {"scheduler_state", code < I(work_rules.size()) && work_rules.at(std::size_t(code)).selector == 1 ? "running" : "mixed"},
           {"thread_id", tid},
           {"start_ns", start},
@@ -3053,8 +3181,9 @@ A function_work_causes(const V &finding, const V &policy,
 A investigated_causes(const V &, const V &, const ControlView &, I depth = 0);
 A scenario_causes(const V &finding, const V &policy, const ControlView &control,
                   I depth) {
-  const auto &records =
-      rows(f(f(facts(finding), "scenario_evidence"), "records"));
+  A records;
+  for(const auto& record:rows(f(f(facts(finding), "scenario_evidence"), "records")))
+    if(text(record,"family")!="ipc")records.push_back(record);
   A out;
   if (records.empty())
     return out;
@@ -3076,20 +3205,11 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
     const auto &record = records[index];
     const auto family = text(record, "family");
     const I code = family == "task"   ? 0
-                   : family == "ipc"  ? 1
                    : family == "lock" ? 2
                                       : -1;
     I values[10] = {code, 0, 0, 0, 0, 0, 0, 0, 1, -1};
     double priority[6] = {};
     V priority_detail = O{};
-    if (code == 1) {
-      const auto &flags = f(record, "flags");
-      if (!flags.null() &&
-          (!std::holds_alternative<I>(flags.data) || flags.integer() < 0 ||
-           flags.integer() > 4294967295LL))
-        throw std::invalid_argument("IPC flags must be uint32 or absent");
-      values[9] = flags.integer(-1);
-    }
     if (code >= 0) {
       try {
         const auto &relationship = f(record, "relationship");
@@ -3122,13 +3242,6 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
             values[4] = timestamp(f(record, "ready_ns"));
             values[5] = timestamp(f(record, "start_ns"));
             values[6] = timestamp(f(record, "end_ns"));
-          } else if (code == 1) {
-            values[3] = timestamp(f(record, "sent_ns"));
-            values[4] = timestamp(f(record, "received_ns"));
-            values[5] = timestamp(f(record, "start_ns"));
-            values[6] = timestamp(f(record, "end_ns"));
-            values[7] = timestamp(f(record, "reply_received_ns"));
-            values[8] = f(record, "reply_to").json() == f(record, "id").json();
           } else {
             values[3] = values[4] = values[5] =
                 timestamp(f(record, "start_ns"));
@@ -3139,8 +3252,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
               workers.empty() ? 0
               : std::any_of(workers.begin(), workers.end(),
                             [](const V &worker) {
-                              return integer(worker, "unknown_ns") > 0 ||
-                                     text(f(worker, "thread_identity"),
+                              return text(f(worker, "thread_identity"),
                                           "status") == "multiple_incarnations";
                             })
                   ? 2
@@ -3232,10 +3344,11 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
                                             {"end_ns", columns[1][index + 2]}});
   static const std::vector<std::pair<std::string, std::string>> stages{
       {"task_dependency_wait", "任务依赖等待"},
-      {"task_queue_wait", "任务排队等待"},
-      {"ipc_delivery", "IPC请求投递等待"},
-      {"ipc_service_queue", "IPC服务端排队等待"},
-      {"ipc_reply", "IPC回包等待"}};
+      {"task_queue_wait", "任务排队等待"}};
+  std::vector<bool> specific_records(records.size(),false);
+  for(std::size_t offset=0;offset<sizes[0];offset+=7)
+    if(columns[0][offset+1]==11||columns[0][offset+1]==14)
+      specific_records.at(std::size_t(columns[0][offset]))=true;
   static const std::vector<std::string> names{"running", "runnable", "sleep",
                                               "d", "io"};
   for (std::size_t index = 0; index < sizes[0]; index += 7) {
@@ -3274,8 +3387,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
                                          : "阻塞等待";
       key = family + "_worker_" + state;
       title = (family == "task"  ? "异步任务"
-               : family == "ipc" ? "IPC服务线程"
-                                 : "持锁关联线程") +
+               : "持锁关联线程") +
               std::string(label);
       detail = O{{"id", f(record, "id")},
                  {"worker_tid", f(record, "worker_tid")},
@@ -3286,6 +3398,17 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           detail[entry.first] = entry.second;
     }
     detail["intervals"] = spans[row[6]];
+    for(const char* field:{"sent_ns","received_ns","start_ns","end_ns","reply_received_ns","source_positions","service_boundary","lifecycle_contract","ownership_boundary","waiting_thread_name","worker_thread_name"})
+      if(!f(record,field).null())detail[field]=f(record,field);
+    A worker_analysis;
+    if(stage>=10)for(const auto& worker:rows(f(record,"worker_results"))) {
+      auto label=text(record,"worker_thread_name");
+      if(label.empty())label="线程"+std::to_string(integer(record,"worker_tid"));
+      worker_analysis.push_back(worker_summary(worker,integer(worker,"start_ns"),integer(worker,"end_ns"),
+          threshold(finding,policy),control,label,!specific_records[record_index]&&
+              !excluded(finding,"thread_high_load")&&!excluded(finding,"function_load")));
+    }
+    if(!worker_analysis.empty())detail["worker_analysis"]=std::move(worker_analysis);
     if (family == "lock") {
       O dependency;
       for (const auto *field : {"marker", "wake_evidence", "owner_incarnation",
@@ -3302,8 +3425,10 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           {"supplementary", true},
           {"evidence",
            title + "；影响时长 " + fixed(double(row[4]) / 1e6) + " ms"},
-          {"impact_duration_ms", double(row[4]) / 1e6},
-          {"thread_id", tid},
+          {"impact_duration_ms", double(row[4]) / 1e6},{"impact_duration_ns",row[4]},
+          {"scheduler_state",stage>=10?names.at(std::size_t(stage-10)):"sleep"},
+          {"waiting_thread_id",tid},{"thread_id",stage>=10?f(record,"worker_tid"):V(tid)},
+          {"investigation_parent",O{{"family",family},{"id",f(record,"id")},{"worker_tid",f(record,"worker_tid")}}},
           {"start_ns", start},
           {"end_ns", end},
           {"source_url",
@@ -3313,6 +3438,40 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
           {"trace_markers", A{}},
           {"investigation_detail", detail},
           {"semantic_tracks", tracks}});
+    if(family=="task"&&stage==10) {
+      // The lifecycle proves the wait edge. Reuse its already-computed worker
+      // verdict; Running alone must not manufacture a more specific cause.
+      V root;I largest=-1;
+      for(const auto& worker:rows(f(detail,"worker_analysis"))) {
+        const auto& verdict=f(worker,"running_conclusion");
+        if(text(verdict,"status")=="supported"&&integer(verdict,"impact_duration_ns")>largest) {
+          root=verdict;largest=integer(verdict,"impact_duration_ns");
+        }
+      }
+      const bool supported=!root.null();
+      if(supported) {
+        auto& function=root["function_detail"];
+        if(!function.null()&&f(function,"exclusive_running_ns").null())
+          function["exclusive_running_ns"]=f(function,"running_ns");
+        root["candidate_impact_ns"]=f(root,"impact_duration_ns");
+      }
+      auto waiting=text(record,"waiting_thread_name"),worker=text(record,"worker_thread_name");
+      if(waiting.empty())waiting="线程"+std::to_string(tid);
+      if(worker.empty())worker="线程"+std::to_string(integer(record,"worker_tid"));
+      const std::string mechanism=supported?"sleep_dependency":"synchronous_wait";
+      const I impact=supported?std::min(row[4],wait_impact(root)):row[4];
+      const V sleep=O{{"blocked_function",waiting},{"blocker_thread_id",f(record,"worker_tid")},
+          {"blocker_thread_name",worker},{"contribution_ns",row[4]},{"root_cause",root}};
+      const V verdict=O{{"mechanism",mechanism},{"status","supported"},{"thread_id",tid},
+          {"source_id",f(finding,"source_id")},{"impact_duration_ns",impact},{"sleep_detail",sleep}};
+      auto& cause=out.back();
+      title=waiting+"被"+worker+"阻塞，"+(supported?hypothesis_title(root):"阻塞线程根因待确认");
+      cause["root_cause_id"]=mechanism;cause["root_cause"]=title;cause["status"]="supported";
+      cause["state_hypothesis"]=verdict;
+      cause["impact_duration_ns"]=impact;cause["impact_duration_ms"]=double(impact)/1e6;
+      cause["evidence"]=title+"；影响时长 "+fixed(double(impact)/1e6)+" ms"+
+          (supported?"；"+wait_evidence(root):"；已实测服务线程Running，具体根因尚未确认");
+    }
   }
   if (depth <
       std::max<I>(0,
@@ -3360,6 +3519,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
 }
 
 void blocking_evidence(V& cause,const V& finding) {
+  if(truth(f(cause,"lock_dependency_analysis")))return;
   const auto state=text(cause,"scheduler_state"),id=text(cause,"root_cause_id");
   if(state!="sleep"&&state!="d"&&state!="io"&&id!="bufferqueue_wait"&&id!="lock_contention")return;
   const auto& marks=rows(f(cause,"trace_markers"));
@@ -3421,7 +3581,8 @@ A investigated_causes(const V &finding, const V &policy,
       if (impact < threshold(finding, policy) || excluded(finding, id))
         continue;
       if (std::string(family) == "public_mechanisms") {
-        out.push_back(public_cause(witness, finding));
+        auto cause=public_cause(witness,finding);
+        if(integer(cause,"impact_duration_ns")>=threshold(finding,policy))out.push_back(std::move(cause));
         continue;
       }
       const auto title = work_titles.find(id);
@@ -3520,11 +3681,7 @@ A investigated_causes(const V &finding, const V &policy,
                              row.detail},
             {"impact_duration_ms", double(row.impact) / 1e6},
             {"trace_markers", row.marks}});
-      if (!row.contribution_intervals.empty())
-        out.back()["investigation_detail"] =
-            O{{"intervals", row.contribution_intervals}};
-      if(!row.component_observations.empty())out.back()["investigation_detail"]["component_observations"]=row.component_observations;
-      annotate_work(out.back(),row);
+      annotate_candidate(out.back(),row);
     }
   if (depth <
       std::max<I>(
@@ -3681,6 +3838,80 @@ void merge_gc_wait_workers(V& causes,const V& finding,const ControlView& control
   causes=std::move(retained);
 }
 } // namespace
+void project_lock_conclusions(Value& finding,const ControlView& control) {
+  const auto& causes=rows(f(finding,"native_frame_explanations"));
+  A verdicts=rows(f(finding,"hypotheses"));
+  for(const auto& cause:causes) {
+    const auto& branch=f(cause,"state_hypothesis");
+    if(text(cause,"root_cause_id")!="lock_contention"||text(branch,"mechanism")!="lock_contention"||
+        text(branch,"status")!="supported")continue;
+    const auto& wait=f(branch,"wait_detail");const auto& call=f(wait,"source_call");
+    if(!flag(f(call,"marker_complete")))continue;
+    std::string id;
+    for(const auto& existing:verdicts)
+      if(text(existing,"mechanism")=="lock_contention"&&f(f(existing,"wait_detail"),"source_call").json()==call.json()&&
+          intervals(f(f(existing,"wait_detail"),"intervals"))==intervals(f(wait,"intervals"))) {id=text(existing,"id");break;}
+    if(id.empty())id=text(finding,"observation_id")+":lock-state:"+std::to_string(integer(call,"source_call_id",-1))+":"+
+        sha256_bytes(f(wait,"intervals").json()).substr(0,12);
+    auto saved=branch;saved["id"]=id;saved["thread_id"]=f(call,"thread_id");verdicts.push_back(std::move(saved));
+  }
+  A decisions;std::set<std::string> seen;
+  for(const auto& verdict:verdicts) {
+    operation_analysis::check_cancelled(control);
+    const auto id=text(verdict,"id");
+    if(text(verdict,"mechanism")!="lock_contention"||text(verdict,"status")!="supported"||id.empty()||!seen.insert(id).second)continue;
+    const auto& wait=f(verdict,"wait_detail");const auto& call=f(wait,"source_call");
+    if(!flag(f(call,"marker_complete")))continue;
+    const I source_call=integer(call,"source_call_id",-1),tid=integer(call,"thread_id",-1);
+    if(source_call<0||tid<=0||tid!=integer(verdict,"thread_id",tid))continue;
+    const auto wanted=intervals(f(wait,"intervals"));if(wanted.empty())continue;
+    A targets;std::vector<Span> covered;
+    for(std::size_t index=0;index<causes.size();++index) {
+      const auto& cause=causes[index];
+      if(text(cause,"impact_admission")!="admitted"||integer(cause,"thread_id",-1)!=tid||rows(f(cause,"lock_group")).size()!=2)continue;
+      bool linked=false;
+      for(const auto& event:rows(f(cause,"lock_event_refs")))
+        if(integer(event,"source_call_id",-2)==source_call&&integer(event,"thread_id",-2)==tid)linked=true;
+      if(!linked)continue;
+      const auto shared=intersect(wanted,intervals(f(cause,"wait_intervals_ns")));
+      if(shared.empty())continue;
+      targets.emplace_back(I(index));covered.insert(covered.end(),shared.begin(),shared.end());
+    }
+    if(targets.empty())continue;
+    // Legacy state wrappers have no decision ID. Bind them here using the
+    // same source call and exact selected wait, never renderer-side guessing.
+    for(auto& cause:finding["native_frame_explanations"].items()) {
+      if(text(cause,"root_cause_id")!="lock_contention")continue;
+      const auto& branch=f(cause,"state_hypothesis");
+      const auto& detail=f(cause,"wait_detail").null()?f(branch,"wait_detail"):f(cause,"wait_detail");
+      const auto& witness=f(detail,"source_call");
+      if(integer(witness,"source_call_id",-2)==source_call&&integer(witness,"thread_id",-2)==tid&&
+          intervals(f(detail,"intervals"))==wanted)cause["native_decision_id"]=id;
+    }
+    covered=unite(std::move(covered));std::vector<Span> residual;
+    for(const auto& span:wanted) {
+      I left=span.first;for(const auto& cut:covered) {
+        if(cut.second<=left||cut.first>=span.second)continue;
+        if(left<cut.first)residual.emplace_back(left,std::min(cut.first,span.second));
+        left=std::max(left,cut.second);if(left>=span.second)break;
+      }
+      if(left<span.second)residual.emplace_back(left,span.second);
+    }
+    V remainder;
+    if(!residual.empty()) {
+      remainder=verdict;remainder["id"]=id+":uncovered";const I amount=duration(residual);
+      remainder["impact_duration_ns"]=amount;remainder["candidate_impact_ns"]=amount;
+      remainder["wait_detail"]["intervals"]=span_rows(residual);
+      remainder["wait_detail"]["impact_duration_ns"]=amount;remainder["wait_detail"]["impact_ns"]=amount;
+      remainder["status"]=amount>=scoped_impact_threshold(finding)?"supported":"insufficient";
+      remainder["impact_admission"]=amount>=scoped_impact_threshold(finding)?"frame_work_threshold":"below_threshold";
+    }
+    decisions.emplace_back(O{{"decision_id",id},{"target_indices",std::move(targets)},
+      {"covered_intervals",span_rows(covered)},{"residual_intervals",span_rows(residual)},
+      {"residual_verdict",std::move(remainder)},{"source_call",call}});
+  }
+  if(!decisions.empty())finding["lock_conclusion_projection"]=O{{"schema","native-lock-conclusion-projection/1"},{"decisions",std::move(decisions)}};
+}
 void project_blocking_evidence(Value& causes,Value& finding,const ControlView& control) {
   for(auto& cause:causes.items()) {
     operation_analysis::check_cancelled(control);

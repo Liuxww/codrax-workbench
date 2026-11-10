@@ -12,6 +12,7 @@
 #include <limits>
 #include <regex>
 #include <charconv>
+#include <stdexcept>
 
 extern "C" int perfsage_exclusive_projection(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,
@@ -300,6 +301,8 @@ static int measure_function_scope(
     std::vector<int64_t> bounds,running,offsets{0},child_bounds,child_running,identities;
     for (size_t i=0;i<count;++i) {
         const auto* row=input->calls+i*9;
+        // Scope assembly supplies marker closure here; scheduler Unknown is
+        // retained in coverage/call_states and never disqualifies known work.
         if (row[7]!=1 || !row[8]) continue;
         bounds.insert(bounds.end(),row,row+2);running.push_back(row[2]);
         identities.insert(identities.end(),{row[6],row[5]});
@@ -509,7 +512,8 @@ PERFSAGE_KERNEL int perfsage_blocker_priority(const int64_t* states,int64_t dura
     const bool dominant=states[1]>other;
     const bool lower=flags[0] && flags[1] && flags[2] &&
         (flags[3]==1?blocker>waiting:flags[3]==2?blocker<waiting:false);
-    output[0]=flags[2] && dominant && duration>0 && lower?1:dominant && !flags[4]?2:0;
+    const bool has_runnable=states[1]>0;
+    output[0]=flags[2] && has_runnable && duration>0 && lower?1:has_runnable && !flags[4]?2:0;
     output[1]=lower?1:0;output[2]=dominant?1:0;
     output[3]=!flags[0]?1:!flags[1]?2:!flags[2] || !flags[3]?3:4;return 0;
 }
@@ -639,4 +643,54 @@ int perfsage::running_supply_output_rule(const PerfsageRunningScope& scope,const
     if(!scope.blocker_scope&&scope.threshold_known&&result.integers[6]>0&&
         scope.observed_duration>=result.integers[6]&&result.integers[5]<result.integers[6])return 2;
     return result.integers[4]>=impact_minimum?1:0;
+}
+
+perfsage::RunningWitness perfsage::select_running_witness(const PerfsageRunningScope& scope,
+        const PerfsageRunningResult& running,int64_t impact_minimum,const int64_t* excluded) {
+    RunningWitness selected;
+    if(!running.integers)return selected;
+    const auto allowed=[&](int64_t code){return !excluded||!excluded[code];};
+    const auto choose=[&](int64_t code,int64_t impact) {
+        if(!allowed(code)) {
+            // Retain the rejected identity for the existing exclusion receipt.
+            if(selected.mechanism<0){selected.mechanism=code;selected.impact=impact;}
+            return;
+        }
+        if(!selected.supported||impact>selected.impact) {
+            selected.mechanism=code;selected.impact=impact;selected.supported=true;
+        }
+    };
+    const auto branch=running.integers[0];
+    if(branch==1)choose(1,running.integers[4]);
+    else if(branch==2)choose(8,0);
+    if((branch==1||branch==3)&&running.functions) {
+        const auto& functions=*running.functions;
+        if(functions.selection&&functions.order&&functions.groups&&functions.selection[0]>=0&&functions.selection[1]) {
+            const auto position=functions.selection[0];
+            if(scope.functions&&static_cast<size_t>(position)<scope.functions->name_count) {
+                const auto name=functions.order[position];
+                if(name>=0&&static_cast<size_t>(name)<scope.functions->name_count)choose(0,functions.groups[name*6+1]);
+            }
+        }
+    }
+    selected.supply_rule=allowed(1)?running_supply_output_rule(scope,running,impact_minimum):0;
+    if(selected.supply_rule)choose(1,running.integers[4]);
+    return selected;
+}
+
+perfsage::FrameSupplyMeasurement perfsage::sum_frame_supply(const std::vector<FrameSupplyMeasurement>& parts) {
+    FrameSupplyMeasurement total;
+    const auto add=[](int64_t& to,int64_t value) {
+        if(value<0||value>9007199254740991LL-to)throw std::invalid_argument("invalid frame supply measurement");
+        to+=value;
+    };
+    for(const auto& part:parts) {
+        if(part.covered>part.running||part.compute>part.covered||part.frequency>part.compute||
+                part.limit>part.frequency||part.ramp>part.frequency-part.limit||part.cluster>part.compute)
+            throw std::invalid_argument("frame supply source exceeds its measured parent");
+        add(total.running,part.running);add(total.covered,part.covered);
+        add(total.compute,part.compute);add(total.frequency,part.frequency);
+        add(total.limit,part.limit);add(total.ramp,part.ramp);add(total.cluster,part.cluster);
+    }
+    return total;
 }

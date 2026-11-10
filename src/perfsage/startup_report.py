@@ -111,11 +111,10 @@ def analysis_diagnostic_html(row):
                 for c in unresolved])+'</section>'
     reasons={'measured_impact_below_frame_threshold':'实测影响未达到当前准入阈值',
         'measured_impact_below_startup_threshold':'实测影响未达到启动分析的贡献门槛',
-        'scheduler_scope_coverage_incomplete':'调度状态覆盖不完整',
         'scheduler_facts_missing':'缺少调度状态事实',
         'source_or_scope_evidence_unavailable':'来源或分析范围证据不可用',
         'thread_identity_lifecycle_ambiguous':'线程归属存在歧义'}
-    gaps={'scheduler_state_coverage_incomplete':'调度状态覆盖不完整'}
+    gaps={}
     duration=lambda value:'未量化' if value is None else '%.3f ms'%(value/1e6)
     candidates=diagnostic.get('candidates') or []
     body='<p>根因尚未确认。以下为已测调查候选，不作为已确认根因，也不计入根因统计。</p>'

@@ -82,6 +82,16 @@ def test_window_requires_supported_margin(tmp_path,margin):
         native_unit.execute(bounded)
 
 
+@pytest.mark.parametrize('kind',['startup','fence-gap'])
+def test_frame_catalogue_window_request_cannot_enter_other_analysis_kinds(tmp_path,kind):
+    bounded=request(tmp_path,False)
+    bounded.pop('final_frame_results');bounded.pop('frame_cards_only')
+    bounded.pop('output_profile')
+    bounded.update(kind=kind,frame_fact_window_ms=500)
+    with pytest.raises(Exception,match='requires Trace mode and 200ms or 500ms'):
+        native_unit.execute(bounded)
+
+
 def test_experimental_window_rejects_other_asset_formats(tmp_path):
     bounded=request(tmp_path,False);bounded['frame_fact_window_ms']=500
     bounded['input_assets'][0]['format']='trace_streamer_db'

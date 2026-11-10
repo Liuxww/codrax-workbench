@@ -9,6 +9,8 @@ from perfsage.vnext.codrax_runner import (_bounded_codrax_text,_codrax_text_path
                                           validate_config,CodraxCancelled)
 from perfsage.vnext.engine import create_run,analyze_run
 
+TRACE_EVENT="worker-10 (10) [000] .... 0.010000000: print: C|10|value|1\n"
+
 
 def artifact(causes=None,status='available'):
     value={'artifact_schema_version':1,'status':status}
@@ -71,7 +73,7 @@ def test_one_endpoint_runs_two_calls_and_keeps_outputs_separate(tmp_path,monkeyp
     from perfsage.vnext import codrax_runner
     from perfsage.codrax_runtime import progress_path
     gate=Barrier(2);lock=Lock();active=0;peak=0;seen=[]
-    trace=tmp_path/'capture.ftrace';trace.write_text('synthetic')
+    trace=tmp_path/'capture.ftrace';trace.write_text(TRACE_EVENT)
     run=tmp_path/'run';run.mkdir()
     findings=[dict(eligibility_finding(),observation_id='frame-'+str(i)) for i in range(4)]
     def execute(endpoint,directory,request,timeout,cancel_check):
@@ -103,7 +105,7 @@ def test_one_endpoint_starts_two_real_cli_processes(tmp_path):
         '    time.sleep(.02)\n'
         'output.write_text(json.dumps({"artifact_schema_version":1,"status":"unavailable",'
         '"reason_code":"synthetic_parallel"}))\n',encoding='utf-8')
-    trace=tmp_path/'capture.ftrace';trace.write_text('synthetic')
+    trace=tmp_path/'capture.ftrace';trace.write_text(TRACE_EVENT)
     run=tmp_path/'run';run.mkdir()
     findings=[dict(eligibility_finding(),observation_id='process-'+str(i)) for i in range(2)]
     config={'enabled':True,'semantic_version':'synthetic','executables':[{
@@ -135,7 +137,7 @@ def test_codrax_requires_deep_extraction_but_can_inspect_incomplete_local_covera
     assert shallow['reason']=='deep_analysis_not_completed'
     incomplete=_delegation_eligibility(eligibility_finding(unknown_ns=1),config)
     assert incomplete['eligible'] is True
-    assert incomplete['local_coverage_gap']=='scheduler_coverage_incomplete'
+    assert 'local_coverage_gap' not in incomplete
 
 
 def test_cross_frame_anomaly_discovery_never_delegates_to_codrax():
@@ -250,7 +252,7 @@ def test_frame_unproven_codrax_conclusion_stays_candidate(tmp_path):
         '"causal_qualifier":"frame_unproven","summary":"CPU pressure",'
         '"description":"worker consumed CPU in the frame window","evidence":["window pressure"]}]}},'
         'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank','metric_id':'m1',
         'count':1,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},'selection':{'selected':True},
         'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -277,7 +279,7 @@ def test_unavailable_delegation_is_recorded_as_insufficient_decision(tmp_path):
         'if a.report_md:Path(a.report_md).write_text("# 回答\\npublic answer",encoding="utf-8")\n'
         'json.dump({"artifact_schema_version":1,"status":"unavailable","reason_code":"no_selection"},'
         'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank','metric_id':'m1',
         'count':1,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},'selection':{'selected':True},
         'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -293,7 +295,7 @@ def test_unavailable_delegation_is_recorded_as_insufficient_decision(tmp_path):
 
 
 def test_codrax_delegation_kills_active_child_when_run_is_cancelled(tmp_path):
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank','metric_id':'m1',
         'count':1,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},'selection':{'selected':True},
         'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -334,7 +336,7 @@ def test_codrax_text_probe_distinguishes_binary_sys(tmp_path):
 def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_path,legacy_cwd):
     from perfsage.vnext.codrax_runner import _execute
     trace_dir=tmp_path/'capture';trace_dir.mkdir()
-    trace=trace_dir/'frame.ftrace';trace.write_text('trace',encoding='utf-8')
+    trace=trace_dir/'frame.ftrace';trace.write_text(TRACE_EVENT,encoding='utf-8')
     script=tmp_path/'cwd_probe.py'
     script.write_text(
         'import json,os,sys\n'
@@ -347,11 +349,13 @@ def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_pa
     if legacy_cwd:endpoint['cwd']=str(tmp_path)
     for index in range(2):
         folder=trace_dir if index==0 else tmp_path/'other-capture'
-        folder.mkdir(exist_ok=True);current=folder/'frame.ftrace';current.write_text('trace')
+        folder.mkdir(exist_ok=True);current=folder/'frame.ftrace';current.write_text(TRACE_EVENT)
         request['trace']['path']=str(current);request['observation_id']='frame-'+str(index+1)
         result=_execute(endpoint,tmp_path/'perfsage-output'/'codrax',request,30)
         received=json.loads(result['result']['reason_code'])
-        assert Path(received['cwd'])==folder and Path(received['trace'])==current
+        assert Path(received['trace']).name=='frame-context.ftrace'
+        assert Path(received['cwd'])==Path(received['trace']).parent
+        assert Path(received['trace']).read_bytes()==current.read_bytes()
         assert 'TID=10' in received['prompt'] and '100..200' in received['prompt']
         assert (tmp_path/'perfsage-output'/'codrax'/request['observation_id']/'result.json').is_file()
 
@@ -387,7 +391,7 @@ def test_delegate_reads_on_disk_json_and_updates_finding(tmp_path,caplog):
         '"impact_caliber":"effective_attribution","causal_qualifier":"proven","summary":"binder wait",'
         '"description":"main waits for binder worker","evidence":["20 ms"]}]}},'
         'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank','metric_id':'m1',
         'count':3,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},
         'selection':{'selected':True},'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -407,7 +411,7 @@ def test_delegate_reads_on_disk_json_and_updates_finding(tmp_path,caplog):
 def test_delegate_never_accepts_a_stale_on_disk_result(tmp_path):
     script=tmp_path/'fake_codrax_no_output.py'
     script.write_text('import sys\nsys.exit(0)\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank','metric_id':'m1',
         'count':1,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},'selection':{'selected':True},
         'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -435,7 +439,7 @@ def test_delegate_uses_root_causes_file_and_ignores_stdout_json(tmp_path):
         '"causal_qualifier":"proven","summary":"binder wait",'
         '"description":"correct file result","evidence":["binder evidence"]}]}},'
         'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank',
         'metric_id':'m1','count':1,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},
         'selection':{'selected':True},'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -465,7 +469,7 @@ def test_delegate_preserves_every_codrax_root_cause_for_version_grouping(tmp_pat
         '"impact_caliber":"window_projection","causal_qualifier":"frame_unproven",'
         '"summary":"cpu supply","description":"worker is runnable","evidence":["runnable evidence"]}]}}'
         ',open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding={'observation_id':'o1','source_id':'s1','side':'target','metric_kind':'jank','metric_id':'m1',
         'count':1,'thread_id':10,'start_ns':1000,'end_ns':3000,'scope':{},'selection':{'selected':True},
         'analysis_depth':'deep','result':{'unknown_ns':0},
@@ -492,7 +496,7 @@ def test_codrax_unproven_result_preserves_local_frame_conclusion(tmp_path):
         '"causal_qualifier":"not_applicable","summary":"candidate",'
         '"description":"candidate only","evidence":["frequency observed"]}]}},'
         'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
-    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text(TRACE_EVENT,encoding='utf-8')
     finding=eligibility_finding()
     original=list(finding['hypotheses'])
     config=validate_config({'enabled':True,'semantic_version':'candidate-v1',

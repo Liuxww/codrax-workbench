@@ -99,12 +99,12 @@ def main(argv=None):
         'interval_ops.cpp','interval_sets.cpp','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','text_replacements.cpp','sequence_matching.cpp','decision_projection.cpp','diagnostic_counters.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fence_chain.cpp','trace_lexer.cpp','sys_decoder.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
     if not (args.reference_decisions or args.reference_kernels):
         unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_source_projection.cpp','unit_source_probe.cpp','unit_scopes.cpp',
-                    'unit_investigation.cpp','unit_frame_difference.cpp','unit_comparison_frame_work.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_harmony_startup_phases.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
+                    'unit_investigation.cpp','frame_work_analysis.cpp','unit_frame_difference.cpp','unit_comparison_frame_work.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_harmony_startup_phases.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
                     'unit_operations.cpp','unit_population.cpp','unit_reduction_inputs.cpp','unit_fragments.cpp',
                     'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
-                    'unit_lifecycle_facts.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
+                    'unit_lifecycle_facts.cpp','lock_owner_resolution.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
                     'unit_optimization_knowledge.cpp','unit_optimization_advisor.cpp',
                     'unit_optimization_evidence.cpp','unit_source_verification.cpp','unit_buffer_solution.cpp','unit_resource_solution.cpp',
                     'unit_list_solution.cpp','unit_io_solution.cpp','unit_image_solution.cpp','unit_oh_frame_diagnosis.cpp',

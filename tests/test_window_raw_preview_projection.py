@@ -8,6 +8,22 @@ from perfsage.vnext.window_report import _report_windows
 from perfsage.vnext.legacy_report_adapter import _project_frame_trace
 
 
+def test_saved_worker_state_reference_clips_highlight_without_matching_names():
+    raw=raw_context()
+    raw['tracks'].append(dict(kind='state',thread_id=20,thread_key='20',source_id='A',
+        events=[dict(id='worker-state',refkind='state_index',source_id='A',thread_id=20,
+            name='running',start_ns=100_000_000,end_ns=120_000_000,duration_ns=20_000_000,depth=0)]))
+    chart=preview_window(raw)
+    cause=dict(root_cause='IPC服务线程执行耗时',rank=2,trace_event_refs=[dict(
+        id='worker-state',source_id='A',thread_id=20,refkind='state_index',
+        start_ns=105_000_000,end_ns=111_000_000)])
+    marked=mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[cause])
+    assert marked['evidence_events']==[dict(id='worker-state',source_id='A',thread_id=20,
+        refkind='state_index',rank=2,label='IPC服务线程执行耗时',ranges=[dict(start_ms=5,end_ms=11)])]
+    foreign=dict(cause,trace_event_refs=[dict(cause['trace_event_refs'][0],source_id='B')])
+    assert not mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[foreign]).get('evidence_events')
+
+
 def raw_context(refkind='thread_function_index'):
     return dict(schema='native-frame-preview-facts/1',context_kind='requested_window_raw_facts',
         source_id='A',refkind=refkind,start_ns=100_000_000,end_ns=120_000_000,
@@ -26,6 +42,31 @@ def raw_context(refkind='thread_function_index'):
                 start_ns=102_000_000,end_ns=110_000_000,duration_ns=8_000_000,
                 depth=1,parent_event_id='function:10:9001' if refkind=='sqlite_row_id' else 'function:10:7',
                 closed=True,clipped=False,open_end=False)])],relations=[])
+
+
+@pytest.mark.parametrize('selected,expected',[(False,False),(True,True)])
+def test_native_relation_ownership_follows_final_ids_without_pruning_threads(selected,expected):
+    raw=raw_context();raw['tracks'].append(dict(raw['tracks'][0],thread_id=20,thread_key='20'))
+    raw['relations']=[dict(id='wake',kind='wakeup',source_id='A',source_thread='20',target_thread='10',
+        source_ns=110_000_000,target_ns=110_000_000,root_decision_ids=['sleep-a','sleep-b'])]
+    raw['preview_selection']=dict(schema='native-preview-selection/1',source_id='A',authoritative=True,
+        fixed_thread_ids=[10,20],causal_thread_ids=[],relation_ids=['wake'])
+    chart=preview_window(raw);before=deepcopy(chart)
+    cause=dict(root_cause='saved native conclusion',native_decision_id='sleep-b' if selected else 'work')
+    marked=mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[cause])
+    assert bool(marked['relations'])==expected
+    assert marked['tracks']==before['tracks'] and chart==before
+
+
+def test_native_relation_can_be_owned_by_explicit_same_source_final_reference():
+    raw=raw_context();raw['relations']=[dict(id='wake',kind='wakeup',source_id='A',source_thread='10',
+        target_thread='10',source_ns=110_000_000,target_ns=110_000_000,root_decision_ids=['child'])]
+    chart=preview_window(raw)
+    ref=dict(id='wake',kind='wakeup',source_id='A',source_thread='10',target_thread='10')
+    cause=dict(root_cause='lock',trace_relation_refs=[ref])
+    assert mark_raw_preview(chart,dict(source_id='A'),{},[cause])['relations']
+    cause['trace_relation_refs']=[dict(ref,source_id='B')]
+    assert not mark_raw_preview(chart,dict(source_id='A'),{},[cause])['relations']
 
 
 def row(raw=None):

@@ -66,7 +66,7 @@ int main() {
     }
     f["native_frame_work_facts"]["functions"].items()[0]["scheduler_coverage_complete"]=false;
     local=project(f).at("records").items()[0].at("local_work");
-    assert(local.at("rows").items()[0].items()[5].null());
+    assert(!local.at("rows").items()[0].items()[5].null());
     f=finding();Array many(20,f);auto bounded=project_render_ui_rt_evidence(many,"unit",{},{});
     assert(bounded.evidence.at("eligible").integer()==20);
     assert(bounded.evidence.at("omitted").integer()>0);

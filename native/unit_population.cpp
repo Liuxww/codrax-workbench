@@ -1,3 +1,4 @@
+#include "observed_scheduler.h"
 #include "unit_scope_identity.h"
 #include <cstddef>
 #include "unit_startup_observations.h"
@@ -266,55 +267,6 @@ std::string leaf_for(const ScopeEvidence* evidence) {
     }
     return normalize_function(selected);
 }
-std::vector<double> feature_vector(const CandidateRow& row) {
-    const auto total=std::accumulate(row.states.begin(),row.states.end(),std::int64_t(0),
-        [](std::int64_t sum,std::int64_t value){return sum+std::max<std::int64_t>(0,value);});
-    std::vector<double> output{static_cast<double>(std::max<std::int64_t>(1,row.duration))};
-    for(auto state:row.states)output.push_back(static_cast<double>(std::max<std::int64_t>(0,state))/
-        std::max<std::int64_t>(1,total));
-    return output;
-}
-double median_double(std::vector<double> values) {
-    if(values.empty())return 0.0;
-    const auto middle=values.begin()+static_cast<std::ptrdiff_t>(values.size()/2);
-    std::nth_element(values.begin(),middle,values.end());
-    if(values.size()%2)return *middle;
-    return (*std::max_element(values.begin(),middle)+*middle)/2.0;
-}
-std::vector<double> feature_scales(const std::vector<std::size_t>& rows,const std::vector<CandidateRow>& values) {
-    if(rows.empty())return {};
-    std::vector<std::vector<double>> vectors;vectors.reserve(rows.size());
-    for(auto row:rows)vectors.push_back(feature_vector(values[row]));
-    std::vector<double> scales(vectors.front().size(),1.0);
-    for(std::size_t column=0;column<scales.size();++column) {
-        std::vector<double> values_for_column;values_for_column.reserve(vectors.size());
-        for(const auto& vector:vectors)values_for_column.push_back(vector[column]);
-        const auto center=median_double(values_for_column);std::vector<double> deviations;
-        for(const auto value:values_for_column)deviations.push_back(std::abs(value-center));
-        const auto bounds=std::minmax_element(values_for_column.begin(),values_for_column.end());
-        scales[column]=std::max({2.0*median_double(std::move(deviations)),*bounds.second-*bounds.first,1e-9});
-    }
-    return scales;
-}
-double feature_distance(const CandidateRow& left,const CandidateRow& right,const std::vector<double>& scales) {
-    const auto a=feature_vector(left),b=feature_vector(right);
-    if(a.size()!=b.size()||a.size()!=scales.size())return std::numeric_limits<double>::infinity();
-    double total=0;
-    for(std::size_t i=0;i<a.size();++i)total+=std::min(1.0,std::abs(a[i]-b[i])/scales[i]);
-    return total/std::max<std::size_t>(1,a.size());
-}
-std::size_t typical_row(const std::vector<std::size_t>& rows,const std::vector<CandidateRow>& values) {
-    const auto scales=feature_scales(rows,values);
-    double best=std::numeric_limits<double>::infinity();std::size_t selected=rows.front();
-    for(std::size_t i=0;i<rows.size();++i) {
-        double score=0;
-        for(const auto candidate:rows)score+=feature_distance(values[rows[i]],values[candidate],scales);
-        if(score<best||(score==best&&values[rows[i]].id<values[selected].id)) {
-            best=score;selected=rows[i];
-        }
-    }
-    return selected;
-}
 V scope_identity_value(const ScopeDescriptor& scope);
 ScopeRequest query_request(const ScopeDescriptor& scope,const std::string& id,const std::string& profile) {
     ScopeRequest request;request.source_index=scope.source_index;request.tid=scope.tid;
@@ -353,9 +305,8 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
     check_cancelled(control);
     PopulationPlans output;
     const auto* iterative_config=get(validation_policy,"iterative_analysis");
-    const auto representative_limit=integer(iterative_config?get(*iterative_config,"max_representatives_per_group"):nullptr).value_or(3);
     const auto control_limit=integer(iterative_config?get(*iterative_config,"max_normal_control_frames_per_source"):nullptr).value_or(16);
-    if(representative_limit<1||control_limit<0)throw std::invalid_argument("invalid existing population/representative budget");
+    if(control_limit<0)throw std::invalid_argument("invalid normal control budget");
     std::vector<CandidateRow> rows;
     std::vector<std::size_t> selected_targets;
     for(std::size_t i=0;i<scopes.scopes.size();++i) {
@@ -417,8 +368,8 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         const bool explicit_target=std::any_of(group.rows.begin(),group.rows.end(),[&](auto index){return rows[index].explicit_metric;});
         std::vector<std::int64_t> deltas;for(auto index:group.rows)if(rows[index].delta)deltas.push_back(*rows[index].delta);
         const bool worsened=!deltas.empty()&&median(deltas)>0;
-        const bool eligible=explicit_target||repeated||severe||worsened;
-        A members,reasons;
+        const bool eligible=true; // Every selected jank is investigated; groups are statistics only.
+        A members,reasons{V("all_selected_jank")};
         for(auto index:group.rows) {
             members.emplace_back(rows[index].id);
             (eligible?investigate:deferred).insert(rows[index].id);
@@ -473,68 +424,15 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         {"coverage_ratio",static_cast<double>(investigate.size())/std::max<std::size_t>(1,selected_targets.size())},
         {"severity_limit_ns",severe_limit}});
 
-    std::map<std::string,std::vector<std::size_t>> eligible_groups;
-    for(auto index:selected_targets)if(investigate.count(rows[index].id))
-        eligible_groups[rows[index].scope_key+"|"+rows[index].branch+"|"+rows[index].leaf].push_back(index);
-    A representative_groups,representative_ids;std::set<std::string> seen_representatives;
+    // Retain the receipt fields for stored-result consumers, but select no
+    // representative subset. The IDs are the complete target investigation set.
+    A target_ids;for(auto index:selected_targets)target_ids.emplace_back(rows[index].id);
     std::map<std::string,std::size_t> row_by_id;for(std::size_t i=0;i<rows.size();++i)row_by_id[rows[i].id]=i;
-    for(auto& [key,members]:eligible_groups) {
-        auto typical=typical_row(members,rows);
-        const auto severe=*std::max_element(members.begin(),members.end(),[&](auto a,auto b) {
-            if(rows[a].duration!=rows[b].duration)return rows[a].duration<rows[b].duration;
-            if(rows[a].start!=rows[b].start)return rows[a].start>rows[b].start;
-            return rows[a].id>rows[b].id;
-        });
-        std::vector<std::size_t> paired;
-        for(auto index:members)if(rows[index].delta)paired.push_back(index);
-        std::optional<std::size_t> contrast;
-        if(!paired.empty())contrast=*std::max_element(paired.begin(),paired.end(),[&](auto a,auto b) {
-            if(*rows[a].delta!=*rows[b].delta)return *rows[a].delta<*rows[b].delta;
-            if(rows[a].duration!=rows[b].duration)return rows[a].duration<rows[b].duration;
-            return rows[a].id>rows[b].id;
-        });
-        A representatives;
-        auto add=[&](std::size_t row,const char* role,const char* reason) {
-            if(representatives.size()>=static_cast<std::size_t>(representative_limit)||!seen_representatives.insert(rows[row].id).second)return;
-            representatives.emplace_back(O{{"observation_id",rows[row].id},{"role",role},{"reason",reason}});
-            representative_ids.emplace_back(rows[row].id);
-        };
-        add(typical,"typical","minimum_robust_group_distance");
-        add(severe,"severe","maximum_frame_duration");
-        if(contrast)add(*contrast,"contrast","maximum_trusted_baseline_delta");
-        // Pick one nearest real normal/baseline reference within the same
-        // business scope and mechanism branch; absence is not a normal sample.
-        std::vector<std::size_t> references;
-        for(std::size_t i=0;i<rows.size();++i)
-            if(rows[i].scope_key==rows[typical].scope_key&&rows[i].branch==rows[typical].branch&&
-               rows[i].leaf==rows[typical].leaf&&(rows[i].side=="baseline"||!rows[i].selected))references.push_back(i);
-        if(!references.empty()&&representatives.size()<static_cast<std::size_t>(representative_limit)) {
-            auto reference_population=members;
-            reference_population.insert(reference_population.end(),references.begin(),references.end());
-            const auto scales=feature_scales(reference_population,rows);
-            auto closest=*std::min_element(references.begin(),references.end(),[&](auto a,auto b) {
-                const auto ad=feature_distance(rows[typical],rows[a],scales);
-                const auto bd=feature_distance(rows[typical],rows[b],scales);
-                return ad==bd?rows[a].id<rows[b].id:ad<bd;
-            });
-            add(closest,"counterexample","nearest_normal_or_baseline_reference");
-        }
-        std::string group_id="representative-group:"+key;
-        representative_groups.emplace_back(O{{"id",group_id},
-            {"scope",observation_scope(scopes.scopes[rows[typical].index].observation)?
-                *observation_scope(scopes.scopes[rows[typical].index].observation):V::object()},
-            {"clue",O{{"branch",rows[typical].branch},{"leaf_function",rows[typical].leaf.empty()?V():V(rows[typical].leaf)}}},
-            {"member_observation_ids",V::array()},{"representatives",V(std::move(representatives))},
-            {"population_frames",static_cast<std::int64_t>(members.size())}});
-        A group_members;for(auto index:members)group_members.emplace_back(rows[index].id);
-        representative_groups.back()["member_observation_ids"]=V(std::move(group_members));
-        representative_groups.back()["scope_key"]=rows[typical].scope_key;
-    }
     output.representatives=V(O{{"schema","representative-selection/1"},
-        {"groups",V(std::move(representative_groups))},
-        {"representative_observation_ids",V(std::move(representative_ids))},
+        {"status","disabled"},{"selection_basis","all_detected_jank/1"},
+        {"groups",V::array()},{"representative_observation_ids",V(target_ids)},
         {"selected_target_frames",static_cast<std::int64_t>(selected_targets.size())},
-        {"representative_frames",static_cast<std::int64_t>(seen_representatives.size())}});
+        {"representative_frames",0}});
 
     A deep_ids,reference_ids,deep_rows;
     std::set<std::string> requested_observations;
@@ -570,8 +468,12 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         }
         reference_ids.emplace_back(O{{"observation_id",id},{"baseline_observation_ids",V(references)}});
         auto request=query_request(scopes.scopes[row.index],id,"all");
-        request.identity["request_role"]="target_representative";
-        if(!has_deep_request(evidence,id)&&requested_observations.insert(id).second)
+        request.identity["request_role"]="target_jank";
+        // Original root facts were already measured with profile=all. Reuse
+        // those columns rather than querying every root a second time.
+        const bool measured=row.index<evidence.scopes.size()&&evidence.scopes[row.index]&&
+            str(evidence.scopes[row.index]->metadata,"profile")=="all";
+        if(!measured&&!has_deep_request(evidence,id)&&requested_observations.insert(id).second)
             output.evidence_requests.push_back(request);
         for(const auto& [base,baseline_id]:baseline_references) {
             if(has_deep_request(evidence,baseline_id)||!requested_observations.insert(baseline_id).second)continue;
@@ -754,7 +656,8 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
         {"investigation_population_ids",copy(get(output.discovery,"investigate_observation_ids"))},
         {"deep_observations",V(std::move(deep_rows))},
         {"representative_population",V(std::move(representative_population))},
-        {"max_representatives_per_group",representative_limit},
+        {"analysis_policy","all_detected_jank/1"},
+        {"target_observation_ids",V(target_ids)},
         {"max_normal_control_frames_per_source",control_limit},
         {"normal_control_ids",copy(get(output.representatives,"normal_control_observation_ids"))},
         {"normal_control_observations",V(std::move(control_rows))},
@@ -803,7 +706,7 @@ std::string exact_signature_display(const V& row) {
 }
 bool complete_receipt(const V& row) {
     const auto* coverage=get(row,"coverage");
-    return coverage&&truthy(get(*coverage,"complete"));
+    return coverage&&observed_scheduler_scope(*coverage);
 }
 V history_metric_definition(const V& observation) {
     const auto& payload=metric_payload(observation);
@@ -1015,7 +918,6 @@ struct SignatureAssessment {std::string status,reason;V impact;};
 std::string validation_gap(const V* finding) {
     if(!finding||str(*finding,"analysis_depth")!="deep")return "deep_analysis_not_completed";
     const auto* nested=get(*finding,"result");const auto& result=nested&&object(nested)?*nested:*finding;
-    if(int_at(result,"unknown_ns")!=0)return "scheduler_coverage_incomplete";
     const auto* continuation=get(result,"continuation");
     if(!continuation)continuation=get(*finding,"continuation");
     const auto* coverage=continuation?get(*continuation,"completed_coverage"):nullptr;
@@ -1783,7 +1685,7 @@ V build_window_calculations(const ScopePlan& scopes,const EvidenceSet& evidence,
                 {"observation_id",observation.empty()?V():V(observation)},
                 {"scope_identity",identity},{"thread_id",scope.tid},
                 {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
-                {"measurement_status",!measured?V("unavailable"):measured->unknown_ns?V("partial"):V("measured")},
+                {"measurement_status",!measured?V("unavailable"):V("measured")},
                 {"unknown_ns",measured?V(measured->unknown_ns):V()},{"frame_links",V(std::move(links))}});
             const auto found=findings_by_scope.find(identity.json());if(found==findings_by_scope.end())continue;
             for(const auto* finding:found->second) {
@@ -2877,12 +2779,11 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     PopulationOutput output;
     const auto* iterative=get(validation_policy,"iterative_analysis");
     const auto max_rounds=integer(iterative?get(*iterative,"max_rounds"):nullptr).value_or(3);
-    const auto residual_limit=integer(iterative?get(*iterative,"max_residual_representatives_per_branch"):nullptr).value_or(3);
     const auto* execution=get(validation_policy,"_native_execution");
     const auto round=integer(execution?get(*execution,"round"):nullptr).value_or(0);
     const auto last_round=truthy(execution?get(*execution,"last_round"):nullptr);
     const auto finalize_only=truthy(execution?get(*execution,"finalize_only"):nullptr);
-    if(max_rounds<1||residual_limit<1||round<0)throw std::invalid_argument("invalid iterative population limits");
+    if(max_rounds<1||round<0)throw std::invalid_argument("invalid iterative population limits");
 
     if(execution&&str(*execution,"kind")=="fence-gap") {
         // Window conclusions already come from the shared investigation of
@@ -2917,7 +2818,6 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         if(side.empty())side=first_string(metric_payload(observation),{"side","population_side"});
         if(side=="target"&&observation_selected(observation))target_ids.insert(id);
     }
-    const auto* representative_groups=array(get(comparisons.representative_plan,"groups"));
     const auto representative_ids=unique_strings(get(comparisons.representative_plan,"representative_observation_ids"));
 
     // Scope identity is the exact join key emitted by investigation. If it
@@ -3154,27 +3054,6 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     const auto population_values=unique_strings(get(comparisons.deep_investigation_plan,"investigation_population_ids"));
     const std::set<std::string> investigation_population_ids(population_values.begin(),population_values.end());
     std::set<std::string> requested_ids,round_applicable_ids,round_supported_profiles;
-    const auto queue_deep=[&](ScopeRequest request) {
-        const auto id=str(request.identity,"observation_id");
-        if(id.empty()||attempted.count(id)||!requested_ids.insert(id).second)return;
-        output.next_requests.push_back(std::move(request));
-    };
-    const auto queue_target=[&](std::size_t index) {
-        queue_deep(query_request(scopes.scopes[index],ids[index],"all"));
-        for(const auto& comparison:comparisons.items)if(comparison.target_scope==index) {
-            for(const auto baseline_index:comparison.baseline_scopes)if(baseline_index<scopes.scopes.size())
-                queue_deep(query_request(scopes.scopes[baseline_index],observation_id(scopes.scopes[baseline_index].observation),"all"));
-            const auto* match=get(comparison.comparison,"frame_match");
-            const auto baseline_id=match?str(*match,"baseline_observation_id"):std::string();
-            if(baseline_id.empty()||attempted.count(baseline_id))continue;
-            const ScopeRequest* reference=nullptr;
-            for(const auto& extra:evidence.additional)if(str(extra.request.identity,"observation_id")==baseline_id&&
-                    str(extra.request.identity,"purpose")=="baseline_frame_reference")reference=&extra.request;
-            if(!reference)for(const auto& request:comparisons.evidence_requests)
-                if(str(request.identity,"observation_id")==baseline_id&&str(request.identity,"purpose")=="baseline_frame_reference")reference=&request;
-            if(reference){auto request=*reference;request.profile="all";queue_deep(std::move(request));}
-        }
-    };
     std::set<std::string> history_requested_observations;
     std::set<std::string> materialized_history_observations;
     for(const auto& item:evidence.additional)if(str(item.request.identity,"purpose")=="history_review") {
@@ -3195,36 +3074,10 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             supported_origins.insert(entry.first);const auto profile=mechanism_profile(str(hypothesis,"mechanism"));
             if(!profile.empty())round_supported_profiles.insert(profile);
         }
-    for(const auto& id:investigation_population_ids) {
-        const auto index=index_by_id.find(id);if(index==index_by_id.end())continue;
-        const auto* measured=index->second<evidence.scopes.size()?evidence.scopes[index->second].get():nullptr;
-        if(!round_supported_profiles.count(branch_for(state_values(measured))))continue;
-        round_applicable_ids.insert(id);
-        if(!finalize_only&&!attempted.count(id))queue_target(index->second);
-    }
-    std::map<std::string,std::size_t> requested_branch_count;
-    std::set<std::string> residual_seed_ids;
-    if(!finalize_only&&representative_groups)for(const auto& group_value:*representative_groups) {
-        const auto* members=array(get(group_value,"member_observation_ids"));if(!members)continue;
-        const auto* clue=get(group_value,"clue");const auto branch=clue?str(*clue,"branch"):std::string("unknown");
-        const auto group_budget_key=str(group_value,"id")+"|"+branch;
-        bool has_supported_seed=false;
-        for(const auto& member:*members)if(supported_origins.count(string(&member)))has_supported_seed=true;
-        if(has_supported_seed)continue;
-        std::vector<std::size_t> residual;
-        for(const auto& member:*members) {
-            const auto id=string(&member);const auto found=index_by_id.find(id);
-            if(found!=index_by_id.end()&&target_ids.count(id)&&!attempted.count(id))residual.push_back(found->second);
-        }
-
-        std::size_t taken=0;
-        for(const auto index:residual) {
-            if(taken>=static_cast<std::size_t>(residual_limit))break;
-            if(requested_branch_count[group_budget_key]>=static_cast<std::size_t>(residual_limit))break;
-            const auto id=ids[index];queue_target(index);
-            residual_seed_ids.insert(id);++taken;++requested_branch_count[group_budget_key];
-        }
-    }
+    // Every root was admitted on the first pass. Population validation cannot
+    // choose a subset or promote only branches matching an earlier conclusion.
+    for(const auto& id:investigation_population_ids)round_applicable_ids.insert(id);
+    std::set<std::string> residual_seed_ids; // Legacy receipt field, always empty.
     // Complete a queued root promotion before issuing a separate history review
     // of the same observation; different purposes cannot share a resume handle.
     if(history_rows&&!last_round&&!finalize_only)for(const auto& previous:*history_rows) {
@@ -3389,7 +3242,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     validation["rounds"]=V(A{O{{"round",round+1},{"seed_observation_ids",V(requested_value)},
         {"hypotheses_total",static_cast<std::int64_t>(hypotheses.size())},
         {"explained_frames",explained_target},{"residual_frames",static_cast<std::int64_t>(target_ids.size()-explained.size())},
-        {"stop_reason",output.next_requests.empty()?V("no_unqueried_residual_representatives"):V()}}});
+        {"stop_reason",output.next_requests.empty()?V("all_jank_investigation_and_validation_finished"):V()}}});
 
     A comparison_rows;
     for(const auto& item:comparisons.items)if(item.target_scope<ids.size())
@@ -3585,7 +3438,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             {"side",view_side},{"metric_kind",observation_metric_kind(observation,descriptor.purpose)},
             {"scope",copy(observation_scope(observation))},{"selected",observation_selected(observation)},
             {"metric_definition_id",copy(get(metric_payload(observation),"metric_definition_id"))},
-            {"measurement_status",!measured?V("unavailable"):measured->unknown_ns?V("partial"):V("measured")}};
+            {"measurement_status",!measured?V("unavailable"):V("measured")}};
         if(measured)view["measurement"]=V(O{{"states_ns",V(O{{"running",measured->states_ns[0]},
             {"runnable",measured->states_ns[1]},{"sleep",measured->states_ns[2]},
             {"d",measured->states_ns[3]},{"io",measured->states_ns[4]}})},
@@ -3623,7 +3476,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         if(extra) {
             view["request_identity"]=extra->request.identity;
             view["measurement_status"]=!extra->evidence?V("unavailable"):
-                extra->evidence->unknown_ns?V("partial"):V("measured");
+                V("measured");
             const auto finding=requested_findings.find(canonical_request_identity(extra->request.identity).json());
             if(finding!=requested_findings.end()) {
                 view["hypotheses"]=copy(get(*finding->second,"hypotheses"));
@@ -3674,7 +3527,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         }
         view["request_identity"]=extra.request.identity;
         view["measurement_status"]=!extra.evidence?V("unavailable"):
-            extra.evidence->unknown_ns?V("partial"):V("measured");
+            V("measured");
         if(extra.evidence)view["measurement"]=V(O{{"states_ns",V(O{
             {"running",extra.evidence->states_ns[0]},{"runnable",extra.evidence->states_ns[1]},
             {"sleep",extra.evidence->states_ns[2]},{"d",extra.evidence->states_ns[3]},
@@ -3934,7 +3787,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             {"source_index",static_cast<std::int64_t>(item.request.source_index)},
             {"thread_id",item.request.tid},{"profile",item.request.profile},
             {"ranges",V(std::move(ranges))},
-            {"status",!item.evidence?V("unavailable"):item.evidence->unknown_ns?V("partial"):V("measured")},
+            {"status",!item.evidence?V("unavailable"):V("measured")},
             {"unknown_ns",item.evidence?V(item.evidence->unknown_ns):V()},
             {"coverage",item.evidence?copy(get(item.evidence->metadata,"coverage")):V()}});
     }
@@ -4344,7 +4197,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     std::set<std::string> conflicting_group_identities;
     std::map<std::string,std::set<std::string>> grouped_members;
     A query_request_ledger;
-    std::int64_t representative_budget=(std::numeric_limits<std::int64_t>::max)();
 
     if(progress)progress->enter("unit_reduction");
     for(std::size_t position=0;position<references->size();++position) {
@@ -4572,8 +4424,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
             if(const auto* rows=array(get(*plan,"representative_population")))for(const auto& row:*rows) {
                 const auto id=first_string(row,{"observation_id"});if(!id.empty())representative_population.emplace(id,row);
             }
-            representative_budget=std::min(representative_budget,
-                int_at(*plan,"max_representatives_per_group").value_or(representative_budget));
             normal_control_budget=std::min(normal_control_budget,
                 int_at(*plan,"max_normal_control_frames_per_source").value_or(normal_control_budget));
             history_query_budget=std::min(history_query_budget,
@@ -4737,7 +4587,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     A merged_candidates;std::set<std::string> investigated,deferred;
     for(auto& [key,aggregate]:candidates) {
         const auto count=aggregate.members.size();std::vector<std::int64_t> durations,deltas;
-        A member_ids,member_rows,reasons;
+        A member_ids,member_rows,reasons{V("all_selected_jank")};
         std::int64_t maximum=0;
         for(const auto& [id,member]:aggregate.members) {
             member_ids.emplace_back(id);member_rows.push_back(member);
@@ -4749,7 +4599,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         const bool repeated=count>=2;const bool severe=duration_complete&&maximum>severe_limit;
         const bool explicit_target=aggregate.reasons.count("explicit_target_jank")!=0;
         const auto delta=median(deltas);const bool worsened=paired_delta_complete&&delta>0;
-        const bool eligible=explicit_target||repeated||severe||worsened;
+        const bool eligible=true; // Every selected jank is investigated; groups are statistics only.
         if(explicit_target)reasons.emplace_back("explicit_target_jank");
         if(repeated)reasons.emplace_back("repeated_population_clue");
         if(severe)reasons.emplace_back("robust_severity_outlier");
@@ -4817,11 +4667,11 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         row["id"]=group_id;global_representative_groups.push_back(std::move(row));
     }
     V representative_plan=V(O{{"schema","representative-selection/1"},
-        {"status","combined_unit_shards"},{"selection_basis","preserved_per_unit_selection"},
+        {"status","disabled"},{"selection_basis","all_detected_jank/1"},
         {"groups",V(std::move(global_representative_groups))},
         {"representative_observation_ids",V(std::move(global_representative_ids))},
         {"selected_target_frames",static_cast<std::int64_t>(all_targets.size())},
-        {"representative_frames",static_cast<std::int64_t>(representative_ids.size())}});
+        {"representative_frames",0}});
     A global_deep_targets,global_deep_facts,global_population_ids,global_deferred,global_control_ids_rows;
     A global_deep_observations,global_reference_rows,global_population_rows,global_validation_ids;
     std::set<std::string> all_deep_facts=deep_fact_ids;
@@ -4869,7 +4719,6 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     }
     const V global_control_ids(global_control_ids_rows);
     const V global_paired_baseline_ids(global_reference_rows);
-    const auto global_representative_budget=representative_budget==(std::numeric_limits<std::int64_t>::max)()?3:representative_budget;
     if(actual_materialization_recorded) {
         global_deferred.clear();
         for(const auto& id:investigation_population_ids)if(!materialized_fact_ids.count(id))global_deferred.emplace_back(id);
@@ -4890,6 +4739,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"materialized_fact_ids",V(std::move(global_materialized_facts))},
         {"supported_representative_ids",V(std::move(global_supported_representatives))},
         {"validation_target_ids",V(std::move(global_actual_validation_targets))},{"rounds",V(std::move(global_actual_rounds))},
+        {"target_observation_ids",V(global_deep_targets)},
         {"representative_target_ids",V(std::move(global_deep_targets))},
         {"representative_fact_ids",V(std::move(global_deep_facts))},
         {"baseline_reference_ids",V(std::move(global_reference_rows))},
@@ -4899,7 +4749,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"deferred_target_ids",V(std::move(global_deferred))},
         {"representative_population",V(std::move(global_population_rows))},
         {"materialized_validation_observation_ids",V(std::move(global_validation_ids))},
-        {"max_representatives_per_group",global_representative_budget},
+        {"analysis_policy","all_detected_jank/1"},
+
         {"max_normal_control_frames_per_source",normal_control_budget},
         {"initial_query_count",static_cast<std::int64_t>(all_deep_facts.size()+normal_control_ids.size())},
         {"base_measurement_plan",O{{"schema","population-base-measurement/1"},

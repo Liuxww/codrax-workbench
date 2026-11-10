@@ -7,7 +7,7 @@ namespace perfsage::unit {
 class LifecycleFactsSource {
 public:
     LifecycleFactsSource(const facts::Store&,const Value& explanation_policy,const ControlView&,
-        I scheduler_priority_direction=-1);
+        I scheduler_priority_direction=-1,I minimum_lock_wait_ns=0);
     ~LifecycleFactsSource();
     LifecycleFactsSource(const LifecycleFactsSource&)=delete;
     LifecycleFactsSource& operator=(const LifecycleFactsSource&)=delete;

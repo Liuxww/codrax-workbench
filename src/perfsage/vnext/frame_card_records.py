@@ -41,6 +41,9 @@ def visible_card(page):
     for name in ('target','baseline'):
         if isinstance(page.get(name),dict):
             page[name]=dict(page[name])
+            frame=page[name].get('frame_analysis')
+            if frame is not None and (not isinstance(frame,dict) or frame.get('schema')!='frame-work-analysis/1' or frame.get('decision_scope')!='frame'):
+                raise ValueError('saved frame analysis has an unsupported native schema')
             page[name]['analysis_results']=[cause(row) for row in page[name].get('analysis_results',[])]
     if 'difference_results' in page:
         page['difference_results']=[cause(row) for row in page['difference_results']]
@@ -105,7 +108,7 @@ def prepare(outcome,manifest):
                 stored=cached['frame_card']
                 baseline={key:deepcopy(value if key in ('frame_status','match_reason') else stored['target'].get(key,value))
                     for key,value in (page.get('baseline') or {}).items()}
-                for key in ('scheduler_threads','scheduler_accounting'):
+                for key in ('scheduler_threads','scheduler_accounting','frame_analysis'):
                     if key in stored['target']:baseline[key]=deepcopy(stored['target'][key])
                 if page.get('conclusion_mode')=='difference':
                     baseline.pop('analysis_results',None)

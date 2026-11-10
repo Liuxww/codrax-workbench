@@ -113,6 +113,7 @@ struct ScopeDescriptor {
     Value observation=Value::object(); // Preserve original observed-window bounds/ID.
     std::vector<FrameLink> frame_links;
     std::string purpose; // Existing observation/control/startup purpose.
+    std::vector<I> dependency_ancestry; // Native-only lock seed; shared Sleep cycle checks.
     // One immutable finalized decision per Fence window, borrowed by its scopes
     // and clones. The compact reference is cached once; never accepted as a
     // native owner from external JSON. Canonical window results keep full facts.
@@ -126,10 +127,11 @@ struct FrameDirectoryRow {
     I detection_state=-1; // -1 unmeasured/unknown, 0 normal, 1 observed anomaly.
     std::uint8_t frame_platform=0; // Actual directory row: 0 unknown, 1 AOSP, 2 Harmony.
 };
-enum class AospFrameWindowBasis : std::uint8_t {jank_counter,on_vsync,previous_do_frame_end};
+enum class AospFrameWindowBasis : std::uint8_t {jank_counter,on_vsync,previous_do_frame_end,jank_and_actual_frame};
 struct AospFrameWindow {
     I start_ns=-1,jank_frames=-1;
     AospFrameWindowBasis basis=AospFrameWindowBasis::previous_do_frame_end;
+    I end_ns=-1; // Analysis/display end; raw directory doFrame identity stays unchanged.
 };
 struct FrameDirectory {
     std::vector<FrameDirectoryRow> rows; // All required frames, not just problem operations.
@@ -189,7 +191,9 @@ struct ScopeEvidence {
     std::shared_ptr<const void> lifetime;
     std::array<I,5> states_ns{}; // Running, Runnable, Sleep, D, IO.
     I unknown_ns=0;
-    ColumnView<I> calls; // Existing source-query call layout, nine columns.
+    // Nine source-query columns; column 8 is marker closure for computation.
+    // Raw scheduler coverage remains separately available in call_states.
+    ColumnView<I> calls;
     ColumnView<I> call_states; // Six measured state/coverage columns per call.
     ColumnView<I> source_calls; // query index, original source-call identity.
     ColumnView<I> running; // query index, start, end.
