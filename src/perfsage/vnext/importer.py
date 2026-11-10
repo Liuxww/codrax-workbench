@@ -40,10 +40,12 @@ def partition_parse_sources(sources,trace_conversion=None):
     return accepted,excluded
 
 
-def digest(path):
+def digest(path,*,check=None):
     h=hashlib.sha256()
     with Path(path).open('rb') as stream:
-        for chunk in iter(lambda:stream.read(1024*1024),b''):h.update(chunk)
+        for chunk in iter(lambda:stream.read(1024*1024),b''):
+            if check is not None:check()
+            h.update(chunk)
     return h.hexdigest()
 
 

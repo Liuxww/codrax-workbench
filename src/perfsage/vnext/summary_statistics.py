@@ -152,12 +152,7 @@ class SavedStatistics:
         refs=self.group_refs(refs);value=display_statistics(self.statistics(refs));names={}
         all_refs=self.groups[self.roots[refs[0]]['group_ref']]
         comparison=self.statistics(all_refs)
-        value['baseline_comparison']=dict(target_frames=comparison['baseline_frames'],
-            target_ns=comparison['baseline_known_ns'],unquantified_roots=comparison['baseline_unquantified_roots'],
-            frame_delta=comparison['frame_delta'])
-        coverage=self.baseline_coverage()
-        if not coverage['complete']:
-            value['baseline_comparison'].update(root_facts_complete=False,frame_delta=None)
+        value['baseline_comparison']=self._baseline_display(comparison)
         for ref in refs:
             root=self.roots[ref];names.setdefault((root['name'],root['function']),[]).append(ref)
         value['roots']=[]
@@ -166,6 +161,27 @@ class SavedStatistics:
             value['roots'].append(dict(name=name,function=function,target_frames=part['target_frames'],
                 target_ns=part['target_ns'],unquantified_roots=part['unquantified_roots']))
         return value
+
+    def _baseline_display(self,comparison):
+        value=dict(target_frames=comparison['baseline_frames'],
+            target_ns=comparison['baseline_known_ns'],unquantified_roots=comparison['baseline_unquantified_roots'],
+            frame_delta=comparison['frame_delta'])
+        coverage=self.baseline_coverage()
+        if not coverage['complete']:
+            value.update(root_facts_complete=False,frame_delta=None)
+        return value
+
+    def display_groups(self,refs):
+        """Version themes retain each native group's own impact, never a theme sum."""
+        groups=dict.fromkeys(self.roots[ref]['group_ref'] for ref in refs)
+        result=[]
+        for group in groups:
+            members=list(self.groups[group]);comparison=self.statistics(members)
+            value=display_statistics(comparison)
+            value['baseline_comparison']=self._baseline_display(comparison)
+            result.append(dict(title='；'.join(dict.fromkeys(self.roots[ref]['name'] for ref in members)),
+                statistics=value))
+        return result
 
     def matching(self):
         self.check()

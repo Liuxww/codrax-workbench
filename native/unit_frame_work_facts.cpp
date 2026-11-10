@@ -1,7 +1,9 @@
 #include "unit_frame_work_facts.h"
+#include "unit_frame_experience.h"
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 
@@ -19,6 +21,35 @@ const Value& get(const Value& value,const char* key) {
 }
 void poll(const ControlView& control) {
     if(control.cancelled&&*control.cancelled)throw std::runtime_error("native analysis cancelled");
+}
+Value summary_context(const facts::Store& store,const ScopeDescriptor& scope,const ControlView& control) {
+    // Query the existing sorted function column. No extra source scan/index,
+    // no inferred input coverage or business/root decisions.
+    const I margin=500000000;
+    const I a=std::max<I>(0,scope.start_ns-margin);
+    const I b=scope.end_ns>std::numeric_limits<I>::max()-margin?
+        std::numeric_limits<I>::max():scope.end_ns+margin;
+    const auto& calls=store.function_rows(scope.tid);
+    auto cursor=std::lower_bound(calls.begin(),calls.end(),a,
+        [](const facts::Function& call,I stamp){return call.start<stamp;});
+    Array events;I examined=0,observed=0;
+    for(;cursor!=calls.end()&&cursor->start<b&&examined<4096;++cursor,++examined) {
+        if((examined&255)==0)poll(control);
+        if(!cursor->closed||cursor->asynchronous)continue;
+        const auto kind=summary_event_kind(cursor->name);
+        if(kind.empty())continue;
+        ++observed;
+        if(events.size()<64)events.push_back(Object{{"kind",kind},{"name",cursor->name},
+            {"thread_id",scope.tid},{"start_ns",cursor->start},{"end_ns",cursor->end},
+            {"source_line",cursor->line},
+            {"relation",cursor->end<=scope.start_ns?"before":cursor->start>=scope.end_ns?"after":"overlap"}});
+    }
+    const bool scanned=cursor==calls.end()||cursor->start>=b;
+    return Object{{"schema","saved-summary-context/1"},{"thread_id",scope.tid},
+        {"start_ns",a},{"end_ns",b},{"events",std::move(events)},
+        {"observed_events",observed},{"scan_complete",scanned},
+        {"events_truncated",observed>64},{"input_coverage","unknown"},
+        {"scope","same_source_thread_marker_starts_half_open"}};
 }
 std::vector<std::pair<I,I>> ranges(const ScopeDescriptor& scope,const ScopeEvidence& evidence) {
     std::vector<std::pair<I,I>> result;
@@ -66,6 +97,13 @@ void frequencies(Value& context,const facts::Store& store,
             "cpu_frequency_intervals":"cpu_frequency_limit_intervals"]=std::move(output);
     }
 }
+}
+
+Value frame_summary_context(const facts::Store& store,const ScopeDescriptor& scope,const ControlView& control) {
+    poll(control);
+    if(scope.tid<=0||scope.start_ns<0||scope.end_ns<=scope.start_ns)
+        throw std::invalid_argument("invalid summary context source/thread/range");
+    return summary_context(store,scope,control);
 }
 
 Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,

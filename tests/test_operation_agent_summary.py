@@ -9,6 +9,7 @@ import pytest
 from perfsage import native_unit
 from perfsage.vnext import version_summary
 from perfsage.vnext import operation_agent_summary as ops
+from perfsage.vnext import summary_agent
 from perfsage.vnext.operation_count_projection import operation_comparison
 from test_version_agent_summary import sample
 
@@ -47,7 +48,7 @@ def transport(monkeypatch,*,failure=None,barrier=None):
         with guard:
             calls.append((kind,operation,endpoint['endpoints'][0]['id']));state['active']+=1;state['peak']=max(state['peak'],state['active'])
         try:
-            if barrier:barrier.wait(5)
+            if barrier and operation:barrier.wait(5)
             time.sleep(.01)
             if failure and operation==failure:raise RuntimeError('/srv/private/failed.log')
             if operation:
@@ -60,10 +61,12 @@ def transport(monkeypatch,*,failure=None,barrier=None):
             from perfsage.vnext.importer import digest
             issues=[dict(priority=priority,title=operation+'-'+priority,detail='saved issue',recommendation='saved guidance',
                 evidence_refs=['target-0']) for priority in ('P2','P1')] if operation else []
-            return dict(html_path=str(html),markdown_path=str(markdown),html_sha256=digest(html),markdown_sha256=digest(markdown),endpoint_id='fixture',answer=dict(issues=issues))
+            return dict(html_path=str(html),markdown_path=str(markdown),html_sha256=digest(html),markdown_sha256=digest(markdown),
+                endpoint_id='fixture',transport=summary_agent.SCHEMA,answer=dict(summary='综合归纳',issues=issues))
         finally:
             with guard:state['active']-=1
     monkeypatch.setattr(ops,'invoke_summary',invoke);monkeypatch.setattr(version_summary,'invoke_summary',invoke)
+    monkeypatch.setattr(summary_agent,'invoke_summary',invoke)
     return calls,state
 
 
@@ -74,7 +77,7 @@ def test_each_summary_is_an_independent_call_with_replay(tmp_path,monkeypatch,de
     context,result=setup(tmp_path,deltas);original=copy.deepcopy(result['overview'])
     calls,state=transport(monkeypatch)
     output=ops.add_summaries(context,result)
-    assert len(calls)==expected
+    assert len(calls)==expected+1
     assert not any(call[0]=='version_jank_summary' for call in calls)
     assert len([call for call in calls if call[0]=='operation_degradation_comparison'])==expected
     rows=output['overview']['operation_comparison']['rows']
@@ -82,13 +85,13 @@ def test_each_summary_is_an_independent_call_with_replay(tmp_path,monkeypatch,de
     assert all('agent_analysis' not in r for r in rows if r['frame_count_delta']<=0)
     assert result['overview']==original
     summary=output['overview']['agent_version_summary']
-    assert summary['transport']=='operation_results' and summary['operation_count']==expected
-    if expected:
-        assert summary['html'].index('Op0-P1')<summary['html'].index('Op0-P2')
+    assert summary['transport']==summary_agent.SCHEMA
+    assert summary['operation_count']==len(result['overview']['operation_comparison']['rows'])
+    assert 'Overall' in summary['html']
     replay=ops.add_summaries(context,output)['overview']
     assert replay['operation_comparison']==output['overview']['operation_comparison']
     assert replay['agent_version_summary']['html']==summary['html']
-    assert len(calls)==expected
+    assert len(calls)==expected+1
 
 
 @pytest.mark.parametrize('configured_timeout',[1200,1800])
@@ -99,8 +102,9 @@ def test_only_operation_calls_receive_thirty_minute_timeout(tmp_path,monkeypatch
         timeouts.append(timeout)
         return invoke(endpoint,directory,packet,timeout,*args,**kwargs)
     monkeypatch.setattr(ops,'invoke_summary',capture);monkeypatch.setattr(version_summary,'invoke_summary',capture)
+    monkeypatch.setattr(summary_agent,'invoke_summary',capture)
     ops.add_summaries(context,result)
-    assert len(calls)==2 and timeouts==[1800]*2
+    assert len(calls)==3 and timeouts==[1800]*3
 
 
 def test_partial_observed_deltas_still_trigger_scoped_operation_analysis(tmp_path,monkeypatch):
@@ -109,15 +113,15 @@ def test_partial_observed_deltas_still_trigger_scoped_operation_analysis(tmp_pat
     result['overview']['operation_comparison']['count_comparison_available']=False
     calls,_=transport(monkeypatch)
     output=ops.add_summaries(context,result)
-    assert len(calls)==2  # Both positive observed deltas; version is composed locally.
+    assert len(calls)==3  # Two operation investigations plus one version synthesis.
     comparison=output['overview']['operation_comparison']
     assert comparison['count_comparison_available'] is False
     assert [row['agent_analysis']['status'] for row in comparison['rows'][:2]]==['succeeded']*2
     inputs=list((context.run/'operation-summaries').rglob('input.jsonl'))
-    assert len(inputs)==2
+    assert len(inputs)==3
     for path in inputs:
         with path.open(encoding='utf-8') as stream:header=json.loads(next(stream))
-        assert header['operation']['comparison_scope']=='observed_records_only'
+        if 'operation' in header:assert header['operation']['comparison_scope']=='observed_records_only'
 
 
 def test_operation_top_five_order_matches_table_baseline_tie_break():
@@ -156,17 +160,17 @@ def test_single_version_summarizes_top_counts_and_composes_version(tmp_path,monk
     result['overview']['operation_comparison']=operation_comparison(result['findings'].rows,target,0,complete=not partial)
     calls,_=transport(monkeypatch)
     output=ops.add_summaries(context,result)
-    assert len(calls)==5
+    assert len(calls)==6
     summary=output['overview']['agent_version_summary']
-    assert summary['operation_count']==5 and 'Op1-P1' in summary['html']
+    assert summary['operation_count']==7 and 'Overall' in summary['html']
     assert '增量' not in summary['html'] and '基线影响' not in summary['html']
-    assert '按丢帧数量降序' in summary['html']
     for path in (context.run/'operation-summaries').rglob('input.jsonl'):
         header=json.loads(path.read_text('utf-8').splitlines()[0])
+        if 'operation' not in header:continue
         assert header['operation']['has_baseline'] is False
         assert 'baseline_count' not in header['operation'] and 'frame_count_delta' not in header['operation']
     ops.add_summaries(context,output)
-    assert len(calls)==5
+    assert len(calls)==6
 
 
 @pytest.mark.parametrize('baseline_status',['normal','jank'])
@@ -195,10 +199,59 @@ def test_single_deployment_api_runs_at_most_two_calls_concurrently(tmp_path,monk
     context,result=setup(tmp_path,[6,5,4,3],3)
     calls,state=transport(monkeypatch,barrier=Barrier(2))
     ops.add_summaries(context,result)
-    assert len(calls)==4 and state['peak']==2
+    assert len(calls)==5 and state['peak']==2
     assignment={operation:endpoint for kind,operation,endpoint in calls}
-    assert None not in assignment
+    assert assignment[None]=='fixture'
     assert [assignment['Op'+str(i)] for i in range(4)]==['fixture']*4
+
+
+@pytest.mark.parametrize('failure',['prepare','version_checkpoint','version_cache'])
+def test_optional_summary_failure_still_publishes_base_report(tmp_path,monkeypatch,failure):
+    from perfsage.vnext import run_publication
+    from perfsage.vnext.frame_card_records import SCHEMA
+    context,result=setup(tmp_path,[3]);transport(monkeypatch)
+    original=copy.deepcopy(result['overview'])
+    def fail(*a,**k):raise OSError('injected optional summary failure')
+    if failure=='prepare':monkeypatch.setattr(ops,'_prepare',fail)
+    elif failure=='version_checkpoint':monkeypatch.setattr(version_summary,'atomic_json',fail)
+    else:
+        ops.add_summaries(context,result)
+        marker=next((context.run/'operation-summaries').glob('version-investigation-*/completed.json'))
+        marker.write_text('{corrupt','utf-8')
+    result['frame_card_schema']=SCHEMA
+    state=dict(closed=False)
+    monkeypatch.setattr(result['findings'],'close',lambda:state.update(closed=True),raising=False)
+    def persist(context,validated,**kwargs):
+        output=validated.result
+        assert output['overview']['agent_version_summary']['status']=='failed'
+        assert output['findings'] is result['findings']
+        assert output['overview']['version_comparison']==original['version_comparison']
+        if failure!='prepare':
+            assert output['overview']['operation_comparison']['rows'][0]['agent_analysis']['status']=='succeeded'
+        from perfsage.reporting import ReportRenderer
+        from perfsage.vnext.legacy_report_adapter import _assemble_report
+        from perfsage.vnext.report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
+        data=_assemble_report(result={},profile=dict(pages=['overview'],has_baseline=True),comparison_summary={},
+            totals=ReportTotals(1,1,1,0),frames=[],group_cases=GroupCases([],{}),roots=FrameCauseSummary([],[]),accounting=ReportAccounting([]))
+        data['overview']['agent_version_summary']=output['overview']['agent_version_summary']
+        html=ReportRenderer().render(data)
+        assert '总结未生成' in html and 'injected optional' not in html
+        (tmp_path/'base-report.html').write_text(html,'utf-8')
+        return output
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    run_publication.publish_trace(context,result,[])
+    assert state['closed'] and (tmp_path/'base-report.html').is_file()
+    assert result['overview']==original
+
+
+def test_cancellation_during_summary_error_stops_publication(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[3]);state=dict(cancelled=False)
+    def fail(*a,**k):
+        state['cancelled']=True
+        raise OSError('failure during cancellation')
+    monkeypatch.setattr(ops,'_prepare',fail)
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        ops.add_summaries(context,result,cancelled=lambda:state['cancelled'])
 
 
 def test_failed_operation_does_not_affect_other_results_or_retry(tmp_path,monkeypatch):
@@ -209,8 +262,8 @@ def test_failed_operation_does_not_affect_other_results_or_retry(tmp_path,monkey
     analyses=[r['agent_analysis'] for r in output['overview']['operation_comparison']['rows']]
     assert [a['status'] for a in analyses]==['succeeded','failed','succeeded']
     assert analyses[1]==dict(status='failed',rank=2)
-    assert '操作总结未生成' in output['overview']['agent_version_summary']['html']
-    ops.add_summaries(context,output);assert len(calls)==3
+    assert output['overview']['agent_version_summary']['input_coverage']=='all_saved_frame_records'
+    ops.add_summaries(context,output);assert len(calls)==4
 
 
 def test_cancelled_independent_operation_stops_publication(tmp_path,monkeypatch):
@@ -224,19 +277,19 @@ def test_cancelled_independent_operation_stops_publication(tmp_path,monkeypatch)
 def test_tampered_saved_operation_is_rejected_without_extra_call(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3]);calls,_=transport(monkeypatch)
     output=ops.add_summaries(context,result)
-    marker=next((context.run/'operation-summaries').rglob('completed.json'))
+    marker=next(path for path in (context.run/'operation-summaries').rglob('completed.json') if 'analysis' in json.loads(path.read_text('utf-8')))
     saved=json.loads(marker.read_text('utf-8'));report=saved['report']
     from pathlib import Path
     Path(report['html_path']).write_text('changed','utf-8')
     replay=ops.add_summaries(context,output)
     assert replay['overview']['operation_comparison']['rows'][0]['agent_analysis']['status']=='failed'
-    assert len(calls)==1
+    assert len([call for call in calls if call[1] is not None])==1
 
 
 def test_old_completed_operation_response_is_reused_without_model_call(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3]);calls,_=transport(monkeypatch)
     ops.add_summaries(context,result)
-    marker=next((context.run/'operation-summaries').rglob('completed.json'))
+    marker=next(path for path in (context.run/'operation-summaries').rglob('completed.json') if 'analysis' in json.loads(path.read_text('utf-8')))
     saved=json.loads(marker.read_text('utf-8'));issues=saved['analysis'].pop('issues')
     report_path=Path(saved['report']['html_path'])
     legacy='<style>body{margin:24px}</style><p>已有结论</p><table><thead><tr><th>问题</th></tr></thead></table>'
@@ -246,8 +299,7 @@ def test_old_completed_operation_response_is_reused_without_model_call(tmp_path,
     marker.write_text(json.dumps(saved),'utf-8')
     (marker.parent/'response.json').write_text(json.dumps(dict(answer=dict(issues=issues))),'utf-8')
     replay=ops.add_summaries(context,result)
-    html=replay['overview']['agent_version_summary']['html']
-    assert 'Op0-P1' in html and 'Op0-P2' in html and len(calls)==1
+    assert len([call for call in calls if call[1] is not None])==1
     analysis=replay['overview']['operation_comparison']['rows'][0]['agent_analysis']
     assert analysis['html'].replace(ops.ISSUE_IMPACT_TABLE_STYLE,'',1)==legacy
     assert analysis['html'].count(ops.ISSUE_IMPACT_TABLE_STYLE)==1
@@ -259,12 +311,11 @@ def test_missing_model_config_still_composes_visible_operation_failures(tmp_path
     calls,_=transport(monkeypatch)
     output=ops.add_summaries(context,result)
     summary=output['overview']['agent_version_summary']
-    assert summary['transport']=='operation_results' and summary['operation_count']==2
-    assert summary['html'].count('操作总结未生成')==2 and calls==[]
+    assert summary['status']=='failed' and summary['error']=='summary_model_unavailable' and calls==[]
 
 
 @pytest.mark.parametrize('has_baseline',[True,False])
-def test_native_positive_operation_uses_one_model_call_and_local_version_composition(tmp_path,monkeypatch,has_baseline):
+def test_native_positive_operation_and_version_use_investigation_transport(tmp_path,monkeypatch,has_baseline):
     from perfsage.vnext import tasks,summary_llm
     from perfsage.vnext.result_store import read_result
     from test_high_frame_agent import frames
@@ -273,17 +324,18 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     baseline=tmp_path/'baseline.ftrace';baseline.write_text(frames(1),'utf-8')
     config=explicit_configuration();config.update(analysis_intensity='low',report_summary_scope='version')
     calls=[]
-    async def request(endpoint,messages,*args):
-        payload=json.loads(messages[1]['content']);calls.append(payload)
-        assert 'operation' in payload['header']
-        if not has_baseline:
-            assert payload['header']['operation']['has_baseline'] is False
-            assert '当前为单版本' in messages[0]['content']
-        ref=next(row['observation_id'] for row in payload['records'] if row.get('side')=='target')
-        root=next(row['conclusions'][0]['root_cause_ref'] for row in payload['records'] if row.get('side')=='target' and row.get('conclusions'))
-        return dict(summary='已有操作问题',highlights=['重点问题'],issues=[dict(priority=p,title='已有问题'+p,
-            detail='已有证据',recommendation='已有建议',evidence_refs=[ref],root_cause_refs=[root]) for p in ('P2','P1')],other_issues='',limitations=''),{}
-    monkeypatch.setattr(summary_llm,'_request',request)
+    async def investigate(settings,evidence,packet,*args):
+        calls.append(packet)
+        facts=[json.loads(line) for line in Path(packet['evidence_path']).read_text('utf-8').splitlines()][1:]
+        row=next(row for row in facts if row.get('side')=='target' and row.get('conclusions'))
+        ref=row['observation_id'];root=row['conclusions'][0]['root_cause_ref']
+        evidence.read(ref)
+        return dict(summary='保留自主归纳正文',summary_evidence_refs=[ref],
+            highlights=[dict(text='重点问题',evidence_refs=[ref])],issues=[dict(priority='P1',title='已有问题',
+                detail='已有证据',recommendation='已有建议',evidence_refs=[ref],root_cause_refs=[root],
+                patterns=[dict(name='已有情境',finding='仅按保存样本归纳',evidence_refs=[ref],counterevidence_refs=[],uncertainty='范围有限')])],
+            other_issues='',limitations=''),dict(model_calls=1,tools=[],usage=[])
+    monkeypatch.setattr(summary_agent,'run_agent',investigate)
     workspace=tmp_path/'engine'
     task=tasks.submit_trace_task(workspace,'native-compose',[str(target)],baseline=[str(baseline)] if has_baseline else None,configuration=config)
     completed=tasks.execute_task(workspace,task['run_id'],summary_model=dict(enabled=True,endpoints=[dict(
@@ -291,28 +343,29 @@ def test_native_positive_operation_uses_one_model_call_and_local_version_composi
     assert completed['status']=='completed',completed
     result=read_result(completed['artifacts']['analysis.json'])
     summary=result['overview']['agent_version_summary']
-    assert summary['transport']=='operation_results' and summary['operation_count']==1 and len(calls)==1
+    assert summary['transport']==summary_agent.SCHEMA and summary['operation_count']==1 and len(calls)==2
     analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
     issues=analysis['issues']
     style=summary_llm.ISSUE_IMPACT_TABLE_STYLE
-    assert style in analysis['html'] and style in summary['html']
+    assert '<th>影响帧数</th>' in analysis['html'] and '<th>影响时长</th>' in summary['html']
     assert '<table><thead><tr><th>问题</th>' in analysis['html']
     selected_root=issues[0]['title']
     # The model selects a saved type, which need not cover every target frame.
-    records=calls[0]['records']
+    records=[json.loads(line) for line in Path(calls[0]['evidence_path']).read_text('utf-8').splitlines()][1:]
     group=next(cause['root_group_ref'] for row in records if row.get('side')=='target'
         for cause in row.get('conclusions',[]) if cause['root_cause']==selected_root)
     expected=sum(row.get('count',1) for row in records if row.get('side')=='target'
         and any(cause['root_group_ref']==group for cause in row.get('conclusions',[])))
     assert len(issues)==1 and issues[0]['priority']=='P1' and issues[0]['statistics']['target_frames']==expected
-    assert ('<th>基线影响</th>' in summary['html']) is has_baseline
+    assert '保留自主归纳正文' in summary['html'] and '已有情境' in summary['html']
+    assert ('<th>基线影响</th>' in analysis['html']) is has_baseline
     if not has_baseline:
         assert '增量' not in summary['html']
         assert '增量' not in analysis['html'] and '匹配状态' not in analysis['html']
         assert '<th>基线影响</th>' not in analysis['html']
-    assert '已有问题P1' not in summary['html'] and '已有问题P2' not in summary['html']
+    assert '已有问题' not in analysis['html']  # Host retains the original native cause name.
     published=Path(completed['artifacts']['report.html']).read_text('utf-8')
-    assert style in unescape(published)
+    assert '<th>影响帧数</th>' in unescape(published)
     assert '已有建议' in summary['html'] and issues[0]['title'] in published
 
 
@@ -334,7 +387,7 @@ def test_reading_fix_does_not_reuse_prior_operation_checkpoint(tmp_path,monkeypa
     ops.add_summaries(context,result)
     monkeypatch.setattr(ops,'SCHEMA',current)
     output=ops.add_summaries(context,result)
-    assert len(calls)==2  # New operation generation; no version model request.
+    assert len(calls)==4  # Both operation and version use new evidence generations.
     analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
     assert analysis['status']=='succeeded' and 'saved-evidence comparison' in analysis['html']
-    assert len(list((context.run/'operation-summaries').rglob('completed.json')))==2
+    assert len(list((context.run/'operation-summaries').rglob('completed.json')))==4

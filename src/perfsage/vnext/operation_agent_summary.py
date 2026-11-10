@@ -1,4 +1,4 @@
-"""Bounded direct operation summaries followed by local version composition."""
+"""Bounded operation investigations followed by reuse-first version synthesis."""
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from contextlib import ExitStack
 from html.parser import HTMLParser
@@ -13,14 +13,15 @@ import tempfile
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from . import version_summary
-from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,REPORT_TIMEOUT_SECONDS,invoke_summary,model_settings,model_identity,policy_identity
+from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,REPORT_TIMEOUT_SECONDS,model_settings,model_identity
+from .summary_agent import invoke_summary,policy_identity
 from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/15-complete-baseline-facts'
+SCHEMA='operation-agent-summary/16-evidence-investigation'
 LOG=logging.getLogger(__name__)
 
 
@@ -68,13 +69,21 @@ def _attach(result,selected,analyses):
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows,agent_analysis_enabled=True)))
 
 
-def _prepare(context,result,selected,check):
+def _prepare(context,result,selected,check,*,include_version=False):
     root=context.run/'operation-summaries';root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
         streams={row['operation_id']:stack.enter_context(tempfile.TemporaryFile(mode='w+t',encoding='utf-8',newline='\n',dir=root)) for row in selected}
+        version=stack.enter_context(tempfile.TemporaryFile(mode='w+t',encoding='utf-8',newline='\n',dir=root)) if include_version else None
+        version_count=1
+        if version:
+            version.write(json.dumps(dict(record_kind='header',schema=SCHEMA,analysis_status=result.get('status'),
+                coverage=result.get('coverage'),analysis_fingerprint=result['analysis_fingerprint'],
+                operations=[dict({key:value for key,value in row.items() if key not in ('agent_analysis',)},
+                    operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])))
+                    for row in (result['overview'].get('operation_comparison') or {}).get('rows',[])]),ensure_ascii=False)+'\n')
         counts={key:1 for key in streams}
         for row in selected:
             operation={key:value for key,value in row.items() if key!='rank'}
@@ -84,18 +93,25 @@ def _prepare(context,result,selected,check):
         for row in summary() if summary else records:
             check()
             key=stable_id('operation',operation_key(row))
-            if key not in streams:continue
+            if key not in streams and version is None:continue
             value=version_summary._frame(row);app,case,operation=operation_key(row)
             if names.get(row.get('source_id')):value['trace_name']=names[row['source_id']]
             baseline=value.get('baseline') or {}
             if names.get(baseline.get('source_id')):baseline['trace_name']=names[baseline['source_id']]
             value.update(application=app,test_case=case,operation=operation,operation_id=key)
-            streams[key].write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');counts[key]+=1
+            line=json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n'
+            if version:
+                version.write(line);version_count+=1
+            if key in streams:
+                streams[key].write(line);counts[key]+=1
         paths={}
         for key,stream in streams.items():
             check();stream.seek(0);path=root/('input-'+key+'.jsonl')
             write_text_chunks(path,lambda stream=stream:iter(stream));paths[key]=(path,counts[key])
-    return paths
+        if version:
+            check();version.seek(0);version_path=root/'version-input.jsonl'
+            write_text_chunks(version_path,lambda:iter(version))
+    return (paths,(version_path,version_count)) if include_version else paths
 
 
 class _Paragraphs(HTMLParser):
@@ -131,11 +147,11 @@ def _analysis(report,directory):
     return dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
 
 
-def _run(context,operation,path,count,config,stopped):
+def _run(context,operation,path,count,config,stopped,scans=None):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
-    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity(operation=True,has_baseline=has_baseline)))
+    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity()))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')
@@ -162,9 +178,10 @@ def _run(context,operation,path,count,config,stopped):
     try:
         from .phase_progress import PhaseProgress
         with PhaseProgress('operation_agent_summary',heartbeat_seconds=None,operation_id=operation['operation_id'],endpoint=config['endpoints'][0]['id']):
-            report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison' if has_baseline else 'operation summary')
+            report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison' if has_baseline else 'operation summary',scans=scans)
         if digest(frozen)!=checksum:raise ValueError('operation input changed during agent execution')
-        analysis=dict(_analysis(report,directory),transport='direct_llm')
+        analysis=dict(_analysis(report,directory),transport=report.get('transport','evidence-summary-agent/1'),
+            synthesis=report.get('answer') or {},summary=(report.get('display_answer') or {}).get('summary'))
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         check();analysis=dict(status='failed');error=dict(type=type(exc).__name__,message=str(exc))
@@ -175,26 +192,44 @@ def _run(context,operation,path,count,config,stopped):
 
 
 def add_summaries(context,result,*,cancelled=lambda:False):
+    """Optional narratives cannot prevent publication of the native report."""
+    from .run_control import cancellation_requested
+    def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
+    try:
+        check()
+        return _add_summaries(context,result,cancelled=cancelled)
+    except native_unit.NativeUnitCancelled:raise
+    except Exception as error:
+        check()
+        LOG.exception('stage=report_summary status=failed phase=prepare_or_publish')
+        overview=_clean(result['overview'])
+        return dict(result,overview=dict(overview,agent_version_summary=dict(status='failed',
+            error_type=type(error).__name__,error=str(error))))
+
+
+def _add_summaries(context,result,*,cancelled=lambda:False):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
     selected=select(result['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False)
     base=dict(result,overview=_clean(result['overview']))
-    if not selected:return version_summary.add_summary(context,base,cancelled=cancelled)
     try:config=model_settings(context)
     except Exception:
-        return version_summary.add_summary(context,_attach(base,selected,{}),cancelled=cancelled)
+        return dict(base,overview=dict(_attach(base,selected,{})['overview'],
+            agent_version_summary=dict(status='failed',error='summary_model_unavailable')))
     stop=Event()
     from .run_control import cancellation_requested
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
-    paths=_prepare(context,base,selected,check)
+    paths,version_facts=_prepare(context,base,selected,check,include_version=True)
     analyses={}
+    from .summary_scan import SummaryFrameScans
+    scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='report-summary')
     futures={}
     try:
         for operation in selected:
             path,count=paths[operation['operation_id']]
-            futures[pool.submit(_run,context,operation,path,count,config,stopped)]=operation
+            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans)]=operation
         for future in as_completed(futures):
             operation=futures[future]
             try:
@@ -204,8 +239,9 @@ def add_summaries(context,result,*,cancelled=lambda:False):
             except Exception as exc:
                 LOG.warning('operation summary unavailable: %s',exc);analyses[operation['operation_id']]=dict(status='failed')
         check()
-        return version_summary.add_summary(context,_attach(base,selected,analyses),cancelled=stopped)
+        return version_summary.add_investigation(context,_attach(base,selected,analyses),version_facts,config,cancelled=stopped,scans=scans)
     finally:
         stop.set()
         for future in futures:future.cancel()
         pool.shutdown(wait=True)
+        scans.close()

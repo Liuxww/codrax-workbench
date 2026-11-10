@@ -84,6 +84,16 @@ Value result(const char* status,const char* code,const std::string& conclusion,c
 }
 }
 
+std::string summary_event_kind(const std::string& name) {
+    const auto flags=tags(name);
+    if(flags&(down|move|up|cancel))return "touch";
+    if(flags&lifecycle)return "lifecycle";
+    if(flags&first_draw)return "first_draw";
+    if(flags&prediction)return "prediction";
+    if(frame_start(name))return "frame";
+    return {};
+}
+
 struct FrameExperienceIndex::Data {
     struct Mark {const Function* call;unsigned flags;};
     struct Thread {std::vector<Mark> marks;std::vector<I> prefix_end;std::vector<const Function*> anchors;};

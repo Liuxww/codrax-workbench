@@ -10,12 +10,14 @@
 #include "unit_optimization_advisor.h"
 #include "unit_investigation.h"
 #include "unit_frame_difference.h"
+#include "unit_frame_work_facts.h"
 #include "unit_frame_matching.h"
 #include "unit_fragments.h"
 #include "unit_tools.h"
 #include "unit_grouping.h"
 #include "unit_source_projection.h"
 #include "unit_source_probe.h"
+#include "unit_summary_scan.h"
 #include "unit_optional_evidence.h"
 #include "unit_render_ui_rt.h"
 #include "unit_startup_observations.h"
@@ -1068,6 +1070,25 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
         refresh_published_previews(sources,analysis["findings"],control);
         refresh_published_previews(sources,analysis["validation_findings"],control);
+        // Summary context is factual output, including shallow/unknown frames
+        // that never produced work facts. Extract once before Store release.
+        std::map<std::string,std::size_t> summary_sources;
+        for(std::size_t i=0;i<sources.entries.size();++i)
+            summary_sources.emplace(sources.entries[i].descriptor.at("source_id").text(),i);
+        for(const auto* field:{"findings","validation_findings"})for(auto& row:analysis[field].items()) {
+            if(row.at("metric_kind").text()!="jank"||!row.at("completed_result_payload").null())continue;
+            const auto found=summary_sources.find(row.at("source_id").text());
+            if(found==summary_sources.end())continue;
+            const auto lease=sources.acquire(found->second);
+            if(!lease.store)continue;
+            ScopeDescriptor context_scope;
+            context_scope.source_index=found->second;
+            context_scope.tid=row.at("thread_id").integer(-1);
+            context_scope.start_ns=row.at("start_ns").integer(-1);
+            context_scope.end_ns=row.at("end_ns").integer(-1);
+            if(context_scope.tid>0&&context_scope.start_ns>=0&&context_scope.end_ns>context_scope.start_ns)
+                row["summary_context"]=frame_summary_context(*lease.store,context_scope,control);
+        }
         // Published supplementary paths are the last raw-fact consumer. Keep
         // the same source owners until their bounded previews are assembled;
         // release all Trace stores before checkpoint/final serialization.
@@ -1340,6 +1361,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                 } else throw std::invalid_argument("invalid owned tool action");
             }
         }
+        else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
         else if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
         else if(request.at("schema").text()=="native-fragment-plan-request/1") {
             auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));

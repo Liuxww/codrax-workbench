@@ -119,6 +119,8 @@ def prepare(outcome,manifest):
             baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
             for name,finding in (('target',row),('baseline',by_id.get(baseline_id,{}))):
                 if not isinstance(page.get(name),dict):continue
+                context=finding.get('summary_context') or ((finding.get('frame_card') or {}).get('target') or {}).get('summary_context')
+                if context:page[name]['summary_context']=context
                 agent=finding.get('codrax')
                 if agent:
                     page[name]['agent_investigation']={key:agent[key] for key in
@@ -132,7 +134,8 @@ def prepare(outcome,manifest):
         record={key:row[key] for key in ('observation_id','source_id','trace_id','metric_id','side','thread_id','start_ns','end_ns',
             'metric_kind','count','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
-            if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index','page_name','platform')}
+            if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
+                'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform')}
         record['frame_card']=visible_card(page)
         records.append(record)
     page_metadata=dict(status=analysis['status'],frame_result_schema='completed-frame-results/1',

@@ -31,6 +31,27 @@ def test_version_facts_keep_operation_timing_and_existing_optimization_evidence(
     assert 'large_series' not in json.dumps(fact)
 
 
+def test_summary_facts_preserve_native_thread_and_measurement_scope():
+    from perfsage.vnext.version_summary import _frame
+    root=dict(root_cause='CPU调度延迟',root_cause_id='cpu_scheduling_delay',thread_id=22,
+        thread_role='render',root_cause_thread_id=22,root_cause_scope='frame_thread',
+        measurement_basis='runnable_intervals',impact_is_additive=False,
+        original_root_cause_id='cpu_scheduling_delay',state_hypothesis=dict(
+            thread_id=22,start_ns=110,end_ns=210,state='runnable',unknown_ns=0,private_large_tree=['omit']))
+    row=dict(observation_id='f',thread_id=11,start_ns=100,end_ns=200,
+        scope=dict(operation_type='idle',operation_start_us=1,operation_end_us=2,frame_type='background_frame'),
+        frame_card=dict(target=dict(analysis_results=[root],scheduler_accounting='joint_thread_time',
+            scheduler_threads=[dict(thread_id=11,role='main'),dict(thread_id=22,role='render')])) )
+    fact=_frame(row);saved=fact['conclusions'][0]
+    assert fact['thread_id']==11 and saved['thread_id']==22 and saved['thread_role']=='render'
+    assert saved['measurement_scope']==dict(thread_id=22,start_ns=110,end_ns=210,state='runnable',unknown_ns=0)
+    assert saved['root_cause_scope']=='frame_thread' and saved['measurement_basis']=='runnable_intervals'
+    assert saved['impact_is_additive'] is False
+    assert fact['frame_metrics']['scheduler_accounting']=='joint_thread_time'
+    assert fact['scope']['operation_type']=='idle' and fact['scope']['frame_type']=='background_frame'
+    assert 'private_large_tree' not in json.dumps(fact)
+
+
 class Records:
     def __init__(self,count):self.count=count
     def summary_records(self):
@@ -53,37 +74,46 @@ def sample(tmp_path,count=4,level='low'):
     return context,result
 
 
-def test_version_composition_never_reads_frame_facts_or_requests_model(tmp_path,monkeypatch):
+def test_missing_model_is_explicit_and_does_not_fall_back_to_local_composition(tmp_path,monkeypatch):
     context,result=sample(tmp_path,count=4000);context.summary_model=None
     def forbidden(*args,**kwargs):pytest.fail('local version composition read facts or called a model')
     result['findings'].summary_records=forbidden
     monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',forbidden)
     output=add_summary(context,result)
     summary=output['overview']['agent_version_summary']
-    assert summary['status']=='succeeded' and summary['transport']=='operation_results'
-    assert '暂无可拼接的操作总结' in summary['html']
+    assert summary['status']=='failed' and summary['error']=='summary_model_unavailable'
     assert output['findings'] is result['findings'] and 'agent_version_summary' not in result['overview']
     assert not (tmp_path/'version-summary').exists()
 
 
-def test_version_composition_orders_operations_and_issues_and_preserves_boundaries(tmp_path,monkeypatch):
+def test_version_investigates_all_facts_even_without_selected_operations(tmp_path,monkeypatch):
     context,result=sample(tmp_path)
-    def issue(priority,index):return dict(priority=priority,title='问题'+str(index),detail='<script>unsafe()</script>',
-        recommendation='已有建议'+str(index),evidence_refs=['frame-'+str(index)])
-    def operation(name,delta,analysis):return dict(app_name='App',test_scene_name='Case',atom_scene_operation=name,
-        target_count=delta+1,baseline_count=1,frame_count_delta=delta,agent_analysis=analysis)
-    result['overview']['operation_comparison']=dict(count_comparison_available=False,rows=[
-        operation('低增量操作',1,dict(status='succeeded',issues=[issue('P1',99)])),
-        operation('高增量操作',9,dict(status='succeeded',issues=[issue('P3',i) for i in range(9)]+[issue('P1',9)])),
-        operation('失败操作',5,dict(status='failed',error='/srv/private/failed.log'))])
-    monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',lambda *a,**k:pytest.fail('version model call'))
-    output=add_summary(context,result);html=output['overview']['agent_version_summary']['html']
-    assert html.index('高增量操作')<html.index('失败操作')<html.index('低增量操作')
-    assert html.index('问题9')<html.index('问题0')
-    assert html.count('<h3>')==4 and '已有建议9' in html and 'frame-99' not in html
-    assert '操作总结未生成' in html and '不代表完整版本对比' in html
-    assert '/srv/private' not in html and '<script>' not in html and '&lt;script&gt;' in html
+    from test_operation_agent_summary import transport
+    calls,_=transport(monkeypatch)
+    output=add_summary(context,result)
+    assert len(calls)==1 and calls[0][0]=='version_investigation_summary'
+    summary=output['overview']['agent_version_summary']
+    assert summary['status']=='succeeded' and summary['input_coverage']=='all_saved_frame_records'
+    path=next((tmp_path/'operation-summaries').rglob('input.jsonl'))
+    rows=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+    assert len(rows)==5 and {row['observation_id'] for row in rows[1:]}=={'frame-'+str(i) for i in range(4)}
     assert 'agent_version_summary' not in result['overview']
+
+
+def test_failed_version_receipt_can_be_explicitly_retried(tmp_path,monkeypatch):
+    from perfsage.vnext import summary_agent
+    from test_operation_agent_summary import transport
+    context,result=sample(tmp_path)
+    calls,_=transport(monkeypatch)
+    invoke=summary_agent.invoke_summary
+    def failed(*args,**kwargs):raise ValueError('rejected final answer')
+    monkeypatch.setattr(summary_agent,'invoke_summary',failed)
+    first=add_summary(context,result)
+    assert first['overview']['agent_version_summary']['status']=='failed'
+    monkeypatch.setattr(summary_agent,'invoke_summary',invoke)
+    second=add_summary(context,result)
+    assert second['overview']['agent_version_summary']['status']=='succeeded'
+    assert len(calls)==1
 
 
 def test_summary_cancellation_propagates_and_single_trace_does_not_call_agent(tmp_path,monkeypatch):

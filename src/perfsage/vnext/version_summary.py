@@ -52,6 +52,70 @@ def _operation_summary(result,cancelled):
         elapsed_ms=round((perf_counter()-started)*1000,3))
     return dict(result,overview=dict(overview,agent_version_summary=summary))
 
+def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None):
+    """Keep completed operation summaries when version preparation/publication fails."""
+    try:
+        return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans)
+    except native_unit.NativeUnitCancelled:raise
+    except Exception as error:
+        check_cancelled(cancelled)
+        LOG.exception('stage=version_investigation status=failed phase=prepare_or_publish')
+        return dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='failed',
+            error_type=type(error).__name__,error=str(error))))
+
+
+def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None):
+    """Synthesize across all saved operations, not only displayed TOP3 issues."""
+    from . import summary_agent
+    check_cancelled(cancelled)
+    path,count=facts
+    checksum=digest(path)
+    overview=result['overview']
+    operation_rows=(overview.get('operation_comparison') or {}).get('rows') or []
+    summaries=[dict(operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),
+        operation={key:row.get(key) for key in
+        ('app_name','test_scene_name','atom_scene_operation','target_count','baseline_count','frame_count_delta')},
+        status=(row.get('agent_analysis') or {}).get('status','not_selected'),
+        synthesis=(row.get('agent_analysis') or {}).get('synthesis')) for row in operation_rows if row.get('agent_analysis')]
+    comparison={key:value for key,value in (overview.get('operation_comparison') or {}).items() if key!='rows'}
+    global_overview=dict(version_comparison=overview.get('version_comparison'),operation_comparison=comparison)
+    has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+    identity=stable_id('version-investigation',dict(schema=summary_agent.SCHEMA,input_sha256=checksum,
+        operations=summaries,overview=global_overview,has_baseline=has_baseline,
+        model=model_identity(settings),policy=summary_agent.policy_identity(version=True)))
+    directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
+    marker=directory/'completed.json';frozen=directory/'input.jsonl'
+    if frozen.exists() and digest(frozen)!=checksum:raise ValueError('version frozen summary facts changed')
+    os.replace(str(path),str(frozen))
+    if marker.is_file():
+        saved=json.loads(marker.read_text('utf-8'))
+        if saved['identity']!=identity:raise ValueError('version summary identity changed')
+        report=saved.get('report')
+        if report and any(digest(report[key+'_path'])!=report[key+'_sha256'] for key in ('html','markdown')):
+            raise ValueError('version saved report changed')
+        if saved['summary'].get('status')=='succeeded':
+            return dict(result,overview=dict(overview,agent_version_summary=saved['summary']))
+    packet=dict(schema=summary_agent.SCHEMA,analysis_task='version_investigation_summary',run_id=context.manifest['run_id'],
+        evidence_path=str(frozen),input_sha256=checksum,input_bytes=frozen.stat().st_size,input_record_count=count,
+        has_baseline=has_baseline,
+        version_overview=global_overview,operation_summaries=summaries)
+    report=None;error=None
+    try:
+        report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,task_name='version investigation',scans=scans)
+        summary=dict(status='succeeded',schema=summary_agent.SCHEMA,transport=report['transport'],
+            html=Path(report['html_path']).read_text('utf-8'),synthesis=report['answer'],
+            input_coverage='all_saved_frame_records',operation_count=len(operation_rows))
+    except native_unit.NativeUnitCancelled:raise
+    except Exception as exc:
+        check_cancelled(cancelled);error=dict(type=type(exc).__name__,message=str(exc))
+        LOG.warning('version investigation failed: %s',exc)
+        summary=dict(status='failed',schema=summary_agent.SCHEMA,error='version_summary_investigation_failed')
+    with context.publication_guard():
+        check_cancelled(cancelled)
+        atomic_json(marker,dict(identity=identity,summary=summary,report=report,error=error),ensure_ascii=False)
+    return dict(result,overview=dict(overview,agent_version_summary=summary))
+
+
 def _header_context(header):
     """Fixed metadata for the saved request receipt, without large issue lists."""
     comparison=(header.get('overview') or {}).get('version_comparison') or {}
@@ -68,7 +132,14 @@ def _summary_causes(causes):
             'impact_duration_ns','impact_duration_ms','scheduler_state','impact_admission','impact_kind',
             'causal_qualifier','impact_caliber','code_guidance','function','primary_function','resource_name',
             'thread_name','priority','causal_claim','target_contribution_ns','baseline_contribution_ns',
-            'contribution_delta_ns') if key in cause}
+            'contribution_delta_ns','thread_id','thread_role','root_cause_thread_id','root_cause_scope',
+            'measurement_basis','impact_is_additive','investigation_parent','original_root_cause_id',
+            'original_root_cause_ids','source') if key in cause}
+        measured=cause.get('state_hypothesis') or {}
+        if isinstance(measured,dict):
+            scope={key:measured[key] for key in ('source_id','thread_id','thread_role','root_cause_scope',
+                'start_ns','end_ns','state','unknown_ns','measurement_basis') if key in measured}
+            if scope:value['measurement_scope']=scope
         function=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
         if function:value['function']=function
         value['root_cause_ref']=cause_ref(value);value['root_group_ref']=root_group_ref(value)
@@ -83,10 +154,15 @@ def _frame(row):
     value={key:row[key] for key in ('observation_id','source_id','side','thread_id','start_ns','end_ns','metric_kind','count') if key in row}
     value.update(record_kind='frame',application=app,test_case=case,trace_name=frame.get('trace_name') or row.get('trace_id'),
         operation=operation,comparison=page.get('baseline_match'),
-        frame_metrics={key:frame[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','metrics','function_name') if key in frame},
+        frame_metrics={key:frame[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','metrics','function_name',
+            'scheduler_accounting','scheduler_threads') if key in frame},
         optimization_proposals=frame.get('optimization_proposals') or [],
         conclusions=_summary_causes(frame.get('analysis_results') or []),
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
+    value['scope']={key:value for key,value in (row.get('scope') or {}).items() if key in (
+        'test_case_execution_id','operation_index','operation_type','operation_start_us','operation_end_us',
+        'page_name','platform','frame_type','frame_types')}
+    value['summary_context']=frame.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
     # Reuse saved paired causes, never observational delta summaries, without
     # transporting large investigation/Trace trees.
     cause_keys=('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns',
@@ -95,7 +171,9 @@ def _frame(row):
     baseline=page.get('baseline')
     if baseline:
         value['baseline']={key:baseline[key] for key in ('vsync_id','trace_name','frame_status','frame_duration_ms',
-            'function_name','scheduler_states','observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline}
+            'function_name','scheduler_states','scheduler_accounting','scheduler_threads',
+            'observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline}
+        value['baseline']['summary_context']=baseline.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
         value['baseline']['analysis_results']=_summary_causes(baseline.get('analysis_results') or [])
     value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
         for c in page.get('difference_results') or []]
@@ -128,8 +206,8 @@ def add_summary(context,result,*,cancelled=lambda:False):
     manifest=context.manifest
     if not _eligible(manifest,result):return result
     if result.get('kind')!='fence-gap':
-        from .run_control import cancellation_requested
-        return _operation_summary(result,lambda:cancelled() or cancellation_requested(context.run))
+        from .operation_agent_summary import add_summaries
+        return add_summaries(context,result,cancelled=cancelled)
     fence=result.get('kind')=='fence-gap'
     if fence:
         from .window_report import build_fence_window_payload

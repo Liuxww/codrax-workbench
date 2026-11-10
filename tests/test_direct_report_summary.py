@@ -29,10 +29,16 @@ def test_only_paired_difference_prompt_changes_and_html_matches_previous_contrac
     from jinja2 import Template
     source=subprocess.check_output(['git','show','HEAD:src/perfsage/vnext/summary_llm.py']).decode('utf-8')
     values={}
+    def template_text(node):
+        if isinstance(node,ast.Constant) and isinstance(node.value,str):return node.value
+        if isinstance(node,ast.Name):return values[node.id]
+        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Add):return template_text(node.left)+template_text(node.right)
+        raise ValueError('unsupported template expression')
     for node in ast.parse(source).body:
         if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
             if node.targets[0].id=='PROMPT':values['PROMPT']=ast.literal_eval(node.value)
-            if node.targets[0].id=='REPORT':values['REPORT']=ast.literal_eval(node.value.args[0])
+            if node.targets[0].id=='ISSUE_IMPACT_TABLE_STYLE':values['ISSUE_IMPACT_TABLE_STYLE']=ast.literal_eval(node.value)
+            if node.targets[0].id=='REPORT':values['REPORT']=template_text(node.value.args[0])
     # Intentional behavior change: only the paired-difference rule is replaced.
     def other_rules(prompt):
         return [line for line in prompt.splitlines() if not line.startswith('只有comparison.matched=true')]
@@ -44,7 +50,10 @@ def test_only_paired_difference_prompt_changes_and_html_matches_previous_contrac
         assert 'difference_investigation中的未解释部分' in rule
         assert 'comparison_measurements' not in rule
     arguments=dict(answer=answer(),evidence={'frame-0':dict(source_id='source',start_ns=0,end_ns=99)},operation=False)
-    assert llm.REPORT.render(**arguments)==Template(values['REPORT'],autoescape=True).render(**arguments)
+    # Optional investigation patterns add only whitespace to the unchanged Fence view.
+    import re
+    normalize=lambda text:re.sub(r'>\s+<','><',text).strip()
+    assert normalize(llm.REPORT.render(**arguments))==normalize(Template(values['REPORT'],autoescape=True).render(**arguments))
 
 
 def packet(tmp_path,count=3,detail=100):
@@ -244,7 +253,7 @@ def test_cancel_during_large_record_fragmentation_stops_before_delivery():
 
 def test_cancel_slow_request_closes_async_transport(tmp_path,monkeypatch):
     import httpx
-    state={'closed':False};started=time.monotonic()
+    state={'closed':False,'reading_started':None};started=time.monotonic()
     class Client:
         def __init__(self,**kwargs):pass
         async def __aenter__(self):return self
@@ -255,12 +264,14 @@ def test_cancel_slow_request_closes_async_transport(tmp_path,monkeypatch):
         async def __aenter__(self):return self
         async def __aexit__(self,*args):pass
         async def aiter_lines(self):
+            state['reading_started']=time.monotonic()
             await asyncio.sleep(60)
             yield 'data: [DONE]'
     monkeypatch.setattr(httpx,'AsyncClient',Client)
     with pytest.raises(native_unit.NativeUnitCancelled):
-        asyncio.run(llm._request(settings()['endpoints'][0],[],started+10,lambda:time.monotonic()-started>.3))
-    assert state['closed'] and time.monotonic()-started<2
+        asyncio.run(llm._request(settings()['endpoints'][0],[],started+30,
+            lambda:state['reading_started'] is not None and time.monotonic()-state['reading_started']>.3))
+    assert state['closed'] and time.monotonic()-state['reading_started']<2
 
 
 def test_deployment_model_is_runtime_only_and_no_profile_fallback():

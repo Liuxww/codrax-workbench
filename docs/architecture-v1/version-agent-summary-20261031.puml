@@ -1,19 +1,44 @@
 @startuml
-title LLM-assisted operation summaries, host statistics and local version composition
+title Evidence-driven operation and version synthesis with bounded LangChain tools
 hide empty members
 skinparam shadowing false
 skinparam classAttributeIconSize 0
 skinparam defaultFontName Microsoft YaHei
 left to right direction
 class VersionAgentSummary <<orchestrator>> {
-  +add_summary(context, result, cancelled): version-operation-summary/8 locally composes saved operation issues without LLM or frame scans; Fence alone uses direct synthesis; ordinary comparison/single Trace/startup excluded
-  +single-version select(overview, has_baseline=false) ranks positive target counts TOP5; comparison retains positive delta TOP5; up to five operation /15 direct LLM summaries select TOP10 same-type problems; shared saved-cause projection retains function provenance, full standalone baseline conclusions and exact paired baseline identity; host owns full dual-side membership/counts/durations/evidence and incomplete-fact boundaries; local version /8 shows TOP3 per operation; single-version omits baseline/delta/matching claims and enables the same detail dialog; comparison retains dual-side tables; no model statistic override or native-root changes
+  +add_summaries/add_investigation: operation /16 evidence investigation then version evidence-summary-agent/1 cross-operation synthesis over all saved frames; Fence direct path unchanged; ordinary comparison/single Trace/startup excluded
+  +single-version positive target count TOP5; comparison positive delta at least TOP5, extend until cumulative positive increments exceed total regression or candidates exhaust; root-group issue tables retain native counts and names while multiple evidence-backed situations remain patterns; version can inspect nonselected operations, complete baseline causes and saved difference roots; single-version omits baseline/delta claims
   +operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun
-  +operations use existing deployment assistant_model, two concurrent calls and bounded 1800-second budget; version locally composes results; failures visible, no local fallback; native statistical projection remains authoritative
+  +operations and version use existing assistant_model and endpoint capacity 2; explicit failures, no local fallback; preserve raw model synthesis and checked tool receipts; C++ saved-summary-context/1 keeps bounded same-source/thread event starts with unknown input coverage
   +case-receipt children skip summary; aggregate parent publishes once; offline and online overview share embedded sandboxed HTML
 }
+class SummaryInvestigation <<orchestrator>> {
+  +LangChain create_agent with existing assistant_model and endpoint_slot; read-only evidence tools; no task execution or scheduling
+  +per operation/version: 10 model calls, 18 tool calls, 100000 tool bytes and 1800-second deadline; standard limit middleware; reserve final three model positions for tools-off synthesis, one in-budget citation repair and final fact review of already read memberships; no new evidence or budget
+  +existing JSON Schema collects output shape/length errors together; reject model-owned statistics; validate full-read evidence, native thread/measurement provenance and root-group anchors; other fully read frames may support temporal/context comparison but never root counts; preserve synthesis prose and original root decisions
+  +version first reuses validated operation syntheses/references; saved inventory remains queryable only to fill specific gaps, not repeat each operation investigation; scan_operation_frames permits only two distinct windows per summary; results remain in memory and are omitted from intermediate receipts/candidates; shared root-set and matched-normal policies remain unchanged
+  +project_answer keeps original report typography; show summary, concise issue conclusions, recommendations and native impact rows followed by fully visible investigation evidence without collapse; paired opening explains verified increase causes and unresolved changes
+  +optional summary failures cannot block base reports; cancellation propagates; per-model-call timing/status receipts exclude request data; 1800s budget unchanged
+}
+class SummaryEvidence <<adapter>> {
+  +index frozen JSONL identities/offsets in temporary SQLite; verify SHA256/bytes/record count; cleanup on success, failure and cancellation
+  +read_summary_metadata/list_problem_groups/list_operations/query_facts/read_evidence: full saved inventory, paged coverage metadata/discovery and lossless bounded fragments; inventory exposes existing native whole-group statistics across all variants for baseline absence checks; reference admission requires all fact fragments actually delivered; read_memberships reprojects only already fully read frame/operation/root memberships for final model review
+  +SavedStatistics owns native count/impact projection; reuse_summary admits references from fully read validated operation syntheses; scan_frames delegates one bounded operation window to SummaryFrameScans; scope_overview/metadata distinguish saved capture, execution-window and application/thread report-view identities; returned scan aggregates remain memory-only through final review; no Python temporal/root decisions
+}
+class SummaryFrameScans <<adapter>> {
+  +scan(saved frame, check, offset_ms, duration_ms): frozen source identity, original thread and operation boundaries; <=30s; native query only, no paths or SQL supplied by model
+  +up to eight turn-local query results shared by operations and version; source freshness and cancellation checked; close releases cache; no result files
+}
+class NativeSummaryFrameScan <<C++>> {
+  +native-summary-frame-scan-request/1 via existing coarse ABI: reuse catalogue-only load_sources and plan_scopes; same native detector; no root investigation or recovery persistence
+  +one source/thread/half-open window; <=5000 ordered frames, whole-window observed counts/run, <=8 jank gap samples and selected-thread coverage; explicit truncation/integrity, paged rows do not limit aggregate scope; no report count replacement
+}
+class NativeSummaryContext <<C++>> {
+  +frame_summary_context(Store, ScopeDescriptor, ControlView): same-source/thread marker starts in a half-open +/-500ms window; 4096 examined functions/64 events; explicit scan/truncation flags and unknown input coverage
+  +reuse existing event recognition and sorted function column; extract at the unified frame output boundary before Store release, including shallow/unknown frames; preserve root decisions and cached completed results
+}
 class DirectReportSummaryTransport <<adapter>> {
-  +invoke_summary(settings, directory, packet, timeout, cancelled, task_name): direct deployment assistant_model API; runtime stdin capability, excluded from snapshots and NativeRun
+  +Fence direct synthesis and legacy comparison oracle only; operation/version production now uses SummaryInvestigation; deployment credentials stay runtime-only
   +verify complete saved facts; bounded 160000-byte map/merge; /2 fragments oversized JSON subtrees and strings losslessly with typed paths, character offsets, source context and original SHA256; bounded repeated header with complete remainder; never count fragments as frames
   +retain paired baseline and saved difference_results causes/unknown remainder only; no frame observational-delta summary production or handoff; shared native measurements retained; validate observation/window references; operation map/merge issues <=10, Fence <=3, highlights <=3; Jinja autoescape and prominent priorities; fragment preparation observes cancellation and the same deadline
   +httpx async cancellation; shared endpoint_slot capacity 2; Tenacity max 3 transient retries after first attempt, 1/2/4 second wait; one 1800-second deadline including queue and merge; no agent fallback
@@ -23,7 +48,7 @@ class SavedStatistics <<adapter>> {
   +set_baseline_scope/baseline_coverage: compare saved expected counts with native-projected observed/missing-root counts; incomplete root facts or unidentified paired baselines cannot imply absence or an exact frame delta; add accepts only exactly identified matched jank baseline facts and deduplicates independent/reference rows
   +add(saved frame): index every saved conclusion, not only TOP1; group only by native root_cause_id and saved concrete function identity; retain original names and real Vsync IDs; lossless saved ms-to-ns input normalization, no root decisions
   +statistics(root refs), matching(): existing C++ perfsage_project_counts group dedup, integer nanosecond sums and saved matching flags; baseline references dedup, multi-root frame union; each issue duration sums its distinct root durations including overlap, no Python arithmetic fallback
-  +group_refs/group_title/display_group/group_evidence: target issue selection unchanged; display_group adds baseline_comparison from all same root_group_ref saved baseline janks, including unpaired frames and differing statuses; group_evidence side selects target/baseline real examples; existing native integer projection owns counts/duration sums/signed frame difference; missing baseline and unobserved same type stay distinct; partial known durations retained; no cross-function merge, time-delta inference or root decisions
+  +group_refs/group_title/display_group/display_groups/group_evidence: target issue selection unchanged; display_groups projects each original root group independently for version themes; display_group adds baseline_comparison from all same root_group_ref saved baseline janks, including unpaired frames and differing statuses; group_evidence side selects target/baseline real examples; existing native integer projection owns counts/duration sums/signed frame difference; missing baseline and unobserved same type stay distinct; partial known durations retained; no cross-function merge, time-delta inference or root decisions
 }
 class ConfiguredAgentReportTransport <<adapter>> {
   +invoke_report(endpoint, directory, packet, timeout, cancelled, argument_builder, task_name)
@@ -31,12 +56,21 @@ class ConfiguredAgentReportTransport <<adapter>> {
 }
 class StartupAgentHandoff <<orchestrator>> {
   +native startup discovery -> bounded text -> configured codrax agent
+  +low: existing native startup analysis and report
+  +medium: native unresolved questions -> one full launch text -> per-launch report supplement
+  +high: native milestone phases -> existing agent-owned HTML answer
   +prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics
   +single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments
   +reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports
   +startup-agent-report/1: agent HTML/Markdown; no local root reduce
 }
 DirectReportSummaryTransport ..> SavedStatistics : bind saved roots and frame membership; native integer projection, human Vsync evidence
-VersionAgentSummary ..> DirectReportSummaryTransport : operation and Fence use deployment API; host owns statistics; version locally composes operation results
+VersionAgentSummary ..> DirectReportSummaryTransport : Fence direct synthesis only; original rendering/statistic helpers reused
+VersionAgentSummary ..> SummaryInvestigation : operation investigation and full-inventory version synthesis
+SummaryInvestigation ..> SummaryEvidence : read-only paged evidence and full-read citation receipts
+SummaryEvidence ..> SavedStatistics : existing native count and impact projection
+SummaryEvidence ..> SummaryFrameScans : one optional read-only operation frame scan
+SummaryFrameScans ..> NativeSummaryFrameScan : bounded catalogue query; memory-only reuse
+SummaryEvidence --> NativeSummaryContext : consumes saved context through completed frame cards; no Python inference
 StartupAgentHandoff ..> ConfiguredAgentReportTransport : shared process/report lifecycle
 @enduml

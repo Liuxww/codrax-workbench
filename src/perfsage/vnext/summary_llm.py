@@ -343,6 +343,8 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 {% if operation %}''' + ISSUE_IMPACT_TABLE_STYLE + '''{% endif %}<p class="summary">{{ answer.summary }}</p><div class="highlights"><strong>重点问题</strong>{% for item in answer.highlights %}<p><strong>{{ item }}</strong></p>{% endfor %}</div>
 {% for issue in answer.issues %}<section><h2><span class="priority">{{ issue.priority }}</span>{{ issue.title }}{% if issue.statistics is defined %}——{{ impact_label(issue.statistics) }}{% endif %}</h2><p><strong>问题：</strong>{{ issue.detail }}</p>
 {% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>{{ '目标影响' if answer.has_baseline | default(true) else '当前影响' }}</th>{% if answer.has_baseline | default(true) %}<th>基线影响</th><th>问题帧数差</th>{% endif %}</tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td>{% if answer.has_baseline | default(true) %}<td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td>{% endif %}</tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}</p>{% endfor %}{% endif %}{% endif %}
+{% if issue.root_names is defined and issue.statistics is not defined %}<p>关联根因：{{ issue.root_names|join('；') }}</p>{% endif %}
+{% for pattern in issue.patterns | default([]) %}<h3>{{ pattern.name }}</h3><p>{{ pattern.finding }}</p><p class="boundary">问题证据：{{ pattern.evidence_labels|join('；') }}{% if pattern.context_evidence_labels %}；场景旁证（不计本问题影响）：{{ pattern.context_evidence_labels|join('；') }}{% endif %}{% if pattern.counterevidence_labels %}；对照/反例：{{ pattern.counterevidence_labels|join('；') }}{% endif %}</p><p class="boundary">{{ pattern.uncertainty }}</p>{% endfor %}
 <p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="boundary">证据：{{ (issue.evidence_labels if issue.evidence_labels is defined else issue.evidence_refs)|join('；') }}</p></section>{% endfor %}
 {% if answer.other_issues %}<p>{{ answer.other_issues }}</p>{% endif %}{% if answer.limitations %}<p class="boundary">{{ answer.limitations }}</p>{% endif %}
 <details><summary>证据来源与原始时间窗</summary>{% for ref,scope in evidence.items() %}<p>{% if operation %}{{ evidence_label(scope) }}{% else %}<code>{{ ref }}</code> · {{ scope }}{% endif %}</p>{% endfor %}</details></html>''',autoescape=True)
@@ -483,7 +485,10 @@ def render_saved_summary(directory,display,evidence,*,operation=True):
     """Render already projected content; independent of model configuration/calls."""
     from .summary_statistics import evidence_label,impact_label,baseline_impact_label,frame_delta_label,ms
     directory=Path(directory)
-    html=REPORT.render(answer=display,evidence=evidence,operation=operation,
+    template=REPORT
+    if display.get('presentation')=='compact/1':
+        from .compact_summary import REPORT as template
+    html=template.render(answer=display,evidence=evidence,operation=operation,
         evidence_label=evidence_label,impact_label=impact_label,baseline_impact_label=baseline_impact_label,frame_delta_label=frame_delta_label,ms=ms)
     rendered=display
     markdown=rendered['summary']+'\n\n'+'\n'.join('**'+x+'**' for x in rendered['highlights'])
@@ -499,6 +504,16 @@ def render_saved_summary(directory,display,evidence,*,operation=True):
         roots=(issue.get('statistics') or {}).get('roots',[])
         if len(roots)>1:
             for root in roots:markdown+='\n\n'+root['name']+'：'+impact_label(root)
+        for row in issue.get('root_statistics',[]):
+            markdown+='\n\n'+row['title']+'：'+impact_label(row['statistics'])
+            if display.get('has_baseline',True):markdown+='；基线：'+baseline_impact_label(row['statistics'])+'；问题帧数差：'+frame_delta_label(row['statistics'])
+        if issue.get('root_names') and 'statistics' not in issue:
+            markdown+='\n\n关联根因：'+'；'.join(issue['root_names'])
+        for pattern in issue.get('patterns',[]):
+            markdown+='\n\n### '+pattern['name']+'\n\n'+pattern['finding']+'\n\n证据：'+'；'.join(pattern['evidence_labels'])
+            if pattern.get('context_evidence_labels'):markdown+='\n\n场景旁证（不计本问题影响）：'+'；'.join(pattern['context_evidence_labels'])
+            if pattern.get('counterevidence_labels'):markdown+='\n\n对照/反例：'+'；'.join(pattern['counterevidence_labels'])
+            markdown+='\n\n'+pattern['uncertainty']
         markdown+='\n\n优化建议：'+issue['recommendation']+'\n\n证据：'+'；'.join(issue.get('evidence_labels') or issue.get('evidence_refs') or [])
     markdown+='\n\n'+rendered['other_issues']+'\n\n'+rendered['limitations']
     if not operation:markdown+='\n\n'+_json(evidence)
