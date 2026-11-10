@@ -10691,3 +10691,20 @@ GC contribution and object binding checks remained consistent. No service switch
 Trace 或 Linux。证据位于 G:/codrax_test/validation/publish-io-conversion-20261110。
 部署更新配对运行包中的 io_converter.py、prepared_metadata.py；回退恢复这两个模块
 上一版本，保留已写出的诊断文件。本提交不调整超时和重试预算。
+
+
+## 2026-11-10 OH 依赖模块删除后的覆盖升级修复
+
+现场更新报 missing_from_receipt=unit_oh_frame_dependencies.cpp。删除模块时漏同步
+既有 retired-source 精确路径清单与归档允许列表；覆盖解压保留旧源码，候选收据校验
+因此拒绝发布。补齐该 cpp/h，复用既有候选归档，不删除原安装源码、不放宽收据门禁。
+
+新增清单断言在修复前复现失败；修复后隔离 cleanup 的部署编排、失败回退、源码归档和
+构建收据回归 94 项通过，4 项依赖配对原生库的检查未运行。覆盖旧文件字节保留、重复
+归档、未知源码仍拒绝、编译失败不停止服务。属于合成部署回归，未执行 Linux 现场
+部署或实际编译；本次不改 C++、分析输出或 ABI。
+
+证据：G:/codrax_test/validation/publish-io-conversion-20261110/retirement-tests.xml。
+部署更新 source_runtime.py 与 retired-source.json 的配套版本后重跑原更新命令，
+README 已同步。候选归档可从本次更新目录 retired-source/native 查验；原安装及
+现用服务不在该清理范围。回退使用既有上一固定代次，不修改或伪造构建收据。

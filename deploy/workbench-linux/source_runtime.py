@@ -54,6 +54,8 @@ def retire_sources(project, stage):
             'native/operation_target_fault.h',
             'native/unit_cross_frame_opportunities.cpp',
             'native/unit_cross_frame_opportunities.h',
+            'native/unit_oh_frame_dependencies.cpp',
+            'native/unit_oh_frame_dependencies.h',
             'native/unit_oh_rs_frames.cpp',
             'native/unit_oh_rs_frames.h',
             'native/unit_work_evidence.cpp',

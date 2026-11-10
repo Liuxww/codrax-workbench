@@ -63,7 +63,8 @@ def test_pinned_environment_supports_project_path_with_spaces(tmp_path):
     assert 'EnvironmentFile="'+(candidate/'native-runtime.env').as_posix()+'"' in unit.read_text()
 
 
-def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_path):
+@pytest.mark.parametrize('compile_failure',[False,True])
+def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_path,compile_failure):
     project,venv,workspace,unit=installation(tmp_path)
     root=Path(__file__).resolve().parents[1]
     manifest=(root/'deploy/workbench-linux/retired-source.json').read_bytes()
@@ -72,13 +73,15 @@ def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_pa
     assert 'native/unit_cross_frame_opportunities.cpp' in paths
     assert 'native/unit_oh_rs_frames.cpp' in paths
     assert 'native/unit_work_evidence.cpp' in paths
+    assert 'native/unit_oh_frame_dependencies.cpp' in paths
+    assert 'native/unit_oh_frame_dependencies.h' in paths
     for name in paths:
         path=project/name;path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(b'operator modified retired native source')
     (project/'deploy/workbench-linux/retired-source.json').write_bytes(manifest)
     trace=workspace/'private.sys';trace.write_bytes(b'private input')
     stage=project/'runtime/build/overlay-update'
-    run=commands([]);compiled=[]
+    calls=[];run=commands(calls);compiled=[];original_unit=unit.read_bytes()
     def inspect(args,env):
         if 'perfsage.vnext.build_native' in list(map(str,args)):
             candidate=Path(env['PYTHONPATH']).parent
@@ -87,9 +90,17 @@ def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_pa
                        for name in paths)
             assert all((project/name).exists() for name in paths)
             compiled.append(True)
+            if compile_failure:raise RuntimeError('controlled compiler failure')
         run(args,env)
-    update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
-                   check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+    if compile_failure:
+        with pytest.raises(RuntimeError,match='controlled compiler failure'):
+            update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
+                           check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        assert ['systemctl','stop','perfsage'] not in calls
+        assert unit.read_bytes()==original_unit
+    else:
+        update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
+                       check=lambda _:[],ready=lambda _:None,backup_enabled=False)
     assert compiled==[True]
     assert trace.read_bytes()==b'private input'
 

@@ -146,7 +146,7 @@ Boost 依赖误报为 `native build source inventory differs from project`；需
 
 从 master 目录直接覆盖 cleanup ZIP 时，ZIP 不会删除旧原生文件。更新流程会在
 构建新发布候选前，将已明确移除的 cross-frame opportunities、OH RS frames、
-work evidence 及配套头文件（共七个文件）归档到本次更新目录的 `retired-source/native/`，
+work evidence、OH frame dependencies 及配套头文件（共九个文件）归档到本次更新目录的 `retired-source/native/`，
 再从候选中移除；原安装目录和 `runtime/data` 不因此改变。清理仅允许登记的精确路径，
 不会放宽为删除任意原生源码。若仍显示这些文件 `missing_from_receipt`，请同时更新
 `source_runtime.py` 和 `retired-source.json` 后重新执行 update。

@@ -41,6 +41,30 @@ def test_complete_current_build_receipt_is_accepted(tmp_path):
     assert deployment.verify_build_receipt(library,tmp_path)==value
 
 
+def test_overlay_oh_dependencies_are_archived_before_receipt_validation(tmp_path):
+    from source_runtime import retire_sources
+    library,_,_,value=candidate(tmp_path)
+    root=Path(__file__).resolve().parents[1]
+    manifest=tmp_path/'deploy/workbench-linux/retired-source.json'
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes((root/'deploy/workbench-linux/retired-source.json').read_bytes())
+    paths=['native/unit_oh_frame_dependencies.cpp','native/unit_oh_frame_dependencies.h']
+    for name in paths:(tmp_path/name).write_bytes(b'old operator source')
+    with pytest.raises(ValueError,match='missing_from_receipt=.*unit_oh_frame_dependencies'):
+        deployment.verify_build_receipt(library,tmp_path)
+    stage=tmp_path/'stage'
+    assert {row['path'] for row in retire_sources(tmp_path,stage)}==set(paths)
+    for name in paths:
+        assert not (tmp_path/name).exists()
+        assert (stage/'retired-source'/name).read_bytes()==b'old operator source'
+    assert deployment.verify_build_receipt(library,tmp_path)==value
+    assert retire_sources(tmp_path,stage)==[]
+    # Retirement never exempts unrelated source drift from the receipt gate.
+    (tmp_path/'native/unexpected.cpp').write_bytes(b'unexpected source')
+    with pytest.raises(ValueError,match='missing_from_receipt=.*unexpected.cpp'):
+        deployment.verify_build_receipt(library,tmp_path)
+
+
 def vendored_candidate(root):
     library,receipt,source,value=candidate(root)
     header=source.parent/'boost/container/small_vector.hpp'
