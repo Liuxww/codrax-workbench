@@ -537,31 +537,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     });
   }
 
-  function ohFrameDependencies(d){
-    if(!d)return '';
-    const transactions=(d.transaction_chains||[]).map(t=>`<li>PID ${esc(t.application?.process_id??'未知')} / 事务 ${esc(t.identity?.index)}：${esc(t.status)}；延后记录 ${esc(t.deferred_observations)}。缺失证据：${esc((t.missing_evidence||[]).join('、'))}</li>`).join('');
-    const cache=(d.uifirst_observations||[]).map(w=>`<li>${esc(w.role)} / 节点 ${esc(w.node_id??'未知')}：${esc(w.wait_branch)}；缓存代次 ${esc(w.generation_status)}，应用归属未知。</li>`).join('');
-    const propagation=(d.cross_frame_propagation||[]).map(p=>`<li>PID ${esc(p.application?.process_id??'未知')} / 事务 ${esc(p.identity?.index)}：在 ${esc((p.deferred_in||[]).length)} 个 composition 中延后，后续被选择。</li>`).join('');
-    return `<details><summary>事务、UiFirst 与跨帧链</summary><p class="muted">${esc(d.status)}；观察区间不直接计为阻塞耗时。事务延后不证明阻塞前驱；节点相同不证明缓存代次相同。</p>${transactions?`<ul>${transactions}</ul>`:''}${cache?`<ul>${cache}</ul>`:''}${propagation?`<ul>${propagation}</ul>`:''}<p>省略明细：${esc(d.omitted_detail_rows||0)}</p></details>`;
-  }
   function cpuStageContext(frame,label){
     const rows=frame?.stage_context;
     if(!Array.isArray(rows)||!rows.length)return '';
     const duration=row=>typeof row.stage_elapsed_ns==='number'&&Number.isFinite(row.stage_elapsed_ns)?(row.stage_elapsed_ns/1e6).toFixed(3):'未提供';
     return `<details class="analysis-result-group"><summary>${esc(label)}关联阶段上下文</summary><p class="muted">阶段耗时仅作上下文，不参与根因排序。CPU执行根因按函数排他 Running 计量。</p><table><thead><tr><th>阶段</th><th>线程</th><th>阶段耗时（ms）</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.root_cause)}</td><td>${esc(row.thread_id??'未提供')}</td><td>${esc(duration(row))}</td></tr>`).join('')}</tbody></table></details>`;
   }
-  function ohFrameDiagnosis(d){
-    if(!d)return '';
-    if(!Array.isArray(d.stages))return ohFrameDependencies(d.dependency_chains);
-    const ms=value=>esc(((Number(value)||0)/1e6).toFixed(3));
-    const stages=d.stages.map(p=>{const s=p.exclusive_states_ns||{};return `<tr><td>${esc(p.title)}</td><td>${ms(s.running)}</td><td>${ms(s.runnable)}</td><td>${ms((s.sleep||0)+(s.d||0)+(s.io||0))}</td><td>${ms(s.unknown)}</td></tr>`;}).join('');
-    const nodes=(d.node_observations||[]).map(n=>`<tr><td>${esc(n.container_instance_id??'未知')}</td><td>${esc(n.node_id)}</td><td>${esc(n.kind)}</td><td>${esc(n.visits)}</td></tr>`).join('');
-    const contributors=(d.application_contributions||[]).map(app=>`<tr><td>${esc(app.application_name||('PID '+app.process_id))}</td><td>${ms(app.states_ns?.running)}</td></tr>`).join('');
-    const contributions=d.domain==='rs'?`<details><summary>事务处理贡献</summary><p class="muted">仅计有实际处理区间及发送方证据的 CPU 工作，不将整帧耗时分摊给参与应用。</p><div class="table-wrap"><table><thead><tr><th>应用</th><th>CPU运行（ms）</th></tr></thead><tbody>${contributors}</tbody></table></div><p>共享 CPU：${ms(d.shared_states_ns?.running)} ms；未归属 CPU：${ms(d.unattributed_states_ns?.running)} ms。</p></details>`:'';
-    const dependencies=ohFrameDependencies(d.dependency_chains);
-    return `<details class="analysis-result-group"><summary>OH 阶段上下文</summary><p class="muted">仅计当前线程已观测区间，单位 ms。阶段 CPU 仅作上下文，不参与根因排序；CPU执行根因按函数排他 Running 计量。未知时间保留。</p><div class="table-wrap"><table><thead><tr><th>阶段</th><th>CPU运行</th><th>等待CPU</th><th>阻塞</th><th>未知</th></tr></thead><tbody>${stages}</tbody></table></div>${nodes?`<details><summary>节点访问记录</summary><p class="muted">任务根、节点访问和队列大小分别记录；重复访问不直接认定无效工作。</p><table><thead><tr><th>容器</th><th>节点</th><th>工作</th><th>访问次数</th></tr></thead><tbody>${nodes}</tbody></table></details>`:''}${contributions}${dependencies}</details>`;
-  }
-
   function frameKeyEvidence(i){
     if(!SHOW_FRAME_KEY_EVIDENCE)return '';
     const facts=(i.key_evidence||[]).filter(f=>(f.functions||[]).length||(f.blockers||[]).length||(f.io_file||[]).length||(f.high_load_threads||[]).length);
@@ -639,7 +620,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'已完成调查，但未提交结构化根因':agent.reason_code?'已完成调查，结构化结果不可用':agent.result_status==='unknown'?'已完成调查，未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
-          ${ohFrameDiagnosis(i.oh_frame_diagnosis)}
           ${cpuStageContext(i.target,'目标')}${cpuStageContext(i.baseline,'基线')}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i,side)||""}
       </div>

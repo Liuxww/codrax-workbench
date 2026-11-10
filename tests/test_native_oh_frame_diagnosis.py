@@ -93,25 +93,13 @@ def execute(tmp_path,**options):
     return native_unit.execute(pipeline_request(tmp_path,**options))
 
 
-def partitions(diagnosis):
-    for state,total in diagnosis['states_ns'].items():
-        assert sum(p['exclusive_states_ns'][state] for p in diagnosis['stages'])==total
-        assert (sum(a['states_ns'][state] for a in diagnosis['application_contributions'])+
-                diagnosis['shared_states_ns'][state]+diagnosis['unattributed_states_ns'][state])==total
-
-
 def test_ui_stages_preserve_ui_statistics_and_primary(tmp_path):
     analysis=execute(tmp_path)['analysis']
     assert analysis['frame_inventory']['frame_count']==2
     assert analysis['frame_inventory']['observed_anomaly_frame_count']==1
     finding,=analysis['findings']
-    d=finding['oh_frame_diagnosis'];partitions(d)
-    assert d['primary_unchanged'] and d['domain']=='ui'
-    phases={p['id'] for p in d['stages']}
-    assert {'oh_ui_build_execution','oh_ui_layout_execution','oh_ui_render_task_execution'}<=phases
-    assert d['queue_observations'][0]['queued_roots']=='90'
-    assert d['queue_observations'][0]['executed_node_count_claim'] is False
-    assert {n['kind'] for n in d['node_observations']}=={'measure','layout','render'}
+    assert 'oh_frame_diagnosis' not in finding
+    assert 'native_oh_dependency_facts' not in finding
     assert finding['primary_conclusion']['impact_duration_ns']>0
     assert any(c['root_cause_id']=='oh_ui_build_execution' for c in finding['native_frame_explanations'])
 
@@ -119,7 +107,7 @@ def test_ui_stages_preserve_ui_statistics_and_primary(tmp_path):
 def test_capture_loss_does_not_publish_confirmed_stage_explanations(tmp_path):
     analysis=execute(tmp_path,lost=True)['analysis']
     for finding in analysis['findings']:
-        assert finding['oh_frame_diagnosis']['status']=='partial'
+        assert 'oh_frame_diagnosis' not in finding
         assert not any(c.get('source')=='deterministic_oh_frame_stage' and c.get('status')=='supported'
                        for c in finding['native_frame_explanations'])
 
@@ -131,7 +119,7 @@ def test_fact_reopen_preserves_ui_stage_measurements(tmp_path):
     second=native_unit.execute(data)
     def diagnoses(result):
         a=result['analysis']
-        return [f['oh_frame_diagnosis'] for f in a['findings']]
+        return [f['native_frame_explanations'] for f in a['findings']]
     assert diagnoses(first)==diagnoses(second)
 
 
@@ -142,7 +130,8 @@ def test_saved_native_unit_reduction_keeps_stage_evidence(tmp_path):
     (tmp_path/'units').mkdir()
     reference=_save_outcome(tmp_path/'units',data,out,lambda:nullcontext(),lambda:False)
     reduced=_reduce(data['manifest'],[reference],'oh-pipeline',native_unit.implementation_identity(),cancelled=lambda:False)
-    assert reduced['findings'][0]['oh_frame_diagnosis']==out['analysis']['findings'][0]['oh_frame_diagnosis']
+    assert 'oh_frame_diagnosis' not in reduced['findings'][0]
+    assert 'oh_frame_diagnosis' not in out['analysis']['findings'][0]
     assert 'oh_rs_analysis' not in reduced
 
 
@@ -165,15 +154,11 @@ def test_dependency_collection_does_not_change_ui_metrics_or_primary(tmp_path):
     assert original_primary(before)==original_primary(after)
 
 
-def test_native_ui_submission_links_to_rs_without_merging_frame_domains(tmp_path):
+def test_no_dedicated_oh_context_products_are_generated(tmp_path):
     result=execute(tmp_path,dependencies=True,submit_in_ui=True,deferred_cycles=0)['analysis']
-    ui,=result['findings']
-    chains=ui['oh_frame_diagnosis']['dependency_chains']
-    transaction,=chains['transaction_chains']
-    assert transaction['application']['process_id']==100 and transaction['status']=='linked_partial'
-    edge,=transaction['edges']
-    assert edge['from']['thread_id']==100 and edge['to']['thread_id']==300
-    assert not edge['blocked_duration_claim'] and transaction['context_only']
-    assert ui['oh_frame_diagnosis']['domain']=='ui'
     assert result['frame_inventory']['frame_count']==2
-    assert 'oh_rs_analysis' not in result
+    for finding in result['findings']:
+        assert 'oh_frame_diagnosis' not in finding
+        assert 'native_oh_dependency_facts' not in finding
+        assert all('stage_running_ns' not in cause.get('measurement_context', {})
+                   for cause in finding.get('native_frame_explanations', []))

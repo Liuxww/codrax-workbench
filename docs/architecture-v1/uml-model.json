@@ -2251,26 +2251,6 @@
         "loaded(): ordered source lease range"
       ]
     },
-    "OhFrameDiagnosis": {
-      "kind": "cpp",
-      "members": [
-        "diagnose_oh_frame(bounded finding facts, cancellation): source-reviewed UI / RS stages",
-        "reuse exclusive-load kernel per scheduler axis: innermost classified ancestry; conserve all states",
-        "transaction handling sender contribution: exact parent selection / recorded process; shared and unattributed remain separate",
-        "node visits / queue batches / skipped drawing: distinct observations; no GPU or presentation claim",
-        "append absent supplementary stages only; original primary, constraints and UI statistics unchanged"
-      ]
-    },
-    "OhFrameDependencyFacts": {
-      "kind": "cpp",
-      "members": [
-        "append_oh_frame_dependencies(source lease, OH findings): bounded source-call evidence",
-        "exact sender uint64 transaction index and RS process; selected/cache/skip stay distinct",
-        "cross-composition transaction deferral; no predecessor or lost-frame inference",
-        "UiFirst actual production ancestry / wait branch; absent task generation stays unresolved",
-        "4096 source entries / 64 rows per kind; saturation disables identity joins; no root queries"
-      ]
-    },
     "AgentEvidenceGate": {
       "kind": "module",
       "implementation": "Python workbench/agent_evidence.py + scripts/perf_mcp_evidence.mjs; evidence identity and answer projection only",
@@ -2485,6 +2465,15 @@
         "observe_lock_namespace(source, host tid/pid, marker): compact unique emitter identity pairs; owner fields never self-report",
         "resolve_lock_owner(waiter, payload owner, exact wait): direct -> namespace mapping -> closing wake; retain provenance and ambiguity",
         "seed existing Sleep deep analysis on exact grouped intervals; no duplicate root rules or new default budget"
+      ]
+    },
+    "OhFrameExecutionExplanations": {
+      "kind": "cpp",
+      "members": [
+        "oh_frame_execution_explanations(bounded facts, cancellation): CPU / blocking supplementary roots only",
+        "per-call exclusive_frame_work: all observed synchronous children; original floor and constraints",
+        "blocking ownership only for existing RS waiting roots; no stage/context partition product",
+        "no node visits, queue totals, sender contributions, UiFirst or cross-frame context collection"
       ]
     }
   },
@@ -3367,8 +3356,7 @@
         "SourceLease",
         "SourceResidency",
         "ResourceMeasurementIndex",
-        "OhFrameDiagnosis",
-        "OhFrameDependencyFacts",
+        "OhFrameExecutionExplanations",
         "AnalysisWorkflow",
         "CompletedFrameResults",
         "CompletedReportSource",
@@ -3950,21 +3938,15 @@
         ],
         [
           "NativeFrameWorkFacts",
-          "OhFrameDiagnosis",
+          "OhFrameExecutionExplanations",
           "dependency",
           "bounded measured calls and scheduler axes"
         ],
         [
-          "OhFrameDiagnosis",
+          "OhFrameExecutionExplanations",
           "NativeFrameSupplementary",
           "dependency",
           "append-only shared admission; original primary retained"
-        ],
-        [
-          "OhFrameDependencyFacts",
-          "OhFrameDiagnosis",
-          "dependency",
-          "saved facts; original primary and UI metrics unchanged"
         ],
         [
           "AnalysisWorkflow",

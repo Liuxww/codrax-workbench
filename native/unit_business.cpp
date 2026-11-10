@@ -290,19 +290,12 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         // point explanations as merged evidence without using their wall time.
         substage="buffer_dependency_explanations";
         causes=merge_frame_explanations(buffer_dependency_explanations(finding,control),causes,finding,control);
-        substage="diagnose_oh_frame";
-        auto oh=diagnose_oh_frame(finding,control);
-        substage="merge_oh_frame_explanations";
-        if(!oh.detail.null()) {
-            finding["oh_frame_diagnosis"]=std::move(oh.detail);
-            // Preserve every established supplementary producer's decision.
-            // Existing stage IDs gain detail in the independent diagnosis;
-            // only previously absent explanations append after the old order.
-            std::set<std::string> existing;
-            for(const auto& cause:causes.items())existing.insert(f(cause,"root_cause_id").text());
-            for(auto& cause:oh.explanations.items())
-                if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
-        }
+        substage="oh_frame_execution_explanations";
+        auto oh=oh_frame_execution_explanations(finding,control);
+        std::set<std::string> existing;
+        for(const auto& cause:causes.items())existing.insert(f(cause,"root_cause_id").text());
+        for(auto& cause:oh.items())
+            if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
         A context_evidence,ranked_causes;
         for(auto cause:causes.items()) {
             if(truth(f(cause,"context_only"))) {

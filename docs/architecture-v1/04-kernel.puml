@@ -685,19 +685,11 @@ class ResourceMeasurementIndex <<C++>> {
   +sorted start/max-end segment tree; cooperative cancellation
   +destroy with source query generation before Store eviction
 }
-class OhFrameDiagnosis <<C++>> {
-  +diagnose_oh_frame(bounded finding facts, cancellation): source-reviewed UI / RS stages
-  +reuse exclusive-load kernel per scheduler axis: innermost classified ancestry; conserve all states
-  +transaction handling sender contribution: exact parent selection / recorded process; shared and unattributed remain separate
-  +node visits / queue batches / skipped drawing: distinct observations; no GPU or presentation claim
-  +append absent supplementary stages only; original primary, constraints and UI statistics unchanged
-}
-class OhFrameDependencyFacts <<C++>> {
-  +append_oh_frame_dependencies(source lease, OH findings): bounded source-call evidence
-  +exact sender uint64 transaction index and RS process; selected/cache/skip stay distinct
-  +cross-composition transaction deferral; no predecessor or lost-frame inference
-  +UiFirst actual production ancestry / wait branch; absent task generation stays unresolved
-  +4096 source entries / 64 rows per kind; saturation disables identity joins; no root queries
+class OhFrameExecutionExplanations <<C++>> {
+  +oh_frame_execution_explanations(bounded facts, cancellation): CPU / blocking supplementary roots only
+  +per-call exclusive_frame_work: all observed synchronous children; original floor and constraints
+  +blocking ownership only for existing RS waiting roots; no stage/context partition product
+  +no node visits, queue totals, sender contributions, UiFirst or cross-frame context collection
 }
 class AnalysisWorkflow <<service>> {
   +run(task, manifest): ResultSetRef
@@ -860,9 +852,8 @@ SourceResidency *-- NativeFactStore : stable shells; evict idle rows after index
 SourceLease ..> SourceResidency : active pin prevents eviction
 SourceQueryGeneration *-- ResourceMeasurementIndex : lazy time family index; discard on eviction
 ResourceMeasurementIndex ..> NativeFactStore : original-order half-open candidates
-NativeFrameWorkFacts ..> OhFrameDiagnosis : bounded measured calls and scheduler axes
-OhFrameDiagnosis ..> NativeFrameSupplementary : append-only shared admission; original primary retained
-OhFrameDependencyFacts ..> OhFrameDiagnosis : saved facts; original primary and UI metrics unchanged
+NativeFrameWorkFacts ..> OhFrameExecutionExplanations : bounded measured calls and scheduler axes
+OhFrameExecutionExplanations ..> NativeFrameSupplementary : append-only shared admission; original primary retained
 AnalysisWorkflow ..> CompletedFrameResults : commit/replay final frames
 CompletedFrameResults ..> NativeUnitOutcome : completed verdicts and display witnesses
 CompletedReportSource ..> CompletedFrameResults : read committed frame records

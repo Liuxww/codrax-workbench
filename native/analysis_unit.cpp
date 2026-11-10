@@ -24,7 +24,6 @@
 #include "unit_memory_observation.h"
 #include "value_array.h"
 #include "unit_execution_progress.h"
-#include "unit_oh_frame_dependencies.h"
 #include <algorithm>
 #include <optional>
 #include <chrono>
@@ -829,8 +828,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     };
     if(request.at("kind").text()!="trace")investigate_differences();
     const auto prepare_scoped_explanations=[&]() {
-        if(config.at("jank_detection").at("mode").text()!="present_fence")
-            append_oh_frame_dependencies(sources,investigation.findings,control);
         // Trace results are projected after population validation. Window and
         // startup details snapshot their findings during validation, so invoke
         // that SAME producer before taking those snapshots as well.

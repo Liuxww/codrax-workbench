@@ -108,7 +108,7 @@ def main(argv=None):
                     'unit_optimization_knowledge.cpp','unit_optimization_advisor.cpp',
                     'unit_optimization_evidence.cpp','unit_source_verification.cpp','unit_buffer_solution.cpp','unit_resource_solution.cpp',
                     'unit_list_solution.cpp','unit_io_solution.cpp','unit_image_solution.cpp','unit_oh_frame_diagnosis.cpp',
-                    'unit_oh_frame_dependencies.cpp','unit_startup_handoff.cpp')
+                    'unit_startup_handoff.cpp')
         missing=[name for name in unit_names if not (native/name).is_file()]
         if missing:raise FileNotFoundError('complete native unit modules not delivered: '+', '.join(missing))
         sources.extend(native/name for name in unit_names)

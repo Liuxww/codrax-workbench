@@ -8,6 +8,7 @@ def visible_card(page):
     if page is None:return None
     from .report_conclusions import project_saved_conclusions
     page=project_saved_conclusions(page)
+    page.pop('oh_frame_diagnosis',None)
     for key in ('work_measurement_comparison','comparison_evidence','comparison_summary',
                 'content_paths','content_path_validation','operation_alignment','baseline_operation_alignment',
                 'comparison_measurements'):

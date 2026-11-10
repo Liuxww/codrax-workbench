@@ -954,7 +954,9 @@ def _scheduler_threads(finding):
 def independent_frame_page(finding,profile,mechanisms,audit):
     """Reuse the complete frame display for one saved frame, without pairing."""
     if finding.get('frame_card') is not None:
-        return deepcopy(finding['frame_card'])
+        saved=deepcopy(finding['frame_card'])
+        saved.pop('oh_frame_diagnosis',None)
+        return saved
     identity=finding['observation_id']
     if identity not in mechanisms and isinstance(finding.get('native_frame_explanations'),list):
         audit=dict(audit)
@@ -1276,8 +1278,6 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             trace_evidence['baseline']=project_supply_bands(trace_evidence.get('baseline'),baseline,
                 baseline_data.get('analysis_results',[]))
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
-                           **({'oh_frame_diagnosis':finding['oh_frame_diagnosis']}
-                              if isinstance(finding.get('oh_frame_diagnosis'),dict) else {}),
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline) and comparison.get('frame_correspondence_use')!='reference_only',
                                                 reference_only=bool(baseline) and comparison.get('frame_correspondence_use')=='reference_only',

@@ -68,11 +68,8 @@ def test_cpu_explanations_exclude_observed_children(tmp_path, format, window, fa
         assert cause['measurement_basis'] == 'exclusive_running'
         assert cause['scheduler_state'] == 'running'
         assert cause['impact_is_additive'] is False
-    if oh:
-        phase = next(p for p in finding['oh_frame_diagnosis']['stages'] if p['id'] == mechanism)
-        assert phase['exclusive_states_ns']['running'] == 80_000_000
-        assert phase['context_only'] is True
-        assert phase['function_exclusive_running_ns'] == (4_000_000 if below else 10_000_000)
+    assert 'oh_frame_diagnosis' not in finding
+    assert 'native_oh_dependency_facts' not in finding
 
 
 def test_stage_context_survives_saved_frame_projection_without_becoming_a_root():
@@ -90,3 +87,15 @@ def test_stage_context_survives_saved_frame_projection_without_becoming_a_root()
     assert page['target']['stage_context'] == [context]
     assert all(row.get('root_cause_id') != 'presentation_render'
                for row in page['target']['analysis_results'])
+
+
+def test_retired_oh_context_is_removed_from_new_and_historical_cards():
+    from perfsage.vnext.frame_card_records import visible_card
+    from perfsage.vnext.frame_card_report import SavedFrameCards
+    page = dict(frame_key='legacy', target=dict(analysis_results=[]),
+                oh_frame_diagnosis=dict(stages=[dict(id='old', exclusive_states_ns={'running': 80})]))
+    assert 'oh_frame_diagnosis' not in visible_card(page)
+    cards = SavedFrameCards.__new__(SavedFrameCards)
+    cards.projection = None
+    assert 'oh_frame_diagnosis' not in cards._project(page)
+    assert 'oh_frame_diagnosis' in page

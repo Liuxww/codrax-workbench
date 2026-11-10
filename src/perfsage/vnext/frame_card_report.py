@@ -41,6 +41,7 @@ class SavedFrameCards(JsonRows):
     def _project(self,card):
         from .report_conclusions import project_saved_conclusions
         card=project_saved_conclusions(card)
+        card.pop('oh_frame_diagnosis',None)
         return self.projection(card) if self.projection else card
     def close(self):pass
     def iter_encoded(self):

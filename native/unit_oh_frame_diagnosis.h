@@ -2,11 +2,6 @@
 #include "analysis_unit_contract.h"
 
 namespace perfsage::unit {
-struct OhFrameDiagnosis {
-    Value detail;
-    Value explanations=Value::array();
-};
-// Uses only the caller's bounded, measured facts. No queries, dependency
-// invention, primary replacement, or UI/RS population decisions.
-OhFrameDiagnosis diagnose_oh_frame(const Value& finding,const ControlView&);
+// Existing CPU and blocking supplementary roots only; no OH context products.
+Value oh_frame_execution_explanations(const Value& finding,const ControlView&);
 }
