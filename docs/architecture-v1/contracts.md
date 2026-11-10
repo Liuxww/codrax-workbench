@@ -8488,3 +8488,19 @@ same_frame_function_already_measured_on_participant，不另发布为主线程�
 同帧直接RenderThread函数首因的线程归属必须投影原生verdict.thread_id/thread_role/
 root_cause_scope，不能默认替换为主线程。已作为整帧直接函数发布的RenderThread
 高负载，其running_mechanism语义分类保留在原生详情，不再重复发布成另一条根因。
+
+## 2026-11-09 CPU 执行补充根因统一排他 Running
+
+鸿蒙 UI/RS、GC 执行、网络回调及数据库提交／缺页／直接回收等 CPU 执行补充项，
+统一复用 `exclusive_frame_work(..., by_call=true)` 的逐函数排他 Running。扣除所有
+已观测同步子调用，不局限于已分类阶段；用该值应用原有准入门槛和根因排序。
+`measurement_basis=exclusive_running`，`impact_is_additive=false`；不同机制仍可能
+重合，不能将各根因贡献相加。原始主根因、范围、预算和等待／资源估算规则保持。
+
+阶段 Running、阶段墙钟及 GC 包含式区间仅作 `context_only` 上下文；按身份关联的
+CPU 阶段进入 `native_frame_explanation_evidence`，不参加根因合并、准入、排序，
+也不压制未知工作观测。鸿蒙阶段状态守恒分区保留，并额外记录函数排他 Running。
+GC 等待与 worker 的关联仍使用包含式 GC 上下文区间，不把该区间称为排他工作区间。
+报告投影把原生上下文原样保存在帧侧 `stage_context`，展示为独立上下文区，不进入
+`analysis_results`；鸿蒙阶段状态分区同样明确标为上下文。Python 不重新计算耗时。
+C ABI 和事实缓存版本不变；分析实现摘要随原生库变化，禁止复用旧分析结果。

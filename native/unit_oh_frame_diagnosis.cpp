@@ -1,5 +1,6 @@
 #include "unit_oh_frame_diagnosis.h"
 #include "unit_conclusion_impact.h"
+#include "unit_frame_explanations.h"
 #include "hitrace_name.h"
 #include "transaction_identity.h"
 #include <algorithm>
@@ -322,6 +323,24 @@ OhFrameDiagnosis diagnose_oh_frame(const Value& finding,const ControlView& contr
         }
         if(sum!=totals[s])throw std::runtime_error("OH stage partition did not conserve measured scheduler duration");
     }
+    // Stage partitions remain context. Root contributions use the same per-call
+    // self-Running kernel as ordinary function and supplementary mechanisms.
+    Array running;
+    for(std::size_t i=0;i<axes[0].size();i+=2)running.emplace_back(Array{axes[0][i],axes[0][i+1]});
+    const auto key=[](const Value& row){return std::make_tuple(get(row,"id").json(),
+        get(row,"thread_id").integer(-1),get(row,"start_ns").integer(-1),
+        get(row,"end_ns").integer(-1),get(row,"name").text());};
+    std::map<decltype(key(Value())),int> call_phases;Array functions;
+    for(const auto& c:calls) {
+        functions.push_back(*c.row);
+        if(c.valid&&!c.barrier&&c.phase!=unclassified)call_phases.emplace(key(*c.row),c.phase);
+    }
+    std::array<I,std::size(phases)> self_running{};
+    const auto loads=exclusive_frame_work(functions,running,control,true);
+    for(const auto& row:rows(loads)) {
+        const auto at=call_phases.find(key(row));
+        if(at!=call_phases.end())self_running[std::size_t(at->second)]+=get(row,"running_ns").integer();
+    }
     Array stages,contributions;const I minimum=scoped_impact_threshold(finding);
     const bool identity_ok=get(get(finding,"thread_identity"),"status").text()!="multiple_incarnations";
     const auto integrity=get(get(get(finding,"query_coverage"),"trace_integrity"),"status").text();
@@ -337,21 +356,29 @@ OhFrameDiagnosis diagnose_oh_frame(const Value& finding,const ControlView& contr
         const auto source=provenance(int(i));
         stages.emplace_back(Object{{"id",phases[i].id},{"title",phases[i].title},{"marker_calls",total.calls},
             {"exclusive_states_ns",state_value(total.state)},{"exclusive_elapsed_ns",wall},
-            {"references",total.refs},{"source",source},{"gpu_execution_claim",false},{"presentation_claim",false}});
+            {"references",total.refs},{"source",source},{"gpu_execution_claim",false},{"presentation_claim",false},
+            {"context_only",true},{"function_exclusive_running_ns",self_running[i]}});
         if(int(i)==unclassified||!complete)continue;
         const auto emit=[&](const std::string& id,const std::string& title,I amount,const char* axis) {
             if(amount<minimum||!thread_allowed)return;
             for(const auto& excluded:rows(get(constraints,"exclude_mechanisms")))if(excluded.text()==id)return;
             result.explanations.push(Object{{"root_cause_id",id},{"root_cause",title},{"source","deterministic_oh_frame_stage"},
-                {"supplementary",true},{"status","supported"},{"evidence_kind","stage_measurement"},
+                {"supplementary",true},{"status","supported"},{"evidence_kind",std::string_view(axis)=="running"?"function_execution":"stage_wait_measurement"},
+                {"measurement_basis",std::string_view(axis)=="running"?"exclusive_running":"observed_blocking_union"},
+                {"impact_kind","measured"},{"impact_is_additive",false},
+                {"measurement_context",Object{{"stage_running_ns",total.state[0]},
+                    {"stage_elapsed_ns",wall},{"context_only",true}}},
                 {"scheduler_state",axis},{"impact_duration_ns",amount},{"impact_duration_ms",double(amount)/1e6},
                 {"thread_id",tid},{"start_ns",start},{"end_ns",end},
-                {"evidence",title+"；依据实际调用与调度状态的排他交集；阶段贡献不等于应用延迟责任或 GPU 执行时间。"},
+                {"evidence",title+(std::string_view(axis)=="running"
+                    ?"；按已观测函数排他 Running 计量；阶段总量仅作上下文。"
+                    :"；按已观测阻塞区间并集计量。")},
                 {"code_provenance",source},{"source_url",get(source,"url")},{"trace_markers",total.markers},
-                {"investigation_detail",Object{{"phase_id",phases[i].id},{"accounting","innermost_observed_stage_partition"},
+                {"investigation_detail",Object{{"phase_id",phases[i].id},{"accounting",std::string_view(axis)=="running"
+                    ?"function_exclusive_running":"innermost_observed_stage_partition"},
                     {"references",total.refs},{"state",axis},{"delay_owner_claim",false},{"presentation_claim",false}}}});
         };
-        emit(phases[i].id,phases[i].title,total.state[0],"running");
+        emit(phases[i].id,phases[i].title,self_running[i],"running");
         if(i==12||i==14||i==15||i==16)emit(std::string(phases[i].id)+"_wait",std::string(phases[i].title).substr(0,std::string(phases[i].title).find("CPU"))+"阻塞等待",
             total.state[2]+total.state[3]+total.state[4],"blocked");
     }

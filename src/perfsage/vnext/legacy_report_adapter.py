@@ -1189,6 +1189,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         target['analysis_results']=append_content_submission_summaries(target['analysis_results'],finding)
         from .native_supplementary_projection import append_native_investigation_evidence
         target['analysis_results']=append_native_investigation_evidence(target['analysis_results'],finding)
+        stage_context=[row for row in finding.get('native_frame_explanation_evidence') or []
+                       if isinstance(row,dict) and row.get('context_only') is True]
+        if stage_context:target['stage_context']=stage_context
         # Merge identity/overview accounting above use their original raw labels.
         # Only these final display rows consume the native title envelope.
         from ..analysis.results import project_native_cause_titles

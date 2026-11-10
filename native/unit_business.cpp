@@ -303,11 +303,19 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
             for(auto& cause:oh.explanations.items())
                 if(existing.insert(f(cause,"root_cause_id").text()).second)causes.push(std::move(cause));
         }
+        A context_evidence,ranked_causes;
+        for(auto cause:causes.items()) {
+            if(truth(f(cause,"context_only"))) {
+                std::get<O>(cause.data).erase("rank");
+                cause["impact_admission"]="context_only";context_evidence.push_back(std::move(cause));
+            } else ranked_causes.push_back(std::move(cause));
+        }
+        causes=std::move(ranked_causes);
         substage="project_blocking_evidence";
         project_blocking_evidence(causes,finding,control);
         substage="admit_frame_explanations";
         const auto minimum=perfsage::unit::scoped_impact_threshold(finding);
-        A admitted,rejected;
+        A admitted,rejected=std::move(context_evidence);
         for(auto cause:causes.items()) {
             const bool frequency_source=perfsage::analysis::frequency_source_explanation(cause);
             const auto& milliseconds=f(cause,"impact_duration_ms");

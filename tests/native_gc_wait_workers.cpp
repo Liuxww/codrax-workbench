@@ -87,6 +87,15 @@ int main(int argc, char** argv) {
     {"thread_id",I(20)},{"source_call_id",I(124)},{"start_ns",I(0)},{"end_ns",I(500000)}});
   Value combined=A{wait,segmented};auto owner=context();
   project_blocking_evidence(combined,owner,ControlView{});assert(combined.items().size()==1);
+  // Exclusive CPU work retains inclusive GC spans only for the wait edge.
+  auto exclusive=worker;
+  exclusive["impact_duration_ms"]=10.0;
+  exclusive["impact_duration_ns"]=I(10000000);
+  exclusive["measurement_basis"]="exclusive_running";
+  exclusive["investigation_detail"]=O{{"context_intervals",worker.at("investigation_detail").at("intervals")}};
+  combined=A{wait,exclusive};owner=context();
+  project_blocking_evidence(combined,owner,ControlView{});assert(combined.items().size()==1);
+  assert(combined.items()[0].at("investigation_detail").at("gc_workers").items()[0].at("impact_duration_ns").integer()==10000000);
   // Preserve an unrelated first conclusion byte for byte and the remaining order.
   const Value first=O{{"root_cause_id","function_load"},{"root_cause","ProcessMarkStack高负载"},{"rank",I(1)}};
   Value ordered=A{first,worker,wait};owner=context();
@@ -103,6 +112,11 @@ int main(int argc, char** argv) {
     O{{"thread_id",I(20)},{"contribution_ns",I(90000000)},{"result",O{
       {"evidence",O{{"gc",A{O{{"kind","gc_execution"},{"start_ns",I(0)},
         {"end_ns",I(89000000)},{"markers",worker.at("trace_markers")}}}}}}}}}};
+  // A GC execution claim now requires observed function CPU facts.
+  owner["native_frame_work_facts"]["sleep_investigation"]["blocker_ranking"].items()[0]["result"]["functions"]=A{
+    O{{"id",I(124)},{"parent_id",I(-1)},{"name","Alloc young concurrent copying GC"},
+      {"thread_id",I(20)},{"start_ns",I(0)},{"end_ns",I(90000000)},
+      {"marker_complete",true},{"states_ns",O{{"running",I(89000000)}}}}};
   Value analysis=O{{"findings",A{owner}}};
   auto reference=analysis;
   reference["findings"].items()[0]["native_frame_work_facts"]["sleep_investigation"]["blocker_ranking"]=A{};
@@ -115,6 +129,13 @@ int main(int argc, char** argv) {
   assert(explanations.size()==1 && explanations[0].at("root_cause_id").text()=="gc_pause");
   assert(explanations[0].at("impact_duration_ms").json()==wait.at("impact_duration_ms").json());
   assert(explanations[0].at("investigation_detail").at("gc_workers").items().size()==1);
+  auto limited=owner;
+  limited["native_frame_work_facts"]["sleep_investigation"]["blocker_ranking"].items()[0]["contribution_ns"]=I(45000000);
+  Value limited_analysis=O{{"findings",A{limited}}};
+  project_native_frame_explanations(limited_analysis,O{},ControlView{}, {},false);
+  const auto& limited_worker=limited_analysis.at("findings").items()[0].at("native_frame_explanations").items()[0]
+      .at("investigation_detail").at("gc_workers").items()[0];
+  assert(limited_worker.at("impact_duration_ns").integer()==45000000);
   A batch;
   for(int i=0;i<100;++i) {
     auto frame=owner;frame["observation_id"]="gc-frame-"+std::to_string(i);batch.push_back(std::move(frame));

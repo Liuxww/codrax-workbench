@@ -187,6 +187,21 @@ std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& co
   for(const auto& row:rows(calls))measured[measurement_key(row)]=integer(row,"running_ns");
   return measured;
 }
+I exclusive_marker_running(const V& finding,const A& markers,const ControlView& control={}) {
+  const auto& functions=f(facts(finding),"functions");
+  const auto measured=exclusive_calls(functions,control);I impact=0;std::set<std::string> counted;
+  for(const auto& function:rows(functions)) {
+    const auto key=measurement_key(function);const auto amount=measured.find(key);
+    if(amount==measured.end()||!counted.insert(key).second)continue;
+    if(std::any_of(markers.begin(),markers.end(),[&](const V& marker){
+        return text(marker,"name")==text(function,"name")&&
+          integer(marker,"thread_id")==integer(function,"thread_id")&&
+          integer(marker,"start_ns")<=integer(function,"start_ns")&&
+          integer(marker,"end_ns")>=integer(function,"end_ns");
+      }))impact+=amount->second;
+  }
+  return impact;
+}
 // Common numeric thread analysis over a bounded lifecycle fact receipt.
 V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control,
         const std::string& label,bool fallback_allowed) {
@@ -2356,15 +2371,19 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                                const ControlView &control) {
   operation_analysis::check_cancelled(control);
   const auto lock_measurements=measured_locks(context,control);
-  A input;
-  for (const auto &value : rows(existing))
+  A input,contexts,existing_roots,added_roots;
+  for(const auto& value:rows(existing))
+    (truth(f(value,"context_only"))?contexts:existing_roots).push_back(value);
+  for(const auto& value:rows(causes))
+    (truth(f(value,"context_only"))?contexts:added_roots).push_back(value);
+  for (const auto &value : existing_roots)
     for (auto row : split_lock(value,context,lock_measurements,control))
       input.push_back(identify(std::move(row), context));
-  for (const auto &value : prioritize(rows(causes)))
+  for (const auto &value : prioritize(added_roots))
     for (auto row : split_lock(value,context,lock_measurements,control))
       input.push_back(identify(std::move(row), context));
   if (input.empty())
-    return A{};
+    return contexts;
   std::map<std::string, I> codes;
   const auto code = [&](const V &value) {
     const auto key = std::holds_alternative<std::string>(value.data)
@@ -2550,6 +2569,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
                  merged.end());
   for (std::size_t i = 0; i < merged.size(); ++i)
     merged[i]["rank"] = I(i + 1);
+  for(auto& context:contexts)merged.push_back(std::move(context));
   return merged;
 }
 
@@ -2651,19 +2671,7 @@ V public_cause(const V &witness, const V &finding) {
                            {"end_ns", f(row, "end_ns")}});
   // Public recognizers own semantic identity; execution uses the same
   // per-call exclusive projection as ordinary function causes.
-  const auto& functions=f(facts(finding),"functions");
-  const auto measured=exclusive_calls(functions);
-  I impact=0;std::set<std::string> counted;
-  for(const auto& function:rows(functions)) {
-    const auto key=measurement_key(function);const auto amount=measured.find(key);
-    if(amount==measured.end()||!counted.insert(key).second)continue;
-    if(std::any_of(markers.begin(),markers.end(),[&](const V& marker){
-        return text(marker,"name")==text(function,"name")&&
-          integer(marker,"thread_id")==integer(function,"thread_id")&&
-          integer(marker,"start_ns")<=integer(function,"start_ns")&&
-          integer(marker,"end_ns")>=integer(function,"end_ns");
-      }))impact+=amount->second;
-  }
+  const I impact=exclusive_marker_running(finding,markers);
   V cause =
       O{{"root_cause", f(*rule, "title")},
         {"root_cause_id", id},
@@ -3014,6 +3022,11 @@ A linked_stage_causes(const V &finding, const V &policy) {
             std::holds_alternative<std::string>(identity.data)
                 ? identity.text()
                 : identity.json();
+        const bool cpu_stage=family!="runtime"&&
+            (std::get<0>(stage)=="presentation_render"||std::get<0>(stage)=="presentation_app_draw"||
+             std::get<0>(stage)=="presentation_composition"||std::get<0>(stage)=="input_input_dispatch"||
+             std::get<0>(stage)=="input_input_handler");
+        const auto previous=out.size();
         emit(std::get<0>(stage), std::get<1>(stage), intersect(links, {{a, b}}),
              source,
              O{{"id", identity},
@@ -3028,6 +3041,13 @@ A linked_stage_causes(const V &finding, const V &policy) {
                  {"events", A{O{{"name", std::get<1>(stage)},
                                 {"start_ns", a},
                                 {"end_ns", b}}}}}});
+        if(cpu_stage&&out.size()>previous) {
+          auto& context=out.back();context["context_only"]=true;context["status"]="context_only";
+          context["stage_elapsed_ns"]=duration(intervals(f(f(context,"investigation_detail"),"intervals")));
+          context["evidence"]=text(context,"root_cause")+"；阶段耗时仅作上下文，不参与根因排序。";
+          context["impact_duration_ms"]=V();context["impact_duration_ns"]=V();
+          context["evidence_kind"]="stage_context";context["measurement_basis"]="associated_stage_elapsed";
+        }
       }
     } catch (const std::invalid_argument &) {
     }
@@ -3184,7 +3204,8 @@ A function_work_causes(const V &finding, const V &policy,
     const I code = columns[0][i], inclusive = columns[0][i + 1],
             calls = columns[0][i + 2];
     I impact=inclusive;
-    const bool execution=code<I(work_rules.size())&&work_rules.at(std::size_t(code)).selector==1;
+    const bool execution=code<I(work_rules.size())&&(work_rules.at(std::size_t(code)).selector&1)&&
+        work_rules.at(std::size_t(code)).id!="runtime_pause";
     if(execution) {
       impact=0;std::set<std::string> seen;
       for(const auto& function:functions) {
@@ -3203,7 +3224,8 @@ A function_work_causes(const V &finding, const V &policy,
       title = rule.title;
       source = rule.source;
       detail = O{{"calls", calls}};
-      if(execution){detail["inclusive_running_ns"]=inclusive;detail["measurement_basis"]="exclusive_running";}
+      if(execution){detail[work_rules.at(std::size_t(code)).selector==1?"inclusive_running_ns":"inclusive_state_union_ns"]=inclusive;
+        detail["measurement_basis"]="exclusive_running";detail["context_only_inclusive_amount"]=true;}
     }
     if(!execution)detail["intervals"] = spans[code];
     output.emplace_back(
@@ -3219,7 +3241,7 @@ A function_work_causes(const V &finding, const V &policy,
           {"impact_duration_ms", double(impact) / 1e6},
           {"impact_duration_ns",impact},{"impact_kind","measured"},{"impact_is_additive",false},
           {"measurement_basis",execution?"exclusive_running":"observed_state_union"},
-          {"scheduler_state", code < I(work_rules.size()) && work_rules.at(std::size_t(code)).selector == 1 ? "running" : "mixed"},
+          {"scheduler_state", execution ? "running" : "mixed"},
           {"thread_id", tid},
           {"start_ns", start},
           {"end_ns", end},
@@ -3629,7 +3651,7 @@ A investigated_causes(const V &finding, const V &policy,
       const auto id = text(witness, "mechanism");
       if (perfsage_public_mechanism_role(id.c_str()) == 1)
         continue;
-      const I impact = integer(witness, "impact_ns");
+      I impact = integer(witness, "impact_ns");
       if (impact < threshold(finding, policy) || excluded(finding, id))
         continue;
       if (std::string(family) == "public_mechanisms") {
@@ -3654,6 +3676,9 @@ A investigated_causes(const V &finding, const V &policy,
         spans.emplace_back(integer(marker, "start_ns"),
                            integer(marker, "end_ns"));
       const auto count = integer(witness, "calls", I(marks.size()));
+      const bool execution=id=="network_processing";const I inclusive=impact;
+      if(execution)impact=exclusive_marker_running(finding,marks,control);
+      if(impact<threshold(finding,policy))continue;
       V cause =
           O{{"root_cause", title->second},
             {"root_cause_id", id},
@@ -3671,6 +3696,12 @@ A investigated_causes(const V &finding, const V &policy,
                              fixed(double(impact) / 1e6) + " ms"},
             {"investigation_detail",
              O{{"calls", count}, {"intervals", span_rows(unite(spans))}}}};
+      if(execution) {
+        cause["impact_duration_ns"]=impact;cause["measurement_basis"]="exclusive_running";
+        cause["scheduler_state"]="running";cause["impact_kind"]="measured";cause["impact_is_additive"]=false;
+        cause["measurement_context"]=O{{"inclusive_running_ns",inclusive},{"context_only",true}};
+        cause["investigation_detail"]=O{{"calls",count}};
+      }
       out.push_back(std::move(cause));
     }
   auto function_work = function_work_causes(finding, policy, control);
@@ -3697,7 +3728,9 @@ A investigated_causes(const V &finding, const V &policy,
   }
   for(auto& entry:gc_marks)bind_saved_marker_references(finding,entry.second,control);
   for (const auto &entry : gc) {
-    const auto impact = duration(entry.second);
+    I impact = duration(entry.second);const I inclusive=impact;
+    const bool execution=entry.first=="gc_execution";
+    if(execution)impact=exclusive_marker_running(finding,gc_marks[entry.first],control);
     if (impact < threshold(finding, policy) || excluded(finding, entry.first))
       continue;
     const auto title =
@@ -3720,6 +3753,13 @@ A investigated_causes(const V &finding, const V &policy,
           {"investigation_detail",
            O{{"intervals", span_rows(unite(entry.second))},
              {"gc_workers", A{}}}}});
+    if(execution) {
+      auto& cause=out.back();cause["impact_duration_ns"]=impact;cause["measurement_basis"]="exclusive_running";
+      cause["scheduler_state"]="running";cause["impact_kind"]="measured";cause["impact_is_additive"]=false;
+      cause["measurement_context"]=O{{"inclusive_running_ns",inclusive},{"context_only",true}};
+      cause["investigation_detail"]=O{{"context_intervals",span_rows(unite(entry.second))},
+          {"interval_basis","inclusive_gc_running_context"},{"gc_workers",A{}}};
+    }
   }
 
   if (depth > 0)
@@ -3760,6 +3800,10 @@ A investigated_causes(const V &finding, const V &policy,
       child["evidence"] = f(worker, "evidence");
       for (auto cause :
            investigated_causes(child, policy, control, depth + 1)) {
+        if(flag(f(cause,"context_only"))) {
+          cause["investigation_parent"]=O{{"family","wakeup_dependency"},{"worker_tid",f(blocker,"thread_id")}};
+          out.push_back(std::move(cause));continue;
+        }
         auto id = text(cause, "root_cause_id");
         const bool shader = id == "shader_compile";
         if (!shader && id.compare(0, 8, "blocker_") != 0)
@@ -3769,6 +3813,8 @@ A investigated_causes(const V &finding, const V &policy,
           cause["root_cause"] = "依赖线程" + title;
         cause["impact_duration_ms"] =
             std::min(impact_ms(cause), double(contribution) / 1e6);
+        if(!f(cause,"impact_duration_ns").null())
+          cause["impact_duration_ns"]=std::min(integer(cause,"impact_duration_ns"),contribution);
         cause["evidence"] = text(cause, "evidence") + "；阻塞贡献 " +
                             fixed(double(contribution) / 1e6) + " ms；TID " +
                             std::to_string(integer(blocker, "thread_id"));
@@ -3779,6 +3825,10 @@ A investigated_causes(const V &finding, const V &policy,
       }
     }
   }
+  A contexts,roots;
+  for(auto& cause:out)
+    (flag(f(cause,"context_only"))?contexts:roots).push_back(std::move(cause));
+  out=std::move(roots);
   std::set<std::string> ids;
   for (const auto &cause : out)
     ids.insert(text(cause, "root_cause_id"));
@@ -3811,6 +3861,7 @@ A investigated_causes(const V &finding, const V &policy,
     const double x = impact_ms(a), y = impact_ms(b);
     return x != y ? x > y : text(a, "root_cause_id") < text(b, "root_cause_id");
   });
+  out.insert(out.end(),std::make_move_iterator(contexts.begin()),std::make_move_iterator(contexts.end()));
   return out;
 }
 // Use the ranking of the intersecting wait segment, never the frame-wide ranking.
@@ -3857,7 +3908,9 @@ void merge_gc_wait_workers(V& causes,const V& finding,const ControlView& control
         completion=completion||original.text()=="gc_completion_wait";
       if(!completion||text(wait,"root_cause_scope")!="frame_thread")continue;
       const auto linked=gc_wait_dependency_intervals(wait,tid,finding);
-      if(intersect(linked,intervals(f(f(worker,"investigation_detail"),"intervals"))).empty())continue;
+      const auto& detail=f(worker,"investigation_detail");
+      const auto& gc_context=f(detail,"intervals").null()?f(detail,"context_intervals"):f(detail,"intervals");
+      if(intersect(linked,intervals(gc_context)).empty())continue;
       // One output item may contain several GC events. Absorb only when every
       // original source call is linked; segmented markers retain source_call_id.
       std::map<std::string,bool> calls;
