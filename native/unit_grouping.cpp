@@ -4,6 +4,9 @@
 #include "unit_operations.h"
 #include "unit_json.h"
 #include "unit_cause_identity.h"
+#include "aosp_markers.h"
+#include "oh_trace_semantics.h"
+#include "function_load_identity.h"
 #include <regex>
 #include <sstream>
 #include <iomanip>
@@ -35,8 +38,123 @@ std::string python_repr(const V& value) {
     return value.json();
 }
 std::string python_str(const V& value) {return std::holds_alternative<std::string>(value.data)?value.text():python_repr(value);}
+// Display aliases only: never feed these labels back into selection, signatures
+// or evidence matching. Reuse the reviewed producer and object decoders.
+std::string semantic_function(const std::string& raw) {
+    const auto name=perfsage::hitrace_name(raw);
+    OhObjectIdentity object;
+    const auto object_status=decode_oh_object(raw,object);
+    if(object_status==OhParseStatus::object) {
+        // Task construction is not proof of measured task execution.
+        if(name.substr(0,10)=="CreateTask")return raw;
+        const char* action="";
+        switch(object.kind) {
+            case OhObjectKind::build:action="构建";break;
+            case OhObjectKind::recycle:action="复用构建";break;
+            case OhObjectKind::update:action="状态更新";break;
+            case OhObjectKind::measure:action="测量";break;
+            case OhObjectKind::layout:action="布局";break;
+            case OhObjectKind::render:action="渲染更新";break;
+        }
+        return object.component+"组件"+action;
+    }
+    // An object-looking but malformed payload must not fall through to a
+    // looser phase alias and silently lose its unverified identity.
+    if(object_status==OhParseStatus::invalid)return raw;
+    using P=perfsage::aosp::Phase;
+    switch(perfsage::aosp::phase(raw)) {
+        case P::measure:return "测量";
+        case P::layout:return "布局";
+        case P::draw:return "绘制";
+        case P::record:return "绘制指令录制";
+        case P::traversal:return "视图树遍历";
+        case P::compose_recompose:return "Compose重组";
+        case P::compose_animation:return "Compose动画处理";
+        case P::rv_bind:return "RecyclerView列表项绑定";
+        case P::rv_create:return "RecyclerView列表项创建";
+        case P::inflate:return "布局膨胀";
+        default:break;
+    }
+    using W=perfsage::aosp::Work;
+    switch(perfsage::aosp::work(raw)) {
+        case W::image_decode:return "图片解码";
+        case W::bitmap_transfer:return "位图传输";
+        case W::text_layout:return "文本排版";
+        case W::rv_prefetch:return "RecyclerView列表预取";
+        case W::compose_layout:return "Compose测量与布局";
+        case W::context_creation:return "图形上下文创建";
+        case W::input_handler:return "输入事件处理";
+        default:break;
+    }
+    static const std::map<std::string_view,const char*> aliases{
+        {"FlushDirtyNodeUpdate","UI状态更新"},{"FlushDirtyPropertyNodes","UI属性更新"},
+        {"FlushLayoutTask","UI布局任务"},{"FlushRenderTask","UI渲染更新任务"},
+        {"FrameNode::RenderTask","UI组件渲染更新"},
+        {"FlushAnimation","UI动画处理"},{"FlushAnimationClosure","动画回调处理"},
+        {"FlushTouchEvents","触摸事件处理"},{"FlushMessages","UI事务提交"},
+        {"TextLayoutAlgorithm::MeasureContent","文本内容测量"},
+        {"ListLayoutAlgorithm::MeasureListItem","列表项测量"},
+        {"Builder:BuildLazyItem","列表项按需构建"},
+        {"PageRouterManager::LoadPage","页面加载"},
+        {"JsiDeclarativeEngine::LoadPageSource","页面代码加载"},
+        {"MarshRSTransferData","渲染事务数据打包"},
+        {"Constructing StaticLayout","文本排版"},
+        {"Generating StaticLayout For DynamicLayout","动态文本排版"},
+        {"RV Prefetch","RecyclerView列表预取"},{"RV Nested Prefetch","RecyclerView嵌套列表预取"},
+        {"AndroidOwner:measureAndLayout","Compose测量与布局"},
+        {"AndroidOwner:onMeasure","Compose测量"},{"Creating EGLContext","图形上下文创建"},
+        {"ImageDecoder_nDecodeBitmap","图片解码"},{"AppImage:Updating","ART应用镜像更新"},
+        {"JIT::Compiler frontend","JIT前端编译"},{"JIT::Compiler backend","JIT后端编译"},
+        {"ShaderCache::load","Shader缓存读取"},{"ShaderCache::store","Shader缓存存储"}
+    };
+    if(const auto at=aliases.find(name);at!=aliases.end())return at->second;
+    for(const auto& [key,value]:aliases)if(name.size()>key.size()&&name.substr(0,key.size())==key&&
+        std::string_view(" [(").find(name[key.size()])!=std::string_view::npos)return value;
+    // Et contains sender, send/handle timestamps, task/event, priority, caller.
+    // Only the reviewed full record is accepted; ET-like business names stay raw.
+    if(name.substr(0,3)=="Et:") {
+        std::array<std::string_view,6> fields;std::size_t begin=3;
+        for(std::size_t i=0;i<5;++i) {
+            const auto comma=name.find(',',begin);if(comma==name.npos)return raw;
+            fields[i]=name.substr(begin,comma-begin);begin=comma+1;
+        }
+        fields[5]=name.substr(begin);
+        const auto digits=[](std::string_view s){return !s.empty()&&
+            std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';});};
+        if(!digits(fields[0])||!digits(fields[1])||!digits(fields[2])||
+            !digits(fields[4])||fields[5].size()<2||fields[5].front()!='['||fields[5].back()!=']')return raw;
+        auto title=fields[3].empty()||digits(fields[3])?std::string("事件处理"):std::string(fields[3])+"事件回调处理";
+        const auto caller=fields[5];const auto open=caller.find('('),colon=caller.rfind(':');
+        if(open!=caller.npos&&open>1&&colon!=caller.npos&&colon>open+1&&
+            caller.size()>colon+3&&caller.substr(caller.size()-2)==")]"&&
+            digits(caller.substr(colon+1,caller.size()-colon-3)))
+            title+="（提交自 "+std::string(caller.substr(1,open-1))+"::"+
+                std::string(caller.substr(open+1,colon-open-1))+"）";
+        return title;
+    }
+    return raw;
+}
+std::string semantic_work(const V& hypothesis) {
+    const auto& detail=field(hypothesis,"function_detail");
+    auto name=str(hypothesis,"function");if(name.empty())name=str(detail,"name");
+    const auto& originals=rows(field(detail,"raw_function_names"));
+    const auto count=int_at(detail,"raw_function_name_count").value_or(I(originals.size()));
+    if(!originals.empty()&&count==I(originals.size())) {
+        std::string common;
+        for(const auto& original:originals) {
+            const auto raw=original.text();if(raw.empty())return semantic_function(name);
+            const auto translated=semantic_function(raw);
+            if(common.empty())common=translated;
+            else if(common!=translated)return semantic_function(name);
+        }
+        return common;
+    }
+    return semantic_function(name);
+}
 std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     if(depth>8)return "原因待确认";
+    const auto source=str(hypothesis,"source");
+    const bool semantic=display&&!model(hypothesis)&&source!="codrax"&&source!="model";
     if(display&&rows(field(hypothesis,"lock_group")).size()==2) {
         auto title=str(hypothesis,"root_cause");
         if(title.empty())title="Java Monitor锁竞争";
@@ -70,6 +188,7 @@ std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     }
     if(mechanism=="sleep_dependency"||mechanism=="synchronous_wait") {
         const auto& detail=field(hypothesis,"sleep_detail");auto subject=cause_identity::subject_name(detail);
+        if(semantic&&str(field(detail,"blocked_subject"),"kind")!="thread")subject=semantic_function(subject);
         const auto blocker=str(detail,"blocker_thread_name");
         if(subject.empty())subject="线程";
         if(!blocker.empty()) {
@@ -100,7 +219,7 @@ std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     }
     if(mechanism=="unknown_cpu_execution"&&str(hypothesis,"evidence_kind")=="observed_running_with_insufficient_function_coverage")
         return "未知CPU执行耗时(函数覆盖不足)";
-    if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_name(name);return (name.empty()?"线程":name)+"高负载";}
+    if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=semantic?semantic_work(hypothesis):cause_identity::function_name(name);return (name.empty()?"线程":name)+"高负载";}
     if(mechanism=="lock_contention") {auto caller=str(field(hypothesis,"wait_detail"),"caller");return (caller.empty()?"线程":caller)+"锁竞争";}
     if(mechanism=="io_blocking") {
         const auto& detail=field(hypothesis,"io_detail");auto thread=canonical_thread(str(detail,"thread_name"));
@@ -454,10 +573,43 @@ V concrete_signature(const V& hypothesis) {return signature_at(hypothesis,0);}
 std::string display_title(const V& hypothesis) {return conclusion_display_text(label_at(hypothesis,0,true));}
 void project_cause_display(V& cause) {display_at(cause,0);}
 void project_conclusion_display(V& finding) {
-    if(auto* primary=get(finding,"primary_conclusion"))display_at(*primary,0);
+    // The decision owns a statistical name. Reattach its saved original calls
+    // before display; parsing <number> placeholders would lose ArkUI objects.
+    const auto& functions=rows(field(field(finding,"native_frame_work_facts"),"functions"));
+    const auto bind=[&](auto&& self,V& cause,I tid,std::size_t depth)->void {
+        if(depth>8||!object(&cause))return;
+        if(cause_identity::mechanism(cause)=="function_load"&&!model(cause)&&
+            str(cause,"source")!="codrax"&&str(cause,"source")!="codrax_agent") {
+            auto name=str(cause,"function");if(name.empty())name=str(field(cause,"function_detail"),"name");
+            const auto key=perfsage::analysis::function_load_key(name);
+            A names,refs;std::set<std::string> unique;I calls=0;
+            for(const auto& fn:functions) {
+                if(int_at(fn,"thread_id").value_or(-1)!=tid||
+                    truthy(get(fn,"is_async"))||truthy(get(fn,"async_marker"))||
+                    !truthy(get(fn,"marker_complete"))||
+                    perfsage::analysis::function_load_key(str(fn,"name"))!=key)continue;
+                if(unique.insert(str(fn,"name")).second&&names.size()<16)names.push_back(field(fn,"name"));
+                ++calls;
+                if(refs.size()<16)refs.emplace_back(O{{"name",field(fn,"name")},
+                    {"source_id",field(finding,"source_id")},{"thread_id",field(fn,"thread_id")},
+                    {"source_call_id",field(fn,"id")},{"start_ns",field(fn,"start_ns")},{"end_ns",field(fn,"end_ns")}});
+            }
+            if(!names.empty()) {
+                if(!object(&field(cause,"function_detail")))cause["function_detail"]=O{};
+                auto& detail=cause["function_detail"];
+                detail["raw_function_names"]=std::move(names);
+                detail["raw_function_name_count"]=I(unique.size());
+                if(calls==I(refs.size())&&field(detail,"source_call_refs").null())detail["source_call_refs"]=std::move(refs);
+            }
+        }
+        if(auto* detail=get(cause,"sleep_detail"))if(auto* child=get(*detail,"root_cause"))
+            self(self,*child,int_at(*detail,"blocker_thread_id").value_or(-1),depth+1);
+    };
+    const auto project=[&](V& cause){bind(bind,cause,int_at(finding,"thread_id").value_or(-1),0);display_at(cause,0);};
+    if(auto* primary=get(finding,"primary_conclusion"))project(*primary);
     for(const char* family:{"hypotheses","native_frame_explanations","content_submission_summaries"})
-        if(auto* values=get(finding,family))if(auto* list=std::get_if<A>(&values->data))for(auto& cause:*list)display_at(cause,0);
-    if(auto* local=get(finding,"frame_local_conclusion"))if(auto* cause=get(*local,"conclusion"))display_at(*cause,0);
+        if(auto* values=get(finding,family))if(auto* list=std::get_if<A>(&values->data))for(auto& cause:*list)project(cause);
+    if(auto* local=get(finding,"frame_local_conclusion"))if(auto* cause=get(*local,"conclusion"))project(*cause);
 }
 V business_finding_projection(const V& finding) {
     O out;

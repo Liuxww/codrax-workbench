@@ -752,7 +752,7 @@
         "measure_scope_diagnostics(stack flags, states): DiagnosticCounts",
         "evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts",
         "conclusion_identity(id, lock_kind, participant, dependency): RootIdScope",
-        "merge_conclusions(frameIds, titles, provenance, markers): ABI 4; unknown placeholders cannot own supported conclusions",
+        "merge_conclusions(frameIds, titles, provenance, markers): ABI 5; exact stage aliases require identical calls and exclusive CPU work; preserve primary identity",
         "evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence",
         "measure_ffrt_executor_running(complete_sync_marker, analysis_tid): MeasuredContribution",
         "parse_transaction_batches(names): AtomicPidUint64Members",

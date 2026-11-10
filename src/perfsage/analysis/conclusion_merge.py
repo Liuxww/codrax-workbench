@@ -17,7 +17,7 @@ def canonical_identity(identity,lock_kind='',*,participant=False,dependency=Fals
     """Bind the shared native root registry; never derive identity from a title."""
     from perfsage.interval_ops import native_library
     library=native_library()
-    if not hasattr(library,'perfsage_conclusion_identity') or _bound(library,'perfsage_conclusion_merge_abi',())()!=4:
+    if not hasattr(library,'perfsage_conclusion_identity') or _bound(library,'perfsage_conclusion_merge_abi',())()!=5:
         raise RuntimeError('Conclusion identity ABI mismatch; rebuild the C++ analysis library')
     call=_bound(library,'perfsage_conclusion_identity',(ctypes.c_char_p,ctypes.c_char_p,
         ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_void_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_int)))
@@ -103,7 +103,7 @@ def _plan(causes):
     from perfsage.interval_ops import native_library
     from .model_candidates import is_llm_candidate
     library=native_library()
-    if not hasattr(library,'perfsage_conclusion_merge_abi') or _bound(library,'perfsage_conclusion_merge_abi',())()!=4:
+    if not hasattr(library,'perfsage_conclusion_merge_abi') or _bound(library,'perfsage_conclusion_merge_abi',())()!=5:
         raise RuntimeError('Conclusion merge ABI mismatch; rebuild the C++ analysis library')
     codes={}
     def code(value):
@@ -133,7 +133,14 @@ def _plan(causes):
             tid,name,a,b=(marker.get(key) for key in ('thread_id','name','start_ns','end_ns'))
             if (tid is None or not name or any(not isinstance(v,int) or isinstance(v,bool) or abs(v)>2**63-1 for v in (a,b)) or b<=a):
                 valid=False;break
-            prepared.append((position,code(str(tid)),code(name),a,b))
+            ref=marker.get('source_function_ref') or {}
+            source=marker.get('source_id',ref.get('source_id'))
+            call_id=marker.get('source_call_id',ref.get('id'))
+            if source is not None and ref.get('source_id') is not None and source!=ref['source_id']:
+                valid=False;break
+            original_name=marker.get('original_name') or name
+            marker_name=[source,original_name,call_id] if source is not None or call_id is not None else original_name
+            prepared.append((position,code(str(tid)),code(marker_name),a,b))
         status=cause.get('status') or cause.get('evidence_status') or hypothesis.get('status')
         # Grouping public labels does not assert that different requests, threads
         # or incomplete markers describe the same event. Their facts stay separate
@@ -142,8 +149,25 @@ def _plan(causes):
             status!='candidate' and mechanism not in ('candidate','excluded_by_constraint'))
         coarse=cause.get('source') in ('trace_mechanism','deterministic_explanation','deterministic_public_mechanism','trace_interval_work') and not any(
             cause.get(key) for key in _CAUSAL)
+        if cause.get('measurement_basis') not in (None,'exclusive_running'):coarse=False
+        legacy_stage_cpu=(cause.get('source')=='deterministic_oh_frame_stage' and
+            cause.get('measurement_basis') is None and cause.get('scheduler_state')=='running' and
+            (cause.get('investigation_detail') or {}).get('accounting')=='innermost_observed_stage_partition')
+        exact_stage=(cause.get('source') in ('deterministic_oh_frame_stage','trace_mechanism',
+            'deterministic_explanation','deterministic_public_mechanism','trace_interval_work') and
+            (cause.get('measurement_basis')=='exclusive_running' or legacy_stage_cpu) and status=='supported' and
+            not cause.get('markers_truncated') and not any(cause.get(key) for key in _CAUSAL))
+        amount=cause.get('impact_duration_ns')
+        if amount is None:
+            import math
+            milliseconds=cause.get('impact_duration_ms')
+            if isinstance(milliseconds,(float,int)) and not isinstance(milliseconds,bool) and math.isfinite(milliseconds):
+                amount=round(milliseconds*1e6)
+        if ((cause.get('primary_function') or exact_stage) and isinstance(amount,int) and
+                not isinstance(amount,bool) and 0<amount<2**63-1):
+            identities.append((position,2**63-1,amount))
         rows.append((code(qualifier) if qualifier else -1,code(cause.get('root_cause') or ''),
-                     int(bool(cause.get('primary_function'))),int(coarse),int(eligible),int(bool(evidence) and valid and identity_valid),
+                     int(bool(cause.get('primary_function'))),2 if exact_stage else int(coarse),int(eligible),int(bool(evidence) and valid and identity_valid and not cause.get('markers_truncated')),
                      _SCOPES.index(cause.get('root_cause_scope','unresolved'))))
         if valid:markers.extend(prepared)
         identities.extend((position,code(key),code(value)) for key,value in qualifier.items())

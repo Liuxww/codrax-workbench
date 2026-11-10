@@ -2,6 +2,7 @@
 #include "unit_grouping.h"
 #include "unit_json.h"
 #include "unit_operations.h"
+#include "unit_supplementary_explanations.h"
 
 #include <cassert>
 #include <fstream>
@@ -43,6 +44,73 @@ bool equal(const Value& actual,const Value& expected) {
 }
 void cause_display_core() {
     namespace g=perfsage::unit::grouping;
+    {
+        const Value marker=Object{{"thread_id",100},{"name","H:FlushAnimation"},
+            {"start_ns",0},{"end_ns",12000000}};
+        const Value original=Object{{"root_cause_id","function_load"},{"root_cause","H:FlushAnimation高负载"},
+            {"primary_function","H:FlushAnimation"},{"primary_function_markers",Array{marker}},
+            {"impact_duration_ms",12.0},{"rank",1}};
+        const Value extra=Object{{"root_cause_id","oh_ui_animation_execution"},{"root_cause","UI动画CPU执行"},
+            {"source","deterministic_oh_frame_stage"},{"measurement_basis","exclusive_running"},
+            {"trace_markers",Array{marker}},{"impact_duration_ms",12.0},{"status","supported"}};
+        const Value context=Object{{"source_id","test"},{"thread_id",100},{"start_ns",0},{"end_ns",12000000}};
+        const auto merge=[&](const Value& addition) {
+            return perfsage::unit::merge_frame_explanations(Array{original},Array{addition},context,{});
+        };
+        const auto merged=merge(extra);
+        assert(merged.items().size()==1);
+        assert(merged.items()[0].at("root_cause_id").text()=="function_load");
+        assert(std::get<double>(merged.items()[0].at("impact_duration_ms").data)==12.0);
+        assert(!merged.items()[0].at("merged_explanations").items().empty());
+        for(const auto* field:{"name","thread_id","start_ns"}) {
+            auto other=extra;
+            other["trace_markers"].items()[0][field]=std::string(field)=="name"?Value("H:FlushTouchEvents"):Value(1);
+            assert(merge(other).items().size()==2);
+        }
+        auto different_work=extra;different_work["impact_duration_ms"]=10.0;
+        assert(merge(different_work).items().size()==2);
+        auto waiting=extra;waiting["measurement_basis"]="observed_blocking_union";
+        assert(merge(waiting).items().size()==2);
+        auto foreign=extra;foreign["trace_markers"].items()[0]["source_id"]="other";
+        assert(merge(foreign).items().size()==2);
+        auto candidate=extra;candidate["status"]="candidate";
+        assert(merge(candidate).items().size()==2);
+    }
+    for(const auto& example:std::vector<std::pair<std::string,std::string>>{
+            {"measure","测量"},{"layout","布局"},{"RV OnBindView","RecyclerView列表项绑定"},
+            {"H:Measure[Text][self:7]","Text组件测量"},
+            {"H:CustomNodeUpdate name:ProductCard,id:7","ProductCard组件状态更新"},
+            {"H:CustomNode:BuildRecycle[ProductCard][self:7]","ProductCard组件复用构建"},
+            {"H:FrameNode[Image][id:7]::RenderTask","Image组件渲染更新"},
+            {"H:FlushRenderTask 90","UI渲染更新任务"},
+            {"H:FlushTouchEvents","触摸事件处理"},
+            {"H:Et:123,1000,1000,Refresh,1,[page.cpp(Update:20)]","Refresh事件回调处理（提交自 page.cpp::Update）"},
+            {"UnknownBusinessWork","UnknownBusinessWork"},{"measureCustomScore","measureCustomScore"},
+            {"H:ETCustomTask","H:ETCustomTask"}}) {
+        Value cause=Object{{"mechanism","function_load"},{"status","supported"},
+            {"function",example.first},{"impact_duration_ns",12000000}};
+        const auto signature=g::concrete_signature(cause).json();
+        const auto original=cause.json();
+        g::project_cause_display(cause);
+        assert(cause.at("root_cause_display").at("title").text()==example.second+"高负载");
+        assert(g::display_title(cause)==example.second+"高负载");
+        assert(g::concrete_signature(cause).json()==signature);
+        std::get<Object>(cause.data).erase("root_cause_display");assert(cause.json()==original);
+    }
+    {
+        Value nested=Object{{"mechanism","sleep_dependency"},{"status","supported"},
+            {"sleep_detail",Object{{"blocked_subject",Object{{"kind","function"},
+                {"name","H:Measure[Text][self:7]"}}},{"blocker_thread_name","worker"},
+                {"root_cause",Object{{"mechanism","function_load"},{"status","supported"},
+                    {"function","layout"}}}}}};
+        const auto signature=g::concrete_signature(nested).json();
+        assert(g::display_title(nested)=="Text组件测量被worker阻塞，布局高负载");
+        g::project_cause_display(nested);
+        assert(g::concrete_signature(nested).json()==signature);
+        assert(nested.at("sleep_detail").at("root_cause").at("function").text()=="layout");
+        Value model=Object{{"mechanism","function_load"},{"source","llm"},{"function","measure"}};
+        assert(g::display_title(model)=="measure高负载");
+    }
     {
         Value load=Object{{"mechanism","function_load"},{"status","supported"},{"function","work"},
             {"impact_duration_ns",std::int64_t(10000000)}};

@@ -101,7 +101,7 @@ def main(argv=None):
         unit_names=('analysis_unit.cpp','unit_json.cpp','unit_clock.cpp','unit_business.cpp','unit_continuation.cpp','unit_sources.cpp','unit_source_projection.cpp','unit_source_probe.cpp','unit_scopes.cpp',
                     'unit_investigation.cpp','frame_work_analysis.cpp','unit_frame_difference.cpp','unit_comparison_frame_work.cpp','unit_render_ui_rt.cpp','unit_startup_observations.cpp','unit_harmony_startup_phases.cpp','unit_history_differences.cpp','unit_verdict_projection.cpp','unit_comparison.cpp',
                     'unit_operations.cpp','unit_population.cpp','unit_reduction_inputs.cpp','unit_fragments.cpp',
-                    'unit_frame_matching.cpp','unit_grouping.cpp','unit_fragment_catalogues.cpp',
+                    'unit_frame_matching.cpp','unit_grouping.cpp','oh_trace_semantics.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
                     'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp',
                     'unit_lifecycle_facts.cpp','lock_owner_resolution.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',

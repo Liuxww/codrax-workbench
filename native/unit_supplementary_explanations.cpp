@@ -2434,8 +2434,17 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
       auto tid = f(marker, "thread_id");
       if (!std::holds_alternative<std::string>(tid.data))
         tid = tid.json();
+      const auto& ref=f(marker,"source_function_ref");
+      const auto& source=f(marker,"source_id").null()?f(ref,"source_id"):f(marker,"source_id");
+      const auto& call_id=f(marker,"source_call_id").null()?f(ref,"id"):f(marker,"source_call_id");
+      if(!source.null()&&!f(ref,"source_id").null()&&source.json()!=f(ref,"source_id").json()) {
+        valid=false;break;
+      }
+      const auto& original_name=text(marker,"original_name").empty()?f(marker,"name"):f(marker,"original_name");
+      const auto marker_name=source.null()&&call_id.null()?original_name:
+          V(A{source,original_name,call_id});
       prepared.insert(prepared.end(),
-                      {I(i), code(tid), code(f(marker, "name")),
+                      {I(i), code(tid), code(marker_name),
                        integer(marker, "start_ns"), integer(marker, "end_ns")});
     }
     auto status = text(cause, "status");
@@ -2457,17 +2466,30 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
     // Frequency sources belong to a particular thread and Running interval.
     // A coarse merge can otherwise copy a worker parent onto the main source.
     if(perfsage::analysis::frequency_source_explanation(cause))coarse=false;
+    if(!f(cause,"measurement_basis").null()&&text(cause,"measurement_basis")!="exclusive_running")coarse=false;
+    const bool legacy_stage_cpu=text(cause,"source")=="deterministic_oh_frame_stage"&&
+        f(cause,"measurement_basis").null()&&text(cause,"scheduler_state")=="running"&&
+        text(f(cause,"investigation_detail"),"accounting")=="innermost_observed_stage_partition";
+    bool exact_stage=(text(cause,"source")=="deterministic_oh_frame_stage"||coarse)&&
+        (text(cause,"measurement_basis")=="exclusive_running"||legacy_stage_cpu)&&status=="supported"&&
+        !truth(f(cause,"markers_truncated"));
+    for(const auto* key:{"network_detail","gc_detail","wait_detail","state_hypothesis","explanation_of_primary","lock_group"})
+      if(truth(f(cause,key)))exact_stage=false;
+    const auto measured_ns=impact_ms(cause)*1e6;
+    if((truth(f(cause,"primary_function"))||exact_stage)&&std::isfinite(measured_ns)&&
+        measured_ns>0&&measured_ns<double(std::numeric_limits<I>::max()))
+      identities.insert(identities.end(),{I(i),std::numeric_limits<I>::max(),I(std::llround(measured_ns))});
     const auto scope = text(cause, "root_cause_scope");
     packed.insert(packed.end(),
                   {qualifier.empty() ? -1 : code(V(qualifier)),
                    code(f(cause, "root_cause")),
-                   truth(f(cause, "primary_function")) ? 1 : 0, coarse ? 1 : 0,
+                   truth(f(cause, "primary_function")) ? 1 : 0, exact_stage ? 2 : coarse ? 1 : 0,
                    !llm && !mechanism.empty() && status != "candidate" &&
                            mechanism != "candidate" &&
                            mechanism != "excluded_by_constraint"
                        ? 1
                        : 0,
-                   !rows(*evidence).empty() && valid && identity_valid ? 1 : 0,
+                   !rows(*evidence).empty() && valid && identity_valid && !truth(f(cause,"markers_truncated")) ? 1 : 0,
                    scope == "frame_thread"          ? 1
                    : scope == "blocking_dependency" ? 2
                                                     : 0});

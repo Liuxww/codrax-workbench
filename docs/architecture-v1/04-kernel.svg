@@ -406,26 +406,26 @@
 <!-- RuleEngine -->
 <g id="node12" class="node">
 <title>RuleEngine</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="18860.77,-4158.8 18860.77,-4158.8 19663.89,-4158.8 19663.89,-4158.8 18860.77,-4158.8"/>
-<polygon fill="none" stroke="#9ca3af" points="18860.77,-3853.8 18860.77,-4200.8 19663.89,-4200.8 19663.89,-3853.8 18860.77,-3853.8"/>
-<polygon fill="#f3f4f6" stroke="none" points="18861.77,-4158.8 18861.77,-4199.8 19662.89,-4199.8 19662.89,-4158.8 18861.77,-4158.8"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="18728.82,-4158.8 18728.82,-4158.8 19795.85,-4158.8 19795.85,-4158.8 18728.82,-4158.8"/>
+<polygon fill="none" stroke="#9ca3af" points="18728.82,-3853.8 18728.82,-4200.8 19795.85,-4200.8 19795.85,-3853.8 18728.82,-3853.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="18729.82,-4158.8 18729.82,-4199.8 19794.85,-4199.8 19794.85,-4158.8 18729.82,-4158.8"/>
 <text xml:space="preserve" text-anchor="start" x="19240.05" y="-4182.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;C++&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="19227.33" y="-4169.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">RuleEngine</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-4138.8" font-family="Consolas" font-size="12.00">+evaluate(scope, facts, policy): DecisionSet</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-4108.4" font-family="Consolas" font-size="12.00">+choose_priority_rows(raw_durations, policy): PriorityChoices</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-4078" font-family="Consolas" font-size="12.00">+measure_scope_diagnostics(stack flags, states): DiagnosticCounts</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-4047.6" font-family="Consolas" font-size="12.00">+evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-4017.2" font-family="Consolas" font-size="12.00">+conclusion_identity(id, lock_kind, participant, dependency): RootIdScope</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-3986.8" font-family="Consolas" font-size="12.00">+merge_conclusions(frameIds, titles, provenance, markers): ABI 4; unknown placeholders cannot own supported conclusions</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-3956.4" font-family="Consolas" font-size="12.00">+evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-3926" font-family="Consolas" font-size="12.00">+measure_ffrt_executor_running(complete_sync_marker, analysis_tid): MeasuredContribution</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-3895.6" font-family="Consolas" font-size="12.00">+parse_transaction_batches(names): AtomicPidUint64Members</text>
-<text xml:space="preserve" text-anchor="start" x="18869.77" y="-3865.2" font-family="Consolas" font-size="12.00">+verify_pinned_baseline(canonical_digest): ValidationResult</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-4138.8" font-family="Consolas" font-size="12.00">+evaluate(scope, facts, policy): DecisionSet</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-4108.4" font-family="Consolas" font-size="12.00">+choose_priority_rows(raw_durations, policy): PriorityChoices</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-4078" font-family="Consolas" font-size="12.00">+measure_scope_diagnostics(stack flags, states): DiagnosticCounts</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-4047.6" font-family="Consolas" font-size="12.00">+evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-4017.2" font-family="Consolas" font-size="12.00">+conclusion_identity(id, lock_kind, participant, dependency): RootIdScope</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-3986.8" font-family="Consolas" font-size="12.00">+merge_conclusions(frameIds, titles, provenance, markers): ABI 5; exact stage aliases require identical calls and exclusive CPU work; preserve primary identity</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-3956.4" font-family="Consolas" font-size="12.00">+evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-3926" font-family="Consolas" font-size="12.00">+measure_ffrt_executor_running(complete_sync_marker, analysis_tid): MeasuredContribution</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-3895.6" font-family="Consolas" font-size="12.00">+parse_transaction_batches(names): AtomicPidUint64Members</text>
+<text xml:space="preserve" text-anchor="start" x="18737.82" y="-3865.2" font-family="Consolas" font-size="12.00">+verify_pinned_baseline(canonical_digest): ValidationResult</text>
 </g>
 <!-- KernelSession&#45;&gt;RuleEngine -->
 <g id="edge17" class="edge">
 <title>KernelSession&#45;&gt;RuleEngine</title>
-<path fill="none" stroke="#6b7280" d="M12500.38,-3501.7C12710.88,-3523.61 12861.69,-3539.3 12861.69,-3539.3 12861.69,-3539.3 14694.05,-3707.3 14694.05,-3707.3 14694.05,-3707.3 16737.53,-3816.1 16737.53,-3816.1 16737.53,-3816.1 18149.33,-3934.24 18861.08,-3993.81"/>
+<path fill="none" stroke="#6b7280" d="M12500.38,-3501.7C12710.88,-3523.61 12861.69,-3539.3 12861.69,-3539.3 12861.69,-3539.3 14694.05,-3707.3 14694.05,-3707.3 14694.05,-3707.3 16737.53,-3816.1 16737.53,-3816.1 16737.53,-3816.1 17988.73,-3920.8 18729.18,-3982.77"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="12500.44,-3501.71 12495.33,-3504.39 12490.89,-3500.71 12495.99,-3498.03 12500.44,-3501.71"/>
 <text xml:space="preserve" text-anchor="middle" x="15715.79" y="-3819.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">1 rules</text>
 </g>
@@ -1198,14 +1198,14 @@
 <!-- RuleEngine&#45;&gt;OptimizationAdvisor -->
 <g id="edge8" class="edge">
 <title>RuleEngine&#45;&gt;OptimizationAdvisor</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M19663.81,-4017.05C20253.65,-4001.95 21355.63,-3973.75 22000.48,-3957.24"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="22000.5,-3960.04 22008.42,-3957.04 22000.35,-3954.44 22000.5,-3960.04"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M19795.64,-4013.68C20406.64,-3998.04 21401.42,-3972.58 22000.83,-3957.23"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="22000.63,-3960.04 22008.56,-3957.04 22000.49,-3954.44 22000.63,-3960.04"/>
 <text xml:space="preserve" text-anchor="middle" x="20859.99" y="-3995.3" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">post&#45;admission additive candidates; preserve roots and budgets</text>
 </g>
 <!-- RuleEngine&#45;&gt;DependencyInvestigator -->
 <g id="edge24" class="edge">
 <title>RuleEngine&#45;&gt;DependencyInvestigator</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M19663.54,-4074.12C20061.78,-4120.7 20613.97,-4185.3 20613.97,-4185.3 20613.97,-4185.3 21106.01,-4218.1 21106.01,-4218.1 21106.01,-4218.1 21369.27,-4261.76 21667.48,-4311.21"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M19795.68,-4089.58C20173.54,-4133.78 20613.97,-4185.3 20613.97,-4185.3 20613.97,-4185.3 21106.01,-4218.1 21106.01,-4218.1 21106.01,-4218.1 21369.27,-4261.76 21667.48,-4311.21"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="21666.91,-4313.96 21675.26,-4312.51 21667.83,-4308.44 21666.91,-4313.96"/>
 <text xml:space="preserve" text-anchor="middle" x="20859.99" y="-4221.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">causal investigation</text>
 </g>
@@ -1272,15 +1272,15 @@
 <!-- DifferenceInvestigator&#45;&gt;RuleEngine -->
 <g id="edge25" class="edge">
 <title>DifferenceInvestigator&#45;&gt;RuleEngine</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M16737.27,-4017.33C17440.7,-4020.11 18338.11,-4023.65 18851.42,-4025.68"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="18851.31,-4028.48 18859.32,-4025.71 18851.33,-4022.88 18851.31,-4028.48"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M16737.27,-4017.33C17383.82,-4019.88 18194.24,-4023.09 18719.67,-4025.16"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="18719.4,-4027.96 18727.41,-4025.19 18719.42,-4022.36 18719.4,-4027.96"/>
 <text xml:space="preserve" text-anchor="middle" x="17201.78" y="-4023.9" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">shared mechanisms</text>
 </g>
 <!-- EvidencePacket&#45;&gt;RuleEngine -->
 <g id="edge29" class="edge">
 <title>EvidencePacket&#45;&gt;RuleEngine</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17632.94,-3664.26C17781.18,-3726.62 17910.7,-3781.1 17910.7,-3781.1 17910.7,-3781.1 17943.7,-3838.3 17943.7,-3838.3 17943.7,-3838.3 18464.88,-3913.06 18851.68,-3968.54"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="18851.27,-3971.31 18859.58,-3969.67 18852.06,-3965.77 18851.27,-3971.31"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M17632.94,-3664.26C17781.18,-3726.62 17910.7,-3781.1 17910.7,-3781.1 17910.7,-3781.1 17943.7,-3838.3 17943.7,-3838.3 17943.7,-3838.3 18356.36,-3897.49 18719.81,-3949.62"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="18719.38,-3952.39 18727.7,-3950.76 18720.18,-3946.85 18719.38,-3952.39"/>
 <text xml:space="preserve" text-anchor="middle" x="17788.37" y="-3784.4" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse native decisions</text>
 </g>
 <!-- EvidencePacket&#45;&gt;NativeFactStore -->

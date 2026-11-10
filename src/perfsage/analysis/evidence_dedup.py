@@ -20,7 +20,7 @@ def primary_function_evidence(finding, hypothesis):
         # work after main doFrame. Never select another thread by name alone.
         for ref in recorded:
             if ref.get('end_ns',0)>ref.get('start_ns',0):
-                markers.append(dict(name=name,**{key:ref[key] for key in
+                markers.append(dict(name=ref.get('name') or name,**{key:ref[key] for key in
                     ('source_id','thread_id','source_call_id','start_ns','end_ns') if key in ref}))
         return dict(primary_function=name,primary_function_markers=markers)
     if not name or finding.get('start_ns') is None or finding.get('end_ns') is None:

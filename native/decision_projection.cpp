@@ -55,7 +55,7 @@ PERFSAGE_KERNEL int perfsage_conclusion_identity(const char* name,const char* ki
 // Markers: conclusion,thread identity,function identity,start,end. Strings and
 // integer identities are borrowed only for this call. Actions: 1 merge,2 suppress.
 // Sources identify the input supplying each surviving group's canonical root ID.
-PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 4;}
+PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 5;}
 PERFSAGE_KERNEL int perfsage_conclusion_placeholder(const char* title) try {
     return title?(unresolved_conclusion_title(title)?1:0):-2;
 } catch(...) {return -4;}
@@ -68,7 +68,7 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const ch
     std::vector<std::string> mechanisms;mechanisms.reserve(n);
     for(size_t i=0;i<n;++i){auto r=rows+i*7;
         if(!names[i]||!titles[i]||r[0]<-1||r[1]<0)return 2;
-        for(size_t j=2;j<6;++j)if(r[j]<0||r[j]>1)return 2;
+        for(size_t j=2;j<6;++j)if(r[j]<0||r[j]>(j==3?2:1))return 2;
         if(r[6]<0||r[6]>2)return 2;
         mechanisms.push_back(conclusion_mechanism(names[i]));
     }
@@ -97,12 +97,21 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const ch
             bool coarse=current[6]==previous[6]&&(!conflict||scoped)&&
                 previous[2]&&current[3]&&current[5]&&previous[5]&&!b.empty()&&
                 std::includes(a.begin(),a.end(),b.begin(),b.end());
+            const bool exact_stage=current[3]==2;
+            if(exact_stage) {
+                // ABI 5 reserves this identity key for measured exclusive CPU
+                // nanoseconds (a value, not a string-code or a Trace event).
+                const auto key=std::numeric_limits<int64_t>::max();
+                const auto left=causal[j].find(key),right=causal[i].find(key);
+                coarse=coarse&&!conflict&&a==b&&left!=causal[j].end()&&right!=causal[i].end()&&
+                    left->second>0&&left->second==right->second;
+            }
             if(!same&&!coarse)continue;
             selected[i]=static_cast<int64_t>(j);decisions[i]=same?1:2;
             if(coarse&&!same&&mechanisms[j]=="function_load"&&!mechanisms[i].empty()){
                 // Rarity describes these calls' investigation priority, not a
                 // new mechanism. Keep the original root and its accounting.
-                if(mechanisms[i]!="rare_function_load"){
+                if(!exact_stage&&mechanisms[i]!="rare_function_load"){
                     mechanisms[j]=mechanisms[i];canonical[j]=static_cast<int64_t>(i);
                 }
                 decisions[i]=1;

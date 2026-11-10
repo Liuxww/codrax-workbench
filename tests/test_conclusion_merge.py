@@ -39,6 +39,42 @@ def test_existing_duplicate_list_is_also_cleaned_with_no_new_causes():
     assert append_explanations(output,[])==output
 
 
+@pytest.mark.parametrize('source', ['deterministic_oh_frame_stage','trace_mechanism','legacy_stage'])
+@pytest.mark.parametrize('change,count', [
+    ({}, 1), ({'impact_duration_ns': 3_000_000}, 2),
+    ({'measurement_basis': 'observed_blocking_union'}, 2),
+    ({'status': 'candidate'}, 2), ({'markers_truncated': True}, 2),
+    ({'marker': {'source_id': 'another'}}, 2),
+    ({'marker': {'source_call_id': 8}}, 2),
+    ({'marker': {'thread_id': 8}}, 2),
+    ({'marker': {'name': 'anotherWork'}}, 2),
+])
+def test_exact_oh_stage_alias_keeps_original_root_and_measured_work(change,count,source):
+    original_marker=dict(marker(name='H:FlushAnimation'),source_id='target',source_call_id=7)
+    first=dict(root_cause='UI动画处理高负载',root_cause_id='function_load',rank=1,
+        primary_function='H:FlushAnimation',primary_function_markers=[original_marker],
+        impact_duration_ns=4_000_000,status='supported')
+    extra=dict(root_cause='UI动画CPU执行',root_cause_id='oh_ui_animation_execution',
+        source='deterministic_oh_frame_stage' if source=='legacy_stage' else source,measurement_basis='exclusive_running',
+        impact_duration_ns=4_000_000,status='supported',trace_markers=[dict(original_marker)])
+    if source=='legacy_stage':
+        extra.pop('measurement_basis');extra['scheduler_state']='running'
+        extra['investigation_detail']=dict(accounting='innermost_observed_stage_partition')
+    change=dict(change)
+    extra['trace_markers'][0].update(change.pop('marker',{}));extra.update(change)
+    if source=='trace_mechanism':
+        extra['trace_markers'][0]['original_name']=extra['trace_markers'][0]['name']
+        extra['trace_markers'][0]['name']='FlushAnimation'
+    before=deepcopy([first,extra])
+    result=append_explanations([first],[extra])
+    assert len(result)==count
+    assert result[0]['root_cause_id']=='function_load'
+    assert result[0]['root_cause']==first['root_cause']
+    assert result[0]['impact_duration_ns']==4_000_000
+    if count==1:assert result[0]['merged_explanations']
+    assert [first,extra]==before
+
+
 def test_scheduler_state_wrapper_uses_the_actual_mechanism():
     first=cause()
     extra=cause('scheduler_state_sleep',state_hypothesis=dict(mechanism='gc_pause',state='sleep'),evidence='state proof')
