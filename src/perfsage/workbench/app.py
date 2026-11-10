@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import time
 import asyncio
+import anyio
 import logging
 from threading import Event
 from threading import BoundedSemaphore
@@ -400,21 +401,71 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachments)):
             raise WorkbenchError('invalid_assistant_attachments')
         from .assistant_actions import resource_context
-        from .chat_router import route
-        context=await run_in_threadpool(resource_context,store,value.get('selected_job_id'),attachments,message)
-        try:target=route(message,history,value.get('selected_job_id'),attachments,context,
-                         inquiry_available=agent_config['enabled'] and agent_runtime.available())
+        context=await run_in_threadpool(resource_context,store,value.get('selected_job_id'),[],message)
+        context=dict(context,attachments=[dict(id=identity) for identity in attachments])
+        from .dialogue_disclosure import public_answer
+        from .chat_intent import classify, packet
+        decision=None
+        try:
+            if public_answer(message,history) is None:
+                candidates=packet(message,history,context)['allowed_job_ids']
+                for identity in candidates:resource(request,'jobs',identity)
+                if not assistant_capacity.acquire(blocking=False):
+                    raise WorkbenchError('assistant_busy',429,message='意图识别正在处理其他请求，请稍后重试。')
+                pending=asyncio.create_task(classify(assistant_model,message,history,context))
+                try:
+                    while not pending.done():
+                        if await request.is_disconnected():raise asyncio.CancelledError
+                        await asyncio.wait((pending,),timeout=.2)
+                    decision=await pending
+                finally:
+                    if not pending.done():pending.cancel()
+                    try:
+                        with anyio.CancelScope(shield=True):
+                            await asyncio.gather(pending,return_exceptions=True)
+                    finally:assistant_capacity.release()
+                user(request,True)
         except ValueError:
             raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
+        report_pair=decision and decision.intent=='report' and len(set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',decision.focus)))==2
+        if decision and (decision.intent=='clarify' or decision.intent in ('report','saved_trace') and not decision.target_job_id and not report_pair):
+            reply=decision.clarification or '请先选择或明确要解释、调查的任务或报告。'
+            result=dict(source='builtin',plan=dict(action='chat',reply=reply),execution='review')
+            if not stream:return result
+            async def clarification_events():
+                yield json.dumps(dict(type='result',result=result),ensure_ascii=False)+'\n'
+            return StreamingResponse(clarification_events(),media_type='application/x-ndjson')
+        if decision:
+            request.state.chat_intent=decision
+            source_target=decision.target_job_id
+            if decision.intent in ('performance','mcp') and not source_target and not attachments:
+                source_target=value.get('selected_job_id')
+            value=dict(value,selected_job_id=source_target)
+            context=dict(context,selected_job_id=source_target)
+            if decision.target_job_id and decision.intent in ('performance','mcp'):
+                attachments=[]
+                value['attachment_ids']=[]
+        target='inquiry' if decision and decision.intent in ('report','performance','saved_trace','mcp') else 'platform'
         if target=='inquiry':
             request.state.agent_value=dict(value,message=message,history=history,mode='inquiry')
             request.state.codrax_attachment_ids=attachments
-            if not agent_runtime.needs_investigation(message,(),value.get('selected_job_id')):
+            if decision.intent=='report':
                 request.state.agent_value['attachment_ids']=[]
             return await agent_chat_reply(request,stream=stream)
+        if decision:
+            from .assistant_actions import resolve_job
+            if decision.intent=='operation':
+                for identity in attachments:resource(request,'datasets',identity)
+                context=await run_in_threadpool(resource_context,store,decision.target_job_id,attachments,decision.focus)
+            else:
+                context=dict(context,attachments=[])
+            legacy_target=resolve_job('',decision.focus,context)
+            context=dict(context,semantic_intent=dict(intent=decision.intent,
+                target_job_id=decision.target_job_id,automatic_target=legacy_target==decision.target_job_id,
+                create_analysis=decision.create_analysis,application_name=decision.application_name))
         request.state.assistant_context=context
         request.state.assistant_value={key:value[key] for key in ('profile_id','selected_job_id','attachment_ids') if key in value}
-        request.state.assistant_value.update(message=message,history=[dict(row,content=row['content'][:4096]) for row in history[-6:]])
+        request.state.assistant_value.update(message=decision.focus if decision else message,history=[dict(row,content=row['content'][:4096]) for row in history[-6:]])
         return await assistant_stream(request) if stream else await assistant_plan(request)
 
     @app.post(API+'/assistant/plan')
@@ -462,7 +513,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 statistics_result=await run_in_threadpool(published_statistics,store,job,**statistics_query)
                 return dict(source='builtin',plan=dict(action='statistics',statistics=statistics_result))
             from .report_answers import is_report_question, report_context, report_followup_query
-            if not new_source and is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
+            semantic_operation=context.get('semantic_intent',{}).get('intent')=='operation'
+            if not new_source and not semantic_operation and is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
                 if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',phase='reading_report',message='正在读取已发布报告…'))
                 from .assistant_actions import resolve_job
                 target=resolve_job('',value['message'],context)
@@ -551,21 +603,25 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if value is None:value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
         message,history=agent_runtime.validate_message(value)
         mode=value.get('mode','inquiry')
+        decision=getattr(request.state,'chat_intent',None)
         from .agent_frame_scope import without_vsync_ids
-        identity_message=without_vsync_ids(message) if mode=='inquiry' else message
+        focus=decision.focus if decision else message
+        report_targets=({decision.target_job_id} if decision.target_job_id else set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',focus))) if decision and decision.intent=='report' else set()
+        identity_message=without_vsync_ids(focus) if mode=='inquiry' else focus
         attachment_ids=value.get('attachment_ids',[])
         if (not isinstance(attachment_ids,list) or len(attachment_ids)>8
                 or any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachment_ids)):
             raise WorkbenchError('invalid_assistant_attachments')
         for identity in attachment_ids:resource(request,'datasets',identity,'raw_trace.read')
-        lightweight=mode=='inquiry' and not agent_runtime.needs_investigation(message,attachment_ids,value.get('selected_job_id'))
+        lightweight=(decision.intent=='report' if decision else mode=='inquiry' and not agent_runtime.needs_investigation(message,attachment_ids,value.get('selected_job_id')))
         def check_session():return user(request,True)
         def authorize(project,capability):auth.authorize(check_session(),project,capability)
-        if mode=='inquiry':
+        if mode=='inquiry' and (decision is None or decision.intent in ('performance','saved_trace')):
             from .codrax_inquiry import response as codrax_inquiry_response
             direct=await codrax_inquiry_response(store,authorize,check_session,
                 dict(value,message=message,history=history,
-                     attachment_ids=getattr(request.state,'codrax_attachment_ids',attachment_ids)),stream,codrax_dispatch)
+                     attachment_ids=getattr(request.state,'codrax_attachment_ids',attachment_ids)),stream,codrax_dispatch,
+                **({'decision':decision} if decision else {}))
             if direct is not None:return direct
         if not agent_config['enabled'] or not agent_runtime.available():
             raise WorkbenchError('agent_unavailable',503,message='深入调查服务尚未启用或未安装；本轮未启动MCP或提交分析任务。')
@@ -596,15 +652,19 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 for job_id in inquiry_context['job_ids']:resource(request,'jobs',job_id,'report.read')
                 context['inquiry_context']=inquiry_context
             if lightweight:resource_snapshot=context
+            if report_targets:context['jobs']=[row for row in context.get('jobs',[]) if row['id'] in report_targets]
             return context
         async def read_report(job_id,question,excerpt_id='',filters=None):
             nonlocal report_queries
+            if report_targets and job_id not in report_targets:
+                return dict(status='clarification_required',message='只能查询本轮明确选择的报告。',excerpts=[])
             # Identity metadata is a turn-local snapshot. The selected report
             # still rechecks current authorization and artifact identity below.
             context=resource_snapshot if lightweight and resource_snapshot is not None else await list_resources()
             from .assistant_actions import resolve_job
             # History and model arguments cannot silently choose a different task.
             explicit=bool(re.search(r'job-[a-f0-9]{32}|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',identity_message))
+            requested=''
             try:
                 requested=resolve_job('',identity_message,context)
                 resolved=resolve_job(job_id,identity_message,context)
@@ -615,6 +675,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 linked=[row for row in inquiry_context.get('references',[]) if row['reference'] in cited]
                 resolved=job_id if any(row['job_id']==job_id and row['excerpt_id']==excerpt_id for row in linked) else ''
                 reference_mismatch=not resolved
+            if report_targets and job_id in report_targets and not reference_mismatch:resolved=job_id
             ambiguous=inquiry_context and len(inquiry_context['job_ids'])>1 and not explicit and not resolved
             selected=value.get('selected_job_id')
             wrong_target=bool(requested and requested!=job_id and not resolved)
@@ -674,14 +735,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if trace_handlers and not public_answer(message,history):
                     from .agent_trace_sources import trace_grants
                     from .agent_frame_scope import requested_vsync,requested_cause,selection_notice,select_report,query_frame,resolve_frame,clarification,scope_error
-                    vsync=requested_vsync(message)
-                    cause=requested_cause(message)
+                    vsync=requested_vsync(focus)
+                    cause=requested_cause(focus)
                     grant_job=value.get('selected_job_id')
                     grant_identity=None
                     if vsync is not None or cause is not None:
                         context=await list_resources()
                         selection=select_report(identity_message,context)
-                        prepared=await query_frame(read_report,selection['job_id'],message,vsync) if selection['status']=='selected' else selection
+                        prepared=await query_frame(read_report,selection['job_id'],focus,vsync) if selection['status']=='selected' else selection
                         frame=resolve_frame(prepared,context)
                         error=scope_error(frame) if frame['status']=='unique' else clarification(frame,prepared)
                         if error:
@@ -710,11 +771,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if lightweight:
                     # Local report tools have the same authorization/read/citation budgets;
                     # no external tool or task executor can reach this in-process graph.
-                    source=agent_runtime.reply(dict(agent_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session)
+                    source=agent_runtime.reply(dict(agent_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
+                        **({'report_only':True,'intent_focus':decision.focus} if decision else {}))
                 else:
                     from .agent_process import reply as isolated_agent_reply
                     source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,handlers,check_session,
-                        trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline)
+                        trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline,
+                        **({'intent_focus':decision.focus} if decision else {}))
                 calls={}
                 try:
                     async for event in source:

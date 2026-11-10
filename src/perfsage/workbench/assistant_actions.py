@@ -149,6 +149,13 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
 def resolve_job(job_id, message, context):
     """Only explicit identities or the explicitly referenced open task may resolve."""
     selected = (context or {}).get('selected_job_id')
+    semantic = (context or {}).get('semantic_intent', {})
+    target = semantic.get('target_job_id') if semantic.get('intent') == 'operation' else None
+    if target:
+        if not job_id or job_id == target:return target
+        raise ValueError('operation target differs from semantic decision')
+    if selected and re.fullmatch(r'\s*(?:请|帮我|请帮我)?\s*(?:打开|查看|看看)(?:一下)?(?:当前|这个|该|这份)?(?:的)?报告[。！!?？\s]*', message):
+        if not job_id or job_id == selected:return selected
     if selected and any(word in message for word in ('这个任务', '当前任务', '该任务', '当前打开', '这个报告','刚才那个','再跑一次','再分析一次')):
         if not job_id or job_id == selected:return selected
     literal=lambda identity:bool(re.search(r'(?<![a-f0-9])'+re.escape(identity)+r'(?![a-f0-9])',message))
@@ -184,7 +191,8 @@ def validate_parameters(action, value, message, context):
     if 'application_name' in value:
         from .assistant_intents import requested_application
         name=value['application_name']
-        if not isinstance(name,str) or not 1<=len(name)<=128 or any(ord(c)<32 for c in name) or name!=requested_application(message,context):
+        expected=(context or {}).get('semantic_intent',{}).get('application_name') or requested_application(message,context)
+        if not isinstance(name,str) or not 1<=len(name)<=128 or any(ord(c)<32 for c in name) or name!=expected:
             raise ValueError('application must be explicitly named')
     if action=='import_version' and not value.get('version_name'):
         raise ValueError('explicit version is required')

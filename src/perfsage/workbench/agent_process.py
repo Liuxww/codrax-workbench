@@ -101,7 +101,8 @@ def _worker(connection):
                 handlers.update(list_trace_files=trace_files,get_trace_source=trace_source)
             if value['mode'] == 'task':handlers['prepare_task'] = prepare
             async for event in reply(value['configuration'], value['model'], value['message'], value['history'],
-                                     value['mode'], handlers, lambda: None,trace_paths=value.get('trace_paths',())):
+                                     value['mode'], handlers, lambda: None,trace_paths=value.get('trace_paths',()),
+                                     intent_focus=value.get('intent_focus')):
                 _send(connection, dict(type='event', value=event))
         asyncio.run(run())
     except asyncio.CancelledError:
@@ -167,7 +168,7 @@ def _stop_process(process, job, started, parent, child, observed):
         parent.close();child.close()
 
 
-async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=(),turn_deadline=None):
+async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=(),turn_deadline=None,intent_focus=None):
     """Own and reap one bounded child, even on disconnect, timeout or revocation."""
     from .report_references import ReportReferences
     references = ReportReferences()
@@ -227,7 +228,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 initialized = True
                 phase='component_loading'
                 await asyncio.to_thread(_send, parent, dict(configuration=configuration, model=model_settings,
-                    message=message, history=history, mode=mode,trace_paths=list(trace_paths),temporary_root=str(temporary_root),
+                    message=message, history=history, mode=mode,trace_paths=list(trace_paths),temporary_root=str(temporary_root),intent_focus=intent_focus,
                     trace_sources=mode=='inquiry' and all(name in handlers for name in ('list_trace_files','get_trace_source'))))
             elif kind == 'call' and initialized:
                 name, arguments = packet.get('name'), packet.get('arguments')

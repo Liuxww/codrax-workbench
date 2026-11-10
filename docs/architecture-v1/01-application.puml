@@ -180,13 +180,15 @@ class UploadSessions <<service>> {
 }
 class ConsoleChatGateway <<module>> {
   +single chat UI; POST /chat chooses platform plans, lightweight reports or bounded MCP internally; no user mode selector
-  +current request + existing resource/intent rules decide route; old endpoints retained; MCP unavailability never submits a job instead
+  +foreground inquiry uses timeout_ms:null with user AbortSignal; no browser total wait timer; explicit request timeouts elsewhere remain unchanged
+  +schema-validated current-turn semantic Decision binds the existing handler; old endpoints retained; MCP unavailability never submits a job instead
   +actor authentication + CSRF; per-tool session validation and independent capacity
   +legacy conversations retain transcripts, report anchors and bounded history; planner receives only last six capped messages
   +retired deployment key ignored; no LibreChat routes, launcher or service dependency
   +NDJSON received/status/text/tool_call/result; text provisional until result; failed/cancelled partials excluded from model history
   +private conversation messages retain bounded tool_calls metadata only; server/tool/status/elapsed, no arguments or results
   +both customer chats share dialogue_disclosure: public AI-driven product positioning; no internal design/implementation/AI-role disclosure
+  +English AI/LLM role terms require identifier boundaries, including beside Chinese; MainMapPage and MailWorker Trace identifiers survive checks and conversation roundtrip
   +approved product-document allowlist; public mechanisms only; redact old engineering answers on read without destructive migration
 }
 class AgentProcessBoundary <<module>> {
@@ -200,13 +202,17 @@ class AgentProcessBoundary <<module>> {
   +validate tool_call running-to-terminal transitions; attach actual bounded invocation records to final response
 }
 class CodraxInquiry <<module>> {
-  +explicit foreground investigation of one completed task; no worker/report-production changes or new task artifacts
+  +foreground has no total deadline or inherited background profile timeout; session checks and cancellation cover preparation/export/execution; heartbeat shows elapsed wait; quiet logs do not imply failure
+  +foreground saved-frame or unmatched performance investigation; explicit Trace attachment/profile or selected task; no new task artifacts
+  +unmatched performance: authorized Trace + literal application/time_range/time_basis + question/history to CLI; SYS/container uses bounded native text conversion; no saved-frame requirement or jank coercion
   +ReportQuerySession saved scope + trace_grants identity/permission; shared native ftrace export with 200 ms on each side; original-clock frame and thread; no raw fallback
   +frame_window_seconds: saved ns bounds / 1e9 for trace_query time_start/time_end; original ns identity and report statistics unchanged
   +existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite
   +task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership
   +per-turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context
   +owned existing temporary-file display + Trace fact provenance before unchanged shared disclosure checks
+  +chat answer projects request/attachment echo and reserved runtime H2 appendices out; preserves narrative, fenced facts and uncertainty; source report and existing reply budgets/public guard unchanged
+  +native measurement blocks require producer title plus source-version/window receipt and table delimiter; omit raw rows and receipt only, retain explanatory notes and authored/fenced tables
 }
 class ReportQuerySession <<python>> {
   +authorized per-turn sealed report query; existing read budget, cancellation and artifact identity
@@ -230,6 +236,7 @@ class ReportExcerptProjection <<module>> {
 }
 class CodraxDispatch <<module>> {
   +app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user
+  +optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active
   +compatible configured endpoints: nonblocking shared OS slot probes, endpoint rotation, same capacity_key shares existing quota
   +queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption
   +per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint
@@ -237,7 +244,7 @@ class CodraxDispatch <<module>> {
 }
 class LangChainRuntime <<module>> {
   +reply(config, model, message, history, mode, authorized_handlers): async events
-  +needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; report explanations/negative MCP instructions stay local, history never enables external tools
+  +needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; shared report-explanation predicate and negative MCP instructions stay local, history never enables external tools
   +inquiry: authorized read/reference tools and configured MCP Trace analysis; task: existing planner draft, confirmation required
   +inquiry prompt: one Trace + verified frame/time scope + published conclusion/citations; MCP supplements evidence, no new root conclusions; clarify missing scope; schema unchanged
   +selected deep inquiry preloads report/resources; reuse authorized_trace_sources; metadata-only OS tid identification may compare candidates, multiple matches remain ambiguous
@@ -274,6 +281,7 @@ class AgentQueryTools <<module>> {
   +existing PublicationGate serializes publication/backfill/archive; archive and backup restore revalidate seals; artifact deletion cascades receipt cleanup
   +list_trace_files(dataset_id,after): bounded registered Trace IDs, raw_trace.read authorization; no arbitrary path input
   +get_trace_source(asset_id): request-selected grant only; validate_manifest_entry and raw_trace.read; reject source before reading; at most 32 exact files; no codrax jobs
+  +private grant fingerprint: current stat stable around validation; reuse existing content-hash legacy Windows volume-serial bridge; persisted manifest/immutable identity unchanged
   +parent validates request-selected Trace identities and source denial; no model-defined host path grant or OS mount enforcement
 }
 class AgentMCPTransport <<module>> {
@@ -317,8 +325,15 @@ class AgentEvidenceGate <<module>> {
   +verified_summary: explicit model-rejection notice and at most six validated event facts after correction exhaustion; no unvalidated model prose or extra calls
 }
 class ChatIntentRouter <<module>> {
-  +route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry
-  +reuse existing source operations, report/statistics and console intents; filenames are handles, no classification LLM or task execution
+  +classify(model,current_message,bounded_history,authorized_metadata): schema-validated Decision; no tools, report bodies, Trace or global inventory
+  +Decision intent/focus/target/clarification/create_analysis/application_name is server-owned; literal focus/app and grounded target only; model failure never falls back to keyword dispatch
+  +one semantic decision binds report-only/codrax/MCP/operation handlers; original question retained, focus forwarded across process boundary; inferred destructive targets retain review
+  +reuses model timeout, assistant capacity, async cancellation and existing reviewed forms; unknown/multi-intent requests clarify without side effects
+  +one invalid-output correction within the same total deadline; no retries for network failure or timeout; invalid decisions clarify without rule rewriting
+  +legacy oracle only: chat_router.route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry; not used by unified chat
+  +report decision evidence and explanations stay on saved-report queries; quoted investigation suggestions are topics, not commands; stale attachments/history never grant escalation
+  +creation uses existing reviewed drafts/forms; preserve explicit app/kind, one attachment only, no inferred kind from filename/app; missing inputs remain for user selection
+  +clear task listings use builtin filters; bare open-report navigation may use the UI-selected task, otherwise clarify; destructive target selection unchanged; report graph shares the same explanation gate
   +explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in
   +gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation
 }

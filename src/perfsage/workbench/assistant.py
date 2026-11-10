@@ -246,6 +246,9 @@ def validate_plan(value, message, context=None):
             value.get(key) for key in ('status','query','job_id','period','kind','time_basis','parameters')):
             raise ValueError('invalid dialogue reply')
         return dict(action='chat',reply=reply.strip())
+    if (value.get('reply') and isinstance(value['reply'],str) and action in ACTIONS
+            and (context or {}).get('semantic_intent',{}).get('intent')=='operation'):
+        value=dict(value,reply='')
     if value.get('reply'):raise ValueError('reply only applies to dialogue')
     status, query, job_id = value.get('status', ''), value.get('query', ''), value.get('job_id', '')
     if action not in ACTIONS or status not in STATUSES or not isinstance(query, str) or len(query) > 128:
@@ -260,8 +263,11 @@ def validate_plan(value, message, context=None):
     result = dict(action=action, status=status, query=query, job_id=job_id)
     parameters = validate_parameters(action, value.get('parameters', {}), message, context)
     if action in ('analysis','submit_analysis','import_directory','import_version','import_links','source_comparison'):
+        from .performance_inquiry import requested as performance_requested
+        if performance_requested(message) and (context or {}).get('semantic_intent',{}).get('intent') != 'operation':
+            return dict(action='chat',reply='该请求应交给 codrax agent 调查，请通过工作台对话入口发起；未创建丢帧分析任务。')
         from .assistant_intents import requested_application
-        application=requested_application(message,context)
+        application=(context or {}).get('semantic_intent',{}).get('application_name') or requested_application(message,context)
         if application:parameters=dict(parameters,application_name=application)
         platform=requested_frame_platform(message)
         if platform:parameters=dict(parameters,frame_platform=platform)
@@ -350,6 +356,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
              'do not put today, morning, analysis task or other filter words in query. '
              'Past running tasks do not imply status running. Optional fields use empty strings. '
              'parameters contains only explicitly requested form changes. If none, use {}. '
+             'For every non-chat action omit reply entirely. Never add an acknowledgement or claim it executed. '
              'For dialogue replies use restrained Markdown: emphasize the main takeaway with **bold**, '
              'use short paragraphs and lists only when helpful; use headings only for longer answers. '
              'Optional analysis_intensity accepts low/medium/high for explicitly requested analysis strength; low is recommended and the UI default. Tell users only that higher intensity may take longer; never disclose delegation percentages. '
@@ -453,7 +460,11 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
     model_context=dict(context,conversation=conversation) if context is not None else None
     context=dict(context or {},**({'conversation':conversation} if conversation else {}))
     from .assistant_intents import command_plan,execution_mode
-    command=None if context.get('report') else command_plan(message,context)
+    semantic=context.get('semantic_intent',{})
+    command=None if context.get('report') or semantic.get('intent')=='conversation' else command_plan(message,context)
+    if semantic.get('create_analysis') and (not command or command['action'] not in ('analysis','submit_analysis')):
+        from .assistant_intents import analysis_form
+        command=analysis_form(message,context)
     try:
         require_public(model_context or {})
         result=dict(source='builtin',plan=command) if command else _plan(config,message,call,model_context,history,emit)
@@ -462,6 +473,12 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
         if error.code=='protected_platform_information':return protected_reply()
         raise
     mode=execution_mode(result['plan'],message,context)
+    if semantic.get('intent')=='conversation' and result['plan']['action']!='chat':
+        result=dict(source='builtin',plan=dict(action='chat',reply='请明确你是在了解使用方法，还是希望现在执行一项操作。'))
+        mode='review'
+    if (semantic.get('target_job_id') and not semantic.get('automatic_target')
+            and result['plan']['action'] in ('cancel','resume','rerun','archive','load-results','delete_job')):
+        mode='review'
     result['execution']=mode
     result['confidence']='high' if mode=='auto' else 'review'
     if mode=='auto':result['message']='已识别明确操作，将按描述和控制台默认设置执行。'
@@ -500,11 +517,12 @@ def _plan(config, message, call=ask_action, context=None, history=None, emit=Non
                'archived':'这次报告已归档，请先加载结果，再询问报告内容。',
                'unavailable':'这次任务没有可用的已发布报告，无法据此回答。'}[report['status']]
         return dict(source='builtin',plan=dict(action='chat',reply=reply))
-    directory=None if report else directory_analysis_draft(message,context)
+    conversational=(context or {}).get('semantic_intent',{}).get('intent')=='conversation'
+    directory=None if report or conversational else directory_analysis_draft(message,context)
     if directory:return dict(source='builtin',plan=directory)
-    version=None if report else version_analysis_draft(message,context)
+    version=None if report or conversational else version_analysis_draft(message,context)
     if version:return dict(source='builtin',plan=version)
-    draft=None if report else attachment_draft(message,context)
+    draft=None if report or conversational else attachment_draft(message,context)
     if draft:return dict(source='builtin',plan=draft,message='已根据附件生成分析草案，请确认后提交。')
     from ..vnext.llm_runner import validate_config
     try:

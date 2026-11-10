@@ -35,9 +35,14 @@ def requested_application(message,context=None):
     for offset,label,path,root in reversed(directory_candidates(message,(context or {}).get('roots',[]))):
         end=message.find(path,offset)
         if end>=0:message=message[:offset]+' 数据 '+message[end+len(path):]
-    if not re.search(r'启动|丢帧|掉帧|卡顿|指定应用|应用名|应用包名|包名|应用是|应用为|\bjank\b',message,re.I):return None
+    if not re.search(r'启动|丢帧|掉帧|卡顿|性能|CPU|内存|功耗|耗电|I/O|\bIO\b|网络|延迟|指定应用|应用名|应用包名|包名|应用是|应用为|\bjank\b',message,re.I):return None
+    performance_patterns=(
+        r'(?:区间|范围|窗口)(?:内|中|里)?\s*(?:的)?\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*应用',
+        r'(?:创建|新建|提交|发起)(?:一个|一项|新的)?\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:应用)?的\s*(?:性能|CPU|内存|功耗|耗电|I/O|IO\b|网络|延迟)',
+        r'(?:分析|调查|排查|诊断|检查)\s*[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:应用)?的\s*(?:性能|CPU|内存|功耗|耗电|I/O|IO\b|网络|延迟)')
     patterns=(
         r'(?:指定应用|应用名|应用包名|包名|应用是|应用为)\s*[:：=为是]?\s*[`“"]?([^\s`”"，,。]+)',
+        *performance_patterns,
         r'(?:的|里|中|内)\s*[`“"]?([^\s`”"，,。的]+?)[`”"]?\s*的\s*(?:连续|持续)?(?:启动|丢帧|掉帧|卡顿)',
         r'(?:分析|检查|排查)\s*(?:一下|下)?\s*(?:应用\s*)?(?:的\s*)?[`“"]?([^\s`”"，,。]+?)[`”"]?\s*(?:的)?(?:启动|丢帧|掉帧|卡顿)',
         r'(?:微信|WeChat|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?=\s*的?(?:启动|丢帧|掉帧|卡顿))',
@@ -53,7 +58,8 @@ def requested_application(message,context=None):
         # A displayed dataset handle identifies the input, never the app.
         name=re.sub(r'^(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})的','',name,flags=re.I)
         if re.fullmatch(r'(?:(?:请|帮我|请帮我|麻烦)?(?:分析|检查|排查))?(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})',name,re.I):continue
-        name=re.split(r'的?(?:启动|丢帧|掉帧|卡顿)',name,maxsplit=1)[0]
+        if pattern not in performance_patterns:
+            name=re.split(r'的?(?:启动|丢帧|掉帧|卡顿)',name,maxsplit=1)[0]
         if name and len(name)<=128 and name not in ('这份','这个','当前','附件','应用','一下','全部','所有','分析','检查','排查') and not re.search(r'trace|ftrace|数据|附件|用户反馈|用户反映|过程中|[/\\]',name,re.I):return name
     return None
 
@@ -116,6 +122,56 @@ def explicit_request(message):
     if re.search(r'不要(?!再跑)|别(?!再跑)|不用(?!历史)|不需要|暂不|先不|不能',text):return False
     if re.search(r'(?:无需|无须|不必|不(?:再)?)(?:重跑|重新分析|重新跑|新建|创建|提交|发起)',text):return False
     return True
+
+
+def new_analysis_requested(message):
+    """Affirmative task/input requests take precedence over investigations."""
+    if not explicit_request(message):
+        return False
+    text = without_filenames(message)
+    if re.search(r'新建.*(?:分析|任务)|创建.*(?:分析|任务)|提交.*(?:分析|任务)|发起.*分析', text):
+        return True
+    if re.search(r'重新分析|重跑', text):
+        if not re.search(r'任务', text) and re.search(r'这一帧|这帧|该帧|时间窗|这个窗口|该窗口|vsync|doFrame', text, re.I):
+            return False
+        return True
+    if re.search(r'(?:^|请|帮我|先|再)(?:导入|接入|上传)', text):
+        return True
+    application = requested_application(message)
+    if application:
+        text = text.replace(application, '应用')
+    # An open report must not turn a new, registered analysis command into a
+    # saved-frame inquiry. Explicit frame/cause investigation retains its path.
+    return bool(re.match(r'\s*(?:请|帮我|请帮我)?(?:分析|解析|检查|排查)', text)
+                and re.search(r'启动|丢帧|掉帧|卡顿|帧耗时|帧时长|帧间隔|送显|fence|jank', text, re.I)
+                and not re.search(r'报告|根因|结论|原因|这一帧|这帧|该帧|选定帧|时间窗|这个窗口|该窗口|vsync|doFrame|深入|深挖|进一步|取证|核实|MCP|codrax\s+agent', text, re.I))
+
+
+def requested_analysis_kind(message, context=None):
+    """Reuse task-kind selection without taking a filename/app name as intent."""
+    text = without_filenames(message, context)
+    application = requested_application(message, context)
+    if application:
+        text = text.replace(application, '应用')
+    if '启动' in text:
+        return 'startup'
+    if re.search(r'丢帧|掉帧|卡顿|\bjank\b', text, re.I):
+        return 'trace'
+    return None
+
+
+def analysis_form(message, context):
+    """Assemble the existing reviewed form after semantic creation admission."""
+    from .assistant import validate_plan
+    datasets = named_datasets(message, context)
+    attachments = context.get('attachments', [])
+    if not datasets and len(attachments) == 1:
+        datasets = attachments
+    parameters = dict(dataset_ids=[row['id'] for row in datasets]) if datasets else {}
+    kind = requested_analysis_kind(message, context)
+    if kind:
+        parameters['analysis_kind'] = kind
+    return validate_plan(dict(action='submit_analysis' if datasets else 'analysis', parameters=parameters), message, context)
 
 
 def named_datasets(message,context):
@@ -268,10 +324,22 @@ def command_plan(message,context):
         job=resolve_job('',message,context)
         if job:return validate_plan(dict(action=action,job_id=job),message,context)
         # Preserve list filtering for commands such as 查看失败的任务.
-        if action=='job':return None
+        if action=='job':
+            from .assistant import common_plan
+            listing = common_plan(message, context)
+            return listing if listing.get('action') == 'jobs' else None
+        if action=='reports':
+            return dict(action='chat', reply='请先选择要打开报告的任务，或提供明确的任务 ID。')
         if action in ('cancel','resume','rerun','archive','load-results','delete_job'):
             return None
     datasets=named_datasets(message,context)
+    if new_analysis_requested(message) and re.search(r'新建|创建|提交|发起', description):
+        attachments = context.get('attachments', [])
+        if not datasets and len(attachments) == 1:
+            datasets = attachments
+        if not datasets:
+            kind = requested_analysis_kind(message, context)
+            return validate_plan(dict(action='analysis', parameters=dict(analysis_kind=kind) if kind else {}), message, context)
     urls=re.findall(r'https?://[^\s<>`“”"，。]+',message)
     if urls and re.search(r'下载|接入|导入|分析',message):
         parameters=dict(urls=urls)
@@ -297,8 +365,8 @@ def command_plan(message,context):
         parameters=dict(dataset_ids=ids)
         # Never invent the analysis type: an unstated one falls back to the form.
         description=without_filenames(message,context)
-        if '启动' in description:parameters['analysis_kind']='startup'
-        elif re.search(r'丢帧|掉帧|卡顿|\bjank\b',description,re.I):parameters['analysis_kind']='trace'
+        kind = requested_analysis_kind(message, context)
+        if kind:parameters['analysis_kind'] = kind
         if '批量' in message:parameters['dataset_roles']={identity:'target' for identity in ids}
         else:
             roles={}

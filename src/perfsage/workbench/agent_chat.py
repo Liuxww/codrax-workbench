@@ -148,6 +148,9 @@ def needs_investigation(message, attachment_ids=(), selected_job_id=None):
         return False
     if re.search(r'(?:只看|只读|只根据|仅看|仅根据|仅依据)\s*(?:现有|已发布|当前)?报告',text):
         return False
+    from .report_answers import report_explanation_requested
+    if report_explanation_requested(text):
+        return False
     if re.search(r'(?:使用|调用|启用|启动|通过|用|连接|交给|use|call)\s*(?:perf[\s_-]*)?mcp(?![a-z0-9_])',text,re.I):
         return True
     if re.search(r'(?:是什么|是什么意思|有什么能力|怎么用|如何使用)[？?。！!\s]*$',text):
@@ -166,7 +169,7 @@ def needs_investigation(message, attachment_ids=(), selected_job_id=None):
     return False
 
 
-async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=()):
+async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=(),report_only=False,intent_focus=None):
     """Authorized references may reach stdio MCP; no codrax job executor is reachable."""
     if not configuration['enabled'] or not available() or not model_settings or not model_settings['enabled']:
         raise WorkbenchError('agent_unavailable', 503, message='报告调查服务暂不可用，请联系管理员检查模型及服务配置。')
@@ -290,13 +293,14 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     async def run_agent():
         nonlocal phase, initial_report, initial_resources, frame_scope, evidence_gate
         from .agent_frame_scope import requested_vsync,requested_cause,selection_notice, without_vsync_ids, select_report, query_frame, resolve_frame, clarification, scope_error
-        vsync=requested_vsync(message) if mode=='inquiry' else None
-        cause=requested_cause(message) if mode=='inquiry' else None
+        focus=intent_focus or message
+        vsync=requested_vsync(focus) if mode=='inquiry' and not report_only else None
+        cause=requested_cause(focus) if mode=='inquiry' and not report_only else None
         from .report_answers import is_report_question
-        identity_message=without_vsync_ids(message) if mode=='inquiry' else message
+        identity_message=without_vsync_ids(focus) if mode=='inquiry' else focus
         identities=re.findall(r'(?<![A-Za-z0-9])job-[a-f0-9]{32}(?![a-f0-9])|(?<![A-Za-z0-9])[a-f0-9]{8}(?![A-Za-z0-9])',identity_message)
-        explicit_report=len(set(identities))==1 and (is_report_question(message) or vsync is not None or cause is not None)
-        selected_investigation=not identities and mode=='inquiry' and ('get_trace_source' in handlers or vsync is not None or cause is not None)
+        explicit_report=len(set(identities))==1 and (report_only or is_report_question(message) or vsync is not None or cause is not None)
+        selected_investigation=not identities and mode=='inquiry' and (report_only or 'get_trace_source' in handlers or vsync is not None or cause is not None)
         if (explicit_report or selected_investigation) and all(name in handlers for name in ('list_resources','read_report')):
             phase='报告查询'
             context=json.loads(await resources())
@@ -304,7 +308,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             selection=select_report(identity_message,context)
             if selection['status']=='selected':
                 job_id=selection['job_id']
-                initial_report=await query_frame(read_report,job_id,message,vsync) if vsync is not None or cause is not None else json.loads(await read_report(job_id,message[:2048]))
+                initial_report=await query_frame(read_report,job_id,focus,vsync) if vsync is not None or cause is not None else json.loads(await read_report(job_id,focus[:2048]))
             elif identities:
                 initial_report=selection
         if vsync is not None or cause is not None:

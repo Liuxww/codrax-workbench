@@ -158,7 +158,8 @@ def test_cancel_joins_inflight_probe_before_releasing_acquired_slot(tmp_path, mo
     assert not pool._active and not pool._waiting
 
 
-def test_slow_preparation_is_bounded_and_waiting_cancel_never_reads(tmp_path):
+@pytest.mark.parametrize('no_deadline', [False, True])
+def test_slow_preparation_is_bounded_and_waiting_cancel_never_reads(tmp_path, no_deadline):
     pool = CodraxDispatch(tmp_path)
     finish, two_started, cancelled = Event(), Event(), Event()
     from threading import Lock
@@ -179,7 +180,7 @@ def test_slow_preparation_is_bounded_and_waiting_cancel_never_reads(tmp_path):
             with lock:
                 active -= 1
     async def run():
-        deadline = time.monotonic() + 5
+        deadline = None if no_deadline else time.monotonic() + 5
         tasks = [asyncio.create_task(pool.prepare(read, deadline, lambda: None, lambda: False)) for _ in range(2)]
         assert await asyncio.to_thread(two_started.wait, 3)
         waiting = asyncio.create_task(pool.prepare(read, deadline, lambda: None, cancelled.is_set))

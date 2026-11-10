@@ -8,6 +8,31 @@ from html.parser import HTMLParser
 from .contracts import WorkbenchError
 
 
+def report_explanation_requested(message):
+    """Explain saved conclusions/decision evidence without reopening Trace."""
+    from .assistant_intents import without_filenames
+    text = without_filenames(message)
+    # Quoted report prose names a topic, not an instruction to execute it.
+    intent = re.sub(r'`[^`\n]+`|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"|「[^」\n]+」|『[^』\n]+』', ' ', text)
+    directive = re.search(
+        r'(?:^|[，,。；;])\s*(?:请|帮我|请帮我)?(?:调用|使用|用|交给|让|通过)\s*(?:codrax\s+agent|MCP)|'
+        r'(?:^|[，,。；;])\s*(?:请|帮我|请帮我)?(?:深入调查|进一步调查|读取原始\s*Trace|解析原始\s*Trace|重新取证|核实|验证)', intent, re.I)
+    if directive:
+        return False
+    if (re.match(r'\s*(?:请|帮我|请帮我)?(?:为什么|为何|报告|这份报告|解释报告|说明报告|这条结论|这个根因)', intent)
+            and re.search(r'(?:是什么意思|什么意思|含义|定义|如何理解|怎么理解|怎么解释)[？?。！!\s]*$|(?:为什么|为何).{0,12}报告.{0,20}(?:建议|写|提到|标注)', intent)):
+        return True
+    if re.search(r'codrax\s+agent|MCP|原始\s*Trace|深入(?:分析|调查|取证)|深度分析|深挖|进一步(?:分析|调查|取证)|重新分析|核实|验证|取证', intent, re.I):
+        return False
+    return bool(re.search(
+        r'报告(?:中|里|内|的|结果|结论)|(?:根据|依据|基于|这份|当前|已有|现有|已发布|原|该)(?:的)?报告|'
+        r'(?:解释|说明|追问|解读|为什么|为何).{0,12}报告|'
+        r'报告.{0,12}(?:为什么|为何|如何|怎么|判定|判断|依据|来源|根因|结论|结果|含义)|'
+        r'(?:判定|判断|归因).{0,8}(?:依据|方式|标准|条件|来源)|'
+        r'(?:为什么|为何|如何|怎么).{0,6}(?:判定|判断)|'
+        r'(?:根因|结论).{0,12}(?:依据|来源|来自|得出|为什么|为何)', text))
+
+
 def is_report_question(message,history=(),selected_job_id=None):
     if not isinstance(message,str):return False
     from .performance_knowledge import is_mechanism_question
@@ -21,6 +46,7 @@ def is_report_question(message,history=(),selected_job_id=None):
         if not selected_job_id or general or general_history and not report_reference:return False
         return True
     if any(word in message for word in ('取消','停止','恢复','重跑','重新分析','归档','加载结果','下载','打开','查看报告','提交','新建')):return False
+    if report_explanation_requested(message):return True
     if selected_job_id and re.search(r'详细|展开|再解释|怎么改|怎么处理|有什么建议|其他建议|下一步|如何解决|怎么解决|怎么办|是什么意思|什么意思|有什么含义',message):return True
     return any(word in message for word in ('为什么','原因','结论','证据','影响','报告内容','分析结果','多少','哪个问题','哪些问题','核心问题','主要问题','性能问题','问题是什么','如何优化','怎么优化','这个问题','解释','依据','总结报告','总结这','优化建议'))
 

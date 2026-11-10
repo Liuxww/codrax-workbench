@@ -17,8 +17,10 @@ const context={state,assistantConversations:[conversation],Date:{now:()=>now},Nu
  appendInquirySources:()=>{},appendInquiryToolCalls:()=>{},
  applyAssistantPlan:async()=>{},guarded:fn=>fn(),persistConversation:async()=>{},
  request:async(url,options)=>{
+   assert.equal(options.timeout_ms,null); // The actual chat caller opts out of a wall deadline.
    options.onEvent({type:'status',phase:'waiting_model',message:'正在等待模型响应…'});advance(16000);
    assert.match(answers.at(-1).children[0].textContent,/响应较慢/);
+   advance(40*60*1000);assert.equal(options.signal.aborted,false);
    options.onEvent({type:'text',text:'RV CreateView',provisional:true});advance(0);
    const preview=log.children.at(-1);assert.equal(preview.children[0].textContent,'RV CreateView');
    options.onEvent({type:'heartbeat'});advance(2000);assert.equal(preview.children[0].textContent,'RV CreateView');

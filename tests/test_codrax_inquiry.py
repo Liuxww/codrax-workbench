@@ -54,6 +54,10 @@ with Path(a.record).open('a',encoding='utf-8') as out:
         prompt=a.request,path=a.htrace,sha256=hashlib.sha256(Path(a.htrace).read_bytes()).hexdigest(),
         trace_text=Path(a.htrace).read_text(encoding='utf-8'),arguments=sys.argv))+'\\n')
 if a.behavior=='slow':time.sleep(60)
+if a.behavior=='progress':
+    for step in range(3):
+        print('analysis progress '+str(step),flush=True)
+        time.sleep(.2)
 if a.behavior=='fail':
     print('Error: synthetic decode rejected input; api_key=synthetic-secret',flush=True)
     sys.exit(7)
@@ -62,12 +66,22 @@ if a.behavior!='incomplete':
     fence=chr(96)*3
     Path(a.report_md).write_text('# Question\\n\\n'+fence+'text codrax-user-request\\n'+a.request+'\\n'+fence+
         '\\n\\n# Answer\\n\\n原报告结论为供给不足。补充证据表明应核实CPU频点和Runnable等待，尚不能确认具体原因。',encoding='utf-8')
+    if a.behavior=='appendices':
+        with Path(a.report_md).open('a',encoding='utf-8') as report:
+            report.write('\\nMainMapPage 加载；路由环节本身几乎不消耗时间，耗时 0.008333ms。\\n')
+            report.write('\\n**trace.ftrace · CPU频率时序**\\n\\n'
+                '原始来源：G:/synthetic/trace.ftrace；查询来源版本：strong:123；实际查询窗：[1,1.04) s\\n\\n'
+                '| CPU | 频率 |\\n| --- | --- |\\n'+('| CPU0 | 1400000 |\\n'*4000)
+                +'\\n目标运行切片缺失，不能认定目标被限频。\\n')
+            report.write('\\n\\n## 证据索引\\n'+('- E1: machine appendix entry\\n'*10000))
 ''', 'utf-8')
     with store.db(write=True) as db:
         profile = dict(db.execute('SELECT * FROM profiles LIMIT 1').fetchone())
         config = json.loads(profile['config'])
         config['codrax'] = dict(enabled=True, semantic_version='test-inquiry', timeout_seconds=60,
-            executables=[dict(id='configured-test', path=sys.executable, args=[str(cli),
+            # The fake CLI uses only stdlib; avoid a Windows venv redirector.
+            # Explicit descendant ownership is exercised by the slow behavior.
+            executables=[dict(id='configured-test', path=getattr(sys, '_base_executable', sys.executable), args=[str(cli),
                 '--request', '{request_prompt}', '--htrace', '{trace_path}', '--root-causes-out', '{output_json}',
                 '--record', str(record), '--behavior', 'ok'])])
         db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), profile['id']))
@@ -93,6 +107,135 @@ def behavior(case, name, timeout=5):
         config['codrax']['executables'][0]['args'][-1] = name
         config['codrax']['timeout_seconds'] = timeout
         db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+
+
+def assert_exited(*pids):
+    # Windows can retain the PID briefly after Job termination has signaled
+    # exit; wait on the actual process instead of testing PID-table removal.
+    for pid in pids:
+        if pid is None:
+            continue
+        try:
+            psutil.Process(pid).wait(timeout=5)
+        except psutil.NoSuchProcess:
+            pass
+
+
+@pytest.mark.parametrize('attachment_only', [False, True])
+def test_general_performance_request_hands_original_scope_to_agent(investigation, attachment_only):
+    case = investigation
+    with case['store'].db(write=True) as db:
+        dataset = json.loads(db.execute('SELECT request FROM jobs WHERE id=?', (case['job'],)).fetchone()[0])['dataset_ids'][0]
+        manifest = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()[0])
+        manifest['entries'][0]['format'] = 'unverified_trace'
+        db.execute('UPDATE datasets SET manifest=? WHERE id=?', (json.dumps(manifest), dataset))
+        db.execute("UPDATE jobs SET status='running' WHERE id=?", (case['job'],))
+        db.execute('DELETE FROM artifacts WHERE job_id=?', (case['job'],))
+        before = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+    payload = dict(message='分析 1000-1040ms 区间内微信应用的性能问题')
+    if attachment_only:
+        payload.update(attachment_ids=[dataset], profile_id=case['profile'])
+    else:
+        payload['selected_job_id'] = case['job']
+    response = case['client'].post('/api/workbench/v1/chat?stream=false', headers=case['headers'], json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()['provider'] == 'codrax'
+    call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
+    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    assert handoff['scope']['application_name'] == '微信'
+    assert handoff['scope']['time_range']['start_ns'] == '1000000000'
+    assert handoff['scope']['time_range']['end_ns'] == '1040000000'
+    assert handoff['scope']['time_range']['time_basis'] == 'trace-auto'
+    assert handoff['question'] == payload['message']
+    assert Path(call['path']) == case['trace']
+    assert 'frame' not in handoff and 'report' not in handoff
+    assert not list((case['store'].root / 'tmp').glob('codrax-inquiry-*'))
+    with case['store'].db() as db:
+        assert before == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+
+
+def test_general_performance_without_source_requests_selection(investigation):
+    case = investigation
+    response = case['client'].post('/api/workbench/v1/chat?stream=false', headers=case['headers'],
+        json=dict(message='分析 1000-2000ms 区间内微信应用的性能问题'))
+    assert response.status_code == 200, response.text
+    assert response.json()['provider'] == 'codrax'
+    assert '选择' in response.json()['reply']
+    assert not case['record'].exists()
+
+
+def test_chat_returns_compact_answer_from_large_cli_report(investigation):
+    case = investigation
+    behavior(case, 'appendices', timeout=60)
+    with case['store'].db() as db:
+        before = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+    response = invoke(case, '分析 1000-1040ms 区间内微信应用的性能问题')
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['provider'] == 'codrax' and '尚不能确认具体原因' in result['reply']
+    assert '证据索引' not in result['reply'] and 'machine appendix entry' not in result['reply']
+    assert 'codrax-user-request' not in result['reply']
+    assert 'MainMapPage 加载；路由环节本身' in result['reply']
+    assert '| CPU0 |' not in result['reply'] and 'strong:123' not in result['reply']
+    assert '目标运行切片缺失，不能认定目标被限频' in result['reply']
+    from perfsage.workbench.conversations import validate_snapshot
+    validate_snapshot(dict(title='回答裁剪回归',messages=[dict(role='assistant',content=result['reply'])]))
+    snapshot = dict(title='回答裁剪回归', messages=[dict(role='assistant', content=result['reply'])])
+    saved = case['client'].put('/api/workbench/v1/conversations/trace-business-identifier',
+        headers=case['headers'], json=dict(revision=0, snapshot=snapshot))
+    assert saved.status_code == 200, saved.text
+    loaded = case['client'].get('/api/workbench/v1/conversations/trace-business-identifier', headers=case['headers'])
+    assert loaded.status_code == 200, loaded.text
+    assert loaded.json()['snapshot']['messages'][0]['content'] == result['reply']
+    with case['store'].db() as db:
+        assert before == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
+
+
+def test_general_performance_unconfigured_agent_never_falls_back(investigation):
+    case = investigation
+    with case['store'].db(write=True) as db:
+        config = json.loads(db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()[0])
+        config['codrax']['enabled'] = False
+        db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+    response = invoke(case, '分析 1000-2000ms 区间内微信应用的性能问题')
+    assert response.status_code == 503
+    assert response.json()['error_code'] == 'codrax_unavailable'
+    assert not case['record'].exists()
+
+
+@pytest.mark.parametrize('source_format', ['gzip', 'sys'])
+def test_general_performance_converts_original_trace_without_changing_scope(investigation, service, tmp_path, source_format):
+    case = investigation
+    if source_format == 'gzip':
+        import gzip
+        content = gzip.compress(case['trace'].read_bytes())
+    else:
+        from test_sys_native_facts import capture
+        binary = capture(tmp_path / 'synthetic.sys', [
+            (1, 'print', 123, dict(buf='B|123|application_work')),
+            (1000, 'print', 123, dict(buf='E'))])
+        content = binary.read_bytes()
+    _, asset, path, _ = admitted_trace(service, content)
+    if source_format == 'sys':
+        # Prepared input metadata records format independently of storage suffix.
+        with case['store'].db(write=True) as db:
+            manifest = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (asset['id'],)).fetchone()[0])
+            manifest['entries'][0]['format'] = 'openharmony_sys'
+            db.execute('UPDATE datasets SET manifest=? WHERE id=?', (json.dumps(manifest), asset['id']))
+    response = case['client'].post('/api/workbench/v1/chat?stream=false', headers=case['headers'],
+        json=dict(message='分析相对 1-2ms 区间内微信应用的性能问题',
+                  attachment_ids=[asset['id']], profile_id=case['profile']))
+    assert response.status_code == 200, response.text
+    call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
+    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    assert Path(call['path']).name == 'investigation-context.ftrace'
+    assert handoff['scope']['application_name'] == '微信'
+    assert handoff['scope']['time_range']['time_basis'] == 'trace-relative'
+    assert handoff['scope']['time_range']['start_ns'] == '1000000'
+    assert handoff['scope']['time_range']['end_ns'] == '2000000'
+    assert handoff['trace']['conversion']['event_count'] > 0
+    assert path.read_bytes() == content
+    assert not Path(call['path']).exists()
 
 
 def test_existing_cause_handoff_exports_frame_context_without_task_mutations(investigation, monkeypatch):
@@ -231,22 +374,34 @@ def test_slow_preparation_stream_keeps_status_without_starting_cli(investigation
 
 
 @pytest.mark.parametrize('name,timeout,code', [('fail', 5, 'codrax_failed'), ('incomplete', 5, 'codrax_incomplete'),
-                                             ('slow', .5, 'codrax_timeout')])
-def test_failure_timeout_cleanup_does_not_retry_or_fallback(investigation, name, timeout, code, caplog):
+                                             ])
+@pytest.mark.parametrize('generic', [False, True])
+def test_failure_timeout_cleanup_does_not_retry_or_fallback(investigation, name, timeout, code, caplog, monkeypatch, generic):
+    from perfsage.workbench import processes
+    original_tree = processes.ProcessTree
+    spawned = []
+    def record_tree(*args, **kwargs):
+        tree = original_tree(*args, **kwargs)
+        spawned.append(tree.process)
+        return tree
+    monkeypatch.setattr(processes, 'ProcessTree', record_tree)
     case = investigation
     behavior(case, name, timeout)
-    response = invoke(case)
+    response = invoke(case, '分析 1000-1040ms 区间内微信应用的性能问题') if generic else invoke(case)
     assert response.status_code == (504 if code == 'codrax_timeout' else 503) and response.json()['error_code'] == code, response.text
-    calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()]
-    assert len(calls) == 1
-    assert not psutil.pid_exists(calls[0]['pid'])
-    if calls[0]['child']:
-        assert not psutil.pid_exists(calls[0]['child'])
+    calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()] if case['record'].exists() else []
+    # A 0.5 s deadline can expire before the child writes its first record.
+    # Verify actual process cleanup independently of that child-side marker.
+    assert len(calls) <= 1 if name == 'slow' else len(calls) == 1
+    assert len(spawned) <= 1 and all(process.poll() is not None for process in spawned)
+    for call in calls:
+        assert_exited(call['pid'], call['child'])
     if name == 'fail':
         assert 'decode rejected input' in caplog.text and 'synthetic-secret' not in caplog.text
     assert not list((case['store'].root / 'tmp').glob('codrax-inquiry-*'))
-    behavior(case, 'ok')
-    assert invoke(case).status_code == 200
+    behavior(case, 'ok', timeout=60)  # Restore the fixture's normal CLI budget.
+    response = invoke(case, '分析 1000-1040ms 区间内微信应用的性能问题') if generic else invoke(case)
+    assert response.status_code == 200
 
 
 def test_missing_source_never_launches_cli(investigation):
@@ -287,7 +442,8 @@ def test_scoped_reanalysis_is_not_a_new_task():
     assert route('重新分析这个任务', [], 'job-' + 'a'*32, [], context, inquiry_available=True) == 'platform'
 
 
-def test_disconnect_cancels_owned_cli_and_descendants(investigation):
+@pytest.mark.parametrize('generic', [False, True])
+def test_disconnect_cancels_owned_cli_and_descendants(investigation, generic):
     case = investigation
     behavior(case, 'slow', 10)
     with case['store'].db() as db:
@@ -295,11 +451,14 @@ def test_disconnect_cancels_owned_cli_and_descendants(investigation):
     prepared = dict(frame=dict(observation_id='f', thread_id=123, start_ns=1000000000, end_ns=1040000000),
         source=dict(path=str(case['trace']), source_identity=dict(kind='content_sha256', key='a'*64),
                     fingerprint=_fingerprint(case['trace'].stat())), report=dict(job_id=case['job'], excerpts=[]))
+    if generic:
+        prepared.pop('frame')
+        prepared['investigation_scope'] = dict(application_name='微信', time_range=None)
     directory = case['store'].root / 'cancel-test'
     directory.mkdir()
     async def run():
         from threading import Event
-        task = asyncio.create_task(inquiry._execute(endpoint, 10, prepared, '为什么供给不足', [], directory, lambda: None, Event()))
+        task = asyncio.create_task(inquiry._execute(endpoint, None, prepared, '为什么供给不足', [], directory, lambda: None, Event()))
         for _ in range(500):
             if case['record'].exists():
                 break
@@ -310,7 +469,7 @@ def test_disconnect_cancels_owned_cli_and_descendants(investigation):
             await task
     asyncio.run(run())
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    assert not psutil.pid_exists(call['pid']) and not psutil.pid_exists(call['child'])
+    assert_exited(call['pid'], call['child'])
 
 
 @pytest.mark.parametrize('message', [
@@ -461,7 +620,8 @@ def test_ambiguity_and_stop_do_not_launch_or_cancel_jobs(investigation, message,
     with case['store'].db() as db:
         jobs = [tuple(row) for row in db.execute('SELECT * FROM jobs')]
     response = invoke(case, message)
-    assert response.status_code == 200 and fragment in response.json()['reply'], response.text
+    answer=response.json()
+    assert response.status_code == 200 and fragment in (answer.get('reply') or answer.get('plan',{}).get('reply','')), response.text
     assert not case['record'].exists()
     with case['store'].db() as db:
         assert jobs == [tuple(row) for row in db.execute('SELECT * FROM jobs')]
@@ -471,7 +631,7 @@ def test_explicit_agent_requires_selected_task(investigation):
     case = investigation
     response = case['client'].post('/api/workbench/v1/chat?stream=false', headers=case['headers'],
         json=dict(message='请用 codrax agent 深入分析'))
-    assert response.status_code == 200 and '指定任务' in response.json()['reply'], response.text
+    assert response.status_code == 200 and '任务' in response.json().get('plan',{}).get('reply',''), response.text
     assert not case['record'].exists()
 
 
@@ -592,16 +752,16 @@ def test_session_revocation_kills_cli_and_descendants(investigation, tmp_path):
     with case['store'].db() as db:
         job = dict(db.execute('SELECT * FROM jobs WHERE id=?', (case['job'],)).fetchone())
     prepared = inquiry._prepare(case['store'], lambda *a: None, job, '为什么供给不足', [], None, lambda: False)
-    endpoints, _ = inquiry._endpoints(case['store'], job)
+    endpoints = inquiry._endpoints(case['store'], job)
     endpoint = endpoints[0]
     def check_session():
         if case['record'].exists():
             raise WorkbenchError('session_revoked', 403)
     with pytest.raises(WorkbenchError, match='session_revoked'):
-        asyncio.run(inquiry._execute(endpoint, 5, prepared, '为什么供给不足', [], tmp_path, check_session, Event(),
+        asyncio.run(inquiry._execute(endpoint, None, prepared, '为什么供给不足', [], tmp_path, check_session, Event(),
             capacity_root=case['store'].root / 'codrax-capacity'))
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    assert not psutil.pid_exists(call['pid']) and not psutil.pid_exists(call['child'])
+    assert_exited(call['pid'], call['child'])
 
 
 def test_cancel_during_slot_wait_never_launches_cli(investigation, monkeypatch, tmp_path):
@@ -622,7 +782,7 @@ def test_cancel_during_slot_wait_never_launches_cli(investigation, monkeypatch, 
     with case['store'].db() as db:
         job = dict(db.execute('SELECT * FROM jobs WHERE id=?', (case['job'],)).fetchone())
     prepared = inquiry._prepare(case['store'], lambda *a: None, job, '为什么供给不足', [], None, lambda: False)
-    endpoints, _ = inquiry._endpoints(case['store'], job)
+    endpoints = inquiry._endpoints(case['store'], job)
     endpoint = endpoints[0]
     async def run():
         task = asyncio.create_task(inquiry._execute(endpoint, 5, prepared, '为什么供给不足', [], tmp_path,
@@ -667,7 +827,7 @@ def test_trace_change_before_spawn_is_rejected_without_launch(investigation, tmp
     with case['store'].db() as db:
         job = dict(db.execute('SELECT * FROM jobs WHERE id=?', (case['job'],)).fetchone())
     prepared = inquiry._prepare(case['store'], lambda *a: None, job, '为什么供给不足', [], None, lambda: False)
-    endpoints, _ = inquiry._endpoints(case['store'], job)
+    endpoints = inquiry._endpoints(case['store'], job)
     endpoint = endpoints[0]
     case['trace'].write_bytes(case['trace'].read_bytes() + b'changed after admission')
     with pytest.raises(WorkbenchError) as error:

@@ -200,6 +200,14 @@ class ProcessTree:
                 _,alive=psutil.wait_procs(owned,timeout=2)
                 if alive:raise RuntimeError('owned worker descendants did not exit')
             self.process.wait(timeout=10)
+            if self.job:
+                # TerminateJobObject is asynchronous: the root exiting does
+                # not prove descendants released inherited files and handles.
+                deadline=time.monotonic()+10
+                while self.job.active_processes():
+                    if time.monotonic()>=deadline:
+                        raise RuntimeError('owned Windows Job descendants did not exit after termination')
+                    time.sleep(.01)
     def stopped(self):
         if self.process.poll() is None:return False
         if self.job:return self.job.active_processes()==0

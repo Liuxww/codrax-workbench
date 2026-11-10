@@ -1,6 +1,7 @@
 """Authorized original-file references for a same-host stdio MCP, never jobs."""
 import json
 import re
+from pathlib import Path
 
 from .contracts import WorkbenchError
 
@@ -77,13 +78,23 @@ def get_trace_source(store, authorize, asset_id, cancelled=lambda: False,*,grant
     # Same authorization, path containment, identity and digest gate as raw download.
     from .agent_filesystem import deny_source_path
     deny_source_path(entry['path'])
-    from .inputs import validate_manifest_entry
+    from .inputs import validate_manifest_entry, _fingerprint
+    # The existing content-hash validator can accept an old 32-bit Windows
+    # volume serial represented as 64 bits by the current Python runtime.
+    # Grant the fingerprint observed around that validation, not the stale
+    # persisted representation, and reject concurrent changes.
+    try:
+        granted_fingerprint = _fingerprint(Path(entry['path']).stat()) if grant else None
+    except OSError as error:
+        raise WorkbenchError('source_unavailable', 409, message='Trace 源文件已不可用；没有启动调查。') from error
     path = validate_manifest_entry(store, row['project_id'], entry, cancelled)
+    if grant and _fingerprint(path.stat()) != granted_fingerprint:
+        raise WorkbenchError('source_changed', 409, message='Trace 在授权校验期间发生变化，调查已停止。')
     authorize(row['project_id'], 'raw_trace.read')
     immutable=entry.get('file_identity')
     identity=dict(kind=immutable['kind'] if immutable else 'content_sha256',key=entry['sha256'])
     return dict(asset_id=asset_id, dataset_id=row['dataset_id'], name=row['name'],
-                **({'fingerprint':entry['fingerprint'], 'format':entry.get('format')} if grant else {}),
+                **({'fingerprint':granted_fingerprint, 'format':entry.get('format')} if grant else {}),
                 path=str(path.absolute()), size=entry['size'], source_identity=identity,
                 sha256=None if immutable else entry['sha256'],
                 transport='stdio', scope='仅交给同机已配置 MCP 读取源文件；不是 codrax 分析结果或任务。')

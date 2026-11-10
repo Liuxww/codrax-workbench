@@ -67,6 +67,30 @@ def test_public_usage_domain_mechanisms_and_report_questions_remain_allowed(ques
     assert not protected_question(question)
 
 
+@pytest.mark.parametrize('text', [
+    'MainMapPage 加载；路由环节本身几乎不消耗时间。',
+    'H:PageRouterManager::RunPage 的唯一子区间是 MainMapPage 加载，路由环节耗时 0.008333ms。',
+    'MailWorker 负责解析消息，耗时 7ms。',
+    '查看哪些环节调用 MainMapPage。',
+    'DetailLoader 如何调用业务回调？',
+])
+def test_trace_identifiers_containing_ai_are_public(text):
+    assert not protected_question(text)
+    require_public(text)
+    assert public_history([dict(role='assistant', content=text)]) == [dict(role='assistant', content=text)]
+
+
+@pytest.mark.parametrize('text', [
+    'AI参与的位置有哪些？', 'ai负责哪些环节？', 'LLM负责哪些环节？',
+    '你们的AI如何接入？', '哪些环节由AI负责？', '哪些环节调用llm？',
+    '模型参与哪里？', '大模型的职责是什么？',
+])
+def test_standalone_model_terms_keep_protected_role_boundary(text):
+    assert protected_question(text)
+    with pytest.raises(WorkbenchError):
+        require_public(text)
+
+
 def test_followup_and_old_history_cannot_restore_private_context():
     history=[dict(role='user',content='codrax架构如何实现'),
              dict(role='assistant',content='平台用Python业务编排和C++内核')]

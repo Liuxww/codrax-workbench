@@ -49,7 +49,7 @@ class CodraxDispatch:
                 check_session()
                 if cancelled():
                     raise asyncio.CancelledError
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     raise WorkbenchError('codrax_timeout', 504, message='等待已有报告或Trace准备超时；未启动调查。')
                 if self._readers.acquire(blocking=False):
                     acquired = True
@@ -126,7 +126,7 @@ class CodraxDispatch:
         self.ready(turn, endpoints)
         while True:
             check_session()
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise WorkbenchError('codrax_timeout', 504, message='等待调查执行资源超时；未启动调查或重跑原任务。')
             # Shield the small lock probe: cancellation must join it before release,
             # otherwise a late probe could acquire a slot after its owner vanished.
@@ -140,7 +140,7 @@ class CodraxDispatch:
                 raise turn.error
             if endpoint is not None:
                 check_session()
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     raise WorkbenchError('codrax_timeout', 504, message='等待调查执行资源超时；未启动调查或重跑原任务。')
                 return endpoint
             await asyncio.sleep(.1)

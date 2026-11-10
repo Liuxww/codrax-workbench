@@ -307,7 +307,7 @@ async function request(path, options = {}) {
   if (body !== undefined && !(body instanceof Blob)) {headers['Content-Type'] = 'application/json'; body = JSON.stringify(body);}
   let response;
   const controller=(method==='GET' || options.timeout_ms) && typeof AbortController!=='undefined'?new AbortController():null;
-  const timeout=controller?setTimeout(()=>controller.abort(),options.timeout_ms || 15000):null;
+  const timeout=controller && options.timeout_ms!==null?setTimeout(()=>controller.abort(),options.timeout_ms || 15000):null;
   const abort=()=>controller?.abort();
   if(options.signal?.aborted) abort();else options.signal?.addEventListener('abort',abort,{once:true});
   try {response = body instanceof Blob && options.onUploadProgress && typeof XMLHttpRequest!=='undefined'
@@ -326,7 +326,7 @@ async function request(path, options = {}) {
   }
   if(response.ok && options.onEvent && response.body?.getReader) {
     const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result;
-    const streamTimer=setTimeout(()=>controller?.abort(),options.timeout_ms || 125000);
+    const streamTimer=options.timeout_ms===null?null:setTimeout(()=>controller?.abort(),options.timeout_ms || 125000);
     options.signal?.addEventListener('abort',abort,{once:true});
     try {
       while(true) {
@@ -347,7 +347,7 @@ async function request(path, options = {}) {
     } catch(error) {
       if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止生成，后台分析任务不受影响。');
       throw error;
-    } finally {clearTimeout(streamTimer);options.signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});}
+    } finally {if(streamTimer!==null) clearTimeout(streamTimer);options.signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});}
   }
   let content;
   try {content=response.status===204?{}:await response.json();}
@@ -1506,7 +1506,7 @@ async function sendInquiry(message) {
     if(conversation.cancelled) throw new Error('已停止等待；源文件附件保留在数据接入中。');
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
-      method:'POST',signal:conversation.controller.signal,timeout_ms:1805000,
+      method:'POST',signal:conversation.controller.signal,timeout_ms:null,
       body:{message,history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;

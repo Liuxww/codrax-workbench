@@ -181,7 +181,7 @@ def test_explicit_trace_problem_request_is_not_routed_to_old_report(service):
 
 
 @pytest.fixture
-def service(tmp_path,request):
+def service(tmp_path,request,monkeypatch):
     app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),limits=getattr(request,'param',None))
     auth=app.state.auth
     admin=auth.create_user('admin','synthetic-password-1234',admin=True)
@@ -189,6 +189,27 @@ def service(tmp_path,request):
     outsider=auth.create_user('outsider','synthetic-password-1234',actor=admin)
     project=auth.create_project(admin,'synthetic project',analyst['id'])
     basic_profile(app.state.store)
+    # Existing handler tests use an explicit legacy-intent oracle instead of a
+    # network model. Structured-protocol and semantic-authority tests override
+    # this dependency; production has no rule fallback for model failure.
+    async def intent_oracle(model,message,history,context):
+        from perfsage.workbench.chat_intent import Decision
+        from perfsage.workbench.chat_router import route
+        from perfsage.workbench.assistant_actions import resolve_job
+        from perfsage.workbench import performance_inquiry,codrax_inquiry,agent_chat
+        target=resolve_job('',message,context) or context.get('selected_job_id')
+        if route(message,history,context.get('selected_job_id'),[],context,inquiry_available=bool(model))=='platform':
+            return Decision('operation',message,target)
+        if performance_inquiry.requested(message):return Decision('performance',message,target)
+        if codrax_inquiry.stop_requested(message):
+            return Decision('clarify','',clarification='请点击当前调查的“停止等待”按钮；不会取消原分析任务。')
+        with app.state.store.db() as db:
+            enabled=any(json.loads(row[0]).get('codrax',{}).get('enabled') for row in db.execute('SELECT config FROM profiles'))
+        if codrax_inquiry.requested(message,history) and (enabled or 'codrax agent' in message):
+            return Decision('saved_trace',message,target)
+        if agent_chat.needs_investigation(message):return Decision('mcp',message,target)
+        return Decision('report',message,target)
+    monkeypatch.setattr('perfsage.workbench.chat_intent.classify',intent_oracle)
     client=TestClient(app)
     response=client.post('/api/workbench/v1/login',json={'username':'analyst','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'})
     assert response.status_code==200

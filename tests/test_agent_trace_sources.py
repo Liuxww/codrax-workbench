@@ -45,6 +45,36 @@ def test_trace_source_requires_raw_permission_and_returns_original_not_report(se
         assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0] == 0
 
 
+def test_grant_uses_current_fingerprint_after_legacy_windows_hash_validation(service):
+    import os
+    store, accepted, path, _ = admitted_trace(service)
+    current = _fingerprint(path.stat())
+    if os.name != 'nt' or current[0] <= 0xffffffff:
+        pytest.skip('requires a 64-bit Windows volume serial')
+    with store.db(write=True) as db:
+        manifest = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (accepted['id'],)).fetchone()[0])
+        manifest['entries'][0]['fingerprint'][0] &= 0xffffffff
+        db.execute('UPDATE datasets SET manifest=? WHERE id=?', (json.dumps(manifest), accepted['id']))
+    source = get_trace_source(store, lambda *a: None, accepted['asset_id'], grant=True)
+    assert source['fingerprint'] == current
+    assert source['source_identity']['key'] == manifest['entries'][0]['sha256']
+
+
+def test_grant_rejects_file_changed_during_validation(service, monkeypatch):
+    from perfsage.workbench import inputs
+    from perfsage.workbench.contracts import WorkbenchError
+    store, accepted, path, _ = admitted_trace(service)
+    original = inputs.validate_manifest_entry
+    def change_after_validation(*args, **kwargs):
+        validated = original(*args, **kwargs)
+        path.write_bytes(path.read_bytes() + b'changed')
+        return validated
+    monkeypatch.setattr(inputs, 'validate_manifest_entry', change_after_validation)
+    with pytest.raises(WorkbenchError) as error:
+        get_trace_source(store, lambda *a: None, accepted['asset_id'], grant=True)
+    assert error.value.code == 'source_changed'
+
+
 def test_trace_source_denies_unregistered_paths_revoked_access_and_changed_bytes(service):
     store, accepted, path, _ = admitted_trace(service)
     with pytest.raises(WorkbenchError):

@@ -116,7 +116,9 @@ def test_unified_platform_request_reuses_planner_and_bounded_history(service,mon
 
 @pytest.mark.parametrize('stream',[False,True])
 def test_unified_inquiry_reuses_existing_handler_and_history(service,monkeypatch,stream):
-    app,browser,headers,_=client(service);seen=[]
+    from test_report_followups import publish
+    app,browser,headers,project=client(service);seen=[]
+    job,_=publish(app.state.store,project,'c','<p>已保存布局证据。</p>')
     async def reply(config,model,message,history,mode,handlers,check,**kwargs):
         seen.append(dict(config=config,history=history,mode=mode))
         yield dict(type='result',result=dict(provider='langchain',reply='原报告证据不足，尚未知。'))
@@ -125,7 +127,7 @@ def test_unified_inquiry_reuses_existing_handler_and_history(service,monkeypatch
     monkeypatch.setattr('perfsage.workbench.agent_process.reply',forbidden)
     history=[dict(role='user' if i%2==0 else 'assistant',content='报告内容') for i in range(12)]
     response=browser.post('/api/workbench/v1/chat?stream='+str(stream).lower(),headers=headers,
-        json=dict(message='解释报告中的布局问题',history=history))
+        json=dict(message='解释报告中的布局问题',history=history,selected_job_id=job))
     assert response.status_code==200,response.text
     assert len(seen)==1 and seen[0]['history']==history and seen[0]['mode']=='inquiry'
     assert seen[0]['config']['mcp_servers']=={}
@@ -148,10 +150,12 @@ def test_unified_deep_request_does_not_fall_back_when_inquiry_unavailable(servic
 
 
 def test_old_attachments_do_not_start_mcp_for_report_question(service,monkeypatch):
-    app,browser,headers,_=client(service);seen=[]
+    from test_report_followups import publish
+    app,browser,headers,project=client(service);seen=[]
+    job,_=publish(app.state.store,project,'c','<p>已保存布局证据。</p>')
     def context(store,selected=None,attachments=None,message='',**kwargs):
         seen.append(attachments)
-        return dict(jobs=[],datasets=[],attachments=[],roots=[],selected_job_id=None)
+        return dict(jobs=[],datasets=[],attachments=[],roots=[],selected_job_id=selected)
     monkeypatch.setattr('perfsage.workbench.assistant_actions.resource_context',context)
     def forbidden(*a,**k):pytest.fail('old attachments started MCP or isolated worker')
     monkeypatch.setattr('perfsage.workbench.agent_process.reply',forbidden)
@@ -163,7 +167,7 @@ def test_old_attachments_do_not_start_mcp_for_report_question(service,monkeypatc
     monkeypatch.setattr('perfsage.workbench.agent_chat.reply',reply)
     attachments=['old-'+str(i) for i in range(10)]
     response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,
-        json=dict(message='解释报告中的布局问题',attachment_ids=attachments,
+        json=dict(message='解释报告中的布局问题',attachment_ids=attachments,selected_job_id=job,
             history=[dict(role='user',content='用MCP深入分析')]))
     assert response.status_code==200,response.text
-    assert seen[0]==attachments and seen[-1]==[]
+    assert seen and all(value==[] for value in seen)

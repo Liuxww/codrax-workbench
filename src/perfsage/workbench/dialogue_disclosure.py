@@ -25,7 +25,10 @@ PUBLIC_POLICY = (
 )
 _SELF = r'codrax|perfsage|本平台|该平台|这个平台|平台本身|你们|本系统|这个系统|本项目|你(?:的|内部)|助手|追问模式|(?:your|our|this|the) (?:platform|system|implementation)|workbench'
 _DESIGN = r'设计方案|内部设计|架构|工程实现|内部实现|实现原理|如何实现|怎么实现|实现方式|技术栈|技术选型|源码|源代码|代码结构|算法规则|算法设计|识别算法|规则引擎|根因规则|内部文档|设计文档|调度策略|缓存设计|数据结构|部署架构|工具实现|工具调用链|architecture|source code|implementation|tech(?:nology)? stack|internal design|system prompt'
-_AI_ROLE = r'(?:ai|llm|大模型|模型).{0,28}(?:参与|环节|位置|分工|职责|负责|哪里|哪部分|role|where|which part)|(?:哪里|哪些环节|哪部分).{0,20}(?:ai|llm|大模型)|(?:AI|模型).{0,5}(?:如何|怎么).{0,5}(?:接入|调用)'
+_AI_TERM = r'(?:(?<![A-Za-z0-9_])(?:ai|llm)(?![A-Za-z0-9_])|大模型|模型)'
+_AI_ROLE = (_AI_TERM + r'.{0,28}(?:参与|环节|位置|分工|职责|负责|哪里|哪部分|role|where|which part)'
+            + r'|(?:哪里|哪些环节|哪部分).{0,20}' + _AI_TERM
+            + r'|' + _AI_TERM + r'.{0,5}(?:如何|怎么).{0,5}(?:接入|调用)')
 _PRIVATE_PATH = r'(?:docs[/\\](?:architecture[^/\\\s]*|agent-tasks|native[^/\\\s]*|code-maintainability|platform-knowledge-base|workbench-common-commands)[/\\\w.-]*|src[/\\]perfsage|perfsage[/\\]workbench|deploy[/\\]workbench-linux|native[/\\](?:unit_|analysis_unit)|uml-model\.json|AGENTS\.md|deployment\.json|model\.env|service-environment|(?:^|[/\\])\.(?:git|codex|agents)(?:[/\\]|$))'
 _PRIVATE_SYMBOL = r'AgentProcessBoundary|LangChainRuntime|ReportQuerySession|ProcessWorkExecutor|perfsage_analysis_unit|agent_chat\.py|agent_process\.py|release_runtime\.py'
 

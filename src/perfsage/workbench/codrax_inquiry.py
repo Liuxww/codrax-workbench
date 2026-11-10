@@ -20,7 +20,6 @@ from .contracts import WorkbenchError
 
 LOG = logging.getLogger(__name__)
 SAVED_SCOPE = '已选帧 observation_id='
-INQUIRY_TURN_SECONDS = 1800
 
 
 def stop_requested(message):
@@ -31,6 +30,10 @@ def stop_requested(message):
 
 def requested(message, history=()):
     """Investigation intent, separate from report summaries and task submission."""
+    from .assistant_intents import new_analysis_requested
+    from .report_answers import report_explanation_requested
+    if new_analysis_requested(message) or report_explanation_requested(message):
+        return False
     if re.search(r'(?:只(?:看|读|根据|依据)|仅(?:看|根据|依据)).{0,8}报告|'
                  r'(?:不|不要|无需|不用)(?:再)?(?:调用|使用|读取|解析|分析|用)\s*(?:原始\s*)?Trace|'
                  r'(?:不用|无需|不要)(?:再)?(?:调用|使用|启动|用)?\s*(?:codrax|MCP|深入|进一步|继续(?:分析|调查|解释|取证)|重新分析)', message, re.I):
@@ -51,7 +54,7 @@ def requested(message, history=()):
         message, re.I))
 
 
-def _endpoints(store, job):
+def _endpoints(store, job, *, generic=False):
     """Operator's current tool configuration; never enable the task's native LLM lane."""
     request = json.loads(job['request'])
     with store.db() as db:
@@ -78,10 +81,12 @@ def _endpoints(store, job):
     entries = [entry for entry in configuration['executables']
                if any('{request_prompt}' in arg for arg in entry['args'])
                and any('{trace_path}' in arg for arg in entry['args'])
-               and not any('{request_json}' in arg for arg in entry['args'])]
+               and not any('{request_json}' in arg for arg in entry['args'])
+               and (not generic or not any('{' + key + '}' in arg for arg in entry['args']
+                    for key in ('observation_id', 'thread_id', 'start_us', 'end_us')))]
     if not entries:
         raise WorkbenchError('codrax_inquiry_unsupported', 503, message='该 codrax 配置尚未支持带 request_prompt 和 trace_path 的交互式 Trace 调查。')
-    return entries, min(configuration['timeout_seconds'], INQUIRY_TURN_SECONDS)
+    return entries
 
 
 def _prepare(store, authorize, job, message, history, context, cancelled):
@@ -193,6 +198,9 @@ def _prepare(store, authorize, job, message, history, context, cancelled):
 
 
 def _prompt(prepared, message, history, trace_path, exported):
+    if 'investigation_scope' in prepared:
+        from .performance_inquiry import prompt
+        return prompt(prepared, message, history, trace_path, exported)
     frame = prepared['frame']
     handoff = dict(question=message, history=history, trace=dict(
         path=str(trace_path), identity=prepared['source']['source_identity'],
@@ -260,6 +268,8 @@ def _public_trace_answer(answer, source=None, temporary=None):
     # workbench itself. Preserve its value and make the provenance explicit.
     answer = re.sub(r'(?m)^(-\s+\*\*)平台优先级语义(\*\*\s+—\s)',
                     r'\1Trace 工具返回的优先级语义\2', answer)
+    answer = re.sub(r'(?m)^(-\s+\*\*)源码可对照性(\*\*\s+—\s)',
+                    r'\1业务代码可对照性\2', answer)
     paths = [str(temporary)] if temporary is not None else []
     if temporary is not None:
         answer = _private_temporary_paths(answer, temporary)
@@ -274,13 +284,148 @@ def _public_trace_answer(answer, source=None, temporary=None):
         clause = clauses[index]
         if (re.search(r'源码|源代码|source code', clause, re.I)
                 and re.search(r'未|没有|无法|不能|不是|不应|无(?:交集|关联|对应)|不(?:做|作|对)|非|\bnot\b|\bno\b', clause, re.I)
-                and re.search(r'对应|交集|佐证|可引|坐标|位置|证据|关联|解析到|推断|断言', clause)
+                and re.search(r'对应|交集|佐证|可引|坐标|位置|证据|关联|解析到|推断|断言|对照|事实', clause)
                 and not re.search(r'codrax|perfsage|平台|助手|本系统|本项目|你(?:们|的|内部)|\b(?:platform|system|implementation)\b', normalized(unescape(clause)), re.I)):
             clauses[index] = re.sub(r'源代码|源码|source code', '业务代码', clause, flags=re.I)
     answer = ''.join(clauses)
     require_public(unescape(answer))
     require_public(answer)
     return answer
+
+
+def _compact_disclosure(line):
+    """Keep the warning, omit machine-specific file locators and audit prose."""
+    from .dialogue_disclosure import private_detail
+    line = re.sub(r'[（(]样例行[^）)]*[）)]', '', line)
+    def omit_data_path(match):
+        path = match[0]
+        return path if private_detail(path) else ''
+    line = re.sub(r'''[A-Za-z]:(?:\\+|/)[^\s"'`，；。）（<>]*?\.(?:ftrace|systrace|perftrace|sys|json|txt|log|sqlite3?)(?![A-Za-z])''',
+                  omit_data_path, line)
+    return re.sub(r'原件及源码的读取义务仍单独判断[。；]?', '', line)
+
+
+def _compact_answer(answer):
+    """Project the CLI's generated audit chapters out of the chat surface.
+
+    The CLI reserves H2 chapters for runtime Trace appendices; model sections
+    with the same titles are H3. Keep narrative, fenced evidence and trailing
+    uncertainty disclosures; omit raw locators. No new summary is generated.
+    """
+    appendices = {
+        'trace 因果投影', '因果投影关键指标', '因果投影明细(逐节点完整属性)',
+        '证据索引', 'trace causal projection', 'causal projection key metrics',
+        'causal projection details (full node attributes)', 'evidence index',
+    }
+    questions = {'问题', '原始问题', '用户问题', 'question', 'user request',
+                 '运行时附件', 'runtime attachments'}
+    fact_titles = {'证据事实对照', 'evidence fact comparison'}
+    kept = []
+    fence = None
+    skipped_level = None
+    runtime_chapter = False
+    fact_table = False
+    measurement = False
+    lines = answer.splitlines(keepends=True)
+    disclosure_until = 0
+    for index, line in enumerate(lines):
+        if index < disclosure_until:
+            kept.append(_compact_disclosure(line))
+            continue
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line.rstrip('\r\n'))
+        if fence:
+            if skipped_level is None:
+                kept.append(line)
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            measurement = False
+        heading = None if fence else re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*$', line)
+        if heading:
+            level = len(heading[1])
+            title = re.sub(r'\s+#+\s*$', '', heading[2]).strip()
+            title = re.split(r'\s+[—–]\s*|\s+-\s+', title, maxsplit=1)[0]
+            title = ' '.join(title.replace('（', '(').replace('）', ')').split()).casefold()
+            if skipped_level is not None and level <= skipped_level:
+                skipped_level = None
+                fact_table = False
+            if level <= 2 and title in questions:
+                skipped_level = level
+            elif level == 2 and title in appendices:
+                skipped_level = level
+                runtime_chapter = True
+            elif runtime_chapter and title in fact_titles:
+                skipped_level = skipped_level or level
+                fact_table = True
+            elif runtime_chapter and level == 2 and title in {'下一步', 'next steps'}:
+                skipped_level = level
+            elif re.search(r'未知|限制|缺失|边界|说明|unknown|limitation|caveat|uncertainty', title):
+                skipped_level = None
+                fact_table = False
+            elif level <= 2 and skipped_level is None:
+                runtime_chapter = False
+        # The CLI's evidence/detail chapters can end with document-level
+        # caveats without a sibling heading. Do not swallow those warnings.
+        if not fence and skipped_level is not None and (
+                re.match(r'^\s*\*\*(?:说明|引用|限制|边界|Note|References|Limitations)\*\*\s*[:：]', line, re.I)
+                or not fact_table and re.match(r'^\s*>\s?', line)):
+            if re.match(r'^\s*>\s*\*\*系统生成内容\*\*', line):
+                fact_table = True
+                continue
+            # Copy this disclosure block only; later raw tables still belong
+            # to the omitted appendix, even without another heading.
+            disclosure_until = index + 1
+            quote = bool(re.match(r'^\s*>', line))
+            while disclosure_until < len(lines) and not lines[disclosure_until].strip():
+                disclosure_until += 1
+            if disclosure_until < len(lines):
+                bullet = bool(re.match(r'^\s*(?:[-*+] |\d+[.)] )', lines[disclosure_until]))
+                while disclosure_until < len(lines):
+                    following = lines[disclosure_until]
+                    if not following.strip():
+                        if bullet:
+                            disclosure_until += 1
+                            continue
+                        break
+                    if (quote and not re.match(r'^\s*>', following)
+                            or bullet and not re.match(r'^(?:\s*(?:[-*+] |\d+[.)] )| {2,}\S)', following)
+                            or not quote and not bullet and re.match(r'^\s*(?:#{1,6} |\*\*|\||<|```|~~~)', following)):
+                        break
+                    disclosure_until += 1
+            kept.append(_compact_disclosure(line))
+            continue
+        if skipped_level is None:
+            if not fence:
+                # CLI native-measurement blocks have a producer-owned title,
+                # provenance receipt and Markdown table. Keep their explanatory
+                # notes, but leave raw rows and source-version receipts in the
+                # original report. Authored tables and fenced facts stay intact.
+                if heading or re.match(r'^\s*\*\*.+\*\*\s*$', line):
+                    measurement = False
+                if re.match(r'^\s*\*\*.+ · .+\*\*\s*$', line):
+                    following = [item.strip() for item in lines[index + 1:index + 7] if item.strip()]
+                    if len(following) >= 3:
+                        note = unescape(following[0])
+                        measurement = bool(
+                            (note.startswith('原始来源：') and '；查询来源版本：' in note and '；实际查询窗：' in note
+                             or note.startswith('Original source: ') and '; query source version: ' in note and '; actual query window: ' in note)
+                            and following[1].startswith('|')
+                            and re.fullmatch(r'\|[\s:|\-]+\|', following[2]))
+                if measurement and (line.lstrip().startswith('|')
+                        or line.lstrip().startswith(('原始来源：', 'Original source: '))):
+                    continue
+            # Raw numeric source-location annotations are not needed in the
+            # short reply. Keep event times, thread IDs and evidence text.
+            if not fence:
+                if re.match(r'^\s*>', line):
+                    line = _compact_disclosure(line)
+                location = r'(?:源码|源代码)行\s*(?:分别)?(?:为|是)?\s*\d+(?:\s*(?:与|和|、|,|，|[-–—])\s*\d+)*'
+                line = re.sub(r'[（(]' + location + r'[）)]', '', line)
+                line = re.sub(r'[，,]?\s*' + location, '', line)
+            kept.append(line)
+    return ''.join(kept).strip()
 
 
 def _answer(path, source=None):
@@ -293,10 +438,14 @@ def _answer(path, source=None):
     closer = re.search(r'(?m)^' + re.escape(opener[1]) + r'\s*$', document[opener.end():])
     tail = document[opener.end() + closer.end():] if closer else ''
     heading = re.search(r'(?m)^# (?:回答|Answer)\s*$', tail)
-    answer = tail[heading.end():].strip() if heading else ''
-    if not answer or len(answer) > 32768 or len(answer.encode('utf-8')) > 60000:
+    answer = _compact_answer(tail[heading.end():]) if heading else ''
+    if not answer:
         raise WorkbenchError('codrax_incomplete', 503, message='codrax agent 未生成调查回答。')
+    if len(answer) > 32768 or len(answer.encode('utf-8')) > 60000:
+        raise WorkbenchError('codrax_incomplete', 503, message='codrax agent 调查正文超过对话长度限制。')
     answer = _public_trace_answer(answer, source, path.parent)
+    if len(answer) > 32768 or len(answer.encode('utf-8')) > 60000:
+        raise WorkbenchError('codrax_incomplete', 503, message='codrax agent 调查正文超过对话长度限制。')
     return answer
 
 
@@ -312,12 +461,12 @@ def _failure_reason(path):
 
 
 async def _export_trace(prepared, target, deadline, check_session, cancelled):
-    from ..native_trace_text import export_frame_window
+    from ..native_trace_text import export_frame_window, export_window
     from ..vnext.importer import detect
     from .inputs import _fingerprint
 
     source = prepared['source']
-    frame = prepared['frame']
+    frame = prepared.get('frame')
 
     def export():
         path = Path(source['path'])
@@ -334,6 +483,11 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled):
                 unpacked.write_bytes(payload)
                 del payload
                 path, source_format = unpacked, 'text_ftrace'
+            if frame is None:
+                # Retain original clock and origin; the agent resolves the
+                # user's relative/auto coordinates from Trace facts.
+                return export_window(dict(path=path, format=source_format), target,
+                                     0, 2**63 - 1, cancelled=cancelled.is_set)
             return export_frame_window(dict(path=path, format=source_format), target,
                                        frame['start_ns'], frame['end_ns'], cancelled=cancelled.is_set)
         finally:
@@ -341,21 +495,22 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled):
 
     worker = asyncio.create_task(asyncio.to_thread(export))
     try:
-        exported = await asyncio.wait_for(asyncio.shield(worker), max(0, deadline - time.monotonic()))
+        exported = await asyncio.wait_for(asyncio.shield(worker),
+            None if deadline is None else max(0, deadline - time.monotonic()))
     except asyncio.TimeoutError as error:
-        raise WorkbenchError('codrax_timeout', 504, message='单帧 Trace 导出超时；未启动 codrax agent。') from error
+        raise WorkbenchError('codrax_timeout', 504, message='Trace 上下文导出超时；未启动 codrax agent。') from error
     except (OSError, ValueError, RuntimeError) as error:
-        LOG.exception('codrax_inquiry_failed stage=trace_export observation=%s', frame['observation_id'])
+        LOG.exception('codrax_inquiry_failed stage=trace_export observation=%s', (frame or {}).get('observation_id', 'performance'))
         raise WorkbenchError('codrax_trace_export_failed', 503,
-                             message='单帧文本 Trace 导出失败；未启动 codrax agent。') from error
+                             message='Trace 文本导出失败；未启动 codrax agent。') from error
     finally:
         if not worker.done():
             cancelled.set()
             with anyio.CancelScope(shield=True):
                 await asyncio.gather(worker, return_exceptions=True)
     check_session()
-    if cancelled.is_set() or time.monotonic() >= deadline:
-        raise WorkbenchError('codrax_timeout', 504, message='单帧 Trace 导出已停止；未启动 codrax agent。')
+    if cancelled.is_set() or deadline is not None and time.monotonic() >= deadline:
+        raise WorkbenchError('codrax_timeout', 504, message='Trace 上下文导出已停止；未启动 codrax agent。')
     if _fingerprint(Path(source['path']).stat()) != source['fingerprint']:
         raise WorkbenchError('source_changed', 409, message='Trace 在导出期间发生变化，调查已停止。')
     return exported
@@ -365,11 +520,12 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
     from .processes import ProcessTree
     from ..codrax_capacity import endpoint_slot
     from ..codrax_runtime import ENDPOINT_CONCURRENCY
-    frame = prepared['frame']
+    generic = 'investigation_scope' in prepared
+    frame = prepared.get('frame', {})
     output, report = directory / 'result.json', directory / 'answer.md'
     tree = None
     started = time.monotonic()
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     from contextlib import nullcontext
     slot = nullcontext() if slot_owned else endpoint_slot(endpoint, ENDPOINT_CONCURRENCY, cancelled.is_set, directory=capacity_root)
     acquired = False
@@ -390,15 +546,34 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
         from .inputs import _fingerprint
         if _fingerprint(Path(prepared['source']['path']).stat()) != prepared['source']['fingerprint']:
             raise WorkbenchError('source_changed', 409, message='Trace 在交接前发生变化，调查已停止。')
-        trace_path = directory / 'frame-context.ftrace'
-        export_started = time.monotonic()
-        exported = await _export_trace(prepared, trace_path, deadline, check_session, cancelled)
-        LOG.info('codrax_inquiry_stage stage=trace_export observation=%s elapsed_s=%.3f events=%s bytes=%s',
-                 frame['observation_id'], time.monotonic() - export_started, exported['event_count'], exported['bytes'])
+        from ..vnext.importer import detect
+        if prepared['source'].get('format') == 'unverified_trace':
+            prepared = dict(prepared, source=dict(prepared['source'], format=detect(prepared['source']['path'])))
+        if generic:
+            trace_path = Path(prepared['source']['path'])
+            exported = None
+            unsupported = [arg for arg in endpoint['args'] if any('{' + key + '}' in arg
+                           for key in ('observation_id', 'thread_id', 'start_us', 'end_us'))]
+            if unsupported:
+                raise WorkbenchError('codrax_inquiry_unsupported', 503,
+                    message='该 codrax agent 配置要求已保存帧参数，无法执行通用性能调查；请使用支持 request_prompt 和 trace_path 的配置。')
+            if (prepared['source'].get('format') or detect(trace_path)) != 'text_ftrace':
+                trace_path = directory / 'investigation-context.ftrace'
+                export_started = time.monotonic()
+                exported = await _export_trace(prepared, trace_path, deadline, check_session, cancelled)
+                LOG.info('codrax_inquiry_stage stage=trace_export scope=performance elapsed_s=%.3f events=%s bytes=%s',
+                         time.monotonic() - export_started, exported['event_count'], exported['bytes'])
+        else:
+            trace_path = directory / 'frame-context.ftrace'
+            export_started = time.monotonic()
+            exported = await _export_trace(prepared, trace_path, deadline, check_session, cancelled)
+            LOG.info('codrax_inquiry_stage stage=trace_export observation=%s elapsed_s=%.3f events=%s bytes=%s',
+                     frame['observation_id'], time.monotonic() - export_started, exported['event_count'], exported['bytes'])
         values = dict(output_json=str(output), trace_path=str(trace_path),
-            request_prompt=_prompt(prepared, message, history, trace_path, exported),
-            observation_id=frame['observation_id'], thread_id=frame['thread_id'],
-            start_us=Decimal(frame['start_ns']) / 1000, end_us=Decimal(frame['end_ns']) / 1000)
+            request_prompt=_prompt(prepared, message, history, trace_path, exported))
+        if not generic:
+            values.update(observation_id=frame['observation_id'], thread_id=frame['thread_id'],
+                start_us=Decimal(frame['start_ns']) / 1000, end_us=Decimal(frame['end_ns']) / 1000)
         command = [endpoint['path']] + [arg.format(**values) for arg in endpoint['args']]
         command += ['--report-md', str(report), '--log-dir', str(directory / 'logs'),
                     '--memory-dir', str(directory / 'memory'), '--cache-dir', str(directory / 'cache'),
@@ -407,11 +582,11 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
             raise WorkbenchError('codrax_context_too_large', 413,
                 message='对话上下文超过 codrax 可执行文件的单次输入上限，请新开对话并指定当前帧或问题；未截断历史或启动调查。')
         tree = ProcessTree(command, log_path=directory / 'process.log', cwd=str(directory), memory_bytes=8 * 1024**3)
-        LOG.info('codrax_inquiry_stage stage=cli_start endpoint=%s observation=%s', endpoint['id'], frame['observation_id'])
+        LOG.info('codrax_inquiry_stage stage=cli_start endpoint=%s observation=%s', endpoint['id'], frame.get('observation_id', 'performance'))
         tree.process.stdin.close()
         while tree.process.poll() is None:
             check_session()
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise WorkbenchError('codrax_timeout', 504, message='codrax agent 调查超时，本轮已停止；原任务不受影响。')
             await asyncio.sleep(.2)
         if tree.process.returncode:
@@ -442,42 +617,58 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
                 LOG.info('codrax_inquiry_stage stage=cleanup endpoint=%s elapsed_s=%.3f', endpoint['id'], time.monotonic()-started)
 
 
-async def response(store, authorize, check_session, value, stream, dispatch):
+async def response(store, authorize, check_session, value, stream, dispatch, *, decision=None):
     """Return None only for an unconfigured legacy entry; execution never falls back."""
     from .dialogue_disclosure import public_answer, public_history
     message, history = value['message'], value.get('history', [])
-    if stop_requested(message) and not public_answer(message, history):
+    focus=decision.focus if decision else message
+    if decision is None and stop_requested(message) and not public_answer(message, history):
         return _reply('请点击当前调查的“停止等待”按钮停止本轮调查；这不会取消原分析任务。', stream)
-    if not requested(message, history) or public_answer(message, history):
+    from . import performance_inquiry
+    generic = decision.intent=='performance' if decision else performance_inquiry.requested(message)
+    if (decision is None and not generic and not requested(message, history)) or public_answer(message, history):
         return None
-    from .agent_queries import resources
-    from .agent_frame_scope import select_report, without_vsync_ids
-    context = await run_in_threadpool(resources, store, authorize, value.get('selected_job_id'),
-                                      without_vsync_ids(message), (), False, report_only=True)
-    selection = select_report(without_vsync_ids(message), context)
-    if selection['status'] != 'selected':
-        if value.get('selected_job_id') or re.search(r'job-[a-f0-9]{32}|codrax\s+agent', message, re.I):
-            result = dict(provider='codrax', reply=selection['message'])
-            return _reply(result['reply'], stream)
-        return None
-    with store.db() as db:
-        row = db.execute('SELECT * FROM jobs WHERE id=?', (selection['job_id'],)).fetchone()
-    if not row:
-        raise WorkbenchError('not_found', 404)
-    job = dict(row)
-    authorize(job['project_id'], 'report.read')
-    endpoints = _endpoints(store, job)
+    if generic:
+        # Validate user coordinates before admitting or launching any work.
+        try:
+            performance_inquiry.scope(focus,decision.application_name if decision else None)
+        except ValueError as error:
+            raise WorkbenchError('invalid_agent_query', 400, message=str(error)) from error
+        selection = await run_in_threadpool(performance_inquiry.select_inputs, store, authorize, dict(value,message=focus))
+        if 'clarification' in selection:
+            return _reply(selection['clarification'], stream)
+        job = selection['job']
+        configuration_job = selection['configuration_job']
+    else:
+        from .agent_queries import resources
+        from .agent_frame_scope import select_report, without_vsync_ids
+        context = await run_in_threadpool(resources, store, authorize, value.get('selected_job_id'),
+                                          without_vsync_ids(focus), (), False, report_only=True)
+        selection = select_report(without_vsync_ids(focus), context)
+        if selection['status'] != 'selected':
+            if value.get('selected_job_id') or re.search(r'job-[a-f0-9]{32}|codrax\s+agent', message, re.I):
+                return _reply(selection['message'], stream)
+            return None
+        with store.db() as db:
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (selection['job_id'],)).fetchone()
+        if not row:
+            raise WorkbenchError('not_found', 404)
+        job = dict(row)
+        authorize(job['project_id'], 'report.read')
+        configuration_job = job
+    endpoints = _endpoints(store, configuration_job, generic=generic)
     if endpoints is None:
-        if re.search(r'codrax\s+agent', message, re.I):
-            raise WorkbenchError('codrax_unavailable', 503, message='任务关联配置未启用 codrax agent。')
+        if decision or generic or re.search(r'codrax\s+agent', message, re.I):
+            raise WorkbenchError('codrax_unavailable', 503, message='所选配置未启用 codrax agent；本轮未创建分析任务。')
         return None
-    task_inputs = set(json.loads(job['request']).get('dataset_ids', []))
-    if job.get('dataset_id'):
-        task_inputs.add(job['dataset_id'])
-    if set(value.get('attachment_ids', [])) - task_inputs:
-        return _reply('当前附件与所选任务不同。请明确要继续调查当前任务，还是提交新附件分析；本轮未启动调查或创建任务。', stream)
-    if job['status'] not in ('completed', 'partial'):
-        raise WorkbenchError('codrax_task_not_ready', 409, message='请等待原分析任务产出报告后再深入调查。')
+    if not generic:
+        task_inputs = set(json.loads(job['request']).get('dataset_ids', []))
+        if job.get('dataset_id'):
+            task_inputs.add(job['dataset_id'])
+        if set(value.get('attachment_ids', [])) - task_inputs:
+            return _reply('当前附件与所选任务不同。请明确要继续调查当前任务，还是提交新附件分析；本轮未启动调查或创建任务。', stream)
+        if job['status'] not in ('completed', 'partial'):
+            raise WorkbenchError('codrax_task_not_ready', 409, message='请等待原分析任务产出报告后再深入调查。')
     admitted = time.monotonic()
     turn = dispatch.admit(check_session()['id'])
     released = False
@@ -488,18 +679,20 @@ async def response(store, authorize, check_session, value, stream, dispatch):
             dispatch.release(turn)
     async def events():
         cancelled = Event()
-        deadline = admitted + INQUIRY_TURN_SECONDS
+        # A connected, authorized foreground request owns its willingness to
+        # wait. Background-analysis profile timeouts do not end this inquiry.
+        deadline = None
         try:
-            yield dict(type='status', phase='locating_data', message='正在读取已有帧、窗口和 Trace 引用…')
+            yield dict(type='status', phase='locating_data', message='正在核验授权 Trace 和用户指定范围…' if generic else '正在读取已有帧、窗口和 Trace 引用…')
             preparation = asyncio.create_task(dispatch.prepare(
-                lambda: _prepare(store, authorize, job, message, history, value.get('inquiry_context'), cancelled.is_set),
+                lambda: performance_inquiry.prepare(store, authorize, selection, focus, cancelled.is_set,
+                    **({'application_name':decision.application_name} if decision and decision.application_name is not None else {})) if generic
+                    else _prepare(store, authorize, job, focus, history, value.get('inquiry_context'), cancelled.is_set),
                 deadline, check_session, cancelled.is_set))
             try:
                 while not preparation.done():
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise asyncio.TimeoutError
-                    done, _ = await asyncio.wait((preparation,), timeout=min(5, remaining))
+                    check_session()
+                    done, _ = await asyncio.wait((preparation,), timeout=5)
                     if not done:
                         yield dict(type='status', phase='locating_data', message='正在等待或核验已有报告和Trace，可停止本轮等待…')
                 prepared = await preparation
@@ -515,9 +708,8 @@ async def response(store, authorize, check_session, value, stream, dispatch):
                 return
             check_session()
             prepared_at = time.monotonic()
-            execution_deadline = min(deadline, time.monotonic() + endpoints[1])
             yield dict(type='status', phase='queued', message='正在等待调查执行资源；未创建新任务…')
-            allocation = asyncio.create_task(dispatch.wait(turn, endpoints[0], execution_deadline, check_session))
+            allocation = asyncio.create_task(dispatch.wait(turn, endpoints, deadline, check_session))
             try:
                 while not allocation.done():
                     done, _ = await asyncio.wait((allocation,), timeout=5)
@@ -530,7 +722,8 @@ async def response(store, authorize, check_session, value, stream, dispatch):
                 with anyio.CancelScope(shield=True):
                     await asyncio.gather(allocation, return_exceptions=True)
             # A queued request may outlive an asset grant or a role assignment.
-            authorize(job['project_id'], 'report.read')
+            if job:
+                authorize(job['project_id'], 'report.read')
             with store.db() as db:
                 asset = db.execute('SELECT project_id FROM assets WHERE id=? AND available=1',
                                    (prepared['source']['asset_id'],)).fetchone()
@@ -542,15 +735,18 @@ async def response(store, authorize, check_session, value, stream, dispatch):
             root = store.root / 'tmp'
             root.mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='codrax-inquiry-', dir=str(root)) as temporary:
-                yield dict(type='status', phase='investigating', message='正在导出单帧上下文并交接给 codrax agent…')
-                worker = asyncio.create_task(_execute(endpoint, max(.001, execution_deadline-time.monotonic()), prepared, message,
+                yield dict(type='status', phase='investigating', message='正在将应用性能问题及指定范围交给 codrax agent…' if generic else '正在导出单帧上下文并交接给 codrax agent…')
+                worker = asyncio.create_task(_execute(endpoint, None, prepared, message,
                     public_history(history), Path(temporary), check_session, cancelled,
                     capacity_root=store.root / 'codrax-capacity', slot_owned=True))
                 try:
                     while not worker.done():
+                        check_session()
                         done, _ = await asyncio.wait((worker,), timeout=5)
                         if not done:
-                            yield dict(type='status', phase='investigating', message='codrax 调查仍在处理中…')
+                            elapsed = int(time.monotonic() - admitted)
+                            yield dict(type='status', phase='investigating',
+                                message='codrax 调查仍在处理中，已等待 %s 秒；可继续等待或停止本轮。' % elapsed)
                     answer = await worker
                 finally:
                     if not worker.done():
@@ -559,7 +755,7 @@ async def response(store, authorize, check_session, value, stream, dispatch):
                         await asyncio.gather(worker, return_exceptions=True)
             result = dict(prepared['reference_result'], provider='codrax')
             report_note = re.sub(r'\[(\d+)\]', r'报告证据 #\1', result['reply'])
-            result['reply'] = ((prepared['notice'] + '\n\n') if prepared['notice'] else '') + 'Trace 补充调查（下文标记属于本轮 Trace）：\n\n' + answer + '\n\n' + report_note
+            result['reply'] = ((prepared['notice'] + '\n\n') if prepared['notice'] else '') + 'Trace 补充调查（下文标记属于本轮 Trace）：\n\n' + answer + ('\n\n' + report_note if report_note else '')
             yield dict(type='result', result=result)
         except WorkbenchError as error:
             yield dict(type='error', error_code=error.code, message=error.message, status_code=error.status)

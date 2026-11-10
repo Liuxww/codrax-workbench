@@ -10,6 +10,8 @@ POINTED_FRAME_REQUEST=re.compile(r'(?<![A-Za-z0-9_./\\第])([0-9]+)\s*(?:这一|
 
 def requested_cause(message):
     """A deep request must name/point to a cause; a bare follow-up is not a scope."""
+    from .report_answers import report_explanation_requested
+    if report_explanation_requested(message):return None
     if not re.search(r'深度分析|深入(?:分析|调查|取证)|深挖|进一步(?:分析|调查|取证)',message):return None
     if re.search(r'根因|原因',message):return message[:2048]
     text=without_vsync_ids(message)

@@ -5,15 +5,16 @@ import re
 def route(message,history,selected_job_id,attachment_ids,context,*,inquiry_available):
     from .agent_chat import needs_investigation
     from .assistant import is_source_operation,common_plan
-    from .assistant_intents import command_plan,explicit_request,without_filenames
+    from .assistant_intents import command_plan,explicit_request,without_filenames,new_analysis_requested
     from .report_answers import is_report_question
     from .statistics import statistics_intent
     from .dialogue_disclosure import public_answer
     if public_answer(message,history) is not None:return 'platform'
+    from .performance_inquiry import requested as performance_requested
+    if performance_requested(message):return 'inquiry'
     description=without_filenames(without_filenames(message),context)
     task_description=re.sub(r'(?:不要|不用|无需|不需要|不|别)(?:再)?(?:新建|创建|提交|发起)(?:新的?)?(?:后台)?(?:分析)?任务','',description)
-    new_task=explicit_request(task_description) and bool(re.search(
-        r'重新分析|重跑|新建.*(?:分析|任务)|创建.*(?:分析|任务)|提交.*(?:分析|任务)|发起.*分析|(?:^|请|帮我|先|再)(?:导入|接入|上传)',task_description))
+    new_task=new_analysis_requested(description)
     if (not new_task and not explicit_request(message)
             and re.search(r'(?:只|仅)(?:根据|依据|看|读).{0,8}报告',message)):
         return 'inquiry' if inquiry_available else 'platform'
