@@ -115,6 +115,23 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
 
   initOperationComparison();
 
+  function initPageDistribution(){
+    const body=document.getElementById('pageDistributionRows');
+    const pager=document.getElementById('pageDistributionPager');
+    if(!body||!pager)return;
+    const rows=[...body.querySelectorAll('tr')];
+    const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
+    let page=1;
+    function render(){
+      rows.forEach((row,index)=>{row.hidden=index<(page-1)*pageSize||index>=page*pageSize;});
+      pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-page-distribution="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-page-distribution="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
+      pager.querySelector('[data-page-distribution="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
+      pager.querySelector('[data-page-distribution="next"]').addEventListener('click',()=>{if(page<totalPages){page++;render();}});
+    }
+    render();
+  }
+  initPageDistribution();
+
   // Frame page
   const frame=(REPORT_DATA.frame||{}),targetItems=frame.items||[];
   let items=targetItems;
