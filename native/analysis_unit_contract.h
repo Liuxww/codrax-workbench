@@ -184,6 +184,7 @@ template<class T> struct ColumnView {
     const T* data=nullptr;
     std::size_t size=0; // Scalar elements, not rows; widths below are fixed.
 };
+struct OhObjectBindings;
 struct ScopeEvidence {
     ScopeDescriptor scope;
     // Retains query-column/name buffers until every native consumer finishes.
@@ -199,6 +200,8 @@ struct ScopeEvidence {
     ColumnView<I> running; // query index, start, end.
     ColumnView<I> function_loads; // Six measured columns per name; never a verdict.
     ColumnView<std::string> names;
+    // Transient, exact-call object ownership; never projected or serialized.
+    std::shared_ptr<const OhObjectBindings> oh_objects;
     Value metadata=Value::object(); // Bounded query context/quality, no raw event dump.
 };
 struct ScopeRequest {

@@ -30,6 +30,7 @@
 #include "unit_verdict_projection.h"
 #include "unit_thread_work_observation.h"
 #include "unit_frame_work_facts.h"
+#include "oh_trace_semantics.h"
 #include "unit_frame_difference.h"
 #include "unit_buffer_dependencies.h"
 #include "unit_constraint_facts.h"
@@ -807,6 +808,9 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     // Raw function measurements are produced by the existing native numeric
     // kernel, per exact range, then accumulated without inventing a verdict.
     values[4].assign(calls_requested?storage->names.size()*6:0,0);
+    std::vector<I> measured_call_work;
+    const bool capture_oh=calls_requested&&values[0].size()/9<=OhObjectBindings::max_calls&&
+        has_oh_objects({storage->names.data(),storage->names.size()});
     if(calls_requested) {
     std::vector<I> ranks(storage->names.size());
     std::vector<I> lexical(storage->names.size());std::iota(lexical.begin(),lexical.end(),I(0));
@@ -825,8 +829,11 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
             ranges[q].end_ns-ranges[q].start_ns,0.0,0.0,nullptr,nullptr,nullptr};
         PerfsageFunctionMeasurement measured{&function_scope,groups.data(),loads.data()};
         const PerfsageAnalysisMeasurement request{&measured,1,nullptr};
-        const auto measure_status=perfsage_measure_analysis_scopes(&request);
+        std::vector<I> call_work;
+        const auto measure_status=capture_oh?perfsage::measure_function_calls(measured,call_work):
+            perfsage_measure_analysis_scopes(&request);
         if(measure_status)throw std::runtime_error("native function measurement failed: "+std::to_string(measure_status));
+        if(capture_oh)measured_call_work.insert(measured_call_work.end(),call_work.begin(),call_work.end());
         for(std::size_t i=0;i<groups.size();++i)add_checked(values[4][i],groups[i],"function measurement");
     }
     }
@@ -959,6 +966,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     evidence->function_loads={values[4].data(),values[4].size()};
     evidence->names={storage->names.data(),storage->names.size()};
     evidence->metadata=std::move(metadata);
+    if(calls_requested)evidence->oh_objects=bind_oh_objects(*call_source.store,*evidence,measured_call_work,control_);
     return evidence;
 }
 

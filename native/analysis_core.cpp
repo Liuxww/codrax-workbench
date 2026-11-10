@@ -216,7 +216,8 @@ PERFSAGE_KERNEL int perfsage_thread_business(const char* thread,size_t nt,
 // project counts, rank and select a contribution in one call. Numeric modules
 // remain reusable; this entry owns neither application scheduling nor report text.
 static int measure_function_scope(
-    const PerfsageFunctionScope* input, PerfsageFunctionResult* result) try {
+    const PerfsageFunctionScope* input, PerfsageFunctionResult* result,
+    std::vector<int64_t>* call_output=nullptr) try {
     if (!input || !result || (input->abi_version!=1 && input->abi_version!=2 && input->abi_version!=3) || !result->groups ||
         !result->order || !result->selection || (!input->calls && input->call_count) ||
         (!input->scheduler && input->scheduler_count) ||
@@ -224,6 +225,10 @@ static int measure_function_scope(
         input->duration<0 || input->duration>9007199254740991LL ||
         !std::isfinite(input->minimum_ms) || !std::isfinite(input->minimum_ratio)) return 2;
     const auto names=input->name_count, count=input->call_count;
+    if(call_output) {
+        if(input->abi_version!=1)return 2;
+        call_output->assign(count*2,-1);
+    }
     for (size_t i=0;i<names;++i) {
         if (input->name_ranks[i]<0 || !std::isfinite(input->deltas[i*2]) ||
             !std::isfinite(input->deltas[i*2+1]) || std::abs(input->deltas[i*2])>9007199254740992.0 ||
@@ -299,11 +304,13 @@ static int measure_function_scope(
         children[parent].push_back(i);
     }
     std::vector<int64_t> bounds,running,offsets{0},child_bounds,child_running,identities;
+    std::vector<size_t> positions;
     for (size_t i=0;i<count;++i) {
         const auto* row=input->calls+i*9;
         // Scope assembly supplies marker closure here; scheduler Unknown is
         // retained in coverage/call_states and never disqualifies known work.
         if (row[7]!=1 || !row[8]) continue;
+        if(call_output)positions.push_back(i);
         bounds.insert(bounds.end(),row,row+2);running.push_back(row[2]);
         identities.insert(identities.end(),{row[6],row[5]});
         const auto found=children.find(row[3]);
@@ -314,10 +321,15 @@ static int measure_function_scope(
         offsets.push_back(static_cast<int64_t>(child_running.size()));
     }
     if (!running.empty()) {
-        const auto status=perfsage_exclusive_projection(bounds.data(),running.data(),running.size(),
+        std::vector<int64_t> numeric(call_output?running.size()*2:0);
+        const auto status=perfsage::project_exclusive_calls(bounds.data(),running.data(),running.size(),
             offsets.data(),child_bounds.data(),child_running.data(),input->scheduler,input->scheduler_count,
-            identities.data(),names,result->groups);
+            identities.data(),names,result->groups,call_output?numeric.data():nullptr);
         if (status) return status;
+        if(call_output)for(size_t i=0;i<positions.size();++i) {
+            (*call_output)[positions[i]*2]=numeric[i*2];
+            (*call_output)[positions[i]*2+1]=numeric[i*2+1];
+        }
     }
     }
     return 0;
@@ -353,8 +365,10 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
 PERFSAGE_KERNEL int perfsage_function_scope_abi() {return 3;}
 PERFSAGE_KERNEL int perfsage_function_wrapper_abi() {return 1;}
 PERFSAGE_KERNEL int perfsage_function_measurement_abi() {return 3;}
-static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,size_t count) try {
+static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,size_t count,
+    std::vector<int64_t>* call_output=nullptr) try {
     if (count&&!requests) return 2;
+    if(call_output&&count!=1)return 2;
     std::vector<std::vector<int64_t>> measurements;
     std::vector<std::vector<int64_t>> loads;
     measurements.reserve(count);
@@ -365,7 +379,7 @@ static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,s
         const auto names=q.scope->name_count;
         std::vector<int64_t> exclusive(names*6),order(names),selection(8),totals(names*6);
         PerfsageFunctionResult result{exclusive.data(),order.data(),selection.data()};
-        const auto code=measure_function_scope(q.scope,&result);
+        const auto code=measure_function_scope(q.scope,&result,call_output);
         if (code) return code;
         for (size_t i=0;i<names;++i) {
             totals[i*6+3]=exclusive[i*6+1];totals[i*6+4]=exclusive[i*6+2];totals[i*6+5]=exclusive[i*6];
@@ -389,6 +403,13 @@ static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,s
     }
     return 0;
 } catch (...) {return 4;}
+
+int perfsage::measure_function_calls(const PerfsageFunctionMeasurement& request,std::vector<int64_t>& output) {
+    std::vector<int64_t> measured;
+    const auto status=measure_function_scopes(&request,1,&measured);
+    if(!status)output.swap(measured);
+    return status;
+}
 
 PERFSAGE_KERNEL int perfsage_analysis_measurement_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_measure_analysis_scopes(const PerfsageAnalysisMeasurement* request) try {

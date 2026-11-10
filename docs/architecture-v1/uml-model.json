@@ -2475,6 +2475,17 @@
         "blocking ownership only for existing RS waiting roots; no stage/context partition product",
         "no node visits, queue totals, sender contributions, UiFirst or cross-frame context collection"
       ]
+    },
+    "OhObjectBindings": {
+      "kind": "cpp",
+      "implementation": "native/oh_trace_semantics.h/.cpp",
+      "members": [
+        "ScopeEvidence.oh_objects: transient exact-call ownership; never serialized",
+        "source-reviewed BuildItem / BuildRecycle / Update / node measure-layout-render payloads",
+        "original source/thread/call/query fragment; nearest valid synchronous owner",
+        "shared exclusive numeric pass; no new root, ranking, statistics or Trace query",
+        "bounded calls/ancestors/labels; no Store pin; explicit limit and cancellation"
+      ]
     }
   },
   "views": [
@@ -3363,7 +3374,8 @@
         "FrameCardProjection",
         "FrameCardReport",
         "FrameWorkAnalysis",
-        "NativeLockOwnerResolver"
+        "NativeLockOwnerResolver",
+        "OhObjectBindings"
       ],
       "edges": [
         [
@@ -4013,6 +4025,12 @@
           "NativeLockOwnerResolver",
           "dependency",
           "resolved owner scopes reuse common Sleep analysis"
+        ],
+        [
+          "KernelSession",
+          "OhObjectBindings",
+          "composition",
+          "transient ScopeEvidence ownership, no serialized object tables"
         ]
       ]
     },

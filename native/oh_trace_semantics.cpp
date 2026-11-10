@@ -38,7 +38,9 @@ bool component(std::string_view n,std::string_view prefix,std::string& out) {
     if(end==tail.npos||end<=1||end>257)return false;
     out=std::string(tail.substr(1,end-1));return out.find('[')==out.npos;
 }
-
+void poll(const ControlView& c) {
+    if(c.cancelled&&*c.cancelled)throw std::runtime_error("OH object binding cancelled");
+}
 }
 
 OhParseStatus decode_oh_object(std::string_view raw,OhObjectIdentity& output) {
@@ -73,4 +75,83 @@ OhParseStatus decode_oh_object(std::string_view raw,OhObjectIdentity& output) {
     output=std::move(parsed);return Parse::object;
 }
 
+bool has_oh_objects(const ColumnView<std::string>& names) {
+    for(std::size_t i=0;i<names.size;++i) {
+        OhObjectIdentity object;
+        if(decode_oh_object(names.data[i],object)!=Parse::unrelated)return true;
+    }
+    return false;
+}
+
+std::shared_ptr<const OhObjectBindings> bind_oh_objects(const facts::Store& store,
+        const ScopeEvidence& evidence,const std::vector<I>& call_work,const ControlView& control) {
+    poll(control);
+    if(evidence.calls.size%9||evidence.source_calls.size!=evidence.calls.size/9*2)
+        throw std::invalid_argument("OH binding received malformed measured call columns");
+    if(!has_oh_objects(evidence.names))return {};
+    auto result=std::make_shared<OhObjectBindings>();
+    result->source_index=evidence.scope.source_index;result->tid=evidence.scope.tid;
+    result->start_ns=evidence.scope.start_ns;result->end_ns=evidence.scope.end_ns;
+    result->measured_calls=evidence.calls.data;result->source_keys=evidence.source_calls.data;
+    result->call_scalars=evidence.calls.size;
+    const auto limited=[&](OhObjectBindings::Status status)->std::shared_ptr<const OhObjectBindings> {
+        auto receipt=std::make_shared<OhObjectBindings>();
+        receipt->source_index=result->source_index;receipt->tid=result->tid;
+        receipt->start_ns=result->start_ns;receipt->end_ns=result->end_ns;receipt->status=status;
+        receipt->measured_calls=result->measured_calls;receipt->source_keys=result->source_keys;
+        receipt->call_scalars=result->call_scalars;
+        receipt->visited_ancestors=result->visited_ancestors;return receipt;
+    };
+    const auto count=evidence.calls.size/9;
+    if(count>OhObjectBindings::max_calls)return limited(OhObjectBindings::Status::budget_limited);
+    if(call_work.size()!=count*2)throw std::invalid_argument("OH binding requires aligned exclusive call measurements");
+    const auto& source=store.function_rows(result->tid);
+    // -1: no owner, -2: malformed/ambiguous chain. Never pass through a bad
+    // inner marker and attribute it to a valid outer object instead.
+    std::unordered_map<I,I> owners;
+    std::size_t label_bytes=0;
+    for(std::size_t i=0;i<count;++i) {
+        if((i&255u)==0)poll(control);
+        const auto* call=evidence.calls.data+i*9;
+        const auto* key=evidence.source_calls.data+i*2;
+        if(call_work[i*2]<0)continue;
+        if(key[1]<0||std::size_t(key[1])>=source.size())throw std::invalid_argument("OH source-call identity out of range");
+        const auto& original=source[std::size_t(key[1])];
+        if(original.asynchronous||!original.closed||original.tid!=result->tid||call[1]<=call[0])continue;
+        I cursor=key[1],owner=-1;std::vector<I> path;
+        while(cursor>=0) {
+            if(path.size()>=64||std::size_t(cursor)>=source.size()||
+                std::find(path.begin(),path.end(),cursor)!=path.end()){owner=-2;break;}
+            const auto& row=source[std::size_t(cursor)];
+            if(!row.closed||row.asynchronous||row.tid!=result->tid||row.start>original.start||row.end<original.end) {
+                owner=-2;break;
+            }
+            const auto found=owners.find(cursor);if(found!=owners.end()){owner=found->second;break;}
+            if(owners.size()+path.size()>=OhObjectBindings::max_ancestors)
+                return limited(OhObjectBindings::Status::budget_limited);
+            ++result->visited_ancestors;
+            OhObjectIdentity parsed;const auto status=decode_oh_object(row.name,parsed);
+            path.push_back(cursor);
+            if(status==Parse::invalid){owner=-2;break;}
+            if(status==Parse::object) {
+                if(result->objects.size()>=OhObjectBindings::max_objects||
+                    label_bytes+parsed.component.size()+parsed.reuse_id.size()>128*1024)
+                    return limited(OhObjectBindings::Status::budget_limited);
+                owner=I(result->objects.size());label_bytes+=parsed.component.size()+parsed.reuse_id.size();
+                result->objects.push_back({std::move(parsed),cursor,row.start,row.end});break;
+            }
+            cursor=row.parent;
+        }
+        for(const auto id:path)owners.emplace(id,owner);
+        if(owner<0)continue;
+        // Preserve each disjoint query fragment; never dedup measurements by
+        // statistical name, component name, node ID or repeated owner ID.
+        const auto amount=call_work[i*2];
+        if(amount>call[2]||amount>9007199254740991LL-result->bound_running_ns)
+            throw std::invalid_argument("OH binding contribution exceeds measured work");
+        result->calls.push_back({key[1],key[0],call[0],call[1],amount,std::size_t(owner)});
+        result->bound_running_ns+=amount;
+    }
+    return result;
+}
 }

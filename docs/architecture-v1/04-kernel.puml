@@ -757,6 +757,13 @@ class NativeLockOwnerResolver <<C++>> {
   +resolve_lock_owner(waiter, payload owner, exact wait): direct -> namespace mapping -> closing wake; retain provenance and ambiguity
   +seed existing Sleep deep analysis on exact grouped intervals; no duplicate root rules or new default budget
 }
+class OhObjectBindings <<C++>> {
+  +ScopeEvidence.oh_objects: transient exact-call ownership; never serialized
+  +source-reviewed BuildItem / BuildRecycle / Update / node measure-layout-render payloads
+  +original source/thread/call/query fragment; nearest valid synchronous owner
+  +shared exclusive numeric pass; no new root, ranking, statistics or Trace query
+  +bounded calls/ancestors/labels; no Store pin; explicit limit and cancellation
+}
 TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate
 SourceQueryGeneration *-- CpuFrequencyDomains : one immutable domain index; bounded common frequency evidence
 LocalKernelClient ..|> KernelClientPort : implements
@@ -865,4 +872,5 @@ FrameCardReport ..> CompletedReportSource : ordered final card stream
 KernelSession ..> FrameWorkAnalysis : 整帧统一决策
 NativeLockOwnerResolver ..> NativeFactStore : compact identity and exact closing wake
 DependencyInvestigator ..> NativeLockOwnerResolver : resolved owner scopes reuse common Sleep analysis
+KernelSession *-- OhObjectBindings : transient ScopeEvidence ownership, no serialized object tables
 @enduml
