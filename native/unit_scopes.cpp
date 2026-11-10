@@ -1096,10 +1096,24 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
                 {"status","range_split_by_observed_application_threads"}});
             continue;
         }
-        if(identity>=0)matched=exact_frame(candidates,tid,identity,start,end);
-        if(!matched)matched=exact_frame(candidates,tid,-1,start,end);
+        const auto& metadata=metric.at("scope");
+        const bool harmony_delay=text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
+        I frame_start=start,frame_end=end;
+        if(harmony_delay) {
+            frame_start=metadata.at("receive_vsync_start_ns").integer();
+            frame_end=metadata.at("receive_vsync_end_ns").integer();
+            // Match the recorded callback, never another frame in the wider evidence window.
+            matched=exact_frame(candidates,tid,-1,frame_start,frame_end);
+        } else {
+            if(identity>=0)matched=exact_frame(candidates,tid,identity,start,end);
+            if(!matched)matched=exact_frame(candidates,tid,-1,start,end);
+        }
         const auto begin=plan.scopes.size();
         add_scope(plan,*source,tid,start,end,Value(std::move(observation)),purpose,candidates);
+        if(harmony_delay) {
+            const auto* vsync=integer(metadata.at("vsync_id"));
+            plan.scopes.back().frame_links={{tid,vsync?*vsync:-1,frame_start,frame_end,"main"}};
+        }
         Value association=Object{{"metric_index",std::int64_t(metric_index)},
             {"location_index",std::int64_t(location_index)},
             {"scope_ordinal",std::int64_t(begin)},
@@ -2977,6 +2991,10 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 if(filter_type!=0||skipped<=100) {
                     ++std::get<I>(counters["harmony_below_threshold"].data);continue;
                 }
+                const auto skipped_ns=skipped*1000000.0L;
+                if(!std::isfinite(skipped_ns)||skipped_ns>=static_cast<long double>((std::numeric_limits<I>::max)())) {
+                    ++std::get<I>(counters["harmony_invalid_fields"].data);continue;
+                }
                 I parent=function.parent;std::optional<std::size_t> receive;
                 std::set<I> visited;
                 while(parent>=0&&std::uint64_t(parent)<functions.size()&&visited.insert(parent).second) {
@@ -2998,6 +3016,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
                 Object event{{"name",function.name},{"start_ns",function.start},{"end_ns",function.end},
                     {"skipped_frame_time_ms",static_cast<double>(skipped)},
+                    {"skipped_frame_time_ns",round_nonnegative_i64(static_cast<double>(skipped_ns))},
                     {"page_name",page&&!trim_space(*page).empty()?Value(trim_space(*page)):Value()},
                     {"window_name",window?Value(trim_space(*window)):Value()}};
                 static const std::regex ns_value(R"(^\s*([0-9]+)\s*\(ns\)\s*$)",std::regex::icase);
@@ -3022,29 +3041,38 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             if(found==sources.acquire(source).store->functions.end()||index>=found->second.size())continue;
             const auto& frame=found->second[index];FrameRef frame_ref{0,tid,bucket.second.vsync,
                 frame.start,frame.end,static_cast<I>(index),frame.pid,frame.name,"harmony"};
-            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",frame.start,frame.end,0);
+            const auto longest=std::max_element(bucket.second.events.begin(),bucket.second.events.end(),[](const Value& a,const Value& b){
+                return a.at("skipped_frame_time_ns").integer()<b.at("skipped_frame_time_ns").integer();});
+            const I delay=longest->at("skipped_frame_time_ns").integer();
+            if(frame.end<(std::numeric_limits<I>::min)()+delay)
+                throw std::runtime_error("Harmony radar skipped-time window start overflows int64");
+            const I analysis_start=std::min(frame.start,frame.end-delay);
+            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",analysis_start,frame.end,0);
             const I source_call=function_identity(*sources.acquire(source).store,index,frame);
             const Value frame_identity=Array{Value(tid),Value(source_call),Value(frame.start),Value(frame.end)};
             const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
             const auto record_id=perfsage::unit::stable_identity("harmony-radar",
                 Array{Value(source_id),frame_identity});
-            const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/1";
+            const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/2-delay-window";
             set_metric_identity(metric,record_id,radar_revision);
             auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
             scope["detector"]="jank_event_sync";scope["platform"]="openharmony";
             scope["vsync_id"]=bucket.second.vsync>=0?Value(bucket.second.vsync):Value();
             scope["app_vsync_timestamp_ns"]=bucket.second.now>=0?Value(bucket.second.now):Value();
-            scope["filter_type"]=0;scope["skipped_frame_time_ms"]=bucket.second.events.front().at("skipped_frame_time_ms");
+            scope["filter_type"]=0;scope["skipped_frame_time_ms"]=longest->at("skipped_frame_time_ms");
+            scope["severity_window_ns"]=delay;
+            scope["receive_vsync_start_ns"]=frame.start;scope["receive_vsync_end_ns"]=frame.end;
+            scope["analysis_start_ns"]=analysis_start;scope["analysis_end_ns"]=frame.end;
             scope["window_name"]=bucket.second.events.front().at("window_name");
             scope["page_name"]=bucket.second.events.front().at("page_name");
             scope["frame_association"]="receive_vsync_ancestor";
-            scope["analysis_window_basis"]="receive_vsync_interval";
+            scope["analysis_window_basis"]="skipped_time_or_actual_start_to_receive_end";
             scope["radar_events"]=bucket.second.events;
             auto& record=std::get<Object>(metric.data);
             record["calculation"]="one_reported_receive_vsync_frame; severity_is_not_frame_count";
             record["definition_revision"]=radar_revision;
             record["authority"]="trace_marker";
-            record["duration_ns"]=frame.end-frame.start;
+            record["duration_ns"]=frame.end-analysis_start;
             const auto metric_index=plan.metrics.items().size();
             add_external_metric(plan,directory,sources,metric,metric_index,frame_refs,control);
             if(source<detector_diagnostics.size()) {

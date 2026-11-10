@@ -1,5 +1,26 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-10 鸿蒙雷达延迟取证窗口
+
+本条替代历史 OH 雷达仅查询 ReceiveVsync 实际区间的约定。保持 filterType=0、
+skipppedFrameTime 严格大于100ms及真实同线程 ReceiveVsync 栈祖先关联；同一调用
+多个合格点位仍计一个问题帧，原始点位全部保留，延迟取最大值而非求和或取第一项。
+C++ 以 ReceiveVsync.end 为分析右边界，左边界为
+min(ReceiveVsync.start, ReceiveVsync.end-max(skipppedFrameTime)*1000000)，
+使用纳秒半开区间；回调更长时保留完整回调。非有限或超出int64纳秒范围的延迟
+进入无效字段诊断，不截断伪造窗口。vsyncTime/timestamp只保留为原始证据，
+该边界为与卓易通雷达一致的取证约定，不声称已还原物理呈现延迟。
+
+scope明确保存receive_vsync_start_ns/end_ns、analysis_start_ns/end_ns、
+severity_window_ns和analysis_window_basis=skipped_time_or_actual_start_to_receive_end。
+duration_ns及查询/报告使用完整分析窗口；frame_links仍绑定原始ReceiveVsync，
+不因扩窗关联到邻帧。缺失可选now/vsyncId仍输出null，不补造身份。
+请求范围超出Trace覆盖时保留原范围及既有覆盖缺口，不将未知时间补为正常状态。
+不改变帧计数、雷达准入、显式帧数阈值或其他模式；扩窗后的根因允许随新增证据变化。
+度量record_id保留真实帧身份，definition_revision升级为
+harmony-radar/filter-zero-skipped-gt100/2-delay-window；分析指纹增加
+oh_radar_window=skipped-time-or-actual-start-to-receive-end/1，旧报告不原地改写。
+
 ## 2026-11-09 版本输入允许缺少 inode 映射
 
 inode 映射为可选辅助输入。版本获取仅对 operations/io_map 的明确
