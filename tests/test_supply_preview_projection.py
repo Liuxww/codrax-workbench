@@ -209,3 +209,34 @@ def test_compact_lock_supply_resolves_only_exact_saved_scope(mismatch):
     else:
         assert len(result['supply_bands'])==1
         assert result['supply_bands'][0]['total_impact_ms']==.25
+
+
+def test_saved_supply_band_locates_its_cause_without_inventing_function_marks():
+    chart,finding,causes=sample()
+    causes[0]['root_cause']='供给不足'
+    chart['evidence_causes']=[dict(rank=1,title='供给不足',unlocated=True),
+                              dict(rank=2,title='其他结论',unlocated=True)]
+    before=deepcopy(chart)
+    result=project_supply_bands(chart,finding,causes)
+    assert not result['evidence_causes'][0].get('unlocated')
+    assert result['evidence_causes'][1]['unlocated']
+    assert not result.get('evidence_events')
+    assert result['tracks']==chart['tracks'] and chart==before
+    assert project_supply_bands(result,finding,causes)==result
+
+
+@pytest.mark.parametrize('missing',['intervals','track','foreign_band','stale_band'])
+def test_supply_without_displayed_original_witness_stays_unlocated(missing):
+    chart,finding,causes=sample()
+    causes[0]['root_cause']='供给不足'
+    chart['evidence_causes']=[dict(rank=1,title='供给不足',unlocated=True)]
+    if missing=='intervals':finding['native_frame_work_facts']={}
+    if missing=='track':chart['tracks']=[]
+    if missing=='foreign_band':
+        finding['source_id']='B'
+        chart['supply_bands']=[dict(source_id='B',thread_id=10,rank=1,segments=[{}])]
+    if missing=='stale_band':
+        causes=[]
+        chart['supply_bands']=[dict(source_id='A',thread_id=10,rank=1,segments=[{}])]
+    result=project_supply_bands(chart,finding,causes)
+    assert result['evidence_causes'][0]['unlocated']

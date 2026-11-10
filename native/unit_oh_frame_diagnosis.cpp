@@ -123,7 +123,7 @@ I payload(std::string_view name,std::string_view prefix) {
     return end==name.npos?-1:decimal(name.substr(begin,end-begin));
 }
 struct Call {const Value* row;std::string_view name;I start,end;int parent=-1,depth=0,phase=unclassified;I owner=-1;bool valid=true,barrier=false;};
-struct Totals {std::array<I,6> state{};I calls=0;Array refs;};
+struct Totals {std::array<I,6> state{};I calls=0;Array refs,markers;};
 Value state_value(const std::array<I,6>& counts) {Object o;for(std::size_t i=0;i<counts.size();++i)o[states[i]]=counts[i];return o;}
 }
 
@@ -244,8 +244,18 @@ OhFrameDiagnosis diagnose_oh_frame(const Value& finding,const ControlView& contr
             }
         }
         auto& total=measured[std::size_t(c.phase)];++total.calls;
-        if(total.refs.size()<8)total.refs.emplace_back(Object{{"call_id",get(*c.row,"id")},{"source_lines",get(*c.row,"source_lines")},
-            {"start_ns",c.start},{"end_ns",c.end}});
+        if(total.refs.size()<8) {
+            total.refs.emplace_back(Object{{"call_id",get(*c.row,"id")},{"source_lines",get(*c.row,"source_lines")},
+                {"start_ns",c.start},{"end_ns",c.end}});
+            const auto source_id=get(finding,"source_id").text();
+            if(!source_id.empty()&&!get(*c.row,"id").null())total.markers.emplace_back(Object{
+                {"name",get(*c.row,"name")},{"source_id",source_id},{"thread_id",tid},
+                {"start_ns",c.start},{"end_ns",c.end},
+                {"source_function_ref",Object{{"schema","native-work-function-ref/1"},{"source_id",source_id},
+                    {"thread_id",tid},{"field","native_frame_work_facts.functions"},{"id",get(*c.row,"id")},
+                    {"parent_id",get(*c.row,"parent_id")},{"source_lines",get(*c.row,"source_lines")},
+                    {"start_ns",c.start},{"end_ns",c.end}}}});
+        }
         if(work.size()<64)work.emplace_back(Object{{"call_id",get(*c.row,"id")},{"parent_id",get(*c.row,"parent_id")},
             {"phase",phases[c.phase].id},{"start_ns",c.start},{"end_ns",c.end},
             {"sender_pid",c.owner>0?Value(c.owner):Value()},{"source_lines",get(*c.row,"source_lines")}});
@@ -337,7 +347,7 @@ OhFrameDiagnosis diagnose_oh_frame(const Value& finding,const ControlView& contr
                 {"scheduler_state",axis},{"impact_duration_ns",amount},{"impact_duration_ms",double(amount)/1e6},
                 {"thread_id",tid},{"start_ns",start},{"end_ns",end},
                 {"evidence",title+"；依据实际调用与调度状态的排他交集；阶段贡献不等于应用延迟责任或 GPU 执行时间。"},
-                {"code_provenance",source},{"source_url",get(source,"url")},
+                {"code_provenance",source},{"source_url",get(source,"url")},{"trace_markers",total.markers},
                 {"investigation_detail",Object{{"phase_id",phases[i].id},{"accounting","innermost_observed_stage_partition"},
                     {"references",total.refs},{"state",axis},{"delay_owner_claim",false},{"presentation_claim",false}}}});
         };

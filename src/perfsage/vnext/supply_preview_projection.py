@@ -159,7 +159,18 @@ def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,de
     if observation:band['observation_only']=True
     previous_bands=[row for row in chart.get('supply_bands') or []
         if (row.get('source_id'),row.get('thread_id'),row.get('label'))!=(source,tid,label)]
-    return dict(chart,supply_bands=previous_bands+[band])
+    result=dict(chart,supply_bands=previous_bands+[band])
+    # A newly projected witness locates its owning cause on an actual lane.
+    # Stale saved bands and observation-only context cannot locate another root.
+    if not observation and any(str(track.get('thread_id',track.get('thread_key')))==str(tid)
+                               for track in chart.get('tracks') or []):
+        entries=chart.get('evidence_causes') or []
+        if any(entry.get('unlocated') and entry.get('rank')==band['rank'] for entry in entries):
+            entries=[dict(entry) for entry in entries]
+            for entry in entries:
+                if entry.get('rank')==band['rank']:entry.pop('unlocated',None)
+            result=dict(result,evidence_causes=entries)
+    return result
 
 
 def project_supply_bands(chart,finding,causes):

@@ -244,6 +244,35 @@ V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control
     {"requested_ns",requested},{"unknown_ns",requested-known},{"running_conclusion",conclusion},{"frequency_coverage",ratios[0]},
     {"compute_supply_ratio",ratios[1]},{"compute_saved_ns",numeric[4]},{"work_functions",measured}};
 }
+V work_function_reference(const V& finding,const V& row,I tid) {
+  auto source=text(finding,"source_id");
+  if(source.empty())source=text(f(f(finding,"scope_identity"),"observation"),"source_id");
+  if(source.empty()||f(row,"id").null())return V();
+  return O{{"schema","native-work-function-ref/1"},{"source_id",source},{"thread_id",tid},
+    {"field","native_frame_work_facts.functions"},{"id",f(row,"id")},
+    {"parent_id",f(row,"parent_id")},{"source_lines",f(row,"source_lines")},
+    {"start_ns",f(row,"start_ns")},{"end_ns",f(row,"end_ns")}};
+}
+void bind_saved_marker_references(const V& finding,A& markers,const ControlView& control) {
+  // Typed evidence already owns Store call IDs. Preserve them through report
+  // projection; a matching name or overlapping time is never a call identity.
+  std::map<std::pair<I,I>,const V*> calls;
+  for(const auto& row:rows(f(facts(finding),"functions"))) {
+    operation_analysis::check_cancelled(control);
+    if(f(row,"id").null()||f(row,"thread_id").null())continue;
+    const auto inserted=calls.emplace(std::make_pair(integer(row,"thread_id"),integer(row,"id")),&row);
+    if(!inserted.second)inserted.first->second=nullptr;
+  }
+  for(auto& marker:markers) {
+    operation_analysis::check_cancelled(control);
+    if(!f(marker,"source_function_ref").null()||f(marker,"source_call_id").null())continue;
+    const auto at=calls.find({integer(marker,"thread_id",-1),integer(marker,"source_call_id",-1)});
+    if(at==calls.end()||!at->second)continue;
+    const auto ref=work_function_reference(finding,*at->second,at->first.first);
+    if(ref.null()||(!f(marker,"source_id").null()&&text(marker,"source_id")!=text(ref,"source_id")))continue;
+    marker["source_id"]=f(ref,"source_id");marker["source_function_ref"]=ref;
+  }
+}
 std::vector<Slice> slices(const V &finding, bool render = false) {
   std::vector<Slice> out;
   const auto tid = integer(finding, "thread_id", -1),
@@ -280,11 +309,7 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
     if(amount!=measured.end())saved.exclusive_running=amount->second;
     if(saved.source_id.empty())saved.source_id=text(f(f(finding,"scope_identity"),"observation"),"source_id");
     saved.original_name=text(row,"name");
-    if(!f(row,"id").null()&&!saved.source_id.empty())saved.function_ref=O{
-        {"schema","native-work-function-ref/1"},{"source_id",saved.source_id},{"thread_id",saved.tid},
-        {"field","native_frame_work_facts.functions"},{"id",f(row,"id")},
-        {"parent_id",f(row,"parent_id")},{"source_lines",f(row,"source_lines")},
-        {"start_ns",f(row,"start_ns")},{"end_ns",f(row,"end_ns")}};
+    saved.function_ref=work_function_reference(finding,row,saved.tid);
     for(const auto& interval:rows(f(f(row,"state_intervals_ns"),"running")))
       if(rows(interval).size()==2) {
         const I x=std::max(a,interval.items()[0].integer()),y=std::min(b,interval.items()[1].integer());
@@ -3126,6 +3151,11 @@ A function_work_causes(const V &finding, const V &policy,
                                  {"name", f(function, "name")},
                                  {"start_ns", a},
                                  {"end_ns", b}});
+    const auto reference=work_function_reference(finding,function,tid);
+    if(!reference.null()) {
+      markers[code].back()["source_id"]=f(reference,"source_id");
+      markers[code].back()["source_function_ref"]=reference;
+    }
   }
   A output;
   for (std::size_t i = 0; i < sizes[0]; i += 3) {
@@ -3592,10 +3622,11 @@ A investigated_causes(const V &finding, const V &policy,
       A marks;
       for (auto marker : rows(f(witness, "markers"))) {
         O projected;
-        for (const auto *key : {"thread_id", "name", "start_ns", "end_ns"})
+        for (const auto *key : {"thread_id", "name", "start_ns", "end_ns", "source_call_id"})
           projected[key] = f(marker, key);
         marks.emplace_back(projected);
       }
+      bind_saved_marker_references(finding,marks,control);
       std::vector<Span> spans;
       for (const auto &marker : marks)
         spans.emplace_back(integer(marker, "start_ns"),
@@ -3642,6 +3673,7 @@ A investigated_causes(const V &finding, const V &policy,
     for (const auto &marker : rows(f(row, "markers")))
       append_unique(gc_marks[kind], marker);
   }
+  for(auto& entry:gc_marks)bind_saved_marker_references(finding,entry.second,control);
   for (const auto &entry : gc) {
     const auto impact = duration(entry.second);
     if (impact < threshold(finding, policy) || excluded(finding, entry.first))
