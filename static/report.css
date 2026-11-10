@@ -39,7 +39,7 @@ button,input,select{font:inherit}
 .panel-header h2{margin:0;font-size:18px;color:var(--text-strong)}
 .panel-header p{margin:5px 0 0;font-size:13px;color:var(--text-muted)}
 .panel-kicker{color:var(--primary);font-size:12px;font-weight:700}
-.core-issue-panel,.solution-panel,.version-summary-panel,#operationComparisonPanel{margin-bottom:18px}
+.core-issue-panel,.solution-panel,.version-summary-panel,#operationComparisonPanel,#pageDistributionPanel{margin-bottom:18px}
 .core-issue-count,.table-summary{font-size:12px;color:var(--text-muted)}
 .core-issue-list{display:flex;flex-direction:column}
 .core-issue-item{display:grid;grid-template-columns:34px minmax(0,1fr);gap:14px;padding:16px 0;border-top:1px solid var(--border)}

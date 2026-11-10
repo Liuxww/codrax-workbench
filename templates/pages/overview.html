@@ -85,18 +85,18 @@
   {% endif %}
 
   {% if report_data.overview.page_distribution | default([]) %}
-  <section class="panel evidence-panel">
+  <section class="panel" id="pageDistributionPanel">
     <div class="panel-header"><div><h2>丢帧页面分布</h2>
       <p>目标已关联 {{ report_data.overview.page_coverage.target_count | int }} 帧 / 总计 {{ report_data.overview.version_comparison.target_frame_count | int }} 帧；按目标丢帧数排序。</p>
     </div></div>
     <div class="table-wrap"><table class="data-table">
       <thead><tr><th>应用</th><th>页面</th><th>目标丢帧</th>{% if layout.has_baseline | default(true) %}<th>基线丢帧</th>{% endif %}</tr></thead>
-      <tbody>{% for row in report_data.overview.page_distribution[:20] %}<tr>
+      <tbody id="pageDistributionRows">{% for row in report_data.overview.page_distribution %}<tr{% if loop.index > 5 %} hidden{% endif %}>
         <td>{{ row.app_name or '应用未识别' }}</td><td>{{ row.page_name }}</td><td>{{ row.target_count | int }}</td>
         {% if layout.has_baseline | default(true) %}<td>{{ row.baseline_count | int }}</td>{% endif %}
       </tr>{% endfor %}</tbody>
     </table></div>
-    {% if report_data.overview.page_distribution | length > 20 %}<p>展示前20个页面，其余 {{ report_data.overview.page_distribution | length - 20 }} 个页面保留在报告数据中。</p>{% endif %}
+    <div id="pageDistributionPager" class="core-issue-pager" aria-label="丢帧页面分布分页"></div>
   </section>
   {% endif %}
 
