@@ -8514,3 +8514,11 @@ C++ 仅返回既有 OH 函数排他 Running 和必要的阻塞等待补充根因
 既有事实查询。移除专用依赖模块的构建与调用，不保留生成旧对象的兼容实现。
 C ABI、事实缓存版本不变；原生摘要变化隔离旧分析结果。验证与部署／回退证据见
 `G:/codrax_test/validation/remove-oh-stage-context-20261109`。
+
+## 2026-11-10 补充根因展示遵守原生准入
+
+报告统一过滤 `supplementary=true` 且自身或 `state_hypothesis` 已标记
+`impact_admission=below_threshold` 的结论，覆盖即时与保存结果的目标、基线及差异列表。
+展示层只消费原生判定，不重算时长或门槛；原始主根因不因该过滤规则移除。
+普通帧原生门槛仍为整帧时长的 5%，CPU 执行贡献仍为函数排他 Running。
+接口、C ABI、缓存及主根因决策均不变。

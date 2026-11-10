@@ -6,9 +6,18 @@ from ..analysis.result_formatting import impact_text,saved_io_objects
 MAX_FRAME_CONCLUSIONS=5
 
 
+def _native_rejected_supplementary(row):
+    """Honor saved native admission; do not recompute the impact threshold."""
+    if row.get('supplementary') is not True:return False
+    verdict=row.get('state_hypothesis')
+    return row.get('impact_admission')=='below_threshold' or (
+        isinstance(verdict,dict) and verdict.get('impact_admission')=='below_threshold')
+
+
 def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False,preserve_ranks=False):
     rows=[];unresolved=None;unresolved_notes=[]
     for cause in causes:
+        if _native_rejected_supplementary(cause):continue
         row=dict(cause)
         guidance=row.get('code_guidance')
         if isinstance(guidance,dict):
@@ -78,7 +87,7 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
 def project_saved_conclusions(page):
     """Apply existing placeholder cleanup to saved cards without changing chart ranks."""
     def clean(rows):
-        if not any(row.get('root_cause_id')=='unknown' or is_unresolved_placeholder(row.get('root_cause'))
+        if not any(_native_rejected_supplementary(row) or row.get('root_cause_id')=='unknown' or is_unresolved_placeholder(row.get('root_cause'))
                    for row in rows):return rows
         cleaned=finalize_conclusions(rows,preserve_ranks=True)[0]
         return cleaned if len(cleaned)<len(rows) else rows
@@ -92,8 +101,9 @@ def project_saved_conclusions(page):
         frame=dict(frame,analysis_results=cleaned)
         if cleaned and is_unresolved_placeholder(frame.get('root_cause')):
             frame['root_cause']=cleaned[0]['root_cause']
-        if frame.get('displayed_primary_problem') and is_unresolved_placeholder(
-                frame['displayed_primary_problem'].get('label')):
+        if frame.get('displayed_primary_problem') and (is_unresolved_placeholder(
+                frame['displayed_primary_problem'].get('label')) or
+                any(_native_rejected_supplementary(row) for row in rows)):
             from .problem_overview import displayed_problem
             frame['displayed_primary_problem']=displayed_problem(frame)
         result[side]=frame

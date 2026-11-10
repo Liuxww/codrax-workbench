@@ -13,14 +13,23 @@ from test_sys_native_facts import capture
 @pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
 @pytest.mark.parametrize('window', [None, 200])
 @pytest.mark.parametrize('family', ['oh', 'oh_below', 'gc', 'gc_below',
+                                  'oh_layout', 'oh_layout_below', 'oh_build', 'oh_build_below',
+                                  'oh_render', 'oh_render_below', 'oh_animation', 'oh_animation_below',
+                                  'oh_input', 'oh_input_below', 'oh_transaction', 'oh_transaction_below',
                                   'network', 'network_below', 'commit', 'commit_below',
                                   'fault', 'fault_below', 'reclaim', 'reclaim_below'])
 def test_cpu_explanations_exclude_observed_children(tmp_path, format, window, family):
     below = family.endswith('_below')
     family = family.removesuffix('_below')
-    oh = family == 'oh'
+    oh = family.startswith('oh')
     parent, mechanism = {
         'oh': ('H:FlushDirtyNodeUpdate', 'oh_ui_update_execution'),
+        'oh_layout': ('H:FlushLayoutTask', 'oh_ui_layout_execution'),
+        'oh_build': ('H:CustomNode:BuildItem', 'oh_ui_build_execution'),
+        'oh_render': ('H:FlushRenderTask', 'oh_ui_render_task_execution'),
+        'oh_animation': ('H:FlushAnimation', 'oh_ui_animation_execution'),
+        'oh_input': ('H:FlushTouchEvents', 'oh_ui_input_execution'),
+        'oh_transaction': ('H:FlushMessages', 'oh_ui_transaction_execution'),
         'gc': ('concurrent copying GC', 'gc_execution'),
         'network': ('HttpExec::RequestCallback', 'network_processing'),
         'commit': ('SQLiteSession#endTransaction', 'database_commit'),
