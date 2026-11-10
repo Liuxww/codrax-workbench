@@ -62,7 +62,11 @@ assert(unknown.body.innerHTML.includes('—')&&!unknown.body.innerHTML.includes(
 assert(unknown.body.innerHTML.includes('数量不可用，未触发'));
 const notGenerated=fixture(rows,false);
 assert(notGenerated.body.innerHTML.includes('未生成分析')&&!notGenerated.body.innerHTML.includes('>—</span>'));
-notGenerated.click('next');assert(notGenerated.body.innerHTML.includes('未纳入 TOP5'));
+notGenerated.click('next');assert(notGenerated.body.innerHTML.includes('未纳入总结范围'));
+assert(!notGenerated.body.innerHTML.includes('未纳入 TOP5'));
+const extended=fixture(rows.map((row,index)=>index===5?{...row,agent_analysis:{status:'succeeded',html:'<p>扩展操作总结</p>'}}:row));
+extended.click('next');assert(extended.body.innerHTML.includes('查看分析'));
+extended.open(5);assert(extended.answer.srcdoc.includes('扩展操作总结'));
 const noIncrease=fixture([{...rows[0],frame_count_delta:0}]);
 assert(noIncrease.body.innerHTML.includes('差值未增加，未触发'));
 const partialAnalysis=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<p>Observed range only</p>'}}],false);

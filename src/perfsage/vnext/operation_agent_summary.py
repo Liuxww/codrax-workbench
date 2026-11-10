@@ -30,6 +30,13 @@ def select(overview,*,has_baseline=True):
     metric='frame_count_delta' if has_baseline else 'target_count'
     rows=[row for row in comparison.get('rows',[]) if (row.get(metric) or 0)>0]
     rows.sort(key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
+    limit=min(5,len(rows))
+    version_delta=(overview.get('version_comparison') or {}).get('frame_count_delta')
+    if has_baseline and version_delta is not None and version_delta>0:
+        cumulative=sum(row[metric] for row in rows[:limit])
+        while limit<len(rows) and cumulative<=version_delta:
+            cumulative+=rows[limit][metric]
+            limit+=1
     fields=('app_name','test_scene_name','atom_scene_operation','target_count')
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
@@ -37,7 +44,7 @@ def select(overview,*,has_baseline=True):
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
         count_comparison_available=bool(comparison.get('count_comparison_available')),
         comparison_scope=('complete_version' if has_baseline else 'single_version') if comparison.get('count_comparison_available') else 'observed_records_only')
-        for i,row in enumerate(rows[:5])]
+        for i,row in enumerate(rows[:limit])]
 
 
 def _clean(overview):

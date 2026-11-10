@@ -22,7 +22,7 @@ LOG=logging.getLogger(__name__)
 OPERATION_REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#243247}h2{font-size:19px;margin-top:28px}h3{font-size:16px}.counts{background:#f1f5fa;padding:12px}.priority{color:#ae3c20}code{overflow-wrap:anywhere}.scope{color:#53657a}</style>
 ''' + ISSUE_IMPACT_TABLE_STYLE + '''<p class="counts">丢帧 {{ totals.target_frame_count | default('未提供') }} 帧{% if has_baseline %}；增量 {{ totals.frame_count_delta | default('未提供') }} 帧{% endif %}。</p>
-<p class="scope">以下为{% if has_baseline %}正增量{% endif %}TOP5操作，每个操作最多展示3个问题；操作按{% if has_baseline %}丢帧增量{% else %}丢帧数量{% endif %}降序，组内按P1/P2/P3排序。未纳入或未生成总结不代表没有问题。</p>
+<p class="scope">{% if has_baseline %}正增量操作优先选择TOP5；版本整体劣化时，继续选择后续操作，直到累计增量超过版本总增量或正增量操作耗尽。{% else %}以下为TOP5操作。{% endif %}每个操作最多展示3个问题；操作按{% if has_baseline %}丢帧增量{% else %}丢帧数量{% endif %}降序，组内按P1/P2/P3排序。未纳入或未生成总结不代表没有问题。</p>
 {% if comparison.count_comparison_available is defined and not comparison.count_comparison_available %}<p class="scope">仅限已分析范围，不代表完整版本{% if has_baseline %}对比{% else %}数量{% endif %}。</p>{% endif %}
 {% for row in operations %}<section><h2>{{ row.app_name }} / {{ row.test_scene_name }} / {{ row.atom_scene_operation }}</h2>
 <p class="counts">丢帧 {{ row.target_count }} 帧{% if has_baseline %}，增加 {{ row.frame_count_delta }} 帧{% endif %}。</p>

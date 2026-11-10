@@ -1,5 +1,13 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-10 操作总结按版本劣化增量扩展
+
+本项仅更新 operation_agent_summary.py、version_summary.py 及 static/report.js，
+无跨语言接口、类关系或数据库变更。部署更新这三个文件；历史报告不回写，重跑后生效。
+回退恢复这三个文件上一版本。验证覆盖严格大于边界、正增量耗尽、TOP5保持、扩展操作展示
+及总结重放；构建和测试产物位于 G:/codrax_test/validation/operation-summary-coverage-20261110。
+未部署，未进行真实 Trace 或现场验收。
+
 ## 2026-11-10 完整性降级后的阻塞证据展示
 
 根因可信度仍由既有 C++ 完整性门禁决定，本次仅修复 C++ 标题展示及 Python

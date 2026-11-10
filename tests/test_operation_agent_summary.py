@@ -29,7 +29,8 @@ def setup(tmp_path,deltas,executables=3):
     context,result=sample(tmp_path);records=Records(deltas);result['findings']=records
     target=sum(row['count'] for row in records.rows if row['side']=='target')
     baseline=sum(row['count'] for row in records.rows if row['side']=='baseline')
-    result['overview']['version_comparison'].update(target_frame_count=target,baseline_frame_count=baseline)
+    result['overview']['version_comparison'].update(target_frame_count=target,baseline_frame_count=baseline,
+        frame_count_delta=target-baseline)
     result['overview']['operation_comparison']=operation_comparison(records.rows,target,baseline)
     entries=[]
     for i in range(executables):
@@ -67,7 +68,8 @@ def transport(monkeypatch,*,failure=None,barrier=None):
 
 
 @pytest.mark.parametrize('deltas,expected',[
-    ([9,8,7,6,5,4,0,-1],5),([3,2,1,0,-1],3),([0,-1],0)])
+    ([9,8,7,6,5,4,0,-1],6),([5,5,5,5,5,5,2,-1],7),
+    ([3,2,1,0,-1],3),([0,-1],0)])
 def test_each_summary_is_an_independent_call_with_replay(tmp_path,monkeypatch,deltas,expected):
     context,result=setup(tmp_path,deltas);original=copy.deepcopy(result['overview'])
     calls,state=transport(monkeypatch)
@@ -124,6 +126,24 @@ def test_operation_top_five_order_matches_table_baseline_tie_break():
         target_count=12-i,baseline_count=9-i,frame_count_delta=3) for i in range(6)])
     selected=ops.select(dict(operation_comparison=comparison))
     assert [row['atom_scene_operation'] for row in selected]==['Op5','Op4','Op3','Op2','Op1']
+
+
+@pytest.mark.parametrize('version_delta,expected',[
+    (24,5), (25,6), (29,6), (30,7), (31,7), (32,7), (40,7),
+    (0,5), (-1,5), (None,5)])
+def test_operation_selection_extends_until_strictly_above_version_delta(version_delta,expected):
+    deltas=[5,5,5,5,5,5,2,0,-1]
+    overview=dict(version_comparison=dict(frame_count_delta=version_delta),
+        operation_comparison=dict(status='available',count_comparison_available=True,rows=[dict(
+            app_name='App',test_scene_name='Case',atom_scene_operation='Op'+str(i),
+            target_count=max(delta,0)+1,baseline_count=max(-delta,0)+1,frame_count_delta=delta)
+            for i,delta in enumerate(deltas)]))
+    original=copy.deepcopy(overview)
+    selected=ops.select(overview)
+    assert [row['atom_scene_operation'] for row in selected]==['Op'+str(i) for i in range(expected)]
+    assert [row['rank'] for row in selected]==list(range(1,expected+1))
+    assert len(ops.select(overview,has_baseline=False))==5
+    assert overview==original
 
 
 @pytest.mark.parametrize('partial',[False,True])

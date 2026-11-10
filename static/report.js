@@ -99,7 +99,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const style=delta!=null&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
         const missingAnalysis=!hasBaseline?((page-1)*pageSize+index>=5?'未纳入 TOP5':row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
-          (page-1)*pageSize+index>=5?'未纳入 TOP5':'未生成分析';
+          (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysis=agent?.status==='succeeded'
           ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`
           : `<span class="muted">${agent?'分析未生成':missingAnalysis}</span>`;
