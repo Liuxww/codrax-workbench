@@ -13,6 +13,19 @@ def test_io_converter_requires_file_delivery_placeholders():
         validate_config({'enabled':False,'args':['{request_json}','{output_json}','{typo}']})
 
 
+def test_io_converter_timeout_preserves_stderr_and_input_context(tmp_path):
+    from perfsage.vnext.io_converter import _execute
+
+    config=dict(executable=sys.executable, timeout_seconds=2,
+                args=['-c', 'import sys,time; print("reading map", file=sys.stderr, flush=True); time.sleep(30)'])
+    with pytest.raises(TimeoutError, match=r'IO conversion exceeded 2\.0 seconds .*input_files=2') as error:
+        _execute(tmp_path, dict(io_map_files=['a', 'b']), config)
+
+    stderr_path=tmp_path/'io-conversion'/'stderr.log'
+    assert str(stderr_path) in str(error.value)
+    assert stderr_path.read_text(encoding='utf-8').strip()=='reading map'
+
+
 def test_prepared_empty_io_inventory_does_not_scan_directory(tmp_path,monkeypatch):
     from perfsage.vnext import io_converter
     monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('unneeded directory scan'))
@@ -200,3 +213,35 @@ def test_engine_runs_io_conversion_before_investigation_and_records_task(tmp_pat
     reconciliation=json.loads((run/'reconciliation.json').read_text(encoding='utf-8'))
     assert reconciliation['io_conversion']['mapped']==1
     assert 'catalog.db' in (run/'report.html').read_text(encoding='utf-8')
+
+
+def test_io_converter_cancel_reaps_active_process(tmp_path, monkeypatch):
+    from perfsage.vnext import io_converter
+    processes=[]
+    original=io_converter.subprocess.Popen
+    def launch(*args, **kwargs):
+        process=original(*args, **kwargs)
+        processes.append(process)
+        return process
+    monkeypatch.setattr(io_converter.subprocess, 'Popen', launch)
+    checks=0
+    def cancelled():
+        nonlocal checks
+        checks+=1
+        return checks>=3
+    config=dict(executable=sys.executable,timeout_seconds=10,
+                args=['-c','import time; time.sleep(30)'])
+    with pytest.raises(RuntimeError,match='IO conversion cancelled'):
+        io_converter._execute(tmp_path,{},config,cancel_check=cancelled)
+    assert len(processes)==1 and processes[0].returncode is not None
+
+
+def test_io_converter_large_output_keeps_diagnostic_tail(tmp_path):
+    from perfsage.vnext.io_converter import _execute
+    script="import sys; sys.stdout.write('x'*2000000); sys.stderr.write('y'*2000000+'diagnostic-tail'); sys.exit(7)"
+    config=dict(executable=sys.executable,timeout_seconds=10,args=['-c',script])
+    with pytest.raises(RuntimeError,match='IO converter exited with code 7:') as error:
+        _execute(tmp_path,{},config)
+    assert str(error.value).endswith('diagnostic-tail')
+    assert len(str(error.value))<2100
+    assert (tmp_path/'io-conversion'/'stderr.log').stat().st_size>2000000

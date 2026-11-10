@@ -159,21 +159,36 @@ def _execute(run_dir,request,config,validator=_validate_result,cancel_check=None
     values=dict(request_json=str(request_path),output_json=str(output_path))
     try:arguments=[item.format(**values) for item in config['args']]
     except KeyError as exc:raise ValueError('unknown IO conversion argument placeholder: '+str(exc)) from exc
-    started=perf_counter();process=subprocess.Popen([config['executable']]+arguments,
-        cwd=config.get('cwd'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
-    try:
-        while True:
-            if cancel_check is not None and cancel_check():
-                raise RuntimeError('IO conversion cancelled')
-            remaining=float(config['timeout_seconds'])-(perf_counter()-started)
-            if remaining<=0:raise TimeoutError('IO conversion exceeded %.1f seconds' % config['timeout_seconds'])
-            try:stdout,stderr=process.communicate(timeout=min(.2,remaining));break
-            except subprocess.TimeoutExpired:continue
-    except BaseException:
-        process.kill();process.communicate();raise
+    timeout=float(config['timeout_seconds'])
+    stderr_path=directory/'stderr.log'
+    started=perf_counter()
+    with stderr_path.open('wb') as stderr:
+        process=subprocess.Popen([config['executable']]+arguments,
+            cwd=config.get('cwd'),stdout=subprocess.DEVNULL,stderr=stderr,shell=False)
+        try:
+            while True:
+                if cancel_check is not None and cancel_check():
+                    raise RuntimeError('IO conversion cancelled')
+                remaining=timeout-(perf_counter()-started)
+                if remaining<=0:
+                    count=len(request.get('io_map_files', ())) or int(bool(request.get('io_map_file')))
+                    raise TimeoutError(
+                        f'IO conversion exceeded {timeout:.1f} seconds '
+                        f'(pid={process.pid}, input_files={count}, request={request_path}, stderr={stderr_path})')
+                try:
+                    process.wait(timeout=min(.2,remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
     if process.returncode:
-        raise RuntimeError('IO converter exited with code %d: %s' %
-            (process.returncode,stderr.decode('utf-8','replace')[-2000:]))
+        with stderr_path.open('rb') as stderr:
+            stderr.seek(max(0,stderr_path.stat().st_size-8000))
+            detail=stderr.read(8000).decode('utf-8','replace')[-2000:]
+        raise RuntimeError('IO converter exited with code %d: %s' % (process.returncode,detail))
     if not output_path.is_file():raise RuntimeError('IO converter did not create '+str(output_path))
     try:payload=json.loads(output_path.read_text(encoding='utf-8-sig'))
     except (UnicodeDecodeError,json.JSONDecodeError) as exc:raise ValueError('IO converter output is not valid UTF-8 JSON') from exc

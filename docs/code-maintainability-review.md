@@ -10677,3 +10677,17 @@ published blocker-evidence fix. The matching native library was rebuilt (84 unit
 checks; the same old empty-supplement fixture remains the sole targeted failure.
 Eight real Traces were rerun: all 10 first roots, thresholds, state measurements,
 GC contribution and object binding checks remained consistent. No service switch.
+
+
+## 2026-11-10 IO 转换输出与取消处理独立提交
+
+复用 subprocess 标准进程等待：不积累无用 stdout，stderr 保存至转换目录，失败只读取
+有界尾部；超时包含 PID、输入数量和请求／诊断路径。元数据准备传递原有取消检查，
+转换被取消或超时后终止并等待子进程，取消仍经既有业务状态传播。
+
+隔离 cleanup 基线验证 20 项通过，覆盖转换、准备、多文件复用、取消回收、超时和大量
+诊断输出。另 1 项引擎至报告测试因 Conclusion identity ABI mismatch 失败，未修改的
+远端实现使用同一 DLL 亦复现；不将其计为端到端通过。未改 C++，未部署、未验收真实
+Trace 或 Linux。证据位于 G:/codrax_test/validation/publish-io-conversion-20261110。
+部署更新配对运行包中的 io_converter.py、prepared_metadata.py；回退恢复这两个模块
+上一版本，保留已写出的诊断文件。本提交不调整超时和重试预算。

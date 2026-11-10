@@ -238,8 +238,14 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
         query=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
                    semantic_version=io_config['semantic_version'],io_map_files=files)
         if source.get('io_map_file'):query['io_map_file']=source['io_map_file']
-        try:result=_execute(root/str(position),query,io_config,validator=_validate_directory_map)
-        except Exception as exc:raise WorkbenchError('inode_preparation_failed',message='inode 映射生成失败，请检查内部工具后重新准备数据。') from exc
+        try:
+            result=_execute(root/str(position),query,io_config,validator=_validate_directory_map,
+                            cancel_check=cancelled)
+        except Exception as exc:
+            _check_metadata_cancel(cancelled)
+            if isinstance(exc, TimeoutError):
+                LOG.warning('stage=inode_mapping dataset_id=%s %s',dataset['id'],exc)
+            raise WorkbenchError('inode_preparation_failed',message='inode 映射生成失败，请检查内部工具后重新准备数据。') from exc
         path=root/('inode-%d.json'%position);write_json(path,result['records'])
         return dict(data_directory=directory,path=str(path),sha256=file_digest(path))
     from concurrent.futures import ThreadPoolExecutor
