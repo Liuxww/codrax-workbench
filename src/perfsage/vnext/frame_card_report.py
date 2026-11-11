@@ -81,7 +81,7 @@ def _issue_list(records,total):
 
 def _project_case(source,index):
     from .external_report import _frame_summary
-    meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary'])
+    meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])
     if meta.get('frame_card_schema')!=SCHEMA:
         raise NativeUnitRejected('committed case does not contain final frame-page records')
     rows=[]
@@ -161,6 +161,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             expected={row['source_id']:row for row in manifest.get('sources',[])}
             owned=set();claimed=set();units=set();sources=[];summaries=[];by_id={};counts=Counter();states=[]
             applications=defaultdict(lambda:[0,0])
+            startup_states=[]
             def validate(ref):
                 if ref.get('frame_card_schema')!=SCHEMA:raise NativeUnitRejected('report requires final frame-page checkpoints')
                 if ref.get('implementation')!=implementation:raise NativeUnitRejected('frame-page kernel identity changed')
@@ -175,6 +176,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             with _case_projections(source,references,workers,cancelled,validate) as projections:
                 for meta,rows in projections:
                     states.append(meta['status'])
+                    startup_states.extend(meta.get('operation_startup_states') or [])
                     for item in meta.get('sources',[]):
                         if item['source_id'] not in owned:sources.append(item);owned.add(item['source_id'])
                     census=meta.get('frame_count_summary')
@@ -236,6 +238,15 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 by_id.values(),target,baseline,complete=not excluded and
                 all(state in ('succeeded','completed','pass') for state in states) and
                 not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
+            if startup_states and has_baseline:
+                from perfsage import native_unit
+                startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
+                    records=startup_states),cancelled=cancelled)
+                by_operation={(row['app_name'],row['test_scene_name'],row['atom_scene_operation']):row
+                    for row in startup['rows']}
+                for row in data['overview']['operation_comparison']['rows']:
+                    comparison=by_operation.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+                    if comparison:row['startup_state_comparison']=comparison
             status='succeeded' if references and all(state in ('succeeded','completed','pass') for state in states) and not excluded else 'partial' if references else 'failed'
             return dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status=status,
                 run_id=manifest['run_id'],analysis_fingerprint=fingerprint,sources=sources,

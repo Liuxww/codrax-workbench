@@ -530,6 +530,7 @@
     "KernelSession": {
       "kind": "cpp",
       "members": [
+        "operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison",
         "query(request): FactView",
         "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",

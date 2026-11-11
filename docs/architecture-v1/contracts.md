@@ -1,5 +1,23 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-11：启动操作的冷热状态对比
+
+trace 分析仅为 operation_name 含“启动”的操作提取 operation_startup_states。
+C++ 复用现有完整 marker 目录，在 200/500ms 详细窗口加载前保存摘要；不修改 marker
+提取逻辑。仅采用实际 AOSP 应用帧所属进程的主线程（TID=PID），按同 source 和操作
+半开区间关联 bindApplication。点位存在标 cold；完整操作覆盖、无已知丢失/未闭合
+marker 且有本线程 activityStart/Resume、没有 bind 时标 hot（点位口径），否则 unknown。
+不跨操作借用历史 bind，不使用其他应用或工作线程点位；身份不足保留未知。
+无丢帧的基线也从完整帧目录和操作目录生成状态，不依赖配对帧或详细窗口。
+
+原生 operation_startup_states 独立透传到 completed-frame 元数据。发布端通过
+native-startup-state-comparison-request/1 将保存摘要交给 C++ 去重、分组和计算双方
+cold/hot/unknown 次数及 same/different/mixed/unknown，不在 Python 重写判定。
+同 source/side/execution/application 的冲突记录显式失败。操作总结携带结构化对比及
+执行证据：不同重点论述，同类仅一句一致，混合展示构成，未知不当一致；不新增根因。
+run_identity 新增 operation_startup_states 策略身份，总结 schema 升至 /17；旧报告
+保持原样，旧结果缺少该事实时不得仅凭丢帧局部窗口补判。
+
 ## 2026-11-11：HTML 结论与 IO 字段精简
 
 在上一轮内核结构裁剪基础上，report_html_projection.project_frame_fields 作为既有

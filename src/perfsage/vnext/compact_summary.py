@@ -22,6 +22,7 @@ h3{font-size:15px;margin:16px 0 8px;color:#285f8c}
 {% if answer.totals is defined and answer.totals.target_frames is not none %}<div class="totals"><div class="total"><label>{{ '目标丢帧' if answer.has_baseline else '当前丢帧' }}</label><b>{{ answer.totals.target_frames }}</b> 帧</div>
 {% if answer.has_baseline %}<div class="total"><label>基线丢帧</label><b>{{ answer.totals.baseline_frames if answer.totals.baseline_frames is not none else '未提供' }}</b> 帧</div><div class="total"><label>丢帧差值</label><b class="{{ 'increase' if answer.totals.frame_delta is not none and answer.totals.frame_delta>0 else '' }}">{{ '%+d'|format(answer.totals.frame_delta) if answer.totals.frame_delta is not none else '未提供' }}</b> 帧</div>{% endif %}</div>{% endif %}
 <div class="intro"><p class="lead">{{ answer.summary }}</p></div>
+{% if answer.startup_state_comparison is defined %}<p class="boundary"><strong>{{ answer.startup_state_comparison.text }}</strong></p>{% endif %}
 {% for issue in answer.issues %}<section class="issue">
 <div class="heading"><span class="priority {{ issue.priority }}">{{ issue.priority }}</span><h2 title="{{ issue.title }}">{{ issue.title }}</h2></div>
 <p class="conclusion">{{ issue.detail }}</p>

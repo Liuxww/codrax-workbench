@@ -519,7 +519,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
-                "frame_results_reused","analysis_pruning"})
+                "frame_results_reused","analysis_pruning","operation_startup_states"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
         analysis=std::move(page);
@@ -607,6 +607,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     range_input["continuation"]=request.at("continuation");
     range_input["continuation_request"]=request.at("continuation_request");
     ScopePlan plan;
+    Value startup_states=Value::array();
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
     Value load_policy=config;
     if(windowed) {
@@ -621,6 +622,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         memory.mark("frame_catalogue_loaded");
         enter("frame_catalogue_plan");
         plan=plan_scopes(sources,range_input,config,control);bind_observation_identities(plan,sources);
+        startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
         operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
         std::vector<ScopeRequest> catalogue_requests;
         if(std::any_of(manifest.at("sources").items().begin(),manifest.at("sources").items().end(),
@@ -713,6 +715,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     enter("plan_scopes");
     if(!windowed)plan=plan_scopes(sources,range_input,config,control);
+    if(!windowed&&request.at("kind").text()=="trace")
+        startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
     check(control);
     memory.mark("frames_and_scopes_planned");
     enter("bind_observation_identities");
@@ -915,6 +919,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     projecting("population_analysis_fields");
     memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
+    if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
     if(windowed) {
         projecting("window_frame_count_summary");
         std::map<std::tuple<std::string,std::string,std::string>,I> counts;
@@ -1413,6 +1418,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             }
         }
         else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
+        else if(request.at("schema").text()=="native-startup-state-comparison-request/1")
+            publish(operation_analysis::compare_operation_startup_states(request.at("records"),control));
         else if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));
         else if(request.at("schema").text()=="native-fragment-plan-request/1") {
             auto plan=plan_fragment_catalogues(request,control);check(control);publish(std::move(plan));

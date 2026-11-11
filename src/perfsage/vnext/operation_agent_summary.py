@@ -21,7 +21,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/16-evidence-investigation'
+SCHEMA='operation-agent-summary/17-startup-state-comparison'
 LOG=logging.getLogger(__name__)
 
 
@@ -41,6 +41,7 @@ def select(overview,*,has_baseline=True):
     fields=('app_name','test_scene_name','atom_scene_operation','target_count')
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
+        **({'startup_state_comparison':row['startup_state_comparison']} if row.get('startup_state_comparison') else {}),
         **({} if has_baseline else dict(has_baseline=False)),
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
         count_comparison_available=bool(comparison.get('count_comparison_available')),

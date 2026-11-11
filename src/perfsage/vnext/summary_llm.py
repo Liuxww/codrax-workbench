@@ -492,6 +492,7 @@ def render_saved_summary(directory,display,evidence,*,operation=True):
         evidence_label=evidence_label,impact_label=impact_label,baseline_impact_label=baseline_impact_label,frame_delta_label=frame_delta_label,ms=ms)
     rendered=display
     markdown=rendered['summary']+'\n\n'+'\n'.join('**'+x+'**' for x in rendered['highlights'])
+    if rendered.get('startup_state_comparison'):markdown+='\n\n'+rendered['startup_state_comparison']['text']
     for issue in rendered['issues']:
         suffix='——'+impact_label(issue['statistics']) if 'statistics' in issue else ''
         markdown+='\n\n## '+issue['priority']+' '+issue['title']+suffix+'\n\n问题：'+issue['detail']

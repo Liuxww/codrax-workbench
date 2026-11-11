@@ -8,6 +8,34 @@ tool_calls 回复及最终证据复核；Fence 仍验证原 SSE 路径。完整�
 和必要模型状态，保留既有候选发布顺序、取消恢复与关闭清理。只改验收夹具和测试，
 生产根因、调度、模型配置与 C++ 均不变；验证边界和更新/回退见 deployment-analysis-probe.md。
 
+## 2026-11-11 启动操作冷热状态对比
+
+仅对名称含“启动”的操作，复用现有首轮 marker 目录；C++ 在目录释放前保存同源、
+同操作半开区间内的应用主线程 bindApplication 摘要。工作线程/其他应用不准入，
+同名多个主进程保留未知；无点位须有操作覆盖和本线程生命周期证据才按点位口径判热。
+既有操作目录归一化增加 bind_frames=false 复用入口，状态提取不再额外做一轮帧绑定。
+无丢帧基线仍能生成状态，逐次执行汇总由 C++ 完成；摘要独立通过 completed-frame
+元数据进入操作总结，same 固定一句，different 要求重点解释，mixed/unknown 保留边界。
+未修改 sys_decoder.cpp、fact_store.cpp、unit_sources.cpp 的 marker 提取逻辑；新旧库
+构建收据核对，原生源码仅 analysis_unit.cpp、unit_operations.cpp、unit_operations_detail.h
+三个文件有差异。新分析身份及操作总结 /17 避免复用缺少状态的旧结果。
+
+G:/codrax_test/validation/startup-state-20261111 中严格原生构建通过，新增 28 项行为
+测试通过（含二进制 SYS、文本、200ms 窗口外、主线程归属、半开边界、零丢帧基线、
+多次执行、检查点和最终报告/总结投影）。相关回归 246 passed、7 failed；七项旧窗口
+function_detail/整卡片对照和基线配对断言全部在改动前已部署原生库复现（旧库对应
+测试集 53 passed、7 failed），未改写冻结预期。UML 权威模型及 kernel 图已同步验证。
+工作树后续出现独立 IO 路径投影改动，保留其内容后，启动状态与操作总结组合回归
+再次通过 65 项（latest-integration.log）。
+真实采集对照收据为上述目录 verification.json：214,680,287 / 227,621,295 字节的两份
+文本 Trace，独立核对原始 bind 行、时间和 TID=PID（32784 / 13323），应用两侧均冷，
+对比标记一致。计数及业务帧事实保持；仅三处 runnable_contention.elapsed_ns 运行诊断
+计时不同，未删改原始对照文件。现有 progress 边界估算状态提取 1.767 / 0.808 ms。
+整任务单轮 51.219→68.095 s、55.638→80.758 s，未修改的目录扫描和窗口加载阶段
+同样变慢，不能据此声称整体吞吐或耗时保持；没有独立受控性能基准。二进制 SYS 为
+生产 ABI 合成测试，不冒充真实二进制验收；本轮未调用真实模型、未验证 Linux，
+不部署、不重启服务、不自动打开报告。
+
 ## 2026-11-11 HTML 结论与 IO 消费字段
 
 第二轮将字段投影放到 report_html_projection.py，由既有逐卡片导出点委托；

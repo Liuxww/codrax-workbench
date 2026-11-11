@@ -1,12 +1,156 @@
 #include "unit_operations_detail.h"
 #include "unit_execution_progress.h"
 #include "unit_frame_matching.h"
+#include "trace_source_metadata.h"
 
 #include <filesystem>
 #include <map>
 #include <set>
 
 namespace perfsage::unit::operation_analysis {
+// Consume the existing full marker catalogue before window hydration releases it.
+// No parser policy, frame decisions or matching inputs are changed.
+V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const V& input,const ControlView& control) {
+    A result;
+    if(!plan.frames)return result;
+    const auto operations=bind_jank_operations(sources,plan,input,control,false);
+    std::set<std::size_t> startup_sources;
+    for(const auto& operation:operations.operations)
+        if(first_string(operation.scope,{"operation_name","atom_scene_operation"}).find("启动")!=std::string::npos)
+            startup_sources.insert(operation.source_index);
+    if(startup_sources.empty())return result;
+    struct Thread {std::string application;std::vector<I> frames,binds,lifecycle;std::map<I,I> bind_lines;};
+    std::map<std::size_t,std::map<I,Thread>> threads;
+    for(const auto& frame:plan.frames->rows) {
+        check_cancelled(control);
+        if(!startup_sources.count(frame.source_index)||frame.frame_platform!=1||frame.application_code<0||
+           std::size_t(frame.application_code)>=plan.frames->applications.size())continue;
+        auto& item=threads[frame.source_index][frame.tid];
+        item.application=plan.frames->applications[std::size_t(frame.application_code)];
+        item.frames.push_back(frame.start_ns);
+    }
+    for(auto& source:threads) {
+        const auto lease=sources.acquire(source.first);if(!lease.store)continue;
+        for(auto& thread:source.second) {
+            std::sort(thread.second.frames.begin(),thread.second.frames.end());
+            const auto* pid=lease.store->process_id(thread.first);
+            if(!pid||*pid!=thread.first)continue; // Main thread, never RenderThread or a host worker.
+            auto& item=thread.second;
+            const auto found=lease.store->functions.find(thread.first);
+            if(found==lease.store->functions.end())continue;
+            for(const auto& call:found->second) {
+                check_cancelled(control);
+                if(call.name=="bindApplication"){item.binds.push_back(call.start);item.bind_lines.emplace(call.start,call.line);}
+                if(call.name=="activityStart"||call.name=="activityResume")item.lifecycle.push_back(call.start);
+            }
+            std::sort(item.binds.begin(),item.binds.end());std::sort(item.lifecycle.begin(),item.lifecycle.end());
+        }
+    }
+    for(const auto& operation:operations.operations) {
+        check_cancelled(control);
+        const auto name=first_string(operation.scope,{"operation_name","atom_scene_operation"});
+        if(name.find("启动")==std::string::npos)continue;
+        const auto app=first_string(operation.scope,{"application","application_name","app_name"});
+        const auto emit=[&](const std::string& application,I tid,const char* state,const char* reason,I bind=-1,I line=-1) {
+            result.emplace_back(O{{"source_id",operation.source_id},{"side",operation.side},
+                {"execution_identity",operation.identity},{"scope",operation.scope},{"application",application},
+                {"main_thread_id",tid>0?V(tid):V()},{"state",state},{"reason",reason},
+                {"bind_application_ns",bind>=0?V(bind):V()},
+                {"bind_application_source_line",line>=0?V(line):V()},
+                {"basis","application_main_thread_bindApplication_in_operation"}});
+        };
+        if(operation.status!="observed"||!operation.start_ns||!operation.end_ns) {
+            emit(app,-1,"unknown","operation_bounds_unavailable");continue;
+        }
+        const auto start=*operation.start_ns,end=*operation.end_ns;
+        const auto source=threads.find(operation.source_index);
+        if(source==threads.end()){emit(app,-1,"unknown","application_main_thread_unavailable");continue;}
+        const auto lease=sources.acquire(operation.source_index);if(!lease.store)continue;
+        std::map<std::string,I> main_candidates;
+        for(const auto& thread:source->second) {
+            const auto& item=thread.second;const auto* pid=lease.store->process_id(thread.first);
+            const auto frame=std::lower_bound(item.frames.begin(),item.frames.end(),start);
+            if(pid&&*pid==thread.first&&frame!=item.frames.end()&&*frame<end)++main_candidates[item.application];
+        }
+        std::set<std::string> ambiguous;
+        bool emitted=false;
+        for(const auto& thread:source->second) {
+            const auto& item=thread.second;
+            if(!app.empty()&&app!=item.application)continue;
+            const auto frame=std::lower_bound(item.frames.begin(),item.frames.end(),start);
+            if(frame==item.frames.end()||*frame>=end)continue;
+            emitted=true;
+            const auto* pid=lease.store->process_id(thread.first);
+            if(!pid||*pid!=thread.first) {
+                if(!main_candidates.count(item.application)&&ambiguous.insert(item.application).second)
+                    emit(item.application,-1,"unknown","application_main_thread_unverified");
+                continue;
+            }
+            if(main_candidates[item.application]>1) {
+                if(ambiguous.insert(item.application).second)emit(item.application,-1,"unknown","ambiguous_application_main_thread");
+                continue;
+            }
+            const auto bind=std::lower_bound(item.binds.begin(),item.binds.end(),start);
+            if(bind!=item.binds.end()&&*bind<end) {
+                emit(item.application,thread.first,"cold","bindApplication_observed",*bind,item.bind_lines.at(*bind));continue;
+            }
+            const auto life=std::lower_bound(item.lifecycle.begin(),item.lifecycle.end(),start);
+            const bool covered=lease.store->first<=start&&lease.store->last>=end&&
+                facts::trace_integrity_complete(*lease.store)&&lease.store->open_markers==0;
+            emit(item.application,thread.first,covered&&life!=item.lifecycle.end()&&*life<end?"hot":"unknown",
+                covered&&life!=item.lifecycle.end()&&*life<end?"complete_operation_without_bindApplication":"startup_capture_coverage_unverified");
+        }
+        if(!emitted)emit(app,-1,"unknown","application_main_thread_unavailable");
+    }
+    return result;
+}
+
+V compare_operation_startup_states(const V& records,const ControlView& control) {
+    struct Group {std::map<std::string,std::map<std::string,I>> counts;A executions;};
+    std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
+    std::map<std::tuple<std::string,std::string,std::string,std::string>,std::string> seen;
+    for(const auto& row:records.items()) {
+        check_cancelled(control);
+        const auto& scope=row.at("scope");
+        const auto name=first_string(scope,{"operation_name","atom_scene_operation"});
+        if(name.find("启动")==std::string::npos)continue;
+        const auto app=str(row,"application"),side=str(row,"side"),state=str(row,"state");
+        if((side!="target"&&side!="baseline")||(state!="cold"&&state!="hot"&&state!="unknown"))
+            throw std::invalid_argument("invalid saved operation startup state");
+        const auto identity=std::make_tuple(str(row,"source_id"),side,str(row,"execution_identity"),app);
+        const auto previous=seen.emplace(identity,row.json());
+        if(!previous.second) {
+            if(previous.first->second!=row.json())throw std::invalid_argument("conflicting operation startup states");
+            continue;
+        }
+        const auto key=std::make_tuple(app,first_string(scope,{"test_case_name","test_case","test_scene_name"}),name);
+        auto& group=groups[key];group.executions.push_back(row);++group.counts[side][state];
+    }
+    A result;
+    for(auto& entry:groups) {
+        auto& counts=entry.second.counts;O sides;
+        std::map<std::string,std::string> states;
+        for(const auto* side:{"target","baseline"}) {
+            auto& c=counts[side];sides[side]=O{{"cold",c["cold"]},{"hot",c["hot"]},{"unknown",c["unknown"]}};
+            states[side]=c["unknown"]||(!c["cold"]&&!c["hot"])?"unknown":c["cold"]&&c["hot"]?"mixed":c["cold"]?"cold":"hot";
+        }
+        const auto t=states["target"],b=states["baseline"];
+        const std::string status=t=="unknown"||b=="unknown"?"unknown":t=="mixed"||b=="mixed"?"mixed":t==b?"same":"different";
+        const auto label=[](const std::string& state){return state=="cold"?"冷启动":state=="hot"?"热启动（按点位口径）":state=="mixed"?"冷热混合":"无法判定";};
+        std::string message=status=="same"?std::string("启动状态一致：均为")+label(t)+"。":
+            std::string("启动状态")+(status=="different"?"不同":"待核对")+"：目标"+label(t)+"，基线"+label(b)+"。";
+        if(status=="different")message+="启动条件存在差异，不能将丢帧差异全部直接归为版本性能退化。";
+        if(status=="mixed")for(const auto* side:{"target","baseline"}) {
+            const auto& c=counts[side];message+=std::string(side==std::string("target")?"目标":"基线")+"冷/热/未知："+
+                std::to_string(c.at("cold"))+"/"+std::to_string(c.at("hot"))+"/"+std::to_string(c.at("unknown"))+" 次。";
+        }
+        result.emplace_back(O{{"app_name",std::get<0>(entry.first)},{"test_scene_name",std::get<1>(entry.first)},
+            {"atom_scene_operation",std::get<2>(entry.first)},{"status",status},{"counts",std::move(sides)},
+            {"text",message},{"executions",std::move(entry.second.executions)},{"basis","bindApplication_marker_convention"}});
+    }
+    return O{{"schema","operation-startup-state-comparison/1"},{"rows",std::move(result)}};
+}
+
 namespace {
 const V* descriptor(const SourceSet& sources,std::size_t index) {
     return index<sources.entries.size()?&sources.entries[index].descriptor:nullptr;
@@ -148,7 +292,7 @@ std::string startup_identity(const V& observation) {
 }
 
 OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan& plan,
-        const V& comparison_input,const ControlView& control) {
+        const V& comparison_input,const ControlView& control,bool bind_frames) {
     check_cancelled(control);
     OperationBindings result;
     const V* manifest=get(comparison_input,"manifest");
@@ -323,6 +467,7 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     });
 
     progress.advance(result.operations.size());
+    if(!bind_frames)return result; // Startup facts need the catalogue, not another frame assignment.
     const auto frame_count=plan.frames?plan.frames->rows.size():0;
     progress.reset("frame_sort","frames",frame_count);
     std::vector<std::size_t> frame_order;
