@@ -44,15 +44,8 @@ def _compact_trace_marks(evidence):
 
 def _compact_frame_item(item):
     if not isinstance(item,dict):return item
-    result=item
-    # These saved kernel/summary inputs have no HTML consumer. Keep them in
-    # checkpoints and analysis.json; never mutate the saved card on export.
-    for side in ('target','baseline'):
-        value=item.get(side)
-        if isinstance(value,dict) and any(key in value for key in ('frame_analysis','summary_context')):
-            if result is item:result=dict(item)
-            result[side]={key:value for key,value in value.items()
-                          if key not in ('frame_analysis','summary_context')}
+    from .report_html_projection import project_frame_fields
+    result=project_frame_fields(item)
     if item.get('trace_evidence'):
         evidence=_compact_trace_marks(item['trace_evidence'])
         if evidence is not item['trace_evidence']:

@@ -1,5 +1,28 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-11：HTML 结论与 IO 字段精简
+
+在上一轮内核结构裁剪基础上，report_html_projection.project_frame_fields 作为既有
+ReportRenderer 的 HTML 专用投影，不改变 analysis.json、帧数据库、C++ 决策或缓存身份。
+真实字段为 analysis_results、file_path、path、impact_duration_ns；problem_causes 的
+度量字段为 impact_ns。target/baseline.problem_causes 仅保留 label/key/mechanism/impact_ns。
+两侧 analysis_results 与 difference_results 按 report.js 的直接消费字段保留：结论身份、
+排名、全文/详情、锁分组、工作线程、源码、竞争线程及 IO/合并来源上下文；移除未消费的
+blocking_chain、presentation_refs、原始标记、准入审计等字段。投影发生在结论格式化之后，
+不参与原始首因、排序或统计，不改变保存的原生 verdict。
+
+state_hypothesis.evidence.io_files 不进入 HTML；保留其他已存在的 evidence 内容。
+保留的 io_detail/io_objects/io_files 条目仅包含 file/file_path/path/dev/ino/ino_text/count/
+impact_duration_ns/impact_ns/thread_name/file_identity_kind；io_detail.other_files 仍为
+子条目容器，同样按该字段集裁剪。ino_text、零值及实际计量类型保持，不新增拼写别名。
+key_evidence[].io_file 是另一种页面证据结构，仍保留 path/count/impact_duration_ms，
+不将纳秒条目白名单套用到毫秒展示结构。
+
+同一结论的可见 IO 来源按现有 savedIoObjects 顺序投影，完整保留字段及显示文件身份
+相同的重复条目只保留第一条，不累计或重新计算 count/impact。不同结论、版本、线程名、
+文件身份或计量值均不合并；io_files 是显式保留的精简历史列表，不代替可见来源。
+目标页、独立基线页和差异结论共用同一 HTML 投影，无新增默认回退或 Trace 查询。
+
 ## 2026-11-09 后台帧匹配结果视图
 
 `POST /api/workbench/v1/projects/{project}/frame-matching` 委托普通任务的同一提交实现，
