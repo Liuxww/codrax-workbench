@@ -4,3 +4,10 @@ native/boost/** -text
 /docs/architecture-v1/*.png export-ignore
 /docs/agent-tasks export-ignore
 /docs/report-experience-v1 export-ignore
+
+# Offline research inputs, source mirrors and their maintenance entry points.
+/data export-ignore
+/resources/aosp-android16-core export-ignore
+/config/research-radar-sources.json export-ignore
+/scripts/update_research_radar.py export-ignore
+/scripts/sync_aosp_android16_core.py export-ignore
