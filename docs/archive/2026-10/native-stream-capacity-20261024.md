@@ -15,7 +15,7 @@
 
 ## 尚未完成
 
-后续更新：正式 Trace 注册文件回执的流式归约已将根 findings 和 Candidate 外排，最终编码直接读完整磁盘行；最新结果见 `docs/native-full-findings-20261024.md`。以下为当时的剩余项，不能作为后续完整根 findings 的现状；其他统计输出和嵌套结果仍可能物化。
+后续更新：正式 Trace 注册文件回执的流式归约已将根 findings 和 Candidate 外排，最终编码直接读完整磁盘行；最新结果见 `docs/archive/2026-10/native-full-findings-20261024.md`。以下为当时的剩余项，不能作为后续完整根 findings 的现状；其他统计输出和嵌套结果仍可能物化。
 
 上述减少复制和提前释放是局部内存收敛，**没有将完整全局结果改成有界内存人口**。全局 `Value output` 仍在流式编码前构造；不能用已去除的 INT_MAX 限制或 Python findings 外排宣称这一点已经解决。
 

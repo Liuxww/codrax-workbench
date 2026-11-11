@@ -1066,7 +1066,7 @@ remove_owned，读取并校验当前 attempt、取消状态和受控路径，不
 容量复核把原先返回全部路径再在 Python 求和改为 SQLite 按同一物理路径去重聚合；
 仍排除共享根、已清理数据集及当前 uploads 的直接子文件，保留删除失败字节收费。
 目录扫描和聚合仍随存量增长，本批不宣称已经完成增量容量记账。
-部署、回退及验证状态见 `docs/version-trace-publication-20261029.md`。
+部署、回退及验证状态见 `docs/archive/2026-10/version-trace-publication-20261029.md`。
 本次为 Python 输入发布职责，原生计算、ABI、分析身份和输出基线不变。
 
 ## 2026-10-29 恢复操作内正常帧匹配候选
@@ -1086,25 +1086,25 @@ remove_owned，读取并校验当前 attempt、取消状态和受控路径，不
 ## 2026-10-28 兼容与报告修复独立提交
 
 Windows 的非 GCC 原生构建对生产与 smoke 对象统一启用 MSVC STL 支持的运行时互斥量构造宏；Python 3.8 报告预览以 startswith／切片替代 removeprefix，保留严格的原始身份关联。OH 雷达在 C++ 按闭合、同步且包含事件的真实 ReceiveVsync 祖先关联；缺失 now／vsyncId 保留 null，不使用相邻帧或数量补造身份。分析指纹新增 `oh_radar_association=recorded-receive-ancestor/2`。
-本次修复缺失可选 VSync 元数据时漏检及报告漏帧，保留阈值、规则优先级、取证预算与 cleanup 的独立 RS 删除；公共 ABI、事实格式与 UML 依赖关系不变。完成帧存储、窗口复用及报告卡片改造不在本次范围。验证与配对部署／回退见 [兼容和报告修复记录](../compat-report-cleanup-20261028.md)。
+本次修复缺失可选 VSync 元数据时漏检及报告漏帧，保留阈值、规则优先级、取证预算与 cleanup 的独立 RS 删除；公共 ABI、事实格式与 UML 依赖关系不变。完成帧存储、窗口复用及报告卡片改造不在本次范围。验证与配对部署／回退见 [兼容和报告修复记录](../archive/2026-10/compat-report-cleanup-20261028.md)。
 
 ## 2026-10-28 数字归一化独立双分支提交
 
 函数负载统计把名称中的有符号整数、小数、指数及十六进制值统一为 `<number>`，不同非数字文本仍分别统计。C++ 先依据原始调用树扣除子调用，再累计同组排他 Running；普通帧、启动、Fence／等待依赖与双侧比较共用统计键。原始名称、节点／父节点身份、调度区间及实例事实保留，详情提供有界原始名称列表。分组表示同类负载，不证明同节点重复执行或业务冗余。
 这是明确的业务判定调整：原本分散的实例负载可能累计达到既有门槛；不调整其他规则优先级、范围或预算，不重生成冻结基线。分析指纹新增 `function_load_grouping=ignore-numeric-values/1`；公共 C ABI、事实格式、UML 接口与依赖关系不变。Python 仅配对指纹，不重写内核规则。
-验证、分支隔离及部署回退见 [数字分组独立记录](../numeric-function-groups-push-20261028.md)。部署须配对 Python 与重新构建的原生库；本次不替换服务，历史任务不原地改写。
+验证、分支隔离及部署回退见 [数字分组独立记录](../archive/2026-10/numeric-function-groups-push-20261028.md)。部署须配对 Python 与重新构建的原生库；本次不替换服务，历史任务不原地改写。
 
 ## 2026-10-28 原生结果树内存优化独立提交
 
 在既有 C++ 结果生产、追加归并和事实值容器内优化所有权，不新增 Python 业务规则或第二套分析实现。已知批量追加显式转移 Value 树；同身份冲突仍完整校验，错误不静默吞掉。内部 Object 复用 Boost.Container 有序树，保持键排序、引用稳定、独立复制和 JSON 语义。公共 C ABI、事实格式、缓存版本、范围、优先级、预算和取消／恢复协议不变，UML 接口与依赖关系无需调整。
-构建冻结与源码／wheel 分发包含固定来源的 Boost 头文件和许可证；部署须整体重建并配对原生库，不能混用新旧容器对象。完成帧发布、数字分组与其他待提交修改不在本轮范围。验证、性能证据及回退见 [本轮独立记录](../native-memory-cleanup-20261028.md)。
+构建冻结与源码／wheel 分发包含固定来源的 Boost 头文件和许可证；部署须整体重建并配对原生库，不能混用新旧容器对象。完成帧发布、数字分组与其他待提交修改不在本轮范围。验证、性能证据及回退见 [本轮独立记录](../archive/2026-10/native-memory-cleanup-20261028.md)。
 
 ## 2026-10-28 独立提交：删除跨帧补充结论
 
 删除 `phase_work_*` 正常参考帧阶段工作量解释、`rare_work_*` 历史低频函数解释，以及脏布局跨帧 N/M 命中比例和专用统计、审计、选择器。保留本帧确定性根因、本帧 Running 证据、基线对照以及帧匹配所需历史特征，不改变第一根因顺序和统计。
 分析身份增加 `cross_frame_explanations=no-phase-reference-layout-recurrence-or-rare-work/1`，旧结果不原地改写，冻结基线不重新生成。此为明确的业务范围删除。
 
-本次提交与完成帧存储、帧卡片发布、独立 OH RS 删除、Boost 和数字分组分别隔离。验证使用 HEAD 加本次补丁的 G 盘快照，结果见 [跨帧补充删除验证](../cross-frame-removal-20261028.md)。
+本次提交与完成帧存储、帧卡片发布、独立 OH RS 删除、Boost 和数字分组分别隔离。验证使用 HEAD 加本次补丁的 G 盘快照，结果见 [跨帧补充删除验证](../archive/2026-10/cross-frame-removal-20261028.md)。
 部署需配对 Python 分析身份与原生库，本次不替换服务。回退使用本次提交的 Git revert，并配对回退发布产物，不覆盖同工作区其他修改。
 
 ## 2026-10-28 函数排他 Running 数字归一化
@@ -1252,7 +1252,7 @@ AOSP 上下文、调度选择、依赖续查和重复工作事实不进入持久
 后续批量与工具接线见下一节，验证状态分别记录。
 冻结快照已通过 29 项同源原生 smoke、87 项回归，以及两份真实 Trace 对照；
 唯一展示变化为一处完全重复证据文案从两遍保留一次，名称、顺序、统计和缩略图一致。
-实测、精确恢复边界和限制见 `../completed-frame-results-20261028.md`。
+实测、精确恢复边界和限制见 `../archive/2026-10/completed-frame-results-20261028.md`。
 本节不代表并行存储改造、4000 Trace、多用例或部署已验收。
 
 ## 2026-10-28 批量完成帧结果协议（本轮扩展）
@@ -1279,7 +1279,7 @@ SQLite 同时保存报告需要的未完成结果和已完成结果，只有 `fr
 定位支持该引用；任务完成后复用原有事实清理规则。实现身份增加
 `completed_batch_reports=sqlite-final-results/2`，禁止混用旧批量缓存。
 
-验证与速度／USS 实测见 `../completed-frame-results-20261028.md`；不能由两用例样本
+验证与速度／USS 实测见 `../archive/2026-10/completed-frame-results-20261028.md`；不能由两用例样本
 推断 4000 Trace 或部署已验收。部署须配对 Python 与新原生库，回退使用改前配对产物。
 
 ## 2026-10-28 操作分析链路删除：两种模式仅保留丢帧归属和启动
@@ -1348,7 +1348,7 @@ Python、C++ 库和前端资产；回退通过 Git 切换原分支/提交并配�
 显式时限、CPU／进程数／磁盘／输出限制及失败清理；系统／容器的内存限制仍由系统执行。
 `finish/close` 保留调用生命周期约定；历史 memory_pressure 诊断仍可读取。
 Python 调度职责未迁入 C++，不改变原生 ABI、根因、预算收据或检查点格式。
-验证、部署和回退见 `../runtime-cutoff-removal-20261027.md`。
+验证、部署和回退见 `../archive/2026-10/runtime-cutoff-removal-20261027.md`。
 
 2026-10-27 后续撤销调度器的 USS 自动停止：内存观测不再生成
 `resource_limit_kind=memory`；采样、峰值与准入继续保留。仅需配对更新 Python
@@ -1386,7 +1386,7 @@ Python 只声明消费者，取证和决策继续由 C++ 执行；不新增公�
 跨丢帧阈值的供给结论保留既有必显规则。原生分类仍供根因页按原契约使用。
 不修改原生检测、总丢帧集合、缓存、ABI、原始分析 JSON 或 MCP 取证。
 后续独立修复保留；已生成的自包含报告须重新发布才能体现回退。
-验证、部署与回退见 `../report-root-consistency.md`。
+验证、部署与回退见 `../archive/2026-10/report-root-consistency-20261026.md`。
 
 ## 2026-10-26 临时事实存储与完成后释放
 
@@ -1403,19 +1403,7 @@ Python 只声明消费者，取证和决策继续由 C++ 执行；不新增公�
 验证与准备路径处理已释放的临时事实，不新增静默回退。原始 Trace 不删除。
 新文件不能交给旧二进制读取；回退需同时清理该次临时 v5 文件并按原始 Trace 重跑，
 不得伪装为 v4。真实 Trace 的大小、读写、完整结果和峰值 RSS 验证见
-`../facts-storage-validation-20261026.md`；该记录区分原生离线验证与服务部署。
-
-## 2026-10-26 RS 单帧详情展示与无异常短路
-
-普通 OH RS 检测保持独立帧身份和 UI 统计边界。没有异常阶段 scope 时，执行端仅完成
-检测收据，不调用 RS 测量、调查、依赖补充或解释投影。正常与未完整检测仍分别记录，
-不得把未完整检测升级为正常。已有 `oh-rs-frame-analysis/1`、C ABI 和缓存身份不变。
-
-报告投影的 `oh_rs_analysis.cards` 每项对应一帧，`rs_stages` 保存该帧各已调查阶段的
-共用单帧卡片投影；无取证结果时保留异常阶段及待完成提示。实际版本侧保持，RS 不进入
-UI 匹配或总量统计。UI 与 RS 卡片共用展示列表、筛选和分页，不生成独立 RS 统计表。
-没有 RS 异常帧时不生成该报告字段。相关行为与部署边界见
-[RS 帧说明](../oh-rs-ordinary-frames.md)。
+`../archive/2026-10/facts-storage-validation-20261026.md`；该记录区分原生离线验证与服务部署。
 
 ## 2026-10-26 单份 HTML 报告发布
 
@@ -1768,7 +1756,7 @@ MCP 的原白名单、工具超时和配置不改写，不自动强制选择某�
 io_scopes 查询 IoAccessIndex，不据文件身份补齐改变因果、影响分配、首因和统计。
 转换入口、回复绑定和 source 身份去重不变；dev 为精确 major:minor 字符串，inode
 沿用十进制／0x 十六进制归一。跨语言方法、ABI、类关系与缓存版本不变。验证和现场
-数据边界见 `../io-identity-scope-20261024.md`。
+数据边界见 `../archive/2026-10/io-identity-scope-20261024.md`。
 
 ## 2026-10-24 工具准备、预算预留与请求构建
 
@@ -1794,7 +1782,7 @@ ToolSession 先独立 prepare，再等待原序号，只在 reserve 和原子写
 
 日志分为 tool_native 的 prepare／reserve／materialize／apply、tool_admission 等待及
 tool_dispatch 执行。并发累计耗时不能与 wall 相加。验证与部署说明见
-`../tool-admission-pipeline-20261024.md`。
+`../archive/2026-10/tool-admission-pipeline-20261024.md`。
 
 prepare／reserve 为窄元数据动作，仅保留 RSS 和耗时诊断，明确记录 uss_sampling=rss_only，
 不为每次控制调用扫描完整进程 USS。该选择只影响 MemoryObservation 的诊断采样，
@@ -1811,7 +1799,7 @@ IO-only 批次不创建 ToolSession，不写无用途的 admission journal；nat
 启用 agent 的混合任务先独立查表，保留原始 preanalysis，待原顺序预算和 agent 回复后
 统一 native apply，不能提前修改 agent 输入。显式 batch_requests 兼容适配器保持原行为。
 新增 io_map_load、io_mapping、io_mapping_apply 计时，表的生命周期止于该批次，不使用
-进程全局缓存。验证、部署及回退见 ../io-map-admission-20261024.md。
+进程全局缓存。验证、部署及回退见 ../archive/2026-10/io-map-admission-20261024.md。
 
 ## 2026-10-24 追问慢模型等待时限
 
@@ -1887,7 +1875,7 @@ RS 检测有明确业务补充：完整 Render 的唯一真实 `RenderFrame` 父
 缺父子边或父内多个 Render 时不扩大范围。不能用近邻时间连接，不改变 UI 统计。
 报告只投影保存的诊断；旧结果无紧凑调度列时为 `facts_not_recorded`，不静默重查。
 原生 DLL 必须重建。来源、具体边界与剩余设备证据见
-[OH UI 与 RS 帧根因分析](../oh-ui-rs-root-cause-analysis.md)。
+[OH UI 与 RS 帧根因分析（旧文档已删除）](../native-kernel-doc-cleanup-20261111.md)。
 
 ## 2026-10-24 连续范围的频率收益计量
 
@@ -3853,7 +3841,7 @@ JIT 需要完整 `JIT compiling <method> (kind=<kind>) from <dex>` 点位；应�
 只追加缺少的显示项，不修改主结论、已有槽位和概览统计；未知、未检查、证据不足、
 不适用、反证及模型候选不提升为确定性补充根因。既有结论身份契约负责显示去重。
 新增报告字段 native_decision_id 只引用已有判定，不改原生 ABI、类关系或分析缓存版本。
-细节与保存报告兼容见 ../native-supplementary-report.md。
+细节与保存报告兼容见 ../archive/2026-10/native-supplementary-report-20261016.md。
 
 ## 2026-10-16 目录操作目录与多 Trace 匹配
 
@@ -5018,22 +5006,6 @@ SYS worker 补充 sys_parse 的 cache_lookup_or_lease、parser_admission（确�
 lock_contention 与 android_monitor_wait 的结论根据 trace_markers 经 java_lock_events 分类；存在且仅存在一个 lock_group_key 时写入 lock_group（JSON 两元素数组）。ART 内部锁按类型与锁名分组，Monitor 按类型与等待位置／阻塞调用位置分组；沿用已有 key，不把方法或 owner 名称当作对象地址。混合组没有单一 lock_group，不能用首个事件假定全部证据属于一组。明确非 Java 的内核锁不参与归并。
 
 append_explanations 对既有和新增补充结论统一分类及拆分，再委托公共 C++ 结论归并，不再维护独立 lock_group 去重分支。本节原先“不同锁组即使同 ID 也保留”的规则已由上文 2026-10-15 单帧统一 ID 契约替代；锁组保留为事件和详情。固定首根因不拆分、不重命名、不改变其影响量或排序；单组拆分保留已有测量，多组拆分不复制总影响量为每组测量。窗口报告也不预先按标题覆盖证据或过滤同 ID 来源，全部交由同一合并入口；非锁冻结基线不重生成。
-
-## 当前实现补充：常见阶段内的特殊函数占用（2026-10-14）
-
-FrameExplanationPipeline 在 supported function_load 首结论命中既有 COMMON 阶段时，追加最多一条 phase_work 解释，不替换首结论。PhaseWorkReferences 只聚合本次已取得的 count=0 的 jank/jank_reference 事实，按平台、应用、用例、操作和线程角色隔离，正常帧重复身份不重复计样。阶段完整、具 Running 事实、至少三个完整参考帧才构成比较依据；缺少、截断或不完整的事实不能用作“没有该函数”的零值。没有足够参考时不追加，不改变既有查询范围或预算。
-
-子函数必须有同线程 parent_id 祖先链连到该阶段，且处于阶段与帧的半开区间内；无关系的邻近调用不归入阶段。复用 exclusive_function_load 的 C++／参考记账，父子 Running 不叠加；非调用栈标记、常见阶段包装及不完整工作不提升为特殊函数。以正常帧均值（包括完整阶段中未出现该子函数的零值）比较本帧调用次数和独占 Running，两种正向相对差异等权乘以本帧实际独占 Running 选取最大项；仍受共用机制影响阈值约束。该分数只用于优先选择，不当成影响时长，测得的 Running 也不宣称全量为新增耗时。
-
-frame_mechanism_results 增加可选 phase_work_references 窄聚合参数；普通内存入口构建本次引用，持久报告准备在既有流式 cohort 扫描时构建，再供八条目标的批处理共用。不保留正常帧调用栈，不增加整 Trace 复制或查询。新结论含 explanation_of_primary、phase_work_detail 与原始子调用标记；次数、耗时、参考样本数和权重只在详情。报告投影继续只读已准备结果；已有解释资产不因展示自动重算，缓存 schema、预算和原首根因统计不变。阶段选择已接入下述 C++ SupplementaryDecision，Python 的正常帧聚合、范围准备与证据投影仍保留。
-
-## 当前实现补充：稀疏阻塞线程与补充选择内核（2026-10-14）
-
-共享 investigate 在已有 Sleep top_blocker 责任区间内追加线程解释；不改最初的阻塞关系、首根因或优化结论。当调度覆盖不低于 95%、未知时长不超过 5%、Running 不低于阻塞贡献的 60%、完整函数独占 Running 总量低于线程 Running 的 10%，且实际 Running 满足补充最小时长时，才可给出阻塞线程高负载。已支持的具体根因、供给不足、主要中断占用、线程身份歧义不使用该退化。沿原有上游链、深度和约束取已有事实，不新增查询或扩大取证范围；没有调用点位也可依据调度事实解释线程执行占用。
-
-点位选择优先已有明确机制标识，其次以实际独占 Running × (1 + log1p(调用次数)) 选择一个非通用阶段调用。点位只作为线索放入详情，单独记录实测占用；不把未打点的 Running 归入该点位。标记被裁剪到既有责任区间，线程层标记只指向实际 Running 调度块，不制造函数事件。sparse_function_clue 的 causal_claim 与 unmarked_running_attributed 均为 False。原因名称不含次数或时长，第一条根因保持不变。
-
-native/decision_projection.cpp 的 perfsage_select_sparse_blocker_work 与 perfsage_select_phase_work 是两个新增窄 C ABI。前者借用五列 int64（机制标识、Running、次数、名称序、非通用阶段标识）及责任／调度／供给标量，返回线程解释许可与点位索引；后者借用五列 int64（本帧 Running、次数、参考 Running 总和、参考次数总和、名称序），在 C++ 计算平均、等权差异与排名，返回选中索引。名称排序的 tie 与参考实现一致，空点位也通过原生入口判定。Python supplementary_decision 负责验证编码和调用，旧库／不可表示输入保留显式参考实现；结果投影不重新排名，不保留输入指针、应用容器或 Trace。doctor 新增两个能力标识，UML 同步实际 C++ 决策与 Python 投影关系。600 组种子数据对照及禁止 Python oracle 的测试证明新库的实际执行路径，而非仅检测导出符号。
 
 ## 当前实现补充：下载流的 SQLite 事务边界（2026-10-14）
 
@@ -7509,16 +7481,6 @@ sweep 结束后沿用 60 秒维护间隔；请求返回 202，等待下一轮及
 图递归步数由12改为20，以容纳中间件和工具节点；ModelCallLimitMiddleware仍限制4次模型调用，工具仍为6次，不增加模型/工具或时间预算。
 
 
-## 2026-10-23 非 Fence OH UI／RS 独立帧人口
-
-普通 trace 在既有 UI 调查完成后，追加独立 oh_rs_analysis（oh-rs-frame-analysis/1）。
-RS DoComposition 与唯一同进程同周期 Render 阶段按实际调用关联，各阶段按 refresh_hz
-的一周期预算独立检测，不相加墙钟；未知／冲突身份不按时间强配。原 UI FrameDirectory、
-metrics、findings、匹配与统计保持原口径。RS 结果与 receipt 专用归并，应用为实际
-ordered transaction selection 的来源集合，支持单应用、多应用、未知，coverage=partial；
-cache/skip 不证明执行，参与不等于延迟责任，不声明物理呈现。C ABI、解析缓存不变。
-事实、边界、部署回退和验收详见 [实施说明](../oh-rs-ordinary-frames.md)。
-
 ## 2026-10-23 已保存启动统计的只读投影
 
 Python 统计入口只读取已发布并校验散列的 `result.json`，投影 C++ 保存的
@@ -7551,7 +7513,7 @@ result.wakeup_source_graph.status 的已保存摘要，不重复展开证据。�
 `ResultFindings`，关闭临时行文件；解码、投影、元数据或发布失败同样关闭所属行文件。
 嵌入式 publish 回调若保留未发布结果，负责其只读行集合的最终关闭，不关闭调用方
 提供的通用 `JsonRows`。原有取消、发布门禁、原始异常因果链与历史回执约定保持。
-实现与性能证据见 [本轮能力审查](../capability-gap-review-20261023.md)。
+实现与性能证据见 [本轮能力审查](../archive/2026-10/capability-gap-review-20261023.md)。
 
 ## 2026-10-24 独立协商的 64 位结果流
 
@@ -7564,7 +7526,7 @@ Python 正式流式路径要求新能力；缺失或不匹配明确拒绝，无�
 全局合并只在已消费的批次上 move 转移行；相等核验、碰撞处理、重复记录语义及顺序
 不变。解释临时人口先于组合投影释放。业务投影进度增加各子阶段观察，不产生新决策，
 不改变统计或预算。完整全局结果仍驻留，不宣称有界内存或尾段线性。
-代码、检查状态及剩余验证见 [原生结果容量修复](../native-stream-capacity-20261024.md)。
+代码、检查状态及剩余验证见 [原生结果容量修复](../archive/2026-10/native-stream-capacity-20261024.md)。
 
 未配置MCP时不加载适配器；配置非空时在线程中加载适配器并初始化全部服务。组件加载发布loading状态，仍计入原120秒总预算。
 
@@ -7675,11 +7637,11 @@ owned checkpoint64；缺失时明确拒绝，不降级或静默回退。旧库�
 
 正式 Trace 注册文件回执的流式归约通过 `FindingRowReader` / `FindingRowEditor` 接入共用计算。`ReductionFindings` 复用 `ReductionRowMap` 保存完整有序行与私有顶层字段更新；全局分组保留原规则计算的特征、标签、签名和历史身份，根因目录按原顺序读取完整原因。Candidate 全成员按 ID 外排，baseline ID 保留最后行位置，全局人口和复现率口径不变。最终 writer 从行存储逐行编码，不重新物化根 findings。接口与完整数组 adapter 调用相同业务实现，不增加静默回退、规则副本或缓存版本。
 
-缺失/null/非数组 findings 的兼容与拒绝顺序、原工作目录验证顺序保持；私有存储关闭覆盖正常、取消与 writer 失败。内存仍随必要索引、分组投影及其他统计增长，不声明整个结果 O(1) 或 4000 份达标。实现、原生行为、未完成的整库/现场验收及回退见 `docs/native-full-findings-20261024.md`。
+缺失/null/非数组 findings 的兼容与拒绝顺序、原工作目录验证顺序保持；私有存储关闭覆盖正常、取消与 writer 失败。内存仍随必要索引、分组投影及其他统计增长，不声明整个结果 O(1) 或 4000 份达标。实现、原生行为、未完成的整库/现场验收及回退见 `docs/archive/2026-10/native-full-findings-20261024.md`。
 
 正式归约将运行 workspace 传入 C++ `project_native_frame_explanations`。公共补充解释和帧工作解释通过同步 sink 转移完成行；原对象/字典 API 委托同一实现。common/work/audit 复用 `ReductionRowMap`，全局 recurrence、baseline、正常帧 phase reference、重复 ID 最后写入和输出顺序保留。文件失败直接失败，无错误后静默回退。无 workspace 的原入口保持内存存储。
 
-行存储复用 64 KiB JSON stream 和检查后的 64 位 append offset，写完前不替换旧键；取消、异常通过 RAII 关闭私有文件。新增 explanation_common/work/merge 观测阶段。完整 findings 与 Candidate 缓存仍驻留，不能据此声明整个归约有界。验证及部署边界见 `docs/native-explanation-spill-20261024.md`。
+行存储复用 64 KiB JSON stream 和检查后的 64 位 append offset，写完前不替换旧键；取消、异常通过 RAII 关闭私有文件。新增 explanation_common/work/merge 观测阶段。完整 findings 与 Candidate 缓存仍驻留，不能据此声明整个归约有界。验证及部署边界见 `docs/archive/2026-10/native-explanation-spill-20261024.md`。
 
 # OH 帧依赖补充事实（2026-10-24）
 
@@ -7738,13 +7700,6 @@ job 日志的 `analysis_progress` 把导入后的分析流水线分为 1/3 单�
 
 workbench serve 的帧标记统计默认位于 workspace/frame-marker-statistics.sqlite；显式 PERFSAGE_FRAME_MARKER_STATS 优先。更新停服后以 SQLite backup 无损保留原 runtime 默认统计，既有或晚到的目标不覆盖，counts/batches 不重算。该可选元数据数据库加入工作区备份和恢复的摘要及完整性校验。合成发布探针只使用 scratch 统计并恢复环境，不能修改用户统计或只读源码；计算、匹配、原生 ABI 与结果/缓存版本不变。
 
-## 2026-10-24 独立 RS 帧规划的平台提前准入
-
-`unit_oh_rs_frames::has_oh_rs_frame_sources(SourceSet, configuration)` 仅检查已有 descriptor，复用既有 enabled_source 平台规则（版本侧配置优先于全局配置，再取来源声明）。analysis_unit 在进入 oh_rs_frame_planning 前使用该检查；全体来源不适用时不进入阶段。planner 对混合来源逐条先筛选再 acquire，避免排除来源触发事实重新驻留。
-
-guest／AOSP 不增加独立 OH RS 人口，harmony／all 与既有来源回退语义保持不变。此变更不关闭卓易通已有送显链 RS 依赖调查，不改 UI 帧、首因、统计、预算、缓存或 C ABI；Python 不增加平台决策。内部接口及内核类图同步。
-
-
 ## 2026-10-24 分析任务用例必选
 
 新分析提交沿用 Python 输入接入职责和既有 `case_selection.choices` 目录：所选数据的共同可选用例非空时，必须显式提供至少一个 `test_case_names`（保留标量兼容），否则 HTTP 400 `test_case_required`。共同目录为空的数据保留原分析入口。既有幂等重放及已保存任务执行语义不变；不修改 C++ 决策、预算或缓存身份。Web 在已选数量超过20时即时显示 LLM 超时风险、分析成功率及耗时提醒，允许继续；20及以下不显示此提醒。无新增 DTO、类或跨语言接口。
@@ -7759,7 +7714,7 @@ prepared_directory_config 共用输入投影：已准备映射优先于旧／缺
 Workbench 自动启用，直接调用尊重禁用；已启用 directory_map 保留原配置，未准备的
 显式旧适配器不改。只读表、IO-only 无工具准入、agent 预算与原生 apply 约定不变。
 本次不增加 ABI，不改变业务 schema、首因、统计、预算和缓存版本。验证及回退见
-../oct23-residency-rollback-20261024.md。
+../archive/2026-10/oct23-residency-rollback-20261024.md。
 
 ## 2026-10-25 VSYNC 帧定位与 MCP 交接
 
@@ -7917,7 +7872,7 @@ _execute_jobs 新增仅接收已提交引用的 on_checkpoint 窄回调；计算
 仍按半开语义排除。没有应用帧候选不等于应用身份冲突：仅 no_frame_candidate 且原
 reverse_fence 已按指定应用核验包名／进程及完整生产链时，允许原独立内容生产者准入。
 显式线程、已有候选冲突及外应用仍受原门禁限制。未增加跨语言字段或根因规则；
-14 项失败的分类与验证见 ../regression14-review-20261026.md。
+14 项失败的分类与验证见 ../archive/2026-10/regression14-review-20261026.md。
 
 
 ### 2026-10-26 计算预算 USS 观察器生命周期
@@ -8095,7 +8050,7 @@ JSON 重写。大文件 fsync 和哈希在写事务之前。缺失输入校验�
 由现有启动/任务入口重放，取消标记不是额度权威。存活外部进程组及不确定交接保持计费。
 HTTP 分块预留跨请求保留；完整备份只携带有效会话的未完成 part，恢复重新绑定落点。
 
-完整行为、部署和离线回退见 [实现记录](../input-capacity-ledger-implementation-20261030.md)。
+完整行为、部署和离线回退见 [实现记录](../archive/2026-10/input-capacity-ledger-implementation-20261030.md)。
 
 
 ## 2026-10-30 共享目录八路工作副本与后继预取
@@ -8127,7 +8082,7 @@ HTTP 分块预留跨请求保留；完整备份只携带有效会话的未完成
 
 ## 2026-10-30 单次任务文件执行与持锁范围简化
 
-版本 Trace 使用完整文件原子发布，取消逐份资产与完成回执写入；任务准入和退出集中处理目录容量，兼容读取旧登记。后台共享清理在任务空闲时执行，文件证明移出目录数据库写锁，调度控制锁不包围慢操作，历史标记统计在任务末尾集中提交。结果构建在发布锁外，最终登记仍校验所有者和取消状态。独立执行锁零等待，正常执行所需心跳保留；不扩展恢复，不声明旧源码等价。无 C++、原生 ABI、schema 或分析规则变化。接口、行为变化及部署回退见 [实施记录](../task-file-execution-simplification-20261030.md)。
+版本 Trace 使用完整文件原子发布，取消逐份资产与完成回执写入；任务准入和退出集中处理目录容量，兼容读取旧登记。后台共享清理在任务空闲时执行，文件证明移出目录数据库写锁，调度控制锁不包围慢操作，历史标记统计在任务末尾集中提交。结果构建在发布锁外，最终登记仍校验所有者和取消状态。独立执行锁零等待，正常执行所需心跳保留；不扩展恢复，不声明旧源码等价。无 C++、原生 ABI、schema 或分析规则变化。接口、行为变化及部署回退见 [实施记录](../archive/2026-10/task-file-execution-simplification-20261030.md)。
 
 
 ### Cleanup version frame correspondence (2026-10-30)

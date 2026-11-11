@@ -53,7 +53,7 @@ Trace 的 `trace_event_clock_sync` 可提供事件时间和 `realtime_ts`（Unix
 | `external_jank.py` | 仅 `jank_mode=external` | 每条是一帧：`side`, `trace_id`, `trace_path`（推荐）, `frame_id`, `frame_start_time_us`, `frame_duration_ms`, `thread_id`；可选 `application_name`, `test_case_name`, `test_case_execution_id`, `operation_name`, `operation_index`, `operation_type`。一条只算影响一帧。 |
 | `io_file_map.py` | 发现 dev/ino 后，同一运行每个数据目录加载一次 | 直接返回 `dev:{ino:file}` 字典，codrax 本地查询。 |
 
-IO 脚本请求及兼容旧协议详见 [vNext 使用文档](perfsage-vnext-usage.md#io-文件身份转换可选)。新请求为 `{"schema":"perfsage-io-map-request/1","data_directory":"...","semantic_version":"..."}`，脚本直接返回：
+IO 脚本的目录请求与逐条转换协议见本节及下文示例；适配入口见[本地脚本适配说明](internal-local-tools-adaptation-prompt.md)。目录请求为 `{"schema":"perfsage-io-map-request/1","data_directory":"...","semantic_version":"..."}`，脚本直接返回：
 
 ```json
 {"123:456":{"0x123":"ddd.jpg"}}

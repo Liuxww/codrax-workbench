@@ -1,5 +1,9 @@
 # Fence 窗口呈现账本：接口冻结（v3，M2 契约收敛）
 
+现行边界核对见[设计首页的部署说明](fence-window-presentation-ledger-plan.md)。
+本文件定义接口和设计约束；部署中有 M2 diagnose 接线不等于 M3/M4/M5 已实施，
+本轮默认配置生成的服务报告也不作为 diagnose 模式验收。
+
 配套：`docs/fence-window-presentation-ledger-plan.md`、`docs/fence-window-presentation-ledger-review-plan.md`。`tmp/fence-m2-design-handoff.md` 只是本地交接收据，**不是字段契约**；删除它不影响本文件的字段/类型/身份/截断约定。
 状态：**M2 只读事实账本冻结；M3/M4/M5 仅冻结边界**。
 v2→v3 主要修正：取消独立七列 C ABI；`PresentationLedger` 改为 C++ 内部窄模块并随既有 analysis-unit 结果返回；M2 只输出 observed/estimated/unresolved 事实；机会轴只由明确显示/RS/VSync 事实定义；wait-return 上界不定义物理 VSync 相位；层身份改为观测实例；不新增 `ReleaseBuffer` 解析；`presented_associated` 准入加严；M5 前 `on` 明确拒绝。

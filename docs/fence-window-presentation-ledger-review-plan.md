@@ -1,5 +1,9 @@
 # Fence 窗口丢帧分析 v3：检视方案
 
+本页是设计检视清单，不是当前部署的验收通过清单。部署与新报告的核对边界见
+[设计首页](fence-window-presentation-ledger-plan.md)及[核对记录](deployed-service-doc-audit-20261111.md)；
+未执行的模式、判定和场景不得仅因列在本清单中就登记为通过。
+
 对象：`docs/fence-window-presentation-ledger-plan.md`
 接口基准：`docs/fence-window-presentation-ledger-interface.md`（v3；M2 事实契约以该文件为准）
 用途：把“看方案”变成“逐项可判的检视”，每项都有判据、证据来源、通过标准和不通过处置

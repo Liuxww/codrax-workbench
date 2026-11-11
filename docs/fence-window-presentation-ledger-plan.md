@@ -1,5 +1,11 @@
 # Fence 窗口丢帧分析 v3：呈现账本与判定方案
 
+2026-11-11 部署核对：本文件保留 v3 设计与历史阶段门禁，不作为当前报告功能清单。
+部署源码已包含 M2 的 `diagnose` 事实接线，故“冻结”不能理解为全部尚未接入；
+`on` 在 M5 前仍被内核拒绝。M3/M4/M5 继续作为目标边界，不据此宣称已交付。
+本轮实际 Fence 报告展示 1 个观测区间，未启用或验收 diagnose，也未证明物理呈现或需求判定；
+证据见[部署核对记录](deployed-service-doc-audit-20261111.md)。
+
 状态：**M2 只读事实账本冻结；M3/M4/M5 仅冻结边界（未实现）**。
 适用入口：时间窗丢帧分析（`kind=fence-gap`），入口单元 = **fence_interval**（输入窗口的严格前驱 Fence 边界，可含多个显示机会）；三者定义见 §6.10。
 依据：`docs/architecture-v1/contracts.md`、`docs/architecture-v1/migration.md`、`AGENTS.md`。

@@ -1,53 +1,37 @@
-# Codrax 当前实现架构
+# codrax 当前部署架构
 
-唯一产品入口是工作台控制台。`workbench/cli.py` 承担服务与运维入口，`workbench/app.py` 提供 HTTP 接口，`scheduler.py` 与 `worker.py` 执行任务。独立分析 CLI 和早期内部主控／Provider V2 分析路径已退役。
+当前能力以正在运行的服务和该服务新生成的报告为准；工作树、历史台账、目标 UML 和旧 HTML 均不能单独证明现行行为。本页对应 2026-11-11 本机 `latest-workspace-20261111` 部署，证据、报告任务和验证边界见[部署核对记录](deployed-service-doc-audit-20261111.md)。
 
-## 2026-10-18 实际职责与本周协调
+## 实际入口与职责
 
-本周任务与状态见 [A00 唯一台账](agent-tasks/sprint-20261018/ledger.json)，
-[最小 IO](agent-tasks/sprint-20261018/io-freeze.md) 明确字段生产方与事务边界。
-现有代码不等于本周验收通过；集群控制台切换及新业务导入尚无本周交付证据。
-`deterministic-native/1` 标识首轮原生分析阶段的执行策略，不是整个平台只走确定性根因的声明。codrax 采用确定性内核与 AI 深入分析协作：首轮解释比例不足时，交接给 codrax agent 继续深入分析，结合已有证据调查未解释部分；P5/P6 离线演进保留。不得据此将 codrax 对外描述为“非 AI 平台”或声称 AI 仅用于离线研究和对话。
-
-当前新任务准入仍关闭原生分析阶段的 `codrax/llm/window_llm` 旧委托；这不等于取消后续 codrax agent 深入分析。上述交接是产品设计要求，自动触发、交接链路和实际验收状态需另行核验，不能仅凭策略名或本文宣称已经接通。交接应携带原始范围、已有结论与证据、解释比例及其口径、未解释部分和证据缺口；深化结果保留来源与结果修订，不静默改写原首根因或统计。
-
-G00已核准[核心设计增量](agent-tasks/sprint-20261018/g00-design-map.md)：只服务丢帧、启动慢、
-操作响应慢的五条主线。WorkEvidence、跨范围候选/动作、显式response范围与助手知识/操作计划仍属
-待实施合同；当前源码已有的单帧建议、匹配、检查点及助手单步动作继续复用。45项实施及研究池在
-原台账，RS2编辑权保护；P4暂缓，当前没有切换调度权威或部署。
-
-vnext 中已存在的职责拆分：run_admission 冻结输入；engine/task facade 粗粒度编排；
-source_preparation 管来源文件 IO；native_execution 只装配原生请求与有序归并；
-native_checkpoints/run_store/history_snapshots 管持久收据和显式历史；run_publication
-管理结果提交，report_publication 管 HTML／资产。NativeRun 不包含 Catalog；
-Python 不在这些模块中重做匹配或根因。该拆分代码尚待 A02 的本周实际链验证。
-控制台外部终态仍由 workbench.job_authority/artifacts.publish_job 裁决，内部 window_task
-是计算检查点；runtime repository/workflow 的生产接管不得形成第二任务权威。
-
-| 层次 | 实现 | 职责 |
+| 层次 | 部署模块（相对 src/perfsage） | 职责 |
 | --- | --- | --- |
-| 接入与托管 | `workbench/inputs.py`、版本与共享目录模块 | 上传、下载、身份登记、生命周期 |
-| 业务编排 | `vnext/tasks.py`、`window_tasks.py`、`engine.py` | 请求、批次、预算、取消、恢复、发布 |
-| 原生调用 | `vnext/native_execution.py`、`native_unit.py` | 装配单元输入、执行、收据与持久化 |
-| C++ 内核 | `native/analysis_unit.cpp` 及 unit_* 模块 | 解析、事实、索引、范围、匹配、根因、统计比较 |
-| 工具调用 | `vnext/native_tools.py`、Codrax 与 local_tools 适配 | 执行已校验工具请求，不在 Python 重写内核决策 |
-| 报告 | `vnext/report.py`、`legacy_report_adapter.py`、启动与窗口报告 | 展示已有结论与事实，不重新分析 |
-| 存储与清理 | Catalog、工作台 Store、result_store、result_cleanup | 元数据、结果、恢复所需状态与生命周期 |
+| 控制台与 API | `workbench/app.py`、`workbench/web/` | 对话、数据接入、任务、报告和管理 |
+| 调度与任务 | `workbench/scheduler.py`、`worker.py` | 执行服务任务，注入运行配置，发布结果 |
+| 业务编排 | `vnext/tasks.py`、`window_tasks.py`、`run_admission.py` | 范围、预算、取消、恢复及原生输入装配 |
+| 计算内核 | `native/analysis_unit.cpp` 及 unit_* | 解析、事实、索引、范围、匹配、根因和比较 |
+| 普通帧发布 | `vnext/native_execution.py`、`frame_card_report.py`、`completed_reports.py` | 消费完成帧记录，组织总览和帧报告 |
+| 窗口与启动发布 | `vnext/window_report.py`、启动报告模块 | 展示相应入口已经保存的事实和结论 |
+| 总结与追问 | `vnext/summary_agent.py`、`operation_agent_summary.py`、工作台对话模块 | 有界查证、文字归纳及授权范围内的调查 |
 
-路径相对 `src/perfsage/`。`legacy_report_adapter` 的名称表示复用报告结构，不表示保留旧分析引擎。`trace_streamer.py` 保留显式官方导出适配，默认原生解析不依赖旧 Python 事实流水线。
+Python 负责输入、编排、受控模型调用、持久化和发布；C++ 负责计算决策。报告层不重做根因或匹配。独立分析 CLI、早期 Provider V2 主控和已退役 Python 分析流水线不作为产品入口。
 
-原始结论名称、顺序、统计口径、半开区间、证据完整性和缓存版本不因清理改变。缺失证据保持未知，模型候选不进入已确认影响统计。删除旧 API 的测试按接口退役处理，冻结输出文件不重新生成。
+## 分析强度与模型边界
 
-[架构契约](architecture-v1/contracts.md)与[迁移计划](architecture-v1/migration.md)区分当前实现和未来目标；最新架构的分布式编排、P5/P6 源码研究与知识自演进能力保留；尚未接线的目标能力不因此宣称已完成。当前控制台实际使用的集群监控接口仍保留。
+部署中的 `analysis_execution_policy.py` 按入口和强度冻结策略：普通帧、启动的低强度使用原生路径；中强度为未解释部分配置 codrax agent 调查；高强度配置对应逐帧／启动调查。Fence 的策略仍为原生路径。原生阶段的旧 `llm/window_llm` 开关关闭，不等于报告总结或对话模型停用，也不能写成所有强度均关闭 codrax agent。
 
-本次清理的代码与测试快照、依赖清单及验收产物位于 `outputs/console-only-retirement-20261017/`。内核源码有其他在途开发，固定 DLL 回归只说明对应构建快照的行为，不代表最新源码已构建验收。
+以上为部署策略核对。本轮新报告使用低强度，不能据此宣称中、高强度的实际模型调查已经验收。模型失败、缺证据或未生成的总结按报告中的实际状态保留。
 
-构建只通过 `vnext/build_native.py` 与共用增量构建实现执行，部署由根目录 `update.py` 调用。
-早期不完整的 `native/CMakeLists.txt` 已退役，避免产出缺少完整分析单元的库；具体命令见
-[原生构建](native-build.md)。Python 的旧帧行为索引、候选分桶与操作展示采样已无生产调用，
-不再保留与原生实现独立演进的副本。操作归属与覆盖的行为验收继续走完整原生入口。
+## 报告与设计边界
 
-输入接入负责文件登记、下载、容器展开和显式转换，原生单元负责事件解码、事实与索引。
-`.sys` 默认直接原生解析，官方导出仅按显式配置使用；不恢复旧 Python 解析回退。
-支持的事件及扩展位置见 [事件解码登记表](sys-event-decode-registry.md)，
-操作时间域与时钟转换见 [时间对齐](trace-clock-scope-alignment.md)。
+普通帧和版本对比沿用总览与帧分析报告；旧应用页、独立操作页和独立根因页设计不作为现行页面合同。窗口、启动的结果分别按各自报告核对，不能从普通帧的页面结构推导。
+
+本轮对比报告的版本总结已成功生成，transport 为 `evidence-summary-agent/1`，不能再描述为“不调用模型、纯本地拼接 TOP3”。Fence 总结本轮走 `direct_llm` 并失败，基础报告仍发布；两者的模型路径和成功状态不能互相代替。启动报告实际有总览、问题清单、启动详情三页。
+
+原始根因顺序、名称、统计、时间范围和保存身份不因文档清理而改变。历史 HTML 也不因更新文档自动重写；是否生成新结论，以本次服务发布的报告为准。
+
+[架构契约](architecture-v1/contracts.md)、[迁移记录](architecture-v1/migration.md)和[UML 模型](architecture-v1/uml-model.json)仍是开发依据，其中目标能力须与已部署能力区分。分布式调度、P5/P6 研究、呈现账本等设计不能仅凭类图、旧任务单或原型列为当前报告功能；保留设计不表示恢复实施。
+
+2026-10-18 的任务分工、旧部署说明和当时验证状态见[历史架构快照](archive/2026-10/architecture-implementation-20261018.md)，不再作为本周任务或当前部署结论。
+
+构建与部署操作见[原生构建](native-build.md)和[Linux 部署](../deploy/workbench-linux/README.md)。本机运行环境、库和产物使用 G 盘；服务启动脚本为 `G:\codrax_test\start-service.py`。

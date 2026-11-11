@@ -2,13 +2,15 @@
 
 日志仍写入工作区 `logs/<job_id>-<attempt>.log`，不新增监控服务、日志心跳或线程。实际推进时才限频输出，单次阻塞调用期间不会伪造进度。
 
-导入后按三个阶段读取：单元分析 1/3、全局归并 2/3、报告生成 3/3。发布成功仍以工作台任务终态为准。
+当前普通帧报告先做单元分析，再发布完成帧记录（`frame_card_publication`），按需生成操作／版本总结，最后生成报告。不能将旧的“全局归并 2/3”作为每个任务必经的阶段；阶段编号也不是耗时百分比。发布成功仍以工作台任务终态和 artifacts 登记为准。2026-11-11 的实际日志与报告见[部署核对记录](deployed-service-doc-audit-20261111.md)。
 
 ```text
 stage=analysis_progress status=running ... execution_pass=native_unit stage_index=1 stage_total=3 phase=unit_analysis unit=case-xxx completed_units=12 total_units=100 completed_traces=24 total_traces=200 active_units=4 failed_units=0
 [native_phase] unit="case-xxx" phase=operation_detail_demand status=started ... phase_scope=unit phase_index=5 phase_total=12 ...
 [native_phase] unit="case-xxx" phase=operation_detail_demand status=running ... step=frame_operation_binding finished=80000 total=120000 count_unit=frames progress_known=true
-stage=native_reduce status=running ... stage_index=2 stage_total=3 ... phase=unit_reduction verified_units=100 reduced_units=60 total_units=100
+stage=frame_card_publication status=running ... units=100 workers=4
+stage=frame_card_publication status=completed ... units=100 workers=4
+stage=operation_agent_summary status=completed ... operation_id=operation-xxx
 stage=report_generation status=running ... stage_index=3 stage_total=3
 stage=report_generation status=completed ... stage_index=3 stage_total=3
 ```
@@ -21,7 +23,7 @@ stage=report_generation status=completed ... stage_index=3 stage_total=3
 
 部署须同时携带本次 Python 源码和配套新原生库；旧 DLL 不会凭 Python 更新获得内部进度。先在隔离目录构建与验证，替换完整配套代次后再重启服务；回退使用先前完整配套代次，不混搭 Python/DLL，不覆盖运行中的库。已运行的远端旧进程不会自动获得新日志。本机候选路径、摘要与验证结果在交付记录中给出，Windows 验证不能代替 Linux 现场验证。
 
-## 本次验证（2026-10-24）
+## 历史验证（2026-10-24，不作为当前部署验收）
 
 - 固定源码快照和候选：`G:\codrax_test\outputs\job-progress-20261024-v1\snapshot`、同目录 `perfsage_vnext.dll`；SHA-256：`e10ffd760f45ae62515e5b5cb747caef846a4326cb820fe847208d789e0e3e1f`。`build2.log` 记录 28 个原生 smoke（含同步日志/异常计数、取消及 stream64 容量）；此前新增测试的 Windows tmpfile 编译错误已修复，生产对象未改。
 - 使用服务实际的 `G:\codrax_test\langchain\venv\Scripts\python.exe`（3.12）运行定向测试：136 通过、5 个窗口既有断言失败。旧 DLL 对照同样 5 失败、14 通过；失败涉及 frame_count 和 details，不改规则、不重生成断言。旧 Anaconda 测试解释器出现访问异常，不能作为服务环境的验收结果；原始日志分别保留。

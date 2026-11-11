@@ -1,5 +1,9 @@
 # 卓易通／AOSP：面向解决方案的原生知识接线
 
+文档定位：公开源码研究与 OA1/OA2 历史接线记录，不是当前部署报告的优化建议清单。
+配方数量、接口存在或历史测试通过，不代表本轮报告已经生成对应建议、可修改业务代码或已验证收益。
+当前原生方案载荷与文字总结的区别见[报告契约](frontend-report-contract.md)，本轮报告证据见[部署核对记录](deployed-service-doc-audit-20261111.md)。
+
 后续[BR1 Buffer归还方案](native-buffer-release-solution.md)接通已有buffer_release的代次和
 源码合同准入，配方仍20种；不替代本页OA1／OA2历史验收或声明AOSP裸点位已足够。
 

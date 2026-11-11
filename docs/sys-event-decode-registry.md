@@ -53,4 +53,4 @@ marker 的 B/E、C、S/F 共用原始事件类型。不能按 marker 内函数�
 `scripts/verify_sys_event_whitelist.py`可在独立进程用`--reference-library`或逐输入
 保留的`--reference-facts`比较完整事实文件，并记录计时、进程树RSS及解码统计。
 它不在Python解析事件，也不更新参考结果；输出目录必须为新目录。真实两SYS的
-事实对照、实际性能、未通过项目及复现命令见[当前验收记录](native-e2e-budget-followup.md)。
+事实对照、实际性能和未通过项目须按对应构建的验证记录核验，不能从旧链接推断当前已通过；相关实施与验证历史见[维护记录](code-maintainability-review.md)。

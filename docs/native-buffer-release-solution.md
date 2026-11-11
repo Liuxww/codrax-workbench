@@ -1,5 +1,9 @@
 # Buffer背压：实际代次与二级归还方案
 
+文档定位：BR1 的机制研究、准入设计与历史接线记录，不作为当前部署已经提供业务修改方案或收益的证明。
+普通帧、Fence、启动的本轮输出分别以服务报告为准；方案载荷与文字总结的现行边界见
+[报告契约](frontend-report-contract.md)和[部署核对记录](deployed-service-doc-audit-20261111.md)。
+
 2026-10-17，BR1。复用已有`bufferqueue_wait`和BufferDependencyIndex，不新增根因ID或
 第二套阻塞分析。普通帧、Fence、启动及已有递归取证共用原生接线。
 

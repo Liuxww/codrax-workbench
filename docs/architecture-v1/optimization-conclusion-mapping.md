@@ -1,6 +1,8 @@
 # 当前结论到优化范式的逐项映射
 
-OP1，2026-10-17。配套 [六层范式与86个模式](optimization-patterns.md)。
+配套 [六层范式与86个模式](optimization-patterns.md)。2026-11-11 已按部署内核删除将
+`phase_work_*`、`rare_work_*` 作为现行生产链的说明；它们只剩旧身份兼容映射。
+核对依据和删除清单见[内核文档清理记录](../native-kernel-doc-cleanup-20261111.md)。
 这是源码静态审查及后续设计映射，不是全部设备、输入格式或自动优化建议已经实现的声明。
 后续卓易通／AOSP首批接线及两级退化语义见 [OA1实施记录](../native-optimization-advice.md)。
 结论仍由共用C++决定，本表不注册新ID、不改标题、不重排第一根因、不修改统计。
@@ -9,10 +11,10 @@ OP1，2026-10-17。配套 [六层范式与86个模式](optimization-patterns.md)
 
 | 来源 | 本次核对的内容 |
 | --- | --- |
-| [unit_verdict_projection.cpp](../../native/unit_verdict_projection.cpp) | kMechanisms的17种核心机制、fallback、Running家族、GC追加及准入；不是只扫描root_cause_id字面量 |
-| [analysis_evidence.cpp](../../native/analysis_evidence.cpp) | 7种network、13种supplementary、9种public机制的编号到ID映射 |
+| [unit_verdict_projection.cpp](../../native/unit_verdict_projection.cpp) | 核心机制、fallback、Running家族、GC追加及准入；具体库存以当前部署登记为准，不沿用 OP1 的固定数量 |
+| [analysis_evidence.cpp](../../native/analysis_evidence.cpp) | network、supplementary、public机制的编号到ID映射；不把历史登记数量当作当前全部能力 |
 | [unit_supplementary_explanations.cpp](../../native/unit_supplementary_explanations.cpp) | Rule／AOSP Definition／OH特例／频率亲和／稀疏阻塞／锁分类／包装归一与追加归并 |
-| [unit_frame_explanations.cpp](../../native/unit_frame_explanations.cpp) | rare_work与phase_work动态ID及实际影响；它们不是新增业务机制 |
+| [unit_frame_explanations.cpp](../../native/unit_frame_explanations.cpp) | 现行 `exclusive_frame_work` 排他 Running 测量及标记历史辅助；不再生产 rare_work／phase_work 跨帧解释 |
 | [decision_projection.cpp](../../native/decision_projection.cpp) | 唯一公共ID别名归一与单帧归并，前缀和锁子类规则 |
 | [public_mechanisms.cpp](../../native/public_mechanisms.cpp)、[版本知识](../../src/perfsage/knowledge/public_mechanism_baseline.json) | 7种宽阶段角色与2种具体工作见证，实际点位及源码边界 |
 | [unit_buffer_dependencies.cpp](../../native/unit_buffer_dependencies.cpp) | bufferqueue_wait实测等待、既有唤醒图、同队列释放、责任不叠加 |
@@ -152,8 +154,8 @@ OP1，2026-10-17。配套 [六层范式与86个模式](optimization-patterns.md)
 | `shader_compilation` | → `shader_compile` | 同一编译机制，按完整shader／pipeline条件选模式 |
 | `android_monitor_wait` | → `java_monitor`，再按实际锁分类 | 复用P08，不建立AOSP专用第二套锁优化规则 |
 | `java_lock_<hash>` | → `java_monitor`或锁类型覆盖的ART／mixed | hash／lock_group是详情身份，不是另一套优化根因 |
-| `phase_work_<hash>` | → `phase_function_load` | 具体阶段／函数保留详情；按子工作证据映射 |
-| `rare_work_<hash>` | → `rare_function_load` | 罕见性只用于调查优先，不能推断无用 |
+| 旧 `phase_work_<hash>` | 兼容归一为 `phase_function_load` | 已删除对应跨帧生产链；不作为当前优化方案或调查路由 |
+| 旧 `rare_work_<hash>` | 兼容归一为 `rare_function_load` | 已删除历史低频生产链；保留别名不表示仍生成罕见函数根因 |
 | `sparse_blocker_running_<hash>` | → `function_load`，归属保留上游阻塞线程 | 仅说明有贡献的线程高负载；稀疏点位不足以归因整个Running，先补符号／采样 |
 | `blocker_<id>` | 去前缀后复用原机制，来源为blocking_dependency | 主／RT／Comp参与线程与阻塞其上游的责任不能因同ID合并而丢失 |
 | `pre_frame:<id>` | 去前缀后复用原机制 | 帧前是范围，不是不同优化规则；不恢复仅doFrame内分析 |

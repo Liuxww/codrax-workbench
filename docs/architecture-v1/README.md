@@ -1,5 +1,7 @@
 # codrax 开发架构与 UML V1
 
+本文按日期保留架构演进。相互替代的说明以较新修订及 `contracts.md`、`migration.md` 为准；2026-10-18 的分工、台账和“本周”措辞是历史快照，不代表当前任务状态，也不授权恢复暂停工作。
+
 2026-11-11 inode 接入改为延迟路径提取：准备只下载登记原始采集文件；分析保存原生
 source/dev/ino；最终汇总用既有 ijson 按采集来源流式提取命中路径。跳过 dev 0:0 和
 /mnt 子树，不提前全量加载或复制字典。具体恢复、过滤与验收边界见 contracts.md 的
@@ -190,7 +192,7 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 - [类图权威模型](uml-model.json)：所有视图复用同一份类型与关系定义。
 - [实现验收样例](acceptance-cases.json)：评审要求及合成场景，不是生产测试结果。
 - [性能验收配置](performance-profile.json)：业务时限已指定，部署环境字段待冻结。
-- [控制台效率重构执行计划](batch-efficiency-plan.md)：分模块替换、验证、旧实现清理及并行开发记录。
+- [当前内核与过时方案清理](../native-kernel-doc-cleanup-20261111.md)：已删除的独立 RS 方案、旧调查链与过渡迁移计划，以及保留的原生实现。
 - [本周 A00–A17 分工](../agent-tasks/sprint-20261018-assignment.md)：正式职责与公共文件归属；不沿用已退役迁移任务编号。
 - [当前最小 IO](../agent-tasks/sprint-20261018/io-freeze.md)：现有请求、收据、状态、字段所有权及未实施的新输入合同。
 - [唯一进度台账](../agent-tasks/sprint-20261018/ledger.json) 与 [集成门禁](../agent-tasks/sprint-20261018/integration-checklist.md)：分清现有实现、本轮交付和待验收。

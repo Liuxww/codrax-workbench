@@ -1,7 +1,7 @@
 # 输入容量增量账本：实施边界
 
 状态：schema 8 的增量账本已接入实际调用链，本机组合验证见
-[实现记录](input-capacity-ledger-implementation-20261030.md)。Linux 现场验收尚未完成。
+[实现记录](archive/2026-10/input-capacity-ledger-implementation-20261030.md)。Linux 现场验收尚未完成。
 以下保留 2026-10-29 的实施边界和止血版基线，不把设计目标当作现场结论。
 
 ## 已确认的写入边界

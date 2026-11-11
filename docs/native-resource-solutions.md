@@ -1,5 +1,9 @@
 # 列表、IO、图片：证据约束的二级方案（RS1）
 
+文档定位：RS1/RS2 研究与历史实施证据，不是当前服务已发布方案的清单，也不恢复旧协作任务。
+当前报告是否生成优化建议、是否缺少事实或总结失败，以该任务实际报告为准；
+现行展示边界见[报告契约](frontend-report-contract.md)及[部署核对记录](deployed-service-doc-audit-20261111.md)。
+
 后续协作入口：[RS2三专项与集成任务](agent-tasks/resource-solutions-rs2/README.md)。
 该任务拆分不表示后续能力已经实现，RS1验收及限制仍以下文为准。
 
