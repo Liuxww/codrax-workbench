@@ -1,5 +1,24 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-11：登记摘要贯通任务与导入
+
+输入适配内部新增可选 registered_digests（规范绝对路径到首次 SHA-256），从已准备
+manifest/旧 inode map 元数据传给任务提交，再复用原 request.sources 传给 create_run
+及 importer.scan 的既有 verified_sha256 参数。Trace、inode、操作列表登记不再重读
+已有摘要的文件；上传复用只查原登记和可用性，不重新哈希已存文件。来源绑定的 source_id、
+角色、精确文件集合校验保留；该摘要是登记身份，不是当前字节未变化的证明。
+
+没有登记摘要的兼容入口仍首次计算摘要，非法摘要不静默改走全文读取。下载/上传流首次
+摘要、代码/工具版本、报告/检查点校验保持。无新配置、表、持久任务格式、缓存版本或
+C++ 规则变化；Python 只做输入装配。已登记输入被替换后允许继续沿用原身份和缓存。
+
+本轮相关回归去重后 181 passed、1 skipped、4 failed；四项失败在 Git 基线的五个
+输入模块下同样复现（codrax.semantic_version 配置缺项、两项旧收据断言、一项原生
+SYS 夹具 bad variant access），未修改这些断言。版本/成对/恢复流程在现有 G 盘配对
+原生库下验证，并拦截已登记输入的重复哈希；不代表真实大 Trace 或 Linux 吞吐验收。
+证据：G:/codrax_test/validation/registered-digest-reuse-20261111。Python 语法、UML
+模型/类图及本轮 diff 检查通过。本轮不部署；回退只撤销本节输入适配补丁，保留其他修改。
+
 ## 2026-11-11：输入复用取消重复内容与属性校验
 
 按用户“不关心 inode、Trace、操作列表是否变化”的要求，普通 Trace/版本与共享目录接入

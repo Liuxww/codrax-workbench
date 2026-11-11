@@ -51,9 +51,9 @@ def test_upload_reuse_skips_bytes_across_users_and_preserves_new_side(service):
     with store.db(write=True) as db:
         db.execute("INSERT INTO projects(id,name,created) VALUES('other-project','other',0)")
     assert client.post('/api/workbench/v1/projects/other-project/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
-    # A stale registered digest is never enough to authorize reuse.
+    # Registered content identity is reused; later byte changes are not checked.
     Path(next(iter(paths))).write_bytes(b'x'*len(content))
-    assert client.post(base+'/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
+    assert client.post(base+'/uploads/reuse',json=payload,headers=another_headers).json()['reused']
     Path(next(iter(paths))).unlink()
     assert client.post(base+'/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
 

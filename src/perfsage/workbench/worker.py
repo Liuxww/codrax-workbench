@@ -279,6 +279,11 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     from .prepared_metadata import for_analysis
     prepared=for_analysis(store,request)
+    registered_digests={str(Path(entry['path']).resolve()):entry['sha256'] for entry in entries
+        if entry.get('kind') in ('trace','operations','io_map') and entry.get('sha256')}
+    if prepared is not None:
+        prepared=dict(prepared)
+        registered_digests.update(prepared.pop('registered_digests',{}))
     if prepared is not None and cases:
         prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if scope.get('test_case_name') in cases])
     if prepared is not None:
@@ -350,13 +355,13 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
         if len(metrics)>1:raise ValueError('multiple_metric_files')
         return tasks.submit_source_plan(workspace,job['engine_request_id'],planned_sources,configuration=config,
-                                       metrics=metrics[0] if metrics else None)
+                                       metrics=metrics[0] if metrics else None,registered_digests=registered_digests)
     kind=request.get('kind','trace')
     if kind=='startup' and not request.get('windows') and not any(entry.get('kind')=='windows' for entry in entries):
         traces=[entry for entry in entries if entry.get('kind')=='trace']
         return tasks.submit_startup_task(workspace,job['engine_request_id'],
             [entry['path'] for entry in traces if entry['side']=='target'],configuration=config,
-            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None)
+            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None,registered_digests=registered_digests)
     if kind=='trace':
         trace=[entry for entry in entries if entry.get('kind','trace')=='trace']
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
@@ -364,7 +369,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         return tasks.submit_trace_task(workspace,job['engine_request_id'],
             [entry['path'] for entry in trace if entry['side']=='target'],configuration=config,
             baseline=[entry['path'] for entry in trace if entry['side']=='baseline'] or None,
-            metrics=metrics[0] if metrics else None)
+            metrics=metrics[0] if metrics else None,registered_digests=registered_digests)
     by_id={entry['asset_id']:entry for entry in entries}
     rows=[];unresolved=[]
     declared=request.get('windows',[])
@@ -425,7 +430,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if not rows and has_platform_case_filter(request,excel_windows=excel_windows):
         raise WorkbenchError('window_selection_empty',409,
             message='时间窗经平台和用例筛选后为空，请检查所选平台与 Excel 用例名；安卓普通应用仅保留名称含 _DH 的用例，鸿蒙应用排除这些用例。')
-    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
+    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config,registered_digests=registered_digests)
 
 
 def optional_input_summary(store,request):

@@ -93,21 +93,26 @@ def _task_lease_control(db,run_id):
     return bool(row[0]),row[1],row[2],row[3]
 
 
-def _input_identity(path,configuration):
+def _input_identity(path,configuration,registered_digests=None):
     identity=((configuration.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
     if identity:
         return identity['key']
+    saved=(registered_digests or {}).get(str(Path(path).resolve()))
+    if saved is not None:
+        if not isinstance(saved,str) or len(saved)!=64 or any(c not in '0123456789abcdef' for c in saved):
+            raise ValueError('invalid registered input digest')
+        return saved
     return digest(path)
 
 
-def _snapshot_files(snapshots,paths):
-    """Read each exact auxiliary file once per submission, across all contexts."""
+def _snapshot_files(snapshots,paths,registered_digests=None):
+    """Reuse registered identities; hash unregistered auxiliaries once."""
     resolved={}
     for path in paths:
         key=str(path)
         if key not in resolved:resolved[key]=str(Path(path).resolve())
         canonical=resolved[key]
-        if canonical not in snapshots:snapshots[canonical]=digest(canonical)
+        if canonical not in snapshots:snapshots[canonical]=_input_identity(canonical,{},registered_digests)
 
 
 def _verify_task_inputs(request):
@@ -128,7 +133,7 @@ def _verify_task_inputs(request):
         elif digest(path)!=identity:raise ValueError('task input content changed')
 
 
-def submit_window_task(workspace,request_id,rows,*,kind,configuration):
+def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered_digests=None):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
     if not isinstance(configuration,dict):raise ValueError('configuration must be an operator-provided object')
@@ -138,22 +143,22 @@ def submit_window_task(workspace,request_id,rows,*,kind,configuration):
         path=Path(row['trace']).resolve()
         if not path.is_file():raise ValueError('platform must acquire local Trace before submission')
         row['trace']=str(path)
-        if str(path) not in sources:sources[str(path)]=_input_identity(path,configuration)
+        if str(path) not in sources:sources[str(path)]=_input_identity(path,configuration,registered_digests)
     request=dict(schema=VERSION,kind=kind,rows=rows,configuration=configuration,sources=sources,
         engine_revision=_engine_revision())
     return _submit(workspace,request_id,request)
 
 
-def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None):
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata)
+def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None,registered_digests=None):
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests)
 
 
-def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None):
+def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None,registered_digests=None):
     """Freeze whole Trace inputs for automatic launch discovery."""
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup')
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup',registered_digests=registered_digests)
 
 
-def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None):
+def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None,registered_digests=None):
     """Freeze immutable locators; the owning worker acquires bytes per execution."""
     from .source_lifecycle import validate_plan
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -161,9 +166,9 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     if not any(row['side']=='target' for row in sources):raise ValueError('source plan needs target inputs')
     snapshots={}
     _snapshot_files(snapshots,(path for context in (configuration.get('source_contexts') or {}).values()
-        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else [])))
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else [])),registered_digests)
     for row in sources:
-        if not row.get('acquisition_ref'):snapshots[row['path']]=_input_identity(row['path'],configuration)
+        if not row.get('acquisition_ref'):snapshots[row['path']]=_input_identity(row['path'],configuration,registered_digests)
     if configuration.get('local_tool_directory'):
         for name in ('scope_catalog.py','io_file_map.py'):
             path=Path(configuration['local_tool_directory'])/name
@@ -178,7 +183,7 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     return _submit(workspace,request_id,request)
 
 
-def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None):
+def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None,registered_digests=None):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
     from .importer import _directory_candidates,_trace_candidate
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -199,15 +204,18 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         return list(dict.fromkeys(found))
     targets=expand(inputs);baselines=expand(baseline) if baseline else []
     if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
-    sources={path:_input_identity(path,configuration) for path in targets+baselines}
+    known=dict(registered_digests or {})
     if source_bindings is not None:
         from .source_bindings import validate_bindings
         validate_bindings(source_bindings,targets+baselines)
+        known.update({path:row['sha256'] for path,row in source_bindings.items()})
+    sources={path:_input_identity(path,configuration,known) for path in targets+baselines}
+    if source_bindings is not None:
         for path,row in source_bindings.items():
             if row['sha256']!=sources[path] or row['side']!=('target' if path in targets else 'baseline'):
                 raise ValueError('registered source content or role changed')
     _snapshot_files(sources,(path for context in (configuration.get('source_contexts') or {}).values()
-        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else [])))
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else [])),registered_digests)
     if configuration.get('local_tool_directory'):
         for name in ('scope_catalog.py','io_file_map.py'):
             script=Path(configuration['local_tool_directory'])/name
@@ -224,7 +232,7 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
                 or set(acquisition_metadata['source_contexts'])!=set(targets+baselines)):
             raise ValueError('acquisition metadata must cover exact input sources')
         _snapshot_files(sources,(path for context in acquisition_metadata['source_contexts'].values()
-            for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else [])))
+            for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else [])),registered_digests)
         request['acquisition_metadata']=acquisition_metadata
     return _submit(workspace,request_id,request)
 
@@ -421,6 +429,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 if execution_workers is not None:options['runtime_workers']=execution_workers
                 if request.get('source_bindings') is not None:options['source_bindings']=request['source_bindings']
                 if request.get('acquisition_metadata') is not None:options['acquisition_metadata']=request['acquisition_metadata']
+                options['registered_digests']=request['sources']
                 create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
                     metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True,**options)
             if is_cancelled():

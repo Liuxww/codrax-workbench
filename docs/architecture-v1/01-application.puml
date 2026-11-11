@@ -61,6 +61,8 @@ class MetadataPreparation <<service>> {
   +local_input_inventory.project_asset_sizes: local stored path deduplication; shared refs excluded; deletion-pending bytes retained; no filesystem IO in chunk admission
   +prepare(selection, actor): ManifestRef
   +prepare_inventory(selection): ManifestRef
+  +prepared manifest -> worker/tasks registered_digests?: canonical path to first SHA256; snapshot reuses identity; request.sources -> create_run -> importer.scan verified_sha256; unregistered inputs retain initial hash
+  +reuse_upload: stored project/kind/SHA256/size registration plus ownership/readability; no stored-byte rehash; first streamed upload digest unchanged
   +collect_operations(manifest): CaseMetadataRef
   +attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries
   +operation_coverage(manifest): DirectoryPreparationStatus

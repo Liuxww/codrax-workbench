@@ -43,6 +43,14 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     calls={tool:(int(tool.with_suffix('.calls').read_text()) if tool.with_suffix('.calls').exists() else 0) for tool in tools}
     assert calls[tools[1]]==0
     assert not any(path.endswith('.ftrace') for path in state['calls'])
+    # After preparation, registration/import must never hash an analysis input.
+    from perfsage.vnext import window_tasks,importer
+    original_digest=importer.digest
+    def code_digest_only(path,*args,**kwargs):
+        assert Path(path).suffix=='.py','registered analysis input was rehashed: '+str(path)
+        return original_digest(path,*args,**kwargs)
+    monkeypatch.setattr(window_tasks,'digest',code_digest_only)
+    monkeypatch.setattr(importer,'digest',code_digest_only)
     profile=load_configuration();profile.update(workers=2,backend='python')
     # This legacy transport fixture is ftrace. SYS-only window preparation is
     # exercised by test_version_trace_files with the configured native library.

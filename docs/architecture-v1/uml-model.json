@@ -114,6 +114,8 @@
         "prepare_inventory(selection): ManifestRef",
         "Trace/inode/operations reuse: availability and ownership only; retain first digest as registered identity; no repeat content hash or timestamp comparison",
         "window_tasks execution input gate: Trace and capture auxiliaries require availability only; tool/script and other input checks remain; initial task identity format unchanged",
+        "prepared manifest -> worker/tasks registered_digests?: canonical path to first SHA256; snapshot reuses identity; request.sources -> create_run -> importer.scan verified_sha256; unregistered inputs retain initial hash",
+        "reuse_upload: stored project/kind/SHA256/size registration plus ownership/readability; no stored-byte rehash; first streamed upload digest unchanged",
         "collect_operations(manifest): CaseMetadataRef",
         "attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries",
         "operation_coverage(manifest): DirectoryPreparationStatus",

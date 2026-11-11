@@ -30,7 +30,7 @@ def _configuration(path=None):
     """Compatibility export; configuration logic lives outside orchestration."""
     return load_configuration(path, module_path=__file__)
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None,registered_digests=None):
     if runtime_workers is not None and (type(runtime_workers) is not int or not 1<=runtime_workers<=64):
         raise ValueError('runtime_workers must be an integer in 1..64')
     with PhaseProgress('import_prepare',run_id=run_id or 'pending',message='初始化导入任务',
@@ -38,9 +38,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         return _create_run(inputs,workspace,baseline=baseline,metrics=metrics,refresh_hz=refresh_hz,
             run_id=run_id,backend=backend,workers=workers,config_path=config_path,source_index=source_index,
             history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,
-            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources,runtime_workers=runtime_workers,source_bindings=source_bindings,acquisition_metadata=acquisition_metadata)
+            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources,runtime_workers=runtime_workers,source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests)
 
-def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
+def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None,registered_digests=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -144,6 +144,11 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     sides={str(Path(p).resolve()):'target' for p in inputs}
     all_inputs=list(inputs)
     for path in baseline or []:sides[str(Path(path).resolve())]='baseline';all_inputs.append(path)
+    known=dict(registered_digests or {})
+    if source_bindings is not None:
+        from .source_bindings import validate_bindings
+        validate_bindings(source_bindings,list(source_bindings) if isinstance(source_bindings,dict) else [])
+        known.update({path:row['sha256'] for path,row in source_bindings.items()})
     if planned_sources is not None:
         from .source_lifecycle import validate_plan
         sources=[dict(row) for row in validate_plan(planned_sources)]
@@ -154,7 +159,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
                            if context.get('file_identity')},
         prepared_formats={path:context.get('prepared_format') for path,context in (config.get('source_contexts') or {}).items()
-                          if context.get('file_identity')},defer_immutable=True,immutable_local=immutable_local)]
+                          if context.get('file_identity')},defer_immutable=True,immutable_local=immutable_local,verified_sha256=known)]
     if source_bindings is not None:
         from .source_bindings import apply_bindings
         apply_bindings(sources,source_bindings)

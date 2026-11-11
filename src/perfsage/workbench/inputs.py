@@ -97,7 +97,7 @@ def validate_portal_upload_type(name,kind):
 
 
 def reuse_upload(store,project_id,creator,name,sha256,size,side='target',kind='trace',limits=None):
-    """Reuse verified upload bytes, independently of parser/analysis outcomes."""
+    """Reuse registered upload identity, independently of analysis outcomes."""
     _selection(side,kind)
     if not isinstance(name,str) or not name or len(name)>255 or any(c in name for c in '/\\:\x00') or name in ('.','..') or name.rstrip(' .')!=name:
         raise WorkbenchError('invalid_upload_name')
@@ -123,14 +123,13 @@ def reuse_upload(store,project_id,creator,name,sha256,size,side='target',kind='t
         if str(path) in seen or path.parent!=directory or Path(candidate['name']).suffix.lower()!=Path(name).suffix.lower():continue
         seen.add(str(path))
         try:
-            fingerprint=_fingerprint(path.stat())
-            if fingerprint[2]!=size or _hash(path,fingerprint,lambda:False)!=sha256:continue
+            _require_readable_input(path,lambda:False)
         except (OSError,WorkbenchError):continue
         with store.db(write=True) as db:
             if not db.execute("SELECT 1 FROM assets a JOIN datasets d ON d.id=a.dataset_id "
                     "WHERE a.id=? AND a.available=1 AND d.status!='cleaned'",(candidate['id'],)).fetchone():continue
             try:
-                if _linked(path) or _fingerprint(path.stat())!=fingerprint:continue
+                if _linked(path) or not path.is_file():continue
             except OSError:continue
             from . import input_capacity as capacity
             count=capacity.snapshot(db,project_id)['available_files']

@@ -282,12 +282,18 @@ def attach(manifest,metadata,grouped,aliases,identities,capture_names=None,selec
 
 def for_analysis(store,request):
     """Project task-local roles without mutating reusable preparation facts."""
-    scopes=[];coverage=[]
+    scopes=[];coverage=[];registered_digests={}
     datasets=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:
             row=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()
-            metadata=(json.loads(row[0]).get('prepared_metadata') or {}) if row and row[0] else {}
+            manifest=json.loads(row[0]) if row and row[0] else {}
+            metadata=manifest.get('prepared_metadata') or {}
+            for entry in manifest.get('entries',[]):
+                if entry.get('kind') in ('trace','operations','io_map') and entry.get('sha256'):
+                    registered_digests.setdefault(str(Path(entry['path']).resolve()),entry['sha256'])
+            for mapping in metadata.get('maps',[]):
+                if mapping.get('sha256'):registered_digests.setdefault(str(Path(mapping['path']).resolve()),mapping['sha256'])
             datasets.append((dataset_id,metadata))
     verified=set()
     for dataset_id,metadata in datasets:
@@ -309,4 +315,4 @@ def for_analysis(store,request):
             coverage.append(dict(value,side=role or value['side'],status=status))
         LOG.warning('stage=operation_prepared dataset_id=%s scopes=%d coverage=%d catalog_status=%s',
                     dataset_id,len(metadata.get('scopes',[])),len(metadata.get('coverage',[])),catalog.get('status','unavailable'))
-    return dict(scopes=scopes,coverage=coverage) if coverage else None
+    return dict(scopes=scopes,coverage=coverage,registered_digests=registered_digests) if coverage else None

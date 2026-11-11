@@ -1,5 +1,19 @@
 # 代码可维护性检视与改造边界
 
+## 2026-11-11：登记摘要贯通任务与导入
+
+从已准备 manifest/旧 inode map 元数据装配可选 registered_digests（规范绝对路径到
+首次 SHA-256），传给任务提交，复用原 request.sources 交给 create_run/importer.scan。
+Trace、inode、操作列表不为登记和导入重新全文哈希；上传复用沿用原登记摘要。
+没有登记摘要的兼容入口仍首次计算；下载/上传流首次摘要、代码/工具和报告/检查点
+校验保留。允许已登记路径被替换后继续沿用旧身份；可用性、归属与角色校验保持。
+无新配置、表、持久任务格式、缓存版本或 C++ 规则变化。契约见同日 contracts.md。
+
+相关回归去重 181 passed、1 skipped、4 failed，四项已用 Git 基线输入模块复现；
+原始错误和验证范围见 contracts.md，证据保存在
+G:/codrax_test/validation/registered-digest-reuse-20261111。本轮未部署，回退只撤销
+本节输入适配增量，不覆盖其他未提交修改。
+
 ## 2026-11-11：输入复用取消重复内容与属性校验
 
 按用户“不关心 inode、Trace、操作列表是否变化”的要求，普通 Trace/版本与共享目录接入
