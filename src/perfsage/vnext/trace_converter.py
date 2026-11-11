@@ -9,10 +9,12 @@ from pathlib import Path
 from string import Formatter
 from time import perf_counter
 import hashlib
+import json
 import os
 import subprocess
 
 from perfsage.trace_adapters import FTRACE_TOKENS
+from perfsage.report_recovery import atomic_json
 from .fact_model import load_facts
 
 
@@ -109,11 +111,30 @@ def convert(input_path,source_sha256,config,output_root,max_bytes):
     root=Path(output_root);root.mkdir(parents=True,exist_ok=True)
     suffix='.json' if config['output_format']=='normalized_facts_json' else '.trace'
     output=root/('%s-%s%s' % (source_sha256,identity(config),suffix))
+    receipt=output.with_name(output.name+'.metadata.json')
     if output.is_file():
+        register=False
         try:
-            return _validated(output,max_bytes,config,cache_hit=True,elapsed_ms=0)
+            try:
+                saved=json.loads(receipt.read_text(encoding='utf-8'))
+                if (saved['path']!=str(output) or saved['output_format']!=config['output_format']
+                        or saved['semantic_version']!=config['semantic_version']
+                        or not isinstance(saved['sha256'],str) or len(saved['sha256'])!=64
+                        or any(c not in '0123456789abcdef' for c in saved['sha256'])):
+                    raise ValueError('invalid trace conversion receipt')
+            except (OSError,ValueError,KeyError,TypeError):
+                # Older caches have no saved digest. Register it once.
+                saved=_validated(output,max_bytes,config,cache_hit=True,elapsed_ms=0)
+                register=True
+            size=output.stat().st_size
+            if size<=0 or size>int(max_bytes):raise ValueError('converted trace exceeds byte budget or is empty')
+            with output.open('rb'):pass
+            cached=dict(saved,cache_hit=True,elapsed_ms=0,size_bytes=size)
         except Exception:
             output.unlink()
+        else:
+            if register:atomic_json(receipt,saved)
+            return cached
     temporary=output.with_suffix(output.suffix+'.tmp')
     if temporary.exists():temporary.unlink()
     values=dict(input_path=str(Path(input_path).resolve()),output_path=str(temporary.resolve()))
@@ -138,6 +159,7 @@ def convert(input_path,source_sha256,config,output_root,max_bytes):
         if temporary.exists():temporary.unlink()
         raise
     os.replace(str(temporary),str(output));result['path']=str(output)
+    atomic_json(receipt,result)
     return result
 
 

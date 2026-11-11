@@ -5,7 +5,7 @@ import time
 from urllib.parse import urlsplit,unquote
 
 from .contracts import WorkbenchError,fields
-from .inputs import UploadSink,prepare_dataset,validate_portal_upload_type,_hash,_fingerprint,_selection
+from .inputs import UploadSink,prepare_dataset,validate_portal_upload_type,_require_readable_input,_selection
 from .storage import encode
 from .version_path_downloads import download_url
 
@@ -50,8 +50,7 @@ def prepare_link_dataset(store,job,cancelled,progress):
             with store.db() as db:asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=? AND available=1',(completed[key],job['dataset_id'])).fetchone()
             if not asset:raise WorkbenchError('input_changed',409)
             path=Path(asset['storage_path'])
-            if path.stat().st_size!=asset['size'] or _hash(path,_fingerprint(path.stat()),cancelled)!=asset['sha256']:
-                raise WorkbenchError('input_changed',409)
+            _require_readable_input(path,cancelled)
             continue
         # Owned, unpublished parts can be reclaimed after a crashed attempt.
         from .version_lifecycle import temporary_prefix

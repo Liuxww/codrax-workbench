@@ -280,7 +280,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     from .prepared_metadata import for_analysis
     prepared=for_analysis(store,request)
     registered_digests={str(Path(entry['path']).resolve()):entry['sha256'] for entry in entries
-        if entry.get('kind') in ('trace','operations','io_map') and entry.get('sha256')}
+        if entry.get('kind') in ('trace','operations','io_map','metrics') and entry.get('sha256')}
     if prepared is not None:
         prepared=dict(prepared)
         registered_digests.update(prepared.pop('registered_digests',{}))
@@ -426,7 +426,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             except FileNotFoundError:
                 raise WorkbenchError('window_trace_not_found') from None
             for index,row in zip(unresolved,acquired):
-                rows[index]=dict({key:value for key,value in row.items() if key not in ('download_cache_hit','local_trace')},trace=row['local_trace'])
+                if row.get('trace_sha256'):registered_digests[str(Path(row['local_trace']).resolve())]=row['trace_sha256']
+                rows[index]=dict({key:value for key,value in row.items() if key not in ('download_cache_hit','local_trace','trace_sha256')},trace=row['local_trace'])
     if not rows and has_platform_case_filter(request,excel_windows=excel_windows):
         raise WorkbenchError('window_selection_empty',409,
             message='时间窗经平台和用例筛选后为空，请检查所选平台与 Excel 用例名；安卓普通应用仅保留名称含 _DH 的用例，鸿蒙应用排除这些用例。')

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+from shutil import copyfileobj
 from pathlib import Path
 
 from .contracts import ObjectRef
@@ -59,11 +60,9 @@ def materialize(objects,request,root,*,access_domain,require_bindings=False):
     bindings={} if require_bindings else None
     for side,name,ref,identity in validated:
         directory=root/side;directory.mkdir(exist_ok=True)
-        path=directory/name;digest=hashlib.sha256()
+        path=directory/name
         with objects.open(ref,access_domain=access_domain) as source,path.open('xb') as destination:
-            for block in iter(lambda:source.read(1024*1024),b''):
-                digest.update(block);destination.write(block)
-        if digest.hexdigest()!=ref.checksum:raise ValueError('source checksum mismatch')
+            copyfileobj(source,destination,length=1024*1024)
         paths[side].append(str(path.resolve()))
         if bindings is not None:bindings[str(path.resolve())]=dict(source_id=identity,sha256=ref.checksum,side=side)
     return MaterializedInputs(tuple(paths['target']),tuple(paths['baseline']),request['configuration'],bindings)

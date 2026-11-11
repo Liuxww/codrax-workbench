@@ -42,7 +42,7 @@ def _window_source_aliases(input_rows, prepared):
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
              publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
-             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False):
+             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False,registered_digests=None):
     """Acquire and freeze inputs before running the selected analysis policy."""
     from .window_inputs import validate_window_rows, acquire_traces
     from .importer import scan
@@ -68,13 +68,24 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                                 cancelled=(lambda:(acquire_check() or False)) if allow_partial else cancelled,
                                 allow_partial=allow_partial)
         aliases=_window_source_aliases(input_rows,prepared)
+        known=dict(registered_digests or {})
+        for row in prepared:
+            checksum=row.pop('trace_sha256',None)
+            if checksum:known[row['local_trace']]=checksum
         by_path={}
         for row in prepared: by_path.setdefault(row['local_trace'], []).append(row)
         # Preserve source/input row order. Native reduction restores window order.
         failures={row['local_trace']:row for row in prepared if row.get('acquisition_error')}
         valid_paths=[path for path in by_path if path not in failures]
+        frozen_path=run/'native-mode-import.json'
+        prior=_document(frozen_path) if frozen_path.is_file() else None
+        # Older window tasks registered shared-file keys but froze content
+        # digests at import. Reuse those saved identities on recovery.
+        known.update({source['path']:source['sha256'] for source in
+            (prior or {}).get('manifest',{}).get('sources',[]) if source.get('sha256')})
         sources=([row.to_dict() for row in scan(valid_paths, workers=workers,
-                 max_bytes=int(config['budgets']['max_trace_bytes']), trace_conversion=config.get('trace_conversion'))]
+                 max_bytes=int(config['budgets']['max_trace_bytes']), trace_conversion=config.get('trace_conversion'),
+                 verified_sha256=known)]
                  if valid_paths else [])
         sources.extend(dict(source_id=stable_id('unavailable-window-source',path),path=path,format='text_ftrace',
             side='target',status='failed',error=row['acquisition_error'],error_code=row['acquisition_error_code'])
@@ -95,7 +106,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)
         def freeze_inputs():
-            _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard)
+            _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard,prior)
         if kind=='startup' and (legacy_startup_agent or config.get('analysis_intensity')=='high'):
             freeze_inputs()
             from .startup_agent import analyze
@@ -199,14 +210,15 @@ def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancel
 
 def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,workers=4,
                        cancelled=lambda:False,publication_guard=nullcontext,resume=True,
-                       completed_records=None,on_record=None,legacy_startup_agent=False):
+                       completed_records=None,on_record=None,legacy_startup_agent=False,registered_digests=None):
     """Run startup analysis on Trace files with frozen source identities."""
     from .configuration import load_configuration
     from .startup_agent import analyze_inputs
     result=analyze_inputs(inputs,workspace,baselines=baselines,
         configuration=configuration if configuration is not None else load_configuration(),workers=workers,
         cancelled=cancelled,publication_guard=publication_guard,resume=resume,
-        completed_records=completed_records,on_record=on_record,legacy=legacy_startup_agent)
+        completed_records=completed_records,on_record=on_record,legacy=legacy_startup_agent,
+        registered_digests=registered_digests)
     return result
 
 
@@ -226,12 +238,11 @@ def _freeze_mode_history(run, manifest, fingerprint, guard):
     return frozen
 
 
-def _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard):
+def _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard,prior):
     frozen_path=run/'native-mode-import.json'
     frozen=dict(schema='native-mode-import/1',kind=kind,input_rows=input_rows,manifest=manifest,
         analysis_fingerprint=fingerprint)
     if frozen_path.is_file():
-        prior=_document(frozen_path)
         if prior!=frozen:
             # Older snapshots omitted only this derived source binding.
             # Upgrade it only if every other frozen field is identical;

@@ -34,7 +34,7 @@ class InvestigationConsumption:
         if (not isinstance(source,ObjectRef) or source.schema_version not in ('codrax-trace-source/1','codrax-trace-source/2')
                 or source.access_domain!=self.plan_ref.access_domain or source.checksum!=self.sources.get(row['source_id'])):
             raise PermissionError('prepared source differs from frozen observation')
-        self.objects.verify(source) # Outside SQL; only selected, prepared bytes are read.
+        self.objects.verify(source) # Trace inputs require availability; result objects retain checksums.
         try:cached=self.repository.begin_investigation(lease,self.plan_ref,observation_id,row['source_id'],profile=profile)
         except StaleLease:raise
         except Conflict as exc:raise InvestigationUncertain(str(exc)) from exc

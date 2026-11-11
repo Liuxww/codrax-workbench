@@ -1,5 +1,30 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-11：原始输入统一取消内容变化复核
+
+Trace/inode/操作/Excel/metrics 统一只复核可用性及登记归属，补齐链接恢复与 metrics
+摘要传递。runtime verify 仅对 trace-source/1、/2 改为可读性检查，节点复制沿用登记
+checksum，其他对象仍校验。转换首次摘要保存为小型原子回执，旧缓存补登记一次。
+输入与 OS 编排保留 Python，无 C++/ABI/数据库迁移、缓存版本或根因规则变化。
+契约及部署/回退见 contracts.md 同节；本轮不部署、不覆盖其他未提交修改。
+
+相关回归去重 197 passed、1 skipped、4 failed，四项已在修改前模块下复现，新增
+十项全部通过；实际原生分析与恢复使用现有 G 盘配对 DLL。证据和验收边界见
+G:/codrax_test/validation/raw-input-simplification-20261111 与 contracts.md 同节。
+
+## 2026-11-11：窗口、启动与 URL 缓存复用输入摘要
+
+任务既有 sources 摘要贯通显式窗口扫描和整份 Trace 启动导入；旧窗口恢复直接复用
+native-mode-import.json 的源摘要，保留冻结身份。URL 首次下载摘要通过临时
+trace_sha256 交给扫描或工作台 Excel 登记，随后移除，不改变持久格式。
+URL 缓存命中不再全文读取并比较历史 SHA-256。无新配置、表、缓存版本或原生 ABI；
+输入适配保留 Python，C++ 计算不变。具体约束见 contracts.md 同名小节。
+本轮不部署；按原配对源码流程发布，回退只撤销本节增量，不重置其他工作树修改。
+
+相关回归去重 118 passed、9 failed，九项旧失败已在本轮修改前模块复现；新增十项
+全部通过，包含 G 盘配对原生实际执行。心跳首轮波动及验证边界见 contracts.md。
+证据：G:/codrax_test/validation/window-digest-reuse-20261111，无原生重构建或部署。
+
 ## 2026-11-11：登记摘要贯通任务与导入
 
 输入适配内部新增可选 registered_digests（规范绝对路径到首次 SHA-256），从已准备

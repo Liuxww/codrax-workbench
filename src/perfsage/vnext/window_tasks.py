@@ -111,6 +111,7 @@ def _snapshot_files(snapshots,paths,registered_digests=None):
 def _verify_task_inputs(request):
     """Analysis inputs need availability; tools/other inputs keep their checks."""
     inputs=list(request.get('inputs',[]))+list(request.get('baseline') or [])
+    if request.get('metrics'):inputs.append(request['metrics'])
     inputs.extend(row['trace'] for row in request.get('rows',[]))
     inputs.extend(row['path'] for row in request.get('planned_sources',[]))
     contexts=list((request['configuration'].get('source_contexts') or {}).values())
@@ -169,7 +170,7 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     if metrics is not None:
         metrics=str(Path(metrics).resolve())
         if not Path(metrics).is_file():raise ValueError('metric file missing')
-        snapshots[metrics]=digest(metrics)
+        snapshots[metrics]=_input_identity(metrics,{},registered_digests)
     request=dict(schema=VERSION,kind='trace',metrics=metrics,inputs=[row['path'] for row in sources if row['side']=='target'],
         baseline=[row['path'] for row in sources if row['side']=='baseline'],planned_sources=sources,
         configuration=configuration,sources=snapshots,engine_revision=_engine_revision())
@@ -216,7 +217,7 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
     if metrics is not None:
         metrics=str(Path(metrics).resolve())
         if not Path(metrics).is_file():raise ValueError('metric file missing')
-        sources[metrics]=digest(metrics)
+        sources[metrics]=_input_identity(metrics,{},registered_digests)
     request=dict(schema=VERSION,kind=kind,inputs=targets,baseline=baselines,metrics=metrics,
         configuration=configuration,sources=sources,engine_revision=_engine_revision())
     if source_bindings is not None:request['source_bindings']=source_bindings
@@ -442,7 +443,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             if request['kind']=='startup' and 'inputs' in request:
                 result=run_startup_inputs(request['inputs'],run,baselines=request.get('baseline',()),
                     configuration=config,workers=runtime_workers,cancelled=is_cancelled,
-                    publication_guard=publication_guard,resume=resume,**startup_policy)
+                    publication_guard=publication_guard,resume=resume,registered_digests=request['sources'],**startup_policy)
             else:
                 legacy_path=run/'startup-checkpoints.json'
                 completed_records={}
@@ -453,7 +454,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
                     for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
                 result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
-                    summary_model=summary_model,
+                    summary_model=summary_model,registered_digests=request['sources'],
                     workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
                     resume=resume,completed_batches=completed,completed_records=completed_records,
                     on_batch=commit if request['kind']=='fence-gap' else None,

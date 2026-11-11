@@ -1,5 +1,31 @@
 # 代码可维护性检视与改造边界
 
+## 2026-11-11：原始输入统一取消内容变化复核
+
+取消 runtime Trace 内容复核、复制哈希、Excel/metrics 与链接恢复的新旧内容比较。
+metrics 复用登记摘要；转换缓存仅新增复用首次摘要所需的小型原子回执，命中不重读。
+copyfileobj 负责节点复制，无后台任务、配置框架、全量内存缓存、数据库迁移或 C++ 变化。
+首次摘要、上传传输完整性、来源归属和分析产物校验保持。契约与回退见 contracts.md。
+
+相关回归去重 197 passed、1 skipped、4 failed，四项已用修改前模块和相同原生库
+复现；新增十项全部通过。原生实际转换/分析/恢复通过，不代表 Linux 或大 Trace
+吞吐验收。语法、UML/SVG、diff 与其他未提交文件字节保留检查通过。证据：
+G:/codrax_test/validation/raw-input-simplification-20261111。本轮未提交推送或部署。
+
+## 2026-11-11：窗口、启动与 URL 缓存复用输入摘要
+
+复用既有 registered_digests、request.sources、importer.scan.verified_sha256，
+补齐窗口与整份 Trace 启动执行分支；URL 下载摘要经临时 trace_sha256 返回，装配后
+移除，缓存命中删除全文哈希。已有窗口恢复复用原冻结源摘要，不新增持久状态。
+本轮五个 Python 模块只调整输入装配；转换器、ZIP、runtime 和分片上传不改。
+契约和 UML 同步，回退仅撤销本轮增量，其他未提交修改保留。
+
+相关回归去重 118 passed、9 failed，九项旧失败已在修改前模块下复现；新增十项
+全部通过。心跳并发首轮波动、实际原生验证与边界详见 contracts.md。
+证据：G:/codrax_test/validation/window-digest-reuse-20261111。源码/测试语法、
+UML/SVG 和本轮差异检查通过，其他已有未提交文件字节未变；未提交推送或部署。
+
+
 
 
 ## 2026-11-11 清理分支隔离发布核验

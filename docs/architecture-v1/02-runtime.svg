@@ -594,20 +594,20 @@
 <!-- ArtifactStorePort -->
 <g id="node15" class="node">
 <title>ArtifactStorePort</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="6105.31,-598.6 6105.31,-598.6 6552.15,-598.6 6552.15,-598.6 6105.31,-598.6"/>
-<polygon fill="none" stroke="#9ca3af" points="6105.31,-506.4 6105.31,-640.6 6552.15,-640.6 6552.15,-506.4 6105.31,-506.4"/>
-<polygon fill="#f3f4f6" stroke="none" points="6106.31,-598.6 6106.31,-639.6 6551.15,-639.6 6551.15,-598.6 6106.31,-598.6"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="5943.66,-598.6 5943.66,-598.6 6713.8,-598.6 6713.8,-598.6 5943.66,-598.6"/>
+<polygon fill="none" stroke="#9ca3af" points="5943.66,-506.4 5943.66,-640.6 6713.8,-640.6 6713.8,-506.4 5943.66,-506.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="5944.66,-598.6 5944.66,-639.6 6712.8,-639.6 6712.8,-598.6 5944.66,-598.6"/>
 <text xml:space="preserve" text-anchor="start" x="6297.09" y="-622.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="6275.87" y="-609" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ArtifactStorePort</text>
-<text xml:space="preserve" text-anchor="start" x="6114.31" y="-578.6" font-family="Consolas" font-size="12.00">+put_immutable(stream): ObjectRef</text>
-<text xml:space="preserve" text-anchor="start" x="6114.31" y="-548.2" font-family="Consolas" font-size="12.00">+open_read(ref): ReadLease</text>
-<text xml:space="preserve" text-anchor="start" x="6114.31" y="-517.8" font-family="Consolas" font-size="12.00">+verify(ref): ObjectRef (streaming checksum; outside transaction)</text>
+<text xml:space="preserve" text-anchor="start" x="5952.66" y="-578.6" font-family="Consolas" font-size="12.00">+put_immutable(stream): ObjectRef</text>
+<text xml:space="preserve" text-anchor="start" x="5952.66" y="-548.2" font-family="Consolas" font-size="12.00">+open_read(ref): ReadLease</text>
+<text xml:space="preserve" text-anchor="start" x="5952.66" y="-517.8" font-family="Consolas" font-size="12.00">+verify(ref): ObjectRef (Trace source/1,2 availability; all other objects streaming checksum; outside transaction)</text>
 </g>
 <!-- PublicationService&#45;&gt;ArtifactStorePort -->
 <g id="edge16" class="edge">
 <title>PublicationService&#45;&gt;ArtifactStorePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M4477.41,-281.48C5015.6,-366.42 5733.2,-479.67 6096.3,-536.98"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="6095.77,-539.73 6104.11,-538.21 6096.65,-534.2 6095.77,-539.73"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M4477.41,-281.48C4944.35,-355.18 5546.36,-450.18 5934.7,-511.47"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="5934,-514.2 5942.34,-512.68 5934.87,-508.66 5934,-514.2"/>
 <text xml:space="preserve" text-anchor="middle" x="5152.83" y="-458.6" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">immutable artifacts</text>
 </g>
 <!-- TaskRecord -->
@@ -658,8 +658,8 @@
 <!-- RetentionService&#45;&gt;ArtifactStorePort -->
 <g id="edge17" class="edge">
 <title>RetentionService&#45;&gt;ArtifactStorePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M4417.68,-592.34C4961.15,-586.98 5719.15,-579.5 6095.97,-575.79"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="6095.87,-578.59 6103.84,-575.71 6095.81,-572.99 6095.87,-578.59"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M4417.68,-592.34C4891.91,-587.66 5529.49,-581.37 5934.61,-577.38"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="5934.36,-580.18 5942.33,-577.3 5934.3,-574.58 5934.36,-580.18"/>
 <text xml:space="preserve" text-anchor="middle" x="5152.83" y="-592.64" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">managed objects only</text>
 </g>
 <!-- InputCapacityLedger -->

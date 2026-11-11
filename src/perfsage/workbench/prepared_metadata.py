@@ -290,7 +290,7 @@ def for_analysis(store,request):
             manifest=json.loads(row[0]) if row and row[0] else {}
             metadata=manifest.get('prepared_metadata') or {}
             for entry in manifest.get('entries',[]):
-                if entry.get('kind') in ('trace','operations','io_map') and entry.get('sha256'):
+                if entry.get('kind') in ('trace','operations','io_map','metrics') and entry.get('sha256'):
                     registered_digests.setdefault(str(Path(entry['path']).resolve()),entry['sha256'])
             for mapping in metadata.get('maps',[]):
                 if mapping.get('sha256'):registered_digests.setdefault(str(Path(mapping['path']).resolve()),mapping['sha256'])

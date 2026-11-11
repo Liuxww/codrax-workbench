@@ -162,7 +162,7 @@ interface ArtifactRepository <<interface>> {
 interface ArtifactStorePort <<interface>> {
   +put_immutable(stream): ObjectRef
   +open_read(ref): ReadLease
-  +verify(ref): ObjectRef (streaming checksum; outside transaction)
+  +verify(ref): ObjectRef (Trace source/1,2 availability; all other objects streaming checksum; outside transaction)
 }
 class RetentionService <<service>> {
   +release_managed(ref, owner): void

@@ -285,16 +285,12 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
         key = hashlib.sha256(location.encode('utf-8')).hexdigest()
         prior = index.get(key) or {}
         previous_path = cache_root / str(prior.get('filename', ''))
-        if prior.get('filename') and previous_path.is_file() and previous_path.stat().st_size == prior.get('size_bytes'):
-            if previous_path.stat().st_size>max_bytes:raise ValueError('cached Trace exceeds max_bytes')
-            checksum=hashlib.sha256()
-            with previous_path.open('rb') as cached:
-                for block in iter(lambda:cached.read(1024*1024),b''):
-                    check_cancelled(cancelled);checksum.update(block)
-            if checksum.hexdigest()!=prior.get('sha256'):raise ValueError('cached Trace content changed')
-            account(previous_path.stat().st_size)
+        if prior.get('filename') and previous_path.is_file():
+            size=previous_path.stat().st_size
+            if size>max_bytes:raise ValueError('cached Trace exceeds max_bytes')
+            account(size)
             return dict(path=str(previous_path), downloaded=True, cache_hit=True,
-                        size_bytes=prior['size_bytes'], sha256=prior.get('sha256'), key=key,
+                        size_bytes=size, sha256=prior.get('sha256'), key=key,
                         filename=prior['filename'])
         temporary = cache_root / (key + '.part')
         try:
@@ -362,9 +358,10 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
                 temporary = index_path.with_suffix('.json.tmp')
                 temporary.write_text(json.dumps(index, indent=2), encoding='utf-8')
                 os.replace(str(temporary), str(index_path))
-    return [dict({key: value for key, value in row.items() if key != 'trace'},
+    return [dict({key: value for key, value in row.items() if key not in ('trace','trace_sha256')},
                  trace_key=hashlib.sha256(row['trace'].encode('utf-8')).hexdigest()[:16],
                  local_trace=results[row['trace']]['path'],
+                 **({'trace_sha256':results[row['trace']]['sha256']} if results[row['trace']].get('sha256') else {}),
                  **{key:results[row['trace']][key] for key in ('acquisition_error','acquisition_error_code')
                     if key in results[row['trace']]},
                  download_cache_hit=results[row['trace']]['cache_hit']) for row in rows]

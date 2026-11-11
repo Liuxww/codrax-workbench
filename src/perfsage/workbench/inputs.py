@@ -345,14 +345,13 @@ class UploadSink:
     def accept_external(self,cancelled):
         """Hash completed tool bytes in place; publication still goes through finish."""
         info=self.temporary.stat();self.check_external(info.st_size)
-        expected=_fingerprint(info);digest=hashlib.sha256();size=0
+        digest=hashlib.sha256();size=0
         with self.temporary.open('rb') as stream:
             while True:
                 _check_cancel(cancelled)
                 block=stream.read(1024*1024)
                 if not block:break
                 digest.update(block);size+=len(block)
-        if self.kind not in ('trace','operations','io_map') and _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
         self.digest,self.size=digest,size
 
     def _registration_snapshot(self,context,version_context):
@@ -510,24 +509,10 @@ def _check_cancel(cancelled):
 
 
 def _hash(path, expected, cancelled):
-    _check_cancel(cancelled)
-    if _linked(path) or _fingerprint(path.stat()) != expected:
-        raise WorkbenchError('input_changed', 409)
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        if _fingerprint(os.fstat(stream.fileno())) != expected:
-            raise WorkbenchError('input_changed', 409)
-        while True:
-            _check_cancel(cancelled)
-            block = stream.read(1024 * 1024)
-            if not block:
-                break
-            digest.update(block)
-        if _fingerprint(os.fstat(stream.fileno())) != expected:
-            raise WorkbenchError('input_changed', 409)
-    if _linked(path) or _fingerprint(path.stat()) != expected:
-        raise WorkbenchError('input_changed', 409)
-    return digest.hexdigest()
+    """Compatibility first-digest helper; expected no longer checks freshness."""
+    from ..vnext.importer import digest
+    _require_readable_input(path,cancelled)
+    return digest(path,check=lambda:_check_cancel(cancelled))
 
 
 def _entry_identity(path,entry,cancelled):
@@ -540,18 +525,7 @@ def _entry_identity(path,entry,cancelled):
         try:return validate_identity(path,identity)
         except OSError:raise WorkbenchError('input_unavailable',503,retryable=True) from None
         except ValueError:raise WorkbenchError('input_changed',409) from None
-    expected=entry['fingerprint']
-    if os.name=='nt' and len(expected)==5:
-        actual=_fingerprint(path.stat())
-        # Older Windows Python persisted a 32-bit volume serial; newer Python
-        # can expose its 64-bit form. Only content-hashed entries may bridge
-        # that representation change. Keep file ID, size and times exact, and
-        # let _hash verify the full current fingerprint around the entire read.
-        if (actual[1:]==expected[1:] and type(expected[0]) is int
-                and 0<=expected[0]<=0xffffffff<actual[0]
-                and actual[0]&0xffffffff==expected[0]):
-            expected=actual
-    return _hash(path,expected,cancelled)
+    return _hash(path,entry.get('fingerprint'),cancelled)
 
 
 def decode_windows(path, default_application=None, max_bytes=None, *, allow_trace_sources=False):
@@ -737,8 +711,6 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                         with store.db() as db:
                             upload = db.execute('SELECT name,sha256,size FROM assets WHERE id=? AND project_id=?',
                                                 (source['asset_id'], dataset['project_id'])).fetchone()
-                        if selected_kind not in ('trace','operations','io_map') and upload['size'] != info.st_size:
-                            raise WorkbenchError('input_changed', 409)
                     item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
                                 size=info.st_size, side=side, kind=selected_kind, root_id=source.get('root_id'),
                                 relative_path=source.get('relative_path'), root_revision=revision, fingerprint=_fingerprint(info))
@@ -772,9 +744,6 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
         return manifest
 
 
-ANALYSIS_INPUT_KINDS=('trace','operations','io_map')
-
-
 def _require_readable_input(path,cancelled):
     _check_cancel(cancelled)
     if _linked(path) or not path.is_file():raise WorkbenchError('input_unavailable',503,retryable=True)
@@ -789,17 +758,14 @@ def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
     if not registered:
         raise WorkbenchError('resource_not_found', 404)
     # Compare saved descriptors only; no current file bytes/attributes are read.
-    keys=('sha256','side','kind','root_id') if entry['kind'] in ANALYSIS_INPUT_KINDS else ('sha256','size','side','kind','root_id')
+    keys=('sha256','side','kind','root_id')
     if any(registered[key] != entry[key] for key in keys):
         raise WorkbenchError('input_changed', 409)
     path, _ = _authorized_path(store, project_id, entry)
     if Path(registered['storage_path']).absolute() != path.absolute():
         raise WorkbenchError('input_changed', 409)
-    if entry['kind'] in ANALYSIS_INPUT_KINDS:
-        try:_require_readable_input(path,cancelled)
-        except OSError as exc:raise WorkbenchError('input_unavailable',503,retryable=True) from exc
-    elif path.stat().st_size != entry['size'] or _entry_identity(path, entry, cancelled) != entry['sha256']:
-        raise WorkbenchError('input_changed', 409)
+    try:_require_readable_input(path,cancelled)
+    except OSError as exc:raise WorkbenchError('input_unavailable',503,retryable=True) from exc
     return path
 
 
@@ -811,13 +777,9 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
             from ..source_identity import immutable_identity
             candidate=dict(candidate,file_identity=immutable_identity(path,
                 [candidate['root_id'],candidate.get('root_revision'),candidate['side']],candidate['fingerprint']))
-        if candidate['kind'] in ANALYSIS_INPUT_KINDS:
-            _require_readable_input(path,cancelled)
-            from ..vnext.importer import digest
-            sha256=candidate.get('expected_sha256') or (candidate.get('file_identity') or {}).get('key') or digest(path,check=lambda:_check_cancel(cancelled))
-        else:sha256=_entry_identity(path,candidate,cancelled)
-        if candidate['kind'] not in ANALYSIS_INPUT_KINDS and candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
-            raise WorkbenchError('input_changed', 409)
+        _require_readable_input(path,cancelled)
+        from ..vnext.importer import digest
+        sha256=candidate.get('expected_sha256') or (candidate.get('file_identity') or {}).get('key') or digest(path,check=lambda:_check_cancel(cancelled))
         # Immutable raw Trace discovery is metadata-only. The parser
         # validates the container/text format when this file is used.
         if candidate.get('immutable_source') and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
@@ -825,8 +787,6 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
         else:detected = _format(path, candidate['kind'],dict(limits,
             max_upload_bytes=max(limits['max_upload_bytes'],candidate['size']))
             if candidate.get('root_id') else limits)
-        if candidate['kind'] not in ANALYSIS_INPUT_KINDS and detected!='unverified_trace' and _fingerprint(path.stat()) != candidate['fingerprint']:
-            raise WorkbenchError('input_changed', 409)
         return dict(candidate,sha256=sha256,format=detected),None
     except WorkbenchError as exc:
         if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
@@ -842,8 +802,7 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
 def _check_prepared_entry(store,dataset,entry,cancelled):
     try:
         path,_=_authorized_path(store,dataset['project_id'],entry)
-        if entry['kind'] in ANALYSIS_INPUT_KINDS:_require_readable_input(path,cancelled)
-        elif _entry_identity(path,entry,cancelled)!=entry['sha256']:raise WorkbenchError('input_changed',409)
+        _require_readable_input(path,cancelled)
     except OSError:raise WorkbenchError('input_unavailable',503,retryable=True) from None
     except WorkbenchError as exc:
         if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
@@ -886,7 +845,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
             # No re-enumeration or changed digest on retries after publication.
             checked=_input_results(manifest['entries'],lambda entry:_check_prepared_entry(store,dataset,entry,cancelled),workers,cancelled)
             for position,(entry,_) in enumerate(checked,1):
-                stage='input_available' if entry['kind'] in ANALYSIS_INPUT_KINDS else 'input_hash'
+                stage='input_available'
                 reporter.report(stage,position,len(manifest['entries']),entry['name'],force=position==len(manifest['entries']))
             reporter.finish()
             from .prepared_metadata import prepare

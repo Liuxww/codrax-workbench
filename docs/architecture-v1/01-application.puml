@@ -63,6 +63,8 @@ class MetadataPreparation <<service>> {
   +prepare_inventory(selection): ManifestRef
   +prepared manifest -> worker/tasks registered_digests?: canonical path to first SHA256; snapshot reuses identity; request.sources -> create_run -> importer.scan verified_sha256; unregistered inputs retain initial hash
   +reuse_upload: stored project/kind/SHA256/size registration plus ownership/readability; no stored-byte rehash; first streamed upload digest unchanged
+  +original inputs include Excel/metrics: registered identity and availability only; links resume without content rehash; metrics reuse task digest; converted Trace cache reuses atomic first-digest receipt
+  +window/startup execution: request.sources or frozen mode source digests -> scan/create_run; URL receipt -> transient trace_sha256 -> scan/task registration; cache hits skip content rehash; transient digest removed before persistence
   +collect_operations(manifest): CaseMetadataRef
   +attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries
   +operation_coverage(manifest): DirectoryPreparationStatus

@@ -275,7 +275,7 @@ def analyze(manifest,run,*,workers,cancelled=lambda:False,publication_guard=null
 
 
 def analyze_inputs(inputs,workspace,*,baselines=(),configuration,workers,cancelled,publication_guard,resume,
-                   completed_records=None,on_record=None,legacy=False):
+                   completed_records=None,on_record=None,legacy=False,registered_digests=None):
     from .run_admission import create_run
     from .run_store import read_json
     from .run_publication import publish_mode_result
@@ -298,7 +298,7 @@ def analyze_inputs(inputs,workspace,*,baselines=(),configuration,workers,cancell
         else:atomic_json(marker,dict(identity=identity),ensure_ascii=False)
         if not (imported/'import.json').is_file():
             create_run(inputs,run,run_id=imported.name,baseline=list(baselines),analysis_config=configuration,
-                       workers=workers,resume_import=imported.exists())
+                       workers=workers,resume_import=imported.exists(),registered_digests=registered_digests)
         manifest=read_json(imported/'import.json');manifest['run_id']=run.name
         if agent_owned:
             if completed_records:

@@ -32,8 +32,9 @@ def test_foreign_domain_rejected_before_copy(tmp_path):
     assert not (tmp_path/'inputs').exists()
 
 
-def test_corrupt_object_never_reaches_engine(tmp_path):
+def test_changed_input_materializes_with_registered_identity(tmp_path):
     objects=LocalArtifactStore(tmp_path/'objects');value=request(objects)
     from perfsage.runtime.contracts import ObjectRef
     objects._path(ObjectRef(**value['inputs'][0]['ref'])).write_bytes(b'corrupt')
-    with pytest.raises(ValueError,match='checksum'):materialize(objects,value,tmp_path/'inputs',access_domain='project')
+    result=materialize(objects,value,tmp_path/'inputs',access_domain='project')
+    assert __import__('pathlib').Path(result.targets[0]).read_bytes()==b'corrupt'
