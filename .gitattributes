@@ -1,1 +1,6 @@
 native/boost/** -text
+
+# Keep development artifacts in Git, but omit them from source archives.
+/docs/architecture-v1/*.png export-ignore
+/docs/agent-tasks export-ignore
+/docs/report-experience-v1 export-ignore
