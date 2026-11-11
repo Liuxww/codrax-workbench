@@ -1,5 +1,15 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-09 后台帧匹配 API
+
+仅新增 HTTP 提交入口与已发布结果投影，共用 workbench.app 的 submit_analysis，
+不迁移或新增匹配计算。匹配继续由现有 C++ 内核执行；原生 ABI、缓存和结果格式不变。
+后台共享目录／版本接入、工作台可见性、取消和恢复沿用既有链路。
+接口说明和部署／回退方式见 `../backend-frame-matching-api.md`。
+
+验收须分别记录 HTTP 合成结果回归、实际 worker/native 调用的合成 ftrace、
+真实 Trace 和现场部署。接口测试不能作为真实 Trace／现场验收证明。
+
 ## 2026-11-11：共享目录 inode 映射去重
 
 prepared_metadata 将同源文件集合合并转换，并保留每个目录的映射挂接；io_converter

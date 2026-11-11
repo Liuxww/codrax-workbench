@@ -28,7 +28,7 @@ class LocalKernelClient <<adapter>> {
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies
   +prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]
   +materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required
-  +DirectoryMaps: prepared input overrides legacy IO mode; load once per directory, shared read-only lookup; IO-only has no ToolSession/admission journal
+  +DirectoryMaps: prepared input overrides legacy IO mode; run-local path cache reads/validates once, directory entries share read-only canonical inode dictionaries; IO-only has no ToolSession/admission journal
   +plan_io(cancel): native IO identity/occurrence plan independent of model budget; io_mapping ABI 1; model preanalysis unchanged until common native apply
   +tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged
   +ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged
@@ -738,6 +738,7 @@ class FrameCardReport <<python>> {
   +worker-local SQLite caches; at most workers pending summaries; ordered overview projection and atomic publication
   +use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots
   +stream final cards into indexed analysis.json, then existing HTML renderer
+  +HTML-only export: exclude unused target/baseline frame_analysis and summary_context without mutating saved cards; compact escaped UTF-8 JSON; share exact full trace windows in existing inline JSON blocks via _codrax_lazy_window and bounded eight-block cache; no new class relationship, Trace query or native decision
   +preserve target and baseline saved cards; baseline_frame_cards_available marks new publications; independent baseline_items contain positive-count baseline jank cards including unpaired observations; shared streaming renderer and evidence sidecars; UI switches saved version with no native reanalysis
   +displayed_frame_problem: all jank overviews and manual/drill-down filters use the visible first conclusion (active difference panel first, otherwise target); count saved frame weights with existing native project_counts; never read evidence admission or secondary causes for membership
   +report_issue_projection.issues_from_core: copy ordered core issue identities, labels, counts, structured main_atom_operations (app_name/test_scene_name/atom_scene_operation/affected_frames), evidence and frame examples into issue_list; UI shows app/operation/count below evidence, combining case rows for the same app/operation; no cause selection or recount; Fence summary explicitly retains its original issue-list input
@@ -745,6 +746,7 @@ class FrameCardReport <<python>> {
   +problem_overview.with_baseline_counts: project all saved baseline jank observation weights through existing native project_counts; align visible first-cause title identities with target root distribution; expose baseline_count to the shared donut legend, including Other; no pairing requirement or Trace queries
   +operation_count_projection: saved observations -> existing native perfsage_project_counts; union sides, validate census coverage, stable delta order; no Python count fallback
   +no global native report reduction, population regrouping, history consumption or temporary result JSON
+  +backend frame-matching view: authorized published analysis.json -> bounded matching JSON / static summary HTML; preserve saved strict/reference-only flags and frame_page_overview, version/operation counts; no Trace queries or recounting
 }
 class FrameWorkAnalysis <<C++>> {
   +borrow participant ScopeEvidence and raw mechanism measurements; unique source/thread/call identity

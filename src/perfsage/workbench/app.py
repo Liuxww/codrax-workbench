@@ -838,6 +838,21 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             headers={'Content-Disposition':'attachment; filename="statistics.xlsx"'})
         finally:assistant_capacity.release()
 
+    @app.get(API+'/jobs/{job_id}/frame-matching')
+    async def frame_matching_result(job_id:str,request:Request):
+        _,job=resource(request,'jobs',job_id,'report.read')
+        from .frame_matching import published_matching, render_summary, validate_query
+        query=validate_query(dict(request.query_params))
+        if not assistant_capacity.acquire(blocking=False):raise WorkbenchError('assistant_busy',429)
+        try:
+            result=await run_in_threadpool(published_matching,store,job,limit=query['limit'],cursor=query['cursor'])
+            if query['format']=='json':return result
+            content=await run_in_threadpool(render_summary,result)
+            return HTMLResponse(content,headers={
+                'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'",
+                'X-Content-Type-Options':'nosniff'})
+        finally:assistant_capacity.release()
+
     @app.get(API+'/admin/resources')
     def resources(request:Request):
         auth.require_account(user(request))
@@ -1219,8 +1234,21 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
+        return await submit_analysis(project,request)
+
+    @app.post(API+'/projects/{project}/frame-matching',status_code=202)
+    async def submit_frame_matching(project:str,request:Request):
+        job=await submit_analysis(project,request,matching=True)
+        endpoint=API+'/jobs/'+job['id']
+        return dict(job,status_url=endpoint,result_url=endpoint+'/frame-matching',
+                    report_url=endpoint+'/frame-matching?format=html')
+
+    async def submit_analysis(project,request,*,matching=False):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id') if matching else ('request_key','dataset_ids','profile_id','kind'))
+        if matching:
+            if value.get('kind','trace')!='trace':raise WorkbenchError('invalid_analysis_kind')
+            value['kind']='trace'
         from .case_selection import selected_cases
         cases=selected_cases(value)
         if 'application_name' in value:

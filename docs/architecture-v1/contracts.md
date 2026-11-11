@@ -1,5 +1,18 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-09 后台帧匹配结果视图
+
+`POST /api/workbench/v1/projects/{project}/frame-matching` 委托普通任务的同一提交实现，
+固定 Trace kind，其余幂等、授权、数据准备、预算、取消、恢复和复用规则不变。
+数据通过既有共享目录、上传和版本登记接口接入，不新增下载或进程管理机制。
+
+`GET /api/workbench/v1/jobs/{job_id}/frame-matching` 仅读取经授权且 SHA256 验证的已发布
+`analysis.json`，返回分页匹配卡片及已保存的 frame_page_overview、version_comparison、
+operation_comparison；format=html 为相同内容的静态汇总报告。严格匹配和同操作参考
+沿用保存的标记，不推断配对，不重新累计数量，不把缺失或未就绪当作零。
+响应保留任务／结果状态，过滤 Trace 下载链接和根因明细，HTML 转义所有数据文本。
+原生 ABI、算法、缓存与分析输出不变，当前执行仍走完整分析链路。
+
 ## 2026-11-11：共享目录 inode 映射去重与等待观测
 
 准备阶段以 tuple(sorted(io_map_files or [])) 识别同源集合，空集合按 data_directory
