@@ -192,6 +192,41 @@ def window_trace(kind):
     return ''.join(line for _,line in sorted(events)).encode()
 
 
+def synthetic_summary_message(message):
+    """Reply to the real saved-evidence tool protocol, without a model."""
+    messages=message['messages']
+    initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
+    assert isinstance(initial.get('inventory'),dict), 'summary agent inventory missing'
+    names={call['id']:call['function']['name'] for row in messages
+           for call in row.get('tool_calls',[])}
+    replies=[(names[row['tool_call_id']],json.loads(row['content']))
+             for row in messages if row['role']=='tool']
+    def tool(name,arguments,phase):
+        advertised={row['function']['name'] for row in message.get('tools',[])}
+        assert name in advertised, 'summary tool not advertised: '+name
+        return dict(role='assistant',content=None,tool_calls=[dict(id='probe-'+phase,type='function',
+            function=dict(name=name,arguments=json.dumps(arguments)))]),phase
+    if not replies:return tool('query_facts',dict(side='target'),'query')
+    if replies[-1][0]=='query_facts':
+        facts=replies[-1][1]['facts']
+        assert facts and facts[0]['side']=='target', 'summary target locator missing'
+        return tool('read_evidence',dict(observation_id=facts[0]['observation_id']),'read')
+    read=next(value for name,value in reversed(replies) if name=='read_evidence')
+    assert read['fully_read'] and read['next_part'] is None, 'synthetic summary fact must be fully read'
+    frame=read['fact'];root=frame['conclusions'][0];refs=[frame['observation_id']]
+    text='SYNTHETIC_DIRECT_SUMMARY saved evidence comparison.'
+    answer=dict(summary=text,summary_evidence_refs=refs,
+        highlights=[dict(text='SYNTHETIC_DIRECT_SUMMARY',evidence_refs=refs)],
+        issues=[dict(priority='P1',title='Synthetic saved issue',detail=text,
+            recommendation='Synthetic protocol check only; no optimization claim.',
+            evidence_refs=refs,root_cause_refs=[root['root_cause_ref']],patterns=[dict(
+                name='Synthetic saved pattern',finding=text,evidence_refs=refs,counterevidence_refs=[],
+                uncertainty='Synthetic protocol only; no Trace-wide inference.')])],
+        other_issues='',limitations='Synthetic protocol check only.')
+    review=messages[-1]['role']=='user' and '最后进行一次事实复核' in messages[-1]['content']
+    return dict(role='assistant',content=json.dumps(answer)), 'review' if review else 'answer'
+
+
 @contextmanager
 def version_provider(raw):
     """Real HTTP catalog/download transport, bound only to loopback."""
@@ -201,10 +236,29 @@ def version_provider(raw):
         def do_POST(self):
             message=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             if self.path=='/chat/completions':
-                assert message['model']=='synthetic-summary' and message['stream'] is True
+                try:
+                    assert message.get('model')=='synthetic-summary', 'expected synthetic-summary model'
+                    assert type(message.get('stream',False)) is bool, 'stream must be boolean'
+                    if not message.get('stream',False):
+                        reply,phase=synthetic_summary_message(message)
+                        calls.append(dict(action='summary_model',protocol='agent',phase=phase))
+                        data=json.dumps(dict(id='probe-summary',object='chat.completion',created=0,
+                            model=message['model'],choices=[dict(index=0,message=reply,
+                                finish_reason='tool_calls' if reply.get('tool_calls') else 'stop')],
+                            usage=dict(prompt_tokens=0,completion_tokens=0,total_tokens=0))).encode()
+                        self.send_response(200);self.send_header('Content-Type','application/json')
+                        self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+                        return
+                except (AssertionError,ValueError,KeyError,TypeError,StopIteration) as error:
+                    data=json.dumps(dict(error=dict(step='synthetic_summary_request',
+                        type=type(error).__name__,message=str(error)),model=message.get('model'),
+                        stream=message.get('stream',False))).encode()
+                    self.send_response(400);self.send_header('Content-Type','application/json')
+                    self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+                    return
                 facts=json.loads(message['messages'][-1]['content'])
                 assert isinstance(facts['header'],dict) and facts['records']
-                calls.append(dict(action='summary_model',records=len(facts['records'])))
+                calls.append(dict(action='summary_model',protocol='stream',records=len(facts['records'])))
                 answer=dict(summary='SYNTHETIC_DIRECT_SUMMARY saved evidence comparison.',
                     highlights=['SYNTHETIC_DIRECT_SUMMARY'],issues=[],other_issues='',limitations='')
                 if facts['header'].get('operation'):
@@ -323,7 +377,7 @@ class ServiceProbe:
         request=dict(request_key=name,dataset_ids=[data['id'] for data in datasets],profile_id='probe',kind=kind)
         request.update(options)
         before=len(read_agent_calls(self.agent_calls))
-        model_before=sum(row.get('action')=='summary_model' for row in self.summary_calls)
+        model_before=len(self.summary_calls)
         ack=self.post('/jobs',request)
         from perfsage import native_unit
         observed=[];native_formats=set()
@@ -353,7 +407,8 @@ class ServiceProbe:
         response=artifact_response(self.store,artifact,'online')
         assert response.status_code==200 and b'<html' in response.body.lower()
         agent_modes=[row['mode'] for row in read_agent_calls(self.agent_calls)[before:]]
-        model_calls=sum(row.get('action')=='summary_model' for row in self.summary_calls)-model_before
+        model_entries=[row for row in self.summary_calls[model_before:] if row.get('action')=='summary_model']
+        model_calls=len(model_entries)
         if model_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
             step='summary_model_report_publication',scenario=name,job_id=ack['id'],
             model_calls=model_calls,report=artifact['path'])
@@ -364,6 +419,8 @@ class ServiceProbe:
         from perfsage.vnext.result_store import read_result
         return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
             agent_modes=agent_modes,summary_model_calls=model_calls,
+            summary_investigations=sum(row.get('phase')=='review' for row in model_entries),
+            summary_tool_calls=sum(row.get('phase') in ('query','read') for row in model_entries),
             native_window_units=len(set(observed)),frame_fact_window_ms=window_ms if observed else None,
             native_formats=sorted(native_formats),
             report=artifact['path'],result=str(payload))
@@ -453,9 +510,13 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 verify_trace_result(analysis,2,2 if paired else 0)
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
-                assert summary['transport']=='operation_results'
+                from perfsage.vnext.summary_agent import SCHEMA as SUMMARY_AGENT_SCHEMA
+                assert summary['transport']==SUMMARY_AGENT_SCHEMA
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
-                assert evidence['summary_model_calls']==len([row for row in operation_rows if row.get('agent_analysis',{}).get('status')=='succeeded'])
+                investigations=1+sum(row.get('agent_analysis',{}).get('status')=='succeeded' for row in operation_rows)
+                assert evidence['summary_investigations']==investigations,evidence
+                assert evidence['summary_tool_calls']==2*investigations,evidence
+                assert evidence['summary_model_calls']==4*investigations,evidence
                 assert not evidence['agent_modes']
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}

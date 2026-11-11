@@ -168,16 +168,39 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
         result['overview']['operation_comparison']=operation_comparison(result['findings'].rows,3,0)
     with version_provider(ACCEPTANCE_TRACE) as (provider,calls):
         context.summary_model=dict(enabled=True,endpoints=[dict(id='console',
-            url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions',model='synthetic-summary')])
+            url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions',model='synthetic-summary',api_key='synthetic')])
         output=ops.add_summaries(context,result)
     analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
     assert analysis['status']=='succeeded'
     assert len(analysis['issues'])==1
     assert 'SYNTHETIC_DIRECT_SUMMARY' in analysis['issues'][0]['detail']
     summary=output['overview']['agent_version_summary']
-    assert summary['transport']=='operation_results'
+    from perfsage.vnext.summary_agent import SCHEMA
+    assert summary['transport']==SCHEMA
     assert 'SYNTHETIC_DIRECT_SUMMARY' in summary['html']
-    assert sum(row.get('action')=='summary_model' for row in calls)==1
+    assert [row['phase'] for row in calls if row.get('action')=='summary_model']==[
+        'query','read','answer','review']*2
+
+
+@pytest.mark.parametrize('payload',[
+    dict(model='wrong-model',stream=False,messages=[]),
+    dict(model='synthetic-summary',stream='false',messages=[]),
+    dict(model='synthetic-summary',stream=False,messages=[dict(role='user',content='{}')]),
+])
+def test_synthetic_model_rejects_bad_protocol_with_diagnostics_and_closes(payload):
+    import httpx
+    from release_probe import ACCEPTANCE_TRACE
+    from release_probe_service import version_provider
+    with httpx.Client(trust_env=False,timeout=2) as client:
+        with version_provider(ACCEPTANCE_TRACE) as (provider,calls):
+            url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions'
+            response=client.post(url,json=payload)
+            assert response.status_code==400
+            error=response.json()
+            assert error['error']['step']=='synthetic_summary_request'
+            assert error['error']['message'] and error['model']==payload['model']
+            assert calls==[]
+        with pytest.raises((httpx.ConnectError,httpx.ConnectTimeout)):client.post(url,json=payload)
 
 
 def test_probe_imports_current_workbench_before_release_verification(tmp_path,monkeypatch):
@@ -222,9 +245,10 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
                        ('fence_window',[]),('version_target',[]),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
-    # Single-version TOP5 uses target counts; paired equal counts select none.
+    # Paired equal counts select no operation, but version investigation still runs.
     assert scenarios['version_target']['evidence']['summary_model_calls']>0
-    assert scenarios['version_comparison']['evidence']['summary_model_calls']==0
+    assert scenarios['version_comparison']['evidence']['summary_model_calls']==4
+    assert scenarios['version_comparison']['evidence']['summary_investigations']==1
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store
