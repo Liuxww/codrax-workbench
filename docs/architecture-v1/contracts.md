@@ -8829,3 +8829,46 @@ GC/JIT 已准入后，仅当次级 function_load 的全部合格调用均由同�
 not_applicable/covered_by_mechanism；原测量保留，贡献转入运行时解释详情。
 该处理在供给排序和第一根因选择结束后执行，绝不吸收第一条结论；调用引用超过16、
 缺身份、部分覆盖或机制未准入时不合并。不按父子包含或同名推断归属。
+
+> 2026-11-11 补录：以下同步本机保留的历史实现与验证记录；阶段状态属于当时，
+> 不覆盖当前较新的契约与正式 cleanup 发布记录。本次补录不表示重新部署或重新验收。
+
+## 2026-11-05 flash 实际结构化补交与报告验收
+
+逐帧接入之外的 codrax agent 既有 post-emit advisory 会邀请补交选择，但此前同轮
+完整 emit 与 patch 两份大型 schema 可耗尽字节预算，导致修正请求根本未发出。
+agent 既有 FilterToolSchemas 在已接受正文的 advisory 轮复用 patch-first 路线，
+保留原预算、一次提示、完整重写逃生分支、唯一工具可用性及模型自主选择，不自动纠正 ID。
+真实 flash 任务 ef2dae4879184569b5eaa61b95c7a025 已验证补交实际运行并成功：
+23 次模型调用均 deepseek-flash，available v2 返回 8 条 proven 记录，正文与 JSON
+进入当前原生/报告链路；沿用普通 5% 影响门槛，报告根因列表展示 2 条 agent 根因，
+其余 6 条原始记录与完整分析保留，不因接入成功绕过影响门槛。原第一根因不改。
+本次 agent 是 G 盘候选构建；未替换 F:/codrax/codrax.exe 或部署服务。
+
+## 2026-11-04 大型逐帧前置分析的文件交付
+
+真实帧的 preanalysis 可超过 Windows 命令行上限。使用 request_prompt 模板时，
+超过 12 KiB UTF-8 的前置分析沿既有 codrax CLI --log request.json 文件附件交付，
+提示词保留目标线程、绝对帧窗、调查规则及 log_query 导航；完整请求和证据不裁剪。
+request_json-only 执行器沿其现有文件输入，不额外增加日志参数。请求记录
+input_delivery=attached_request_log。配置的 CLI 需兼容 --log；不更改模型凭据。
+integration/11-frame-context-preanalysis-log 区分旧调用身份，原生根因和裁切窗口不变。
+
+## 2026-11-04 逐帧 agent 的小 Trace 与普通结论
+
+本节覆盖此前逐帧 agent 仅作为模型候选的约定。中/高强度的选帧范围不变。
+ToolSession 每次调用前复用 native_trace_text.export_window，将原始 SYS 或 ftrace
+导出为目标帧窗口前后各 200 ms 的独立 frame-context.ftrace；起点下限为零，
+保留绝对时间和所有线程，不重写、补齐或修复事件。即使原文件很小也裁切，
+导出失败、取消或超预算不回传整份 Trace。请求保存 original_path、实际附件路径、
+context_start_ns/context_end_ns 与原生导出收据；帧调查和影响仍限定在原目标帧内。
+
+结果沿既有 root-causes JSON 协议回收，C++ apply 按 observation_id 与冻结计划合入。
+通过协议校验且 causal_qualifier=proven 的返回根因作为普通 supported 结论，
+保留因果限定、影响口径、证据、来源 codrax_agent 和稳定结论身份；不强制改成
+candidate/frame_unproven，不写入 model_candidates。agent 自身未确认的结果保留
+insufficient/unknown，不因成功退出而确认根因。原生第一根因及顺序保持，追加普通
+hypotheses/result.hypotheses，经共用补充结论和统计投影发布。报告显示在
+analysis_results，保留 agent_investigation 状态，不进入模型候选折叠区。
+历史 codrax/llm 候选仍按其原有证据等级读取，历史完成任务不自动升级。
+codrax-integration/10-frame-context-200ms-conclusions 区分新分析身份，避免旧回包复用。

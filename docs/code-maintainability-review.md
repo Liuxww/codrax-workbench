@@ -10842,3 +10842,163 @@ G:/codrax_test/validation/publish-window-application-20261111。
 只是小合成输入检查，不代表真实 Trace、4000 Trace、Linux 或现场性能验收。
 构建、源码清单对照和 XML 位于 G:/codrax_test/validation/isolated-cleanup-publish-20261111。
 未部署或重启服务；部署按既有流程配对重建原生库，回退本提交后配对重建。
+
+> 2026-11-11 补录：以下同步本机保留的历史实现与验证记录；阶段状态属于当时，
+> 不覆盖当前较新的契约与正式 cleanup 发布记录。本次补录不表示重新部署或重新验收。
+
+## 2026-11-04 本机实际 agent 调用与报告验证
+
+- 用户明确授权既有本机 Trace 的指定帧、小 Trace 和已有证据交给已配置的
+  DeepSeek API 后，使用实际 codrax.exe 执行独立本地任务；未替换服务部署。
+  首次发现约 1.48 MB 前置分析触发 Windows WinError 206，复用 CLI --log 请求
+  文件附件修复，不裁剪证据。随后实际回包的同线程不同 IO 组被旧粗身份校验
+  误拒，改为拒绝完整语义重复记录，保留不同组；原始 7 条实际记录接收验证通过。
+- C++ 明确发布全部未确认的 unknown 调查状态，未确认记录进入原有完整调查
+  详情；不成为候选根因行，不提升因果限定或确认统计。集成身份 /12；本次原生
+  增量构建 2 个对象、79 个缓存命中。相关检查 63 passed、架构检查 20 passed。
+- 最终实际任务 9bf6ffcb531f4340a5efa86a20f047d3 完成，agent 约 431.9 秒，CLI
+  退出成功并交付合法 unavailable（valid_model_root_cause_selection_unavailable）。
+  因而本轮没有新增结构化根因，真实新增根因的正向合入未验收；不能把文本回答
+  或任务 completed 当作确认根因。程序正向路径仍由原生/合成 CLI 回归覆盖。
+- G:/codrax_test/validation/frame-agent-real-20261104/ 保存标准报告、agent 公共回答、
+  原始回包、裁切请求和 verification.json；交付 HTML 未自动打开。原生定位窗口
+  为 128 ms，小文本 Trace 3,474,480 bytes / 27,489 events，逐条核对均落在请求的
+  帧前后 200 ms 半开区间。源输入本身是短片段，实际帧前约 53.79 ms、后约
+  51.4 ms 数据可用，不能宣称提供完整各 200 ms 上下文。原始输入 SHA-256 未变。
+  这是单帧 Windows 本地验证，不是完整 Trace、Linux、批量性能或现场结论验收。
+
+## 2026-11-04 逐帧 agent 小 Trace 与普通根因
+
+- 按用户要求，逐帧交接统一复用 native_trace_text.export_window 的 C++ SYS/ftrace
+  导出，附件为原帧前后各 200 ms；保留绝对时间、所有线程及导出收据。即使源文件
+  很小也裁切，失败/取消不退回整份 Trace。本项与首轮事实窗口配置分别归属传输与取证。
+- C++ 工具合入不再强制降级返回根因。通过协议校验且 proven 的根因以 codrax_agent
+  来源追加普通 supported hypotheses/result.hypotheses；保留原生首因、稳定身份、
+  证据及影响口径，复用普通报告和统计。agent 自身未确认仍 insufficient/unknown，
+  不把成功退出等同于确认。历史 codrax/llm 候选不自动升级；新身份为 integration/10。
+- 测试补齐当前前序帧窗口契约，采用不同帧号的连续帧。拥有结果的重复调用只忽略
+  runnable_contention.elapsed_ns 探针计时，业务事实、根因、影响和身份仍严格比较。
+- Windows 实际重建 81 个生产对象，构建成功；G:/codrax_test/validation/frame-agent-20261104/
+  保存候选库、构建身份和 final-tests.xml。集中回归 98 passed、2 deselected，覆盖
+  SYS/text 精确裁切边界、真实合成 CLI、导出失败不调用、活动进程取消、正常根因与
+  双侧第一结论统计、失败重试、预算/回包去重及拥有结果/检查点恢复。
+- 单独保留两项既有失败：test_checkpoint_stream_preserves_complete_outcome_and_source_assets、
+  test_stream_chunks_are_bounded_and_same_durable_business_json 对独立调用的探针计时做全等
+  比较；本轮库及此前库均失败，见 G:/codrax_test/logs/frame-agent-old-tests.log。
+  未修改对应业务输出或重生成冻结基线。未进行真实 Trace、实际 agent 模型、Linux
+  或现场验收，未替换本机服务库。部署须同步代码并重编译原生库；回退定向恢复本项
+  Python/C++ 修改并重建配对库，保留工作树其他未提交改动。
+
+## 2026-11-05 逐帧 agent 正文/根因双交付接入验证
+
+已保存真实调用日志复现：最终 emit_answer_document 被接受，但省略 trace_root_causes，
+当时仍有 15 个 selectable candidate_id；对应 selection_unavailable 不是接收 JSON 失败。
+调用端补齐最终选择/空选择/修订协议，复用 CLI --report-md 显式交付正文和既有去请求投影，
+将公开 answer_markdown、reason_code 保存进最终帧卡，报告转义显示全文。
+进程 stdout/stderr 保存在调用目录；正文缺失不复用旧文件、不伪报完整交付成功。
+
+本机新真实验证 run e08edc3ef6f0456abdfd43187e1271da 在最终成文阶段遇到 DeepSeek
+HTTP 402 Insufficient Balance，agent 未形成新答案；任务完成不代表 agent 验证通过。
+独立历史真实回放 run 1ed450e976114a7a87c0e6d90f0b810e 使用原 run
+764da3517548480a88245954eb696d04 的同次正文和根因 JSON，完整原生/任务/报告接入通过：
+7 条 frame_unproven 调查记录、169747 字正文保留，0 条新增已确认根因。
+产物位于 G:/codrax_test/validation/frame-agent-repair-20261105，报告顶部标明历史回放。
+43 项 Python 回归及完整离线 JS 报告测试通过；本次不改 C++ 决策/ABI，使用既有 /12
+配对 DLL，未部署或重启服务。新实时验收须恢复 API 余额后继续；/13 的协议补齐尚未经
+新的模型最终成文验证，不能以回放替代该项验收。部署与回退见架构 migration.md。
+
+## 2026-11-05 flash 实时验收完成与补交预算修复
+
+此前 402 阻塞已解除。第一次 flash 重跑的结构化选择包含一位 ID 抄写错误，
+agent 已给出 post-emit advisory，但第二轮完整 emit + patch 两份 schema 达 464463 字节，
+请求总量 717803 字节超既有分配，修正未发送即结束。这是实际接入失效点，非 Trace 证据不足。
+源项目 F:/codrax/codrax 的既有 FilterToolSchemas 复用 patch-first，仅对已接受正文的
+advisory 修正轮移除完整 emit 的重复 schema；原预算、一次提示、逃生路径和因果决定不变。
+新增预算行为回归在修复前 overlay 失败，修复后定向 Go 回归通过；候选 Windows/CGO/嵌入
+streamer 构建与标准产物检查通过，未覆盖项目原有未提交修改或现用 exe。
+
+最终真实任务 ef2dae4879184569b5eaa61b95c7a025：23 次调用均 deepseek-flash，无 pro；
+耗时 559681.742 ms。真实日志证明修正轮只提供 patch，实际发出第二次 flash 成文请求，
+emit_answer_document_patch ok=true。available v2 返回 8 条 proven 结构化记录，完整正文
+160048 字符进入最终 HTML。普通 5% 影响门槛为 6.4 ms，报告显示 2 条 agent 根因，其他
+6 条保留于完整分析和原始 JSON，不绕过普通门槛；原生第一根因保留。使用生成报告真实数据
+执行完整离线脚本，导航/沙箱状态下根因与正文展示通过。文本小 Trace SHA 与此前一致，
+仍受原输入片段只有前 53.79 ms/后 51.4 ms 上下文的限制，没有虚构 +/-200 ms 数据。
+产物与收据在 G:/codrax_test/validation/frame-agent-flash-fixed-20261105。
+这是本地候选 agent + 既有配对 native DLL 的真实验收，未部署或重启服务，非 Linux/生产验收。
+
+## 2026-11-10 第二批本地部署与完整 75 Trace 测试
+
+按用户新授权部署 `oh-object-binding-p2-20261110`，1002 文件配对、健康及实际 DLL
+加载路径校验通过。通过工作台正式重跑接口提交任务
+`job-395ced0f8a8245fa97dff5cc1376f2f3`；75 份输入路径、SHA256、有效配置与原任务一致。
+75/75 完成，Trace 错误 0，相同 10 帧及原始首因保持；8 帧出现对象贡献说明，1 帧
+完成构建去重，低于阈值的补充项可见数 0。保存记录、下载和在线 HTML 的逐帧根因／
+证据一致，在线 HTTP 200，产物摘要通过。
+
+本次功能验收通过，不作为整批性能无回退验收：分析 1937.177 秒，历史 1408.250 秒；
+加载多 483.692 秒，占分析总差额约 91%，根因调查只多 0.272 秒。单负样本原库及新库
+均有热身／加载波动，末轮约 41.00／40.66 秒；未做同环境完整 75 份配对，不据此
+宣称没有性能回退，也不将历史差额直接归因于对象分析。临时探针事实缓存已清理。
+部署、正式报告、性能原始记录及回退环境备份位于
+`G:/codrax_test/validation/oh-object-binding-p2-service75-20261110`。本轮未再修改根因代码，
+未做 Linux 部署或第三批判定规则；当前服务现已使用第二批包。
+
+## 2026-11-11 远端版本 Trace 结果投影类型错误定位
+
+用户报告远端卓易通应用的版本普通 Trace 分析出现
+`native unit stage=result_projection: value type mismatch: Unexpected index`。
+现场 Trace、完整调用栈和实际运行原生库版本尚不可用，本机既有版本对比原生回归
+40 项通过，未复现该异常；不能将其认定为既往鸿蒙布局组件详情故障。
+
+仅在 `native/analysis_unit.cpp` 补充结果投影子阶段以及可取得的 unit、source、
+observation 身份，保留异常类型和原始原因；不增加重试、静默跳过或 Python 回退。
+覆盖计数、finding 分区、来源汇总、业务结果、帧解释、预览、汇总上下文和结果回执。
+不改变根因、计量、优先级、取证范围、预算、缓存版本或 ABI。
+
+本次属于定位增强，尚不能宣称远端故障已修复。部署须在远端从同一源码构建配对原生库，
+核对库路径和哈希并重启服务，再采集失败任务的完整异常；Windows 验证库不可用于 Linux。
+本机独立候选及验证产物位于 `G:/codrax_test/validation/result-projection-20261111`，
+未替换现有服务。回退只撤销本节的诊断增量并重建配对原生库，保留其他未提交修改。
+
+验证：85 个生产对象完成构建；源码／DLL 哈希校验通过，与改前运行库的构建清单相比，
+原生源／头文件仅 `analysis_unit.cpp` 哈希变化。版本对比、SYS 窗口和帧完成相关回归
+63 项通过、5 项失败；5 项均在改前库复现（4 项完整／窗口路径 function_detail 差异，
+1 项已缺失的 kernel_wait_context 断言），不归因于此次诊断增量。
+`regression.xml` 与 `baseline.xml` 分别保留候选和改前复核结果。未验证真实 Trace、
+Linux 或远端现场，不将合成回归视为故障修复或真实性能验收。
+
+## 2026-11-11 窗口内线程名缺失引发结果投影异常：复现与修复
+
+用户提供远端内部排查后，使用原生文本 ftrace 输入复现相同触发机制：
+目标侧、基线侧或双侧线程名仅为 `<...>`，且双方均有 jank，分别使用 200/500 ms
+事实窗口；改前六项均在 result_projection 的 window_frame_count_summary 抛出
+bad_variant_access（异常正文随编译器运行库而异）。此前只有诊断增强、未能复现的
+记录由本节补充，现场原 Trace 和实际部署仍未验证。
+
+修复仅位于 `native/analysis_unit.cpp`：复用 `unit_operations.h` 的 metric_payload、
+observation_metric_kind 和 get，通过类型守卫读取可选的 metric.scope.application，
+再按既有顺序读取 observation.scope.application。二者均不可用时保留空应用名，
+不丢失 jank 帧或计数，不把 unavailable 等展示占位当成真实应用身份。
+不修改 Value::at 的严格语义，不扩大窗口或查询，不改线程名推断、首因、计量、
+优先级、预算、缓存、ABI、Python 调度器或报告完整性判定；无跨语言接口及类关系变化。
+
+候选位于 `G:/codrax_test/validation/missing-thread-projection-20261111`。
+原生构建 84 个生产对象命中缓存，仅 analysis_unit.cpp 重编译。六个原始复现场景
+修复后全部通过，双侧计数、具名对照输入的帧边界和既有主结论均被断言保留。
+文本窗口、版本匹配、调度取消／清理的相关回归 94 项通过，1 项历史阶段日志名称
+断言失败（operation_detail_demand 对 frame_detail_demand），已在改前库复现。
+另补充普通检查点和实际帧卡片 completed-frames.sqlite 两种失败恢复验证，2 项通过：
+前两个单元成功、第三个失败后，同一库恢复只计算第三个，之前的完成结果可复用。
+此处验证同一 implementation 身份；升级 DLL 后仍按现有身份校验，不承诺跨库复用
+远端 91 份结果。未将单元失败静默降为整批成功，也未发布不完整报告。
+
+同一合成配对 Trace 的改前／改后帧边界、计数和主结论签名一致（仅排除 elapsed
+运行探针）。每种窗口各 8 次热运行，200/500 ms 窗口的原生总耗时中位数分别为
+25.13/30.66 ms 对 34.63/31.32 ms；结果投影阶段为 3.87/5.51 ms 对 5.27/6.03 ms。
+这是含前述诊断增强的小输入本机测量，有明显波动，不能据此宣称生产性能无回退。
+性能输入、原始日志及签名保留在候选目录 performance-* 文件中。
+
+部署需从修复源码重建目标平台原生库，核对有效库路径与哈希后重启并复核失败任务。
+该轮当时未提交推送、未替换本机服务、未部署远端。回退只撤销本节窗口计数的安全读取增量，
+重建配对库，不回滚其他工作树改动；历史输出基线未重生成。
