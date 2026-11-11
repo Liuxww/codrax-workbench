@@ -167,6 +167,41 @@ def test_text_no_frames_keeps_empty_window_valid(tmp_path):
     assert result['analysis']['findings']==[]
 
 
+@pytest.mark.parametrize('missing_side',['target','baseline','both'])
+@pytest.mark.parametrize('window_ms',[200,500])
+def test_window_jank_without_local_thread_name_keeps_counts(tmp_path,missing_side,window_ms):
+    bounded=request(tmp_path,True,False)
+    # Both populations contain a jank so a missing baseline name also reaches
+    # the count projector, independently of the target-side failure.
+    baseline=tmp_path/'baseline.ftrace'
+    _trace(baseline,[(0,.999,.000999999,()),(1,1.,.09,('Work',))])
+    digest=hashlib.sha256(baseline.read_bytes()).hexdigest()
+    bounded['manifest']['sources'][1]['sha256']=bounded['input_assets'][1]['sha256']=digest
+    bounded['frame_fact_window_ms']=window_ms
+    expected=native_unit.execute(bounded)['analysis']
+    expected_bounds=[(row['start_ns'],row['end_ns']) for row in expected['findings']
+                     if row['side']=='target' and row['metric_kind']=='jank']
+    # The frame emitter is still identified by TID when the trace supplies only
+    # placeholder thread names, including inside the selected fact window.
+    for source,asset in zip(bounded['manifest']['sources'],bounded['input_assets']):
+        if missing_side not in ('both',source['side']):continue
+        path=tmp_path/(source['side']+'.ftrace')
+        path.write_text(path.read_text('utf8').replace('com.example.app','<...>'),encoding='utf8')
+        source['sha256']=asset['sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+    actual=native_unit.execute(bounded)['analysis']
+    counts=actual['frame_count_summary']
+    assert sum(row['count'] for row in counts if row['side']=='target')==1
+    assert sum(row['count'] for row in counts if row['side']=='baseline')==1
+    assert all(source['status']=='observed' for source in actual['sources'])
+    target=[row for row in actual['findings'] if row['side']=='target' and row['metric_kind']=='jank']
+    assert len(target)==1
+    assert [(row['start_ns'],row['end_ns']) for row in target]==expected_bounds
+    assert target[0]['primary_conclusion']
+    for side in ('target','baseline'):
+        application='' if missing_side in (side,'both') else 'com.example.app'
+        assert any(row['side']==side and row['application']==application and row['count']==1 for row in counts)
+
+
 @pytest.mark.parametrize('stamp',['0.700000000','1.400000000'])
 def test_200ms_window_skips_payload_retained_by_legacy_500ms(tmp_path,stamp):
     bounded=request(tmp_path,False,False)
