@@ -67,6 +67,7 @@ class MetadataPreparation <<service>> {
   +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; optional exact Trace whitelist before leaf stat, preserve auxiliaries
   +trace_selection.parse/validate: optional XLSX -> cross-platform leaf filenames, stable dedup; separate dataset/prepare per submission
   +comparison cases: union per dataset_roles side, intersect target/baseline unions; common_cases shared by HTTP admission/worker; each dataset contributes selected cases it owns; empty intersection rejected
+  +inode preparation: sorted source-file tuple (empty -> directory); one artifact/digest per source set, directory attachments preserved
 }
 class InputProgress <<service>> {
   +report(stage, finished, total, current_file, force, found_counts?, diagnostics?): void

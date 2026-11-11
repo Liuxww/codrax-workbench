@@ -8872,3 +8872,30 @@ hypotheses/result.hypotheses，经共用补充结论和统计投影发布。报�
 analysis_results，保留 agent_investigation 状态，不进入模型候选折叠区。
 历史 codrax/llm 候选仍按其原有证据等级读取，历史完成任务不自动升级。
 codrax-integration/10-frame-context-200ms-conclusions 区分新分析身份，避免旧回包复用。
+
+## 2026-11-11 既有证据投影与调查身份契约补录
+
+以下补齐已经实现的契约说明，不增加分析规则或改变原生输出。
+
+原生唤醒关系可附带 `root_decision_ids`，记录准入该真实关系的原生结论 ID；共享关系合并所有归属，嵌套依赖沿用顶层归属。报告合并最终结论后，Python 仅按已保存的最终结论身份或同源精确 `trace_relation_refs` 投影关系及 `relation_ids`，移除已被合并候选独占的箭头，不查询 Trace、不按结论名称猜测。线程、函数、状态、原始候选、预算及根因统计不变；无此字段的历史结果保持既有兼容行为。
+
+2026-11-09 优先级反转详情：常规详情和补充根因等待详情共用 Python
+`priority_pair_text`，只格式化保存的父 `priority_relation.waiting_priority` 与
+`blocker_priority`。记录为0时显示0，父见证存在但字段缺失时显示“未记录”；只有历史
+结果未保存父见证时才读取既有 `priority_detail` 双方字段，不用子线程局部优先级替代。
+保留原测量文字、根因名称、顺序、统计和数值方向，不查询 Trace、不改变 C++ 判定、
+DTO 或报告样式。已有 Runnable 计量的显示边界不变。
+
+2026-11-09 最终结论归属修正：供给细条只消费最终结论及其已公开依赖详情明确引用的
+供给结论、限频／提频慢证据。主结论以保存的 `native_decision_id` 绑定原生结论；Sleep
+只沿其 `sleep_detail.root_cause` 查对应阻塞线程事实，锁等待只取最终 `blocking_chain`
+详情中的支持结论。不从整个 `blocker_ranking` 的候选假设或 finding 级未被引用的频率
+解释生成细条，也不使用默认排名把未发布供给挂到其他结论。源、线程及原始区间约束、
+聚合口径和供给估算值不变；非供给结论、轨道和唤醒关系不变。此职责属于 Python
+保存结果的报告投影，不变更 C++ 分析规则或跨语言 DTO。
+
+真实调用链恢复后暴露的升级身份问题同步处理：content 引用中的 Store 调用索引只在
+预览／输出证据副本中按原始行号、线程及原始起止重绑定，不改 ScopeDescriptor 的冻结
+observation。初始查询、深层升级、决定及取证收据继续使用同一个计划身份。
+merge_investigation 保留原有授权、浅／深层、源、范围及升级凭据一致性校验；失败信息
+补充 observation、授权状态、两侧深度及范围匹配状态，不放宽根因准入或重排原结论。
