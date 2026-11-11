@@ -15,11 +15,27 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   const startupWindows=new Map();
   const startupSupport=w=>w?.source_kind==='startup_trace_facts'||w?.preview_profile==='startup_support_evidence/1';
   const lazyEvidence=new Map();
+  function savedEvidence(key,decode=value=>value){
+    if(lazyEvidence.has(key)){
+      const cached=lazyEvidence.get(key);lazyEvidence.delete(key);lazyEvidence.set(key,cached);return cached;
+    }
+    const node=typeof document!=='undefined'?document.getElementById(key):null;
+    if(!node)throw new Error('报告证据数据缺失');
+    const value=decode(JSON.parse(node.textContent));
+    lazyEvidence.set(key,value);
+    while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
+    return value;
+  }
   function unpackEvidence(evidence){
     if(!evidence)return evidence;
     let result=evidence;
     for(const side of ['target','baseline']){
-      const window=evidence[side];
+      let window=evidence[side];
+      if(window?._codrax_lazy_window){
+        window=savedEvidence(window._codrax_lazy_window);
+        if(result===evidence)result={...evidence};
+        result[side]=window;
+      }
       if(!window?.evidence_events?.some(mark=>Array.isArray(mark.events)))continue;
       if(result===evidence)result={...evidence};
       result[side]={...window,evidence_events:window.evidence_events.flatMap(mark=>{
@@ -33,15 +49,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   function resolveEvidence(frame){
     const value=frame.trace_evidence,key=value?._codrax_lazy_evidence;
     if(!key)return unpackEvidence(value);
-    if(lazyEvidence.has(key)){
-      const cached=lazyEvidence.get(key);lazyEvidence.delete(key);lazyEvidence.set(key,cached);return cached;
-    }
-    const node=typeof document!=='undefined'?document.getElementById(key):null;
-    if(!node)throw new Error('报告证据数据缺失');
-    const evidence=unpackEvidence(JSON.parse(node.textContent));
-    lazyEvidence.set(key,evidence);
-    while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
-    return evidence;
+    return savedEvidence(key,unpackEvidence);
   }
   function cropStartup(w,region){
     const pad=region.phase_overview?0:Math.max(2,(region.end_ms-region.start_ms)*.15);

@@ -43,9 +43,22 @@ def _compact_trace_marks(evidence):
 
 
 def _compact_frame_item(item):
-    if not isinstance(item,dict) or not item.get('trace_evidence'):return item
-    evidence=_compact_trace_marks(item['trace_evidence'])
-    return dict(item,trace_evidence=evidence) if evidence is not item['trace_evidence'] else item
+    if not isinstance(item,dict):return item
+    result=item
+    # These saved kernel/summary inputs have no HTML consumer. Keep them in
+    # checkpoints and analysis.json; never mutate the saved card on export.
+    for side in ('target','baseline'):
+        value=item.get(side)
+        if isinstance(value,dict) and any(key in value for key in ('frame_analysis','summary_context')):
+            if result is item:result=dict(item)
+            result[side]={key:value for key,value in value.items()
+                          if key not in ('frame_analysis','summary_context')}
+    if item.get('trace_evidence'):
+        evidence=_compact_trace_marks(item['trace_evidence'])
+        if evidence is not item['trace_evidence']:
+            if result is item:result=dict(item)
+            result['trace_evidence']=evidence
+    return result
 
 
 def scope_comparison_style(static_dir=None):
@@ -129,20 +142,49 @@ class ReportRenderer:
                 agent_version_summary=dict(status=summary.get('status','failed'),
                     transport='direct_llm' if summary.get('transport')=='direct_llm' else '')))
         sidecars=[]
+        window_ids={}
+        def shared_evidence(evidence):
+            nonlocal sidecars
+            from hashlib import sha256
+            from .vnext.external_rows import JsonRows
+            evidence=_compact_trace_marks(evidence)
+            if not isinstance(evidence,dict):return evidence
+            result=evidence
+            for side in ('target','baseline'):
+                window=evidence.get(side)
+                if not isinstance(window,dict):continue
+                encoded=json.dumps(window,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+                # Small windows cost less inline. Hash the entire window,
+                # including source, timing and marks; never deduplicate by ID.
+                if len(encoded)<4096:continue
+                digest=sha256(encoded.encode('utf-8')).digest()
+                identity=window_ids.get(digest)
+                if identity is None:
+                    identity='codrax-trace-window-'+str(len(window_ids))
+                    window_ids[digest]=identity
+                    if not isinstance(sidecars,JsonRows):
+                        sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
+                    sidecars.append_row((identity,window))
+                if result is evidence:result=dict(evidence)
+                result[side]={'_codrax_lazy_window':identity}
+            return result
         # Both versions use the same bounded compaction and evidence sidecars.
         for field in ('items','baseline_items'):
             items=(report_data.get('frame') or {}).get(field) or []
-            if lazy_evidence and len(items)>=256:
+            if lazy_evidence and items:
                 from .vnext.external_rows import JsonRows
                 projected=resources.enter_context(JsonRows(directory=scratch_dir))
                 if not isinstance(sidecars,JsonRows):
                     sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
                 for position,item in enumerate(items):
-                    evidence=_compact_trace_marks(item.get('trace_evidence'))
-                    if evidence:
+                    item=_compact_frame_item(item)
+                    evidence=shared_evidence(item.get('trace_evidence'))
+                    if evidence and len(items)>=256:
                         identity=('codrax-frame-evidence-' if field=='items' else 'codrax-baseline-evidence-')+str(position)
                         sidecars.append_row((identity,evidence))
                         item=dict(item,trace_evidence={'_codrax_lazy_evidence':identity})
+                    elif evidence:
+                        item=dict(item,trace_evidence=evidence)
                     projected.append_row(item)
                 report_data=dict(report_data,frame=dict(report_data['frame'],**{field:projected}))
             elif items:
@@ -168,7 +210,8 @@ class ReportRenderer:
         prefix, suffix = shell.split(marker)
         size=len(prefix.encode('utf-8'))
         yield prefix
-        encoder = json.JSONEncoder(**environment.policies['json.dumps_kwargs'])
+        encoder = json.JSONEncoder(**dict(environment.policies['json.dumps_kwargs'],
+            ensure_ascii=False,separators=(',',':')))
         def encode(value):
             from .vnext.external_rows import encode_rows
             tokens=encode_rows(value,encoder,row_transform=_compact_frame_item)

@@ -34,6 +34,16 @@ const decoded=globalThis.PerfSageFrameTraceEvidence.resolveEvidence(lazyFrame);
 assert.deepEqual(decoded.target,window);
 assert.equal(globalThis.PerfSageFrameTraceEvidence.resolveEvidence(lazyFrame),decoded);
 delete globalThis.document;
+// Shared window blocks preserve exact facts, rendered marks and focus behavior.
+globalThis.document={getElementById:id=>id==='shared-window'?{textContent:JSON.stringify(packed)}:null};
+const shared={trace_evidence:{target:{_codrax_lazy_window:'shared-window'},baseline:{_codrax_lazy_window:'shared-window'}}};
+const sharedBefore=JSON.stringify(shared);
+assert.deepEqual(globalThis.PerfSageFrameTraceEvidence.resolveEvidence(shared),{target:window,baseline:window});
+assert.equal(normalized(globalThis.PerfSageFrameTraceEvidence.render(shared)),
+  normalized(globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:window,baseline:window}})));
+assert.equal(JSON.stringify(shared),sharedBefore);
+assert.throws(()=>globalThis.PerfSageFrameTraceEvidence.resolveEvidence({trace_evidence:{target:{_codrax_lazy_window:'missing-window'}}}),/报告证据数据缺失/);
+delete globalThis.document;
 // Density follows the displayed scale. Zooming in separates the same marks.
 assert.equal(count(render({...window,duration_ms:10}),'data-frame-trace-merged-mark'),0);
 // Different roots, sources and threads cannot share an outline.

@@ -113,7 +113,9 @@ def test_joint_thread_facts_and_trace_preview_reach_actual_html(tmp_path,post_wa
     from perfsage.reporting import ReportRenderer
     html=''.join(ReportRenderer().chunks(report))
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
-    actual=next(item for item in payload['frame']['items'] if item['target'].get('frame_analysis'))
+    actual=next(item for item in payload['frame']['items'] if item['frame_key']==frame['frame_key'])
+    assert 'frame_analysis' not in actual['target']
+    assert frame['target']['frame_analysis']==whole
     assert actual['trace_evidence']['target']['tracks']
     assert next(row for row in actual['target']['scheduler_threads'] if row['role']=='render')['available']
     assert json.dumps(analysis,sort_keys=True)==before
