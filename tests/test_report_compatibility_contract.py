@@ -1,46 +1,11 @@
-"""Reviewed display deltas must never hide another display/business change."""
-from copy import deepcopy
+"""Original cause fields remain protected across reviewed display changes."""
 
 import pytest
 
 from perfsage.vnext.legacy_report_adapter import adapt
-from report_compatibility_contract import (historical_report_view,assert_original_cause,
+from report_compatibility_contract import (assert_original_cause,
     current_original_cause,UNRESOLVED_EVIDENCE,EVIDENCE_LOCATIONS)
-from test_report_adapter_contracts import input_cases,saved_frame_projector,saved_explanation_fixture,digest
-
-
-@pytest.mark.parametrize('change',['missing','non_null','wrong_type'])
-def test_current_metadata_must_match_before_historical_comparison(change):
-    report=adapt({})
-    if change=='missing':del report['report_layout']['overview_conclusion_basis']
-    else:report['report_layout']['overview_conclusion_basis']='displayed_first_conclusion' if change=='non_null' else False
-    with pytest.raises(AssertionError):historical_report_view(report)
-
-
-@pytest.mark.parametrize('change',['count','root','order','duration','unknown_field'])
-def test_full_historical_hash_detects_unreviewed_changes(change):
-    value=input_cases()['formal']
-    report=adapt(value,frame_projector=saved_frame_projector('formal'))
-    if change=='count':report['progressive_diagnosis']['summary']['target_jank_count']+=1
-    elif change=='root':report['frame']['items'][0]['target']['root_cause']='changed cause'
-    elif change=='order':report['frame']['items'].reverse()
-    elif change=='duration':report['frame']['items'][0]['target']['frame_duration_ms']+=1
-    else:report['report_layout']['unreviewed_field']=None
-    expected=saved_explanation_fixture()['provenance']['original_report_hashes']['formal']
-    assert digest(historical_report_view(report,case='formal'))!=expected
-
-
-@pytest.mark.parametrize('location',['issue','root'])
-@pytest.mark.parametrize('change',['missing','nonempty','wrong_type'])
-@pytest.mark.parametrize('case',['formal','comparison','startup','mixed'])
-def test_paused_action_exception_checks_only_exact_empty_fixture_fields(location,change,case):
-    report=adapt(input_cases()[case],frame_projector=saved_frame_projector(case))
-    row=(report['progressive_diagnosis']['issue_cases'][0] if location=='issue' else
-         report['progressive_diagnosis']['scope_views']['root_cause'][0])
-    if change=='missing':del row['action']
-    else:row['action']='unexpected advice' if change=='nonempty' else None
-    with pytest.raises((AssertionError,KeyError)):
-        historical_report_view(report,case=case)
+from test_report_adapter_contracts import input_cases,saved_explanation_fixture
 
 
 @pytest.mark.parametrize('case', ['provisional','formal','comparison'])
@@ -68,13 +33,6 @@ def test_no_evidence_exception_outside_the_three_audited_locations():
         with pytest.raises(AssertionError):
             assert_original_cause(case,index,cause,old,dict(old,evidence=UNRESOLVED_EVIDENCE))
     assert len(EVIDENCE_LOCATIONS)==3
-
-
-def test_historical_view_does_not_change_current_display_or_input():
-    result=input_cases()['single'];before=deepcopy(result)
-    report=adapt(result,frame_projector=saved_frame_projector('single'));current=deepcopy(report)
-    historical_report_view(report)
-    assert report==current and result==before
 
 
 def test_explicit_current_overview_basis_is_still_displayed():

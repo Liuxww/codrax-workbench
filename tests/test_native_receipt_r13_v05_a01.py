@@ -1,25 +1,8 @@
-"""PREPARED_NOT_RUN: actual new C ABI only; no reducer oracle or frozen updates."""
+"""Startup receipt identity, replay and cancellation through the current ABI."""
 import copy
-import hashlib
-import json
-import os
-from pathlib import Path
 import pytest
 from perfsage import native_unit
-from test_native_startup_host_replay_a01 import new_exact_candidate
-
-@pytest.fixture(autouse=True)
-def exact_v05_combination():
-    lib=Path(os.environ['PERFSAGE_NATIVE_LIBRARY']).resolve()
-    binding=json.loads(lib.with_suffix(lib.suffix+'.build.json').read_text('utf8'))
-    popkey,expected=next((p,h) for p,h in binding['sources'].items() if Path(p).name=='unit_population.cpp')
-    pop=Path(popkey)
-    assert hashlib.sha256(pop.read_bytes()).hexdigest()==expected
-    assert expected=='df8c3b4df2df1257c118bcb7475e566a981969fa01c38ca3b9ab4312faa8a33d'
-    text=pop.read_text('utf8')
-    assert 'const V* receipt=nullptr;const V* analysis=nullptr;' in text
-    assert 'receipt_index.push_back(legacy_startup_receipt(*accepted_receipts[index]));' in text
-    yield
+from test_native_frame_matching_m02 import actual_m02_candidate
 
 def receipt(unit,recorded=False):
     payload=dict(schema='native-analysis-unit-population-receipt/1',analysis_status='partial',complete=False)
@@ -34,16 +17,17 @@ def reduce(refs,**kw):
         frozen_input=dict(kind='startup',analysis_fingerprint='a01-v05')),**kw)
 
 @pytest.mark.parametrize('n',[1,8193])
-def test_main_seen_is_not_optional_table_limit_and_projection_is_legacy(n):
+def test_main_seen_is_not_optional_table_limit_and_index_is_metadata(n):
     refs=[receipt('unit-%d'%i,recorded=i==0) for i in range(n)]
     result=reduce(refs)
     assert result['unit_count']==n and len(result['receipt_index'])==n
     assert [r['unit_identity'] for r in result['receipt_index']]==[r['unit_identity'] for r in refs]
-    startup=result['receipt_index'][0]['payload']['startup_calculations']
-    assert 'startup_evidence_summary' not in startup
-    assert startup['startups']==[dict(row=1,marker='old-row')]
-    assert result['analysis_depth_summary']['complete'] is False
-    assert result['analysis_depth_summary']['counts'] is None
+    assert result['receipt_index'][0]==dict(schema='native-analysis-unit-receipt/1',
+        receipt_metadata_schema='native-analysis-unit-receipt-metadata/1',unit_identity='unit-0',
+        analysis_fingerprint='a01-v05',kind='startup',source_identities=[])
+    assert all('payload' not in row for row in result['receipt_index'])
+    assert 'analysis_depth_summary' not in result
+    assert 'work_evidence_summary' not in result
 
 @pytest.mark.parametrize('key',['short','legal-'+'x'*4096,42,True])
 def test_placeholder_fill_and_legal_identity_replay(key):
@@ -51,7 +35,7 @@ def test_placeholder_fill_and_legal_identity_replay(key):
     a=reduce([r]);b=reduce([r]*8193)
     assert a['unit_count']==b['unit_count']==1
     assert a['receipt_index']==b['receipt_index']
-    assert a['analysis_depth_summary']['counts'] is b['analysis_depth_summary']['counts'] is None
+    assert 'analysis_depth_summary' not in a and 'analysis_depth_summary' not in b
 
 @pytest.mark.parametrize('variant',['missing','null'])
 def test_identical_missing_and_explicit_null_analysis_each_replay(variant):

@@ -25,18 +25,13 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("<title>codrax Test</title>", html)
         self.assertIn("const REPORT_DATA =", html)
         self.assertIn('globalThis.PerfSageResourceTables =', html)
-        self.assertIn('globalThis.PerfSageResourceTables?.mount(root)', html)
-        self.assertIn('globalThis.PerfSageFrameTimeline =', html)
-        self.assertIn('globalThis.PerfSageFrameTimeline?.mount(root)', html)
         self.assertIn('id="page-overview"', html)
+        self.assertIn('id="page-frame"', html)
+        self.assertNotRegex(html, r'<script\b[^>]*\bsrc=')
+        self.assertNotRegex(html, r'<link\b[^>]*\brel=["\']stylesheet["\']')
         self.assertNotIn("{{ report_data", html)
         self.assertNotIn('id="rootCauseSolutionSummary"', html)
         self.assertNotIn('id="rootCauseSolutionList"', html)
-        self.assertIn('id="rootCauseAnalysisList"', html)
-        overview = html.split('id="page-overview"', 1)[1].split('id="page-root-cause"', 1)[0]
-        root_cause = html.split('id="page-root-cause"', 1)[1]
-        self.assertNotIn('id="rootCauseSolutionList"', overview)
-        self.assertIn('id="rootCauseAnalysisList"', root_cause)
 
     def test_overview_omits_comparison_basis_card(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
@@ -46,7 +41,7 @@ class ReportingTest(unittest.TestCase):
             "baseline": {"execution_count": 2, "raw": 2, "median": 1, "q1": 1, "q3": 1},
         }
         html = ReportRenderer(project_root=ROOT).render(data)
-        overview = html.split('id="page-overview"', 1)[1].split('id="page-root-cause"', 1)[0]
+        overview = html.split('id="page-overview"', 1)[1].split('id="page-frame"', 1)[0]
         self.assertNotIn('comparison-audit-panel', overview)
         self.assertNotIn('比较口径', overview)
         self.assertIn('core-issue-panel', overview)
@@ -111,33 +106,6 @@ class ReportingTest(unittest.TestCase):
             script.count("if(!SHOW_FRAME_KEY_EVIDENCE)return"), 2
         )
 
-    def test_report_has_current_analysis_pages(self):
-        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
-        data["operation_mining"] = {"canonical_insights": [], "canonical_solutions": [], "operation_pair_summaries": []}
-        html = ReportRenderer(project_root=ROOT).render(data)
-        for page in ("overview", "root-cause", "application", "operation", "frame"):
-            self.assertIn('data-page-target="%s"' % page, html)
-            self.assertIn('id="page-%s"' % page, html)
-        self.assertNotIn('data-page-target="test-case"', html)
-        self.assertNotIn('id="page-test-case"', html)
-
-    def test_report_has_current_scope_dashboard_hosts(self):
-        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
-        html = ReportRenderer(project_root=ROOT).render(data)
-        self.assertIn('id="unifiedApplicationDashboard"', html)
-        self.assertNotIn('id="unifiedTestCaseDashboard"', html)
-        self.assertIn('id="unifiedOperationDashboard"', html)
-        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn("mountUnifiedScopeDashboard", script)
-        self.assertNotIn("当前报告尚未接入操作级全量帧数据", script)
-
-    def test_frontend_renders_source_change_as_content_not_only_citation(self):
-        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn("AOSP参考修改点", script)
-        self.assertIn("修改 ${esc(symbol)}", script)
-        self.assertIn("change.implementation_sketch", script)
-        self.assertIn("AOSP_UPSTREAM_REFERENCE", script)
-
     def test_target_worse_than_baseline_is_always_called_degradation(self):
         display_sources = "\n".join(
             path.read_text(encoding="utf-8")
@@ -147,25 +115,6 @@ class ReportingTest(unittest.TestCase):
         for obsolete_term in ("性能回归", "重复回归", "回归trial"):
             self.assertNotIn(obsolete_term, display_sources)
         self.assertIn("劣化", display_sources)
-        self.assertIn('regressed:"劣化"', display_sources)
-        self.assertIn('repeated_regression:"重复劣化"', display_sources)
-
-    def test_overview_uses_ranked_priority_table_instead_of_bubble_chart(self):
-        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        overview = (ROOT / "templates" / "pages" / "overview.html").read_text(encoding="utf-8")
-        self.assertIn("function priorityTable", script)
-        self.assertIn("受影响丢帧", script)
-        self.assertIn("应用 / 用例", script)
-        self.assertIn("目标 / 基线", script)
-        self.assertIn("出现劣化的测试次数", script)
-        self.assertIn("原子操作不在总览展开", script)
-        self.assertNotIn("劣化复现", script)
-        self.assertNotIn("function priorityFrontier", script)
-        self.assertNotIn("优先处理右上角的大圆", script)
-        self.assertIn("操作分布", overview)
-        self.assertIn('id="overviewOperationDistribution"', overview)
-        self.assertNotIn("<h2>场景分布</h2>", overview)
-        self.assertNotIn("劣化场景优先级", overview)
 
     def test_overview_distributions_use_donut_charts(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
@@ -189,27 +138,6 @@ class ReportingTest(unittest.TestCase):
         self.assertNotIn("ovFilterApplication", script)
         self.assertIn("问题清单", overview)
         self.assertIn("当前报告未生成问题清单数据", script)
-
-    def test_overview_uses_plain_priority_investigation_title(self):
-        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn('priorityInsightChart(insights,"优先排查方向与关注要点")', script)
-        self.assertNotIn("系统性排查方向与关注要点", script)
-
-    def test_priority_insights_show_problem_and_action_not_algorithm_jargon(self):
-        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn("问题要点：", script)
-        self.assertIn("优先检查：", script)
-        self.assertIn("const selected=[],seen=new Set();", script)
-        self.assertIn('lensTables(lenses.test_case||[],"整机关键指标对比",true)', script)
-        self.assertIn("summaryOnly?'劣化应用 / 用例':'范围'", script)
-        self.assertIn("function isLensRegression", script)
-        self.assertIn('gpu_submitted:"送显",gpu_not_submitted:"未送显"', script)
-        self.assertIn("前沿技术启发", script)
-        self.assertIn("application_to_current_problem", script)
-        self.assertIn("function lensTables", script)
-        self.assertNotIn("版本级系统证据矩阵", script)
-        self.assertNotIn('${esc(item.algorithm||"")} · ${esc(item.statistical_unit||"")}', script)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -84,17 +84,19 @@ def test_unconfirmed_sleep_only_displays_observed_blocking_relation(tmp_path):
     assert detail["contribution_ns"] > 0
 
 
-def test_actual_native_execute_receipt_reduce_builds_cross_app_cause_directory(tmp_path):
+def test_actual_native_execute_receipt_reduce_preserves_cross_app_causes(tmp_path):
     from contextlib import nullcontext
     from perfsage.vnext.native_checkpoints import _save_outcome
     from test_native_unit_sources_production import TRACE
     config = _config()
     config["frame_platform"] = "aosp"
     identity = native_unit.implementation_identity()
-    sources, references = [], []
+    sources, references, original_causes = [], [], {}
     for number, app in enumerate(("com.demo.one", "com.demo.two")):
         path = tmp_path / ("app-%d.ftrace" % number)
-        text = TRACE.replace("com.demo.app", app).replace("ShaderCompile", "H:aboutToAppear")
+        predecessor=(f'{app}-10 (10) [000] .... 0.998000000: print: B|10|Choreographer#doFrame 41\n'
+                     f'{app}-10 (10) [000] .... 0.999999999: print: E\n')
+        text = predecessor + TRACE.replace("com.demo.app", app).replace("ShaderCompile", "H:aboutToAppear")
         path.write_text(text, encoding="utf-8")
         source = _source("app-%d" % number, path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         sources.append(source)
@@ -102,22 +104,20 @@ def test_actual_native_execute_receipt_reduce_builds_cross_app_cause_directory(t
         request = _request(manifest, "category-unit-%d" % number, "category-fp", identity)
         request["input_assets"] = [dict(source, cache_directory=str(tmp_path / ("facts-%d" % number)))]
         outcome = native_unit.execute(request)
+        finding, = [row for row in outcome['analysis']['findings'] if row.get('metric_kind')=='jank']
+        original_causes[source['source_id']]=finding['primary_conclusion']
         references.append(_save_outcome(tmp_path / "receipts", request, outcome, nullcontext, lambda: False))
     manifest = dict(run_id="category-abi", config=config, sources=sources, metrics=[], local_scopes=[])
     result = native_unit.reduce(dict(schema="native-analysis-unit-reduce/1", receipts=references,
                                     frozen_input=dict(manifest=manifest, analysis_fingerprint="category-fp",
                                                       implementation=identity, kind="trace")))
-    directory = result["root_cause_categories"]
-    assert directory["schema"] == "native-root-cause-categories/1"
-    category = next(row for row in directory["categories"] if row["mechanism"] == "function_load")
-    assert category["observation_count"] == 2
-    assert len(category["application_distribution"]) == 2
-    assert all(row["observation_count"] == 1 for row in category["application_distribution"])
-    by_observation = {row["observation_id"]: row for row in result["findings"]}
-    for member in category["members"]:
-        finding = by_observation[member["observation_id"]]
-        ref = member["cause_ref"]
-        cause = finding[ref["field"]][ref["index"]]
-        assert cause["mechanism"] == category["mechanism"]
-        assert cause["function"] == "H:aboutToAppear"
-    assert category["estimated_gain_ns"] is None
+    assert 'root_cause_categories' not in result
+    findings = [row for row in result['findings'] if row.get('metric_kind')=='jank']
+    assert len(findings)==2
+    assert {row['source_id'] for row in findings}==set(original_causes)
+    assert {row['scope']['application'] for row in findings}=={'com.demo.one','com.demo.two'}
+    for finding in findings:
+        cause=finding['primary_conclusion']
+        assert cause==original_causes[finding['source_id']]
+        assert cause['mechanism']=='function_load'
+        assert cause['function']=='H:aboutToAppear'

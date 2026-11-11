@@ -35,7 +35,7 @@ int main() {
     }
     // Legacy absence must never allocate a table or mint an audit field.
     EvidenceMemoryReservation prior;
-    assert(operation_analysis::startup_capture_host_prior(1,original_refs.capacity(),{},prior));
+    assert(operation_analysis::startup_capture_host_prior(1,{},prior));
     StartupEvidenceUnitCollector legacy;
     legacy.capture(Value::Object{},prior,control,StartupEvidenceHostBudgetProof::complete_prior_verified);
     assert(legacy.reservation().derived_bytes==0&&!legacy.view().recorded);

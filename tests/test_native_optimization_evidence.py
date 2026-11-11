@@ -57,7 +57,17 @@ def execute(tmp_path,*,recipe='capture_disable',platform='aosp',kind='trace',mut
         lines.extend([f'RenderThread-101 (100) [000] .... 1.025000000: print: B|100|{marker}\n',
                       'RenderThread-101 (100) [000] .... 1.130000000: print: E\n'])
         lines.sort(key=lambda x:float(re.search(r' (\d+\.\d+): ',x)[1]));path.write_text(''.join(lines),encoding='utf8')
-    else:path=drawing_trace(tmp_path,marker,render=True,waiting=recipe=='forced_sync_disable')
+    else:
+        path=drawing_trace(tmp_path,marker,render=True,waiting=recipe=='forced_sync_disable')
+        # A first AOSP frame without a counter/callback has no evidence window.
+        # Close a real predecessor strictly before the tested doFrame begins.
+        lines=path.read_text(encoding='utf8').splitlines(keepends=True)
+        lines.extend([
+            'com.example.app-100 (100) [000] .... 0.998000000: print: B|100|Choreographer#doFrame 41\n',
+            'com.example.app-100 (100) [000] .... 0.999999999: print: E\n',
+        ])
+        lines.sort(key=lambda line:float(line.split('.... ')[1].split(':')[0]))
+        path.write_text(''.join(lines),encoding='utf8')
     source=_source('solution',path,platform=platform,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     source['optimization_evidence']=context(tmp_path,source,recipe)
     if mutate:mutate(source['optimization_evidence'])

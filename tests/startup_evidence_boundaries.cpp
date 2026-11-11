@@ -72,7 +72,7 @@ int main() {
         assert(result.summary.null()&&legacy.json()==baseline.json());
     }
     {
-        auto value=Object{{"startups",Array{original_row("one"),original_row("two"),original_row("three")}};
+        auto value=Object{{"startups",Array{original_row("one"),original_row("two"),original_row("three")}}};
         Value document(value);const auto result=append_startup_observations(unavailable,document,{},{});
         assert(result.summary.at("eligible").integer()==3);
         const auto retained=result.summary.at("retained").integer();

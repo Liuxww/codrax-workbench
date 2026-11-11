@@ -1,16 +1,20 @@
-"""Version-gated scheduler snapshot facts through the production unit ABI."""
+"""Raw scheduler snapshots persist independently of final report projection.
+
+The scope-query epoch/platform checks live in native_parallel_2_investigation.cpp.
+"""
 import pytest
 
 from test_native_unit_sources_production import execute
+from test_native_io_solution_rs2 import facts_path,read_facts
 
 
-@pytest.mark.parametrize('platform,info,expected',[
-    ('guest','1,100,1,0,0',True),
-    ('all','1,100,1,0,0',True),
-    ('aosp','1,100,1,0,0',False),
-    ('guest','1,100,1,0',False),
+@pytest.mark.parametrize('platform,info',[
+    ('guest','1,100,1,0,0'),
+    ('all','1,100,1,0,0'),
+    ('aosp','1,100,1,0,0'),
+    ('guest','1,100,1,0'),
 ])
-def test_snapshot_brackets_and_platform_do_not_extrapolate_or_guess(tmp_path,platform,info,expected):
+def test_raw_snapshots_are_preserved_without_inventing_affinity_wait(tmp_path,platform,info):
     text='\n'.join([
         'com.demo.app-10 (10) [000] .... 0.990000000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.demo.app next_pid=10 next_prio=120 next_info='+info,
         'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
@@ -23,13 +27,6 @@ def test_snapshot_brackets_and_platform_do_not_extrapolate_or_guess(tmp_path,pla
         locations=[dict(trace_id='actual.ftrace',unit='ns',start=1001000000,end=1121000000,thread_id=10)])
     result=execute(tmp_path,text=text,metrics=[metric],configure=lambda config:config.update(frame_platform=platform))['analysis']
     finding=next(row for row in result['findings'] if row['metric_id']=='snapshot')
-    facts=finding['native_frame_work_facts']['resource_context']
-    epochs=facts.get('next_info_epochs',[])
-    assert bool(epochs) is expected
-    if expected:
-        assert epochs==[dict(raw=info,format='harmony_next_info_5_6',allowed_cpus=[0],load=100,
-            sched_group=1,ices_boost=False,smt_expel=0,cgroup_id=None,
-            start_ns=1001000000,end_ns=1121000000,source_lines=[1,4])]
-        assert facts['constraint_cpu_running']==[dict(cpu=0,thread_id=10,start_ns=1001000000,end_ns=1121000000)]
-        assert facts['constraint_runnable_intervals']==[]
+    facts=read_facts(facts_path(tmp_path))
+    assert facts['next_info']['10']==[[990000000,info,1],[1130000000,info,4]]
     assert not any(row['root_cause_id']=='cpu_affinity_wait' for row in finding['native_frame_explanations'])

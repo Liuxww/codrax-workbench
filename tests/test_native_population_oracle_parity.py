@@ -139,6 +139,11 @@ def test_global_adaptive_groups_match_frozen_python_oracle(case):
                                                for row in selected]
     actual = _reduce([receipt], sources=[dict(source_id="s", side="target")])
     for key, expected in case["expected"].items():
+        if key=="scope_views":
+            # Unit-local query views are not part of the current reduced result.
+            # Keep the archived fixture and every remaining business comparison.
+            assert key not in actual
+            continue
         value=actual[key]
         if key=="groups":
             # Frozen grouping output predates the separate workflow history
@@ -190,8 +195,10 @@ def test_global_adaptive_groups_match_frozen_python_oracle(case):
     assert projected == findings  # Grouping cannot reorder/replace causes.
     assert all(set(row) - set(original) <= {
         "native_frame_explanations", "native_frame_explanation_audit", "constraints", "supplementary_policy",
-        "native_frame_explanation_evidence", "native_optimization_audit", "native_optimization_proposals"}
+        "native_frame_explanation_evidence", "native_optimization_audit", "native_optimization_proposals",
+        "dependency_supply_evidence"}
         for row, original in zip(actual["findings"], findings))
+    assert all(row.get("dependency_supply_evidence",[])==[] for row in actual["findings"])
     assert all(isinstance(row.get("native_frame_explanations", []), list)
                for row in actual["findings"])
     assert all(isinstance(row["native_optimization_audit"], dict)

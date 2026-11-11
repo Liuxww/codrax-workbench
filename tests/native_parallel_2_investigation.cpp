@@ -69,6 +69,43 @@ ScopeDescriptor simple_scope(std::size_t ordinal,std::size_t source_index,I tid,
         {"metric",Object{{"metric_kind","jank"},{"count",I(1)}}}};
     scope.purpose="jank";return scope;
 }
+void assert_scheduler_snapshot_constraints() {
+    for(const auto* platform:{"guest","all","aosp"})for(const auto* info:{"1,100,1,0,0","1,100,1,0"}) {
+        auto store=function_store(10,990000000,1150000000,1001000000,1121000000,"Work");
+        store->metadata["next_info"]=Object{{"10",Array{
+            Array{I(990000000),info,I(1)},Array{I(1130000000),info,I(4)}}}};
+        SourceSet sources;sources.entries.push_back(source_entry(store,"snapshots","target"));
+        sources.entries[0].descriptor["analysis_platform"]=platform;
+        ControlView control{};Value budget=Value::object();
+        auto query=make_scope_queries(sources,Value::object(),budget,control);
+        ScopeRequest request;request.source_index=0;request.tid=10;request.profile="all";
+        request.ranges={{10,1001000000,1121000000}};
+        request.identity=make_scope_identity(simple_scope(0,0,10,1001000000,1121000000,"snapshot"));
+        const auto evidence=query->query(request);
+        const auto& context=evidence->metadata.at("constraint_context");
+        const bool expected=std::string(platform)!="aosp"&&std::string(info)=="1,100,1,0,0";
+        if(expected) {
+            const Value epochs=Array{Object{{"raw",info},{"format","harmony_next_info_5_6"},
+                {"allowed_cpus",Array{I(0)}},{"load",I(100)},{"sched_group",I(1)},
+                {"ices_boost",false},{"smt_expel",I(0)},{"cgroup_id",Value()},
+                {"start_ns",I(1001000000)},{"end_ns",I(1121000000)},{"source_lines",Array{I(1),I(4)}}}};
+            require(context.at("next_info_epochs").json()==epochs.json(),"snapshots clip to the requested bracket");
+            const Value running=Array{Object{{"cpu",I(0)},{"thread_id",I(10)},
+                {"start_ns",I(1001000000)},{"end_ns",I(1121000000)}}};
+            require(context.at("constraint_cpu_running").json()==running.json(),"snapshot occupancy uses the same scope");
+            require(context.at("constraint_runnable_intervals").items().empty(),"Running is not Runnable");
+        } else require(context.null()||context.at("next_info_epochs").null(),"platform and malformed snapshots are not guessed");
+        for(const auto& span:std::vector<ThreadRange>{{10,980000000,989000000},{10,1131000000,1140000000}}) {
+            request.ranges={span};
+            request.identity=make_scope_identity(simple_scope(0,0,10,span.start_ns,span.end_ns,"outside-snapshot"));
+            const auto outside=query->query(request);
+            const auto& outside_context=outside->metadata.at("constraint_context");
+            require(outside_context.null()||outside_context.at("next_info_epochs").null()||
+                outside_context.at("next_info_epochs").items().empty(),
+                "snapshots never extrapolate beyond two matching witnesses");
+        }
+    }
+}
 void assert_fence_scope_identity_fingerprint() {
     ScopeDescriptor scope;scope.ordinal=4;scope.source_index=2;scope.tid=100;
     scope.start_ns=100;scope.end_ns=200;
@@ -662,8 +699,10 @@ static void assert_final_work_observation_priority() {
     finding["native_frame_explanations"]=Array{};
     finalize_frame_work_observation(finding);require(eligible(),"removed supplementary root restores observation");
 }
-int main() {
+int main(int argc,char** argv) {
     try {
+        assert_scheduler_snapshot_constraints();
+        if(argc==2&&std::string(argv[1])=="--scheduler-snapshots")return 0;
         assert_final_work_observation_priority();
         assert_fence_scope_identity_fingerprint();
         std::cerr<<"case: assert_resource_contract\n";
