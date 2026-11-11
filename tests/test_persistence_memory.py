@@ -94,13 +94,18 @@ def test_derived_legacy_receipts_keep_bytes_order_and_existing_references(tmp_pa
     assert (tmp_path/'native-unit-checkpoints'/'derived-1.json').read_bytes()==raw
 
 
-def test_binary_publication_failure_preserves_old_file_and_cleans_partial(tmp_path):
-    from perfsage.report_recovery import atomic_binary
+@pytest.mark.parametrize('failure_step', ['write', 'fsync'])
+def test_staged_binary_publication_failure_preserves_old_file_and_cleans_partial(tmp_path, monkeypatch, failure_step):
+    from perfsage import report_recovery
     path=tmp_path/'checkpoint.json';path.write_bytes(b'old')
-    def fail(stream):
-        stream.write(b'partial')
+    def disk_full(*args):
         raise OSError('disk full')
-    with pytest.raises(OSError,match='disk full'):atomic_binary(path,fail)
+    if failure_step=='fsync':monkeypatch.setattr(report_recovery.os,'fsync',disk_full)
+    with pytest.raises(OSError,match='disk full'):
+        with report_recovery.staged_binary(path) as (stream,commit):
+            stream.write(b'partial')
+            if failure_step=='write':disk_full()
+            commit()
     assert path.read_bytes()==b'old' and list(tmp_path.iterdir())==[path]
 
 

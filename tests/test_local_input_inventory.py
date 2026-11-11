@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import pytest
 
-from perfsage.workbench.inputs import UploadSink, _project_asset_sizes
+from perfsage.workbench.inputs import UploadSink
 from perfsage.workbench.local_input_inventory import reconcile_local_inputs, project_asset_sizes
 from perfsage.workbench.dataset_deletion import require_available
 from perfsage.workbench.contracts import WorkbenchError
@@ -35,7 +35,7 @@ def test_missing_file_releases_all_aliases_but_keeps_history_and_blocks_reuse(en
     path.unlink()
     assert reconcile_local_inputs(store,project_id='project')==2
     with store.db() as db:
-        assert _project_asset_sizes(db,'project')=={}
+        assert project_asset_sizes(db,'project')=={}
         assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==2
         assert {row[0] for row in db.execute('SELECT available FROM assets')}=={0}
         for dataset in (result['id'],'alias'):

@@ -49,6 +49,9 @@ def test_real_template_does_not_load_retired_pages_or_scripts():
     assert 'unifiedApplicationDashboard' not in html
     assert 'data-page-target="root-cause"' not in html
     assert 'data-page-target="application"' not in html
+    assert 'id="page-test-case"' not in html
+    assert 'PerfSageFrameTimeline' not in html
+    assert '.scope-comparison' not in html
 
 
 def test_page_only_files_are_physically_deleted():
@@ -63,5 +66,7 @@ def test_page_only_files_are_physically_deleted():
         'src/perfsage/vnext/saved_core_evidence_report.py',
         'templates/pages/application.html', 'templates/pages/root_cause.html',
         'templates/partials/root_saved_evidence.html', 'static/root_cause_evidence.js',
+        'templates/pages/test_case.html', 'static/frame_timeline.js',
+        'static/scope_comparison.css',
     ):
         assert not (root / name).exists(), name

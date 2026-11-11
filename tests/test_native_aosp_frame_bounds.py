@@ -24,6 +24,11 @@ from test_sys_native_facts import capture
     (9, [], 100),
 ])
 def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count, renders, expected_end):
+    _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end)
+
+
+def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
+                         main_marker='Choreographer#doFrame 42', render_marker='DrawFrames 42'):
     events = []
     def event(ms, tid, pid, body):
         name = 'com.example.app' if tid == 100 else 'RenderThread' if tid else 'swapper'
@@ -31,7 +36,7 @@ def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count,
     event(-20, 0, 0, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
     event(-1, 100, 100, 'print: B|100|Choreographer#doFrame 41')
     event(0, 100, 100, 'print: E')
-    event(0, 100, 100, 'print: B|100|Choreographer#doFrame 42')
+    event(0, 100, 100, 'print: B|100|' + main_marker)
     event(1, 100, 100, 'print: B|100|longWork')
     event(90, 100, 100, 'print: E')
     event(95, 100, 100, f'print: B|100|jank_event_sync: jank_frames={count}')
@@ -39,7 +44,7 @@ def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count,
     event(100, 100, 100, 'print: E')
     event(150, 100, 100, 'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
     for tid, pid, start, end in renders:
-        event(start, tid, pid, f'print: B|{pid}|DrawFrames 42')
+        event(start, tid, pid, f'print: B|{pid}|' + render_marker)
         event(end, tid, pid, 'print: E')
     lines = [line for _, line in sorted(events, key=lambda item: item[0])]
     if format == 'text_ftrace':
@@ -75,3 +80,14 @@ def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count,
     assert link['end_ns']-actual_start == 100_000_000
     # The detector still admits one 100ms doFrame; analysis extends independently.
     assert row['count'] == 1
+
+
+@pytest.mark.parametrize('main_marker,render_marker,expected_end', [
+    ('Choreographer#doFrame 42', 'DrawFrames 42', 130),
+    ('doFrame 42', 'syncAndDrawFrame 42', 130),
+    ('Choreographer#doFrame 42', 'DrawFrames 43', 100),
+    ('Choreographer#doFrame 42', 'DrawFrame', 100),
+])
+def test_numbered_identity_not_nearest_time(tmp_path, main_marker, render_marker, expected_end):
+    _assert_frame_bounds(tmp_path, 'text_ftrace', None, 2, [(101, 100, 110, 130)],
+                         expected_end, main_marker, render_marker)

@@ -129,18 +129,6 @@ def selected_lookup_request(products, product_id, versions, version_id, *, filte
                 filters={key: _text(value) for key, value in allowed.items()}, limit=MAX_PAGE_ITEMS)
 
 
-def lookup_request(version, *, filters=None, cursor=None, snapshot_id=None):
-    """Version is an opaque business identifier, never a command or path."""
-    result = dict(schema=SCHEMA, action='lookup', version=_text(version), limit=MAX_PAGE_ITEMS)
-    filters = fields({} if filters is None else filters, ('product', 'device', 'build_type'))
-    result['filters'] = {key: _text(value) for key, value in filters.items()}
-    if (cursor is None) != (snapshot_id is None):
-        raise WorkbenchError('invalid_version_tool_message')
-    if cursor is not None:
-        result.update(cursor=_text(cursor, 1024), snapshot_id=_text(snapshot_id))
-    return result
-
-
 def _candidate(value):
     if isinstance(value,dict) and 'file_path' in value:
         from .version_path_downloads import logical_path

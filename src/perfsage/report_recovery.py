@@ -19,11 +19,6 @@ def atomic_json(path, value, **options):
     return _atomic_write(path,lambda stream:json.dump(value,stream,**options))
 
 
-def atomic_binary(path, write):
-    """Publish bytes supplied to a private stream under the same atomic gate."""
-    return _atomic_write(path, write, binary=True)
-
-
 def _replace_prepared(temporary, path):
     # Readers/virus scanners on Windows can briefly deny delete sharing.
     for attempt in range(6):

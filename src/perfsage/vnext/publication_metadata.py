@@ -13,19 +13,6 @@ def source_collection_advice(sources):
     return result
 
 
-def analysis_limitations(config, jank_config, fence_quality, fragment_inventory,
-                         observations, io_conversion):
-    """Preserve the public caveat order, reading only saved workflow results.
-
-    These are collection/adapter limitations, not per-mechanism exclusions.
-    Actual checked evidence and coverage remain owned by the native verdicts.
-    """
-    limitations=['text_ftrace_subset','frame_identity_partial','binder_pairing_partial',
-                 'lock_owner_not_supported','io_typed_block_events_only']
-    return limitations+_workflow_limitations(config,jank_config,fence_quality,
-        fragment_inventory,observations,io_conversion)
-
-
 def _workflow_limitations(config, jank_config, fence_quality, fragment_inventory,
                            observations, io_conversion):
     limitations=[]

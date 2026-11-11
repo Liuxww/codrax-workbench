@@ -58,6 +58,15 @@ def test_every_deleted_master_runtime_file_is_registered():
     assert all(not (root/name).exists() for name in baseline['paths'])
 
 
+@pytest.mark.parametrize('name', ['aosp_frame_identity', 'timeline_axis', 'timeline_windows'])
+def test_unused_frame_helpers_are_retired_in_overlay_updates(name):
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads((root/'deploy/workbench-linux/retired-source.json').read_text('utf8'))
+    relative = 'src/perfsage/' + name + '.py'
+    assert relative in manifest['paths']
+    assert not (root/relative).exists()
+
+
 @pytest.mark.parametrize('relative', [
     'native/CMakeLists.txt', 'clang_wrapper.obj',
     'native/operation_target_fault.h',
@@ -67,8 +76,10 @@ def test_every_deleted_master_runtime_file_is_registered():
     'native/unit_oh_rs_frames.h',
     'native/unit_work_evidence.cpp',
     'native/unit_work_evidence_budget.h',
+    'static/frame_timeline.js', 'static/scope_comparison.css',
+    'templates/pages/test_case.html',
 ])
-def test_exact_obsolete_build_files_are_archived_without_touching_the_kernel(tmp_path, relative):
+def test_exact_retired_files_are_archived_without_touching_the_kernel(tmp_path, relative):
     old=tmp_path/relative
     old.parent.mkdir(parents=True,exist_ok=True)
     old.write_bytes(b'obsolete build entry or object')

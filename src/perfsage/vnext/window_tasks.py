@@ -79,13 +79,6 @@ def _task(db,run_id):
     return json.loads(row[0]),row[1],bool(row[2]),row[3]
 
 
-def _task_control(db,run_id):
-    """Read live cancellation/ownership without materializing the frozen input."""
-    row=db.execute('SELECT cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
-    if not row:raise ValueError('unknown window task')
-    return bool(row[0]),row[1]
-
-
 def _task_lease_control(db,run_id):
     """Read only live fencing columns, never the frozen task payload."""
     row=db.execute('SELECT cancel_requested,owner,status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()

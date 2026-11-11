@@ -4,7 +4,7 @@ import hashlib
 import pytest
 from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.version_source_contract import (
-    SCHEMA, lookup_request, lookup_result, download_request, download_receipt,
+    SCHEMA, lookup_result, download_request, download_receipt,
     options_request, options_result, selected_lookup_request, version_group_selection)
 
 
@@ -13,6 +13,12 @@ def found():
     return dict(schema=SCHEMA, status='found', snapshot_id='snapshot-1', version_id='build-1',
                 items=[dict(id='object-1', name='sample.ftrace', size=len(payload),
                             sha256=hashlib.sha256(payload).hexdigest(), revision='rev-1', kind='trace')], next_cursor=None)
+
+
+def lookup_query(version_id='build-1', *, filters=None):
+    versions=choices('versions','product-1')
+    versions['items'][0]['id']=version_id
+    return selected_lookup_request(choices('products'),'product-1',versions,version_id,filters=filters)
 
 
 def test_original_trace_locator_is_retained_without_becoming_a_download_path():
@@ -24,8 +30,9 @@ def test_original_trace_locator_is_retained_without_becoming_a_download_path():
 
 
 def test_lookup_selection_and_receipt_do_not_claim_content_validation():
-    query = lookup_request('version 123', filters={'device': 'phone'})
-    assert query['version'] == 'version 123' and query['limit'] == 500
+    query = lookup_query(filters={'device': 'phone'})
+    assert query['version_id'] == 'build-1' and query['limit'] == 500
+    assert query['filters']=={'device':'phone'}
     result = lookup_result(found())
     request = download_request(result, 'object-1')
     assert request['snapshot_id'] == 'snapshot-1' and request['expected_size'] == 24
@@ -67,10 +74,11 @@ def test_unresolved_version_cannot_be_downloaded(status):
 def test_pagination_requires_same_snapshot_and_does_not_claim_complete():
     result = found(); result['next_cursor'] = 'page-2'
     validated = lookup_result(result)
-    query = lookup_request('version 123', cursor=validated['next_cursor'], snapshot_id=validated['snapshot_id'])
+    selected=lookup_query()
+    query = dict(selected,cursor=validated['next_cursor'],snapshot_id=validated['snapshot_id'])
     assert query['cursor'] == 'page-2' and query['snapshot_id'] == 'snapshot-1'
     assert validated['next_cursor'] is not None
-    with pytest.raises(WorkbenchError): lookup_request('version 123', cursor='page-2')
+    assert {key:query[key] for key in selected}==selected
 
 
 @pytest.mark.parametrize('change', [
@@ -105,9 +113,9 @@ def test_invalid_resume_offset_rejected(offset):
 
 
 def test_filters_and_version_are_bounded_data():
-    assert lookup_request('$(not executed)')['version'] == '$(not executed)'
+    assert lookup_query('$(not executed)')['version_id'] == '$(not executed)'
     for version, filters in [('', {}), ('x'*257, {}), ('v', []), ('v', {'command': 'run'})]:
-        with pytest.raises(WorkbenchError): lookup_request(version, filters=filters)
+        with pytest.raises(WorkbenchError): lookup_query(version, filters=filters)
 
 
 def choices(action, product_id=None):

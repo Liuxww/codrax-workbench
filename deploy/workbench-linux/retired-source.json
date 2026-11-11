@@ -285,6 +285,7 @@
     "src/perfsage/analysis_directions.py",
     "src/perfsage/analysis_intervals.py",
     "src/perfsage/analysis_progress.py",
+    "src/perfsage/aosp_frame_identity.py",
     "src/perfsage/aosp_source_map.py",
     "src/perfsage/call_breakdown.py",
     "src/perfsage/call_states.py",
@@ -399,6 +400,8 @@
     "src/perfsage/synthetic_trace.py",
     "src/perfsage/system_insight_mining.py",
     "src/perfsage/system_perspectives.py",
+    "src/perfsage/timeline_axis.py",
+    "src/perfsage/timeline_windows.py",
     "src/perfsage/trace_context.py",
     "src/perfsage/trace_events.py",
     "src/perfsage/trace_feedback.py",
@@ -463,11 +466,14 @@
     "src/perfsage/vnext/window_pre_frame.py",
     "src/perfsage/vnext/window_projection.py",
     "src/perfsage/wait_change.py",
+    "static/frame_timeline.js",
     "static/operation_evidence.js",
     "static/root_cause_evidence.js",
+    "static/scope_comparison.css",
     "templates/pages/application.html",
     "templates/pages/operation.html",
     "templates/pages/root_cause.html",
+    "templates/pages/test_case.html",
     "templates/partials/root_saved_evidence.html"
   ]
 }

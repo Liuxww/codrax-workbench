@@ -1,16 +1,5 @@
 """Lossless startup decision checkpoints, separate from report projections."""
 from concurrent.futures import CancelledError
-from .vnext.contracts import stable_id
-
-
-def startup_identity(record):
-    record={key:value for key,value in record.items() if key!='_startup_pair_queries'}
-    # Old completed decisions may include counter/async markers as function work.
-    return stable_id('startup-decision', dict(marker_policy='non-stack-marker-exclusion/1',
-                                             state_analysis_policy='state-mix-60/1',
-                                             investigation_pruning_policy='startup-contribution/1',
-                                             first_frame_policy='frame-id-linked-draw-completion/2',
-                                             desktop_response_policy='receive-transaction-rs-fence/1', record=record))
 
 
 def check_cancelled(cancelled):

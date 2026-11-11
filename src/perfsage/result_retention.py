@@ -51,14 +51,6 @@ def source_cache_root(run, manifest):
     return cache_home(run,manifest)/('c' if manifest.get('cache_scope')=='run' else 'stage-cache')
 
 
-def source_cache_path(run, source, manifest):
-    identity=source.get('sha256') or source['source_id']
-    # Stage inputs still carry the full digest. Short physical names avoid
-    # Win32 lease-path overflow after moving caches underneath the run.
-    owned=manifest.get('cache_scope')=='run'
-    return source_cache_root(run,manifest)/((identity[:20] if owned else identity)+'.sqlite')
-
-
 def _owned_files(root, target):
     """Validate all descendants before deleting anything; never follow links."""
     from .stage_cache_vnext import _native_path

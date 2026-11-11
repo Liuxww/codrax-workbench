@@ -37,14 +37,11 @@ templates = ["templates/report.html"]
 "templates/pages" = [
   "templates/pages/frame.html",
   "templates/pages/overview.html",
-  "templates/pages/test_case.html",
 ]
 static = [
-  "static/frame_timeline.js",
   "static/frame_trace_evidence.js",
   "static/local_trace.js",
   "static/report.css",
-  "static/scope_comparison.css",
   "static/report.js",
   "static/resource_tables.js",
   "static/startup_navigation.js",

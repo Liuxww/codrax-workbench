@@ -50,35 +50,6 @@ class SavedFrameCards(JsonRows):
     append_row=reset_rows=JsonRows._readonly
 
 
-def _issue_list(records,total):
-    """Count visible saved conclusions; never revalidate a mechanism."""
-    from .report_issue_projection import merge_named_issues
-    entries=[]
-    # A representative is a display example. Same-title source groups use
-    # their most severe saved frame, preserving deterministic frame ordering.
-    buckets=defaultdict(list)
-    for row in records:
-        if row.get('side')!='target' or row.get('metric_kind')!='jank':continue
-        card=row.get('frame_card') or {};target=card.get('target') or {}
-        causes=target.get('analysis_results') or []
-        if not causes or causes[0].get('status')!='supported':continue
-        head=causes[0]
-        buckets[(head.get('root_cause'),card.get('app_name'),row.get('metric_kind'))].append(row)
-    for (title,app,kind),rows in buckets.items():
-        ordered=sorted(rows,key=lambda row:(-(row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
-        representative=ordered[0];card=representative['frame_card'];head=card['target']['analysis_results'][0]
-        affected=sum(row.get('count',1) for row in rows)
-        issue=dict(issue_id='frame-issue-'+representative['observation_id'],app_name=app or '全部数据',
-            test_scene_name=card.get('test_scene_name') or '未提供用例',
-            atom_scene_operation=card.get('atom_scene_operation') or '未提供操作',
-            root_cause=title,owner_domain='待确认',affected_frames=affected,
-            total_frame_ratio=round(affected/max(1,total)*100,1),
-            evidence_summary=(head.get('evidence') or '').partition('；补充证据：')[0],
-            representative_frame_keys=[row['observation_id'] for row in ordered[:3]])
-        entries.append((issue,rows,total))
-    return sorted(merge_named_issues(entries),key=lambda row:(-row['affected_frames'],row['root_cause']))
-
-
 def _project_case(source,index):
     from .external_report import _frame_summary
     meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])

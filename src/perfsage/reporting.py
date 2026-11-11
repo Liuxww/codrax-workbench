@@ -54,13 +54,6 @@ def _compact_frame_item(item):
     return result
 
 
-def scope_comparison_style(static_dir=None):
-    if static_dir is None:
-        source=Path(__file__).resolve().parents[2]/'static'
-        static_dir=source if source.is_dir() else Path(sys.prefix)/'static'
-    return (Path(static_dir)/'scope_comparison.css').read_text(encoding='utf-8')
-
-
 class ReportRenderer:
     """Render the bundled Jinja report as one self-contained offline HTML file."""
 
@@ -101,11 +94,10 @@ class ReportRenderer:
         context = dict(
             report_title=report_title,
             report_data=report_data,
-            report_css=css_path.read_text(encoding="utf-8")+scope_comparison_style(self.static_dir),
+            report_css=css_path.read_text(encoding="utf-8"),
             report_js="\n".join(p.read_text(encoding="utf-8") for p in (
                 js_path.with_name("frame_trace_evidence.js"),
                 js_path.with_name("resource_tables.js"),
-                js_path.with_name("frame_timeline.js"),
                 js_path, js_path.with_name("local_trace.js")) if p.exists()),
         )
         return environment, template, context

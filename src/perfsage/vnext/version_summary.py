@@ -5,52 +5,17 @@ import logging
 import os
 from time import perf_counter
 
-from jinja2 import Template
-
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
-from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,REPORT_TIMEOUT_SECONDS,invoke_summary,model_settings,model_identity,policy_identity
+from .summary_llm import REPORT_TIMEOUT_SECONDS,invoke_summary,model_settings,model_identity,policy_identity
 from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
-from .summary_statistics import cause_ref,root_group_ref,impact_label,baseline_impact_label,frame_delta_label,ms
+from .summary_statistics import cause_ref,root_group_ref
 
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
-
-OPERATION_REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{font:15px/1.8 system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#243247}h2{font-size:19px;margin-top:28px}h3{font-size:16px}.counts{background:#f1f5fa;padding:12px}.priority{color:#ae3c20}code{overflow-wrap:anywhere}.scope{color:#53657a}</style>
-''' + ISSUE_IMPACT_TABLE_STYLE + '''<p class="counts">丢帧 {{ totals.target_frame_count | default('未提供') }} 帧{% if has_baseline %}；增量 {{ totals.frame_count_delta | default('未提供') }} 帧{% endif %}。</p>
-<p class="scope">{% if has_baseline %}正增量操作优先选择TOP5；版本整体劣化时，继续选择后续操作，直到累计增量超过版本总增量或正增量操作耗尽。{% else %}以下为TOP5操作。{% endif %}每个操作最多展示3个问题；操作按{% if has_baseline %}丢帧增量{% else %}丢帧数量{% endif %}降序，组内按P1/P2/P3排序。未纳入或未生成总结不代表没有问题。</p>
-{% if comparison.count_comparison_available is defined and not comparison.count_comparison_available %}<p class="scope">仅限已分析范围，不代表完整版本{% if has_baseline %}对比{% else %}数量{% endif %}。</p>{% endif %}
-{% for row in operations %}<section><h2>{{ row.app_name }} / {{ row.test_scene_name }} / {{ row.atom_scene_operation }}</h2>
-<p class="counts">丢帧 {{ row.target_count }} 帧{% if has_baseline %}，增加 {{ row.frame_count_delta }} 帧{% endif %}。</p>
-{% if row.agent_analysis.status != 'succeeded' %}<p>操作总结未生成。</p>
-{% elif row.issues %}{% for issue in row.issues %}<h3><span class="priority">{{ issue.priority }}</span> {{ issue.title }}——{{ impact_label(issue.statistics | default({})) }}</h3><p><strong>问题：</strong>{{ issue.detail }}</p>
-{% if issue.statistics is defined %}<table><thead><tr><th>问题</th><th>{{ '目标影响' if has_baseline else '当前影响' }}</th>{% if has_baseline %}<th>基线影响</th><th>问题帧数差</th>{% endif %}</tr></thead><tbody><tr><td>{{ issue.title }}</td><td>{{ impact_label(issue.statistics) }}</td>{% if has_baseline %}<td>{{ baseline_impact_label(issue.statistics) }}</td><td>{{ frame_delta_label(issue.statistics) }}</td>{% endif %}</tr></tbody></table>{% if issue.statistics.roots|length > 1 %}{% for root in issue.statistics.roots %}<p>{{ root.name }}{% if root.function %} · {{ root.function }}{% endif %}：{{ impact_label(root) }}。</p>{% endfor %}{% endif %}{% endif %}
-<p><strong>优化建议：</strong>{{ issue.recommendation }}</p><p class="scope">证据：{{ issue.evidence_labels | default(['真实 Vsync ID 未提供']) | join('；') }}</p>{% endfor %}
-{% else %}<p>{{ row.agent_analysis.conclusion | default('暂无可展示的问题详情。') }}</p>{% endif %}</section>
-{% else %}<p>暂无可拼接的操作总结。</p>{% endfor %}</html>''',autoescape=True)
-
-
-def _operation_summary(result,cancelled):
-    started=perf_counter();check_cancelled(cancelled)
-    overview=result['overview'];comparison=overview.get('operation_comparison') or {}
-    rows=[row for row in comparison.get('rows',[]) if 'agent_analysis' in row]
-    has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
-    rows.sort(key=lambda row:(-row['frame_count_delta' if has_baseline else 'target_count'],row['baseline_count'] if has_baseline else 0,row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-    operations=[]
-    for row in rows:
-        check_cancelled(cancelled)
-        issues=sorted(row['agent_analysis'].get('issues') or [],key=lambda issue:{'P1':1,'P2':2,'P3':3}.get(issue.get('priority'),4))
-        operations.append(dict(row,issues=issues[:3]))
-    html=OPERATION_REPORT.render(totals=overview.get('version_comparison') or {},comparison=comparison,operations=operations,has_baseline=has_baseline,impact_label=impact_label,baseline_impact_label=baseline_impact_label,frame_delta_label=frame_delta_label,ms=ms)
-    check_cancelled(cancelled)
-    summary=dict(status='succeeded',schema='version-operation-summary/8-llm-ranked-baseline-table',transport='operation_results',html=html,
-        input_coverage='selected_operation_summaries',operation_count=len(operations),
-        elapsed_ms=round((perf_counter()-started)*1000,3))
-    return dict(result,overview=dict(overview,agent_version_summary=summary))
 
 def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None):
     """Keep completed operation summaries when version preparation/publication fails."""

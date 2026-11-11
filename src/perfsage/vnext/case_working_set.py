@@ -1,31 +1,11 @@
 """Task-owned Trace copies; external inputs and their cache identities stay intact."""
 from pathlib import Path
 import os
-import hashlib
-from contextlib import contextmanager
 
 from perfsage.source_identity import immutable_identity, fingerprint, LOCAL_KIND
 from perfsage.result_retention import _owned_files
 from perfsage.stage_cache_vnext import _native_path
 from .source_prefetch import SourcePrefetch
-
-
-@contextmanager
-def staged_trace(run,path,config,cancelled):
-    """A window/startup worker owns one raw copy for its actual parse lifetime."""
-    from .importer import scan
-    from perfsage.vnext.source_snapshot import _source_snapshot_error
-    from perfsage.startup_checkpoint import check_cancelled
-    batch_id='window-'+hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:16]
-    sources=scan([path],workers=1,max_bytes=int(config['budgets']['max_trace_bytes']),
-        trace_conversion=config.get('trace_conversion'),immutable_sources={key:row['file_identity']
-            for key,row in (config.get('source_contexts') or {}).items() if row.get('file_identity')})
-    try:
-        staged=stage_sources(run,batch_id,[sources[0].to_dict()],_source_snapshot_error,
-                            lambda:check_cancelled(cancelled))[0]
-        yield staged
-    finally:
-        remove_owned(run,Path(run)/'case-inputs'/batch_id)
 
 
 def _stage_root(run, batch_id):
@@ -108,14 +88,6 @@ def remove_owned(run, target):
             path.rmdir()
         else:
             path.unlink()
-
-
-def restore_sources(sources):
-    """Report links refer to external originals, never deleted working copies."""
-    for source in sources:
-        if source.get('original_path'):
-            source['path'] = source.pop('original_path')
-            source.pop('local_copy_identity', None)
 
 
 class WorkingSetPrefetch(SourcePrefetch):

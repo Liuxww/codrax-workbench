@@ -3,7 +3,6 @@ from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 import hashlib
 import json
-import math
 import logging
 import sqlite3
 from pathlib import Path
@@ -131,20 +130,3 @@ class FrameMarkerStatistics:
                 batches=[row[0] for row in con.execute('SELECT digest FROM batches ORDER BY digest')]
                 return result,batches
         except sqlite3.Error:return {},[]
-
-
-def rarity_weights(frames, history):
-    result = {}
-    for key, rows in population(frames).items():
-        local = Counter(name for names in rows.values() for name in names)
-        old = history.get(key, {})
-        n, hn = len(rows), old.get('', 0)
-        weights = {}
-        for name, count in local.items():
-            prevalence = count / max(1, n)
-            # History becomes authoritative only after enough independent frames.
-            historical = old.get(name, 0) / max(1, hn)
-            p = max(prevalence, historical if hn >= 32 else 0)
-            weights[name] = 0 if n >= 8 and p >= .8 or hn >= 32 and historical >= .8 else min(1, math.log((n+1)/(count+1))/math.log(max(2,n+1)) + .15)
-        result[key] = weights
-    return result

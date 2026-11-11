@@ -790,58 +790,6 @@ def _other_running_functions(hypothesis):
                  cnt=int(_number(row.get('calls')))) for row in rows[:5]]
 
 
-def _pattern_detail(pattern,attribution=None,has_baseline=False):
-    affected=int(_number(pattern.get('affected_frames')))
-    evidence=pattern.get('evidence') or {};delta=pattern.get('delta') or {}
-    characteristic=str(evidence.get('characteristic_range') or '')
-
-    def concentration_detail():
-        result='涉及%d帧' % affected
-        if characteristic:result+='；集中在%s' % characteristic
-        return result
-
-    if pattern.get('kind')=='repeated_root_cause':
-        typical=_number(evidence.get('median_impact_ns'))/1e6
-        detail='影响%d帧' % affected
-        if typical>0:detail+='，典型影响时长 %.2f ms' % typical
-    elif pattern.get('kind')=='function_change_pattern':
-        detail='涉及%d帧%s' % (affected,('，集中在%s' % characteristic) if characteristic else '')
-    elif pattern.get('kind')=='resource_change_pattern':
-        detail='涉及%d帧%s' % (affected,('，集中在%s' % characteristic) if characteristic else '')
-    elif pattern.get('kind')=='function_concentration_pattern':
-        detail=concentration_detail()
-    elif pattern.get('kind')=='resource_concentration_pattern':
-        detail=concentration_detail()
-    elif pattern.get('kind')=='repeated_function':
-        detail='影响%d帧，典型影响时长 %.2f ms' % (
-            affected,_number(evidence.get('median_running_ns'))/1e6)
-    elif pattern.get('kind')=='repeated_state':
-        detail='影响%d帧，以%s为主要调度状态' % (
-            affected,str(evidence.get('dominant_state') or '').upper())
-    elif pattern.get('kind')=='duration_shift':
-        detail='影响%d帧，典型影响时长 %.2f ms' % (
-            affected,_number(delta.get('median_duration_ns'))/1e6)
-    elif pattern.get('kind')=='state_shift':
-        detail='影响%d帧，典型影响时长 %.2f ms' % (
-            affected,_number(delta.get('median_state_ns'))/1e6)
-    else:detail='影响%d帧' % affected
-    explanation=pattern.get('explanation') or {}
-    if explanation.get('hypothesis'):
-        detail+='；代表帧取证：'+_hypothesis_title(explanation['hypothesis'])+'（%d帧）' % int(
-            _number(explanation.get('supported_frames')))
-    if attribution and not attribution.get('pattern_id'):
-        if has_baseline:
-            detail+='；目标影响%d帧，基线影响%d帧，新增影响%d帧' % (
-                int(_number(attribution.get('target_affected_frames'))),
-                int(_number(attribution.get('baseline_affected_frames'))),
-                int(_number(attribution.get('new_frames'))))
-            if attribution.get('unknown_transition_frames'):
-                detail+='；配对证据不足%d帧' % int(attribution['unknown_transition_frames'])
-        else:
-            detail+='；影响目标丢帧%d帧' % int(_number(attribution.get('target_affected_frames')))
-    return detail
-
-
 def _stamp_base_evidence_rank(window,rank):
     """Number the deterministic primary's own marks like its list position."""
     if rank==1:return window

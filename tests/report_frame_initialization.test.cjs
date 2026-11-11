@@ -7,7 +7,7 @@ class Element {
   querySelectorAll(){return [];}
   scrollIntoView(){}
 }
-const assets=['frame_trace_evidence.js','resource_tables.js','frame_timeline.js','report.js','local_trace.js'];
+const assets=['frame_trace_evidence.js','resource_tables.js','report.js','local_trace.js'];
 for(const initial of ['#frame','#overview'])for(const matched of [false,true])for(const sandboxed of [false,true])for(const readyState of ['loading','complete']){
   const nodes=new Map(['frFilterApplication','frFilterTestCase','frFilterAtomicOperation','frFilterRootCause',
     'frFilterMatchStatus','frFilterBaselineStatus','frSearch','frameSort','frameList',

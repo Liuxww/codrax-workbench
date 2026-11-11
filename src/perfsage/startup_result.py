@@ -100,28 +100,3 @@ def startup_pair_evidence(row, view, causes, *, baseline=False):
         regions.append(dict(label=cause['root_cause'],start_ms=lo,end_ms=hi,
             impact_ms=cause['impact_duration_ms'],rank=cause['rank'],evidence_events=evidence))
     return dict(view,focus_regions=regions)
-
-
-def compact_startup_result(result, trace_cache=None):
-    """Do not mutate the analysis model or discard report-selected evidence.
-
-    Keep the legacy SVG fallback when there is no selected Trace view. Results
-    remain independently renderable; cache availability is only needed to
-    rebuild charts or rerun analysis, not to read conclusions.
-    """
-    output=dict(result)
-    output['result_storage']=dict(version=1,kind='report_ready',
-        trace_cache=str(trace_cache) if trace_cache is not None else None,
-        omitted_fields=['features','time_budget','slices','execution_tracks'])
-    rows=[]
-    for original in result.get('startups', []):
-        row=dict(original)
-        row['feature_path_keys']=sorted(feature_path_keys(row))
-        row.pop('features',None)
-        row.pop('time_budget',None)
-        if row.get('trace_view'):
-            row.pop('slices',None)
-            row.pop('execution_tracks',None)
-        rows.append(row)
-    output['startups']=rows
-    return output

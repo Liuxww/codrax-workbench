@@ -1,4 +1,4 @@
-from perfsage.frame_marker_statistics import FrameMarkerStatistics, rarity_weights
+from perfsage.frame_marker_statistics import FrameMarkerStatistics
 import sqlite3
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from threading import Barrier
@@ -21,14 +21,6 @@ def test_presence_not_invocations_and_retry_deduplication(tmp_path):
     assert store.snapshot(frames)==before
     assert before[('app','main')]['draw']==40
     assert before[('app','main')]['translationX']==1
-    weights=rarity_weights(frames,before)[('app','main')]
-    assert weights['draw']==0 and weights['translationX']>.5
-
-
-def test_history_suppresses_common_marker_in_small_new_population(tmp_path):
-    store=FrameMarkerStatistics(tmp_path/'stats.sqlite')
-    store.observe(rows())
-    assert rarity_weights(rows(2),store.snapshot(rows(2)))[('app','main')]['draw']==0
 
 
 def test_snapshots_close_connections(tmp_path, monkeypatch):

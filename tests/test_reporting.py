@@ -25,6 +25,7 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("<title>codrax Test</title>", html)
         self.assertIn("const REPORT_DATA =", html)
         self.assertIn('globalThis.PerfSageResourceTables =', html)
+        self.assertNotIn('globalThis.PerfSageFrameTimeline =', html)
         self.assertIn('id="page-overview"', html)
         self.assertIn('id="page-frame"', html)
         self.assertNotRegex(html, r'<script\b[^>]*\bsrc=')

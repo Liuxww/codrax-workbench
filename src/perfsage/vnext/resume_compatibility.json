@@ -29,6 +29,18 @@
       [
         "1438d6abbc7754850b632ef1ca5bf3b046b74e2d0f74b3d53d0c61934acc1b05",
         "bf8bd72bf3f74a0b2182a4e7c6c2c4a3ffd926e59ea68ad3b97a3cf768602e8d"
+      ],
+      [
+        "48e7f5d23c632cacd1b189599a84ab0daf8f16a1a2bb80297a413078f3ca3c96",
+        "07bdf1a3f5963a7236810be094c98b02b38ecc7e1ae1b912e936416698ff3f1a"
+      ],
+      [
+        "c5d243619b331f833b83d31526da4b0503d6eb6e9e2b6520c58eb163733b2977",
+        "e9b83190e914ac10c76c82b070963c9310742f2c9bb2a460e423c1eace54081f"
+      ],
+      [
+        "afb6ba8fc3c844ab5e44e4b7281f5019bd66dd3abb5663f7f6f6d058e83b1a26",
+        "961eabdb213014851f54cfc6098561f57ca49292e0f32f9e94064065f80f0f53"
       ]
     ],
     "vnext/case_working_set.py": [
@@ -41,6 +53,18 @@
       [
         "d03d1c35b5dda0de5366272a090fe03408667fe25cc46c7dcc81bdef8ef9540c",
         "e808fb356ea95cc3a3cb4dc4810bd692b99c927996578e140b4db5e0518293e8"
+      ],
+      [
+        "af9f54ff60beb706c7180b400d93a48118a26b0d503b035f446d8ed23c5b2936",
+        "1436b4aa2f7bab876503746ec4cf193a67ea5ebed9cec6a5e7e0134f7a1c2128"
+      ],
+      [
+        "1d2fd61d568417ea5373faba3e7c0f3a4424ea71c285a78733e9483a5026cd65",
+        "34fa594dfdd41638574a94d3f47722ff05d664bdb1ecfab847b2d47539bcc7ed"
+      ],
+      [
+        "ea122f2dce9b3294989ff4fdba17d3de3f63d264e5f9d91363b03479b1c99fea",
+        "238f7aeb59a51e30f3cf01e13269c4a565ddda5877ac51c3f0b5a8dec8ce02fc"
       ]
     ],
     "vnext/source_preparation.py": [
@@ -68,6 +92,16 @@
         "9722a241631ddd822339dd20172e91a55508ba50f8360d37ef457eef994b867d",
         "f5e23af07c99a58a7dc7523366c64851af44b646d64a57d61889625a20280d3f",
         "d7efd37ab9467a70ea4d68f597495e35f0ac5fc44980bbcec9e161e98c436138"
+      ]
+    ],
+    "result_retention.py": [
+      [
+        "820e929fd64d15c00f4f7b64a0a65345cf82d9f55bcc1eb01fe6449b76429114",
+        "8e10c5475052d2ae8e260cb6b9e440a03ab20829c2158acc6235ad3f3077f499"
+      ],
+      [
+        "d849bf65b4fa81ae7ab8e03148eadb0e15890ec107b312b6b5a09b8e0e11490f",
+        "b01783fc66ed77891f65907a3cce3caa182f3779acbb3d9beb6012c3b5db628b"
       ]
     ]
   }

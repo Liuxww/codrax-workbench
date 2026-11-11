@@ -37,15 +37,6 @@ def response_observed(row):
             evidence.get('start')!='application_lifecycle_start_not_input_up')
 
 
-def phase_before_first_frame(row,ts):
-    if not response_observed(row):return 'startup_work'
-    return 'response' if ts<row['response_us'] else 'present'
-
-
-def response_anchor(row):
-    return row['response_us'] if response_observed(row) else row.get('response_anchor_us',row['start_us'])
-
-
 def startup_display_end(row):
     """No invented tail after the last supplied/observed startup boundary."""
     return row.get('complete_us') or row.get('first_frame_us') or row['evidence_end_us']

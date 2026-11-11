@@ -1,5 +1,165 @@
 # 代码可维护性检视与改造边界
 
+
+
+## 2026-11-11 清理分支隔离发布核验
+
+本次汇总上述五轮已批准清理，以远端 3a13fd38 为基线在 G 盘隔离工作树发布。
+只提取混合文件内的已审函数删除和资源缺席断言，不包含其他在途功能/日志修改。
+沿既有精确别名机制补齐远端源码清理前后 LF 字节哈希对；CRLF 精确对已存在。
+不修改别名算法，不把远端以外的未知源码或内核作为兼容版本接受。
+
+提交前定向回归 169 passed、1 failed；唯一失败仍为此前清理前已复现的
+receipt_index 读取断言，未改断言或冻结输出。首轮因 pytest 临时目录父路径缺失
+产生 88 个 setup error，创建 G 盘目录后重跑得到上述结果。证据位于
+G:/codrax_test/validation/cleanup-publication-20261111/tests-rerun.xml。
+本次没有重新运行 Trace 或四类报告导出，沿用各轮已保存的部署包/发布报告对照证据；
+没有启动服务、修改部署或替换原生库。共用 oracle 和 report_models.py 与远端相同。
+
+## 2026-11-11 六个旧来源/控制入口退役及精确恢复兼容
+
+删除 source_cache_path、staged_trace、restore_sources、_task_control、
+_project_asset_sizes、lookup_request 及独占导入。保留当前缓存根、源暂存/释放、
+租约取消查询、库存函数、显式产品/版本选择及旧结果读取共用实现；两份原生 oracle
+和 report_models.py 保持原字节，impact、group_count 两字段保留。
+库存测试直接调用共用 project_asset_sizes，保留原断言；版本请求测试迁到
+selected_lookup_request，保留选择身份、分页、过滤及注入安全验证。Trace 消费失败
+测试迁到实际 prepare_sources/release_sources 组合，覆盖 committed/release_safe
+四种状态：失败恢复所需副本保留，仅已提交且安全释放时清理，外部原件始终保留。
+
+result_retention.py、case_working_set.py、window_tasks.py 的删除会改变源码哈希。
+沿既有 resume_compatibility.json 机制仅登记本轮已审工作树和部署副本各自的精确
+前后哈希对，不合并无关改动，不改身份算法或扩大未知源码/内核接受范围。工作树
+默认 window-engine-fde22054fc3c0533 保持；原有 48 个接受身份均保留，精确组合后为
+384 个。三份源码的已审旧字节接受/未知字节拒绝、其他未知源码及内核漂移拒绝检查
+通过；冻结输入变化仍在进入分析前被拒绝。
+
+隔离 G 盘任务以部署包和合成 ftrace 完成真实原生单元并提交 1 个检查点，随后注入
+汇总发布失败。清理副本恢复该同一旧失败任务并完成报告，恢复期间原生 execute/
+execute_owned 调用均为 0。此为真实原生路径的合成输入恢复验证，不是现场 Trace
+验收，也不声明工作树其他未提交业务变化可与原部署互换。
+
+部署包及只含本轮删除/别名的副本对四类已发布保存结果再导出，前后完整 HTML
+字节一致，与原发布文件仅有 CRLF/LF 差异；原报告与保存结果哈希未变。迁移回归
+132 passed、1 skipped，兼容边界回归 9 passed，共 141 passed、1 skipped；未启动
+服务、未部署、未重启、未重建原生库、未提交推送。所有产物和修改前快照位于
+G:/codrax_test/validation/source-entry-cleanup-removal-20261111。
+
+发布须配对包含本轮五个 Python 文件及精确别名表，不替换原生库或改变缓存版本。
+回退只恢复本轮函数/导入/测试，并移除本轮新增精确哈希对；不得整体重置工作树或
+覆盖其他兼容分组，也不改写已发布报告与现场任务状态。
+
+## 2026-11-11 五个旧报告函数及本地总结模板退役
+
+删除 version_summary._operation_summary 及其唯一使用的 OPERATION_REPORT，
+frame_marker_statistics.rarity_weights、publication_metadata.analysis_limitations、
+startup_identity.is_binder_worker、report_recovery.atomic_binary，并移除独占导入。
+现行总结调查与 Fence 路径、FrameMarkerStatistics 历史计数/快照/并发、
+native_limitations 及共享 _workflow_limitations、身份排除、原子写入共用代码保留。
+原生 experience_impact 与 statistical_projection oracle、整个 report_models.py
+字节哈希未变，impact、group_count 两字段保留。
+
+去除稀有度专属用例和旧总结拼接断言，保留同一测试中的统计、重试去重及计量检查。
+旧固定限制顺序测试迁到 native_limitations，并入 test_publication_metadata.py，
+删除仅剩该旧入口及无消费者夹具的 test_run_validation.py。磁盘失败保护迁到实际
+检查点使用的 staged_binary：部分写入后失败、提交时 fsync 抛 disk full 两种情况
+均验证旧目标不变且临时文件清理，不依赖已退役 atomic_binary 包装器。
+
+以配置指向的 latest-workspace-20261111 配对部署包及此前服务发布的单版本、版本
+对比、Fence、启动专项四份保存结果为基准，部署副本只叠加本次五函数/模板及独占
+导入删除。四份前后完整 HTML 字节相同，与原发布报告仅有 CRLF/LF 差异；原报告
+和保存结果哈希未变。共享函数/类 AST 保持。本轮没有启动服务、部署、重启或重跑
+Trace，不代表当前服务在线、Linux 或现场验收通过；原生库未重新构建。
+
+相关回归 438 passed、2 skipped（可选 temporalio）、1 failed。磁盘保护、当前限制
+投影、历史统计/并发及保留的实际原生 oracle 对照通过。唯一失败为
+test_report_skips_receipt_decode_without_disabling_native_decisions 的 receipt_index
+读取断言；在隔离副本恢复本轮五个源码文件后，以相同原生库复现相同失败细节。
+未修改该断言，不将既有失败记为通过。git diff --check 通过。
+
+证据、前后报告、回归 XML 与修改前文件保存在
+G:/codrax_test/validation/next-source-cleanup-removal-20261111。发布随既有配对源码
+流程包含五个 Python 文件，无 ABI、缓存版本、数据库或打包资源路径变更；本轮未
+提交推送。回退仅恢复本节函数、模板、独占导入及对应测试增量，不重置其他未提交
+修改，不改写已发布报告。
+
+## 2026-11-11 七个无调用报告辅助函数退役
+
+按部署源码和四类实际报告审计，删除 frame_card_report._issue_list、
+startup_call_observations、deduplicate_startup_causes、compact_startup_result、
+startup_checkpoint.startup_identity、phase_before_first_frame、response_anchor 及其无用导入。
+清理旧调用观测夹具和压缩器专属测试；保留原基线选择断言、半开区间挂接、已保存图表
+裁剪和证据测试。assign_startup_causes、启动报告投影、检查点编解码与取消检查保留。
+ReportTotals 的 impact、group_count 两字段及整个 report_models.py 原样保留。
+没有整模块退役或打包路径变化，不新增升级删除名单，不改 C++、缓存版本或分析规则。
+
+基准仍为 latest-workspace-20261111 当前服务实际发布的四份报告：
+job-49682d5e270d4f8fba3884ec5ca45d08（版本对比）、
+job-63a31e77f0624cf4b4775f9cdde985b4（单版本）、
+job-a5dcd5a622f443a89d91461da8e4d5af（Fence）、
+job-80a07aec5ff34aa4a692eaf94bff0085（启动专项）。G 盘部署副本只叠加本次七函数
+及无用导入删除，四份前后完整 HTML 字节一致，与发布报告只存在 CRLF/LF 差异。
+原报告、原保存结果哈希均未变。这是保存结果再导出，不是 Trace 重新分析或现场验收。
+同一帧报告文件中的并发进度观测改动保留，并从本次清理对照中排除。
+
+相关回归 391 passed、2 skipped（可选 temporalio）、4 failed。四项均为
+test_completed_batch_reports 的串行／并行、有无历史四组最终帧卡与旧适配卡片对照；
+在当前源码隔离副本恢复全部七个函数及原导入后，四项失败和失败细节完全相同。
+不修改断言，不将既有失败算为通过。模块／延迟引用、共用启动行为及所选原生启动报告
+检查已包含在上述通过项中；未构建原生库、未部署或重启服务、未提交推送。
+
+证据、前后 HTML、原文件快照及回归 XML 位于
+G:/codrax_test/validation/dead-report-functions-removal-20261111。发布时随正常配对
+源码更新包含本轮五个 Python 文件，无 ABI 或数据库迁移；回退只恢复本轮七函数、
+对应导入及专属测试增量，不重置其他工作树修改，不改写已发布报告。
+
+## 2026-11-11 以部署报告验证旧页面资源退役
+
+删除 legacy_report_adapter._pattern_detail、frame_timeline.js、scope_comparison.css
+和未被主模板加载的 test_case.html；同步移除渲染器资源拼接、wheel 数据文件和专属
+旧测试引用。覆盖升级的明确归档名单及其路径白名单增加三个资源，保留活动报告资源
+保护。未修改 C++、分析策略、缓存身份或跨语言接口；其他未提交改动保留。
+
+基准为当前 latest-workspace-20261111 服务实际发布的
+job-63a31e77f0624cf4b4775f9cdde985b4 报告及其 analysis.json。在 G 盘部署副本仅叠加
+本次两处 Python 删除和三个资源删除后再导出；修改前导出与发布 HTML 只存在 Windows
+换行差异，修改后只减少那两段原样 CSS/JS，全部报告数据相同。5 张帧卡、5 个解码及
+绘制后的证据窗口、12 组交互快照和点击／回车详情一致，HTML 少 9346 字节。
+原报告与 analysis.json 哈希未变。这是服务保存结果再导出，不是 Trace 重新分析、
+浏览器截图验收、Linux 或现场验收；未修改服务部署或重启服务。
+
+相关回归 411 passed、2 skipped（可选 temporalio），整段前端脚本束检查通过。
+两项未定性唤醒链测试的 AST 原样保留，在原部署和清理副本下分别仍报 evidence_kind、
+relations 的相同 KeyError。test_hypothesis_validation_boundaries 的 _evidence_complete
+导入收集错误也在修改前快照／原部署复现，单列保留，未为清理扩大修改该旧规则测试。
+wheel 使用 G 盘现有 workbench-local setuptools 构建成功，959 条包记录中无三个旧资源，
+现行报告资源完整；未构建原生库。初次 langchain 环境缺少 setuptools 的失败另保留。
+
+证据、修改前文件、前后 HTML、测试 XML、wheel 及回退快照均位于
+G:/codrax_test/validation/report-dead-code-removal-20261111。发布时同步更新渲染器、
+适配器、打包文件和部署归档代码，沿既有升级流程归档旧资源，无 ABI 变化；本次未提交
+推送或部署。回退仅恢复本节删除文件及对应引用增量，或使用原配对运行包，不重置其他
+工作树修改、不改写已经生成的报告。
+
+## 2026-11-11 无调用帧辅助源码退役
+
+删除无生产调用的 timeline_axis.py、timeline_windows.py、aosp_frame_identity.py，
+共 201 行源码；删除三个专属旧测试文件，其中 android_joint_frame 的其余内容仅为
+无消费者夹具。帧编号匹配与应用线程筛选的有效断言接入既有原生整单元调用链，
+不恢复 Python 帧身份规则。旧 Python 对双点开头 comm 的严格拒绝没有生产消费者，
+不将其转成新内核要求；当前 C++ 行为保持不变。
+
+三个源码路径加入 deploy/workbench-linux/retired-source.json，覆盖升级时沿既有机制
+归档旧文件。chat_router 显式兼容 oracle、hypothesis_validation、原生绑定及 P5/P6
+能力保留；未改 C++、跨语言接口、分析身份或冻结输出。
+
+定向回归 424 passed、2 skipped（未安装可选 temporalio），覆盖模块及延迟引用、
+架构库存、升级退役清单，以及 G 盘现有原生库的帧边界、编号匹配和线程筛选。
+产物位于 G:/codrax_test/validation/unused-source-retirement-20261111。
+这是现有原生库上的合成回归，没有重新构建原生库、重跑真实 Trace 或进行 Linux／
+现场验收；本次未部署、重启服务或提交推送。部署随正常源码升级归档清单内旧文件；
+回退仅恢复本节六个删除文件及对应测试／清单增量，不重置其他未提交改动。
+
 ## 2026-11-11：登记摘要贯通任务与导入
 
 从已准备 manifest/旧 inode map 元数据装配可选 registered_digests（规范绝对路径到

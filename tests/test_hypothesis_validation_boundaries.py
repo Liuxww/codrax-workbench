@@ -7,7 +7,6 @@ from perfsage.vnext.hypothesis_validation import validate
 from perfsage.vnext.cross_frame import hypothesis_signature
 from perfsage.vnext import engine
 from perfsage.vnext.codrax_runner import _evidence_complete
-from perfsage.vnext.legacy_report_adapter import _pattern_detail
 
 
 LOAD = dict(mechanism='function_load', status='supported', function='draw', observed_ns=4)
@@ -106,12 +105,3 @@ def test_unknown_baseline_does_not_claim_baseline_validation_complete():
     result=validate_rows([finding('a',[LOAD]),finding('b',side='baseline')])
     assert result['hypotheses'][0]['validation_complete']
     assert not result['hypotheses'][0]['baseline_validation_complete']
-
-
-
-
-
-
-def test_report_detail_keeps_unknown_transition_statistics():
-    problem=dict(title='draw',unknown_transition_frames=2,unknown_improvement_frames=1)
-    assert '配对证据不足2帧' in _pattern_detail({},problem,True)

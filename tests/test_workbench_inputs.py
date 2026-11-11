@@ -197,8 +197,8 @@ def test_shared_directory_size_and_file_size_do_not_consume_upload_quota(environ
                   dict(max_upload_bytes=8,max_project_bytes=16,max_files=10))
     manifest=prepare_dataset(store,dataset)
     assert len(manifest['entries'])==3 and not manifest['errors']
-    from perfsage.workbench.inputs import _project_asset_sizes
-    with store.db() as db:assert _project_asset_sizes(db,'project')=={}
+    from perfsage.workbench.local_input_inventory import project_asset_sizes
+    with store.db() as db:assert project_asset_sizes(db,'project')=={}
     assert all((root/('%d.sys'%index)).read_bytes()==TRACE for index in range(3))
     sink=UploadSink(store,'project','user','too-large.sys',limits={'max_upload_bytes':8})
     with pytest.raises(WorkbenchError,match='upload_too_large'):sink.write(TRACE)

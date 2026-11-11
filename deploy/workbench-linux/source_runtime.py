@@ -62,9 +62,11 @@ def retire_sources(project, stage):
             'native/unit_work_evidence_budget.h',
         )
         retired_report_asset = relative in (
+            'static/frame_timeline.js', 'static/scope_comparison.css',
             'static/operation_evidence.js', 'static/root_cause_evidence.js',
             'templates/pages/application.html', 'templates/pages/operation.html',
             'templates/pages/root_cause.html', 'templates/partials/root_saved_evidence.html',
+            'templates/pages/test_case.html',
         )
         exact_retired_file = retired_build_file or retired_native_file or retired_report_asset
         allowed = relative.startswith(('src/perfsage/', 'scripts/', 'docs/', 'contracts/', 'examples/')) or relative == 'run.py'

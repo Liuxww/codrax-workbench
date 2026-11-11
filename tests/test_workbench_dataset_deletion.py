@@ -75,10 +75,10 @@ def test_cleanup_failure_retry(service,monkeypatch):
     monkeypatch.setattr(Path,'unlink',fail)
     response=client.delete(API+'/datasets/'+dataset,headers=headers)
     assert response.status_code==409
-    from perfsage.workbench.inputs import _project_asset_sizes
+    from perfsage.workbench.local_input_inventory import project_asset_sizes
     with store.db() as db:
         assert db.execute('SELECT status FROM datasets WHERE id=?',(dataset,)).fetchone()[0]=='deletion_failed'
-        assert str(asset) in _project_asset_sizes(db,job['project_id'])
+        assert str(asset) in project_asset_sizes(db,job['project_id'])
     monkeypatch.setattr(Path,'unlink',unlink)
     assert client.delete(API+'/datasets/'+dataset,headers=headers).status_code==200
 

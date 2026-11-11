@@ -121,13 +121,6 @@ def test_full_operation_counts_survive_batches_and_only_vsync_ids_are_rendered(t
         assert '时长口径' not in text and '证据状态' not in text
     assert report['display_answer']['issues'][0]['title']=='函数执行'
     assert '锁等待' not in report['display_answer']['summary']
-    from perfsage.vnext import version_summary
-    result=dict(overview=dict(operation_comparison=dict(rows=[dict(app_name='App',test_scene_name='Case',
-        atom_scene_operation='滑动列表',target_count=12,baseline_count=1,frame_count_delta=11,
-        agent_analysis=dict(status='succeeded',issues=report['display_answer']['issues']))])))
-    composed=version_summary._operation_summary(result,lambda:False)['overview']['agent_version_summary']['html']
-    assert '<td>影响 1 帧（影响 2 ms）</td><td>+11 帧</td>' in composed
-    assert '基线同类：' not in composed
 
 
 def test_unknown_model_root_binding_is_rejected():

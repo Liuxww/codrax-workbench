@@ -4,6 +4,20 @@ from copy import deepcopy
 from perfsage.vnext.publication_metadata import native_limitations,source_collection_advice
 
 
+def test_limitations_preserve_order_and_distinguish_converter_diagnostics():
+    rows=[dict(thread_selection={'truncated':True},
+               result={'wakeup_source_graph':{'status':'budget_exhausted'}})]
+    saved=dict(sources=[],findings=rows,present_fence_quality=[{'status':'partial'}],
+               fragment_inventory={'status':'budget_exhausted'},
+               io_conversion={'enabled':True,'requested':0,'status':'failed'})
+    config={'present_fence':{'adapter':{'event_names':['present']}},
+            'jank_detection':{'mode':'external'}}
+    result=native_limitations(saved,config)
+    assert result[-5:]==['io_file_identity_conversion_failed','present_fence_trace_adapter_partial',
+        'unlabelled_fragment_materialization_budget_exhausted','metric_thread_investigation_budget_truncated',
+        'wakeup_graph_budget_exhausted_frontier_saved']
+
+
 def test_missing_and_partial_source_coverage_remain_explicit():
     result=dict(sources=[dict(source_id='missing'),dict(source_id='partial',
         fact_family_coverage=dict(families=dict(scheduler=dict(complete=False,status='partial'))))],

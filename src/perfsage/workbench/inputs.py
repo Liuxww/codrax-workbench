@@ -81,12 +81,6 @@ def _disk_error(exc):
     return WorkbenchError('capacity_exceeded', 507) if exc.errno in (errno.ENOSPC, errno.EDQUOT) else WorkbenchError('input_io_failed')
 
 
-def _project_asset_sizes(db,project_id):
-    """Legacy inventory view; quota admission uses input_capacity instead."""
-    from .local_input_inventory import project_asset_sizes
-    return project_asset_sizes(db,project_id)
-
-
 def validate_portal_upload_type(name,kind):
     """Reject mismatched portal selections before receiving upload bytes."""
     suffix=Path(name).suffix.lower()
