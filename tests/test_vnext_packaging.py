@@ -3,12 +3,32 @@ import json
 import os
 import subprocess
 import sys
+import pytest
 
 from perfsage.vnext.build_native import _source_directory
 from perfsage.vnext import build_native
 
 
 ROOT=Path(__file__).resolve().parents[1]
+
+
+def test_production_builder_compiles_every_shipped_native_translation_unit(tmp_path,monkeypatch):
+    from perfsage.vnext import native_build_cache
+    captured=[]
+    class InventoryCaptured(Exception):pass
+    class CaptureBuild:
+        def __init__(self,*args,**kwargs):pass
+        def objects(self,sources,flags):
+            captured.extend(sources)
+            raise InventoryCaptured
+        def close(self):pass
+    monkeypatch.setattr(native_build_cache,'NativeBuild',CaptureBuild)
+    with pytest.raises(InventoryCaptured):
+        build_native.main(['--compiler','clang++','--output',str(tmp_path/'candidate.dll')])
+    expected={path.resolve() for path in (ROOT/'native').glob('*.cpp')}
+    observed=[path.resolve() for path in captured]
+    assert len(observed)==len(set(observed))
+    assert set(observed)==expected
 
 
 def test_packaging_declares_entry_assets_and_native_sources():

@@ -13,7 +13,8 @@ def test_artifacts_and_terminal_status_commit_together(service):
     with store.db() as db:
         assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='completed'
         assert db.execute("SELECT status FROM attempts WHERE job_id='job'").fetchone()[0]=='completed'
-        assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==2
+        from perfsage.workbench.report_index import NAME
+        assert {row[0] for row in db.execute("SELECT name FROM artifacts WHERE job_id='job'")}=={'report.html','analysis.json',NAME}
 
 
 def test_completion_failure_rolls_back_registered_artifacts(service,monkeypatch):

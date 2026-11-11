@@ -43,6 +43,12 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         for path in vendor:
             assert archive.read(path.relative_to(root).as_posix())==path.read_bytes()
         receipt=json.loads(archive.read('release.json'))
+        native={path.relative_to(root).as_posix() for path in (root/'native').rglob('*')
+                if path.is_file() and (path.suffix in ('.cpp','.h') or
+                                      'boost' in path.relative_to(root/'native').parts)}
+        assert {name for name in names if name.startswith('native/')}==native
+        retired=json.loads(archive.read('deploy/workbench-linux/retired-source.json'))['paths']
+        assert not set(retired)&names
         import hashlib
         assert all(hashlib.sha256(archive.read(name)).hexdigest()==digest
                    for name,digest in receipt['files_sha256'].items())
@@ -50,4 +56,18 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
     # A real bundle must be snapshot-compatible, without rebuilding an ad hoc
     # test tree that accidentally supplies the missing deployment resources.
     import release_runtime
-    release_runtime.snapshot(extracted,tmp_path/'candidate')
+    # Overlay extraction cannot remove retired files from an older installation.
+    # Exercise the shipped cleanup on a snapshot containing those exact leftovers.
+    obsolete=[name for name in retired if name.startswith('native/') and name.endswith(('.cpp','.h'))]
+    for name in obsolete:
+        path=extracted/name;path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(b'old locally modified native source')
+    candidate=release_runtime.snapshot(extracted,tmp_path/'candidate')
+    stage=tmp_path/'stage'
+    from source_runtime import retire_sources
+    assert {row['path'] for row in retire_sources(candidate,stage)}==set(obsolete)
+    assert {path.relative_to(candidate).as_posix() for path in (candidate/'native').rglob('*')
+            if path.is_file()}==native
+    for name in obsolete:
+        assert (extracted/name).read_bytes()==b'old locally modified native source'
+        assert (stage/'retired-source'/name).read_bytes()==b'old locally modified native source'
