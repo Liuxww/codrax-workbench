@@ -115,6 +115,7 @@ def _case_projections(source,references,workers,cancelled,validate):
         check_cancelled(stopped)
         if not hasattr(state,'source'):
             state.source=CompletedReportSource(references,stopped,max_connections=1)
+            state.source.io_paths=source.io_paths
             with guard:owned.append(state.source)
         return _project_case(state.source,index)
     pool=ThreadPoolExecutor(max_workers=width,thread_name_prefix='frame-publication')
@@ -157,6 +158,14 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
     source=CompletedReportSource(references,cancelled)
     records=CardRecords(source)
     try:
+        if any(row.get('io_map_deferred') or row.get('io_map_prepared') for row in manifest.get('sources',[])):
+            from .inode_paths import InodePaths
+            paths=InodePaths(manifest['sources'],cancelled)
+            for index in range(len(references)):
+                for row in source.iter_records(index,summary=True):
+                    paths.collect_row(row)
+            paths.load()
+            source.io_paths=paths
         with PhaseProgress('frame_card_publication',heartbeat_seconds=None,run_id=manifest['run_id'],units=len(references),workers=workers):
             expected={row['source_id']:row for row in manifest.get('sources',[])}
             owned=set();claimed=set();units=set();sources=[];summaries=[];by_id={};counts=Counter();states=[]
@@ -253,6 +262,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
                 baseline_frame_cards_available=True,
+                **({'inode_path_extraction':dict(source.io_paths.summary,failures=[dict(path=path,reason=reason)
+                    for path,reason in source.io_paths.errors.items()])} if source.io_paths is not None else {}),
                 findings=records,unit_count=len(references),analysis_mode='comparison' if has_baseline else 'single_dataset')
     except BaseException:
         records.close();raise

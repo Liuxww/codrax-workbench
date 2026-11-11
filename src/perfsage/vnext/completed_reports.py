@@ -17,6 +17,7 @@ class CompletedReportSource:
         if type(max_connections) is not int or max_connections<1:
             raise ValueError('completed reader connection limit must be a positive integer')
         self.references=references;self.cancelled=cancelled
+        self.io_paths=None
         self.max_connections=max_connections
         self.connections=OrderedDict();self.lock=RLock()
 
@@ -46,7 +47,7 @@ class CompletedReportSource:
             row=json.loads(values[3] if summary else raw)
             if row.get('observation_id')!=observation:raise NativeUnitRejected('completed frame-page identity changed')
             position+=1
-            yield row
+            yield self.io_paths.project(row) if self.io_paths is not None else row
         if position!=len(order):raise NativeUnitRejected('completed frame-page population is incomplete')
 
     def read(self,index,fields):

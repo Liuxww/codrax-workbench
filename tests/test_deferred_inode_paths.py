@@ -1,0 +1,151 @@
+"""Deferred input enrichment must scale with requested identities."""
+import json
+
+import pytest
+
+from test_workbench_inputs import environment
+
+
+def test_four_capture_maps_remain_isolated_and_filter_paths(tmp_path):
+    from perfsage.vnext.inode_paths import InodePaths
+    sources=[]
+    for i in range(4):
+        path=tmp_path/('%s.json'%i)
+        path.write_text(json.dumps({'8:1':{'42':'/data/%s'%i,'43':'/mnt/private',
+            '44':'/mntfoo/keep'},'0:0':{'42':'/invalid'}}))
+        sources.append(dict(source_id=str(i),io_map_files=[str(path)],io_map_deferred=True))
+    paths=InodePaths(sources,lambda:False)
+    requests=[dict(source_id=str(i),raw_identity=dict(dev=dev,ino=ino))
+              for i in range(4) for dev,ino in [('8:1','0x2a'),('8:1','43'),('8:1','44'),('0:0','42')]]
+    paths.collect(requests)
+    paths.load()
+    for i in range(4):
+        assert paths.lookup(str(i),'8:1','42')=='/data/%s'%i
+        assert paths.lookup(str(i),'8:1','43') is None
+        assert paths.lookup(str(i),'8:1','44')=='/mntfoo/keep'
+        assert paths.lookup(str(i),'0:0','42') is None
+    assert paths.summary['files_scanned']==4
+    assert paths.summary['matched']==8
+
+
+def test_shared_file_scanned_once_without_read_text_or_full_device_dict(tmp_path,monkeypatch):
+    from pathlib import Path
+    from perfsage.vnext.inode_paths import InodePaths
+    path=tmp_path/'map.json'
+    path.write_text(json.dumps({'8:1':{str(i):'/data/%s'%i for i in range(20000)}}))
+    monkeypatch.setattr(Path,'read_text',lambda *a,**k:pytest.fail('whole file read'))
+    paths=InodePaths([dict(source_id=str(i),io_map_files=[str(path)]) for i in range(4)],lambda:False)
+    paths.collect([dict(source_id=str(i),raw_identity=dict(dev='8:1',ino=42)) for i in range(4)])
+    paths.load()
+    assert paths.summary['files_scanned']==1
+    assert paths.summary['matched']==1
+    assert paths.lookup('3','8:1','42')=='/data/42'
+
+
+def test_preparation_registers_inode_without_converter(environment,monkeypatch):
+    from test_prepared_metadata import install_tools,shared
+    from perfsage.workbench.inputs import prepare_dataset
+    from perfsage.vnext import io_converter
+    store,root=environment
+    tools=install_tools(store,root.parent/'tools')
+    dataset=shared(store,root)
+    monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('inode converter invoked'))
+    manifest=prepare_dataset(store,dataset)
+    trace=next(row for row in manifest['entries'] if row['kind']=='trace')
+    assert trace['prepared_context']['io_map_deferred']
+    assert not trace['prepared_context'].get('io_map_prepared')
+    assert not (tools/'io_file_map.calls').exists()
+
+
+@pytest.mark.parametrize('envelope',[False,True])
+def test_nested_entries_large_integer_and_conflict(tmp_path,envelope):
+    from perfsage.vnext.inode_paths import InodePaths
+    path=tmp_path/'map.json'
+    payload={'8:1':{'18446744073709551615':dict(path='/data/large',extra=[1,2]),'42':'/data/ok'}}
+    if envelope:payload=dict(schema='perfsage-io-map-result/1',files=payload)
+    path.write_text(json.dumps(payload))
+    paths=InodePaths([dict(source_id='s',io_map_files=[str(path)])],lambda:False)
+    paths.collect([dict(source_id='s',raw_identity=dict(dev='8:1',ino='18446744073709551615'))])
+    paths.load()
+    assert paths.lookup('s','8:1','18446744073709551615')=='/data/large'
+    assert paths.summary['matched']==1
+
+
+def test_corrupt_input_discards_partial_matches_and_cancel_propagates(tmp_path):
+    from perfsage.vnext.inode_paths import InodePaths
+    from perfsage.native_unit import NativeUnitCancelled
+    path=tmp_path/'map.json';path.write_text('{"8:1":{"42":"/data/ok"},')
+    cancelled=[False]
+    paths=InodePaths([dict(source_id='s',io_map_files=[str(path)])],lambda:cancelled[0])
+    paths.collect([dict(source_id='s',raw_identity=dict(dev='8:1',ino=42))])
+    paths.load()
+    assert paths.errors and paths.lookup('s','8:1',42) is None
+    cancelled[0]=True
+    with pytest.raises(NativeUnitCancelled):paths.load()
+
+
+def test_baseline_uses_its_source_and_missing_inventory_does_not_scan(tmp_path):
+    from perfsage.vnext.inode_paths import InodePaths
+    sources=[]
+    for side in ('target','baseline'):
+        path=tmp_path/(side+'.json')
+        path.write_text(json.dumps({'8:1':{'42':'/data/'+side}}),encoding='utf-8-sig')
+        sources.append(dict(source_id=side,io_map_files=[str(path)]))
+    paths=InodePaths(sources,lambda:False)
+    raw=dict(io_detail=dict(file='dev 8:1 ino 42',dev='8:1',ino_text='42',count=2))
+    row=dict(source_id='target',frame_card=dict(target=dict(analysis_results=[raw]),
+        baseline=dict(source_id='baseline',analysis_results=[raw])))
+    before=json.dumps(row)
+    paths.collect_row(row);paths.load()
+    projected=paths.project(row)
+    assert json.dumps(row)==before
+    for side in ('target','baseline'):
+        detail=projected['frame_card'][side]['analysis_results'][0]['io_detail']
+        assert detail['file']=='/data/'+side and detail['count']==2
+    empty=InodePaths([dict(source_id='unused',io_map_files=['missing'])],lambda:False)
+    empty.load()
+    assert empty.summary['files_scanned']==0 and not empty.errors
+
+
+def test_native_batch_checkpoint_resume_and_final_publication(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    import hashlib
+    from perfsage import native_unit
+    from perfsage.vnext import native_execution,io_converter
+    from perfsage.vnext.configuration import load_configuration
+    from perfsage.vnext.frame_card_report import compose
+    from test_native_io_identity_scope import TRACE
+    trace=tmp_path/'actual.ftrace'
+    text=TRACE.replace('Choreographer#doFrame 42','IOFrame')
+    trace.write_text('\n'.join(sorted(text.splitlines(),key=lambda r:r.split(' .... ')[1].split(': ')[0]))+'\n')
+    mapping=tmp_path/'inode.json';mapping.write_text('{"511:0":{"42":"/data/native-hit"}}')
+    config=load_configuration()
+    config.update(jank_detection=dict(mode='external'),trace_streamer=dict(enabled=False),
+                  llm=dict(enabled=False),codrax=dict(enabled=False),io_conversion=dict(enabled=True))
+    source=dict(source_id='s',path=str(trace),format='text_ftrace',
+        sha256=hashlib.sha256(trace.read_bytes()).hexdigest(),side='target',status='observed',
+        io_map_files=[str(mapping)],io_map_deferred=True,data_directory=str(tmp_path))
+    metric=dict(source_id='s',metric_id='io-scope',record_id='io-record',side='target',metric_kind='jank',
+        metric_definition_id='external',definition_revision='1',count=1,scope={},
+        locations=[dict(trace_id='actual.ftrace',unit='ns',start=1001000000,end=1121000000,thread_id=10)])
+    manifest=dict(run_id='test',config=config,sources=[source],metrics=[metric],local_scopes=[])
+    request=native_execution._request(manifest,'unit','fp',native_unit.implementation_identity(),output_profile='report')
+    request.update(final_frame_results=True,frame_cards_only=True)
+    job=dict(batch=dict(sources=[source]),request=request)
+    monkeypatch.setattr(io_converter,'DirectoryMaps',lambda *a,**k:pytest.fail('eager full map load'))
+    refs=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=False)
+    # Recovery must reuse persisted identities without another native execution.
+    monkeypatch.setattr(native_unit,'execute',lambda *a,**k:pytest.fail('native rerun'))
+    restored=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=True)
+    assert refs==restored
+    result=compose(manifest,refs,'fp',request['implementation'],cancelled=lambda:False)
+    try:
+        rows=list(result['findings'])
+        assert any(row.get('io_path_requests') for row in rows)
+        assert '/data/native-hit' in json.dumps(rows,ensure_ascii=False)
+        from perfsage.vnext.result_store import write_result,ResultReader
+        write_result(tmp_path/'analysis.json',result)
+        mapping.unlink()
+        reader=ResultReader(tmp_path/'analysis.json')
+        assert '/data/native-hit' in json.dumps(list(reader.iter_findings()),ensure_ascii=False)
+    finally:result['findings'].close()

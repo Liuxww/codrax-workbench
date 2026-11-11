@@ -33,10 +33,10 @@ def test_preparation_deduplicates_sources_and_attaches_every_directory(environme
     manifest=prepared_metadata.prepare(store,dict(id='dataset',project_id='project'),{},
         dict(entries=entries),lambda:False,workers=workers)
     maps=manifest['prepared_metadata']['maps']
-    assert len(calls)==2
-    assert len(maps)==181 and len({row['path'] for row in maps})==2
-    assert len({row['path'] for row in maps if row['data_directory']!=str(root/'different')})==1
-    assert all(row['prepared_context'].get('io_map_prepared') for row in entries[:-1])
+    assert not calls
+    assert len(maps)==361 and len({row['path'] for row in maps})==2
+    assert all(row['deferred'] for row in maps)
+    assert all(row['prepared_context'].get('io_map_deferred') for row in entries)
     assert not entries[-1]['prepared_context'].get('io_map_file')
 
 

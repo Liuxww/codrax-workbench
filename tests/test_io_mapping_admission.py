@@ -172,7 +172,7 @@ def test_mapping_capability_rejects_old_runtime(monkeypatch):
 
 
 @pytest.mark.parametrize('mode',['directory_map','batch_requests',None])
-def test_production_batch_maps_later_unit_while_zero_is_still_computing(tmp_path,monkeypatch,mode):
+def test_production_batch_defers_paths_without_blocking_later_unit(tmp_path,monkeypatch,mode):
     from contextlib import nullcontext
     from threading import Event
     from perfsage import native_unit
@@ -203,6 +203,7 @@ def test_production_batch_maps_later_unit_while_zero_is_still_computing(tmp_path
     monkeypatch.setattr(execution,'prepare_sources',lambda *args,**kwargs:([],[]))
     monkeypatch.setattr(execution,'release_sources',lambda *args:None)
     monkeypatch.setattr(execution,'_source_snapshot_error',lambda source:None)
+    monkeypatch.setattr(io_converter,'DirectoryMaps',lambda *a,**k:pytest.fail('eager inode load'))
     save=execution._save_outcome
     def save_outcome(*args,**kwargs):
         try:return save(*args,**kwargs)
@@ -214,7 +215,7 @@ def test_production_batch_maps_later_unit_while_zero_is_still_computing(tmp_path
     def completed(job,outcome):
         callbacks.append(job['request']['unit_identity'])
         if job['request']['unit_identity']=='unit-1':
-            assert outcome['analysis']['findings'][0]['kernel_wait_context']['io_requests'][0]['conversion']['mapped']['path']=='/data/cache.db'
+            assert 'conversion' not in outcome['analysis']['findings'][0]['kernel_wait_context']['io_requests'][0]
             later.set()
     config=dict(budgets=dict(max_trace_bytes=1024),io_conversion=base['receipt']['configuration']['io_conversion'])
     refs=execution._execute_jobs(tmp_path/'run',jobs,config,2,nullcontext,lambda:False,

@@ -37,11 +37,11 @@ def test_shared_prepares_once_and_analysis_reuses_both_adapters(environment,monk
     store,root=environment;tools=install_tools(store,root.parent/'tools')
     dataset=shared(store,root);phases=[]
     manifest=prepare_dataset(store,dataset,progress=lambda stage,**kw:phases.append(stage))
-    assert phases.index('operation_sequence')<phases.index('inode_mapping')<phases.index('auxiliary_ready')
+    assert phases.index('operation_sequence')<phases.index('inode_registration')<phases.index('auxiliary_ready')
     metadata=manifest['prepared_metadata'];assert len(metadata['scopes'])==1
     assert prepare_dataset(store,dataset)==manifest
     assert (tools/'scope_catalog.calls').read_text()=='1'
-    assert (tools/'io_file_map.calls').read_text()=='1'
+    assert not (tools/'io_file_map.calls').exists()
     from perfsage.workbench.prepared_metadata import for_analysis
     prepared=for_analysis(store,dict(dataset_ids=[dataset],dataset_roles={dataset:'baseline'}))
     assert prepared['scopes'][0]['side']=='baseline'
@@ -69,9 +69,12 @@ def test_shared_prepares_once_and_analysis_reuses_both_adapters(environment,monk
     monkeypatch.setattr(io_converter,'_execute',lambda *a,**kw:pytest.fail('repeated inode invocation'))
     observations=[dict(source_id='s',observation_id='o',result={'kernel_wait_context':
         {'io_requests':[{'dev':'8:1','ino':42}]}})]
-    records,status=io_converter._directory_map_records(root.parent/'analysis',
-        io_converter._request(observations,[source]),local_tools.io_converter_config(tools))
-    assert next(iter(records.values()))['status']=='mapped'
+    from perfsage.vnext.inode_paths import InodePaths
+    paths=InodePaths([source],lambda:False)
+    paths.collect(io_converter._request(observations,[source])['records'])
+    paths.load()
+    assert paths.lookup('s','8:1',42)=='/data/music'
+
 
 
 def test_missing_operation_adapter_degrades_to_case_without_inventing_operations(environment):
@@ -145,17 +148,13 @@ def test_catalog_presence_deduplicates_sources_and_keeps_unknown_identity_explic
     assert _annotate_operation_coverage(result,sources)==result
 
 
-def test_corrupt_derived_map_is_detected_and_reprepared(environment):
+def test_changed_original_inode_is_detected_without_rebuilding_a_map(environment):
     store,root=environment;tools=install_tools(store,root.parent/'tools');dataset=shared(store,root)
     manifest=prepare_dataset(store,dataset)
     Path(manifest['prepared_metadata']['maps'][0]['path']).write_text('{}')
-    from perfsage.workbench.prepared_metadata import for_analysis
-    with pytest.raises(WorkbenchError) as error:
-        for_analysis(store,dict(dataset_ids=[dataset]))
-    assert error.value.code=='prepared_metadata_changed'
-    prepare_dataset(store,dataset)
-    assert (tools/'io_file_map.calls').read_text()=='2'
-    assert for_analysis(store,dict(dataset_ids=[dataset]))['scopes']
+    with pytest.raises(WorkbenchError) as error:prepare_dataset(store,dataset)
+    assert error.value.code=='input_changed'
+    assert not (tools/'io_file_map.calls').exists()
 
 
 def test_version_source_identity_is_scoped_to_the_selection_group(environment):

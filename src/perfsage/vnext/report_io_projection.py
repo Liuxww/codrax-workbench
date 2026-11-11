@@ -7,24 +7,25 @@ from .io_converter import _inode_key
 _RAW_FILE=re.compile(r'dev (\S+) ino (\S+)')
 
 
-def project_io_files(value, finding):
+def project_io_files(value, finding, *, names=None):
     """Copy only changed display branches, using this source's saved replies."""
-    names={};conflicts=set()
-    contexts=[finding.get('kernel_wait_context') or {},
-              (finding.get('result') or {}).get('kernel_wait_context') or {}]
-    for context in contexts:
-        for row in context.get('io_requests') or []:
-            conversion=row.get('conversion') or {}
-            if conversion.get('status')!='mapped':continue
-            mapped=conversion.get('mapped') or {}
-            name=next((mapped[key] for key in ('path','display_name','file_identity','normalized_key')
-                       if isinstance(mapped.get(key),str) and mapped[key].strip()),None)
-            inode=row.get('ino_text') or row.get('ino')
-            if name is None or row.get('dev') is None or inode is None:continue
-            key=(str(row['dev']),_inode_key(inode))
-            if key in names and names[key]!=name:conflicts.add(key)
-            names[key]=name
-    for key in conflicts:names.pop(key,None)
+    if names is None:
+        names={};conflicts=set()
+        contexts=[finding.get('kernel_wait_context') or {},
+                  (finding.get('result') or {}).get('kernel_wait_context') or {}]
+        for context in contexts:
+            for row in context.get('io_requests') or []:
+                conversion=row.get('conversion') or {}
+                if conversion.get('status')!='mapped':continue
+                mapped=conversion.get('mapped') or {}
+                name=next((mapped[key] for key in ('path','display_name','file_identity','normalized_key')
+                           if isinstance(mapped.get(key),str) and mapped[key].strip()),None)
+                inode=row.get('ino_text') or row.get('ino')
+                if name is None or row.get('dev') is None or inode is None:continue
+                key=(str(row['dev']),_inode_key(inode))
+                if key in names and names[key]!=name:conflicts.add(key)
+                names[key]=name
+        for key in conflicts:names.pop(key,None)
     if not names:return value
 
     def project(item,io_object=False):

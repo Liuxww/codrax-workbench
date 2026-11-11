@@ -69,11 +69,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     from .io_converter import prepared_directory_config
     io_config=prepared_directory_config(config.get('io_conversion',{}),
         (source for job in trace_jobs for source in job['request']['manifest']['sources']))
-    directory_io=bool(trace_jobs and io_config.get('enabled') and io_config.get('mode')=='directory_map')
+    deferred_io=any(source.get('io_map_deferred') or source.get('io_map_prepared') for job in trace_jobs for source in job['request']['manifest']['sources'])
+    directory_io=not deferred_io and bool(trace_jobs and io_config.get('enabled') and io_config.get('mode')=='directory_map')
     maps=None
-    tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=config.get('io_conversion',{}),cancelled=stopped,guard=guard) if
+    tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=({} if deferred_io else config.get('io_conversion',{})),cancelled=stopped,guard=guard) if
            trace_jobs and (config.get('codrax',{}).get('enabled') or
-                          (io_config.get('enabled') and not directory_io)) else None)
+                          (io_config.get('enabled') and not directory_io and not deferred_io)) else None)
     postprocess=bool(tools is not None or directory_io)
     order={id(job):index for index,job in enumerate(jobs)}
     from .execution_timing import ExecutionTiming
@@ -156,7 +157,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
             raise
         complete_compute()
-        io_plan=None;io_replies=None
+        io_plan=None;io_replies=None;pending_io=[]
+        if deferred_io and request['kind']=='trace' and not request.get('planning_mode'):
+            from .native_tools import _native
+            pending_io=_native('io_plan',outcome,stopped)['io']['records']
         if maps is not None and request['kind']=='trace' and not request.get('planning_mode'):
             from .native_io_mapping import resolve
             with timing.phase('io_mapping',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
@@ -203,6 +207,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 (marker_profiles or record_marker_profiles)(outcome['analysis'])
                 with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                     outcome=prepare(outcome,request['manifest'])
+            if pending_io:
+                by_observation={}
+                for item in pending_io:
+                    if str(item['raw_identity']['dev'])=='0:0':continue
+                    slim=dict(source_id=item['source_id'],raw_identity=item['raw_identity'])
+                    for occurrence in item.get('occurrences',[]):
+                        by_observation.setdefault(occurrence['observation_id'],{})[item['conversion_id']]=slim
+                for row in outcome['analysis']['findings']:
+                    row['io_path_requests']=list(by_observation.get(row['observation_id'],{}).values())
+                pending_io=None
             with timing.phase('completed_frames_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 reference=frame_store.save(run,request,outcome,guard,stopped)
         elif streamed_reference is None:

@@ -40,7 +40,8 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
         baseline=client.post(base+'/version-import',headers=headers,json=dict(groups=[group(client,headers,base,'baseline')],request_key='baseline')).json()
         assert run_prepare(app,baseline['job_id'])['status']=='completed'
         datasets.append(baseline['id'])
-    calls={tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}
+    calls={tool:(int(tool.with_suffix('.calls').read_text()) if tool.with_suffix('.calls').exists() else 0) for tool in tools}
+    assert calls[tools[1]]==0
     assert not any(path.endswith('.ftrace') for path in state['calls'])
     profile=load_configuration();profile.update(workers=2,backend='python')
     # This legacy transport fixture is ftrace. SYS-only window preparation is
@@ -75,7 +76,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
         original_release(self,sources)
         released.extend(Path(row['path']) for row in sources if row.get('acquired_ref'))
         assert not any(path.exists() for path in paths)
-        assert all(row.get('io_map_prepared') for row in sources if row.get('acquired_ref'))
+        assert all(row.get('io_map_deferred') for row in sources if row.get('acquired_ref'))
         release.set()
     monkeypatch.setattr(VersionSourceLifecycle,'_acquire',acquire)
     monkeypatch.setattr(VersionSourceLifecycle,'release',cleanup)
@@ -101,6 +102,6 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     assert all(source['status']=='observed' for source in analysis['sources'])
     assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if paired else {'target'})
     assert 'operation_frame_observations' not in analysis
-    assert {tool:int(tool.with_suffix('.calls').read_text()) for tool in tools}==calls
+    assert {tool:(int(tool.with_suffix('.calls').read_text()) if tool.with_suffix('.calls').exists() else 0) for tool in tools}==calls
     assert len(analysis['findings'])>=2
     assert len([path for path in state['calls'] if path.endswith('.ftrace')])==count

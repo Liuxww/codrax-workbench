@@ -181,7 +181,7 @@ def test_version_preparation_downloads_only_auxiliary_and_reuses_generated_facts
     with app.state.store.db() as db:
         result=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
     assert result['prepared_metadata']['identity']==identity
-    assert all(row['prepared_context']['io_map_prepared'] for row in result['entries'] if row['kind']=='trace')
+    assert all(row['prepared_context']['io_map_deferred'] for row in result['entries'] if row['kind']=='trace')
 
 
 @pytest.mark.parametrize('failure',('operations.zip','io-map.json',['operations.zip','io-map.json']))
@@ -312,7 +312,7 @@ def test_target_baseline_auxiliary_contexts_are_separate(tmp_path,local_tool,dow
     baseline_roots={contexts[path]['data_directory'] for path in captured.get('baseline',[]) or []}
     assert len(contexts)==4 and len(baseline_roots)==1
     assert len({row['data_directory'] for row in contexts.values()})==2
-    assert len({row['io_map_file'] for row in contexts.values()})==2
+    assert len({tuple(row['io_map_files']) for row in contexts.values()})==2
     assert len(state['calls'])==8
 
 

@@ -25,7 +25,7 @@ def prepared_directory_config(value,sources,*,enable=False):
     retain their explicit disabled IO setting unless enable=True is supplied.
     """
     if not (enable or (value or {}).get('enabled')) or not any(
-            source.get('io_map_prepared') or
+            source.get('io_map_deferred') or source.get('io_map_prepared') or
             (source.get('prepared_source_id') and source.get('io_map_files')==[]
              and not source.get('io_map_file')) for source in sources):
         return value

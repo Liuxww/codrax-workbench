@@ -152,8 +152,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     if not request.get('version_groups') and not any(row.get('root_id') for row in entries):
         with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='not_applicable_local_upload'):pass
         return manifest
-    from ..vnext.local_tools import collect,io_converter_config,directory_scopes
-    from ..vnext.io_converter import _execute,_validate_directory_map,MAP_REQUEST_SCHEMA
+    from ..vnext.local_tools import collect,directory_scopes
     with store.db() as db:
         provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
     settings=json.loads(provider[0]) if provider else {}
@@ -184,7 +183,6 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
                 context=grouped.get(key)
                 if context:sources.append(dict(source_id=item['id'],selection_id=group['selection_id'],side=group['side'],
                     path=item.get('file_path') or item['name'],**context))
-    io_config=io_converter_config(tool_dir)
     identities=source_identities(request)
     from .version_units import capture_name
     capture_names={(group['selection_id'],item['id']):capture_name(item) for group in request.get('version_groups',[])
@@ -200,16 +198,16 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     scripts=Path(tool_dir) if tool_dir else Path(__file__).resolve().parents[3]/'local_tools'
     from ..vnext.importer import digest as file_digest
     tools={name:file_digest(scripts/name) if (scripts/name).is_file() else None
-           for name in ('scope_catalog.py','io_file_map.py')}
+           for name in ('scope_catalog.py',)}
     identity=request_digest(dict(auxiliary=[(row['asset_id'],row['sha256']) for row in entries
         if row['kind'] in ('operations','io_map')],
         contexts=sorted({(source['side'],source['data_directory'],source.get('test_case_name') or '',
-                         source.get('test_case_execution_id') or '') for source in sources}),tools=tools))
+                         source.get('test_case_execution_id') or '') for source in sources}),tools=tools,inode_mode='deferred-paths/1'))
     old=manifest.get('prepared_metadata')
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
-        if all(Path(path).is_file() and file_digest(path)==digest
-               for path,digest in {(row['path'],row.get('sha256')) for row in old.get('maps',[])}):
+        if all(Path(row['path']).is_file() and (row.get('deferred') or file_digest(row['path'])==row.get('sha256'))
+               for row in old.get('maps',[])):
                 with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='hit',sources=len(sources)):
                     metadata=_annotate_inode_coverage(_annotate_operation_coverage(old,sources),sources)
                     return attach(manifest,metadata,grouped,aliases,identities,capture_names,selections)
@@ -227,47 +225,11 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     with PreparationStage('scope_catalog',dataset_id=dataset['id'],operations=len(local['scopes'])) as diagnostic:
         local['scopes']=directory_scopes(local['scopes'],sources)
         diagnostic.update(operations=len(local['scopes']))
-    maps=[]
-    if progress:progress('inode_mapping',directories=0)
-    unique={}
-    for source in sources:
-        key=tuple(sorted(source.get('io_map_files') or [])) or (source['data_directory'],)
-        unique.setdefault(key,{})[source['data_directory']]=source
-    def convert(item):
-        position,(_,directories)=item
-        directory,source=next(iter(directories.items()))
-        if cancelled():raise WorkbenchError('cancelled',409)
-        files=source.get('io_map_files',[])
-        if not files:return None
-        if io_config is None:raise WorkbenchError('inode_preparation_failed',message='inode 映射工具未安装，请检查内部工具。')
-        query=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
-                   semantic_version=io_config['semantic_version'],io_map_files=files)
-        if source.get('io_map_file'):query['io_map_file']=source['io_map_file']
-        try:
-            result=_execute(root/str(position),query,io_config,validator=_validate_directory_map,
-                            cancel_check=cancelled)
-        except Exception as exc:
-            _check_metadata_cancel(cancelled)
-            if isinstance(exc, TimeoutError):
-                LOG.warning('stage=inode_mapping dataset_id=%s %s',dataset['id'],exc)
-            raise WorkbenchError('inode_preparation_failed',message='inode 映射生成失败，请检查内部工具后重新准备数据。') from exc
-        path=root/('inode-%d.json'%position);write_json(path,result['records'])
-        digest=file_digest(path)
-        return [dict(data_directory=directory,path=str(path),sha256=digest) for directory in sorted(directories)]
-    from concurrent.futures import ThreadPoolExecutor
-    from ..query_runtime import bounded_results
-    jobs=list(enumerate(sorted(unique.items())))
-    capacity=max(1,int(workers or 1))
-    with PreparationStage('inode_mapping',dataset_id=dataset['id'],workers=capacity,directories=len(jobs)) as diagnostic:
-        if capacity>1 and len(jobs)>1:
-            with ThreadPoolExecutor(max_workers=min(capacity,len(jobs))) as pool:
-                for position,row in enumerate(bounded_results(pool,convert,jobs,capacity,lambda:_check_metadata_cancel(cancelled)),1):
-                    if row is not None:maps.extend(row)
-                    diagnostic.update(finished=position,maps=len(maps))
-        else:
-            for position,row in enumerate(map(convert,jobs),1):
-                if row is not None:maps.extend(row)
-                diagnostic.update(finished=position,maps=len(maps))
+    # Keep original capture-owned inputs. Parsing belongs to final name extraction.
+    maps=list({(source['data_directory'],path):dict(
+        data_directory=source['data_directory'],path=path,deferred=True)
+        for source in sources for path in source.get('io_map_files',[])}.values())
+    if progress:progress('inode_registration',directories=len({row['data_directory'] for row in maps}))
     metadata=dict(schema='perfsage-prepared-metadata/1',identity=identity,
                   directories=list(dict.fromkeys((old or {}).get('directories',[])+[str(root)])),
                   scopes=local['scopes'],status=local['status'],maps=maps,
@@ -285,15 +247,22 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
 
 
 def attach_prepared_map(context,by_directory):
-    """Attach an already normalized map without invoking its adapter again."""
+    """Attach capture-owned input references without parsing their contents."""
     context=dict(context)
-    if context.get('data_directory') in by_directory:
-        context.update(io_map_file=by_directory[context['data_directory']],io_map_prepared=True)
+    context['io_map_deferred']=True
+    rows=by_directory.get(context.get('data_directory'))
+    if rows:
+        if isinstance(rows,str):rows=[dict(path=rows)]
+        context.update(io_map_files=[row['path'] for row in rows],io_map_deferred=True)
+        context.pop('io_map_prepared',None)
+        context.pop('io_map_file',None)
     return context
 
 
 def attach(manifest,metadata,grouped,aliases,identities,capture_names=None,selections=None):
-    by_directory={row['data_directory']:row['path'] for row in metadata['maps']}
+    by_directory={}
+    for row in metadata['maps']:
+        by_directory.setdefault(row['data_directory'],[]).append(row)
     for row in manifest['entries']:
         if row['kind']!='trace':continue
         context=grouped.get(row.get('context_key'),row.get('prepared_context')) or dict(
@@ -324,6 +293,7 @@ def for_analysis(store,request):
     verified=set()
     for dataset_id,metadata in datasets:
         for mapping in metadata.get('maps',[]):
+            if mapping.get('deferred'):continue
             identity=(mapping['path'],mapping['sha256'])
             if identity not in verified:
                 if not Path(mapping['path']).is_file() or file_digest(mapping['path'])!=mapping['sha256']:

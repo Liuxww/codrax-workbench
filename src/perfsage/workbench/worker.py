@@ -271,7 +271,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if contexts:config['source_contexts']=contexts
     if planned_sources is not None:
         for source in planned_sources:
-            contexts[source['path']]={key:source[key] for key in ('data_directory','operation_files','io_map_files','io_map_file','io_map_prepared','prepared_source_id','capture_name','case_directory','business_identity_required') if key in source}
+            contexts[source['path']]={key:source[key] for key in ('data_directory','operation_files','io_map_files','io_map_file','io_map_prepared','io_map_deferred','prepared_source_id','capture_name','case_directory','business_identity_required') if key in source}
         config['source_contexts']=contexts
     if contexts:
         with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()

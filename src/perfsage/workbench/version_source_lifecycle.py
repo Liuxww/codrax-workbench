@@ -109,7 +109,9 @@ class VersionSourceLifecycle:
             manifest=json.loads(data['manifest'] or '{}')
             grouped=version_contexts(manifest.get('entries',[]),frozen['version_groups'],
                 self.store.project_dir(data['project_id'])/'metadata'/data['id'])
-            prepared_maps={row['data_directory']:row['path'] for row in (manifest.get('prepared_metadata') or {}).get('maps',[])}
+            prepared_maps={}
+            for mapping in (manifest.get('prepared_metadata') or {}).get('maps',[]):
+                prepared_maps.setdefault(mapping['data_directory'],[]).append(mapping)
             for group in frozen['version_groups']:
                 for item in group['items']:
                     if item['kind']!='trace' or input_kind(item.get('file_path') or item['name'])!='trace':continue
