@@ -10829,3 +10829,16 @@ G:/codrax_test/validation/publish-window-application-20261111。
 各自 95 项相关回归通过、1 项既有阶段日志名称断言排除；源文件及 DLL 哈希校验通过。
 六个缺名场景与普通检查点／帧卡片两种失败恢复均在两个独立基线上通过。
 验证只覆盖本机合成输入，未作为远端真实 Trace、Linux 部署或生产性能验收。
+
+## 2026-11-11 总结上下文投影的异常定位补充
+
+仅在既有 projecting 诊断入口登记 summary_context 子阶段及当前来源／观测身份，
+保留原异常原因，不改变分析、预算、缓存、取消或恢复语义，无 ABI 变化。
+发布验证在独立 cleanup 工作树完成，G 盘 clang++ -O3 构建及 32 个生产对象 smoke
+通过；实际 DLL 回归 56 项通过、2 项失败。两项分别是旧 kernel_wait_context 字段
+和 operation_detail_demand 阶段日志断言，均在修改前配对 DLL 下复现；未改断言或基线。
+同一合成 ftrace 的完整 analysis 在仅排除 runnable_contention.elapsed_ns 探针计时后
+一致。构建与其他回归结束后的交错采样，调用墙钟中位数约 34.2 ms／33.8 ms；
+只是小合成输入检查，不代表真实 Trace、4000 Trace、Linux 或现场性能验收。
+构建、源码清单对照和 XML 位于 G:/codrax_test/validation/isolated-cleanup-publish-20261111。
+未部署或重启服务；部署按既有流程配对重建原生库，回退本提交后配对重建。

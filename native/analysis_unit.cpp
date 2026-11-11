@@ -1114,10 +1114,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         refresh_published_previews(sources,analysis["validation_findings"],control);
         // Summary context is factual output, including shallow/unknown frames
         // that never produced work facts. Extract once before Store release.
+        projecting("summary_context");
         std::map<std::string,std::size_t> summary_sources;
         for(std::size_t i=0;i<sources.entries.size();++i)
             summary_sources.emplace(sources.entries[i].descriptor.at("source_id").text(),i);
         for(const auto* field:{"findings","validation_findings"})for(auto& row:analysis[field].items()) {
+            projection_source=row.at("source_id").text();
+            projection_observation=row.at("observation_id").text();
             if(row.at("metric_kind").text()!="jank"||!row.at("completed_result_payload").null())continue;
             const auto found=summary_sources.find(row.at("source_id").text());
             if(found==summary_sources.end())continue;
