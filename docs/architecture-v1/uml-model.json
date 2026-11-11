@@ -117,7 +117,8 @@
         "operation_coverage(manifest): DirectoryPreparationStatus",
         "scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; optional exact Trace whitelist before leaf stat, preserve auxiliaries",
         "trace_selection.parse/validate: optional XLSX -> cross-platform leaf filenames, stable dedup; separate dataset/prepare per submission",
-        "comparison cases: union per dataset_roles side, intersect target/baseline unions; common_cases shared by HTTP admission/worker; each dataset contributes selected cases it owns; empty intersection rejected"
+        "comparison cases: union per dataset_roles side, intersect target/baseline unions; common_cases shared by HTTP admission/worker; each dataset contributes selected cases it owns; empty intersection rejected",
+        "inode preparation: sorted source-file tuple (empty -> directory); one artifact/digest per source set, directory attachments preserved"
       ]
     },
     "InputProgress": {
@@ -284,9 +285,9 @@
         "candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending",
         "coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]",
         "native case admission: ordered level-fill shares 1..4 by source demand; prepared_batches slot_limit(job) freezes each cap within remaining lease; 31/8 -> 7x4+3, 32/31 -> 2+30x1; occupancy is not CPU utilization",
-        "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged",
         "job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat",
-        "committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit"
+        "committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit",
+        "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged; memory_status() supplies USS/budget for each 60s unchanged-reason wait alongside resident bytes"
       ]
     },
     "BatchSourceLifecycle": {
@@ -507,7 +508,7 @@
         "ToolSession: ordered durable admission journal and cancellable transport; replay successful replies",
         "prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]",
         "materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required",
-        "DirectoryMaps: prepared input overrides legacy IO mode; load once per directory, shared read-only lookup; IO-only has no ToolSession/admission journal",
+        "DirectoryMaps: prepared input overrides legacy IO mode; run-local path cache reads/validates once, directory entries share read-only canonical inode dictionaries; IO-only has no ToolSession/admission journal",
         "plan_io(cancel): native IO identity/occurrence plan independent of model budget; io_mapping ABI 1; model preanalysis unchanged until common native apply",
         "tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged",
         "ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged",

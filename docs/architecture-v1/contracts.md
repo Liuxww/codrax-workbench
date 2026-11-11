@@ -1,5 +1,21 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-11：共享目录 inode 映射去重与等待观测
+
+准备阶段以 tuple(sorted(io_map_files or [])) 识别同源集合，空集合按 data_directory
+隔离且不调用转换器；每组生成一份规范化 JSON 和摘要，maps 仍保留每个目录的 path、
+sha256 挂接，公共 metadata schema、输入身份及缓存版本不变。复用校验按路径与摘要去重。
+DirectoryMaps 的单次运行缓存按 io_map_file 路径识别成功解析的已准备映射，多个目录
+直接引用同一字典；不跨运行缓存，不在 resolve 中读文件。仅保存规范 inode 键，
+十进制／十六进制查询及等价键冲突校验保持；查询不修改共享字典。
+
+prepared_batches 的可选 memory_status() 只提供观测，实际原生执行编排接入既有
+run_control／parse_admission 的进程树 USS 采样及 memory_bytes 预算。相同 reason
+持续等待每满 60 秒输出 elapsed_s、uss_bytes、budget_bytes 和 resident_bytes；
+resident_bytes 仍为调度器登记的原始输入驻留量，不冒充进程 USS。原等待开始／结束日志、
+准入策略、max_tree_rss_bytes、取消和清理保持，不扣除映射内存、不后台加载映射。
+本次属于 Python 输入适配和运行编排，无 C++ 决策、ABI、根因或统计变化。
+
 ## 2026-11-11：离线 HTML 载荷精简
 
 HTML 导出属于 Python 报告投影，不改变 C++ 根因、范围、计量、顺序或缓存身份。

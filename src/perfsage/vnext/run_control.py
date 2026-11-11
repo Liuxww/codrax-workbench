@@ -43,3 +43,11 @@ def memory_headroom(run, workers):
     if budget is None:return True
     observed=memory_observation(policy.get('root_pid'))
     return observed['memory_sample_complete'] and observed['available_bytes']>0 and observed['uss_bytes']<budget
+
+
+def admission_memory_status(run,workers):
+    """Sample the existing process-tree USS policy for wait diagnostics."""
+    from ..parse_admission import settings,memory_observation
+    policy=settings(run.parent,workers=workers)
+    observed=memory_observation(policy.get('root_pid'))
+    return dict(uss_bytes=observed['uss_bytes'],budget_bytes=policy.get('memory_bytes'))

@@ -52,7 +52,7 @@ def resident_batch_bytes(sources, byte_capacity):
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
-                     completion_slots=None,slot_limit=None):
+                     completion_slots=None,slot_limit=None,memory_status=lambda:{}):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -106,17 +106,25 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     submitted=set();order={id(job):index for index,job in enumerate(jobs)}
     stopped=False;admission_error=None
     peak_slots=0;peak_units=0
-    wait_reason=None;wait_started=0.
+    wait_reason=None;wait_started=0.;wait_logged=0.
 
     def record_wait(reason):
-        nonlocal wait_reason,wait_started
-        if reason==wait_reason:return
+        nonlocal wait_reason,wait_started,wait_logged
         now=monotonic()
+        if reason==wait_reason:
+            if reason is not None and now-wait_logged>=60:
+                observed=memory_status()
+                LOG.warning('stage=case_admission_wait status=waiting reason=%s elapsed_s=%.6f run_id=%s '
+                    'capacity=%d reserved_slots=%d uss_bytes=%s budget_bytes=%s resident_bytes=%d',
+                    reason,now-wait_started,run_id,capacity,reserved,observed.get('uss_bytes'),
+                    observed.get('budget_bytes'),resident_bytes)
+                wait_logged=now
+            return
         if wait_reason is not None:
             LOG.warning('stage=case_admission_wait status=ended reason=%s elapsed_s=%.6f run_id=%s '
                 'capacity=%d reserved_slots=%d resident_bytes=%d',wait_reason,now-wait_started,run_id,
                 capacity,reserved,resident_bytes)
-        wait_reason=reason;wait_started=now
+        wait_reason=reason;wait_started=now;wait_logged=now
         if reason is not None:
             LOG.warning('stage=case_admission_wait status=waiting reason=%s run_id=%s '
                 'capacity=%d reserved_slots=%d resident_bytes=%d',reason,run_id,capacity,reserved,resident_bytes)

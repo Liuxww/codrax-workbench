@@ -19,7 +19,7 @@ from .native_checkpoints import _document, _encode, _execution_status, _save_out
 from .source_preparation import prepare_sources, release_sources
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
-from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom
+from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom, admission_memory_status
 from .execution_control import check_cancelled as _check
 from .history_snapshots import freeze_marker_history, record_marker_profiles,prepare_marker_profiles
 from .frame_card_report import compose as compose_frame_report
@@ -310,6 +310,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
+            memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.

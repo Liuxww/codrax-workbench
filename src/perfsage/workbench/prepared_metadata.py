@@ -208,7 +208,8 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     old=manifest.get('prepared_metadata')
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
-        if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
+        if all(Path(path).is_file() and file_digest(path)==digest
+               for path,digest in {(row['path'],row.get('sha256')) for row in old.get('maps',[])}):
                 with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='hit',sources=len(sources)):
                     metadata=_annotate_inode_coverage(_annotate_operation_coverage(old,sources),sources)
                     return attach(manifest,metadata,grouped,aliases,identities,capture_names,selections)
@@ -228,9 +229,13 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
         diagnostic.update(operations=len(local['scopes']))
     maps=[]
     if progress:progress('inode_mapping',directories=0)
-    unique={source['data_directory']:source for source in sources}
+    unique={}
+    for source in sources:
+        key=tuple(sorted(source.get('io_map_files') or [])) or (source['data_directory'],)
+        unique.setdefault(key,{})[source['data_directory']]=source
     def convert(item):
-        position,(directory,source)=item
+        position,(_,directories)=item
+        directory,source=next(iter(directories.items()))
         if cancelled():raise WorkbenchError('cancelled',409)
         files=source.get('io_map_files',[])
         if not files:return None
@@ -247,7 +252,8 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
                 LOG.warning('stage=inode_mapping dataset_id=%s %s',dataset['id'],exc)
             raise WorkbenchError('inode_preparation_failed',message='inode 映射生成失败，请检查内部工具后重新准备数据。') from exc
         path=root/('inode-%d.json'%position);write_json(path,result['records'])
-        return dict(data_directory=directory,path=str(path),sha256=file_digest(path))
+        digest=file_digest(path)
+        return [dict(data_directory=directory,path=str(path),sha256=digest) for directory in sorted(directories)]
     from concurrent.futures import ThreadPoolExecutor
     from ..query_runtime import bounded_results
     jobs=list(enumerate(sorted(unique.items())))
@@ -256,11 +262,11 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
         if capacity>1 and len(jobs)>1:
             with ThreadPoolExecutor(max_workers=min(capacity,len(jobs))) as pool:
                 for position,row in enumerate(bounded_results(pool,convert,jobs,capacity,lambda:_check_metadata_cancel(cancelled)),1):
-                    if row is not None:maps.append(row)
+                    if row is not None:maps.extend(row)
                     diagnostic.update(finished=position,maps=len(maps))
         else:
             for position,row in enumerate(map(convert,jobs),1):
-                if row is not None:maps.append(row)
+                if row is not None:maps.extend(row)
                 diagnostic.update(finished=position,maps=len(maps))
     metadata=dict(schema='perfsage-prepared-metadata/1',identity=identity,
                   directories=list(dict.fromkeys((old or {}).get('directories',[])+[str(root)])),

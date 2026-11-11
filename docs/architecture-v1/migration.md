@@ -1,5 +1,26 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-11：共享目录 inode 映射去重
+
+prepared_metadata 将同源文件集合合并转换，并保留每个目录的映射挂接；io_converter
+在单次 DirectoryMaps 生命周期共享已准备文件的解析结果，规范键只保存一次。
+case_scheduler 周期观测仍通过原生执行编排注入的窄采样回调，不引入线程、进程或配置。
+权威 UML 模型同步 MetadataPreparation、运行准入及原生适配器描述。
+
+180 目录合成回归在 Git 基线复现：两个源集合调用转换器 181 次而非 2 次，同路径映射
+读取／校验 180 次而非 1 次；修复后新回归 5 项通过，覆盖串行／并行准备、文件顺序、
+不同源与空源隔离、兼容入口共享、规范键及模拟时钟的周期日志。相关扩大回归 81 项通过、
+1 项失败；随后准备与失败清理回归 29 项通过（与前述有重叠，不累加）。失败为
+test_owned_io_mapping_and_streamed_checkpoint_match_legacy 在任何映射消费前 IO 计划为空，
+同一 G 盘原生库及 Git 基线 IO 适配器下单独复现。其余原生 IO plan/apply 合成检查通过。
+未以此宣称真实 2 GB inode 输入、180 目录完整任务、Linux 部署或现场验收通过。
+
+部署应沿既有配对运行时代次发布本次 Python 文件，保留匹配原生库；本次未部署。
+旧 prepared_metadata 缓存及历史独立 inode 文件不会自动重写，完整去重需创建新的准备
+数据集并确认多个目录指向同一 inode-N.json，再检查新任务等待日志及实际内存。
+回退按本次补丁逆向恢复五个 Python 文件及相应测试、文档，不重置其他未提交修改；
+不变的 metadata schema 可被旧版读取，共享路径的目录挂接继续有效。
+
 ## 2026-11-11：离线 HTML 瘦身
 
 本次仅修改 ReportRenderer 导出投影和 frame_trace_evidence.js 的离线数据块读取，

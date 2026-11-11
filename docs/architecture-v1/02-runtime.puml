@@ -27,7 +27,8 @@ class AnalysisWorkflow <<service>> {
   +continue-as-new retains sealed plans and committed units; drains active handles first
   +continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier
   +cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect
-  +Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk
+  +Complete single-cohort Trace units finalize native causes/explanations and return completed-frame-results/1 directly; SQLite commits completed frames; exact source/range/rule identity permits native frame skip; unfinished frames rerun without dependency-query continuation; multi-cohort validation pending; phase-reference, layout-recurrence and historical rare-work explanation producers removed
+  +Other Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk
   +Workbench: no default time cutoff; explicit deadline/reserve only; no 90% USS partial-report cutoff
   +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
 }
@@ -110,34 +111,37 @@ class AnalysisWorker <<service>> {
   +candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending
   +coarse units only: input/lease/process/cancel/recovery/publication; no intermediate analysis driver [target boundary]
   +native case admission: ordered level-fill shares 1..4 by source demand; prepared_batches slot_limit(job) freezes each cap within remaining lease; 31/8 -> 7x4+3, 32/31 -> 2+30x1; occupancy is not CPU utilization
-  +ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged
   +job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat
   +committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit
+  +ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged; memory_status() supplies USS/budget for each 60s unchanged-reason wait alongside resident bytes
 }
 interface BatchSourceLifecycle <<interface>> {
-  +residency_limit: int
+  +residency_limit: Optional[int]; demo version inputs use None (worker-bounded, no disk quota)
   +validate(sources): void
   +acquire(sources, check): SourceList
   +release(sources): void
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
 }
 class VersionSourceLifecycle <<service>> {
-  +before plan: reconcile project local inputs excluding own job protection; occupied via shared project_asset_sizes excluding selected version traces; retain actual unrelated local quota, exclude all shared refs
-  +residency_limit: int
+  +task plan: frozen selections and legacy assets only; file-only unit directory preparation; no disk reservation or project-wide space census
+  +residency_limit: Optional[int]; demo version inputs use None (worker-bounded, no disk quota)
   +validate(sources): void
   +acquire(sources, check): SourceList
   +release(sources): void
   +close(): void
-  +prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, shared resident bytes through ordered retire; checkpoint recovery acquires on demand
+  +prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, at most 2*workers pending units through ordered retire; checkpoint recovery acquires on demand
   +download_workers: allocated Trace workers (no fixed cap)
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
-  +release retires case occupancy only; prepared bytes remain reusable until explicit dataset release
+  +release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; no capacity refund
+  +published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain
+  +analysis Trace: .part -> atomic complete file; demo downloads reserve no disk capacity and write no capacity SQL during unit setup, header/body transfer, temporary unlink or task exit; declared size/digest/cancellation/disk errors still checked; UnitCapacity removed
 }
 class SourcePrefetch <<service>> {
   +ready(job): bool; acquired(sources): ordered source descriptors
   +release(job): release resident byte reservation after ordered consumption
   +close: stop admission, cancel queued acquisition and drain active producers
   +raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection
+  +shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch
 }
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
@@ -200,13 +204,13 @@ class TaskRecord <<entity>> {
   +published_commit_ref: CommitRef?
 }
 class UploadSink <<service>> {
-  +serialize_stream_writes: bool (quota admission policy)
-  +write(bytes): project byte gate / read quota / file / hash
   +check_external(expected_size): read-only owned part monitor
-  +finish(context?, cancelled?): outside-writer request JSON and missing-input flag / capacity -> dataset gate -> fresh status and exact request CAS / atomic quota and asset fence
-  +abort(): remove owned unpublished part
-  +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
   +reopen_reserved(server receipt): resume owned HTTP part without reallocating quota
+  +write(bytes): known size has zero block SQL; unknown size obtains 8 MiB slabs before writing, exact remaining bytes when headroom is smaller
+  +reserve(expected bytes): durable SQLite quota promise; known-size streaming never opens a writer
+  +finish(context?, cancelled?): dataset gate -> SQL -> consume byte promise + asset / completion; scalar fresh fences; no project quota lock or population scan
+  +prepare_external / bind_external / external_finished: register existing tool PID/group; uncertain handoff retains quota
+  +abort(): close writer, remove unpublished bytes, then zero-wait refund; busy SQL retains charge + cancellation marker
 }
 class VersionInputRelease <<module>> {
   +release_item(store, dataset_id, key, job): void
@@ -266,6 +270,29 @@ class ComputationGuard <<service>> {
   +finish(): final cancellation/deadline check before order/reduction
   +close(): end guard lifetime; no background observer to join
 }
+class InputCapacityLedger <<module>> {
+  +input_capacity: SQLite quota projection (service schema 8); not a new service or scheduler
+  +initialize(db, root): one-time census / indexed per-asset path refs / physical bytes / durable reservations / scalar input availability
+  +reserve(db, project, part, destination, amount, limit): atomic admission under existing BEGIN IMMEDIATE
+  +consume(db, part, minimum): reservation -> asset in the existing publication transaction; no project file lock or full scan
+  +release(db, path): confirmed byte removal only; dataset tombstones retain pending bytes
+  +recover_stopped_writers(store): existing PID identity + external process-group evidence; HTTP and uncertain external handoff remain charged
+  +request_cleanup / refund_removed_part: zero-wait SQL; cancellation marker replay after writer contention; external owner evidence takes priority
+  +restore_legacy(db): offline promise export and schema 8 -> 7; no live downgrade
+}
+class WorkingSetPrefetch <<service>> {
+  +SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned
+  +ThreadPoolExecutor(8): independent per-run file IO; existing 8 MiB copy / identity / rename protocol
+  +ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged
+  +lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes
+  +drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes
+  +prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged
+}
+class TraceFileSink <<service>> {
+  +write(block): stream bytes and SHA256; no SQL
+  +finish(): fsync and atomic rename; complete files are reusable
+  +abort(): remove only the owned partial file
+}
 ClusterMonitor ..> TaskRepository : read-only node/grant projection
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
@@ -299,4 +326,8 @@ AnalysisWorker ..> RootCalculations : prepare pure roots; ordered external decis
 ResourceScheduler ..> OutputSizeSampler : optional scan outside dispatcher
 UploadSessions ..> UploadSink : reserved byte admission and atomic publication
 AnalysisWorkflow *-- ComputationGuard : run-scoped cancellation and explicit deadline
+UploadSink ..> InputCapacityLedger : transactional byte reservations and quota projection
+WorkingSetPrefetch --|> SourcePrefetch : reuse bounded acquisition scheduling; specialize shared copy ownership
+WorkingSetPrefetch ..> ResourceScheduler : ready / retire admission; independent file copy pool
+VersionSourceLifecycle ..> TraceFileSink : task-admitted, independent Trace files
 @enduml

@@ -224,14 +224,14 @@ def _validate_directory_map(payload,request):
             if key in output[str(dev)] and output[str(dev)][key]!=mapped:
                 raise ValueError('IO map contains conflicting paths for device %s inode %s' % (dev,key))
             output[str(dev)][key]=dict(mapped)
-            output[str(dev)][str(inode)]=dict(mapped)
     return output
 
 
-def _load_directory_maps(run_dir,request,config,cancel_check=None):
+def _load_directory_maps(run_dir,request,config,cancel_check=None,*,prepared_cache=None):
     """Input adapter: normalize each directory's map once."""
     directories=sorted({row['data_directory'] for row in request['records'] if row.get('data_directory')})
     maps={};errors={};elapsed_ms=0.0;loaded=0;reused=0
+    if prepared_cache is None:prepared_cache={}
     for directory in directories:
         if cancel_check and cancel_check():raise RuntimeError("IO conversion cancelled")
         map_request=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
@@ -241,8 +241,11 @@ def _load_directory_maps(run_dir,request,config,cancel_check=None):
         if files:map_request['io_map_file']=next(iter(files))
         directory_rows=[row for row in request['records'] if row.get('data_directory')==directory]
         if files and all(row.get('io_map_prepared') for row in directory_rows):
+            path=next(iter(files))
             try:
-                maps[directory]=_validate_directory_map(json.loads(Path(next(iter(files))).read_text(encoding='utf-8')),map_request)
+                if path not in prepared_cache:
+                    prepared_cache[path]=_validate_directory_map(json.loads(Path(path).read_text(encoding='utf-8')),map_request)
+                maps[directory]=prepared_cache[path]
                 reused+=1
             except (OSError,ValueError) as exc:errors[directory]=str(exc)
             continue
@@ -306,12 +309,13 @@ class DirectoryMaps:
         for source in sources:
             directory=source.get('data_directory') or str(Path(source['path']).resolve().parent)
             grouped.setdefault(directory,[]).append(dict(source,data_directory=directory))
-        self.maps={};self.errors={}
+        self.maps={};self.errors={};prepared_cache={}
         self.summary=dict(mode='directory_map',directories=len(grouped),maps_loaded=0,maps_reused=0,elapsed_ms=0.)
         for directory,records in sorted(grouped.items()):
             check_cancelled(cancelled)
             try:
-                maps,errors,summary=_load_directory_maps(run_dir,dict(records=records),config,cancel_check=cancelled)
+                maps,errors,summary=_load_directory_maps(run_dir,dict(records=records),config,cancel_check=cancelled,
+                                                       prepared_cache=prepared_cache)
                 self.maps.update(maps);self.errors.update(errors)
                 for key in ('maps_loaded','maps_reused','elapsed_ms'):self.summary[key]+=summary[key]
             except Exception as exc:
