@@ -14,6 +14,7 @@
 #include "unit_fragments.h"
 #include "unit_tools.h"
 #include "unit_grouping.h"
+#include "unit_operations.h"
 #include "unit_source_projection.h"
 #include "unit_source_probe.h"
 #include "unit_optional_evidence.h"
@@ -535,8 +536,25 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
 Value execute_unit(const Value& request,const ControlView& input_control){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
+    const char* projection_substage=nullptr;
+    std::string projection_source,projection_observation;
     ExecutionProgress timing;
-    const auto enter=[&](const char* name){timing.enter(name);stage=name;};
+    const auto enter=[&](const char* name){timing.enter(name);stage=name;projection_substage=nullptr;};
+    const auto projecting=[&](const char* name){
+        projection_substage=name;projection_source.clear();projection_observation.clear();
+    };
+    const auto error_stage=[&](){
+        std::string context=stage;
+        if(projection_substage) {
+            context+=" substage=";context+=projection_substage;
+            const auto* fields=std::get_if<Object>(&request.data);
+            if(fields)if(const auto found=fields->find("unit_identity");found!=fields->end())
+                context+=" unit_identity="+found->second.text();
+            if(!projection_source.empty())context+=" source_id="+projection_source;
+            if(!projection_observation.empty())context+=" observation_id="+projection_observation;
+        }
+        return context;
+    };
     try {
     auto control=execution_control(request,input_control);
     control.execution_progress=&timing;
@@ -892,19 +910,28 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         memory.mark("startup_queries_released");
     }
     enter("result_projection");
+    projecting("population_analysis_fields");
     memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
     if(windowed) {
+        projecting("window_frame_count_summary");
         std::map<std::tuple<std::string,std::string,std::string>,I> counts;
         std::set<std::string> counted;
         for(const auto& scope:plan.scopes) {
-            const auto& metric=scope.observation.at("metric");
-            if(metric.at("metric_kind").text()!="jank")continue;
+            const auto& metric=operation_analysis::metric_payload(scope.observation);
+            if(operation_analysis::observation_metric_kind(scope.observation)!="jank")continue;
             const auto observation=scope.observation.at("observation_id").text();
             if(!counted.insert(observation).second)continue;
             const auto& source=sources.entries.at(scope.source_index).descriptor;
-            auto application=metric.at("scope").at("application").text();
-            if(application.empty())application=scope.observation.at("scope").at("application").text();
+            // Thread names are optional facts in a selected window. Neither
+            // the wrapped metric nor its observation must have a scope object.
+            const auto application_in=[](const Value& row) {
+                const auto* scope=operation_analysis::get(row,"scope");
+                const auto* name=scope?operation_analysis::get(*scope,"application"):nullptr;
+                return name?name->text():std::string{};
+            };
+            auto application=application_in(metric);
+            if(application.empty())application=application_in(scope.observation);
             counts[{source.at("source_id").text(),source.at("side").text(),application}]+=metric.at("count").integer(1);
         }
         Array summary;for(const auto& row:counts)summary.emplace_back(Object{
@@ -912,6 +939,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             {"application",std::get<2>(row.first)},{"count",row.second}});
         analysis["frame_count_summary"]=std::move(summary);
     }
+    projecting("merge_investigation_fields");
     if(const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);cards&&*cards)
         analysis["frame_card_schema"]="frame-card-checkpoint/1";
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
@@ -941,6 +969,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             normal_controls.insert(additional.request.identity.at("observation_id").text());
     Array business_findings,validation_findings,business_optimizations;
     const auto partition_findings=[&](bool consume) {
+        projecting("partition_findings");
         array(investigation.findings,"investigation findings");
         if(consume) {
             // Value's map move can throw on Windows. Without prepaid capacity,
@@ -949,6 +978,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             validation_findings.reserve(investigation.findings.items().size());
         }
         for(auto& finding:investigation.findings.items()) {
+            projection_source=finding.at("source_id").text();
+            projection_observation=finding.at("observation_id").text();
             const auto& identity=finding.at("scope_identity");object(identity,"finding scope identity");
             const bool reference=baseline_references.count(finding.at("observation_id").text())&&
                 finding.at("side").text()=="baseline"&&finding.at("metric_kind").text()=="jank_reference";
@@ -964,9 +995,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // Trace work projectors still borrow the original rows. Transfer them only
     // after those consumers finish, instead of retaining a second full copy.
     if(!trace_mode)partition_findings(false);
+    projecting("business_optimizations");
     for(const auto& optimization:array(investigation.optimizations,"investigation optimizations"))
         if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(optimization);
     {
+        projecting("fixed_result_fields");
         // Window calculations own the public raw display facts. Keep the
         // planner's internal copy for composition, without copying/serializing
         // that payload again in its diagnostic resolution envelope.
@@ -995,7 +1028,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         }
         fixed["optimizations"]=std::move(business_optimizations);
         for(std::size_t index=0;index<sources.entries.size();++index){
+            projecting("source_summary");
             auto descriptor=sources.entries.at(index).descriptor;
+            projection_source=descriptor.at("source_id").text();
             if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
                 Value detection=Object{{"mode",config.at("jank_detection").at("mode")},{"detected_frames",I(0)}};
                 const auto& diagnostic=plan.diagnostics.at("jank_detection");
@@ -1023,6 +1058,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             fixed["sources"].push(project_source_summary(sources.entries.at(index),plan,index,
                 config.at("jank_detection").at("mode").text(),std::move(descriptor)));
         }
+        projecting("run_completion");
         Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
             {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
             {"comparison_contract",comparisons.contract}};
@@ -1033,6 +1069,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         identity(analysis,"analysis_fingerprint",request.at("analysis_fingerprint"));
         if(!trace_mode)identity(analysis,"kind",request.at("kind"));
     }
+    projecting("optimization_portfolio");
     if(!trace_mode)analysis["native_optimization_portfolio"]=optimization_portfolio(analysis,control);
     // Only live frame/startup consumers reserve the shared optional envelope.
     auto completed_optional_reservation=combine_evidence_reservations(
@@ -1052,6 +1089,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         mirror_startup_observations(analysis.at("startup_calculations"),population.receipt["startup_calculations"],control);
     }
     // Both original U02 documents are fixed; no collector/projector replay.
+    projecting("completed_render_ui_rt");
     append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
         &completed_optional_reservation,
         analysis,population.receipt,control);
@@ -1062,15 +1100,20 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         analysis["findings"]=std::move(business_findings);
         analysis["validation_findings"]=std::move(validation_findings);
         memory.mark("trace_findings_transferred");
+        projecting("trace_business_result");
         project_business_result(analysis,manifest);
         memory.mark("trace_business_projected");
+        projecting("trace_frame_explanations");
         if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
             project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
+        projecting("trace_previews");
         refresh_published_previews(sources,analysis["findings"],control);
+        projecting("validation_previews");
         refresh_published_previews(sources,analysis["validation_findings"],control);
         // Published supplementary paths are the last raw-fact consumer. Keep
         // the same source owners until their bounded previews are assembled;
         // release all Trace stores before checkpoint/final serialization.
+        projecting("release_trace_facts");
         sources.residency.reset();
         for(auto& source:sources.entries) {
             source.store=nullptr;
@@ -1079,9 +1122,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         }
         memory.mark("trace_facts_released");
         memory.mark(request.at("defer_frame_explanations").null()?"trace_explanations_projected":"trace_explanations_request_checked");
+        projecting("require_trace_fields");
         require_trace_fields(analysis);
         // The final explanation projection owns the optimization portfolio.
     }
+    projecting("completed_frame_metadata");
     text(field(analysis,"status"),"analysis.status");
     const auto* completed_mode=std::get_if<bool>(&request.at("final_frame_results").data);
     if(trace_mode&&request.at("output_profile").text()=="report"&&completed_mode&&*completed_mode) {
@@ -1113,6 +1158,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         memory.mark("frame_results_finalized");return result;
     }
 
+    projecting("result_receipt");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
         {"analysis_unit_identity",analysis_owner.null()?request.at("unit_identity"):analysis_owner},
@@ -1131,6 +1177,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         if(!object(investigation.model_candidates,"model candidate facts").empty())
             add_projection("candidate_facts",std::move(investigation.model_candidates));
     }
+    projecting("recovery_assets");
     Array recovery_assets,source_diagnostics;
     for(const auto& source:sources.entries){
         if(!object(source.recovery_asset,"source recovery asset").empty())recovery_assets.push_back(source.recovery_asset);
@@ -1149,6 +1196,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         auto& count=additional_request_counts[purpose];
         count=count.null()?I(1):count.integer()+1;
     }
+    projecting("result_envelope");
     Value output=Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
         {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")}};
     output["analysis"]=std::move(analysis);
@@ -1166,13 +1214,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }catch(const std::bad_alloc&){
         throw;
     }catch(const std::bad_variant_access& error){
-        throw StageVariantError(stage,error.what());
+        throw StageVariantError(error_stage().c_str(),error.what());
     }catch(const std::out_of_range& error){
-        throw std::out_of_range(std::string("native unit stage=")+stage+": index out of range: "+error.what());
+        throw std::out_of_range(std::string("native unit stage=")+error_stage()+": index out of range: "+error.what());
     }catch(const std::invalid_argument& error){
-        throw std::invalid_argument(std::string("native unit stage=")+stage+": "+error.what());
+        throw std::invalid_argument(std::string("native unit stage=")+error_stage()+": "+error.what());
     }catch(const std::exception& error){
-        throw std::runtime_error(std::string("native unit stage=")+stage+": "+error.what());
+        throw std::runtime_error(std::string("native unit stage=")+error_stage()+": "+error.what());
     }
 }
 
