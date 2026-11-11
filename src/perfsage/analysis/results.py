@@ -7,7 +7,7 @@ def frame_supply_evidence(supply):
     if amount is None:
         return '整帧供给计量不完整；已知累计 CPU 工作损失 %.3f ms，未确认总量' % (supply.get('known_saved_ns', 0)/1e6)
     return ('整帧累计 CPU 供给损失（估算） %.3f ms；其中频率损失 %.3f ms'
-            '（限频 %.3f ms、提频慢 %.3f ms），核簇供给损失 %.3f ms；不等于帧墙钟收益') % (
+            '（其中已归因：限频 %.3f ms、提频慢 %.3f ms），核簇供给损失 %.3f ms；不等于帧墙钟收益') % (
         amount/1e6, supply.get('frequency_total_saved_ns', 0)/1e6,
         supply.get('limit_saved_ns', 0)/1e6, supply.get('ramp_saved_ns', 0)/1e6,
         supply.get('cluster_saved_ns', 0)/1e6)
