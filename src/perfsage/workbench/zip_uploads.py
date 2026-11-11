@@ -4,7 +4,6 @@ from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tempfile
-from contextlib import nullcontext
 from zipfile import ZipFile, BadZipFile, LargeZipFile
 
 from .contracts import WorkbenchError
@@ -20,7 +19,7 @@ def _registered(db,ids,project):
 
 
 def expand(store,dataset,sources,limits,cancelled):
-    from .inputs import UploadSink,_authorized_path,_check_cancel,_fingerprint,_hash
+    from .inputs import UploadSink,_authorized_path,_check_cancel,_require_readable_input
     from ..vnext.importer import TRACE_EXTENSIONS
     result=[]
     for source in sources:
@@ -31,8 +30,7 @@ def expand(store,dataset,sources,limits,cancelled):
         if not row or not row['name'].lower().endswith('.zip'):
             result.append(source);continue
         path,_=_authorized_path(store,dataset['project_id'],source)
-        before=_fingerprint(path.stat())
-        if _hash(path,before,cancelled)!=row['sha256']:raise WorkbenchError('input_changed',409)
+        _require_readable_input(path,cancelled)
         parent=store.project_dir(dataset['project_id'])/'uploads'
         parent.mkdir(parents=True,exist_ok=True)
         stage=Path(tempfile.mkdtemp(prefix='zip-',dir=parent));published=False;reservation=None
@@ -81,10 +79,15 @@ def expand(store,dataset,sources,limits,cancelled):
                 for item,parts,asset,previous in selected:
                     _check_cancel(cancelled)
                     name=item.filename
+                    if previous is not None:
+                        destination,_=_authorized_path(store,dataset['project_id'],dict(asset_id=asset))
+                        _require_readable_input(destination,cancelled)
+                        members.append(dict(id=asset,name=name,path=destination,size=previous['size'],sha256=previous['sha256']))
+                        continue
                     destination=stage.joinpath(*parts)
-                    if previous is None:destination.parent.mkdir(parents=True,exist_ok=True)
+                    destination.parent.mkdir(parents=True,exist_ok=True)
                     digest=hashlib.sha256();size=0
-                    with archive.open(item) as incoming,(destination.open('xb') if previous is None else nullcontext()) as outgoing:
+                    with archive.open(item) as incoming,destination.open('xb') as outgoing:
                         while True:
                             _check_cancel(cancelled);block=incoming.read(1024*1024)
                             if not block:break
@@ -93,11 +96,8 @@ def expand(store,dataset,sources,limits,cancelled):
                             if outgoing is not None:outgoing.write(block)
                             digest.update(block)
                     if size!=item.file_size:raise WorkbenchError('invalid_archive')
-                    if previous and (previous['sha256']!=digest.hexdigest() or previous['size']!=size):
-                        raise WorkbenchError('input_changed',409)
                     members.append(dict(id=asset,name=name,path=destination,size=size,sha256=digest.hexdigest()))
             if not members:raise WorkbenchError('archive_no_operations' if source.get('kind')=='operations' else 'archive_no_traces')
-            if _fingerprint(path.stat())!=before:raise WorkbenchError('input_changed',409)
             _check_cancel(cancelled)
             side=source.get('side','target')
             if side not in ('target','baseline'):raise WorkbenchError('invalid_input_selection')

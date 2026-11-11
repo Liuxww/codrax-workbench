@@ -65,15 +65,17 @@ def test_eight_real_copy_workers_with_bounded_lookahead(tmp_path,monkeypatch,lan
     assert len(list((tmp_path/'shared').glob('*.ftrace')))==4*lanes*files
 
 
-def test_changed_original_after_prefetch_is_rejected_and_unused_copy_is_deleted(tmp_path):
+def test_prefetched_copy_is_reused_without_comparing_original_contents(tmp_path):
     planned=jobs(tmp_path/'shared',2);run=tmp_path/'run';run.mkdir()
     with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
         wait_ready(owner,planned[0]);wait_ready(owner,planned[1])
         Path(planned[0]['batch']['sources'][0]['path']).write_bytes(b'changed')
-        assert owner.acquired_job(planned[0])[0]['status']=='failed'
+        acquired=owner.acquired_job(planned[0])[0]
+        assert acquired['status']=='observed'
+        assert Path(acquired['path']).read_text(encoding='utf8')==TRACE
         owner.release(planned[1])  # A checkpoint may become reusable after read-ahead.
         assert not (run/'case-inputs/u1').exists()
-    assert (run/'case-inputs/u0').exists()  # Claimed failure retains recovery bytes.
+    assert (run/'case-inputs/u0').exists()  # Claimed bytes remain until checkpoint commit.
 
 
 def test_cancel_drains_copy_workers_before_removing_unconsumed_data(tmp_path,monkeypatch):

@@ -98,8 +98,6 @@ class HttpVersionProvider:
                     sink.write(block)
             if sink.size!=message['expected_size']:
                 raise WorkbenchError('version_content_changed',409,retryable=sink.size<message['expected_size'])
-            if sink.digest.hexdigest()!=message['expected_sha256']:
-                raise WorkbenchError('version_content_changed',409)
             return receipt
         except WorkbenchError:raise
         except IncompleteRead:

@@ -40,14 +40,20 @@ def test_submission_idempotence_is_concurrent_and_configuration_frozen(tmp_path)
 
 
 
-def test_changed_input_fails_instead_of_reusing_result(tmp_path):
+def test_changed_input_does_not_block_task_dispatch(tmp_path,monkeypatch):
     rows=request(tmp_path);workspace=tmp_path/'tasks'
     task=tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})
     from pathlib import Path
     Path(rows[0]['trace']).write_text('changed',encoding='utf-8')
-    with pytest.raises(ValueError,match='input content changed'):
-        tasks.execute_window_task(workspace,task['run_id'])
-    assert tasks.window_task_status(workspace,task['run_id'])['status']=='failed'
+    from perfsage.vnext import mode_execution
+    seen=[]
+    def run_rows(rows,*args,**kwargs):
+        seen.append(Path(rows[0]['trace']).read_text(encoding='utf8'))
+        return dict(status='succeeded')
+    monkeypatch.setattr(mode_execution,'run_rows',run_rows)
+    tasks.execute_window_task(workspace,task['run_id'],defer_retention=True)
+    assert seen==['changed']
+    assert tasks.window_task_status(workspace,task['run_id'])['status']=='completed'
 
 
 

@@ -96,6 +96,6 @@ class LocalVersionProvider:
         else:sink.external_finished()
         download_receipt(receipt,message)
         sink.accept_external(cancelled)
-        if sink.size!=message['expected_size'] or sink.digest.hexdigest()!=message['expected_sha256']:
+        if sink.size!=message['expected_size']:
             raise WorkbenchError('version_content_changed',409)
         return receipt

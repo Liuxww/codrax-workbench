@@ -1,4 +1,4 @@
-"""Legacy release protocol and verified retention recovery outside SQL writers.
+"""Legacy release protocol and available-input retention outside SQL writers.
 
 Successful unit completion uses this primitive for legacy registered assets.
 New temporary unit directories use version_trace_files.release instead.
@@ -107,10 +107,10 @@ def release_item(store,dataset_id,key,job):
 def retain_pending_item(store,dataset_id,key,job,cancelled):
     """Cancel a legacy per-case deletion without unlinking any bytes.
 
-    Hashing remains outside the SQL writer. A file already removed by the old
-    process is finalized as unavailable and can be downloaded on demand again.
+    A file already removed by the old process is finalized as unavailable and
+    can be downloaded on demand again. Retained bytes are not rehashed.
     """
-    from .inputs import _hash,_fingerprint
+    from .inputs import _require_readable_input
     with PublicationGate(store.root/'dataset-deletions',dataset_id).hold():
         for revision_attempt in range(8):
             if cancelled():raise WorkbenchError('cancelled',409)
@@ -133,9 +133,7 @@ def retain_pending_item(store,dataset_id,key,job,cancelled):
             exists=path.exists()
             if exists:
                 resolve_relative(root,str(relative))
-                info=path.stat()
-                if info.st_size!=asset['size'] or _hash(path,_fingerprint(info),cancelled)!=asset['sha256']:
-                    raise WorkbenchError('version_content_changed',409)
+                _require_readable_input(path,cancelled)
                 frozen['version_release_pending'].pop(key)
                 if not frozen['version_release_pending']:frozen.pop('version_release_pending')
                 replacement=encode(frozen)

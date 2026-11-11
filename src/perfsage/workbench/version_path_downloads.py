@@ -90,7 +90,10 @@ def download_path(settings,path,sink,cancelled,seconds,expected_size=0,expected_
 
 
 def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None,api_key='',progress=None):
-    """Stream an admitted HTTP URL to an owned sink without redirects or proxies."""
+    """Stream an owned input; expected_sha256 is retained for API compatibility.
+
+    Completion uses byte counts. The observed digest only names the input.
+    """
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self,*args):return None
     headers={}
@@ -134,7 +137,6 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
             raise WorkbenchError('version_content_changed',409,retryable=sink.size<declared)
         if expected_size and sink.size!=expected_size:
             raise WorkbenchError('version_content_changed',409,retryable=sink.size<expected_size)
-        if expected_sha256 and sink.digest.hexdigest()!=expected_sha256:raise WorkbenchError('version_content_changed',409)
     except WorkbenchError:raise
     except IncompleteRead:
         raise WorkbenchError('version_content_changed',409,retryable=True) from None

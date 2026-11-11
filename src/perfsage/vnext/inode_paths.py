@@ -102,7 +102,6 @@ class InodePaths:
             check_cancelled(self.cancelled)
             found={};conflicts=set()
             try:
-                before=Path(path).stat()
                 for key,value in _entries(path,wanted,self.cancelled):
                     if isinstance(value,dict):
                         value=next((value[k] for k in ('path','display_name','file_identity','normalized_key')
@@ -111,9 +110,6 @@ class InodePaths:
                     if value=='/mnt' or value.startswith('/mnt/'):continue
                     if key in found and found[key]!=value:conflicts.add(key)
                     found[key]=value
-                after=Path(path).stat()
-                if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
-                    raise ValueError('inode input changed during extraction')
                 for key in conflicts:found.pop(key,None)
                 self.paths[path]=found
             except (OSError,ValueError,JSONError) as exc:

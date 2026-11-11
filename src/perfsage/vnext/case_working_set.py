@@ -51,7 +51,6 @@ def _stage_source(run_root, root, batch_id, source, validate, cancelled):
             return dict(source, status='failed', error=error)
         original = Path(source['path'])
         original_io=Path(_native_path(original))
-        original_attributes = None if received else fingerprint(original_io.stat())
     except OSError as exc:
         return dict(source,status='failed',error=str(exc),snapshot_validation='copy_failed_or_changed')
     # Keep the basename for existing metric locations and converter dispatch.
@@ -67,25 +66,17 @@ def _stage_source(run_root, root, batch_id, source, validate, cancelled):
     temporary = target.with_suffix(target.suffix + '.copying')
     temporary_io=Path(_native_path(temporary))
     try:
-        checksum = hashlib.sha256() if not received and not source.get('file_identity') else None
+        copied=0
         with original_io.open('rb') as incoming, temporary_io.open('wb') as outgoing:
             while True:
                 cancelled()
                 block = incoming.read(8 * 1024 * 1024)
                 if not block:
                     break
-                outgoing.write(block)
-                if checksum is not None:
-                    checksum.update(block)
-        error = validate(source) if not received and source.get('file_identity') else None
-        if error:
-            raise ValueError(error)
-        if not received and fingerprint(original_io.stat()) != original_attributes:
-            raise ValueError('external Trace changed during copy')
-        if checksum is not None and source.get('sha256') and checksum.hexdigest() != source['sha256']:
-            raise ValueError('external Trace content changed during copy')
-        if not received and temporary_io.stat().st_size != original_io.stat().st_size:
-            raise ValueError('Trace copy size changed')
+                written=outgoing.write(block)
+                if written!=len(block):raise OSError('short Trace copy write')
+                copied+=written
+        if temporary_io.stat().st_size!=copied:raise OSError('incomplete Trace copy: wrote %d bytes'%copied)
         os.replace(temporary_io, target_io)
         identity = immutable_identity(target, batch_id, fingerprint(target_io.stat()), kind=LOCAL_KIND)
         row = dict(source, path=str(target), original_path=str(original),

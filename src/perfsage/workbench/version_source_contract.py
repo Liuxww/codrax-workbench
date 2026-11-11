@@ -225,6 +225,6 @@ def download_receipt(value, request):
     if (value['schema'] != SCHEMA or value['candidate_id'] != request['candidate_id']
             or value['revision'] != request['revision'] or type(value['offset']) is not int
             or value['offset'] != request['offset'] or type(value['size']) is not int
-            or value['size'] != request['expected_size'] or value['sha256'] != request['expected_sha256']):
+            or value['size'] != request['expected_size']):
         raise WorkbenchError('version_content_changed', 409)
     return dict(value)

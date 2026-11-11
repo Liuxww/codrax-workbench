@@ -179,14 +179,13 @@ def _inspect_paths(paths,sides,event_names,max_bytes,trace_conversion,workers,
                 return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,
                     file_identity['fingerprint'][2],'unverified_trace',side,'discovered',file_identity=file_identity)
             if file_identity:
-                from ..source_identity import validate_identity_with_stat
-                sha,info=validate_identity_with_stat(path,file_identity)
+                sha=file_identity['key'];info=path.stat()
             elif verified_sha256 is not None and str(path) in verified_sha256:
                 sha=verified_sha256[str(path)]
                 if not isinstance(sha,str) or len(sha)!=64:raise ValueError('invalid verified download digest')
             else:sha=digest(path)
-            # Only reuse a successful bounded format check after validating the
-            # exact immutable observation. Archive extraction/budgets still run.
+            # Reuse the registered format and identity without freshness checks.
+            # Archive extraction and budgets still run.
             prepared=(prepared_formats or {}).get(str(path)) if file_identity else None
             fmt=prepared if prepared in ('openharmony_sys','text_ftrace','gzip_text_ftrace','html_systrace') else detect(path,event_names,max_bytes)
             if fmt in ('binary_unsupported','openharmony_sys_invalid','unknown_text','gzip_unsupported_payload',

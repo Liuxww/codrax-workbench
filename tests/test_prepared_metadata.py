@@ -148,12 +148,11 @@ def test_catalog_presence_deduplicates_sources_and_keeps_unknown_identity_explic
     assert _annotate_operation_coverage(result,sources)==result
 
 
-def test_changed_original_inode_is_detected_without_rebuilding_a_map(environment):
+def test_original_inode_reuse_does_not_check_content_changes(environment):
     store,root=environment;tools=install_tools(store,root.parent/'tools');dataset=shared(store,root)
     manifest=prepare_dataset(store,dataset)
     Path(manifest['prepared_metadata']['maps'][0]['path']).write_text('{}')
-    with pytest.raises(WorkbenchError) as error:prepare_dataset(store,dataset)
-    assert error.value.code=='input_changed'
+    assert prepare_dataset(store,dataset)==manifest
     assert not (tools/'io_file_map.calls').exists()
 
 

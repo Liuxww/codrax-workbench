@@ -1,11 +1,11 @@
-"""One version-object transfer with existing ownership, integrity and attempt fencing."""
+"""One version-object transfer with ownership, completion and attempt fencing."""
 from pathlib import Path
 import json
 import logging
 import time
 from .contracts import WorkbenchError
 from .storage import encode
-from .inputs import UploadSink,_hash,_fingerprint
+from .inputs import UploadSink,_require_readable_input
 from .version_source_contract import download_request
 
 TRANSFER_ATTEMPTS=3
@@ -62,12 +62,7 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
         asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=? AND available=1',(asset_id,dataset['id'])).fetchone() if asset_id else None
     if asset_id and not asset:raise WorkbenchError('input_changed',409)
     if asset:
-        if ((item['size'] and asset['size']!=item['size']) or (item['sha256'] and asset['sha256']!=item['sha256'])):
-            raise WorkbenchError('version_content_changed',409)
-        if not version_trace:
-            path=Path(asset['storage_path']);info=path.stat()
-            if info.st_size!=asset['size'] or _hash(path,_fingerprint(info),cancelled)!=asset['sha256']:
-                raise WorkbenchError('version_content_changed',409)
+        _require_readable_input(Path(asset['storage_path']),cancelled)
         return dict(asset)
     from .version_lifecycle import temporary_prefix
     for attempt in range(1,TRANSFER_ATTEMPTS+1):
@@ -79,9 +74,7 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
             if item.get('size'):sink.reserve(item['size'])
             transfer_into(provider,group,item,sink,cancelled)
             if cancelled():raise WorkbenchError('cancelled',409)
-            observed=frozen.get('version_observed_content',{}).get(key)
-            if observed and observed!=[sink.size,sink.digest.hexdigest()]:raise WorkbenchError('version_content_changed',409)
-            verification='expected_content_verified' if item['size'] and item['sha256'] else 'download_observed_only'
+            verification='download_observed_only'
             accepted=sink.finish(version_context=(dataset['id'],job['id'],job['attempt'],key,context,verification),
                                  cancelled=cancelled,version_trace=version_trace)
         except BaseException as error:

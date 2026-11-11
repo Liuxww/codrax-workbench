@@ -60,7 +60,6 @@ def response(monkeypatch,payload,declared=None,error=None):
     (b'abcdef',4,4,None,False),
     (b'abcd',5,4,None,False),
     (b'abcd','invalid',4,None,False),
-    (b'abcd',4,4,hashlib.sha256(b'wrong').hexdigest(),False),
 ])
 def test_only_short_body_content_changes_are_retryable(monkeypatch,payload,declared,expected,digest,retryable):
     closed=response(monkeypatch,payload,declared)
@@ -88,7 +87,7 @@ def test_real_http_short_body_is_retryable(download_server):
 
 
 @pytest.mark.parametrize('payload,error,retryable',[(b'ab',None,True),
-    (b'abcd',None,False),(b'',IncompleteRead(b'partial',10),True)])
+    (b'',IncompleteRead(b'partial',10),True)])
 def test_receipt_transport_distinguishes_short_body_and_digest_change(monkeypatch,payload,error,retryable):
     provider=HttpVersionProvider(dict(id='test',revision='1',metadata_url='http://synthetic.test/meta',
                                     download_url='http://synthetic.test/download'))
@@ -191,7 +190,7 @@ def test_failed_trace_preparation_retains_valid_sibling_and_failure_manifest(tmp
     assert data['status']=='ready' and data['error_code']=='partial_inputs'
     assert len([row for row in manifest['entries'] if row['kind']=='trace'])==1
     assert len(manifest['errors'])==1
-    assert manifest['errors'][0]['error_code']=='version_content_changed'
+    assert manifest['errors'][0]['error_code']=='object_unavailable'
     assert manifest['errors'][0]['retryable'] is False
     assert manifest['errors'][0]['acquisition_attempts']==1
     assert_no_parts(app.state.store)
@@ -306,3 +305,11 @@ def test_failed_acquisition_still_dispatches_native_unit_and_next_unit(tmp_path,
                                        resume=False,lifecycle=Owner(),parallel=False)
     assert [row['unit_identity'] for row in references]==['0','1']
     assert all(row['input_assets'][0]['status']=='failed' for row in calls)
+
+
+def test_direct_transport_ignores_remote_digest_and_keeps_length_check(monkeypatch):
+    closed=response(monkeypatch,b'abcd',4)
+    sink=Sink()
+    downloads.download_url('http://synthetic.test/trace',sink,lambda:False,5,4,'0'*64)
+    assert sink.data==b'abcd' and sink.digest.hexdigest()==hashlib.sha256(b'abcd').hexdigest()
+    assert closed==[True]

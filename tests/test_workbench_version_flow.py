@@ -58,7 +58,9 @@ def internal_tool():
                 if state.get('on_download'):state['on_download']()
                 payload=b'invalid-format' if state['invalid_format'] else TRACE
                 receipt=dict(schema=SCHEMA,candidate_id=value['candidate_id'],revision=value['revision'],offset=0,size=len(payload),sha256=hashlib.sha256(payload).hexdigest())
-                if state['corrupt'] or state.get('fail_candidate')==value['candidate_id']:payload=payload[:-1]+b'X'
+                if state.get('fail_candidate')==value['candidate_id']:
+                    self.send_error(404);return
+                if state['corrupt']:payload=payload[:-1]+b'X'
             data=payload if receipt else json.dumps(result).encode()
             self.send_response(200)
             if receipt:self.send_header('X-Codrax-Receipt',base64.b64encode(json.dumps(receipt).encode()).decode())
@@ -313,16 +315,15 @@ def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,i
     assert client.post(base+'/version-import',headers=headers,json={'groups':[bad],'request_key':'wrong'}).status_code==409
 
 
-def test_corrupt_download_is_not_published_and_resume_retries_same_object(tmp_path,internal_tool):
+def test_http_download_keeps_observed_hash_without_checking_remote_content(tmp_path,internal_tool):
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     selected=group(client,headers,base)
-    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'retry'}).json()
+    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'changed'}).json()
     state['corrupt']=True
-    job=run_prepare(app,ack['id'])
-    assert job['status']=='failed' and job['error_code']=='version_content_changed'
-    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==0
-    state['corrupt']=False
     assert run_prepare(app,ack['id'])['status']=='completed'
+    with app.state.store.db() as db:asset=db.execute('SELECT * FROM assets').fetchone()
+    assert Path(asset['storage_path']).read_bytes()==TRACE[:-1]+b'X'
+    assert asset['sha256']==hashlib.sha256(TRACE[:-1]+b'X').hexdigest()
     assert not list(app.state.store.root.rglob('*.part'))
 
 
@@ -382,7 +383,7 @@ def test_partial_download_checkpoint_resumes_without_redownloading_finished_file
         assert len(json.loads(data['request'])['version_completed'])==1
         manifest=json.loads(data['manifest'])
         assert len(manifest['entries'])==1 and len(manifest['errors'])==1
-        assert manifest['errors'][0]['error_code']=='version_content_changed'
+        assert manifest['errors'][0]['error_code']=='object_unavailable'
     state['fail_candidate']=None
     assert run_prepare(app,ack['id'])['status']=='completed'
     downloads=[x['candidate_id'] for x in state['calls'] if x['action']=='download']

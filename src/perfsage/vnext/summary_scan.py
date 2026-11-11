@@ -3,8 +3,7 @@ from threading import Lock
 from pathlib import Path
 
 from perfsage import native_unit
-from ..source_identity import validate_identity,fingerprint
-from .importer import digest,detect
+from .importer import detect
 
 
 class SummaryFrameScans:
@@ -17,13 +16,7 @@ class SummaryFrameScans:
     @staticmethod
     def _verify(source,check):
         check()
-        identity=source.get('local_copy_identity') or source.get('file_identity')
-        if identity:
-            actual=validate_identity(source['path'],identity)
-            if source.get('file_identity') and actual!=source.get('sha256'):
-                raise ValueError('summary scan immutable source identity mismatch')
-        elif digest(source['path'],check=check)!=source.get('sha256'):
-            raise ValueError('summary scan source no longer matches saved SHA256')
+        with Path(source['path']).open('rb'):pass
 
     def scan(self,frame,check,offset_ms=0,duration_ms=0):
         check()
@@ -42,13 +35,9 @@ class SummaryFrameScans:
         tid=frame.get('thread_id')
         if type(tid) is not int or tid<=0:raise ValueError('saved frame thread identity unavailable')
         key=(source['source_id'],tid,begin,finish)
-        stat=Path(source['path']).stat()
-        stamp=tuple(fingerprint(stat))
-        with self.lock:cached=self.cache.get(key)
-        if cached is not None:
-            if cached[0]!=stamp:raise ValueError('summary scan source changed after cached query')
-            return cached[1]
         self._verify(source,check)
+        with self.lock:cached=self.cache.get(key)
+        if cached is not None:return cached
         source=dict(source)
         if not source.get('format'):source['format']=detect(source['path'],max_bytes=1024*1024)
         if source['format'] not in ('text_ftrace','openharmony_sys'):
@@ -58,13 +47,9 @@ class SummaryFrameScans:
             configuration=self.configuration,thread_id=tid,start_ns=begin,end_ns=finish),
             cancelled=lambda:(check() or False))
         check()
-        self._verify(source,check)
-        after=Path(source['path']).stat()
-        if tuple(fingerprint(after))!=stamp:
-            raise ValueError('summary scan source changed during native query')
         with self.lock:
             if len(self.cache)>=8:self.cache.pop(next(iter(self.cache)))
-            self.cache[key]=(stamp,result)
+            self.cache[key]=result
         return result
 
     def close(self):

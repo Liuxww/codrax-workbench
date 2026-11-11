@@ -359,7 +359,7 @@ class UploadSink:
                 block=stream.read(1024*1024)
                 if not block:break
                 digest.update(block);size+=len(block)
-        if _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
+        if self.kind not in ('trace','operations','io_map') and _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
         self.digest,self.size=digest,size
 
     def _registration_snapshot(self,context,version_context):
@@ -732,7 +732,6 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                         continue
                     key=selection_key(side,selected_kind,current)
                     if source.get('root_id') and key in selected:
-                        if selected[key]!=_fingerprint(info):raise WorkbenchError('input_changed',409)
                         scan_diagnostics['repeated_selection']+=1
                     external=bool(source.get('root_id'))
                     if not external:total += info.st_size
@@ -745,7 +744,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                         with store.db() as db:
                             upload = db.execute('SELECT name,sha256,size FROM assets WHERE id=? AND project_id=?',
                                                 (source['asset_id'], dataset['project_id'])).fetchone()
-                        if upload['size'] != info.st_size:
+                        if selected_kind not in ('trace','operations','io_map') and upload['size'] != info.st_size:
                             raise WorkbenchError('input_changed', 409)
                     item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
                                 size=info.st_size, side=side, kind=selected_kind, root_id=source.get('root_id'),
@@ -780,6 +779,15 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
         return manifest
 
 
+ANALYSIS_INPUT_KINDS=('trace','operations','io_map')
+
+
+def _require_readable_input(path,cancelled):
+    _check_cancel(cancelled)
+    if _linked(path) or not path.is_file():raise WorkbenchError('input_unavailable',503,retryable=True)
+    with path.open('rb'):pass
+
+
 def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
     """Verify an exact registered observation before the task facade handoff."""
     with store.db() as db:
@@ -787,12 +795,17 @@ def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
                                 (entry['asset_id'], project_id)).fetchone()
     if not registered:
         raise WorkbenchError('resource_not_found', 404)
-    if any(registered[key] != entry[key] for key in ('sha256', 'size', 'side', 'kind', 'root_id')):
+    # Compare saved descriptors only; no current file bytes/attributes are read.
+    keys=('sha256','side','kind','root_id') if entry['kind'] in ANALYSIS_INPUT_KINDS else ('sha256','size','side','kind','root_id')
+    if any(registered[key] != entry[key] for key in keys):
         raise WorkbenchError('input_changed', 409)
     path, _ = _authorized_path(store, project_id, entry)
     if Path(registered['storage_path']).absolute() != path.absolute():
         raise WorkbenchError('input_changed', 409)
-    if path.stat().st_size != entry['size'] or _entry_identity(path, entry, cancelled) != entry['sha256']:
+    if entry['kind'] in ANALYSIS_INPUT_KINDS:
+        try:_require_readable_input(path,cancelled)
+        except OSError as exc:raise WorkbenchError('input_unavailable',503,retryable=True) from exc
+    elif path.stat().st_size != entry['size'] or _entry_identity(path, entry, cancelled) != entry['sha256']:
         raise WorkbenchError('input_changed', 409)
     return path
 
@@ -805,8 +818,12 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
             from ..source_identity import immutable_identity
             candidate=dict(candidate,file_identity=immutable_identity(path,
                 [candidate['root_id'],candidate.get('root_revision'),candidate['side']],candidate['fingerprint']))
-        sha256 = _entry_identity(path, candidate, cancelled)
-        if candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
+        if candidate['kind'] in ANALYSIS_INPUT_KINDS:
+            _require_readable_input(path,cancelled)
+            from ..vnext.importer import digest
+            sha256=candidate.get('expected_sha256') or (candidate.get('file_identity') or {}).get('key') or digest(path,check=lambda:_check_cancel(cancelled))
+        else:sha256=_entry_identity(path,candidate,cancelled)
+        if candidate['kind'] not in ANALYSIS_INPUT_KINDS and candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
             raise WorkbenchError('input_changed', 409)
         # Immutable raw Trace discovery is metadata-only. The parser
         # validates the container/text format when this file is used.
@@ -815,7 +832,7 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
         else:detected = _format(path, candidate['kind'],dict(limits,
             max_upload_bytes=max(limits['max_upload_bytes'],candidate['size']))
             if candidate.get('root_id') else limits)
-        if detected!='unverified_trace' and _fingerprint(path.stat()) != candidate['fingerprint']:
+        if candidate['kind'] not in ANALYSIS_INPUT_KINDS and detected!='unverified_trace' and _fingerprint(path.stat()) != candidate['fingerprint']:
             raise WorkbenchError('input_changed', 409)
         return dict(candidate,sha256=sha256,format=detected),None
     except WorkbenchError as exc:
@@ -832,7 +849,8 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
 def _check_prepared_entry(store,dataset,entry,cancelled):
     try:
         path,_=_authorized_path(store,dataset['project_id'],entry)
-        if _entry_identity(path,entry,cancelled)!=entry['sha256']:raise WorkbenchError('input_changed',409)
+        if entry['kind'] in ANALYSIS_INPUT_KINDS:_require_readable_input(path,cancelled)
+        elif _entry_identity(path,entry,cancelled)!=entry['sha256']:raise WorkbenchError('input_changed',409)
     except OSError:raise WorkbenchError('input_unavailable',503,retryable=True) from None
     except WorkbenchError as exc:
         if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
@@ -875,7 +893,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
             # No re-enumeration or changed digest on retries after publication.
             checked=_input_results(manifest['entries'],lambda entry:_check_prepared_entry(store,dataset,entry,cancelled),workers,cancelled)
             for position,(entry,_) in enumerate(checked,1):
-                stage='input_identity' if entry.get('file_identity') else 'input_hash'
+                stage='input_available' if entry['kind'] in ANALYSIS_INPUT_KINDS else 'input_hash'
                 reporter.report(stage,position,len(manifest['entries']),entry['name'],force=position==len(manifest['entries']))
             reporter.finish()
             from .prepared_metadata import prepare

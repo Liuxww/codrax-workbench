@@ -88,8 +88,6 @@ class TraceFileSink:
         if self.item.get('size') and self.size!=self.item['size']:
             raise WorkbenchError('version_content_changed',409,retryable=self.size<self.item['size'])
         digest=self.digest.hexdigest()
-        if self.item.get('sha256') and digest!=self.item['sha256']:
-            raise WorkbenchError('version_content_changed',409)
         self.stream.flush();os.fsync(self.stream.fileno());self.stream.close()
         suffix=Path(self.item['name']).suffix.lower()
         if suffix not in ('.sys','.trace','.txt','.ftrace','.html','.hitrace','.atrace'):suffix='.trace'

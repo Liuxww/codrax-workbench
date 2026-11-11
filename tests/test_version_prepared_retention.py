@@ -50,11 +50,11 @@ def pending(store,job,keys,sources,name='a'):
     _mark_pending(store,'version',keys[name],job,asset,Path(sources[name]['path']))
 
 
-def test_legacy_pending_intact_file_restores_after_hash_without_sql_writer(environment,monkeypatch):
+def test_legacy_pending_input_readability_is_checked_without_sql_writer(environment,monkeypatch):
     from perfsage.workbench import inputs
     store,job,keys,sources,lifecycle=setup_release(environment)
     pending(store,job,keys,sources)
-    original_db=store.db;original_hash=inputs._hash;writers=[]
+    original_db=store.db;original_hash=inputs._require_readable_input;writers=[]
     @contextmanager
     def observed(write=False,**kwargs):
         with original_db(write,**kwargs) as db:
@@ -62,9 +62,9 @@ def test_legacy_pending_intact_file_restores_after_hash_without_sql_writer(envir
             try:yield db
             finally:writers.pop()
     def checked(*args):
-        assert not any(writers),'hashing held SQLite writer'
+        assert not any(writers),'input readability held SQLite writer'
         return original_hash(*args)
-    monkeypatch.setattr(store,'db',observed);monkeypatch.setattr(inputs,'_hash',checked)
+    monkeypatch.setattr(store,'db',observed);monkeypatch.setattr(inputs,'_require_readable_input',checked)
     assert acquisition(store,job,'a')['id']=='a'
     with store.db() as db:
         request=json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])
@@ -83,12 +83,12 @@ def test_legacy_pending_missing_file_redownloads_only_that_object(environment):
     assert acquisition(store,job,'b')['id']=='b' and Path(sources['b']['path']).exists()
 
 
-def test_corrupt_pending_is_not_blessed_or_deleted(environment):
+def test_pending_input_is_retained_without_content_comparison(environment):
     store,job,keys,sources,lifecycle=setup_release(environment)
     pending(store,job,keys,sources);path=Path(sources['a']['path']);path.write_bytes(b'bad')
-    with pytest.raises(WorkbenchError,match='version_content_changed'):acquisition(store,job,'a')
+    assert acquisition(store,job,'a')['id']=='a'
     assert path.read_bytes()==b'bad'
-    with store.db() as db:assert db.execute("SELECT available FROM assets WHERE id='a'").fetchone()[0]==0
+    with store.db() as db:assert db.execute("SELECT available FROM assets WHERE id='a'").fetchone()[0]==1
 
 
 @pytest.mark.parametrize('change',["cancel_requested=1","attempt=2"])
@@ -118,7 +118,7 @@ def test_pending_restore_cas_preserves_new_metadata(environment,monkeypatch):
     from perfsage.workbench import inputs
     store,job,keys,sources,lifecycle=setup_release(environment)
     pending(store,job,keys,sources)
-    original=inputs._hash;changed=[]
+    original=inputs._require_readable_input;changed=[]
     def concurrent(*args):
         value=original(*args)
         if not changed:
@@ -128,7 +128,7 @@ def test_pending_restore_cas_preserves_new_metadata(environment,monkeypatch):
                 request=json.loads(row[0]);request['unrelated_new_field']='preserved'
                 db.execute("UPDATE datasets SET request=? WHERE id='version'",(encode(request),))
         return value
-    monkeypatch.setattr(inputs,'_hash',concurrent)
+    monkeypatch.setattr(inputs,'_require_readable_input',concurrent)
     assert acquisition(store,job,'a')['id']=='a'
     with store.db() as db:
         row=db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()

@@ -90,7 +90,7 @@ def test_duplicate_objects_and_unbounded_page_rejected():
     with pytest.raises(WorkbenchError): lookup_result(result)
 
 
-@pytest.mark.parametrize('change', [{'revision': 'rev-2'}, {'size': 1}, {'sha256': '0'*64}, {'offset': True}])
+@pytest.mark.parametrize('change', [{'revision': 'rev-2'}, {'size': 1}, {'offset': True}])
 def test_content_drift_receipt_rejected(change):
     request = download_request(found(), 'object-1', offset=2)
     receipt = dict(schema=SCHEMA, candidate_id='object-1', revision='rev-1', offset=2,
@@ -197,3 +197,10 @@ def test_version_groups_allow_baseline_and_require_unique_groups_and_selection()
     with pytest.raises(WorkbenchError):version_group_selection([row])
     row=selection('target',1);row['expected_sha256']='browser-value'
     with pytest.raises(WorkbenchError):version_group_selection([row])
+
+
+def test_receipt_hash_is_metadata_without_input_content_admission():
+    request=download_request(found(),'object-1')
+    receipt=dict(schema=SCHEMA,candidate_id='object-1',revision='rev-1',offset=0,
+                 size=request['expected_size'],sha256='0'*64)
+    assert download_receipt(receipt,request)==receipt

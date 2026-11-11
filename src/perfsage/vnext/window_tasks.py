@@ -96,8 +96,7 @@ def _task_lease_control(db,run_id):
 def _input_identity(path,configuration):
     identity=((configuration.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
     if identity:
-        from ..source_identity import validate_identity
-        return validate_identity(path,identity)
+        return identity['key']
     return digest(path)
 
 
@@ -109,6 +108,24 @@ def _snapshot_files(snapshots,paths):
         if key not in resolved:resolved[key]=str(Path(path).resolve())
         canonical=resolved[key]
         if canonical not in snapshots:snapshots[canonical]=digest(canonical)
+
+
+def _verify_task_inputs(request):
+    """Analysis inputs need availability; tools/other inputs keep their checks."""
+    inputs=list(request.get('inputs',[]))+list(request.get('baseline') or [])
+    inputs.extend(row['trace'] for row in request.get('rows',[]))
+    inputs.extend(row['path'] for row in request.get('planned_sources',[]))
+    contexts=list((request['configuration'].get('source_contexts') or {}).values())
+    contexts.extend((request.get('acquisition_metadata',{}).get('source_contexts') or {}).values())
+    for context in contexts:
+        inputs.extend(context.get('operation_files',[]))
+        inputs.extend(context.get('io_map_files',[]))
+        if context.get('io_map_file'):inputs.append(context['io_map_file'])
+    analysis_inputs={str(Path(path).resolve()) for path in inputs}
+    for path,identity in request['sources'].items():
+        if str(Path(path).resolve()) in analysis_inputs:
+            with Path(path).open('rb'):pass
+        elif digest(path)!=identity:raise ValueError('task input content changed')
 
 
 def submit_window_task(workspace,request_id,rows,*,kind,configuration):
@@ -386,8 +403,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         revision=_engine_revision()
         if revision!=request['engine_revision'] and request['engine_revision'] not in _engine_revisions():
             raise EngineChangedError('engine changed; submit a new task')
-        for path,identity in request['sources'].items():
-            if _input_identity(path,request['configuration'])!=identity:raise ValueError('task input content changed')
+        _verify_task_inputs(request)
         if request['kind']=='trace':
             from .engine import create_run,analyze_run
             execution=Path(workspace).resolve()/'e'/run_id

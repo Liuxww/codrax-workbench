@@ -143,8 +143,6 @@ class VersionSourceLifecycle:
                     entry=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)
                     asset=legacy[data['id']].get(key)
                     if asset and Path(asset['storage_path']).is_file():
-                        if ((item['size'] and asset['size']!=item['size']) or (item['sha256'] and asset['sha256']!=item['sha256'])):
-                            raise WorkbenchError('version_content_changed',409)
                         entry['legacy_file']=asset
                     self.objects[ref]=entry
                     self.sources.append(row)

@@ -63,7 +63,8 @@ def test_scan_cache_is_turn_local_and_shared_without_files(tmp_path,monkeypatch,
     def cancelled():raise native_unit.NativeUnitCancelled('stop')
     with pytest.raises(native_unit.NativeUnitCancelled):scans.scan(frame,cancelled)
     path.write_bytes(b'changed')
-    with pytest.raises(ValueError,match='changed after cached'):scans.scan(frame,lambda:False)
+    assert scans.scan(frame,lambda:False)==dict(frames=[],counts={})
+    assert len(calls)==1
     scans.close();assert not scans.cache
 
 

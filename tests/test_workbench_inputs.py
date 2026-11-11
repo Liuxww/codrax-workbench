@@ -433,8 +433,7 @@ def test_retry_never_enumerates_a_published_directory(environment):
     second = prepare_dataset(store, dataset)
     assert second == first and len(second['entries']) == 1
     (root / 'a.sys').write_bytes(TRACE + b'changed')
-    with pytest.raises(WorkbenchError, match='input_changed'):
-        prepare_dataset(store, dataset)
+    assert prepare_dataset(store,dataset)==first
 
 
 def test_cancelled_hash_keeps_frozen_selection(environment):
@@ -465,27 +464,14 @@ def test_cancel_during_enumeration_and_file_limit(environment):
         prepare_dataset(store, dataset, lambda: True)
 
 
-def test_hash_detects_change_during_read(environment, monkeypatch):
+def test_first_trace_hash_is_recorded_without_freshness_checks(environment,monkeypatch):
     import perfsage.workbench.inputs as inputs
-    store, root = environment
-    path = root / 'a.trace'
-    path.write_bytes(TRACE + b' ' * (2 * 1024 * 1024))
-    dataset = admit(store, [dict(root_id='root', relative_path='a.trace')])
-    original = inputs._hash
-    def changing(path, expected, cancelled):
-        checks = 0
-        def during_read():
-            nonlocal checks
-            checks += 1
-            if checks == 3:
-                # The first 1 MiB chunk was already read from the open stream.
-                with path.open('ab') as stream:
-                    stream.write(b'changed')
-            return cancelled()
-        return original(path, expected, during_read)
-    monkeypatch.setattr(inputs, '_hash', changing)
-    with pytest.raises(WorkbenchError, match='input_changed'):
-        prepare_dataset(store, dataset)
+    store,root=environment
+    path=root/'a.trace';path.write_bytes(TRACE)
+    dataset=admit(store,[dict(root_id='root',relative_path='a.trace')])
+    monkeypatch.setattr(inputs,'_hash',lambda *a:pytest.fail('freshness hash wrapper'))
+    result=prepare_dataset(store,dataset)
+    assert result['entries'][0]['sha256']==hashlib.sha256(TRACE).hexdigest()
 
 
 def test_directory_changes_during_discovery_are_not_published(environment, monkeypatch):
@@ -510,14 +496,16 @@ def test_directory_changes_during_discovery_are_not_published(environment, monke
         assert db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()[0] is None
 
 
-def test_uploaded_content_change_before_prepare_is_rejected(environment):
+def test_uploaded_input_reuses_download_identity_before_prepare(environment):
     store, _ = environment
     sink = UploadSink(store, 'project', 'user', 'uploaded.trace')
     sink.write(TRACE)
     upload = sink.finish()
-    sink.destination.write_bytes(TRACE.replace(b'demo', b'fake'))
-    with pytest.raises(WorkbenchError, match='input_changed'):
-        prepare_dataset(store, upload['id'])
+    sink.destination.write_bytes(TRACE.replace(b'demo', b'fake')+b'\n')
+    result=prepare_dataset(store,upload['id'])
+    with store.db() as db:registered=db.execute('SELECT sha256 FROM assets WHERE id=?',(upload['asset_id'],)).fetchone()[0]
+    assert result['entries'][0]['sha256']==registered
+    assert validate_manifest_entry(store,'project',result['entries'][0])==sink.destination
 
 
 def test_revoked_root_and_cross_project_are_not_authorized(environment):

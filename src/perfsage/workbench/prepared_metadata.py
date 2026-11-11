@@ -206,7 +206,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     old=manifest.get('prepared_metadata')
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
-        if all(Path(row['path']).is_file() and (row.get('deferred') or file_digest(row['path'])==row.get('sha256'))
+        if all(Path(row['path']).is_file()
                for row in old.get('maps',[])):
                 with PreparationStage('auxiliary_preparation',dataset_id=dataset['id'],cache='hit',sources=len(sources)):
                     metadata=_annotate_inode_coverage(_annotate_operation_coverage(old,sources),sources)
@@ -283,7 +283,6 @@ def attach(manifest,metadata,grouped,aliases,identities,capture_names=None,selec
 def for_analysis(store,request):
     """Project task-local roles without mutating reusable preparation facts."""
     scopes=[];coverage=[]
-    from ..vnext.importer import digest as file_digest
     datasets=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:
@@ -294,10 +293,10 @@ def for_analysis(store,request):
     for dataset_id,metadata in datasets:
         for mapping in metadata.get('maps',[]):
             if mapping.get('deferred'):continue
-            identity=(mapping['path'],mapping['sha256'])
+            identity=mapping['path']
             if identity not in verified:
-                if not Path(mapping['path']).is_file() or file_digest(mapping['path'])!=mapping['sha256']:
-                    raise WorkbenchError('prepared_metadata_changed',409,message='辅助数据已变更或被清理，请重新准备数据。')
+                if not Path(mapping['path']).is_file():
+                    raise WorkbenchError('prepared_metadata_changed',409,message='辅助数据文件不存在，请重新准备数据。')
                 verified.add(identity)
         role=(request.get('dataset_roles') or {}).get(dataset_id)
         scopes.extend(dict(value,side=role or value['side']) for value in metadata.get('scopes',[]))

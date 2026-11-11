@@ -66,7 +66,7 @@ def test_unified_catalog_download_prepare_and_capacity(tmp_path,local_tool):
     assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id']==dataset['id']
 
 
-@pytest.mark.parametrize('changes',({'corrupt':True},{'oversize':True},{'exit':2},{'error':'authentication_failed'}))
+@pytest.mark.parametrize('changes',({'oversize':True},{'exit':2},{'error':'authentication_failed'}))
 def test_failed_tool_never_publishes(tmp_path,local_tool,changes):
     # Query first, then change the private tool configuration for the prepare worker.
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
@@ -119,3 +119,14 @@ def test_metadata_failure_is_not_an_empty_catalog(tmp_path,local_tool,changes,co
     with pytest.raises(WorkbenchError) as error:provider.catalog({'action':'products'})
     assert error.value.code==code
     assert not list((tmp_path/'workspace'/'tmp'/'version-source').iterdir())
+
+
+def test_local_download_uses_observed_content_without_remote_hash_check(tmp_path,local_tool):
+    local_tool['settings']['corrupt']=True
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selection=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selection],'request_key':'changed'},headers=headers).json()
+    assert run_prepare(app,ack['id'])['status']=='completed'
+    with app.state.store.db() as db:asset=db.execute('SELECT * FROM assets').fetchone()
+    assert Path(asset['storage_path']).read_bytes()==TRACE[:-1]+b'X'
+    assert asset['sha256']==hashlib.sha256(TRACE[:-1]+b'X').hexdigest()
