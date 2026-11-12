@@ -3,6 +3,7 @@ import json
 import pytest
 from test_workbench_inputs import environment
 from perfsage.workbench.job_names import display_name
+from perfsage.workbench.job_names import report_version_names
 from perfsage.workbench.storage import encode
 
 
@@ -49,3 +50,39 @@ def test_excel_and_original_upload_names(environment):
         job=dict(kind='analysis',project_id='project',request=json.dumps({'dataset_ids':['excel']}))
         assert display_name(db,job)=='滑动对比.xlsx'
         assert display_name(db,dict(job,request='invalid'),['/upload/sample.ftrace'])=='sample.ftrace'
+
+
+@pytest.mark.parametrize('path,expected',[
+    ('batch/V2026.09/','V2026.09'),
+    (r'batch\V2026.09','V2026.09'),
+    ('.','approved'),
+])
+def test_overview_selected_names_and_roles(environment,path,expected):
+    from perfsage.vnext.legacy_report_adapter import _assemble_report
+    from perfsage.vnext.report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
+    from jinja2 import Environment,FileSystemLoader,select_autoescape
+    from pathlib import Path
+    store,_=environment
+    request=dict(dataset_ids=['version','shared','version'],
+                 dataset_roles={'version':'target','shared':'baseline'})
+    with store.db(write=True) as db:
+        dataset(db,'version',{'version_groups':[{'version_name':'V2026.10 <release>',
+            'version_id':'opaque','side':'baseline'}]})
+        dataset(db,'shared',{'sources':[{'root_id':'root','relative_path':path,'side':'target'}]})
+        names=report_version_names(db,'project',request)
+        assert names=={'target':'V2026.10 <release>','baseline':expected}
+        assert report_version_names(db,'other',request)=={}
+    data=_assemble_report(result={'report_version_names':names},
+        profile={'has_baseline':True},comparison_summary={},totals=ReportTotals(3,2,3,0),
+        frames=[],group_cases=GroupCases([],{}),roots=FrameCauseSummary([],[]),
+        accounting=ReportAccounting([]))
+    comparison=data['overview']['version_comparison']
+    assert comparison['target_version_name']==names['target']
+    assert comparison['baseline_version_name']==expected
+    assert comparison['target_frame_count']==3
+    assert comparison['baseline_frame_count']==2
+    env=Environment(loader=FileSystemLoader(Path(__file__).resolve().parents[1]/'templates'),
+                    autoescape=select_autoescape())
+    html=env.get_template('pages/overview.html').render(report_data=data,layout=data['report_layout'])
+    assert '<div class="metric-footnote">V2026.10 &lt;release&gt;</div>' in html
+    assert f'<div class="metric-footnote">{expected}</div>' in html

@@ -1400,8 +1400,10 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         unmatched_ratio=round(unmatched / max(1, len(frames)) * 100, 1) if has_baseline else 0)
     if (result.get('jank_detection') or {}).get('mode')=='jank_event_sync':
         frame_overview['observed_jank_count']=totals.target
+    version_names=result.get('report_version_names') or {}
     version_comparison = dict(
-        target_version_name='目标版本' if has_baseline else '当前数据', baseline_version_name='基线版本',
+        target_version_name=version_names.get('target') or ('目标版本' if has_baseline else '当前数据'),
+        baseline_version_name=version_names.get('baseline') or '基线版本',
         target_frame_count=totals.target, baseline_frame_count=totals.baseline,
         frame_count_delta=delta,
         frame_count_delta_ratio=round(delta / max(1, totals.baseline) * 100, 1) if delta is not None else None)

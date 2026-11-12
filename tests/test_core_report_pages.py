@@ -70,3 +70,25 @@ def test_page_only_files_are_physically_deleted():
         'static/scope_comparison.css',
     ):
         assert not (root / name).exists(), name
+
+
+@pytest.mark.parametrize('has_baseline,target,baseline,expected',[
+    (True,'V105','V100','V105 vs V100'),
+    (True,'V105、V106','V100、V101','V105、V106 vs V100、V101'),
+    (False,'V105','V100','V105'),
+    (True,'release <105>','baseline & 100','release &lt;105&gt; vs baseline &amp; 100'),
+])
+def test_version_summary_title_uses_selected_names(has_baseline,target,baseline,expected):
+    import json
+    from jinja2 import Environment,FileSystemLoader,select_autoescape
+    root=Path(__file__).resolve().parents[1]
+    data=json.loads((root/'sample_report_data.json').read_text('utf8'))
+    data['report_layout']={'has_baseline':has_baseline}
+    data['overview']['version_comparison'].update(target_version_name=target,baseline_version_name=baseline)
+    data['overview']['agent_version_summary']={'status':'succeeded','html':'<p>saved summary</p>'}
+    env=Environment(loader=FileSystemLoader(root/'templates'),autoescape=select_autoescape())
+    html=env.get_template('pages/overview.html').render(report_data=data,layout=data['report_layout'])
+    title='版本丢帧总结 · '+expected
+    assert f'<h2>{title} · codrax agent</h2>' in html
+    assert f'<iframe title="{title}"' in html
+    if not has_baseline:assert ' vs ' not in html

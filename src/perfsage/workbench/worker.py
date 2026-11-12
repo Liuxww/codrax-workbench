@@ -239,6 +239,9 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     from ..analysis_intensity import apply_intensity
     # New tasks freeze their strength; legacy snapshots without it retain medium.
     config=apply_intensity(request['configuration'],request.get('analysis_intensity','medium'))
+    from .job_names import report_version_names
+    with store.db() as db:
+        config['report_version_names']=report_version_names(db,job['project_id'],request)
     config.pop('report_summary_scope',None)
     if cases and request.get('kind','trace')=='trace':config['report_summary_scope']='version'
     allocation=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}').get('allocated_workers')

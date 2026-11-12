@@ -12,6 +12,12 @@
   {% set agent_summary = report_data.overview.agent_version_summary | default({}) %}
   {% if agent_summary %}
   {% set summary_title = '窗口 Fence 丢帧总结' if report_data.report_layout.report_kind | default('') == 'fence_window' else '版本丢帧总结' %}
+  {% if report_data.report_layout.report_kind | default('') != 'fence_window' %}
+  {% set comparison = report_data.overview.version_comparison | default({}) %}
+  {% set target_name = comparison.target_version_name | default('目标版本', true) %}
+  {% set baseline_name = comparison.baseline_version_name | default('基线版本', true) %}
+  {% set summary_title = summary_title ~ ' · ' ~ target_name ~ (' vs ' ~ baseline_name if layout.has_baseline | default(true) else '') %}
+  {% endif %}
   <section class="panel version-summary-panel" aria-label="{{ summary_title }}">
     <div class="panel-header"><div><h2>{{ summary_title }} · {{ '分析详情' if agent_summary.transport | default('') == 'evidence-summary-agent/1' else 'codrax agent' }}</h2>
       <p>基于已保存分析结果生成；逐帧根因与统计保持原有口径。</p></div></div>

@@ -24,6 +24,40 @@ def catalog_version_name(db,project,record,version_id):
     return version_id
 
 
+def _selection_labels(db,project,data,override=None):
+    labels=[]
+    groups=data.get('version_groups') or data.get('version_selection') or []
+    if groups:
+        for group in groups:
+            name=group.get('version_name') or group.get('version_id')
+            if name:labels.append((override or group.get('side'),str(name)))
+        return labels
+    shared=[source for source in data.get('sources',[]) if source.get('root_id')]
+    if shared:
+        for source in shared:
+            name=_leaf(source.get('relative_path'))
+            if not name:
+                root=db.execute('SELECT path,label FROM import_roots WHERE id=? AND project_id=?',
+                    (source['root_id'],project)).fetchone()
+                name=(_leaf(root['path']) or root['label']) if root else '共享目录'
+            labels.append((override or source.get('side'),name))
+        return labels
+    return labels
+
+
+def report_version_names(db,project,request):
+    """Selected version/directory labels with task-local roles, in selection order."""
+    labels=[]
+    roles=request.get('dataset_roles') or {}
+    for identity in dict.fromkeys(request.get('dataset_ids') or []):
+        row=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
+                       (identity,project)).fetchone()
+        if row:labels.extend((side or 'target',name) for side,name in
+            _selection_labels(db,project,_object(row['request']),roles.get(identity)))
+    return {side:'、'.join(dict.fromkeys(name for role,name in labels if role==side))
+            for side in ('target','baseline') if any(role==side for role,_ in labels)}
+
+
 def display_name(db,job,trace_names=()):
     job=dict(job)
     projection=_object(job.get('projection'))
@@ -42,21 +76,9 @@ def display_name(db,job,trace_names=()):
         for identity in ids:
             data=datasets.get(identity,{})
             override=roles.get(identity)
-            groups=data.get('version_groups') or data.get('version_selection') or []
-            if groups:
-                for group in groups:
-                    name=group.get('version_name') or group.get('version_id')
-                    if name:labels.append((override or group.get('side'),str(name)))
-                continue
-            shared=[source for source in data.get('sources',[]) if source.get('root_id')]
-            if shared:
-                for source in shared:
-                    name=_leaf(source.get('relative_path'))
-                    if not name:
-                        root=db.execute('SELECT path,label FROM import_roots WHERE id=? AND project_id=?',
-                            (source['root_id'],job['project_id'])).fetchone()
-                        name=(_leaf(root['path']) or root['label']) if root else '共享目录'
-                    labels.append((override or source.get('side'),name))
+            selected_labels=_selection_labels(db,job['project_id'],data,override)
+            if selected_labels or data.get('version_groups') or data.get('version_selection'):
+                labels.extend(selected_labels)
                 continue
             assets=list(db.execute("SELECT name,kind,side,id FROM assets WHERE dataset_id=? AND project_id=? ORDER BY CASE WHEN kind='windows' THEN 0 ELSE 1 END,name LIMIT 100",
                 (identity,job['project_id'])))

@@ -72,6 +72,7 @@ def test_platform_case_filter_at_submission(environment,monkeypatch,platform,exp
     captured=[]
     def submit(*args,**kwargs):
         captured.append((args[2],kwargs['configuration']['prepared_local_tools']['scopes']))
+        assert kwargs['configuration']['report_version_names']=={'target':root.name}
         assert (kwargs['configuration'].get('report_summary_scope')=='version')==(explicit and kind=='trace')
         return {}
     for name in ('submit_trace_task','submit_startup_task','submit_window_task'):

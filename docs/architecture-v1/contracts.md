@@ -1,5 +1,17 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-12：总览卡片版本名称
+
+Workbench 提交分析时复用任务名称的已登记来源标签，按 dataset_roles 覆盖准备时角色，
+将所选版本名（缺失时版本 ID）或共享目录所选路径的末级目录名写入 configuration 的
+report_version_names（target/baseline）。选择整个共享根时取登记根路径末级目录名；
+同侧多项按选择顺序去重并用顿号连接，不访问版本服务或扫描共享目录。
+Python 报告组装将标签保存到 overview.version_comparison 既有的
+target_version_name/baseline_version_name，供数字下方说明和版本总结标题显示；对比标题为目标名称 vs 基线名称，
+单版本仅显示当前名称；缺少标签仍保留旧称。
+仅变更输入元数据与报告展示，无新增类关系、C++ ABI、根因规则或计数口径变化。
+更新服务代码后新报告生效，已生成报告不自动改写；回退撤销本节对应的标签传递与投影。
+
 ## 2026-11-11：原始输入统一取消内容变化复核
 
 原始输入包含 Trace、inode、操作列表、Excel 窗口文件和 metrics。准备/恢复/提交

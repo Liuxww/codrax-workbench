@@ -192,7 +192,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]
             from .report_issue_projection import issues_from_core,presentation_issues
             issues=issues_from_core(core)+presentation_issues(summaries,target,by_id)
-            data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {}),
+            data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {},
+                report_version_names=manifest['config'].get('report_version_names') or {}),
                 profile=profile,comparison_summary={},totals=ReportTotals(target,baseline,target,0),frames=summaries,
                 group_cases=GroupCases(issues,{}),roots=FrameCauseSummary(core,distribution),
                 accounting=ReportAccounting(app_rows))
