@@ -82,6 +82,35 @@ def service(tmp_path,config):
     return app,client,headers,'/api/workbench/v1/projects/'+project['id']
 
 
+@pytest.mark.parametrize('action', ['files', 'summary'])
+@pytest.mark.parametrize('jank_only', [True, False])
+def test_query_forwards_jank_only_to_tool(tmp_path, internal_tool, action, jank_only):
+    state, config = internal_tool
+    app, client, headers, base = service(tmp_path, config)
+    state['pages'] = True
+    products = client.post(base+'/version/products', headers=headers, json={}).json()
+    versions = client.post(base+'/version/versions', headers=headers,
+                           json={'parent_query_id': products['query_id'], 'selected_id': 'p'}).json()
+    body = {'parent_query_id': versions['query_id'], 'selected_id': 'b1', 'jank_only': jank_only}
+    response = client.post(base+'/version/'+action, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    lookups = [call for call in state['calls'] if call['action'] == 'lookup']
+    assert len(lookups) == 2
+    assert all(call['filters'] == {'jank_only': jank_only} for call in lookups)
+    record = app.state.store
+    with record.db() as db:
+        saved = json.loads(db.execute('SELECT value FROM settings WHERE key=?',
+                                     ('version-query:'+response.json()['query_id'],)).fetchone()[0])
+    assert saved['request']['filters'] == {'jank_only': jank_only}
+    for invalid in (None, 0, 1, 'true', [], {}):
+        rejected = client.post(base+'/version/'+action, headers=headers, json=dict(body, jank_only=invalid))
+        assert rejected.status_code == 422
+    assert len([call for call in state['calls'] if call['action'] == 'lookup']) == 2
+    body.pop('jank_only')
+    assert client.post(base+'/version/'+action, headers=headers, json=body).status_code == 200
+    assert state['calls'][-1]['filters'] == {}
+
+
 def group(client,headers,base,side='target',number=1):
     def query(action,body):
         r=client.post(base+'/version/'+action,json=body,headers=headers)

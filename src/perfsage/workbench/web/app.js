@@ -87,7 +87,7 @@ async function loadVersionFiles(group) {
   container.append(loadingLine('正在加载版本数据，请稍候…'));
   let result;
   try {
-    result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
+    result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value,jank_only:$('version-jank-only').checked}});
   } catch(error) {
     if(generation===state.generation && revision===group.revision) container.replaceChildren();
     throw error;
@@ -100,7 +100,7 @@ async function loadVersionFiles(group) {
   container.replaceChildren();
   group.files=result;
   if(!result.file_count) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
-  container.append(node('p',`已纳入该版本全部 ${result.file_count} 个文件（${result.trace_count} 份 Trace${result.test_case_count ? `，${result.test_case_count} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
+  container.append(node('p',`已纳入${$('version-jank-only').checked?'卡顿筛选后的':'该版本'}全部 ${result.file_count} 个文件（${result.trace_count} 份 Trace${result.test_case_count ? `，${result.test_case_count} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
 }
 // Console registrations carry no role: "target" is only the frozen default, and the
 // analysis request's dataset roles decide which side each dataset contributes.
@@ -131,6 +131,10 @@ for(const group of versionGroups) {
   $(group.product).addEventListener('change',()=>clearVersionGroup(group));
   $(group.version).addEventListener('change',()=>guarded(()=>loadVersionFiles(group)));
 }
+$('version-jank-only').addEventListener('change',()=>{
+  versionImportPending=null;
+  for(const group of versionGroups) guarded(()=>loadVersionFiles(group));
+});
 async function submitVersionSelection(groups,generation=state.generation,requestKey=null) {
   const digest=JSON.stringify(groups);
   if(!requestKey) {

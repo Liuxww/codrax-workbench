@@ -21,6 +21,19 @@ def lookup_query(version_id='build-1', *, filters=None):
     return selected_lookup_request(choices('products'),'product-1',versions,version_id,filters=filters)
 
 
+@pytest.mark.parametrize('value', [True, False])
+def test_jank_only_filter_preserves_boolean(value):
+    filters = {'device': 'phone', 'build_type': 'release', 'jank_only': value}
+    assert lookup_query(filters=filters)['filters'] == filters
+    assert lookup_query()['filters'] == {}
+
+
+@pytest.mark.parametrize('value', [None, 0, 1, 'true', 'false', [], {}])
+def test_jank_only_filter_rejects_non_boolean(value):
+    with pytest.raises(WorkbenchError, match='invalid_version_tool_message'):
+        lookup_query(filters={'jank_only': value})
+
+
 def test_original_trace_locator_is_retained_without_becoming_a_download_path():
     message=found();locator=r'\\server\share\music_launch_123\hitrace\sample.ftrace'
     message['items'][0]['trace_path']=locator

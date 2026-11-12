@@ -121,7 +121,7 @@ class VersionCatalog:
         if record['provider']!=[settings['id'],settings['revision']]:raise WorkbenchError('snapshot_expired',409)
         return record
 
-    def query(self,project,action,parent_id=None,selected_id=None):
+    def query(self,project,action,parent_id=None,selected_id=None,filters=None):
         parent=None
         if action=='products':message=options_request('products')
         elif action=='versions':
@@ -131,7 +131,7 @@ class VersionCatalog:
         elif action=='lookup':
             parent=self.load(parent_id,project,'versions')
             products=self.load(parent['parent_id'],project,'products')
-            message=selected_lookup_request(products['result'],parent['request']['product_id'],parent['result'],selected_id)
+            message=selected_lookup_request(products['result'],parent['request']['product_id'],parent['result'],selected_id,filters=filters)
         else:raise WorkbenchError('invalid_version_query')
         result=None;seen=set();cursors=set();deadline=time.monotonic()+self.provider.settings['timeout_seconds']
         maximum=LIMITS['max_files'] if action=='lookup' else MAX_CATALOG_ITEMS

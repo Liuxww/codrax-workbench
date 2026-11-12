@@ -39,6 +39,7 @@
       "kind": "service",
       "members": [
         "submit(request, actor): TaskRef",
+        "version_query jank_only?: bool -> VersionCatalog.query(filters) -> selected_lookup_request(filters.jank_only); tool owns filtering; version-import unchanged",
         "shared submit: metadata-only acceptance; worker resolves prepared manifest identity cache and completed-result reuse",
         "job_names.display_name(metadata): source label frozen at submission; read-only legacy projection",
         "cancel(task, actor): CancelReceipt",

@@ -20,10 +20,10 @@ const elements=new Map();
 const $=id=>{if(!elements.has(id)) elements.set(id,{value:'',children:[],attributes:{},replaceChildren(){this.children=[]},append(...children){this.children.push(...children)},setAttribute(key,value){this.attributes[key]=value},removeAttribute(key){delete this.attributes[key]}});return elements.get(id)};
 const groups=[{id:'target-1',product:'p1',version:'v1',versionsProduct:'product1',versionsQuery:'versions1'},
  {id:'target-2',product:'p2',version:'v2'}];
-$('p1').value='product1';$('v1').value='version1';
+$('p1').value='product1';$('v1').value='version1';$('version-jank-only').checked=true;
 let result={query_id:'files1',status:'found',file_count:1202,trace_count:1201,test_case_count:1};
 const context={state:{generation:1},versionGroups:groups,$,node:(tag,text,className)=>({tag,text,className}),
- versionQueryPath:()=>'/version/',request:async(path)=>{assert.strictEqual(path,'/version/summary');return result}};
+ versionQueryPath:()=>'/version/',request:async(path,options)=>{assert.strictEqual(path,'/version/summary');assert.strictEqual(options.body.jank_only,true);return result}};
 vm.createContext(context);vm.runInContext(source.slice(start,end),context);
 (async()=>{
  await context.loadVersionFiles(groups[0]);
@@ -34,6 +34,21 @@ vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  assert.strictEqual(draft[0].version_id,'version1');
  assert.strictEqual(draft[0].query_id,'files1');assert.strictEqual(draft[0].side,'target');
  draft=context.versionSelectionDraft();assert.strictEqual(draft[0].side,'target');assert.strictEqual(draft[0].selection_id,'target-1');
+ // Switching the checkbox reloads the selected versions and fences old responses.
+ let oldRelease;context.request=async()=>await new Promise(resolve=>{oldRelease=resolve});
+ const oldQuery=context.loadVersionFiles(groups[0]);
+ await new Promise(resolve=>setImmediate(resolve));
+ $('version-jank-only').checked=false;
+ let change;const reloads=[];
+ $('version-jank-only').addEventListener=(event,handler)=>{assert.strictEqual(event,'change');change=handler};
+ context.guarded=fn=>{const pending=fn();reloads.push(pending);return pending};
+ context.request=async(path,options)=>{assert.strictEqual(options.body.jank_only,false);return {...result,query_id:'all-files'}};
+ const changeStart=source.indexOf("$('version-jank-only').addEventListener('change'");
+ vm.runInContext(source.slice(changeStart,source.indexOf('async function submitVersionSelection',changeStart)),context);
+ change();await Promise.all(reloads);
+ oldRelease({...result,query_id:'old-filtered'});await oldQuery;
+ assert.strictEqual(groups[0].files.query_id,'all-files');
+ assert.strictEqual(context.versionSelectionDraft()[0].query_id,'all-files');
  let release;context.request=async()=>await new Promise(resolve=>{release=resolve});
  const pending=context.loadVersionFiles(groups[0]);
  await new Promise(resolve=>setImmediate(resolve));
@@ -67,6 +82,7 @@ def test_version_help_no_longer_requests_file_selection():
     root=Path(__file__).resolve().parents[1]
     html=(root/'src/perfsage/workbench/web/index.html').read_text(encoding='utf8')
     version=html.split('<section id="version-source"',1)[1].split('</section>',1)[0]
+    assert 'id="version-jank-only" type="checkbox" checked' in version
     assert '选择产品、版本和文件' not in version
     assert 'type="file"' not in version  # No file picker: a version selection includes every file.
     assert 'id="upload-files" type="file" multiple required' in html

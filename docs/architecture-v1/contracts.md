@@ -1,5 +1,17 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-12：版本查询卡顿筛选透传
+
+POST /projects/{project}/version/{files|summary} 接受可选顶层 jank_only，必须为 JSON
+布尔值；省略时保持工具原有部署默认值。VersionCatalog.query(..., filters=None) 将
+filters 传入 selected_lookup_request；工具 lookup 消息使用 filters: {jank_only: true|false}，
+保留 device/build_type 字符串白名单，拒绝其他过滤字段及非布尔 jank_only。
+分页与已保存查询保留 filters；version-import 仍只引用已保存 query_id，不增加请求字段。
+前端默认勾选“仅获取卡顿数据”，取消时发送 false 获取全量；切换后重新查询所选版本，
+以既有 revision 门禁丢弃旧响应，重新查询完成前禁止提交旧范围。
+Python 仅负责输入校验与透传，过滤仍由 local tools/version source.py 实现，不修改工具、
+C++ 内核、分析规则和缓存版本。此接口同时适用于本地与 HTTP provider。
+
 ## 2026-11-12：共享扫描剪枝与独立准备预算
 
 共享 Trace 目录发现仅按目录名（大小写不敏感）剪枝 eventlog、static、details、log、tmp、

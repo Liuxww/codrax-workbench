@@ -1,5 +1,17 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-12：版本查询卡顿筛选选择
+
+复用 VersionCatalog、selected_lookup_request 和前端 revision 门禁，增加默认勾选的
+jank_only 透传；不引入依赖，不迁移计算职责，不修改工具过滤或 version-import。
+部署需同步更新 Python 服务与 Workbench 前端并重启服务；回退恢复本次涉及的配套文件。
+已登记版本范围不自动改变，需重新获取。测试使用合成工具消息，真实工具过滤及现场部署
+需单独验收；本次不自动部署或重启服务。
+
+本机合成验证：契约、目录、前端（含切换重查和旧响应隔离）与架构回归 81 passed；
+HTTP files/summary 的 true/false、分页和持久化透传 4 passed；两项既有助手版本获取
+Node 脚本通过。验证不包含真实 local tools 过滤结果、真实版本数据或现场部署。
+
 ## 2026-11-12：共享目录准备 IO 限额
 
 输入接入复用共享 directory_scan 与 ThreadPoolExecutor，仅对共享原始采集扫描排除

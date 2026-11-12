@@ -171,11 +171,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor=user(request,True);auth.authorize(actor,project,'dataset.write')
         if not version_catalog:raise WorkbenchError('provider_unavailable',503)
         if action not in ('products','versions','files','summary'):raise WorkbenchError('not_found',404)
-        value=await body(request,('parent_query_id','selected_id'))
+        value=await body(request,('parent_query_id','selected_id','jank_only'))
+        if 'jank_only' in value and type(value['jank_only']) is not bool:
+            raise WorkbenchError('invalid_version_tool_message')
         if not version_capacity.acquire(blocking=False):raise WorkbenchError('rate_limited',429,retryable=True)
         try:
             result=await run_in_threadpool(version_catalog.query,project,'lookup' if action in ('files','summary') else action,
-                                          value.get('parent_query_id'),value.get('selected_id'))
+                                          value.get('parent_query_id'),value.get('selected_id'),
+                                          filters={'jank_only':value['jank_only']} if 'jank_only' in value else None)
             if action=='summary':
                 items=result.pop('items')
                 result.update(file_count=len(items),trace_count=sum(item['kind']=='trace' for item in items),

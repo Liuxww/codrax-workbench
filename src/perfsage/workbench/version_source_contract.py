@@ -121,12 +121,15 @@ def selected_lookup_request(products, product_id, versions, version_id, *, filte
     selected_version = [item for item in versions['items'] if item['id'] == version_id]
     if len(selected_product) != 1 or len(selected_version) != 1:
         raise WorkbenchError('version_selection_unresolved', 409)
-    allowed = fields({} if filters is None else filters, ('device', 'build_type'))
+    allowed = fields({} if filters is None else filters, ('device', 'build_type', 'jank_only'))
+    if 'jank_only' in allowed and type(allowed['jank_only']) is not bool:
+        raise WorkbenchError('invalid_version_tool_message')
     return dict(schema=SCHEMA, action='lookup', product_id=product_id,
                 product_revision=selected_product[0]['revision'], version_id=version_id,
                 version_revision=selected_version[0]['revision'],
                 products_snapshot_id=products['snapshot_id'], versions_snapshot_id=versions['snapshot_id'],
-                filters={key: _text(value) for key, value in allowed.items()}, limit=MAX_PAGE_ITEMS)
+                filters={key: value if key == 'jank_only' else _text(value)
+                         for key, value in allowed.items()}, limit=MAX_PAGE_ITEMS)
 
 
 def _candidate(value):
