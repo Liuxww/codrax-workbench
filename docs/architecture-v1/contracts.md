@@ -1,5 +1,20 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-12：共享扫描剪枝与独立准备预算
+
+共享 Trace 目录发现仅按目录名（大小写不敏感）剪枝 eventlog、static、details、log、tmp、
+components、failjs、pid_info、report，不进入其子树、不对其叶文件 stat。此为原始采集布局的
+显式排除规则，不通过额外递归探测判断任意目录是否含 Trace；其他目录继续扫描，以保留
+hitrace、inode 和命名操作文件。显式文件与非共享目录的扫描规则保持。
+仍保留扫描前后目录身份、别名拒绝、叶文件单次 no-follow stat、取消、确定顺序与失败语义。
+
+部署 limits.prepare_workers 是独立准备 IO 总预算，默认 8，可设为 16（接受正整数）；
+limits.workers 继续约束分析。活跃及存活 recovery_required 任务只占用所属种类的预算，
+旧恢复任务沿用已保存 allocation；同路径互斥、准备公平分配、公共内存准入及进程清理保持。
+Python 负责输入接入和运行编排，本次不涉及 C++ 计算、ABI、分析规则或输出缓存版本。
+部署需更新 Python 服务并重启调度器；回退恢复本轮 Python 文件并移除 prepare_workers 配置。
+既有冻结目录清单不会重扫，新增剪枝对新发现生效。
+
 ## 2026-11-12：总览卡片版本名称
 
 Workbench 提交分析时复用任务名称的已登记来源标签，按 dataset_roles 覆盖准备时角色，

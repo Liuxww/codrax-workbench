@@ -1,5 +1,9 @@
 # codrax 开发架构与 UML V1
 
+2026-11-12 共享原始采集扫描跳过 eventlog/static/details/log/tmp/components/failjs/pid_info/report
+目录子树；prepare 使用独立 limits.prepare_workers IO 预算（默认 8，可设 16），不占分析 workers。
+公共内存门禁、路径互斥和取消清理保持；不改变 C++ 计算或分析结果。部署与回退见 contracts 同日条目。
+
 2026-11-12 操作/版本总结按schema清理多余元数据，原预算内最多三轮纠正并允许缺证据补读；
 仅对情境归属唯一的混合操作主题自动拆分。耗尽后保留校验通过的部分或明确无可靠归纳，
 回执用synthesis_status标明完整/部分/不可用，部分及失败结果下次调用重试，原生分析不变。

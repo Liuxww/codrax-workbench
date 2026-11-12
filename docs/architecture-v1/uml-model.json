@@ -121,7 +121,7 @@
         "collect_operations(manifest): CaseMetadataRef",
         "attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries",
         "operation_coverage(manifest): DirectoryPreparationStatus",
-        "scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; optional exact Trace whitelist before leaf stat, preserve auxiliaries",
+        "scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; shared intake prunes eventlog/static/details/log/tmp/components/failjs/pid_info/report before descent; optional exact Trace whitelist before leaf stat, preserve auxiliaries",
         "trace_selection.parse/validate: optional XLSX -> cross-platform leaf filenames, stable dedup; separate dataset/prepare per submission",
         "comparison cases: union per dataset_roles side, intersect target/baseline unions; common_cases shared by HTTP admission/worker; each dataset contributes selected cases it owns; empty intersection rejected",
         "inode preparation: download/register original capture-owned files only; no full parse, converter or normalized artifact; dataset/selection/prefix attachments preserved"
@@ -232,6 +232,7 @@
         "quarantine(worker, unresolved_grants): void",
         "workbench admission: small Trace count < 2*workers; bulk >= 2*workers or unknown",
         "shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk",
+        "Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain",
         "Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof",
         "Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution",
         "explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate"

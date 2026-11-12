@@ -61,6 +61,8 @@ class MetadataPreparation <<service>> {
   +local_input_inventory.project_asset_sizes: local stored path deduplication; shared refs excluded; deletion-pending bytes retained; no filesystem IO in chunk admission
   +prepare(selection, actor): ManifestRef
   +prepare_inventory(selection): ManifestRef
+  +Trace/inode/operations reuse: availability and ownership only; retain first digest as registered identity; no repeat content hash or timestamp comparison
+  +window_tasks execution input gate: Trace and capture auxiliaries require availability only; tool/script and other input checks remain; initial task identity format unchanged
   +prepared manifest -> worker/tasks registered_digests?: canonical path to first SHA256; snapshot reuses identity; request.sources -> create_run -> importer.scan verified_sha256; unregistered inputs retain initial hash
   +reuse_upload: stored project/kind/SHA256/size registration plus ownership/readability; no stored-byte rehash; first streamed upload digest unchanged
   +original inputs include Excel/metrics: registered identity and availability only; links resume without content rehash; metrics reuse task digest; converted Trace cache reuses atomic first-digest receipt
@@ -68,10 +70,10 @@ class MetadataPreparation <<service>> {
   +collect_operations(manifest): CaseMetadataRef
   +attach_inventory: exact case from *_stepinfo.txt within side/root/selection/context; adapter validates execution identity; retain legacy local auxiliaries
   +operation_coverage(manifest): DirectoryPreparationStatus
-  +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; optional exact Trace whitelist before leaf stat, preserve auxiliaries
+  +scan_input(path, workers, cancelled, report, shared_trace_directory?, on_files?, diagnostics?, trace_names?): ordered leaf observations; shared intake prunes eventlog/static/details/log/tmp/components/failjs/pid_info/report before descent; optional exact Trace whitelist before leaf stat, preserve auxiliaries
   +trace_selection.parse/validate: optional XLSX -> cross-platform leaf filenames, stable dedup; separate dataset/prepare per submission
   +comparison cases: union per dataset_roles side, intersect target/baseline unions; common_cases shared by HTTP admission/worker; each dataset contributes selected cases it owns; empty intersection rejected
-  +inode preparation: sorted source-file tuple (empty -> directory); one artifact/digest per source set, directory attachments preserved
+  +inode preparation: download/register original capture-owned files only; no full parse, converter or normalized artifact; dataset/selection/prefix attachments preserved
 }
 class InputProgress <<service>> {
   +report(stage, finished, total, current_file, force, found_counts?, diagnostics?): void

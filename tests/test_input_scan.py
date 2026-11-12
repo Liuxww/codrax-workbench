@@ -75,3 +75,39 @@ def test_scan_rejects_directory_mutation_and_honors_cancellation(tmp_path,monkey
     with pytest.raises(WorkbenchError,match='cancelled') as caught:
         input_scan.scan_input(tmp_path,2,lambda:True,lambda *args:None)
     assert caught.value.retryable
+
+
+def test_shared_scan_prunes_capture_noise_before_descent_or_leaf_stat(tmp_path,monkeypatch):
+    from perfsage import directory_scan
+    ignored={'eventlog','static','details','log','tmp','components','failjs','pid_info','report'}
+    for name in ignored:
+        path=tmp_path/name.upper()/'deep'/'hitrace'/'hidden.sys'
+        path.parent.mkdir(parents=True);path.write_bytes(b'noise')
+    kept=['case/hitrace/one.sys','case/inode/log','case/CaseStepTime/case_stepinfo.txt']
+    for name in kept:
+        path=tmp_path/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'x')
+    original_scandir,original_stat=directory_scan.os.scandir,directory_scan.os.stat
+    original_lstat=Path.lstat
+    def check(path):
+        relative=Path(path).relative_to(tmp_path)
+        assert not relative.parts or relative.parts[0].lower() not in ignored
+    def scandir(path):check(path);return original_scandir(path)
+    def stat(path,*args,**kwargs):check(path);return original_stat(path,*args,**kwargs)
+    def lstat(path,*args,**kwargs):check(path);return original_lstat(path,*args,**kwargs)
+    monkeypatch.setattr(directory_scan.os,'scandir',scandir)
+    monkeypatch.setattr(directory_scan.os,'stat',stat)
+    monkeypatch.setattr(Path,'lstat',lstat)
+    diagnostics={}
+    rows=input_scan.scan_input(tmp_path,4,lambda:False,lambda *args:None,
+        filter_trace_entries=True,shared_trace_directory=True,diagnostics=diagnostics)
+    assert {path.relative_to(tmp_path).as_posix() for path,_ in rows}==set(kept)
+    assert diagnostics['ignored_names']==len(ignored)
+
+
+def test_noise_pruning_does_not_change_explicit_or_legacy_scans(tmp_path):
+    path=tmp_path/'report'/'hitrace'/'one.sys'
+    path.parent.mkdir(parents=True);path.write_bytes(b'x')
+    assert input_scan.scan_input(tmp_path,1,lambda:False,lambda *args:None,
+        filter_trace_entries=True)[0][0]==path
+    assert input_scan.scan_input(path,1,lambda:False,lambda *args:None,
+        shared_trace_directory=True)[0][0]==path

@@ -1,5 +1,20 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-12：共享目录准备 IO 限额
+
+输入接入复用共享 directory_scan 与 ThreadPoolExecutor，仅对共享原始采集扫描排除
+eventlog/static/details/log/tmp/components/failjs/pid_info/report 目录；无新缓存、进程或 C++ 迁移。
+Workbench 排队和派发改为独立 prepare_workers 总额度（默认 8，部署可设 16），
+分析仍使用 workers；恢复占用按任务种类计入，保持公共内存门禁及同路径互斥。
+部署和回退见 contracts 同日条目；本次不自动部署或重启服务。
+
+本机合成扫描、准备准入、白名单、共享输入、调度和架构契约回归去重 126 passed、1 failed；
+失败为原有测试向 prepared_metadata.prepare 传 dataset=None，HEAD 对照同样复现，未改该接口。
+HEAD 对照同时验证新剪枝／独立预算测试能检出旧行为；新行为回归通过。
+合成 9 个排除子树及一个保留 hitrace 的目录树，scandir 30→3，叶文件 stat 901→1，
+目录 lstat 60→6；仅为本机 API 调用量验证，不代表 CIFS 网络请求或真实吞吐改善。
+证据位于 G:/codrax_test/validation/shared-scan-20261112；未部署、未运行真实 CIFS／Linux 验收。
+
 ## 2026-11-12：摘要纠正与部分交付
 
 受控LLM适配继续留在Python；复用JSON Schema、LangChain标准预算中间件和保存事实索引。

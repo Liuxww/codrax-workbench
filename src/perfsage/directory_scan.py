@@ -24,7 +24,7 @@ def _alias(info):
 
 
 def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None,
-               on_files=None,diagnostics=None,directory_identity=fingerprint):
+               on_files=None,diagnostics=None,directory_identity=fingerprint,ignored_directories=()):
     """Return deterministic leaf observations, retaining before/after directory checks.
 
     One no-follow leaf stat supplies type, alias, size and identity discovery. Each
@@ -33,6 +33,7 @@ def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None
     """
     updates=SimpleQueue()
     ignored=frozenset(ignored_names)
+    ignored_dirs=frozenset(ignored_directories)
 
     def check_cancel():
         if cancelled():raise DirectoryScanError('cancelled')
@@ -55,6 +56,9 @@ def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None
                     skipped['ignored_names']+=1
                     continue
                 is_dir=entry.is_dir(follow_symlinks=False)
+                if is_dir and entry.name.lower() in ignored_dirs:
+                    skipped['ignored_names']+=1
+                    continue
                 if not is_dir:files+=1
                 if files>=128:
                     updates.put((files,directory,found,skipped))

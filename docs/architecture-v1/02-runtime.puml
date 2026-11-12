@@ -66,6 +66,7 @@ class ResourceScheduler <<service>> {
   +quarantine(worker, unresolved_grants): void
   +workbench admission: small Trace count < 2*workers; bulk >= 2*workers or unknown
   +shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk
+  +Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain
   +Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof
   +Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution
   +explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate

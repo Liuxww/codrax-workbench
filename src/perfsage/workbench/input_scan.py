@@ -5,6 +5,13 @@ from ..source_identity import fingerprint
 from .contracts import WorkbenchError
 
 
+# Raw capture siblings without Trace or supported auxiliary inputs. Keep this
+# policy local to shared intake; explicit files and legacy scans stay usable.
+SHARED_IGNORED_DIRECTORIES=frozenset({
+    'eventlog','static','details','log','tmp','components','failjs','pid_info','report',
+})
+
+
 def scan_input(path,workers,cancelled,report,*,filter_trace_entries=False,
                shared_trace_directory=False,on_files=None,diagnostics=None,trace_names=None):
     from ..vnext.input_formats import IGNORED, IGNORED_FILES
@@ -26,7 +33,8 @@ def scan_input(path,workers,cancelled,report,*,filter_trace_entries=False,
             return kind
     try:
         return _scan_input(path,workers,cancelled,report,ignored_names=ignored,
-            select_leaf=selector,on_files=on_files,diagnostics=diagnostics,directory_identity=fingerprint)
+            select_leaf=selector,on_files=on_files,diagnostics=diagnostics,directory_identity=fingerprint,
+            ignored_directories=SHARED_IGNORED_DIRECTORIES if shared_trace_directory else ())
     except DirectoryScanError as error:
         raise WorkbenchError(error.code,409,**({'retryable':True} if error.code=='cancelled' else {})) from error
     finally:

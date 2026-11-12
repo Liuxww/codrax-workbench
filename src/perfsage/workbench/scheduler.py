@@ -279,6 +279,7 @@ class Scheduler:
                 tree.close();del self.active[job_id]
     def _queue(self,kind):
         if not self.memory_sample_complete:return []
+        capacity=self.limits['prepare_workers'] if kind=='prepare' else self.limits['workers']
         with self.store.db() as db:
             rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
@@ -288,7 +289,7 @@ class Scheduler:
         if kind=='prepare':
             running_ids={row['id'] for row in live if row['kind']=='prepare'} | {
                 key for key,item in self.active.items() if item['kind']=='prepare'}
-            if len(running_ids)>=self.limits['workers']:return []
+            if len(running_ids)>=capacity:return []
             if self.observed_memory>=self.limits['max_tree_rss_bytes']:return []
             from .preparation_admission import resources
             queued_ids={job['id'] for job in rows}
@@ -304,8 +305,8 @@ class Scheduler:
                     keys=resources(row['dataset_id'],frozen,roots)
                     preparation_keys[row['id']]=keys
                     if row['id'] in running_ids:occupied_preparation.update(keys)
-        reserved=sum(allocated_workers(row,self.limits['workers']) for row in live)
-        free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
+        reserved=sum(allocated_workers(row,capacity) for row in live if row['kind']==kind)
+        free=capacity-reserved-sum(item.get('workers',0) for item in self.active.values() if item['kind']==kind)
         if free<=0:return []
         if kind=='analysis' and self.observed_memory>=self.limits['max_tree_rss_bytes']:return []
         eligible=[];queued_preparation=set()
@@ -425,14 +426,15 @@ class Scheduler:
             if not self.stop_event.is_set():self.result_cleanup.tick()
             self.control_intents.deliver_cancellations()
             if self.stop_event.is_set():return
-            for kind,capacity in (('prepare',self.limits['workers']),('analysis',self.limits['workers'])):
+            for kind,capacity in (('prepare',self.limits['prepare_workers']),('analysis',self.limits['workers'])):
                 while sum(item['kind']==kind for item in self.active.values())<capacity:
                     rows=self._queue(kind)
                     if not rows:break
                     with self.store.db() as db:
                         recovery=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
-                    reserved=sum(allocated_workers(row,self.limits['workers']) for row in recovery if process_alive(row['pid'],row['start_identity']))
-                    free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
+                    reserved=sum(allocated_workers(row,capacity) for row in recovery
+                                 if row['kind']==kind and process_alive(row['pid'],row['start_identity']))
+                    free=capacity-reserved-sum(item.get('workers',0) for item in self.active.values() if item['kind']==kind)
                     if free<=0:break
                     lane=None
                     if kind=='analysis':
@@ -440,7 +442,7 @@ class Scheduler:
                         used={'bulk':0,'small':0}
                         for item in self.active.values():
                             if item['kind']=='analysis':used[item.get('analysis_lane','bulk')]+=item['workers']
-                        # Unknown recovery owners reserve the global budget above;
+                        # Unknown recovery owners reserve this kind's budget above;
                         # classify them conservatively without changing frozen grants.
                         used['bulk']+=reserved
                         grouped={'small':[],'bulk':[]};classified={}
@@ -463,7 +465,7 @@ class Scheduler:
                     else:
                         chosen=self._fair(rows)
                         share=max(1,free//len(rows))
-                    demand=(preparation_demand(self.store,chosen,self.limits['workers']) if kind=='prepare' else
+                    demand=(preparation_demand(self.store,chosen,capacity) if kind=='prepare' else
                             worker_demand(self.store,chosen,validate_request(chosen),self.limits['workers']))
                     # Preparation includes slow directory/metadata IO. Share
                     # its capacity across independent paths; analysis uses
