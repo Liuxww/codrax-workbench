@@ -169,7 +169,8 @@ def _run(context,operation,path,count,config,stopped,scans=None):
         # Publish older direct summaries with the current table style, keeping the saved receipt intact.
         if '<table><thead><tr><th>问题</th>' in html and ISSUE_IMPACT_TABLE_STYLE not in html:
             analysis=dict(analysis,html=html.replace('</style>','</style>'+ISSUE_IMPACT_TABLE_STYLE,1))
-        return analysis
+        if analysis.get('status')=='succeeded' and analysis.get('synthesis_status','complete')=='complete':
+            return analysis
     packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison' if has_baseline else 'operation_jank_summary',run_id=context.manifest['run_id'],
         operation={key:value for key,value in operation.items() if key!='rank'},evidence_path=str(frozen),
         input_delivery='inline_jsonl',
@@ -183,6 +184,8 @@ def _run(context,operation,path,count,config,stopped,scans=None):
         if digest(frozen)!=checksum:raise ValueError('operation input changed during agent execution')
         analysis=dict(_analysis(report,directory),transport=report.get('transport','evidence-summary-agent/1'),
             synthesis=report.get('answer') or {},summary=(report.get('display_answer') or {}).get('summary'))
+        if report.get('synthesis_status','complete')!='complete':
+            analysis['synthesis_status']=report['synthesis_status']
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         check();analysis=dict(status='failed');error=dict(type=type(exc).__name__,message=str(exc))

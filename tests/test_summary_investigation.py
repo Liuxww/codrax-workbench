@@ -140,7 +140,7 @@ def test_wrong_root_and_pattern_memberships_rejected(tmp_path):
 
 
 @pytest.mark.parametrize('version',[False,True])
-def test_issue_text_limitations_are_tolerated_without_relaxing_schema(tmp_path,version):
+def test_extra_issue_fields_are_removed_without_relaxing_required_types(tmp_path,version):
     rows,packet=facts(tmp_path)
     evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
     try:
@@ -153,8 +153,10 @@ def test_issue_text_limitations_are_tolerated_without_relaxing_schema(tmp_path,v
         assert cleaned['issues'][0]['root_cause_refs']==value['issues'][0]['root_cause_refs']
         for key,extra in [('limitations',{}),('statistics',{'target_frames':999}),('unknown','text')]:
             wrong=copy.deepcopy(value);wrong['issues'][0][key]=extra
-            with pytest.raises(ValueError,match='summary structure'):
-                agent.validate_answer(wrong,evidence,version=version)
+            assert key not in agent.validate_answer(wrong,evidence,version=version)['issues'][0]
+        wrong=copy.deepcopy(value);wrong['issues'][0]['evidence_refs']='f0'
+        with pytest.raises(ValueError,match='summary structure'):
+            agent.validate_answer(wrong,evidence,version=version)
     finally:evidence.close()
 
 
@@ -215,7 +217,7 @@ def test_other_problem_context_can_support_comparison_without_changing_root_stat
     finally:evidence.close()
 
 
-def test_schema_reports_all_shape_limits_and_rejects_model_owned_statistics(tmp_path):
+def test_schema_reports_shape_limits_after_discarding_model_owned_statistics(tmp_path):
     rows,packet=facts(tmp_path)
     evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
     try:
@@ -224,7 +226,8 @@ def test_schema_reports_all_shape_limits_and_rejects_model_owned_statistics(tmp_
         value['issues']=[copy.deepcopy(value['issues'][0]) for _ in range(6)]
         value['issues'][0]['statistics']={'target_frames':999}
         with pytest.raises(ValueError) as error:agent.validate_answer(value,evidence,version=True)
-        assert all(key in str(error.value) for key in ('summary','issues','statistics'))
+        assert all(key in str(error.value) for key in ('summary','issues'))
+        assert 'statistics' not in str(error.value)
     finally:evidence.close()
 
 

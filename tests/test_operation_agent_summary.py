@@ -254,7 +254,7 @@ def test_cancellation_during_summary_error_stops_publication(tmp_path,monkeypatc
         ops.add_summaries(context,result,cancelled=lambda:state['cancelled'])
 
 
-def test_failed_operation_does_not_affect_other_results_or_retry(tmp_path,monkeypatch):
+def test_failed_operation_retries_without_repeating_successes(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3,2,1])
     calls,_=transport(monkeypatch,failure='Op1')
     output=ops.add_summaries(context,result)
@@ -263,7 +263,33 @@ def test_failed_operation_does_not_affect_other_results_or_retry(tmp_path,monkey
     assert [a['status'] for a in analyses]==['succeeded','failed','succeeded']
     assert analyses[1]==dict(status='failed',rank=2)
     assert output['overview']['agent_version_summary']['input_coverage']=='all_saved_frame_records'
-    ops.add_summaries(context,output);assert len(calls)==4
+    ops.add_summaries(context,output);assert len(calls)==5
+    recovered_calls,_=transport(monkeypatch)
+    recovered=ops.add_summaries(context,output)
+    assert all(row['agent_analysis']['status']=='succeeded'
+        for row in recovered['overview']['operation_comparison']['rows'])
+    assert [call[1] for call in recovered_calls]==['Op1',None]
+
+
+@pytest.mark.parametrize('synthesis_status',['partial','unavailable'])
+def test_partial_summaries_are_visible_but_retried_on_next_invocation(tmp_path,monkeypatch,synthesis_status):
+    context,result=setup(tmp_path,[3])
+    calls,_=transport(monkeypatch)
+    original=ops.invoke_summary
+    def partial(*args,**kwargs):return dict(original(*args,**kwargs),synthesis_status=synthesis_status)
+    monkeypatch.setattr(ops,'invoke_summary',partial)
+    monkeypatch.setattr(summary_agent,'invoke_summary',partial)
+    output=ops.add_summaries(context,result)
+    analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
+    assert analysis['status']=='succeeded' and analysis['synthesis_status']==synthesis_status
+    assert output['overview']['agent_version_summary']['synthesis_status']==synthesis_status
+    monkeypatch.setattr(ops,'invoke_summary',original)
+    monkeypatch.setattr(summary_agent,'invoke_summary',original)
+    recovered=ops.add_summaries(context,output)
+    assert len(calls)==4
+    assert recovered['overview']['agent_version_summary'].get('synthesis_status','complete')=='complete'
+    ops.add_summaries(context,recovered)
+    assert len(calls)==4
 
 
 def test_cancelled_independent_operation_stops_publication(tmp_path,monkeypatch):

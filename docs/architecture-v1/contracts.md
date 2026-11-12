@@ -410,7 +410,7 @@ selected_thread_coverage只投影所选线程标记，不能把其他线程的�
 分组；应用标签不拆分操作窗，不把报告行数当采集/执行数，缺身份不补造。单操作头部也
 返回当前报告分组，不能因没有全局operations数组误报库存为空。该目录仅描述保存帧范围。
 
-最后三个模型调用位置预留给收尾、一次格式/引用纠正及事实复核；复核仍在原 10 次模型/
+最后三个模型调用位置预留给收尾、格式/引用纠正及事实复核；复核仍在原 10 次模型/
 18 次工具/1800 秒预算内，不增加工具或证据范围。将已经完整读过的帧-操作-根因归属
 投影再次交给同一 LangChain 循环，核对跨操作/版本侧泛化与标题正文一致性；不重新裁决
 原生根因。收据记录 final_evidence_review；此为模型复核，不等于确定性语义证明。
@@ -426,18 +426,27 @@ model_timings。诊断写入失败不遮蔽原始模型异常，不保存请求�
 提供 read_operation_summary。根因库存按保存身份分页，数量与时长使用 SavedStatistics
 及既有 C++ 整数投影；工具不重新决策根因。大事实使用带原身份、字段路径及字符串偏移的
 无损分片，全部分片实际返回后才可引用。最终 JSON 必须校验本轮完整已读引用、根因与帧
-归属、情境支持/反例引用；失败可在剩余模型预算内纠正一次，不新增取证额度。
+归属、情境支持/反例引用；失败可在剩余模型预算内最多纠正三轮，不新增取证额度。
 
 结构化回答保留 summary/summary_evidence_refs、带引用 highlights、issues 和 patterns。
-综合正文最多 420 字符，超长与引用错误共用一次预算内纠正；大覆盖元数据独立无损分页，
+综合正文最多 420 字符，超长与引用错误共用上述预算内纠正；大覆盖元数据独立无损分页，
 不在每轮重发或静默裁剪。窗口长度不补算帧耗时，不用影响时长相减推断未解释量。
 结构使用既有 JSON Schema 一次收集多项错误，再在原模型预算内纠正；不接纳模型输出的
-statistics 等主机字段。失败的版本收据可被显式再次调用重试，成功收据继续校验并复用。
+statistics 等主机字段（校验前剔除，不参与投影）。操作和版本失败或部分结果下次调用重试，完整成功收据继续校验并复用。
 2026-11-12：issue仍只允许priority/title/detail/recommendation/evidence_refs/root_cause_refs/patterns
-七个字段；校验前仅剔除误放在issue内的字符串limitations，顶层limitations及情境uncertainty
-保留，非字符串limitations、其他未知键和模型统计仍拒绝。每个根因必须由issue.evidence_refs
+七个字段；校验前按schema递归白名单剔除issue_id、误放limitations、模型统计等多余字段，
+顶层limitations及情境uncertainty保留；必填字段和类型错误仍需纠正。每个根因必须由issue.evidence_refs
 或其patterns.evidence_refs中的至少一个完整已读帧支持；反例不能替代支持帧。真实错配返回
-issue索引、根因引用、已引支持帧及最多12条已读可用帧，沿用一次纠正预算。
+issue/情境索引、根因引用、已引支持帧及最多12条已读可用帧。
+未完整读取证据时，纠正轮可在原18次工具/100000字节/1800秒预算内用query_facts、
+read_evidence或read_operation_summary补读，不允许重新轻查Trace。10次模型总限额不变。
+混合操作主题仅在每个情境可唯一归属一个保存根因组、且每组都有情境时自动拆分；各组
+详情取对应finding，建议改为核对本组触发路径及验证方案，limitations明确拆分边界。
+歧义主题继续由模型纠正，不复制跨根因的因果陈述。纠正耗尽保留先前合法候选，或逐项
+保留合法issue；完全无合法问题时仅输出主机固定的“未形成可靠归纳”说明，不发布未经
+校验的模型正文。response.json及报告回执的synthesis_status为complete/partial/unavailable；
+部分结果在limitations及summary明确未完成范围/复核，仅complete可作为成功缓存复用。
+失败和部分结果只在下一次显式调用时重试，不在单次任务中无限重跑。损坏成功缓存仍拒绝。
 该修复属于Python受控LLM输出适配，不改变C++根因、统计、取证范围、ABI或类关系。
 总结事实保留根因 thread_id/thread_role、root_cause_thread_id/root_cause_scope、原始机制、
 measurement_basis/measurement_scope、impact_is_additive 与依赖调查来源；帧与基线同时保留

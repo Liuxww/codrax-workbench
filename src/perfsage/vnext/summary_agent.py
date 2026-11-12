@@ -23,6 +23,7 @@ from .summary_statistics import evidence_label
 
 SCHEMA = 'evidence-summary-agent/1'
 MODEL_CALLS = 10
+CORRECTION_ROUNDS = 3
 TOOL_CALLS = 18
 TOOL_BYTES = 100000
 LOG = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ REVIEW_PROMPT = '''最后进行一次事实复核，停止工具调用，仅输�
 
 def policy_identity(*,version=False):
     return hashlib.sha256((SCHEMA + PROMPT + REVIEW_PROMPT + (VERSION_PROMPT if version else '') +
-        str((MODEL_CALLS, TOOL_CALLS, TOOL_BYTES,MAX_SCAN_WINDOWS))).encode('utf-8')).hexdigest()
+        str((MODEL_CALLS, TOOL_CALLS, TOOL_BYTES,MAX_SCAN_WINDOWS,CORRECTION_ROUNDS,'schema-whitelist-safe-split-partial/1'))).encode('utf-8')).hexdigest()
 
 
 def answer_schema(*,version=False):
@@ -109,21 +110,85 @@ def _issue_members(statistics, roots):
         for index in statistics.roots[root]['members']}
 
 
+def _schema_fields(value,schema):
+    """Discard model metadata recursively; never repair required fields or types."""
+    if isinstance(value,dict) and 'properties' in schema:
+        return {key:_schema_fields(item,schema['properties'][key]) for key,item in value.items()
+            if key in schema['properties']}
+    if isinstance(value,list) and 'items' in schema:
+        return [_schema_fields(item,schema['items']) for item in value]
+    return value
+
+
+def _split_issues(value,statistics):
+    """Split only patterns attributable to exactly one saved root group."""
+    issues=[]
+    for issue in value['issues']:
+        groups={}
+        for ref in issue['root_cause_refs']:
+            root=statistics.roots.get(ref)
+            if root is None:break
+            groups.setdefault(root['group_ref'],[]).append(ref)
+        else:
+            if len(groups)>1:
+                patterns={group:[] for group in groups}
+                for pattern in issue['patterns']:
+                    matched=[group for group,roots in groups.items() if any(
+                        statistics.observations.get(ref) in _issue_members(statistics,roots)
+                        for ref in pattern['evidence_refs'])]
+                    if len(matched)!=1:break
+                    patterns[matched[0]].append(pattern)
+                else:
+                    if all(patterns.values()):
+                        for group,roots in groups.items():
+                            members=_issue_members(statistics,roots)
+                            support=[ref for ref in issue['evidence_refs'] if statistics.observations.get(ref) in members]
+                            support.extend(ref for pattern in patterns[group] for ref in pattern['evidence_refs']
+                                if statistics.observations.get(ref) in members)
+                            issues.append(dict(issue,title=statistics.group_title(roots),root_cause_refs=roots,
+                                evidence_refs=list(dict.fromkeys(support)),patterns=patterns[group],
+                                detail='；'.join(pattern['finding'] for pattern in patterns[group]),
+                                recommendation='结合本组已保存证据核对触发路径，并验证优化方案。'))
+                        continue
+        issues.append(issue)
+    return dict(value,issues=issues)
+
+
+def _boundary_answer():
+    return dict(summary='本次调查未形成通过证据校验的问题归纳，请结合已保存的帧分析与根因统计查看。',
+        summary_evidence_refs=[],highlights=[],issues=[],other_issues='',
+        limitations='自动总结未通过完整校验；此说明不代表没有性能问题，也不替代已保存的分析事实。')
+
+
+def partial_answer(candidate,previous,evidence,*,version=False):
+    """Keep validated content; an empty boundary makes no unverified claims."""
+    if previous is not None:
+        value=json.loads(_json(previous))
+        value['limitations']+=' 最终修订未通过校验，保留此前已通过引用校验的归纳，未完成最终复核。'
+        return validate_answer(value,evidence,version=version),'partial'
+    value=_boundary_answer()
+    if isinstance(candidate,dict) and isinstance(candidate.get('issues'),list) and evidence.known:
+        for issue in candidate['issues']:
+            if not isinstance(issue,dict):continue
+            trial=dict(value,summary_evidence_refs=list(evidence.known)[:1],issues=[*value['issues'],issue])
+            try:value=validate_answer(trial,evidence,version=version)
+            except (ValueError,TypeError,KeyError):continue
+    if value['issues']:
+        value['summary']='本次仅展示已通过引用校验的问题；其余归纳未通过校验，不能据此判断完整问题覆盖。'
+        return validate_answer(value,evidence,version=version),'partial'
+    return _boundary_answer(),'unavailable'
+
+
 def validate_answer(value, evidence, *, version=False):
     """Check actual read receipts and root membership, not just known IDs."""
     from jsonschema import Draft202012Validator
-    # Tolerate only the known misplaced prose field, never model-owned metrics
-    # or arbitrary unknown keys. Keep the caller's raw candidate intact.
-    if isinstance(value,dict) and isinstance(value.get('issues'),list):
-        value=dict(value,issues=[{key:item for key,item in issue.items()
-            if key!='limitations' or not isinstance(item,str)} if isinstance(issue,dict) else issue
-            for issue in value['issues']])
+    value=_schema_fields(value,answer_schema(version=version))
     errors=list(islice(Draft202012Validator(answer_schema(version=version)).iter_errors(value),12))
     if errors:
         raise ValueError('summary structure: '+'; '.join(
             '/'.join(map(str,error.path))+': '+error.message for error in errors))
     known = evidence.known
-    if not known and evidence.db.execute('SELECT 1 FROM facts LIMIT 1').fetchone():
+    if not known and value!=_boundary_answer() and evidence.db.execute('SELECT 1 FROM facts LIMIT 1').fetchone():
         raise ValueError('summary must fully read saved evidence before answering')
     def refs(items, *, required=True):
         if not isinstance(items, list) or (required and not items) or any(
@@ -139,13 +204,22 @@ def validate_answer(value, evidence, *, version=False):
         if not isinstance(highlight, dict) or not isinstance(highlight.get('text'), str):
             raise ValueError('summary highlight needs text and evidence')
         refs(highlight.get('evidence_refs'))
-    supported_issues=[]
+    # Check original receipts before splitting can filter issue-level supports.
     for issue in value['issues']:
-        support=list(issue['evidence_refs'])
-        refs(support)
+        refs(issue['evidence_refs'])
         for pattern in issue['patterns']:
             refs(pattern['evidence_refs'])
             refs(pattern['counterevidence_refs'],required=False)
+    if not version:
+        split=_split_issues(value,evidence.statistics)
+        if len(split['issues'])!=len(value['issues']):
+            split['limitations']+=' 混合主题已按保存根因组拆分；各组详情仅保留可独立归属的场景，优化建议需另行验证。'
+        value=split
+    if len(value['issues'])>(5 if version else 10):raise ValueError('summary split exceeds issue limit')
+    supported_issues=[]
+    for issue in value['issues']:
+        support=list(issue['evidence_refs'])
+        for pattern in issue['patterns']:
             support.extend(pattern['evidence_refs'])
         supported_issues.append(dict(issue,evidence_refs=list(dict.fromkeys(support))))
     # Reuse existing shape/priority validation. Agent highlights additionally
@@ -154,6 +228,17 @@ def validate_answer(value, evidence, *, version=False):
         _validate(dict(value, issues=supported_issues,highlights=[item['text'] for item in highlights]), known, 5 if version else 10,
             None if version else evidence.statistics)
     except ValueError as error:
+        if 'root cause does not belong' in str(error):
+            bindings=[]
+            stats=evidence.statistics
+            for index,issue in enumerate(supported_issues):
+                for root in issue['root_cause_refs']:
+                    if root in stats.roots and not any(stats.observations.get(ref) in stats.roots[root]['members']
+                            for ref in issue['evidence_refs']):
+                        bindings.append(dict(issue_index=index,root_cause_ref=root,cited_support=issue['evidence_refs'],
+                            fully_read_support_candidates=list(islice((ref for ref in known
+                                if stats.observations.get(ref) in stats.roots[root]['members']),12))))
+            raise ValueError(str(error)+': '+_json(bindings)) from error
         if not version and 'has no target root facts' in str(error):
             baseline_only=[]
             for index,issue in enumerate(value['issues']):
@@ -194,14 +279,17 @@ def validate_answer(value, evidence, *, version=False):
         if not isinstance(patterns, list) or not patterns or len(patterns) > 6:
             raise ValueError('summary needs bounded evidence-backed patterns')
         members=_issue_members(stats,roots)
-        for pattern in patterns:
+        for pattern_index,pattern in enumerate(patterns):
             if not isinstance(pattern, dict) or any(not isinstance(pattern.get(key), str) or not pattern[key].strip()
                     for key in ('name', 'finding', 'uncertainty')):
                 raise ValueError('incomplete summary pattern')
             refs(pattern.get('evidence_refs'))
             refs(pattern.get('counterevidence_refs'), required=False)
             if not any(stats.observations.get(ref) in members for ref in pattern['evidence_refs']):
-                raise ValueError('pattern support does not belong to cited issue roots')
+                raise ValueError('pattern support does not belong to cited issue roots: '+_json(dict(
+                    issue_index=index,pattern_index=pattern_index,root_cause_refs=roots,
+                    cited_support=pattern['evidence_refs'],fully_read_support_candidates=list(islice((ref for ref in known
+                        if stats.observations.get(ref) in members),12)))))
     return value
 
 
@@ -219,7 +307,9 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     tool_count = 0
     delivered_bytes = 0
     answer = None
-    correction = False
+    correction = 0
+    repair_reads = False
+    synthesis_status = 'complete'
     reviewing = False
     usage = []
     model_calls = []
@@ -299,7 +389,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     class EvidenceCheck(AgentMiddleware):
         @hook_config(can_jump_to=['model'])
         async def aafter_model(self, state, runtime):
-            nonlocal correction, reviewing, answer
+            nonlocal correction, reviewing, answer, repair_reads, synthesis_status
             check()
             message = next((m for m in reversed(state['messages']) if isinstance(m, AIMessage)), None)
             if message is None:
@@ -309,22 +399,34 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
                 raise ValueError('summary model response incomplete')
             if message.tool_calls:
                 return None
+            candidate=None
             try:
+                candidate=json.loads(message.text)
                 if not tool_count:
                     raise ValueError('summary must investigate saved evidence before answering')
-                answer = validate_answer(json.loads(message.text), evidence, version=version)
+                answer = validate_answer(candidate, evidence, version=version)
+                repair_reads=False
+                if answer==_boundary_answer():
+                    synthesis_status='unavailable'
+                    return None
             except (ValueError, TypeError, KeyError) as error:
                 atomic_json(directory / 'rejected-answer.json', dict(error=str(error),
                     model_calls=state.get('run_model_call_count',0),answer=message.text if not evidence.scan_used else 'omitted: scan-derived candidate remains memory-only',
                     fully_read_evidence=list(evidence.known)), ensure_ascii=False)
-                if correction or state.get('run_model_call_count', 0) >= MODEL_CALLS:
-                    raise ValueError('summary evidence validation failed: ' + str(error)) from error
-                correction = True
+                if correction >= CORRECTION_ROUNDS or state.get('run_model_call_count', 0) >= MODEL_CALLS:
+                    answer,synthesis_status=partial_answer(candidate,answer,evidence,version=version)
+                    return None
+                correction += 1
+                repair_reads=any(text in str(error) for text in ('fully read','must investigate','unavailable fact'))
                 return dict(jump_to='model', messages=[HumanMessage(content=
-                    '结构/引用校验失败：' + str(error) + '。只纠正最终JSON，不再调用工具。可引用完整已读事实：' + _json(list(evidence.known)))])
+                    '结构/引用校验失败：' + str(error) +
+                    ('。可在原工具预算内定位并完整补读缺失证据，不重新轻查Trace。' if repair_reads else
+                     '。只纠正最终JSON，不再调用工具。')+
+                    '可引用完整已读事实：' + _json(list(evidence.known)))])
             if not reviewing:
                 if state.get('run_model_call_count',0)>=MODEL_CALLS:
-                    raise ValueError('summary final evidence review budget exhausted')
+                    answer,synthesis_status=partial_answer(None,answer,evidence,version=version)
+                    return None
                 reviewing=True
                 memberships=evidence.read_memberships()
                 if not evidence.scan_used:
@@ -337,10 +439,13 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     class Budget(AgentMiddleware):
         async def awrap_model_call(self, request, handler):
             check()
-            if correction or reviewing or tool_count >= TOOL_CALLS or delivered_bytes >= TOOL_BYTES or request.state.get('run_model_call_count', 0) >= MODEL_CALLS - 3:
+            if ((correction or reviewing) and not repair_reads) or tool_count >= TOOL_CALLS or delivered_bytes >= TOOL_BYTES or request.state.get('run_model_call_count', 0) >= MODEL_CALLS - (1 if repair_reads else 3):
                 request = request.override(tools=[], tool_choice='none',
                     model_settings={**request.model_settings, 'tool_choice':'none'},
                     system_message=SystemMessage(content=request.system_message.text + '\n本轮为收尾，仅用完整已读证据输出最终JSON；未查部分列入limitations。'))
+            elif repair_reads:
+                request=request.override(tools=[item for item in tools if item.name in
+                    ('query_facts','read_evidence','read_operation_summary')])
             call=dict(call=len(model_calls)+1,status='running',endpoint_id=settings['endpoints'][0]['id'],
                 phase='review' if reviewing else 'correction' if correction else 'investigation')
             model_calls.append(call)
@@ -405,7 +510,8 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
                 config={'recursion_limit':100,'callbacks':[]})
     if answer is None:
         raise ValueError('summary agent returned no validated answer')
-    return answer, dict(model_calls=len(usage), model_timings=model_calls, tools=calls, usage=usage,final_evidence_review=reviewing)
+    return answer, dict(model_calls=len(usage), model_timings=model_calls, tools=calls, usage=usage,
+        final_evidence_review=reviewing and synthesis_status=='complete',correction_rounds=correction,synthesis_status=synthesis_status)
 
 
 def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name,scans=None):
@@ -445,9 +551,10 @@ def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name
         report = render_saved_summary(directory, display, evidence.known, operation=True)
         atomic_json(directory / 'response.json', dict(answer=answer, display_answer=display,
             model_identity=model_identity(settings), policy_identity=policy_identity(version=version), **receipt), ensure_ascii=False)
-        LOG.info('stage=summary_investigation task=%s status=succeeded elapsed_seconds=%.3f model_calls=%d',
-            task_name, monotonic()-started, receipt['model_calls'])
+        LOG.info('stage=summary_investigation task=%s status=succeeded synthesis_status=%s elapsed_seconds=%.3f model_calls=%d',
+            task_name, receipt.get('synthesis_status','complete'),monotonic()-started, receipt['model_calls'])
         return dict(report, answer=answer, display_answer=display, transport=SCHEMA,
+            synthesis_status=receipt.get('synthesis_status','complete'),
             endpoint_id=settings['endpoints'][0]['id'], model=settings['endpoints'][0]['model'])
     finally:
         evidence.close()

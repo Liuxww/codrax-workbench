@@ -58,7 +58,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         report=saved.get('report')
         if report and any(digest(report[key+'_path'])!=report[key+'_sha256'] for key in ('html','markdown')):
             raise ValueError('version saved report changed')
-        if saved['summary'].get('status')=='succeeded':
+        if saved['summary'].get('status')=='succeeded' and saved['summary'].get('synthesis_status','complete')=='complete':
             return dict(result,overview=dict(overview,agent_version_summary=saved['summary']))
     packet=dict(schema=summary_agent.SCHEMA,analysis_task='version_investigation_summary',run_id=context.manifest['run_id'],
         evidence_path=str(frozen),input_sha256=checksum,input_bytes=frozen.stat().st_size,input_record_count=count,
@@ -70,6 +70,8 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         summary=dict(status='succeeded',schema=summary_agent.SCHEMA,transport=report['transport'],
             html=Path(report['html_path']).read_text('utf-8'),synthesis=report['answer'],
             input_coverage='all_saved_frame_records',operation_count=len(operation_rows))
+        if report.get('synthesis_status','complete')!='complete':
+            summary['synthesis_status']=report['synthesis_status']
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         check_cancelled(cancelled);error=dict(type=type(exc).__name__,message=str(exc))
