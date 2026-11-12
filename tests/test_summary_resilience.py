@@ -128,3 +128,50 @@ def test_partial_output_keeps_valid_issues_and_reports_incomplete_coverage(tmp_p
         assert '未通过' in result['summary']
         agent.validate_answer(result,evidence)
     finally:evidence.close()
+
+
+@pytest.mark.parametrize('mode',['repair','exhausted','review','filtered','partial_tool'])
+def test_incomplete_responses_follow_bounded_recovery_without_running_partial_tools(tmp_path,monkeypatch,mode):
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    import langchain_openai
+    rows,packet=facts(tmp_path)
+    valid=answer(rows)
+    read=AIMessage(content='',tool_calls=[dict(name='read_evidence',args={'observation_id':ref},id=ref)
+        for ref in ('f0','f1')])
+    complete=lambda:AIMessage(content=json.dumps(valid))
+    truncated=lambda:AIMessage(content='{"summary":"cut',response_metadata={'finish_reason':'length'})
+    if mode=='repair':messages=[read,truncated(),complete(),complete()]
+    elif mode=='exhausted':messages=[read,*[truncated() for _ in range(4)]]
+    elif mode=='review':messages=[read,complete(),*[truncated() for _ in range(4)]]
+    elif mode=='filtered':messages=[read,AIMessage(content='filtered private text',response_metadata={'finish_reason':'content_filter'})]
+    else:
+        partial=AIMessage(content='',response_metadata={'finish_reason':'length'},
+            tool_calls=[dict(name='read_evidence',args={'observation_id':'f2'},id='partial')])
+        messages=[read,*[copy.deepcopy(partial) for _ in range(4)]]
+    requests=[]
+    class Model(BaseChatModel):
+        @property
+        def _llm_type(self):return 'incomplete-test'
+        def bind_tools(self,*args,**kwargs):return self
+        def _generate(self,*args,**kwargs):
+            requests.append(str(args[0][-1].content))
+            return ChatResult(generations=[ChatGeneration(message=messages.pop(0))])
+    monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model())
+    settings=dict(endpoints=[dict(id='fixture',url='https://model.invalid/v1/chat/completions',model='fixture',api_key='private')])
+    result=agent.invoke_summary(settings,tmp_path,packet,60,lambda:False,task_name='incomplete')
+    receipt=json.loads((tmp_path/'response.json').read_text('utf-8'))
+    rejected=json.loads((tmp_path/'rejected-answer.json').read_text('utf-8'))
+    assert rejected['finish_reason']==('content_filter' if mode=='filtered' else 'length')
+    assert receipt['model_calls']<=agent.MODEL_CALLS and not messages
+    assert [call['arguments']['observation_id'] for call in receipt['tools']]==['f0','f1']
+    if mode=='repair':
+        assert result['answer']==valid and receipt['correction_rounds']==1
+        assert any('精简' in request for request in requests)
+    elif mode=='review':
+        assert result['answer']['issues']==valid['issues'] and result['synthesis_status']=='partial'
+    else:assert result['answer']['issues']==[] and result['synthesis_status']=='unavailable'
+    if mode=='filtered':
+        assert receipt['model_calls']==2 and receipt['correction_rounds']==0
+        assert 'filtered private text' not in (tmp_path/'rejected-answer.json').read_text('utf-8')

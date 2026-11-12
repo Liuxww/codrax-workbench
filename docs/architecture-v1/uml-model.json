@@ -2544,7 +2544,7 @@
         "partial_answer: retain last validated candidate or individually validated issues; otherwise fixed host boundary with no unverified claims; synthesis_status complete/partial/unavailable accompanies report and response receipt; only complete success may be reused; partial/unavailable explain coverage or unfinished review in summary/limitations",
         "version first reuses validated operation syntheses/references; saved inventory remains queryable only to fill specific gaps, not repeat each operation investigation; scan_operation_frames permits only two distinct windows per summary; results remain in memory and are omitted from intermediate receipts/candidates; shared root-set and matched-normal policies remain unchanged",
         "project_answer keeps original report typography; show summary, concise issue conclusions, recommendations and native impact rows followed by fully visible investigation evidence without collapse; paired opening explains verified increase causes and unresolved changes",
-        "optional summary failures cannot block base reports; cancellation propagates; per-model-call timing/status receipts exclude request data; 1800s budget unchanged"
+        "optional summary failures cannot block base reports; length responses regenerate concise complete JSON within existing corrections, never execute truncated tools; content_filter ends without retry or using filtered prose; rejection receipt records finish_reason/requested_max_output_tokens; cancellation and 1800s budget unchanged"
       ],
       "implementation": "src/perfsage/vnext/summary_agent.py"
     },

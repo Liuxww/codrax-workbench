@@ -447,6 +447,10 @@ read_evidence或read_operation_summary补读，不允许重新轻查Trace。10�
 校验的模型正文。response.json及报告回执的synthesis_status为complete/partial/unavailable；
 部分结果在limitations及summary明确未完成范围/复核，仅complete可作为成功缓存复用。
 失败和部分结果只在下一次显式调用时重试，不在单次任务中无限重跑。损坏成功缓存仍拒绝。
+模型finish_reason=length进入同一纠正预算，要求重生成精简完整JSON，不拼接截断残片；
+截断工具参数不执行，预算耗尽保留此前合法结果或固定边界说明。content_filter不自动重试，
+仅保留此前合法结果或固定说明，不使用或落盘被过滤正文。拒绝回执保存finish_reason与
+requested_max_output_tokens（当前请求8000，不代表服务端实际额度）；模型/工具/截止预算不变。
 该修复属于Python受控LLM输出适配，不改变C++根因、统计、取证范围、ABI或类关系。
 总结事实保留根因 thread_id/thread_role、root_cause_thread_id/root_cause_scope、原始机制、
 measurement_basis/measurement_scope、impact_is_additive 与依赖调查来源；帧与基线同时保留

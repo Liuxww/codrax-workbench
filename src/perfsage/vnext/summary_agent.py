@@ -24,6 +24,7 @@ from .summary_statistics import evidence_label
 SCHEMA = 'evidence-summary-agent/1'
 MODEL_CALLS = 10
 CORRECTION_ROUNDS = 3
+OUTPUT_TOKENS = 8000
 TOOL_CALLS = 18
 TOOL_BYTES = 100000
 LOG = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ REVIEW_PROMPT = '''最后进行一次事实复核，停止工具调用，仅输�
 
 def policy_identity(*,version=False):
     return hashlib.sha256((SCHEMA + PROMPT + REVIEW_PROMPT + (VERSION_PROMPT if version else '') +
-        str((MODEL_CALLS, TOOL_CALLS, TOOL_BYTES,MAX_SCAN_WINDOWS,CORRECTION_ROUNDS,'schema-whitelist-safe-split-partial/1'))).encode('utf-8')).hexdigest()
+        str((MODEL_CALLS, TOOL_CALLS, TOOL_BYTES,MAX_SCAN_WINDOWS,CORRECTION_ROUNDS,OUTPUT_TOKENS,'schema-whitelist-safe-split-partial/2-incomplete'))).encode('utf-8')).hexdigest()
 
 
 def answer_schema(*,version=False):
@@ -387,7 +388,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
                 'required':['operation_id'],'additionalProperties':False}))
 
     class EvidenceCheck(AgentMiddleware):
-        @hook_config(can_jump_to=['model'])
+        @hook_config(can_jump_to=['model','end'])
         async def aafter_model(self, state, runtime):
             nonlocal correction, reviewing, answer, repair_reads, synthesis_status
             check()
@@ -395,12 +396,14 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
             if message is None:
                 return None
             usage.append(message.usage_metadata or {})
-            if message.response_metadata.get('finish_reason') in ('length', 'content_filter'):
-                raise ValueError('summary model response incomplete')
-            if message.tool_calls:
-                return None
+            finish_reason=message.response_metadata.get('finish_reason')
             candidate=None
             try:
+                if finish_reason in ('length','content_filter'):
+                    raise ValueError('summary model response incomplete: finish_reason='+finish_reason+
+                        '; requested_max_output_tokens='+str(OUTPUT_TOKENS))
+                if message.tool_calls:
+                    return None
                 candidate=json.loads(message.text)
                 if not tool_count:
                     raise ValueError('summary must investigate saved evidence before answering')
@@ -411,15 +414,21 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
                     return None
             except (ValueError, TypeError, KeyError) as error:
                 atomic_json(directory / 'rejected-answer.json', dict(error=str(error),
-                    model_calls=state.get('run_model_call_count',0),answer=message.text if not evidence.scan_used else 'omitted: scan-derived candidate remains memory-only',
+                    model_calls=state.get('run_model_call_count',0),finish_reason=finish_reason,
+                    requested_max_output_tokens=OUTPUT_TOKENS,
+                    answer='omitted: content-filtered response' if finish_reason=='content_filter' else
+                        message.text if not evidence.scan_used else 'omitted: scan-derived candidate remains memory-only',
                     fully_read_evidence=list(evidence.known)), ensure_ascii=False)
-                if correction >= CORRECTION_ROUNDS or state.get('run_model_call_count', 0) >= MODEL_CALLS:
+                if finish_reason=='content_filter' or correction >= CORRECTION_ROUNDS or state.get('run_model_call_count', 0) >= MODEL_CALLS:
                     answer,synthesis_status=partial_answer(candidate,answer,evidence,version=version)
-                    return None
+                    return dict(jump_to='end')
                 correction += 1
-                repair_reads=any(text in str(error) for text in ('fully read','must investigate','unavailable fact'))
+                repair_reads=(finish_reason=='length' and not evidence.known) or any(
+                    text in str(error) for text in ('fully read','must investigate','unavailable fact'))
                 return dict(jump_to='model', messages=[HumanMessage(content=
                     '结构/引用校验失败：' + str(error) +
+                    ('。响应被截断，请重新输出精简、完整的JSON，不续写残片；减少issues和patterns数量，'
+                     '保留必填字段和必要引用，缩短说明，不复制长证据。若仍需补读，每轮只请求一个必要工具。' if finish_reason=='length' else '')+
                     ('。可在原工具预算内定位并完整补读缺失证据，不重新轻查Trace。' if repair_reads else
                      '。只纠正最终JSON，不再调用工具。')+
                     '可引用完整已读事实：' + _json(list(evidence.known)))])
@@ -500,7 +509,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
         request_timeout=deadline-monotonic()
         model = ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
             api_key=key, timeout=max(.001,request_timeout), max_retries=0,
-            http_async_client=client, max_tokens=8000,
+            http_async_client=client, max_tokens=OUTPUT_TOKENS,
             **({'extra_body':{'thinking':{'type':endpoint['thinking']}}} if endpoint.get('thinking') else {}))
         agent = create_agent(model, tools, system_prompt=PROMPT+(VERSION_PROMPT if version else ''),
             middleware=[EvidenceCheck(), ModelCallLimitMiddleware(run_limit=MODEL_CALLS, exit_behavior='error'),
