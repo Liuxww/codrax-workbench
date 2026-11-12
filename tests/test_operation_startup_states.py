@@ -133,13 +133,69 @@ def test_native_comparison_includes_baseline_without_jank(tmp_path,target,baseli
     if status=='same':assert value['text'].startswith('启动状态一致：均为')
 
 
-def test_mixed_and_unknown_do_not_claim_same(tmp_path):
+def test_tied_states_use_first_and_unknown_majority_remains_unknown(tmp_path):
     a,_=run_startup(tmp_path,second=True)
     b,_=run_startup(tmp_path,side='baseline')
     records=a['analysis']['operation_startup_states']+b['analysis']['operation_startup_states']
-    assert compare(records)['status']=='mixed'
+    assert compare(records)['status']=='same'  # cold/hot tie uses first cold.
     records[-1]=dict(records[-1],state='unknown')
     assert compare(records)['status']=='unknown'
+
+
+@pytest.mark.parametrize('change',[
+    dict(state='hot',bind_application_ns=None),
+    dict(reason='startup_capture_coverage_unverified',state='unknown'),
+    dict(bind_application_source_line=999),
+])
+def test_conflicting_saved_execution_keeps_first_per_state_and_counts_conflicts(tmp_path,change):
+    raw,_=run_startup(tmp_path)
+    original,=raw['analysis']['operation_startup_states']
+    changed=dict(original,**change)
+    baseline=dict(original,side='baseline',source_id='baseline')
+    records=[original,changed,baseline,original]
+    result=compare(records)
+    assert result['status']=='same'
+    assert result['counts']['target']==dict(cold=1,hot=int(changed['state']=='hot'),unknown=int(changed['state']=='unknown'))
+    assert result['counts']['baseline']==dict(cold=1,hot=0,unknown=0)
+    assert result['executions'][0]==original
+    assert result['conflict_count']==1
+    assert '冲突' in result['text']
+
+
+def test_comparison_takes_majority_after_five_field_deduplication(tmp_path):
+    raw,_=run_startup(tmp_path)
+    original,=raw['analysis']['operation_startup_states']
+    hot=dict(original,state='hot',bind_application_ns=None)
+    hot2=dict(hot,source_id='second-source')
+    baseline=dict(hot,source_id='baseline',side='baseline')
+    result=compare([original,hot,hot2,baseline]+[original]*20)
+    assert result['status']=='same'
+    assert result['counts']['target']==dict(cold=1,hot=2,unknown=0)
+    assert result['conflict_count']==1
+    assert result['executions']==[original,hot,hot2,baseline]
+    assert '均为热启动' in result['text']
+    unknown=dict(original,state='unknown',source_id='unknown')
+    assert compare([original,unknown,dict(unknown,source_id='unknown2'),baseline])['status']=='unknown'
+
+
+def test_same_state_conflicts_preserve_first_scope_and_do_not_add_votes():
+    first=dict(source_id='source',side='target',execution_identity='run',application='app',state='cold',
+        scope=dict(test_case_name='case',operation_name='启动'),reason='first',bind_application_ns=123)
+    changed=dict(first,reason='later',scope=dict(first['scope'],extra='metadata'))
+    baseline=dict(first,side='baseline')
+    result=compare([first,changed,changed,first,baseline])
+    assert result['executions']==[first,baseline]
+    assert result['counts']['target']==dict(cold=1,hot=0,unknown=0)
+    assert result['conflict_count']==2
+    assert result['status']=='same'
+
+
+@pytest.mark.parametrize('field,value',[('side','invalid'),('state','invalid')])
+def test_invalid_saved_state_still_rejected(field,value):
+    row=dict(source_id='s',side='target',execution_identity='run',application='app',state='cold',
+        scope=dict(operation_name='启动'))
+    with pytest.raises(native_unit.NativeUnitRejected,match='invalid saved operation startup state'):
+        compare([dict(row,**{field:value})])
 
 
 def test_saved_states_reach_checkpoint_summary_packet_and_render(tmp_path):
@@ -160,13 +216,17 @@ def test_saved_states_reach_checkpoint_summary_packet_and_render(tmp_path):
     operation=json.loads(path.read_text('utf-8').splitlines()[0])['operation']
     assert operation['startup_state_comparison']==comparison
     answer=dict(summary='启动条件有差异，相关丢帧仍按保存证据解释。',highlights=[],issues=[],other_issues='',limitations='')
-    display=project_answer(answer,SimpleNamespace(known={},statistics=SimpleNamespace(roots={})),dict(operation=operation))
+    evidence=SimpleNamespace(known={},statistics=SimpleNamespace(roots={},known={}),operation_contexts=[],
+        operation_context_ready=False,has_baseline=True,activity_scopes=[],source_names={},
+        activity_ready=False,activity_records=[])
+    display=project_answer(answer,evidence,dict(operation=operation))
     (tmp_path/'render').mkdir()
     report=render_saved_summary(tmp_path/'render',display,{})
     assert comparison['text'] in Path(report['html_path']).read_text('utf-8')
 
 
-def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_baseline(tmp_path):
+@pytest.mark.parametrize('conflict',[False,True])
+def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_baseline(tmp_path,conflict):
     from contextlib import nullcontext
     from perfsage.vnext import completed_frames
     from perfsage.vnext.frame_card_records import prepare
@@ -176,6 +236,9 @@ def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_base
     for side in ('target','baseline'):
         raw,manifest=run_startup(tmp_path,side=side,bind='main' if side=='target' else 'none',
             normal=side=='baseline',final=True)
+        if conflict and side=='target':
+            original,=raw['analysis']['operation_startup_states']
+            raw['analysis']['operation_startup_states'].append(dict(original,state='hot',bind_application_ns=None))
         request=_request(manifest,'startup-states-'+side,'startup-states',implementation)
         request.update(final_frame_results=True,frame_cards_only=True,output_profile='report',frame_fact_window_ms=200)
         refs.append(completed_frames.save(tmp_path,request,prepare(raw,manifest),nullcontext,lambda:False))
@@ -187,4 +250,6 @@ def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_base
         assert row['baseline_count']==0
         assert row['startup_state_comparison']['status']=='different'
         assert row['startup_state_comparison']['counts']['baseline']['hot']==1
+        assert row['startup_state_comparison']['counts']['target']['hot']==int(conflict)
+        assert row['startup_state_comparison']['conflict_count']==int(conflict)
     finally:result['findings'].close()

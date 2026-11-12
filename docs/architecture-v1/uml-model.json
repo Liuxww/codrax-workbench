@@ -538,6 +538,7 @@
       "kind": "cpp",
       "members": [
         "operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison",
+        "StartupComparison: dedupe source/side/execution/application/state keeping first; conflict_count without publication failure; per-side majority, first state wins ties",
         "query(request): FactView",
         "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",

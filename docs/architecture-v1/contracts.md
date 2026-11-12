@@ -178,9 +178,15 @@ marker 且有本线程 activityStart/Resume、没有 bind 时标 hot（点位口
 
 原生 operation_startup_states 独立透传到 completed-frame 元数据。发布端通过
 native-startup-state-comparison-request/1 将保存摘要交给 C++ 去重、分组和计算双方
-cold/hot/unknown 次数及 same/different/mixed/unknown，不在 Python 重写判定。
-同 source/side/execution/application 的冲突记录显式失败。操作总结携带结构化对比及
-执行证据：不同重点论述，同类仅一句一致，混合展示构成，未知不当一致；不新增根因。
+cold/hot/unknown 次数及 same/different/unknown，不在 Python 重写判定。
+2026-11-12 修订：按 source/side/execution/application/state 去重，重复键保留首条；
+同键内容不同或同执行新增其他 state 只增加 conflict_count，不中断发布。
+完全相同的重复记录不增加冲突计数；同键不同内容每次出现均计一次冲突，但不增加票数。
+每个操作的每侧按去重后的 state 票数取多数，平票保留该侧首条状态；unknown 同样参与
+投票，缺侧仍为 unknown。executions 保留去重后的首条原始记录及输入顺序，counts 保留
+真实票数，文字说明冲突计数与选择口径。该修订不改变帧卡片、根因或完成帧检查点身份。
+操作总结携带结构化对比及
+执行证据：不同重点论述，同类仅一句一致，去重票数保留构成，未知不当一致；不新增根因。
 run_identity 新增 operation_startup_states 策略身份，总结 schema 升至 /17；旧报告
 保持原样，旧结果缺少该事实时不得仅凭丢帧局部窗口补判。
 

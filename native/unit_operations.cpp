@@ -106,9 +106,12 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
 }
 
 V compare_operation_startup_states(const V& records,const ControlView& control) {
-    struct Group {std::map<std::string,std::map<std::string,I>> counts;A executions;};
+    struct Group {std::map<std::string,std::map<std::string,I>> counts;A executions;I conflicts=0;};
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
-    std::map<std::tuple<std::string,std::string,std::string,std::string>,std::string> seen;
+    // One vote per source/side/execution/application/state; keep the first
+    // record and its evidence on duplicate keys. Conflict is diagnostic only.
+    using Identity=std::tuple<std::string,std::string,std::string,std::string>;
+    std::map<Identity,std::map<std::string,V>> seen;
     for(const auto& row:records.items()) {
         check_cancelled(control);
         const auto& scope=row.at("scope");
@@ -118,13 +121,20 @@ V compare_operation_startup_states(const V& records,const ControlView& control) 
         if((side!="target"&&side!="baseline")||(state!="cold"&&state!="hot"&&state!="unknown"))
             throw std::invalid_argument("invalid saved operation startup state");
         const auto identity=std::make_tuple(str(row,"source_id"),side,str(row,"execution_identity"),app);
-        const auto previous=seen.emplace(identity,row.json());
-        if(!previous.second) {
-            if(previous.first->second!=row.json())throw std::invalid_argument("conflicting operation startup states");
+        auto& saved=seen[identity];
+        const auto previous=saved.find(state);
+        const auto& first=previous==saved.end()?row:previous->second;
+        const auto& first_scope=first.at("scope");
+        const auto key=std::make_tuple(app,first_string(first_scope,{"test_case_name","test_case","test_scene_name"}),
+            first_string(first_scope,{"operation_name","atom_scene_operation"}));
+        auto& group=groups[key];
+        if(previous!=saved.end()) {
+            if(previous->second.json()!=row.json())++group.conflicts;
             continue;
         }
-        const auto key=std::make_tuple(app,first_string(scope,{"test_case_name","test_case","test_scene_name"}),name);
-        auto& group=groups[key];group.executions.push_back(row);++group.counts[side][state];
+        if(!saved.empty())++group.conflicts;
+        saved.emplace(state,row);
+        group.executions.push_back(row);++group.counts[side][state];
     }
     A result;
     for(auto& entry:groups) {
@@ -132,21 +142,26 @@ V compare_operation_startup_states(const V& records,const ControlView& control) 
         std::map<std::string,std::string> states;
         for(const auto* side:{"target","baseline"}) {
             auto& c=counts[side];sides[side]=O{{"cold",c["cold"]},{"hot",c["hot"]},{"unknown",c["unknown"]}};
-            states[side]=c["unknown"]||(!c["cold"]&&!c["hot"])?"unknown":c["cold"]&&c["hot"]?"mixed":c["cold"]?"cold":"hot";
+            // First observed state wins ties; duplicate records have no vote.
+            std::string selected="unknown";I most=0;
+            for(const auto& row:entry.second.executions)if(str(row,"side")==side) {
+                const auto state=str(row,"state");
+                if(c[state]>most){most=c[state];selected=state;}
+            }
+            states[side]=selected;
         }
         const auto t=states["target"],b=states["baseline"];
-        const std::string status=t=="unknown"||b=="unknown"?"unknown":t=="mixed"||b=="mixed"?"mixed":t==b?"same":"different";
-        const auto label=[](const std::string& state){return state=="cold"?"冷启动":state=="hot"?"热启动（按点位口径）":state=="mixed"?"冷热混合":"无法判定";};
+        const std::string status=t=="unknown"||b=="unknown"?"unknown":t==b?"same":"different";
+        const auto label=[](const std::string& state){return state=="cold"?"冷启动":state=="hot"?"热启动（按点位口径）":"无法判定";};
         std::string message=status=="same"?std::string("启动状态一致：均为")+label(t)+"。":
             std::string("启动状态")+(status=="different"?"不同":"待核对")+"：目标"+label(t)+"，基线"+label(b)+"。";
         if(status=="different")message+="启动条件存在差异，不能将丢帧差异全部直接归为版本性能退化。";
-        if(status=="mixed")for(const auto* side:{"target","baseline"}) {
-            const auto& c=counts[side];message+=std::string(side==std::string("target")?"目标":"基线")+"冷/热/未知："+
-                std::to_string(c.at("cold"))+"/"+std::to_string(c.at("hot"))+"/"+std::to_string(c.at("unknown"))+" 次。";
-        }
+        if(entry.second.conflicts)message+="启动记录冲突 "+std::to_string(entry.second.conflicts)+
+            " 次，已保留首条记录，按去重后的状态多数判定，平票取首条。";
         result.emplace_back(O{{"app_name",std::get<0>(entry.first)},{"test_scene_name",std::get<1>(entry.first)},
             {"atom_scene_operation",std::get<2>(entry.first)},{"status",status},{"counts",std::move(sides)},
-            {"text",message},{"executions",std::move(entry.second.executions)},{"basis","bindApplication_marker_convention"}});
+            {"text",message},{"executions",std::move(entry.second.executions)},
+            {"conflict_count",entry.second.conflicts},{"basis","bindApplication_marker_convention"}});
     }
     return O{{"schema","operation-startup-state-comparison/1"},{"rows",std::move(result)}};
 }

@@ -28,7 +28,8 @@ class LocalKernelClient <<adapter>> {
   +ToolSession: ordered durable admission journal and cancellable transport; replay successful replies
   +prepare_tools(cancel): ToolAdmissionInput; reserve(prepared, state, cancel): ReservationAndState [ordered journal only]
   +materialize_tools(reservation, cancel): ToolPlan [outside admission lock, same native owner]; tool_pipeline ABI 1 required
-  +DirectoryMaps: prepared input overrides legacy IO mode; run-local path cache reads/validates once, directory entries share read-only canonical inode dictionaries; IO-only has no ToolSession/admission journal
+  +Deferred inode paths: persist native-selected source/dev/ino in frame checkpoints; at publication stream each capture input once with ijson, retain requested paths only, skip dev 0:0 and /mnt subtree; reuse saved evidence on recovery; explicit low-level DirectoryMaps compatibility only
+  +Source acquisition/staging/recovery and SummaryFrameScans: no input freshness hashing; preserve registered source/cache identities, download/copy completion, path ownership and cancellation
   +plan_io(cancel): native IO identity/occurrence plan independent of model budget; io_mapping ABI 1; model preanalysis unchanged until common native apply
   +tool_transport projects narrow context; C++ apply_updates returns identity-bound fields; untouched analysis/continuation preserved, plan/apply semantics unchanged
   +ABI-1 capability transport_abi=1: transient shared-fields codec before native JSON, independent objects restored; durable request identity and checkpoint bytes unchanged
@@ -48,6 +49,7 @@ class LocalKernelClient <<adapter>> {
 }
 class KernelSession <<C++>> {
   +operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison
+  +StartupComparison: dedupe source/side/execution/application/state keeping first; conflict_count without publication failure; per-side majority, first state wins ties
   +query(request): FactView
   +resolve_fence_chains(markers, window, platform): DisjointStageScopes
   +resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved
