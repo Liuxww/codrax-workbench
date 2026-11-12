@@ -195,14 +195,14 @@ def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp
     assert count==len(records)
 
 
-def test_single_deployment_api_runs_at_most_two_calls_concurrently(tmp_path,monkeypatch):
-    context,result=setup(tmp_path,[6,5,4,3],3)
-    calls,state=transport(monkeypatch,barrier=Barrier(2))
+def test_single_deployment_api_runs_at_most_five_calls_concurrently(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,list(range(10,0,-1)),3)
+    calls,state=transport(monkeypatch,barrier=Barrier(5))
     ops.add_summaries(context,result)
-    assert len(calls)==5 and state['peak']==2
+    assert len(calls)==11 and state['peak']==5
     assignment={operation:endpoint for kind,operation,endpoint in calls}
     assert assignment[None]=='fixture'
-    assert [assignment['Op'+str(i)] for i in range(4)]==['fixture']*4
+    assert [assignment['Op'+str(i)] for i in range(10)]==['fixture']*10
 
 
 @pytest.mark.parametrize('failure',['prepare','version_checkpoint','version_cache'])

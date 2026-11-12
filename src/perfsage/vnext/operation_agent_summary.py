@@ -228,7 +228,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False):
     analyses={}
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
-    pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='report-summary')
+    pool=ThreadPoolExecutor(max_workers=5,thread_name_prefix='report-summary')
     futures={}
     try:
         for operation in selected:
