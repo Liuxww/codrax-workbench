@@ -139,6 +139,51 @@ def test_wrong_root_and_pattern_memberships_rejected(tmp_path):
     finally:evidence.close()
 
 
+@pytest.mark.parametrize('version',[False,True])
+def test_issue_text_limitations_are_tolerated_without_relaxing_schema(tmp_path,version):
+    rows,packet=facts(tmp_path)
+    evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
+    try:
+        evidence.read('f0');evidence.read('f1')
+        value=answer(rows)
+        value['issues'][0]['limitations']='仅已读样本。'
+        cleaned=agent.validate_answer(value,evidence,version=version)
+        assert 'limitations' not in cleaned['issues'][0]
+        assert cleaned['limitations']==value['limitations']
+        assert cleaned['issues'][0]['root_cause_refs']==value['issues'][0]['root_cause_refs']
+        for key,extra in [('limitations',{}),('statistics',{'target_frames':999}),('unknown','text')]:
+            wrong=copy.deepcopy(value);wrong['issues'][0][key]=extra
+            with pytest.raises(ValueError,match='summary structure'):
+                agent.validate_answer(wrong,evidence,version=version)
+    finally:evidence.close()
+
+
+def test_version_roots_can_be_supported_by_fully_read_pattern_frames(tmp_path):
+    rows,packet=facts(tmp_path)
+    evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
+    try:
+        for ref in ('f0','f1','f2'):evidence.read(ref)
+        value=answer(rows)
+        value['issues'][0]['root_cause_refs'].append(rows[2]['conclusions'][0]['root_cause_ref'])
+        value['issues'][0]['patterns'].append(dict(name='另一机制',finding='GC执行。',
+            evidence_refs=['f2'],counterevidence_refs=[],uncertainty='仅已读样本。'))
+        agent.validate_answer(value,evidence,version=True)
+        wrong=copy.deepcopy(value)
+        wrong['issues'][0]['patterns'].pop()
+        with pytest.raises(ValueError,match='belong') as error:
+            agent.validate_answer(wrong,evidence,version=True)
+        assert rows[2]['conclusions'][0]['root_cause_ref'] in str(error.value)
+        assert 'f2' in str(error.value)
+        # A counterexample alone must never supply a missing root's support.
+        wrong['issues'][0]['patterns'][0]['counterevidence_refs']=['f2']
+        with pytest.raises(ValueError,match='belong'):
+            agent.validate_answer(wrong,evidence,version=True)
+        evidence.known.pop('f2')
+        with pytest.raises(ValueError,match='not fully read'):
+            agent.validate_answer(value,evidence,version=True)
+    finally:evidence.close()
+
+
 def test_mixed_operation_issue_feedback_identifies_separate_saved_groups(tmp_path):
     rows,packet=facts(tmp_path)
     evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
@@ -216,7 +261,7 @@ def test_large_coverage_header_is_losslessly_paged_and_does_not_admit_frame_cita
     finally:evidence.close()
 
 
-@pytest.mark.parametrize('invalid', ['citation','length'])
+@pytest.mark.parametrize('invalid', ['citation','length','limitations'])
 def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,monkeypatch,invalid):
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessage
@@ -226,11 +271,13 @@ def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,
     valid=answer(rows)
     wrong=copy.deepcopy(valid)
     if invalid=='citation':wrong['summary_evidence_refs']=['invented']
-    else:wrong['summary']='过长摘要'*200
+    elif invalid=='length':wrong['summary']='过长摘要'*200
+    else:wrong['issues'][0]['limitations']='仅已读样本。'
     candidate=copy.deepcopy(valid);candidate['summary']='所有窗口均由点击触发。'
     messages=[AIMessage(content='',tool_calls=[dict(name='query_facts',args={},id='q')]),
         AIMessage(content='',tool_calls=[dict(name='read_evidence',args={'observation_id':ref},id=ref) for ref in ('f0','f1')]),
         AIMessage(content=json.dumps(wrong)),AIMessage(content=json.dumps(candidate)),AIMessage(content=json.dumps(valid))]
+    if invalid=='limitations':messages.pop(3)  # Valid prose needs review, no correction call.
     requests=[]
     class Model(BaseChatModel):
         @property
@@ -244,16 +291,18 @@ def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,
     result=agent.invoke_summary(settings,tmp_path,packet,30,lambda:False,task_name='loop-test')
     assert result['answer']==valid and result['display_answer']['summary']==valid['summary']
     receipt=json.loads((tmp_path/'response.json').read_text('utf-8'))
-    assert receipt['model_calls']==5 and receipt['final_evidence_review'] is True
+    count=4 if invalid=='limitations' else 5
+    assert receipt['model_calls']==count and receipt['final_evidence_review'] is True
     timings=json.loads((tmp_path/'model-calls.json').read_text('utf-8'))['calls']
     assert receipt['model_timings']==timings
-    assert [row['call'] for row in timings]==[1,2,3,4,5]
+    assert [row['call'] for row in timings]==list(range(1,count+1))
     assert all(row['status']=='succeeded' and row['elapsed_seconds']>=0 for row in timings)
     assert timings[-1]['phase']=='review'
     assert '最后进行一次事实复核' in requests[-1]
     assert 'operation_identity' in requests[-1] and '布局高负载' in requests[-1]
     review=json.loads((tmp_path/'review-candidate.json').read_text('utf-8'))
-    assert review['answer']==candidate
+    assert review['answer']==(valid if invalid=='limitations' else candidate)
+    if invalid=='limitations':assert not (tmp_path/'rejected-answer.json').exists()
     assert {row['observation_id'] for row in review['read_memberships']}=={'f0','f1'}
     assert [call['tool'] for call in receipt['tools']]==['query_facts','read_evidence','read_evidence']
     assert 'private' not in (tmp_path/'request.json').read_text('utf-8')

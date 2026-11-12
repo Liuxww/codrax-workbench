@@ -49,14 +49,14 @@ header_delivery=paged时使用read_summary_metadata核对完整范围/覆盖；�
 窗口起止不是帧耗时指标，缺frame_duration_ms不能按时间窗长度补填帧耗时；不能用帧耗时减根因影响推断“剩余未解释”，已保存difference_investigation才可支持对应未解释量。影响时长与墙钟不可相减。操作名只表示归属，缺少执行身份/operation_index时只能比较同名操作，不能称同一次操作序列，也不能从名称推断点击、滑动或后台状态。
 summary优先80至160字，硬上限420字符。第一句直接给总结性结论：对比场景说明目标相对基线多了哪些问题、主要新增根因或已有根因影响变化如何分布，以及尚未解释的部分；单版本说明主要问题及发生场景。数值只能引用主机已有统计，不自算。已有完整基线根因统计时，不得仅因没有匹配帧就写增加原因完全未确认；具体配对帧差异缺证据的部分单独说明。随后只补充改变判断的关键边界，不罗列全部限制。少量样本跨操作出现仅说明已查样本不限于一种操作，不能推断某机制不依赖交互或在所有操作中普遍存在。
 最终只返回JSON。summary应给综合判断及其边界；highlights最多3项，每项含text和evidence_refs，引用本轮完整读到的事实。issues最多10项；版本综合最多5项。
-每项issue包括priority(P1/P2/P3)、title、detail、recommendation、evidence_refs、root_cause_refs、patterns。
+每项issue只能包含priority(P1/P2/P3)、title、detail、recommendation、evidence_refs、root_cause_refs、patterns七个字段，不增加limitations或其他字段。limitations仅放在最终JSON顶层，场景边界放patterns.uncertainty。
 detail是首屏直接展示的总结性结论，优先一至两句、100字以内，回答为什么值得关注、什么原因已经证实、什么尚不确定，不重复统计表和summary。recommendation用一句话给下一步。patterns才展开查证过程、场景区别、反例和依据；只保留改变结论的场景，避免重复detail。limitations集中写必要边界，不在每处重复。
 操作issue按保存根因分组，root_cause_refs只引用同一root_group_ref，可在patterns拆分场景；版本issue可跨多个根因，但必须解释共同依据，保留涉及的原始根因引用，不能只是拼接操作正文。
 操作issues仅列目标侧存在的根因组；基线独有、目标未复现的对照事实写入other_issues，不创建只有基线根因引用的目标问题项。仍需保留这些对照事实，不作是否修复的业务判断。
 整体帧数变化与归因是否充分只写summary或limitations，不另建“整体变化/证据不足”issue。操作issue只讲一个保存根因组；版本主题之间避免重复同一根因与同一结论，统计表不重复展示。
 patterns每项包括name、finding、evidence_refs、counterevidence_refs、uncertainty。每项至少一个支持证据，反例未找到时用空数组并在uncertainty说明已查范围。它是解释性样本归纳，不代表覆盖该类全部帧，不填自算数量/影响。
 场景归纳的evidence_refs可以包含其他问题帧作为时序/阶段旁证，但至少一个支持帧必须属于本问题的保存根因组；主机区分问题证据与旁证，旁证不计入该根因统计，不必将旁证重复列入issue.evidence_refs。不能用完全无关的帧替代本问题证据。
-事实引用来自完整read_evidence，或完整读过的已成功操作总结中原本已校验的引用；大事实/操作总结按next_part继续读完才能引用。原生轻查使用完整已读的anchor帧作定位，仅支撑返回范围内的补充时序说明，不产生新根因。root_cause_refs必须在所引帧中出现。正文不暴露内部ID，用主机证据标签定位。
+事实引用来自完整read_evidence，或完整读过的已成功操作总结中原本已校验的引用；大事实/操作总结按next_part继续读完才能引用。原生轻查使用完整已读的anchor帧作定位，仅支撑返回范围内的补充时序说明，不产生新根因。每个root_cause_ref必须在本issue.evidence_refs或其patterns.evidence_refs至少一个支持帧中出现，counterevidence_refs不能代替支持证据。正文不暴露内部ID，用主机证据标签定位。
 面向用户的正文使用自然语言，不展示comparison.not_applicable、difference_results、status、input_coverage等协议字段名；分别写“未建立逐帧对照”“尚无差异归因证据”“状态未提供”“交互采集覆盖未知”。工具查询与引用字段仍保持原格式。
 总结只给分析事实，不代替用户作业务判断。基线出现、目标未复现时直接写“目标未复现”，保留分析范围与统计，不追加“不能判为已修复”等判断；也不判定已修复/未修复、是否仍是问题、是否应接受/验收/发布。技术证据缺失与因果未知仍如实说明，但不要将其延伸为业务裁决。标题、summary、详情、建议和限制均遵守。
 结构：{"summary":"综合判断","summary_evidence_refs":["事实ID"],"highlights":[{"text":"重点","evidence_refs":["事实ID"]}],"issues":[{"priority":"P1","title":"问题","detail":"解释","recommendation":"建议","evidence_refs":["事实ID"],"root_cause_refs":["保存根因引用"],"patterns":[{"name":"场景","finding":"归纳","evidence_refs":["事实ID"],"counterevidence_refs":[],"uncertainty":"边界"}]}],"other_issues":"未展开的问题","limitations":"覆盖和未确认项"}。
@@ -112,6 +112,12 @@ def _issue_members(statistics, roots):
 def validate_answer(value, evidence, *, version=False):
     """Check actual read receipts and root membership, not just known IDs."""
     from jsonschema import Draft202012Validator
+    # Tolerate only the known misplaced prose field, never model-owned metrics
+    # or arbitrary unknown keys. Keep the caller's raw candidate intact.
+    if isinstance(value,dict) and isinstance(value.get('issues'),list):
+        value=dict(value,issues=[{key:item for key,item in issue.items()
+            if key!='limitations' or not isinstance(item,str)} if isinstance(issue,dict) else issue
+            for issue in value['issues']])
     errors=list(islice(Draft202012Validator(answer_schema(version=version)).iter_errors(value),12))
     if errors:
         raise ValueError('summary structure: '+'; '.join(
@@ -133,10 +139,19 @@ def validate_answer(value, evidence, *, version=False):
         if not isinstance(highlight, dict) or not isinstance(highlight.get('text'), str):
             raise ValueError('summary highlight needs text and evidence')
         refs(highlight.get('evidence_refs'))
+    supported_issues=[]
+    for issue in value['issues']:
+        support=list(issue['evidence_refs'])
+        refs(support)
+        for pattern in issue['patterns']:
+            refs(pattern['evidence_refs'])
+            refs(pattern['counterevidence_refs'],required=False)
+            support.extend(pattern['evidence_refs'])
+        supported_issues.append(dict(issue,evidence_refs=list(dict.fromkeys(support))))
     # Reuse existing shape/priority validation. Agent highlights additionally
     # carry evidence receipts; presentation still accepts a list of strings.
     try:
-        _validate(dict(value, highlights=[item['text'] for item in highlights]), known, 5 if version else 10,
+        _validate(dict(value, issues=supported_issues,highlights=[item['text'] for item in highlights]), known, 5 if version else 10,
             None if version else evidence.statistics)
     except ValueError as error:
         if not version and 'has no target root facts' in str(error):
@@ -159,13 +174,17 @@ def validate_answer(value, evidence, *, version=False):
         raise
     stats = evidence.statistics
     issue_groups = set()
-    for issue in value['issues']:
+    for index,issue in enumerate(value['issues']):
         roots = issue.get('root_cause_refs')
         if not isinstance(roots, list) or not roots or any(not isinstance(root,str) or root not in stats.roots for root in roots):
             raise ValueError('summary issue cites unknown roots')
         for root in roots:
-            if not any(stats.observations.get(ref) in stats.roots[root]['members'] for ref in issue['evidence_refs']):
-                raise ValueError('summary root does not belong to its cited frames')
+            if not any(stats.observations.get(ref) in stats.roots[root]['members'] for ref in supported_issues[index]['evidence_refs']):
+                allowed=list(islice((ref for ref in known
+                    if stats.observations.get(ref) in stats.roots[root]['members']),12))
+                raise ValueError('summary root does not belong to its cited frames: '+_json(dict(
+                    issue_index=index,root_cause_ref=root,cited_support=supported_issues[index]['evidence_refs'],
+                    fully_read_support_candidates=allowed)))
         if not version:
             group = stats.roots[roots[0]]['group_ref']
             if group in issue_groups:

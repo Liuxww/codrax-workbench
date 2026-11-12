@@ -433,6 +433,12 @@ model_timings。诊断写入失败不遮蔽原始模型异常，不保存请求�
 不在每轮重发或静默裁剪。窗口长度不补算帧耗时，不用影响时长相减推断未解释量。
 结构使用既有 JSON Schema 一次收集多项错误，再在原模型预算内纠正；不接纳模型输出的
 statistics 等主机字段。失败的版本收据可被显式再次调用重试，成功收据继续校验并复用。
+2026-11-12：issue仍只允许priority/title/detail/recommendation/evidence_refs/root_cause_refs/patterns
+七个字段；校验前仅剔除误放在issue内的字符串limitations，顶层limitations及情境uncertainty
+保留，非字符串limitations、其他未知键和模型统计仍拒绝。每个根因必须由issue.evidence_refs
+或其patterns.evidence_refs中的至少一个完整已读帧支持；反例不能替代支持帧。真实错配返回
+issue索引、根因引用、已引支持帧及最多12条已读可用帧，沿用一次纠正预算。
+该修复属于Python受控LLM输出适配，不改变C++根因、统计、取证范围、ABI或类关系。
 总结事实保留根因 thread_id/thread_role、root_cause_thread_id/root_cause_scope、原始机制、
 measurement_basis/measurement_scope、impact_is_additive 与依赖调查来源；帧与基线同时保留
 已保存的 scheduler_accounting/scheduler_threads。不同线程、时间窗或聚合层级不一致不
