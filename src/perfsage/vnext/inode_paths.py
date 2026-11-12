@@ -19,10 +19,19 @@ def _entries(path,wanted,cancelled):
     import ijson
     from ijson.common import ObjectBuilder
     keys=[];key=None;builder=None;level=0;selected=None;started=False
+    check_cancelled(cancelled)
+    next_cancel_check=perf_counter()+0.5
+    cancel_events=0
     with Path(path).open('rb') as stream:
         if stream.read(3)!=b'\xef\xbb\xbf':stream.seek(0)
         for event,value in ijson.basic_parse(stream):
-            check_cancelled(cancelled)
+            # The callback may open SQLite: poll by event count or elapsed time,
+            # including while ObjectBuilder consumes a selected nested value.
+            cancel_events+=1
+            if cancel_events>=8192 or perf_counter()>=next_cancel_check:
+                check_cancelled(cancelled)
+                cancel_events=0
+                next_cancel_check=perf_counter()+0.5
             if not started:
                 if event!='start_map':raise ValueError('inode input must be a dev-to-inode JSON object')
                 started=True
@@ -52,6 +61,8 @@ def _entries(path,wanted,cancelled):
                 if keys:keys.pop()
                 key=None
             else:key=None
+
+        check_cancelled(cancelled)
 
 
 class InodePaths:

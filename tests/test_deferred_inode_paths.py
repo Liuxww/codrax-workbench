@@ -6,6 +6,65 @@ import pytest
 from test_workbench_inputs import environment
 
 
+def test_inode_scan_throttles_database_cancellation_checks(tmp_path,monkeypatch):
+    from contextlib import closing
+    import sqlite3
+    from perfsage.vnext import inode_paths
+    path=tmp_path/'large-map.json'
+    path.write_text(json.dumps({'8:1':{str(i):'/data/%s'%i for i in range(20000)}}))
+    database=tmp_path/'catalog.sqlite'
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute('CREATE TABLE cancellation (requested INTEGER)')
+        db.execute('INSERT INTO cancellation VALUES (0)')
+    checks=[]
+    def cancelled():
+        checks.append(1)
+        with closing(sqlite3.connect(database)) as db:
+            return bool(db.execute('SELECT requested FROM cancellation').fetchone()[0])
+    # Freeze elapsed time so this tests the event-count boundary alone.
+    monkeypatch.setattr(inode_paths,'perf_counter',lambda:0.)
+    assert list(inode_paths._entries(path,{('8:1','42')},cancelled))==[(('8:1','42'),'/data/42')]
+    assert 2<=len(checks)<=7  # 40005 events, plus entry/exit checks.
+
+
+@pytest.mark.parametrize('at_end',[False,True])
+def test_inode_scan_cancels_on_elapsed_time_and_at_eof(tmp_path,monkeypatch,at_end):
+    import ijson
+    from perfsage.native_unit import NativeUnitCancelled
+    from perfsage.vnext import inode_paths
+    path=tmp_path/'map.json';path.write_text('{}')
+    now=[0.];requested=[False];checks=[]
+    def events(stream):
+        yield 'start_map',None
+        requested[0]=True
+        now[0]=0.1 if at_end else 0.5
+        yield 'end_map',None
+        if not at_end:pytest.fail('time-bound cancellation was deferred until EOF')
+    def cancelled():
+        checks.append(now[0])
+        return requested[0]
+    monkeypatch.setattr(ijson,'basic_parse',events)
+    monkeypatch.setattr(inode_paths,'perf_counter',lambda:now[0])
+    with pytest.raises(NativeUnitCancelled):
+        list(inode_paths._entries(path,set(),cancelled))
+    assert checks==[0.,now[0]]
+
+
+def test_inode_scan_cancels_inside_large_selected_value(tmp_path,monkeypatch):
+    from perfsage.native_unit import NativeUnitCancelled
+    from perfsage.vnext import inode_paths
+    path=tmp_path/'nested.json'
+    path.write_text(json.dumps({'8:1':{'42':{'path':'/data/42','extra':list(range(20000))}}}))
+    checks=[]
+    def cancelled():
+        checks.append(1)
+        return len(checks)==2
+    monkeypatch.setattr(inode_paths,'perf_counter',lambda:0.)
+    with pytest.raises(NativeUnitCancelled):
+        list(inode_paths._entries(path,{('8:1','42')},cancelled))
+    assert len(checks)==2
+
+
 def test_four_capture_maps_remain_isolated_and_filter_paths(tmp_path):
     from perfsage.vnext.inode_paths import InodePaths
     sources=[]
