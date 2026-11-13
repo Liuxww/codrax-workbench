@@ -1234,7 +1234,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                 ('基线 Trace 采集未覆盖该时段'
                                                  if unmatched_frame_reasons.get(finding['observation_id']) == 'baseline_capture_not_covered'
                                                  else '无可信逐样本配对'),
-                                                score=comparison.get('frame_match_score'))
+                                                score=comparison.get('frame_match_score'),
+                                                **{key:value for key,value in (comparison.get('frame_match') or {}).items()
+                                                   if key in ('target_thread_identity','baseline_thread_identity')})
                                            if profile['has_baseline'] else dict(not_applicable=True)),
                            difference_results=differences if mode == 'difference' else [],
                            difference_investigation=(comparison.get('investigation') or {}),

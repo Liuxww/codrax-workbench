@@ -52,14 +52,14 @@ def test_batch_reference_queries_one_unique_baseline(tmp_path):
     assert len(references) == 1
 
 
-def test_unknown_baseline_is_not_fabricated_normal(tmp_path):
+def test_unmarked_radar_baseline_is_normal(tmp_path):
     result = execute(tmp_path,
         [frame(41, 1.5, .01, ('BusinessPaint', 'jank_event_sync: jank_frames=8'))],
         [frame(901, 1.5, .01, ('BusinessPaint',))], mode='jank_event_sync')
     matching, row, reference = match_for(result, 41)
-    assert row['status'] == 'unmatched'
-    assert reference is None
-    assert matching['baseline_references'] == []
+    assert row['status'] == 'baseline_normal'
+    assert reference is not None
+    assert len(matching['baseline_references']) == 1
 
 
 def test_no_same_operation_is_not_referenced(tmp_path):

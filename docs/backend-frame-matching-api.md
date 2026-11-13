@@ -1,5 +1,11 @@
 # codrax 后台帧匹配接口
 
+2026-11-13：新分析结果的 `items[].match` 可包含 `target_thread_identity` 与
+`baseline_thread_identity`，由已保存的原生匹配结果直接投影。各对象包括 source_id、
+process_id、process_name、thread_id、thread_name、thread_role（main/worker/unknown）。
+PID/进程名缺失时为 null；PID/TID 只在各自 Trace 内标识归属，不用于跨 Trace 数字相等
+匹配。旧结果没有这些字段时不补造。该修订不改变匹配率或 reference_only 统计口径。
+
 所有路径以 `/api/workbench/v1` 为前缀。后台调用沿用工作台登录会话；POST 请求
 携带允许的 `Origin`、登录 Cookie 和登录返回的 `X-CSRF-Token`。不新增认证方式。
 

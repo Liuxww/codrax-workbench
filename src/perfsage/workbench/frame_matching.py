@@ -68,7 +68,8 @@ def published_matching(store,job,*,limit=100,cursor=0):
                 scope=finding.get('scope') or {},target=_frame(card.get('target')),
                 baseline=_frame(card.get('baseline')),
                 match={key:value for key,value in (card.get('baseline_match') or {}).items()
-                       if key in ('matched','reference_only','not_applicable','reason','score')}))
+                       if key in ('matched','reference_only','not_applicable','reason','score',
+                                  'target_thread_identity','baseline_thread_identity')}))
             position+=1
     except FileNotFoundError as exc:
         raise WorkbenchError('frame_matching_unavailable',409,'本地结果文件不可用；归档结果请先加载。') from exc

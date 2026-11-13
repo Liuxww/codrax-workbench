@@ -691,6 +691,7 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
+        "AOSP/guest radar classification: only associated valid count above threshold (default 6) is anomalous; all other discovered frames normal in FrameDirectory; source failures stay failures",
         "AOSP analysis windows: reuse marker/directory walks; typed FrameDirectory.aosp_windows(start,end,basis): min(actual doFrame start, valid counter start); end=max(doFrame end, unique same-process/frame-ID DrawFrames end); otherwise preserve onVsync/previous-frame start; raw directory/detector/counts unchanged; loading/matching/report/evidence share window; unavailable first frame has null duration and no query",
         "requested_application(native existing plan): full name/comm suffix15; startup discovery ignores inherited hard filter; prefer observed startup identity over window input labels; app-only scopes or per-window default restoration; remap selected associations; per-source application_check with ambiguous/incomplete states",
         "select_fence_application(window temporal candidates): historical single/focus/intersection-union Running rank; zero/tie unresolved; requested application with frames wins, otherwise restore default window selection; explicit TID stays binding; source index caches references only",
@@ -740,6 +741,10 @@
       "kind": "cpp",
       "members": [
         "match(target, baseline, model): MatchBatch",
+        "matching /9: Store process_id + official process_names; retain eligible duplicate comm threads; event annotation and scoring per source/PID/TID; process/role preferences and existing match evidence, operation frame count tie-break; preserve strict exclusivity and reference reuse",
+        "independent operation origins: each source uses its own bound operation start for offsets, never another capture's minimum origin",
+        "MatchBatch thread identities: source_id, process_id/name nullable, thread_id/name, main/worker/unknown role; never replace real process name with business app or comm",
+        "radar routing /8: same operation/thread/type and calibrated event tiers first; then valid radar marker (including 0..6), existing window duration, behavior and position; shared audit/assignment rank; uncalibrated references remain reference_only",
         "qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)",
         "assign_jank_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and ambiguity diagnostics; normal/unknown frames skipped",
         "bind_jank_operations(comparison-frame-bindings/4): comparison binds all frame intervals for same-operation normal controls and baseline candidates; single-version binds detection_state>0 only; no extra detail query, operation page or full inventory",

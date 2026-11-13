@@ -20,7 +20,7 @@ def submit(service,**extra):
     return response.json(),payload
 
 
-def publish(service,job,*,indexed=True):
+def publish(service,job,*,indexed=True,identities=None):
     app,_,_,project,_=service
     findings=[]
     for i in range(4):
@@ -30,6 +30,7 @@ def publish(service,job,*,indexed=True):
                 baseline={'vsync_id':i+10,'trace_url':'PRIVATE'},
                 baseline_match={'matched':i==0,'reference_only':i==1,'score':.9})))
     findings.insert(1,dict(observation_id='baseline',side='baseline',frame_card={}))
+    if identities:findings[0]['frame_card']['baseline_match'].update(identities)
     value=dict(frame_card_schema='frame-card-checkpoint/1',status='succeeded',
         frame_page_overview=dict(comparison_enabled=True,target_frame_count=4,
             matched_frame_count=1,reference_frame_count=1,unmatched_frame_count=2,match_ratio=25),
@@ -46,6 +47,20 @@ def publish(service,job,*,indexed=True):
              hashlib.sha256(path.read_bytes()).hexdigest()))
         db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job['id'],))
     return path,value
+
+
+def test_published_matching_preserves_saved_process_and_thread_identity(service):
+    _,client,_,_,_=service
+    job,_=submit(service)
+    identities=dict(
+        target_thread_identity=dict(source_id='target',process_id=100,process_name='com.example.real',
+                                    thread_id=100,thread_name='com.example.app',thread_role='main'),
+        baseline_thread_identity=dict(source_id='baseline',process_id=400,process_name='com.example.real',
+                                      thread_id=401,thread_name='com.example.app',thread_role='worker'))
+    publish(service,job,identities=identities)
+    response=client.get(job['result_url'])
+    assert response.status_code==200,response.text
+    assert all(response.json()['items'][0]['match'][key]==value for key,value in identities.items())
 
 
 @pytest.mark.parametrize('indexed',[False,True])

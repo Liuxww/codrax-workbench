@@ -133,7 +133,8 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     assert row['target_frame_key'].startswith('target::')
     assert row['baseline_frame_key'].startswith('baseline::')
     assert row['target_frame_ref'] == dict(source_id='target', side='target', thread_id=100,
-                                         source_call=0, start_ns=1000000000, end_ns=1080000000)
+                                         source_call=0, start_ns=1000000000, end_ns=1080000000,
+                                         process_id=None, process_name=None, thread_name=None, thread_role=None)
     assert row['baseline_frame_ref']['source_id'] == 'baseline'
     assert row['similarity_components']['identity_score'] > 0
     assert isinstance(row['event_segment'], int)

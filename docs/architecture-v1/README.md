@@ -1,5 +1,13 @@
 # codrax 开发架构与 UML V1
 
+2026-11-13 同名基线线程不再因数量大于 1 整组排除；C++ 复用真实 PID/进程名，并按
+来源/PID/TID 独立标注事件和评分。进程归属、线程角色、匹配证据与操作内帧量共同选择，
+缺失进程名不以 comm/业务标签补造。详情见 contracts 同日“进程身份与独立线程匹配序列”。
+
+2026-11-13 AOSP/guest 雷达分类在 C++ ScopePlanner 统一完成：只有有效计数超过阈值
+（默认 6）为丢帧，其余为正常。MatchingEngine 在事件对应约束后优先有效雷达标记、
+较长的已有帧窗口、行为与位置；strict/reference_only 语义保留。详见同日 contracts。
+
 2026-11-12 共享原始采集扫描跳过 eventlog/static/details/log/tmp/components/failjs/pid_info/report
 目录子树；prepare 使用独立 limits.prepare_workers IO 预算（默认 8，可设 16），不占分析 workers。
 公共内存门禁、路径互斥和取消清理保持；不改变 C++ 计算或分析结果。部署与回退见 contracts 同日条目。

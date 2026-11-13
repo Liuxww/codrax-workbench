@@ -3086,6 +3086,18 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             }
         }
     }
+    // In AOSP/guest radar mode only a qualifying radar record is anomalous.
+    // Absence, invalid counts and below-threshold records are normal frames;
+    // classify once here so matching and operation statistics share the fact.
+    if(mode=="jank_event_sync")for(std::size_t source=0;source<frame_refs.size();++source) {
+        check_cancelled(control);
+        std::size_t visited=0;
+        for(const auto& frame:frame_refs[source]) {
+            if((visited++&4095)==0)check_cancelled(control);
+            if(frame.platform=="aosp"&&directory.rows[frame.row].detection_state<0)
+                directory.rows[frame.row].detection_state=0;
+        }
+    }
     plan.diagnostics["jank_detection"]=Object{{"schema","native-jank-diagnostics/1"},
         {"mode",mode},{"sources",Value(std::move(detector_diagnostics))}};
 }

@@ -40,7 +40,7 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 
 
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
-            baseline_calls=(),target_calls=(),frame_cards=False):
+            baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all'):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
@@ -51,7 +51,7 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
         operations.append(dict(source_id=side,side=side,application_name='shared.app',test_case_name='case',
             test_case_execution_id='A',operation_index=1,operation_name='open' if side=='target' else baseline_operation,
             start_us=800000,end_us=4000000,time_domain='trace'))
-    config=_config(mode);config['frame_platform']='all';config['jank_detection']['frame_duration_ms']=50
+    config=_config(mode);config['frame_platform']=selected_platform;config['jank_detection']['frame_duration_ms']=50
     config['jank_detection']['jank_frame_period_ms']=period_ms
     if windowed:config['frame_fact_window_ms']=500
     manifest=dict(run_id='matching-sync',config=config,sources=sources,metrics=[],local_scopes=operations,comparison_context={})
@@ -90,17 +90,17 @@ def test_resume_first_frame_beats_longer_baseline_on_production_path(tmp_path,wi
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
 
 
-def test_low_jank_counts_are_valid_bilateral_duration_features(tmp_path):
+def test_low_jank_counts_keep_features_and_prefer_longer_radar_reference(tmp_path):
     result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=8'))],
         [frame(901,1.5,.005,('BusinessPaint','jank_event_sync: jank_frames=6')),
          frame(902,1.7,.2,('BusinessPaint','jank_event_sync: jank_frames=2'))],mode='jank_event_sync')
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==901
+    assert reference['frame_identity']==902
     assert row['frame_duration_features']['target']['matching_duration_ns']==128000000
-    assert row['frame_duration_features']['baseline']['matching_duration_ns']==96000000
-    assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
+    assert row['frame_duration_features']['baseline']['matching_duration_ns']==200000000
+    assert row['frame_duration_features']['baseline']['actual_duration_ns']==200000000
     assert row['status']=='baseline_normal'
-    assert reference['end_ns']-reference['start_ns']==96000000
+    assert reference['end_ns']-reference['start_ns']==200000000
 
 
 @pytest.mark.parametrize('windowed',[False,True])
@@ -270,12 +270,19 @@ def test_near_event_beats_longest_outside_one_second(tmp_path):
 @pytest.mark.parametrize('baseline',[
     [frame(901,1.5,.2,name='another.app')],
     [frame(901,1.5,.2,platform='harmony')],
-    [frame(901,1.5,.2,tid=300),frame(902,1.6,.2,tid=400)],
 ])
 def test_missing_platform_or_unambiguous_thread_stays_unmatched(tmp_path,baseline):
     _,row,reference=match_for(execute(tmp_path,[frame(41,1.5,.15)],baseline),41)
     assert reference is None and row['status']=='unmatched'
     assert row['sub_reason']=='baseline_thread_or_frame_type_unavailable_or_ambiguous'
+
+
+def test_same_name_threads_remain_matchable_without_process_names(tmp_path):
+    _,row,reference=match_for(execute(tmp_path,[frame(41,1.5,.15)],
+        [frame(901,1.5,.2,tid=300),frame(902,1.6,.2,tid=400)]),41)
+    assert row['status']=='baseline_jank'
+    assert reference is not None
+    assert row['baseline_thread_identity']['process_name'] is None
 
 
 def test_uncalibrated_batch_reuses_reference_without_duplicate_observation(tmp_path):
