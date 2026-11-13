@@ -350,7 +350,8 @@
         "native checkpoint staged_binary: encode/hash once before gate; fsync and atomic rename under gate; omit execution-only diagnostics",
         "checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable",
         "native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation",
-        "checkpoint shared-fields/3: native equal-large result mirrors and wait-chain aliases; strict paths, independent mutable restoration; logical outputs unchanged"
+        "checkpoint shared-fields/3: native equal-large result mirrors and wait-chain aliases; strict paths, independent mutable restoration; logical outputs unchanged",
+        "result_writer: memory-first private SQLite evidence pool with 512MiB page estimate; same SHA/IDs/codec, ordered disk fallback without backup or iterator replay; close pool/temp on cancel/failure and preserve prior final result"
       ]
     },
     "ArtifactRepository": {
@@ -535,7 +536,8 @@
         "High frame intensity: Python freezes codrax.analysis_intensity=high; C++ admits all valid target/baseline jank findings and reserves all without residual/ratio sampling; deterministic first root unchanged",
         "Medium frame intensity: C++ supported_root and impact admission select unresolved target/baseline frames; reserve all without sampling; low disables model dispatch; existing first roots remain unchanged",
         "Frame agent transport: native SYS/ftrace frame +/-200ms attachment, absolute half-open clock, export failure stops; perfsage-preanalysis/2 keeps the complete selected finding including frame_analysis and participant evidence, no handoff clipping; C++ owned materialize exports admitted full findings only, Python validates schema/identity; request.json and prompt share input_guide for units, scopes, coverage, delegated Sleep and cumulative CPU work; whole request over 12KiB uses CLI --log/log_query without dropping facts; preserve typed roots and public answer",
-        "Frame agent apply: identity-bound ordinary codrax_agent conclusions; proven -> supported, unproven -> insufficient; all insufficient -> unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates"
+        "Frame agent apply: identity-bound ordinary codrax_agent conclusions; proven -> supported, unproven -> insufficient; all insufficient -> unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates",
+        "ToolSession journals: existing device quota and prepared/fsync IO outside task gate; cancel/current check and rename inside; ordered reservation becomes visible only after durable save; successful reply replay unchanged"
       ]
     },
     "KernelSession": {
@@ -2279,7 +2281,8 @@
         "explicit SYS window experiment releases catalogue Stores before strict window hydration; FrameDirectory/FrameMatchPlan keep value identities; outside-window queries unavailable without expansion",
         "acquire(index): SourceLease through borrowed fact consumption",
         "loaded(): ordered source lease range",
-        "windowed source loading: catalogue-only or selected fact ranges do not charge original file bytes to the legacy 1GiB parallel window; at most four leased lanes and independent read/write paths; full parsing keeps legacy byte gate"
+        "windowed source loading: catalogue-only or selected fact ranges do not charge original file bytes to the legacy 1GiB parallel window; at most four leased lanes and independent read/write paths; full parsing keeps legacy byte gate",
+        "load_source_lanes: standard future continuous refill, max four parser lanes; return bytes at parse completion, retain read/write paths through input-order publication; drain on cancellation/error and report earliest input failure"
       ]
     },
     "AgentEvidenceGate": {

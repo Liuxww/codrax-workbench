@@ -46,6 +46,7 @@ class LocalKernelClient <<adapter>> {
   +Medium frame intensity: C++ supported_root and impact admission select unresolved target/baseline frames; reserve all without sampling; low disables model dispatch; existing first roots remain unchanged
   +Frame agent transport: native SYS/ftrace frame +/-200ms attachment, absolute half-open clock, export failure stops; perfsage-preanalysis/2 keeps the complete selected finding including frame_analysis and participant evidence, no handoff clipping; C++ owned materialize exports admitted full findings only, Python validates schema/identity; request.json and prompt share input_guide for units, scopes, coverage, delegated Sleep and cumulative CPU work; whole request over 12KiB uses CLI --log/log_query without dropping facts; preserve typed roots and public answer
   +Frame agent apply: identity-bound ordinary codrax_agent conclusions; proven -> supported, unproven -> insufficient; all insufficient -> unknown investigation status and existing evidence_details; public v2 allows distinct witness records on the same typed subject; preserve original first root, evidence and impact caliber; hypotheses/result.hypotheses and ordinary report/statistics, no model_candidates
+  +ToolSession journals: existing device quota and prepared/fsync IO outside task gate; cancel/current check and rename inside; ordered reservation becomes visible only after durable save; successful reply replay unchanged
 }
 class KernelSession <<C++>> {
   +operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison
@@ -682,6 +683,7 @@ class SourceSet <<C++>> {
   +acquire(index): SourceLease through borrowed fact consumption
   +loaded(): ordered source lease range
   +windowed source loading: catalogue-only or selected fact ranges do not charge original file bytes to the legacy 1GiB parallel window; at most four leased lanes and independent read/write paths; full parsing keeps legacy byte gate
+  +load_source_lanes: standard future continuous refill, max four parser lanes; return bytes at parse completion, retain read/write paths through input-order publication; drain on cancellation/error and report earliest input failure
 }
 class SourceLease <<C++>> {
   +borrow SourceEntry metadata and stable Store shell

@@ -157,6 +157,7 @@ class PublicationService <<service>> {
   +checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable
   +native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation
   +checkpoint shared-fields/3: native equal-large result mirrors and wait-chain aliases; strict paths, independent mutable restoration; logical outputs unchanged
+  +result_writer: memory-first private SQLite evidence pool with 512MiB page estimate; same SHA/IDs/codec, ordered disk fallback without backup or iterator replay; close pool/temp on cancel/failure and preserve prior final result
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef

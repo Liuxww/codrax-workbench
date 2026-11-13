@@ -12,7 +12,7 @@ import logging
 from time import monotonic
 
 from perfsage import native_unit
-from perfsage.report_recovery import atomic_json
+from perfsage.report_recovery import fenced_json
 from .tool_transport import context,apply_updates,restore_preanalysis,application_plan
 
 LOG=logging.getLogger('perfsage.vnext')
@@ -63,6 +63,13 @@ class ToolSession:
     def _check(self):
         if self.cancelled():raise native_unit.NativeUnitCancelled('tool execution cancelled')
 
+    def _save(self,path,value):
+        from .io_writers import disk_writer
+        # Device admission, encoding and fsync precede the task fence. Tool
+        # reservation order remains protected by the existing condition.
+        with disk_writer(self.root.parent,path,self.cancelled):
+            fenced_json(path,value,self.guard,self._check,ensure_ascii=False)
+
     def skip(self,index):
         with self.condition:
             while index!=self.next:
@@ -88,9 +95,7 @@ class ToolSession:
             LOG.warning('stage=tool_admission status=acquired run_id=%s unit=%s index=%d elapsed_s=%.6f',
                         self.root.parent.name,unit,index,monotonic()-started)
             planned=_native('reserve',outcome,self.cancelled,prepared=prepared,state=self.state)
-            with self.guard():
-                self._check();self.root.mkdir(parents=True,exist_ok=True)
-                atomic_json(self.admission,planned['state'],ensure_ascii=False)
+            self._save(self.admission,planned['state'])
             self.state=planned['state']
             self.next+=1;self.condition.notify_all()
         self._check()
@@ -131,8 +136,7 @@ class ToolSession:
                 except Exception as exc:
                     self._check()
                     reply=dict(observation_id=item['id'],status='failed',error_type=type(exc).__name__,error=str(exc))
-                with self.guard():
-                    self._check();atomic_json(saved,reply,ensure_ascii=False)
+                self._save(saved,reply)
             replies['codrax'].append(reply)
         request=json.loads(json.dumps(plan['io']))
         if io_replies is None and self.io_conversion.get('enabled') and request['records']:
@@ -158,8 +162,7 @@ class ToolSession:
                     self._check()
                     converted.update({row['conversion_id']:dict(conversion_id=row['conversion_id'],status='failed',
                         error_type=type(exc).__name__,reason=str(exc)) for row in request['records']})
-                with self.guard():
-                    self._check();atomic_json(saved,converted,ensure_ascii=False)
+                self._save(saved,converted)
             replies['io']=list(converted.values())
         self._check()
         LOG.warning('stage=tool_dispatch status=completed unit=%s elapsed_s=%.6f',unit,monotonic()-dispatched)

@@ -1,12 +1,49 @@
-"""Stream findings and pool serialized evidence in an owned temporary SQLite DB."""
+"""Stream findings through a private memory-first SQLite evidence pool."""
 import json
 import hashlib
 import os
 from pathlib import Path
 import sqlite3
 import tempfile
+from contextlib import contextmanager,ExitStack,closing
 from perfsage.json_stream import utf8_chunks
 from .checkpoint_evidence import _lists
+
+
+_MEMORY_POOL_BYTES=512*1024*1024
+
+
+def _initialize_pool(db):
+    # Private, disposable transport storage; the published format is unchanged.
+    db.execute('PRAGMA journal_mode=OFF');db.execute('PRAGMA synchronous=OFF')
+    db.execute('CREATE TABLE evidence(id INTEGER PRIMARY KEY,digest BLOB UNIQUE,payload BLOB)')
+
+
+@contextmanager
+def _evidence_pool(directory):
+    resources=ExitStack();spilled=False
+    try:
+        db=resources.enter_context(closing(sqlite3.connect(':memory:')))
+        _initialize_pool(db)
+        page_size=db.execute('PRAGMA page_size').fetchone()[0]
+        def intern(blob,digest):
+            nonlocal db,resources,spilled
+            found=db.execute('SELECT id FROM evidence WHERE digest=?',(digest,)).fetchone()
+            if found is not None:return found[0]-1
+            if not spilled and db.execute('PRAGMA page_count').fetchone()[0]*page_size+len(blob)+128>_MEMORY_POOL_BYTES:
+                # Reinsert in original ID order, using the existing disposable
+                # DB and transaction policy. No backup/extra committed copy or
+                # replay of the findings iterator is required.
+                with ExitStack() as pending:
+                    scratch=pending.enter_context(tempfile.TemporaryDirectory(prefix='codrax-result-',dir=str(directory)))
+                    target=pending.enter_context(closing(sqlite3.connect(str(Path(scratch)/'pool.sqlite'))))
+                    _initialize_pool(target)
+                    target.executemany('INSERT INTO evidence(id,digest,payload) VALUES(?,?,?)',
+                        db.execute('SELECT id,digest,payload FROM evidence ORDER BY id'))
+                    resources.close();resources=pending.pop_all();db=target;spilled=True
+            return db.execute('INSERT INTO evidence(digest,payload) VALUES(?,?)',(digest,blob)).lastrowid-1
+        yield intern,lambda:db.execute('SELECT payload FROM evidence ORDER BY id')
+    finally:resources.close()
 
 
 def write_indexed(path,value):
@@ -17,55 +54,46 @@ def write_indexed(path,value):
     temporary=path.with_suffix(path.suffix+'.tmp')
     paths=[];fields={};findings=[];offsets=[]
     try:
-        with tempfile.TemporaryDirectory(prefix='codrax-result-',dir=str(path.parent)) as scratch:
-            db=sqlite3.connect(str(Path(scratch)/'pool.sqlite'))
-            try:
-                # The DB is private and disposable, not a shared catalog transaction.
-                db.execute('PRAGMA journal_mode=OFF');db.execute('PRAGMA synchronous=OFF')
-                db.execute('CREATE TABLE evidence(id INTEGER PRIMARY KEY,digest BLOB UNIQUE,payload BLOB)')
-                def encoded(item,prefix):
-                    locations=list(_lists(item))
-                    if not locations:return item
-                    root=dict(item) if isinstance(item,dict) else list(item)
-                    for location,rows in locations:
-                        if not rows or not any(isinstance(row,dict) for row in rows):continue
-                        source=item;target=root
-                        for key in location[:-1]:
-                            child=source[key]
-                            if target[key] is child:target[key]=dict(child) if isinstance(child,dict) else list(child)
-                            target=target[key];source=child
-                        tags=[]
-                        for row in rows:
-                            if not isinstance(row,dict):tags.append([0,row]);continue
-                            blob=ENCODER.encode(row).encode('utf8');digest=hashlib.sha256(blob).digest()
-                            found=db.execute('SELECT id FROM evidence WHERE digest=?',(digest,)).fetchone()
-                            if found is None:
-                                found=(db.execute('INSERT INTO evidence(digest,payload) VALUES(?,?)',(digest,blob)).lastrowid,)
-                            tags.append([1,found[0]-1])
-                        target[location[-1]]=tags;paths.append(prefix+list(location))
-                    return root
-                with temporary.open('wb',buffering=65536) as stream:
-                    def emit(item):stream.writelines(utf8_chunks(item,ENCODER))
-                    stream.write(b'{');emit(STORAGE);stream.write(b':');emit(dict(schema=SCHEMA,paths=[]))
-                    for key,item in value.items():
-                        stream.write(b',');emit(key);stream.write(b':');field_start=stream.tell()
-                        if key=='findings':
-                            stream.write(b'[')
-                            for position,row in enumerate(item):
-                                if position:stream.write(b',')
-                                start=stream.tell();emit(encoded(row,[key,position]))
-                                findings.append([row.get('observation_id'),start,stream.tell()-start])
-                            stream.write(b']')
-                        else:emit(encoded(item,[key]))
-                        fields[key]=[field_start,stream.tell()-field_start]
-                    stream.write(b',"_codrax_pool":[');pool_start=stream.tell()
-                    for position,(blob,) in enumerate(db.execute('SELECT payload FROM evidence ORDER BY id')):
-                        if position:stream.write(b',')
-                        start=stream.tell();stream.write(blob);offsets.append([start,len(blob)])
-                    stream.write(b'],"_codrax_index":');index_start=stream.tell()
-                    emit(dict(schema=SCHEMA,pool_start=pool_start,records=offsets,fields=fields,findings=findings,paths=paths))
-                    stream.write((',"_codrax_index_start":"%020d"}\n'%index_start).encode('ascii'))
-            finally:db.close()
+        with _evidence_pool(path.parent) as (intern,payloads):
+            def encoded(item,prefix):
+                locations=list(_lists(item))
+                if not locations:return item
+                root=dict(item) if isinstance(item,dict) else list(item)
+                for location,rows in locations:
+                    if not rows or not any(isinstance(row,dict) for row in rows):continue
+                    source=item;target=root
+                    for key in location[:-1]:
+                        child=source[key]
+                        if target[key] is child:target[key]=dict(child) if isinstance(child,dict) else list(child)
+                        target=target[key];source=child
+                    tags=[]
+                    for row in rows:
+                        if not isinstance(row,dict):tags.append([0,row]);continue
+                        blob=ENCODER.encode(row).encode('utf8');digest=hashlib.sha256(blob).digest()
+                        tags.append([1,intern(blob,digest)])
+                    target[location[-1]]=tags;paths.append(prefix+list(location))
+                return root
+            with temporary.open('wb',buffering=65536) as stream:
+                def emit(item):stream.writelines(utf8_chunks(item,ENCODER))
+                stream.write(b'{');emit(STORAGE);stream.write(b':');emit(dict(schema=SCHEMA,paths=[]))
+                for key,item in value.items():
+                    stream.write(b',');emit(key);stream.write(b':');field_start=stream.tell()
+                    if key=='findings':
+                        stream.write(b'[')
+                        for position,row in enumerate(item):
+                            if position:stream.write(b',')
+                            start=stream.tell();emit(encoded(row,[key,position]))
+                            findings.append([row.get('observation_id'),start,stream.tell()-start])
+                        stream.write(b']')
+                    else:emit(encoded(item,[key]))
+                    fields[key]=[field_start,stream.tell()-field_start]
+                stream.write(b',"_codrax_pool":[');pool_start=stream.tell()
+                for position,(blob,) in enumerate(payloads()):
+                    if position:stream.write(b',')
+                    start=stream.tell();stream.write(blob);offsets.append([start,len(blob)])
+                stream.write(b'],"_codrax_index":');index_start=stream.tell()
+                emit(dict(schema=SCHEMA,pool_start=pool_start,records=offsets,fields=fields,findings=findings,paths=paths))
+                stream.write((',"_codrax_index_start":"%020d"}\n'%index_start).encode('ascii'))
         os.replace(str(temporary),str(path))
     finally:
         if temporary.exists():temporary.unlink()

@@ -1,5 +1,6 @@
 #include "analysis_unit_contract.h"
 #include "unit_execution_progress.h"
+#include "unit_source_lanes.h"
 #include "trace_source_metadata.h"
 #include "priority_semantics.h"
 #include "mapped_input.h"
@@ -2244,45 +2245,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         result.entries.push_back(std::move(source));
         progress.advance(result.entries.size());
     };
-    for(std::size_t begin=0;begin<rows->size();) {
-        check_cancelled(control);
-        std::vector<Resources> admitted;
-        std::uintmax_t bytes=0;
-        if(workers>1)for(std::size_t index=begin;index<rows->size()&&admitted.size()<workers;++index) {
-            auto candidate=resources(index);
-            if(!candidate.independent||candidate.bytes>source_window_bytes-bytes)break;
-            bool conflict=false;
-            for(const auto& existing:admitted)
-                if((!candidate.write.empty()&&(candidate.write==existing.write||candidate.write==existing.read))||
-                   (!existing.write.empty()&&existing.write==candidate.read)) {conflict=true;break;}
-            if(conflict)break;
-            bytes+=candidate.bytes;admitted.push_back(std::move(candidate));
-        }
-        const auto count=std::max(std::size_t(1),admitted.size());
-        if(count==1) {append_source(begin,load_one(begin));++begin;continue;}
-        std::vector<SourceEntry> loaded(count);
-        std::vector<std::exception_ptr> errors(count);
-        auto run=[&](std::size_t offset) {
-            try {loaded[offset]=load_one(begin+offset);} catch(...) {errors[offset]=std::current_exception();}
-        };
-        std::vector<std::thread> threads;threads.reserve(count-1);
-        std::size_t launched=1;
-        try {for(;launched<count;++launched)threads.emplace_back(run,launched);}
-        catch(const std::system_error&) {
-            // Only unscheduled slots fall back; never replay a completed parser.
-        } catch(...) {
-            for(auto& thread:threads)thread.join();
-            throw;
-        }
-        run(0);
-        for(auto& thread:threads)thread.join();
-        for(auto offset=launched;offset<count;++offset)run(offset);
-        for(std::size_t offset=0;offset<count;++offset) {
-            if(errors[offset])std::rethrow_exception(errors[offset]);
-            append_source(begin+offset,std::move(loaded[offset]));
-        }
-        begin+=count;
-    }
+    load_source_lanes(rows->size(),workers,source_window_bytes,resources,load_one,
+                      append_source,[&]{check_cancelled(control);});
     check_cancelled(control);
     return result;
 }
