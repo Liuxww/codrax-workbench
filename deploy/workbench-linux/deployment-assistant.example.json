@@ -5,6 +5,14 @@
   "secure_cookies": false,
   "trace_open_url_prefix": "",
   "shared_directories": [],
+  "storage": {
+    "traces": "/data/codrax/traces",
+    "checkpoints": "/data_ext/codrax/checkpoints",
+    "results": "/data_ext2/codrax/results",
+    "writers_per_disk": 1,
+    "queue_units": 4,
+    "queue_bytes": 268435456
+  },
   "agent_chat": {
     "enabled": false,
     "mcp_servers": {

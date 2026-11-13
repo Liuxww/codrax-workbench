@@ -11,6 +11,24 @@ systemd负责后台进程、异常重启、开机启动；关闭终端和SSH不�
 项目内 runtime 保留环境、账号、数据、配置、日志、备份；/etc 只登记指向项目配置的服务/代理链接。
 系统服务登记不能省略，但不在 /etc 创建应用runtime。项目根目录不要移动。
 
+## 多盘存储配置
+
+`deployment-assistant.example.json` 提供完整 `storage` 示例。先确认挂载和服务账号读写权限，
+再将其中的 `storage` 对象加入实际 `runtime/config/deployment.json` 顶层，保留已有配置。
+首次安装生成的配置仍使用现有目录布局；多盘配置由运维按实际挂载显式启用。
+
+| 配置 | 示例位置 | 内容 |
+|---|---|---|
+| 现有 `--workspace` | 项目 `runtime/data`，建议项目位于 `/home` 所在盘 | 服务 DB、任务租约、服务日志及项目控制元数据 |
+| `storage.traces` | `/data/codrax/traces` | 版本任务下载的 Trace 临时缓存 |
+| `storage.checkpoints` | `/data_ext/codrax/checkpoints` | native unit checkpoint、planning results |
+| `storage.results` | `/data_ext2/codrax/results` | completed-frames、最终 JSON/报告、执行目录及 stage catalog/events |
+
+示例每文件系统设备限制 1 个结果 writer，内存队列最多 4 个 unit、256 MiB 对象估算，
+不新增 spool。代理 spool 由代理单独配置，`storage` 不改变 `--workspace` 或自动迁移旧数据。
+启用前停止派发并等待现有 worker 退出，更新代码和配置后按现有方式重启。
+路径及 writer/队列额度首次保存后被冻结，后续变更须停机显式迁移；备份须同时覆盖控制目录和各数据根。
+
 ## 首次新部署
 
 在完整源码项目根目录，由root执行（替换实际IP）：
