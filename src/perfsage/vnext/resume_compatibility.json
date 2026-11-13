@@ -6,7 +6,10 @@
         "a503e34a52c1007684a7ca29ed47cf3cb4879959217692bfef79aae4a28d2f23",
         "1771963e2b5e7711d7646cde8a0e319cf2bd41298611edff39fc31ec88b8ec35",
         "423969b02bab33ebb40de5d7081be3b4555a3dbaddfe380b54c766c0c2882775",
-        "796640df167ec2ace435b6c92f8ca7e00d2dee3f263f9f0be29b4672c6fb5faa"
+        "796640df167ec2ace435b6c92f8ca7e00d2dee3f263f9f0be29b4672c6fb5faa",
+        "96e1ed2d4c8c76226945e60cc52c1b191ca38d230f37e356f469584a502a86cb",
+        "ec46a4dca77c0a6e2bfbf09ea48fd6f6582a88c5f5a851dd2a4018ba9a11534e",
+        "08e4b175981875afa4ae62b722c33e084c8c336944faabc648f9e96e210852cb"
       ]
     ],
     "vnext/task_publication.py": [
@@ -40,7 +43,10 @@
       ],
       [
         "afb6ba8fc3c844ab5e44e4b7281f5019bd66dd3abb5663f7f6f6d058e83b1a26",
-        "961eabdb213014851f54cfc6098561f57ca49292e0f32f9e94064065f80f0f53"
+        "961eabdb213014851f54cfc6098561f57ca49292e0f32f9e94064065f80f0f53",
+        "65065214344df1bf8225a5326f0b39f9d31acc801bc6f125cdb9dcde89c04810",
+        "4aa1550023b4a4532aa5238aadbdff82a26a667613d4d555f8e13323d7d6e2cc",
+        "998289778fc9b54abd3c93211f4aaf7c36e55ec6bdbdb03a74e35e71c0aac433"
       ]
     ],
     "vnext/case_working_set.py": [
@@ -73,6 +79,12 @@
         "5e73fee07289a675e3d7cd04329ce3b8a6b788325aba220391c24bbb5425ae9d",
         "a1befef316a0a77df34ad8c923dcf03077eef3e53835bf1cf3d97883c619df22",
         "32f1476708a898493daa583d0e800fab79da88360d0ad05373e33c772987fc06"
+      ],
+      [
+        "a221a5e3a0b9b8929e2167fb9201d2d7c09aaa6a46d184ae1b6f78cc06af557d"
+      ],
+      [
+        "1626d5dc9ebb5e16e211f16a4abcd777e0dc0ae39f9f9e23d228936b3baf4b7c"
       ]
     ],
     "vnext/native_execution.py": [
@@ -85,13 +97,19 @@
       [
         "7e155a5b4cb55b66b47476a34a5128f00e5ab5154653d9b6ccf20767230dfc76",
         "a0a369b977d29372d1118a258ac8fb3e0c79ff9e9bdafd5b3e46ac47b33f58e7"
+      ],
+      [
+        "85c46d55cd36b4539d4032d8b6df2056907245a69bee6bc57f1acc5d6ae8d5bd",
+        "4a82b58461e9d38a1f36b4b0ac3d41074fb61ba026d84c70ae79a3bff45f075e",
+        "83707d48d7bab5966f5be218205a779806b355fd65c7876d7f2283f3770c28bc"
       ]
     ],
     "codrax_capacity.py": [
       [
         "9722a241631ddd822339dd20172e91a55508ba50f8360d37ef457eef994b867d",
         "f5e23af07c99a58a7dc7523366c64851af44b646d64a57d61889625a20280d3f",
-        "d7efd37ab9467a70ea4d68f597495e35f0ac5fc44980bbcec9e161e98c436138"
+        "d7efd37ab9467a70ea4d68f597495e35f0ac5fc44980bbcec9e161e98c436138",
+        "ebb6348fff80fd2321f0c0f9d379c0073fef6581ccaf1976c1485010b693a302"
       ]
     ],
     "result_retention.py": [
@@ -102,6 +120,27 @@
       [
         "d849bf65b4fa81ae7ab8e03148eadb0e15890ec107b312b6b5a09b8e0e11490f",
         "b01783fc66ed77891f65907a3cce3caa182f3779acbb3d9beb6012c3b5db628b"
+      ]
+    ],
+    "vnext/case_scheduler.py": [
+      [
+        "7a23f33984484358d342adebcfea98a240a5a0aeef14a6c643d81bdcef2c7133",
+        "5bbc386e2c8c99f4dd0311cb69b7855867b9ce48ebf476002bbcd4df2669e625",
+        "c95378eb09ed61032bb16693d39151dd7e6618be4b2a8c0c246445ac4ee81716"
+      ]
+    ],
+    "vnext/source_prefetch.py": [
+      [
+        "6a35fcdd8473eb50ffc7b4a16fde454d6c731fd8e8b6cd86db7e7deebfbffb37",
+        "9c431707ba5af26047d4a9111f9379ce300e63077135c5386717b35fc02ef2f6",
+        "3dfcd2062bc093574e93aa1e9bd79c919c7925b2b85faf6800584cdf109fb199"
+      ]
+    ],
+    "runtime/analysis_child.py": [
+      [
+        "548245d6f5203e78ebe7a630c1379001874bb30cced530d12f85c2d9666416f2",
+        "af2003a065c7e07db1772fa2a1783d3ce005be5ab832939f80527f944855da2f",
+        "ddaa7ba4d8a09a790bdeb226bdb907fa025f07cea05b76b1cdce67a4e829cc8d"
       ]
     ]
   }

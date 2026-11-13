@@ -2,12 +2,40 @@
 import hashlib
 import json
 import sqlite3
+import logging
 from pathlib import Path
 from contextlib import closing
+from time import perf_counter, thread_time
 
 from perfsage.native_unit import NativeUnitRejected
 from .native_checkpoints import _request_identity, _execution_status
 from .execution_control import check_cancelled
+from .task_publication import PublicationGate
+
+LOG=logging.getLogger('perfsage.vnext')
+_BATCH_ROWS=500
+_BATCH_BYTES=4*1024*1024
+
+
+def _commit_rows(db,rows,guard,cancelled):
+    """Encode before this call; never wait for publication inside a transaction."""
+    started=perf_counter()
+    with guard():
+        acquired=perf_counter()
+        check_cancelled(cancelled)
+        def checked():
+            for row in rows:
+                check_cancelled(cancelled)
+                yield row
+        with db:
+            db.executemany('INSERT OR REPLACE INTO frame_result VALUES (?,?,?,?,?)',checked())
+            check_cancelled(cancelled)
+    held=perf_counter()-acquired
+    waited=acquired-started
+    if max(waited,held)>=1:
+        LOG.warning('stage=completed_frames_batch rows=%d lock_wait_s=%.6f lock_hold_s=%.6f',
+                    len(rows),waited,held)
+    return waited,held
 
 
 def _encode(value):
@@ -18,8 +46,19 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf8')).hexdigest()
 
 
+def database_path(run,request):
+    """Stable unit ownership without treating an external identity as a path."""
+    return Path(run)/'completed-frames'/(_digest(request['unit_identity'])+'.sqlite')
+
+
+def _read_path(run,request):
+    path=database_path(run,request)
+    legacy=Path(run)/'completed-frames.sqlite'
+    return legacy if not path.is_file() and legacy.is_file() else path
+
+
 def load(run,request):
-    path=Path(run)/'completed-frames.sqlite'
+    path=_read_path(run,request)
     if not path.is_file():return None,[]
     identity=_request_identity(request)
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
@@ -54,7 +93,7 @@ def load(run,request):
 def reference(run,request,outcome):
     return dict(schema='completed-frame-result-reference/1',unit_identity=request['unit_identity'],
                 analysis_fingerprint=request['analysis_fingerprint'],request_identity=_request_identity(request),
-                path=str(Path(run)/'completed-frames.sqlite'),frames=len(outcome['analysis']['findings']),
+                path=str(_read_path(run,request)),frames=len(outcome['analysis']['findings']),
                 reusable=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass') and
                     all(row.get('frame_result_complete') is True for row in outcome['analysis']['findings']),
                 source_identities=outcome['receipt']['source_identities'],implementation=request['implementation'],
@@ -64,25 +103,47 @@ def reference(run,request,outcome):
 
 
 def save(run,request,outcome,guard,cancelled):
+    path=database_path(run,request)
+    # Only this unit owns its writer lock. The task publication gate is taken
+    # last, for the fenced completion header; it never acquires a unit lock.
+    unit_gate=PublicationGate(run,'completed-frames',filename=path.stem+'.lock')
+    started=perf_counter()
+    with unit_gate.hold():
+        acquired=perf_counter()
+        try:return _save_database(run,request,outcome,unit_gate.hold,guard,cancelled)
+        finally:
+            LOG.warning('stage=completed_frames_unit_writer unit=%s lock_wait_s=%.6f lock_hold_s=%.6f',
+                        request['unit_identity'],acquired-started,perf_counter()-acquired)
+
+
+def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     identity=_request_identity(request)
-    path=Path(run)/'completed-frames.sqlite'
+    path=database_path(run,request)
     analysis=outcome['analysis'];rows=analysis['findings'];order=[];seen=set()
     if analysis.get('frame_result_schema')!='completed-frame-results/1':
         raise NativeUnitRejected('native unit omitted completed frame results')
     check_cancelled(cancelled)
     with closing(sqlite3.connect(path,timeout=30)) as db:
-        # Journal changes and schema creation are writes too. They must share
-        # the existing cross-thread/process publication gate with row commits.
+        # Initialization and row commits share this unit's writer gate.
         with guard():
             check_cancelled(cancelled)
             db.execute('PRAGMA journal_mode=WAL')
-            db.execute('PRAGMA synchronous=FULL')
+            # Results can be recomputed. WAL/NORMAL retains transactional
+            # consistency without a durability sync on every frame batch.
+            db.execute('PRAGMA synchronous=NORMAL')
             db.execute('CREATE TABLE IF NOT EXISTS frame_result ('
                 'identity TEXT NOT NULL,observation TEXT NOT NULL,ordinal INTEGER NOT NULL,'
                 'data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(identity,observation))')
             db.execute('CREATE TABLE IF NOT EXISTS completed_unit ('
                 'identity TEXT PRIMARY KEY,data TEXT NOT NULL,digest TEXT NOT NULL)')
             db.commit()
+        batch=[];batch_bytes=0;commits=0;max_wait=0.;max_hold=0.
+        def flush():
+            nonlocal batch_bytes,commits,max_wait,max_hold
+            if not batch:return
+            waited,held=_commit_rows(db,batch,guard,cancelled)
+            commits+=1;max_wait=max(max_wait,waited);max_hold=max(max_hold,held)
+            batch.clear();batch_bytes=0
         for ordinal,row in enumerate(rows):
             check_cancelled(cancelled)
             observation=row.get('observation_id')
@@ -93,23 +154,49 @@ def save(run,request,outcome,guard,cancelled):
             if observation in seen:raise NativeUnitRejected('duplicate completed frame identity')
             seen.add(observation)
             data=_encode(row)
-            with guard():
-                check_cancelled(cancelled)
-                with db:db.execute('INSERT OR REPLACE INTO frame_result VALUES (?,?,?,?,?)',
-                    (identity,observation,ordinal,data,_digest(data)))
+            size=len(data.encode('utf8'))
+            if batch and batch_bytes+size>_BATCH_BYTES:flush()
+            batch.append((identity,observation,ordinal,data,_digest(data)))
+            batch_bytes+=size
             order.append(observation)
-        with guard():
-            check_cancelled(cancelled)
-            with db:
-                saved=dict(outcome,analysis={key:value for key,value in analysis.items() if key!='findings'},frame_order=order)
-                data=_encode(saved)
-                db.execute('INSERT OR REPLACE INTO completed_unit VALUES (?,?,?)',(identity,data,_digest(data)))
+            if len(batch)>=_BATCH_ROWS or batch_bytes>=_BATCH_BYTES:flush()
+        flush()
+        saved=dict(outcome,analysis={key:value for key,value in analysis.items() if key!='findings'},frame_order=order)
+        data=_encode(saved);digest=_digest(data)
+        # Row batches use SQLite's standard auto-checkpoint. Keep the final
+        # header's checkpoint/connection close outside the task's fence.
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        # This unit's exclusive writer is already held. Prepare the invisible
+        # header before taking the task fence, so SQL preparation/write waits
+        # cannot block cancellation. A rejected fence rolls the header back.
+        header_started=perf_counter()
+        with db:
+            db.execute('INSERT OR REPLACE INTO completed_unit VALUES (?,?,?)',(identity,data,digest))
+            header_prepared=perf_counter()
+            publication_cpu=thread_time()
+            with publication_guard():
+                publication_acquired=perf_counter()
+                check_cancelled(cancelled)
+                commit_started=perf_counter()
+                db.commit()
+                committed=perf_counter()
+            publication_released=perf_counter()
+        publication_held=publication_released-publication_acquired
+        LOG.warning('stage=completed_frames_commit unit=%s rows=%d transactions=%d '
+                    'max_lock_wait_s=%.6f max_lock_hold_s=%.6f '
+                    'publication_lock_wait_s=%.6f publication_lock_hold_s=%.6f '
+                    'header_prepare_s=%.6f cancellation_check_s=%.6f header_commit_s=%.6f '
+                    'publication_release_s=%.6f publication_thread_cpu_s=%.6f layout=unit',
+                    request['unit_identity'],len(order),commits,max_wait,max_hold,
+                    publication_acquired-header_prepared,publication_held,
+                    header_prepared-header_started,commit_started-publication_acquired,
+                    committed-commit_started,publication_released-committed,thread_time()-publication_cpu)
     return reference(run,request,outcome)
 
 
 def committed_reference(run,request):
     """Recover a finished publication, including reported-but-unfinished frames."""
-    path=Path(run)/'completed-frames.sqlite'
+    path=_read_path(run,request)
     if not path.is_file():return None
     identity=_request_identity(request)
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:

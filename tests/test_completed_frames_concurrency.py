@@ -24,9 +24,11 @@ def case(index):
 
 
 @pytest.mark.parametrize('cancel',[False,True])
-def test_initialization_waits_for_publication_and_checks_cancellation(tmp_path,monkeypatch,cancel):
-    path=tmp_path/'completed-frames.sqlite';gate=PublicationGate(tmp_path,'run')
-    request,outcome=case(0);connected=Event();cancelled=Event();connect=sqlite3.connect
+def test_initialization_waits_for_unit_writer_and_checks_cancellation(tmp_path,monkeypatch,cancel):
+    request,outcome=case(0);path=frames.database_path(tmp_path,request)
+    path.parent.mkdir();gate=PublicationGate(tmp_path,'completed-frames',filename=path.stem+'.lock')
+    publication=PublicationGate(tmp_path,'run')
+    connected=Event();cancelled=Event();connect=sqlite3.connect
     with closing(connect(path)) as reader:
         reader.execute('CREATE TABLE existing(value)');reader.commit()
         reader.execute('BEGIN');reader.execute('SELECT * FROM existing').fetchall()
@@ -39,11 +41,11 @@ def test_initialization_waits_for_publication_and_checks_cancellation(tmp_path,m
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:
                 with gate.hold():
-                    future=pool.submit(frames.save,tmp_path,request,outcome,gate.hold,cancelled.is_set)
-                    assert connected.wait(5)
-                    # An active publication/read transaction must prevent WAL
-                    # changes, not produce an immediate SQLite lock error.
+                    future=pool.submit(frames.save,tmp_path,request,outcome,publication.hold,cancelled.is_set)
+                    # Initialization cannot even open SQLite before taking its
+                    # own unit writer gate; unrelated units use other gates.
                     with pytest.raises(TimeoutError):future.result(timeout=.2)
+                    assert not connected.is_set()
                     if cancel:cancelled.set()
                     reader.rollback()
             finally:reader.rollback()
@@ -63,11 +65,13 @@ def test_32_writers_initialize_safely_and_replay_every_unit(tmp_path):
         return frames.save(tmp_path,*pair,gate.hold,lambda:False)
     with ThreadPoolExecutor(max_workers=32) as pool:references=list(pool.map(save,cases))
     assert len(references)==32 and all(ref['reusable'] for ref in references)
-    with closing(sqlite3.connect(tmp_path/'completed-frames.sqlite')) as db:
-        assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
-        assert db.execute('PRAGMA journal_mode').fetchone()==('wal',)
-        assert db.execute('SELECT COUNT(*) FROM completed_unit').fetchone()==(32,)
-        assert db.execute('SELECT COUNT(*) FROM frame_result').fetchone()==(64,)
+    assert len(list((tmp_path/'completed-frames').glob('*.sqlite')))==32
+    for ref in references:
+        with closing(sqlite3.connect(ref['path'])) as db:
+            assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
+            assert db.execute('PRAGMA journal_mode').fetchone()==('wal',)
+            assert db.execute('SELECT COUNT(*) FROM completed_unit').fetchone()==(1,)
+            assert db.execute('SELECT COUNT(*) FROM frame_result').fetchone()==(2,)
     for request,outcome in cases:
         saved,rows=frames.load(tmp_path,request)
         assert saved==outcome and rows==outcome['analysis']['findings']
@@ -76,7 +80,7 @@ def test_32_writers_initialize_safely_and_replay_every_unit(tmp_path):
 def test_saved_wal_reader_can_remain_open_during_other_unit_writes(tmp_path):
     gate=PublicationGate(tmp_path,'run');first=case(0)
     frames.save(tmp_path,*first,gate.hold,lambda:False)
-    with closing(sqlite3.connect(tmp_path/'completed-frames.sqlite')) as reader:
+    with closing(sqlite3.connect(frames.database_path(tmp_path,first[0]))) as reader:
         reader.execute('BEGIN');before=reader.execute('SELECT data,digest FROM frame_result ORDER BY ordinal').fetchall()
         with ThreadPoolExecutor(max_workers=8) as pool:
             references=list(pool.map(lambda index:frames.save(tmp_path,*case(index),gate.hold,lambda:False),range(1,9)))
@@ -98,5 +102,6 @@ def test_processes_share_publication_exclusion_and_preserve_all_units(tmp_path):
     for index in range(32):
         request,outcome=case(index)
         assert frames.load(tmp_path,request)[0]==outcome
-    with closing(sqlite3.connect(tmp_path/'completed-frames.sqlite')) as db:
-        assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
+    for ref in references:
+        with closing(sqlite3.connect(ref['path'])) as db:
+            assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)

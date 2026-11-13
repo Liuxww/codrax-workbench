@@ -131,7 +131,10 @@ def deliver_assets(objects,ref,workspace,run_id,status,artifacts,execution_worke
                         if entry.get('analysis_fingerprint')!=index['analysis_fingerprint'] or entry.get('implementation')!=index['implementation']:
                             raise ValueError('completed result differs from frozen order')
                         path=_filesystem_path(entry['path'])
-                        if path.resolve()!=(analysis_path.parent/'completed-frames.sqlite').resolve():
+                        from ..vnext.completed_frames import database_path
+                        expected=database_path(analysis_path.parent,entry)
+                        if path.resolve() not in (expected.resolve(),
+                                (analysis_path.parent/'completed-frames.sqlite').resolve()):
                             raise ValueError('completed frame database outside result workspace')
                         validate_local_path(path)
                         if entry['unit_identity'] in seen:raise ValueError('duplicate completed result')

@@ -115,6 +115,114 @@ def test_no_read_boundary_has_no_unverified_claims(tmp_path):
     finally:evidence.close()
 
 
+def test_duplicate_saved_group_merges_patterns_without_accepting_foreign_support(tmp_path):
+    rows,packet=facts(tmp_path)
+    with_evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
+    try:
+        for ref in ('f0','f1','f2'):with_evidence.read(ref)
+        value=answer(rows);issue=value['issues'][0]
+        duplicate=copy.deepcopy(issue);duplicate['patterns']=duplicate['patterns'][1:]
+        issue['patterns']=issue['patterns'][:1];value['issues'].append(duplicate)
+        cleaned=agent.validate_answer(value,with_evidence)
+        assert len(cleaned['issues'])==1 and len(cleaned['issues'][0]['patterns'])==2
+        duplicate['patterns'][0]['evidence_refs']=['f2']
+        with pytest.raises(ValueError,match='pattern support'):
+            agent.validate_answer(value,with_evidence)
+        duplicate['patterns'][0]['evidence_refs']=['unread']
+        with pytest.raises(ValueError,match='not fully read'):
+            agent.validate_answer(value,with_evidence)
+    finally:with_evidence.close()
+
+
+def test_note_metadata_does_not_change_evidence_membership(tmp_path):
+    rows,packet=facts(tmp_path);evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
+    try:
+        evidence.read('f0');evidence.read('f1')
+        value=answer(rows);value['issues'][0]['note']='model annotation'
+        assert agent.validate_answer(value,evidence)==answer(rows)
+        value['issues'][0]['patterns'][0]['evidence_refs']=['f2']
+        with pytest.raises(ValueError,match='not fully read'):agent.validate_answer(value,evidence)
+    finally:evidence.close()
+
+
+def test_operation_inventory_is_bounded_and_full_executions_remain_readable(tmp_path):
+    from pathlib import Path
+    import hashlib
+    from perfsage.vnext.summary_evidence import FACT_BYTES
+    rows,packet=facts(tmp_path)
+    executions=[dict(source_id='execution-'+str(i),reason='saved witness '*100) for i in range(120)]
+    operations=[dict(operation_id='op-'+str(i),app_name='App',test_scene_name='Case',
+        atom_scene_operation='Launch',target_count=3,baseline_count=1,frame_count_delta=2,
+        startup_state_comparison=dict(status='same',counts={'target':120},executions=executions)) for i in range(33)]
+    path=Path(packet['evidence_path']);path.write_text('\n'.join(json.dumps(row) for row in
+        [dict(record_kind='header',operations=operations),*rows])+'\n',encoding='utf8')
+    packet.update(input_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),input_bytes=path.stat().st_size)
+    evidence=SummaryEvidence(path,packet,lambda:False)
+    try:
+        cursor=0;seen=[]
+        while cursor is not None:
+            page=evidence.operations(cursor)
+            assert len(agent._json(page).encode('utf8'))<=FACT_BYTES
+            seen.extend(row['operation_id'] for row in page['operations']);cursor=page['next_after']
+        assert seen==[row['operation_id'] for row in operations]
+        cursor=0;parts=[]
+        while cursor is not None:
+            page=evidence.operation('op-0',cursor);parts.append(page['operation']);cursor=page['next_part']
+        assert 'execution-119' in json.dumps(parts) and len(parts)>1
+        assert evidence.header['operations']==operations and not evidence.known
+        with pytest.raises(ValueError,match='unavailable'):evidence.operation('invented')
+    finally:evidence.close()
+
+
+def test_review_memberships_keep_exact_saved_groups_and_only_full_reads(tmp_path):
+    rows,packet=facts(tmp_path)
+    evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)
+    try:
+        assert evidence.read_memberships()==[]
+        evidence.read('f1')
+        memberships=evidence.read_memberships()
+        assert [row['observation_id'] for row in memberships]==['f1']
+        for root in memberships[0]['roots']:
+            assert root['group_ref']==evidence.statistics.roots[root['ref']]['group_ref']
+        assert set(evidence.known)=={'f1'}
+    finally:evidence.close()
+
+
+def test_cancel_during_pending_model_call_closes_evidence_and_releases_capacity(tmp_path,monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from langchain_core.language_models.chat_models import BaseChatModel
+    import langchain_openai
+    from perfsage import native_unit
+    from perfsage.codrax_capacity import endpoint_slot
+    _,packet=facts(tmp_path)
+    started=Event();stopped=Event();model_cancelled=Event()
+    class Model(BaseChatModel):
+        @property
+        def _llm_type(self):return 'pending-cancellation-test'
+        def bind_tools(self,*args,**kwargs):return self
+        def _generate(self,*args,**kwargs):raise AssertionError('async model required')
+        async def _agenerate(self,*args,**kwargs):
+            started.set()
+            try:await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                model_cancelled.set();raise
+    monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model())
+    endpoint=dict(id='fixture',url='https://cancel.invalid/v1/chat/completions',model='fixture',api_key='private')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(agent.invoke_summary,dict(endpoints=[endpoint]),tmp_path,packet,10,stopped.is_set,task_name='cancel')
+        assert started.wait(5)
+        stopped.set()
+        with pytest.raises(native_unit.NativeUnitCancelled):future.result(timeout=2)
+    assert model_cancelled.is_set()
+    assert not list(tmp_path.glob('summary-index-*')) and not (tmp_path/'response.json').exists()
+    receipt=json.loads((tmp_path/'model-calls.json').read_text('utf8'))
+    assert receipt['calls'][0]['status']=='cancelled'
+    with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,lambda:False):
+        with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,lambda:False):pass
+
+
 def test_partial_output_keeps_valid_issues_and_reports_incomplete_coverage(tmp_path):
     rows,packet=facts(tmp_path)
     evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:False)

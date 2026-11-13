@@ -15,16 +15,17 @@ from .report_io_projection import project_io_files,_RAW_FILE
 LOG=logging.getLogger(__name__)
 
 
-def _entries(path,wanted,cancelled):
+def _entries(path,wanted,cancelled,*,progress=None):
     import ijson
     from ijson.common import ObjectBuilder
     keys=[];key=None;builder=None;level=0;selected=None;started=False
+    parsed_events=0
     check_cancelled(cancelled)
     next_cancel_check=perf_counter()+0.5
     cancel_events=0
     with Path(path).open('rb') as stream:
         if stream.read(3)!=b'\xef\xbb\xbf':stream.seek(0)
-        for event,value in ijson.basic_parse(stream):
+        for parsed_events,(event,value) in enumerate(ijson.basic_parse(stream),1):
             # The callback may open SQLite: poll by event count or elapsed time,
             # including while ObjectBuilder consumes a selected nested value.
             cancel_events+=1
@@ -32,6 +33,8 @@ def _entries(path,wanted,cancelled):
                 check_cancelled(cancelled)
                 cancel_events=0
                 next_cancel_check=perf_counter()+0.5
+            if progress is not None and parsed_events%8192==0:
+                progress.observe(dict(phase='scan',parsed_events=parsed_events,bytes_read=stream.tell()))
             if not started:
                 if event!='start_map':raise ValueError('inode input must be a dev-to-inode JSON object')
                 started=True
@@ -61,8 +64,9 @@ def _entries(path,wanted,cancelled):
                 if keys:keys.pop()
                 key=None
             else:key=None
-
         check_cancelled(cancelled)
+        if progress is not None:
+            progress.update(parsed_events=parsed_events,bytes_read=stream.tell())
 
 
 class InodePaths:
@@ -107,20 +111,25 @@ class InodePaths:
                 visit(value,source_id)
         visit(page.get('difference_results'),row['source_id'])
 
-    def load(self):
+    def load(self,*,run_id=None):
+        from .phase_progress import PhaseProgress
         started=perf_counter()
-        for path,wanted in self.wanted.items():
+        for file_index,(path,wanted) in enumerate(self.wanted.items(),1):
             check_cancelled(self.cancelled)
             found={};conflicts=set()
             try:
-                for key,value in _entries(path,wanted,self.cancelled):
-                    if isinstance(value,dict):
-                        value=next((value[k] for k in ('path','display_name','file_identity','normalized_key')
-                            if isinstance(value.get(k),str) and value[k].strip()),None)
-                    if not isinstance(value,str) or not value.strip():continue
-                    if value=='/mnt' or value.startswith('/mnt/'):continue
-                    if key in found and found[key]!=value:conflicts.add(key)
-                    found[key]=value
+                with PhaseProgress('inode_path_file',heartbeat_seconds=None,run_id=run_id,
+                        phase='scan',file=path,file_index=file_index,total_files=len(self.wanted),
+                        requested=len(wanted),parsed_events=0,bytes_read=0) as progress:
+                    for key,value in _entries(path,wanted,self.cancelled,progress=progress):
+                        if isinstance(value,dict):
+                            value=next((value[k] for k in ('path','display_name','file_identity','normalized_key')
+                                if isinstance(value.get(k),str) and value[k].strip()),None)
+                        if not isinstance(value,str) or not value.strip():continue
+                        if value=='/mnt' or value.startswith('/mnt/'):continue
+                        if key in found and found[key]!=value:conflicts.add(key)
+                        found[key]=value
+                    progress.update(matched=len(found)-len(conflicts))
                 for key in conflicts:found.pop(key,None)
                 self.paths[path]=found
             except (OSError,ValueError,JSONError) as exc:

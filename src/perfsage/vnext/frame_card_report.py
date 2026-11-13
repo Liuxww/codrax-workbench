@@ -52,18 +52,24 @@ class SavedFrameCards(JsonRows):
 
 def _project_case(source,index):
     from .external_report import _frame_summary
-    meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])
-    if meta.get('frame_card_schema')!=SCHEMA:
-        raise NativeUnitRejected('committed case does not contain final frame-page records')
-    rows=[]
-    for row in source.iter_records(index,summary=True):
-        page=row.get('frame_card')
-        if page:
-            summary=_frame_summary(page)
-            summary['baseline_match']={key:bool((page.get('baseline_match') or {}).get(key))
-                                       for key in ('matched','reference_only')}
-            row=dict(row,frame_card=summary)
-        rows.append(row)
+    from .phase_progress import PhaseProgress
+    with PhaseProgress('frame_card_case',heartbeat_seconds=None,
+            unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
+        meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])
+        if meta.get('frame_card_schema')!=SCHEMA:
+            raise NativeUnitRejected('committed case does not contain final frame-page records')
+        progress.observe(dict(phase='read_records'))
+        rows=[]
+        for row in source.iter_records(index,summary=True):
+            page=row.get('frame_card')
+            if page:
+                summary=_frame_summary(page)
+                summary['baseline_match']={key:bool((page.get('baseline_match') or {}).get(key))
+                                           for key in ('matched','reference_only')}
+                row=dict(row,frame_card=summary)
+            rows.append(row)
+            if len(rows)%128==0:progress.observe(dict(phase='read_records',records=len(rows)))
+        progress.update(records=len(rows))
     return meta,rows
 
 
@@ -132,17 +138,32 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
         if any(row.get('io_map_deferred') or row.get('io_map_prepared') for row in manifest.get('sources',[])):
             from .inode_paths import InodePaths
             paths=InodePaths(manifest['sources'],cancelled)
-            for index in range(len(references)):
-                for row in source.iter_records(index,summary=True):
-                    paths.collect_row(row)
-            paths.load()
+            with PhaseProgress('inode_path_prepare',heartbeat_seconds=None,run_id=manifest['run_id'],
+                    phase='collect_requests',total_units=len(references),completed_units=0,records=0) as progress:
+                records_read=0
+                for index,ref in enumerate(references):
+                    with PhaseProgress('inode_path_collect',heartbeat_seconds=None,run_id=manifest['run_id'],
+                            phase='collect_requests',unit=ref['unit_identity'],unit_index=index+1,
+                            total_units=len(references),records=0) as unit_progress:
+                        unit_records=0
+                        for row in source.iter_records(index,summary=True):
+                            paths.collect_row(row)
+                            records_read+=1;unit_records+=1
+                            if unit_records%128==0:
+                                unit_progress.observe(dict(phase='collect_requests',records=unit_records))
+                        unit_progress.update(records=unit_records)
+                    progress.update(completed_units=index+1,records=records_read)
+                progress.observe(dict(phase='load_paths',total_files=len(paths.wanted)))
+                paths.load(run_id=manifest['run_id'])
             source.io_paths=paths
-        with PhaseProgress('frame_card_publication',heartbeat_seconds=None,run_id=manifest['run_id'],units=len(references),workers=workers):
+        with PhaseProgress('frame_card_publication',heartbeat_seconds=None,run_id=manifest['run_id'],
+                units=len(references),workers=workers,phase='read_cases',completed_units=0) as progress:
             expected={row['source_id']:row for row in manifest.get('sources',[])}
             owned=set();claimed=set();units=set();sources=[];summaries=[];by_id={};counts=Counter();states=[]
             applications=defaultdict(lambda:[0,0])
             startup_states=[]
             def validate(ref):
+                progress.observe(dict(phase='read_cases',submitted_unit=ref['unit_identity']))
                 if ref.get('frame_card_schema')!=SCHEMA:raise NativeUnitRejected('report requires final frame-page checkpoints')
                 if ref.get('implementation')!=implementation:raise NativeUnitRejected('frame-page kernel identity changed')
                 if ref['unit_identity'] in units:raise NativeUnitRejected('duplicate frame-page unit identity')
@@ -173,6 +194,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         page=row.get('frame_card')
                         by_id[row['observation_id']]=row
                         if row.get('side')=='target' and page:summaries.append(page)
+                    progress.observe(dict(phase='read_cases',completed_units=len(states),records=len(by_id)))
+            progress.observe(dict(phase='aggregate_overview'))
             for item in excluded:
                 original=expected.get(item.get('source_id')) or item
                 if original.get('source_id') not in owned:sources.append(dict(original,**item));owned.add(original.get('source_id'))
@@ -192,6 +215,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]
             from .report_issue_projection import issues_from_core,presentation_issues
             issues=issues_from_core(core)+presentation_issues(summaries,target,by_id)
+            progress.observe(dict(phase='assemble_report'))
             data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {},
                 report_version_names=manifest['config'].get('report_version_names') or {}),
                 profile=profile,comparison_summary={},totals=ReportTotals(target,baseline,target,0),frames=summaries,
@@ -201,6 +225,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 profile['overview_conclusion_basis']=='displayed_first_conclusion' else 'frame_primary_conclusion',
                 problem_aggregation_version='supported-mechanism-overview/1')
             from .page_distribution import page_distribution
+            progress.observe(dict(phase='page_distribution'))
             pages=page_distribution([],list(by_id.values()))
             if pages:
                 data['overview'].update(page_distribution=pages,page_coverage=dict(
@@ -215,11 +240,13 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     baseline_analyzed=any(row.get('side')=='baseline' and row.get('status')=='observed' for row in sources),
                     frame_count_delta=None,frame_count_delta_ratio=None)
             from .operation_count_projection import operation_comparison
+            progress.observe(dict(phase='operation_comparison'))
             data['overview']['operation_comparison']=operation_comparison(
                 by_id.values(),target,baseline,complete=not excluded and
                 all(state in ('succeeded','completed','pass') for state in states) and
                 not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
             if startup_states and has_baseline:
+                progress.observe(dict(phase='startup_state_comparison'))
                 from perfsage import native_unit
                 startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
                     records=startup_states),cancelled=cancelled)

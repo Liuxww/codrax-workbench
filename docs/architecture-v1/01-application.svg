@@ -904,16 +904,17 @@
 <!-- FrameCardProjection -->
 <g id="node30" class="node">
 <title>FrameCardProjection</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="7703.77,-568.2 7703.77,-568.2 9100.68,-568.2 9100.68,-568.2 7703.77,-568.2"/>
-<polygon fill="none" stroke="#9ca3af" points="7703.77,-415.2 7703.77,-610.2 9100.68,-610.2 9100.68,-415.2 7703.77,-415.2"/>
-<polygon fill="#f3f4f6" stroke="none" points="7704.77,-568.2 7704.77,-609.2 9099.68,-609.2 9099.68,-568.2 7704.77,-568.2"/>
-<text xml:space="preserve" text-anchor="start" x="8374.54" y="-592.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;python&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="8335.75" y="-578.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">FrameCardProjection</text>
-<text xml:space="preserve" text-anchor="start" x="7712.77" y="-548.2" font-family="Consolas" font-size="12.00">+prepare: reuse existing final frame formatter once before checkpointing</text>
-<text xml:space="preserve" text-anchor="start" x="7712.77" y="-517.8" font-family="Consolas" font-size="12.00">+retain exact native&#45;selected external jank scopes without doFrame/vsync markers; verify full scope identity; no frame inference from CPU occupancy</text>
-<text xml:space="preserve" text-anchor="start" x="7712.77" y="-487.4" font-family="Consolas" font-size="12.00">+optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting</text>
-<text xml:space="preserve" text-anchor="start" x="7712.77" y="-457" font-family="Consolas" font-size="12.00">+keep visible card fields and final chart data; remove investigation graphs, unused measurements and retired frame comparison_measurements summaries; no observational delta calculation or dedicated chart marks</text>
-<text xml:space="preserve" text-anchor="start" x="7712.77" y="-426.6" font-family="Consolas" font-size="12.00">+opaque replay payload is interpreted only by presentation; C++ never reads card structure</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="7703.77,-583.4 7703.77,-583.4 9100.68,-583.4 9100.68,-583.4 7703.77,-583.4"/>
+<polygon fill="none" stroke="#9ca3af" points="7703.77,-400 7703.77,-625.4 9100.68,-625.4 9100.68,-400 7703.77,-400"/>
+<polygon fill="#f3f4f6" stroke="none" points="7704.77,-583.4 7704.77,-624.4 9099.68,-624.4 9099.68,-583.4 7704.77,-583.4"/>
+<text xml:space="preserve" text-anchor="start" x="8374.54" y="-607.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;python&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="8335.75" y="-593.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">FrameCardProjection</text>
+<text xml:space="preserve" text-anchor="start" x="7712.77" y="-563.4" font-family="Consolas" font-size="12.00">+prepare: reuse existing final frame formatter once before checkpointing</text>
+<text xml:space="preserve" text-anchor="start" x="7712.77" y="-533" font-family="Consolas" font-size="12.00">+retain exact native&#45;selected external jank scopes without doFrame/vsync markers; verify full scope identity; no frame inference from CPU occupancy</text>
+<text xml:space="preserve" text-anchor="start" x="7712.77" y="-502.6" font-family="Consolas" font-size="12.00">+optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting</text>
+<text xml:space="preserve" text-anchor="start" x="7712.77" y="-472.2" font-family="Consolas" font-size="12.00">+keep visible card fields and final chart data; remove investigation graphs, unused measurements and retired frame comparison_measurements summaries; no observational delta calculation or dedicated chart marks</text>
+<text xml:space="preserve" text-anchor="start" x="7712.77" y="-441.8" font-family="Consolas" font-size="12.00">+opaque replay payload is interpreted only by presentation; C++ never reads card structure</text>
+<text xml:space="preserve" text-anchor="start" x="7712.77" y="-411.4" font-family="Consolas" font-size="12.00">+summary_context binds only the exact saved observation; isolate mutable frame dictionaries and discard renderer fallback context absent from that identity; partial replay keeps cached records unchanged</text>
 </g>
 <!-- PublishedReportIndex&#45;&gt;FrameCardProjection -->
 <g id="edge36" class="edge">

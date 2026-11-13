@@ -20,7 +20,7 @@ class AnalysisWorkflow <<service>> {
   +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
   +own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown
   +prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume
-  +completion-driven case compute leases; residency held until ordered release
+  +completion-driven case compute leases; prepared_batches ordered=True by default, native caller consumes completed units with ordered=False; release/retire outside scheduler lock; restore reference/metric input order
   +native completion releases excess compute slots; retain one completion slot and bound original pending weights to capacity plus per-unit limit
   +per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently
   +Temporal orchestration transports IDs only; database commits arbitrate status
@@ -130,7 +130,7 @@ class VersionSourceLifecycle <<service>> {
   +acquire(sources, check): SourceList
   +release(sources): void
   +close(): void
-  +prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, at most 2*workers pending units through ordered retire; checkpoint recovery acquires on demand
+  +prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, at most 2*workers pending units until consumer retire; checkpoint recovery acquires on demand
   +download_workers: allocated Trace workers (no fixed cap)
   +acquire receives one admitted case source list; ordered results, bounded frozen download pool
   +release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; no capacity refund
@@ -139,7 +139,7 @@ class VersionSourceLifecycle <<service>> {
 }
 class SourcePrefetch <<service>> {
   +ready(job): bool; acquired(sources): ordered source descriptors
-  +release(job): release resident byte reservation after ordered consumption
+  +release(job): single consumer retires outside prefetch lock, then refunds resident bytes and drops descriptors under lock; retirement failure retains reservation
   +close: stop admission, cancel queued acquisition and drain active producers
   +raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection
   +shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch

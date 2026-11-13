@@ -32,6 +32,22 @@ def case(tmp_path,name):
     return request
 
 
+def legacy_cards_with_saved_context(analysis,manifest):
+    """Compare original visible decisions plus the exact saved context extension."""
+    from perfsage.vnext.native_result_projection import trace_result
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from perfsage.vnext.paired_frame_report import frame_comparison
+    by_id={row['observation_id']:row for row in analysis['findings']}
+    cards=[visible_card(row) for row in adapt(trace_result(analysis,manifest))['frame']['items']]
+    for page in cards:
+        row=by_id[page['frame_key']]
+        baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
+        for name,finding in (('target',row),('baseline',by_id.get(baseline_id,{}))):
+            context=finding.get('summary_context')
+            if context and isinstance(page.get(name),dict):page[name]['summary_context']=context
+    return cards
+
+
 @pytest.mark.parametrize('history',[False,True])
 @pytest.mark.parametrize('workers',[1,4])
 def test_native_batch_final_results_preserve_roots_and_statistics(tmp_path,history,workers):
@@ -60,7 +76,7 @@ def test_native_batch_final_results_preserve_roots_and_statistics(tmp_path,histo
         rows=list(actual['findings'])
         from perfsage.vnext.native_result_projection import trace_result
         from perfsage.vnext.legacy_report_adapter import adapt
-        expected_cards=[visible_card(row) for row in adapt(trace_result(expected,manifest))['frame']['items']]
+        expected_cards=legacy_cards_with_saved_context(expected,manifest)
         assert [row['frame_card'] for row in rows if row['side']=='target']==expected_cards
         assert actual['unit_count']==2
         assert not {'ledgers','groups','formal_groups','hypothesis_validation','frame_inventory',

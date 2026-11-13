@@ -67,7 +67,7 @@
 <text xml:space="preserve" text-anchor="start" x="9" y="-2889.2" font-family="Consolas" font-size="12.00">+freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef</text>
 <text xml:space="preserve" text-anchor="start" x="9" y="-2858.8" font-family="Consolas" font-size="12.00">+own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown</text>
 <text xml:space="preserve" text-anchor="start" x="9" y="-2828.4" font-family="Consolas" font-size="12.00">+prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2798" font-family="Consolas" font-size="12.00">+completion&#45;driven case compute leases; residency held until ordered release</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2798" font-family="Consolas" font-size="12.00">+completion&#45;driven case compute leases; prepared_batches ordered=True by default, native caller consumes completed units with ordered=False; release/retire outside scheduler lock; restore reference/metric input order</text>
 <text xml:space="preserve" text-anchor="start" x="9" y="-2767.6" font-family="Consolas" font-size="12.00">+native completion releases excess compute slots; retain one completion slot and bound original pending weights to capacity plus per&#45;unit limit</text>
 <text xml:space="preserve" text-anchor="start" x="9" y="-2737.2" font-family="Consolas" font-size="12.00">+per&#45;source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently</text>
 <text xml:space="preserve" text-anchor="start" x="9" y="-2706.8" font-family="Consolas" font-size="12.00">+Temporal orchestration transports IDs only; database commits arbitrate status</text>
@@ -497,7 +497,7 @@
 <text xml:space="preserve" text-anchor="start" x="2911.41" y="-1343.2" font-family="Consolas" font-size="12.00">+acquire(sources, check): SourceList</text>
 <text xml:space="preserve" text-anchor="start" x="2911.41" y="-1312.8" font-family="Consolas" font-size="12.00">+release(sources): void</text>
 <text xml:space="preserve" text-anchor="start" x="2911.41" y="-1282.4" font-family="Consolas" font-size="12.00">+close(): void</text>
-<text xml:space="preserve" text-anchor="start" x="2911.41" y="-1252" font-family="Consolas" font-size="12.00">+prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, at most 2*workers pending units through ordered retire; checkpoint recovery acquires on demand</text>
+<text xml:space="preserve" text-anchor="start" x="2911.41" y="-1252" font-family="Consolas" font-size="12.00">+prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, at most 2*workers pending units until consumer retire; checkpoint recovery acquires on demand</text>
 <text xml:space="preserve" text-anchor="start" x="2911.41" y="-1221.6" font-family="Consolas" font-size="12.00">+download_workers: allocated Trace workers (no fixed cap)</text>
 <text xml:space="preserve" text-anchor="start" x="2911.41" y="-1191.2" font-family="Consolas" font-size="12.00">+acquire receives one admitted case source list; ordered results, bounded frozen download pool</text>
 <text xml:space="preserve" text-anchor="start" x="2911.41" y="-1160.8" font-family="Consolas" font-size="12.00">+release deletes successful committed unit&#39;s managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; no capacity refund</text>
@@ -514,21 +514,21 @@
 <!-- SourcePrefetch -->
 <g id="node12" class="node">
 <title>SourcePrefetch</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="5927.17,-1497 5927.17,-1497 6730.29,-1497 6730.29,-1497 5927.17,-1497"/>
-<polygon fill="none" stroke="#9ca3af" points="5927.17,-1344 5927.17,-1539 6730.29,-1539 6730.29,-1344 5927.17,-1344"/>
-<polygon fill="#f3f4f6" stroke="none" points="5928.17,-1497 5928.17,-1538 6729.29,-1538 6729.29,-1497 5928.17,-1497"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="5785.32,-1497 5785.32,-1497 6872.14,-1497 6872.14,-1497 5785.32,-1497"/>
+<polygon fill="none" stroke="#9ca3af" points="5785.32,-1344 5785.32,-1539 6872.14,-1539 6872.14,-1344 5785.32,-1344"/>
+<polygon fill="#f3f4f6" stroke="none" points="5786.32,-1497 5786.32,-1538 6871.14,-1538 6871.14,-1497 5786.32,-1497"/>
 <text xml:space="preserve" text-anchor="start" x="6300.75" y="-1521.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="6282.86" y="-1507.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">SourcePrefetch</text>
-<text xml:space="preserve" text-anchor="start" x="5936.17" y="-1477" font-family="Consolas" font-size="12.00">+ready(job): bool; acquired(sources): ordered source descriptors</text>
-<text xml:space="preserve" text-anchor="start" x="5936.17" y="-1446.6" font-family="Consolas" font-size="12.00">+release(job): release resident byte reservation after ordered consumption</text>
-<text xml:space="preserve" text-anchor="start" x="5936.17" y="-1416.2" font-family="Consolas" font-size="12.00">+close: stop admission, cancel queued acquisition and drain active producers</text>
-<text xml:space="preserve" text-anchor="start" x="5936.17" y="-1385.8" font-family="Consolas" font-size="12.00">+raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection</text>
-<text xml:space="preserve" text-anchor="start" x="5936.17" y="-1355.4" font-family="Consolas" font-size="12.00">+shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch</text>
+<text xml:space="preserve" text-anchor="start" x="5794.32" y="-1477" font-family="Consolas" font-size="12.00">+ready(job): bool; acquired(sources): ordered source descriptors</text>
+<text xml:space="preserve" text-anchor="start" x="5794.32" y="-1446.6" font-family="Consolas" font-size="12.00">+release(job): single consumer retires outside prefetch lock, then refunds resident bytes and drops descriptors under lock; retirement failure retains reservation</text>
+<text xml:space="preserve" text-anchor="start" x="5794.32" y="-1416.2" font-family="Consolas" font-size="12.00">+close: stop admission, cancel queued acquisition and drain active producers</text>
+<text xml:space="preserve" text-anchor="start" x="5794.32" y="-1385.8" font-family="Consolas" font-size="12.00">+raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection</text>
+<text xml:space="preserve" text-anchor="start" x="5794.32" y="-1355.4" font-family="Consolas" font-size="12.00">+shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch</text>
 </g>
 <!-- VersionSourceLifecycle&#45;&gt;SourcePrefetch -->
 <g id="edge12" class="edge">
 <title>VersionSourceLifecycle&#45;&gt;SourcePrefetch</title>
-<path fill="none" stroke="#6b7280" d="M4692.47,-1345.37C5114.79,-1370.19 5596.81,-1398.53 5927.5,-1417.97"/>
+<path fill="none" stroke="#6b7280" d="M4692.4,-1345.36C5057.7,-1366.84 5467.69,-1390.94 5785.77,-1409.64"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="4692.36,-1345.36 4687.38,-1348.27 4682.78,-1344.8 4687.76,-1341.88 4692.36,-1345.36"/>
 <text xml:space="preserve" text-anchor="middle" x="5152.83" y="-1400.77" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">scoped raw acquisition; ordered source references</text>
 </g>
@@ -784,8 +784,8 @@
 <!-- WorkingSetPrefetch&#45;&gt;SourcePrefetch -->
 <g id="edge35" class="edge">
 <title>WorkingSetPrefetch&#45;&gt;SourcePrefetch</title>
-<path fill="none" stroke="#6b7280" d="M4341.98,-1622.48C4815.76,-1579.3 5489.63,-1517.89 5917.75,-1478.87"/>
-<polygon fill="none" stroke="#6b7280" points="5917.96,-1481.66 5925.68,-1478.14 5917.45,-1476.08 5917.96,-1481.66"/>
+<path fill="none" stroke="#6b7280" d="M4341.98,-1622.48C4766.27,-1583.81 5351.03,-1530.52 5776.05,-1491.78"/>
+<polygon fill="none" stroke="#6b7280" points="5776.21,-1494.58 5783.92,-1491.06 5775.7,-1489 5776.21,-1494.58"/>
 <text xml:space="preserve" text-anchor="middle" x="5152.83" y="-1591.15" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">reuse bounded acquisition scheduling; specialize shared copy ownership</text>
 </g>
 </g>

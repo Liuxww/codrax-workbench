@@ -8,7 +8,7 @@ from perfsage import native_unit
 from perfsage.vnext import completed_frames
 from perfsage.vnext.frame_card_records import prepare,visible_card,SCHEMA
 from perfsage.vnext.frame_card_report import compose
-from test_completed_batch_reports import case
+from test_completed_batch_reports import case,legacy_cards_with_saved_context
 from test_native_frame_matching_m02 import actual_m02_candidate
 
 
@@ -21,7 +21,7 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
     expected=[];refs=[]
     for request in requests:
         original=native_unit.execute(dict(request,final_frame_results=True))
-        expected.extend(visible_card(row) for row in adapt(trace_result(original['analysis'],request['manifest']))['frame']['items'])
+        expected.extend(legacy_cards_with_saved_context(original['analysis'],request['manifest']))
         request.update(final_frame_results=True,frame_cards_only=True)
         final=native_unit.execute(request)
         final['analysis']['groups']=[]
@@ -31,7 +31,7 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
                    'history_reviews','hypothesis_validation','representative_plan','task_graph','scope_views'}
         assert not forbidden.intersection(result['analysis'])
         refs.append(completed_frames.save(tmp_path,request,result,nullcontext,lambda:False))
-        with sqlite3.connect(tmp_path/'completed-frames.sqlite') as db:
+        with sqlite3.connect(completed_frames.database_path(tmp_path,request)) as db:
             text=''.join(row[0] for row in db.execute('SELECT data FROM frame_result'))
         for field in ('native_frame_work_facts','dependency_continuation','completed_comparison_facts','decision_audit'):
             assert '"'+field+'"' not in text
@@ -78,10 +78,12 @@ def test_completed_card_replay_preserves_page_and_skips_native_root(tmp_path,par
     saved,tokens=completed_frames.load(tmp_path,request)
     assert saved['analysis']['findings']==first['analysis']['findings']
     assert all(row['schema']=='completed-frame-token/1' for row in tokens)
+    before=copy.deepcopy(first)
     if partial:tokens=[row for row in tokens if row.get('side')=='baseline']
     replay=prepare(native_unit.execute(dict(request,completed_frame_results=tokens)),request['manifest'])
     assert replay['analysis']['findings']==first['analysis']['findings']
     assert replay['analysis']['status']==first['analysis']['status']
+    assert first==before  # Reprojection cannot mutate cached saved contexts.
 
 
 def test_visible_projection_keeps_nested_io_and_drops_investigation_graphs():

@@ -37,8 +37,8 @@ PROMPT = '''你是codrax性能分析总结负责人。目标是根据问题自�
 轻查的counts/distribution是整个已扫描窗口的原生汇总，不是frames当前页的统计，不需要把全部页读完才可使用。结合最长相邻丢帧记录、丢帧样本间的正常/未知记录数，解释已观测的连续、分散或集中模式，以及与操作阶段的关系；无阶段证据不强行命名。缺少屏幕连续性证明不妨碍描述所见记录之间有正常帧。只依据selected_thread_coverage评估当前线程，不把别的线程不完整标记套给当前线程。不将记录邻接误称真实屏幕连续卡顿、无操作或因果。
 严格区分范围：一份source_id是一份采集；同一采集可同时包含多个应用/线程。已保存操作执行窗由source_id、test_case_execution_id、operation_index及起止共同定位，应用名不拆分执行窗。list_operations返回的是“应用×测试用例×操作名称”的报告分组，不是采集数或操作执行次数。scope_overview给出身份目录概况，完整身份在read_summary_metadata；身份不足就不计执行次数，不从报告行数推断采集数。
 application/app_name是原报告分组标签，可能实际为线程名；没有进程身份不能据此称为独立应用或进程，更不能拆成另一份采集或另一项用户操作。保留原标签，称对应应用/线程视图即可。
-先浏览问题库存与范围，再提出值得核实的问题，调用query_facts定位、read_evidence读证据，比较同类样本、反例和基线。不要只改写根因清单，也不要只看排名前几项。
-header_delivery=paged时使用read_summary_metadata核对完整范围/覆盖；操作库存独立分页，首个问题库存页不代表已经查全。
+先用范围概况和库存首屏确定问题，query_facts定位后立即read_evidence完整读至少一个支持帧，再补查其他问题、反例和基线。不要连续翻完定位目录才开始读证据，预算不足时明确未查覆盖，不把目录定位当作已读事实。不要只改写根因清单，也不要只看排名前几项。
+header_delivery=paged时按具体范围疑问使用read_summary_metadata，不要求遍历全部身份目录；scope_overview用于概况。操作库存独立分页，首个问题库存页不代表已经查全，未读明细不能作事实引用。
 根据具体问题选择维度：可能是触发事件、函数/资源身份、等待依赖、发生阶段、跨操作共性、集中/零散表现或重复性；不是每个问题都套点击/Layout模板。不要求每个问题都凑齐维度。
 比较数值或调用次数前，核对事实所属的source、thread_id/thread_role、root_cause_thread_id、measurement_scope、measurement_basis与原始机制original_root_cause_id。帧级scheduler_states不等于渲染/依赖线程的状态，frame_thread是根因范围标签，不保证是帧主线程。不同线程、窗口、聚合层级的同名函数计数或耗时不一致不构成数据冲突；口径不足只写不可直接比较，不自行认定矛盾。缺status只是该字段未提供，不表示已保存原生根因未准入、不成立或证据较弱；总结不能重新裁决已有根因。
 同一种根因可能有不同场景，应在该问题的patterns内分别解释。不同根因也可能组成同一业务模式，但不得仅因同帧共现或时间相邻断言因果。应找与当前判断不一致的样本，不强行合并。
@@ -54,6 +54,7 @@ summary优先80至160字，硬上限420字符。第一句直接给总结性结�
 每项issue只能包含priority(P1/P2/P3)、title、detail、recommendation、evidence_refs、root_cause_refs、patterns七个字段，不增加limitations或其他字段。limitations仅放在最终JSON顶层，场景边界放patterns.uncertainty。
 detail是首屏直接展示的总结性结论，优先一至两句、100字以内，回答为什么值得关注、什么原因已经证实、什么尚不确定，不重复统计表和summary。recommendation用一句话给下一步。patterns才展开查证过程、场景区别、反例和依据；只保留改变结论的场景，避免重复detail。limitations集中写必要边界，不在每处重复。
 操作issue按保存根因分组，root_cause_refs只引用同一root_group_ref，可在patterns拆分场景；版本issue可跨多个根因，但必须解释共同依据，保留涉及的原始根因引用，不能只是拼接操作正文。
+操作中即使同一个证据帧同时存在GC等待与GC线程负载、函数负载与锁竞争，也必须分别成项，每项只引用本组根因；同帧关系可作旁证，不能把其他组的root_cause_ref放进该项。分组依据是保存的group_ref，不是语义相近或同帧。
 操作issues仅列目标侧存在的根因组；基线独有、目标未复现的对照事实写入other_issues，不创建只有基线根因引用的目标问题项。仍需保留这些对照事实，不作是否修复的业务判断。
 整体帧数变化与归因是否充分只写summary或limitations，不另建“整体变化/证据不足”issue。操作issue只讲一个保存根因组；版本主题之间避免重复同一根因与同一结论，统计表不重复展示。
 patterns每项包括name、finding、evidence_refs、counterevidence_refs、uncertainty。每项至少一个支持证据，反例未找到时用空数组并在uncertainty说明已查范围。它是解释性样本归纳，不代表覆盖该类全部帧，不填自算数量/影响。
@@ -79,12 +80,13 @@ REVIEW_PROMPT = '''最后进行一次事实复核，停止工具调用，仅输�
 5. 删除业务裁决，包括“已修复/未修复/不能判为已修复”“是否仍是问题”和验收、发布判断。保留“目标未复现”等分析事实及必要范围，是否修复交给用户判断；不要为提醒谨慎再追加一遍业务判断。
 6. 如果scan_observations包含有效原生分布，在summary或相关patterns中保留有价值的帧间发现，不能复核后只剩帧内原因；也保留成功操作总结已有的帧间发现。根据整个扫描窗口的汇总与样本描述所见记录，覆盖缺口具体说明，不用“只看了首页/无屏幕连续性证明”否定这些已返回统计。
 7. 按scope_overview区分采集、已保存执行窗和应用/操作报告分组。不同应用视图不意味着不同采集；不同采集不能称同一次执行。没有证据不称首帧，只说已保存的早期帧或已有明确first标记的窗口首次布局。
+8. 操作总结逐项核对下面roots的group_ref：同一issue只能引用一个保存根因组；同帧多组仍要分项，不在复核时重新合并不同组。版本综合可以跨组，但每个根因仍需自己的已读支持帧。
 复核上下文（已读根因归属、范围身份、已返回轻查汇总；不是新取证）：'''
 
 
 def policy_identity(*,version=False):
     return hashlib.sha256((SCHEMA + PROMPT + REVIEW_PROMPT + (VERSION_PROMPT if version else '') +
-        str((MODEL_CALLS, TOOL_CALLS, TOOL_BYTES,MAX_SCAN_WINDOWS,CORRECTION_ROUNDS,OUTPUT_TOKENS,'schema-whitelist-safe-split-partial/2-incomplete'))).encode('utf-8')).hexdigest()
+        str((MODEL_CALLS, TOOL_CALLS, TOOL_BYTES,MAX_SCAN_WINDOWS,CORRECTION_ROUNDS,OUTPUT_TOKENS,'schema-whitelist-safe-split-partial/3-operation-inventory'))).encode('utf-8')).hexdigest()
 
 
 def answer_schema(*,version=False):
@@ -161,6 +163,30 @@ def _boundary_answer():
         limitations='自动总结未通过完整校验；此说明不代表没有性能问题，也不替代已保存的分析事实。')
 
 
+def _merge_issues(value,statistics):
+    """Coalesce one saved group; final receipt/membership checks still apply."""
+    issues=[];positions={}
+    for issue in value['issues']:
+        groups={statistics.roots[ref]['group_ref'] for ref in issue['root_cause_refs'] if ref in statistics.roots}
+        if len(groups)!=1 or any(ref not in statistics.roots for ref in issue['root_cause_refs']):
+            issues.append(issue);continue
+        group=next(iter(groups))
+        if group not in positions:
+            positions[group]=len(issues);issues.append(dict(issue));continue
+        prior=issues[positions[group]]
+        patterns=list(prior['patterns'])
+        for pattern in issue['patterns']:
+            if pattern not in patterns:patterns.append(pattern)
+        if len(patterns)>6:raise ValueError('same saved root group exceeds pattern limit; consolidate supported patterns')
+        for key in ('root_cause_refs','evidence_refs'):
+            prior[key]=list(dict.fromkeys([*prior[key],*issue[key]]))
+        prior['patterns']=patterns
+        prior['priority']=min((prior['priority'],issue['priority']),key={'P1':0,'P2':1,'P3':2}.get)
+        for key in ('detail','recommendation'):
+            if prior[key]!=issue[key]:prior[key]+='；'+issue[key]
+    return dict(value,issues=issues)
+
+
 def partial_answer(candidate,previous,evidence,*,version=False):
     """Keep validated content; an empty boundary makes no unverified claims."""
     if previous is not None:
@@ -212,9 +238,9 @@ def validate_answer(value, evidence, *, version=False):
             refs(pattern['evidence_refs'])
             refs(pattern['counterevidence_refs'],required=False)
     if not version:
-        split=_split_issues(value,evidence.statistics)
+        split=_merge_issues(_split_issues(value,evidence.statistics),evidence.statistics)
         if len(split['issues'])!=len(value['issues']):
-            split['limitations']+=' 混合主题已按保存根因组拆分；各组详情仅保留可独立归属的场景，优化建议需另行验证。'
+            split['limitations']+=' 问题已按保存根因组归并或拆分；各组详情仅保留可独立归属的场景，优化建议需另行验证。'
         value=split
     if len(value['issues'])>(5 if version else 10):raise ValueError('summary split exceeds issue limit')
     supported_issues=[]
@@ -349,8 +375,11 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     tools = [
         tool('read_summary_metadata', '读取完整保存范围及覆盖元数据，大头部无损分页，操作库存另用list_operations。', evidence.metadata,
             {'type':'object','properties':{'part':{'type':'integer','default':0}},'additionalProperties':False}),
-        tool('list_operations', '分页查询应用×测试用例×操作名称的报告分组及已有计数，包含未总结分组；不是采集或操作执行次数。', evidence.operations,
+        tool('list_operations', '按字节及条数分页查询操作报告分组、计数和启动状态汇总；不是执行次数，完整启动执行明细用read_operation。', evidence.operations,
             {'type':'object','properties':{'after':{'type':'integer','default':0}},'additionalProperties':False}),
+        tool('read_operation', '无损分页读取指定操作的保存元数据和启动执行明细；不赋予帧根因引用资格。', evidence.operation,
+            {'type':'object','properties':{'operation_id':{'type':'string'},'part':{'type':'integer','default':0}},
+                'required':['operation_id'],'additionalProperties':False}),
         tool('list_problem_groups', '分页查询全部已保存根因库存及原生统计，含基线独有类别。', evidence.groups,
             {'type':'object','properties':{'after':{'type':'integer','default':0}},'additionalProperties':False}),
         tool('query_facts', '按问题、操作、侧别或关键词查找保存帧，返回定位引用；用read_evidence核实完整事实。', evidence.query,

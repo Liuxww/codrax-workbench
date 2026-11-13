@@ -119,8 +119,12 @@ def prepare(outcome,manifest):
             baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
             for name,finding in (('target',row),('baseline',by_id.get(baseline_id,{}))):
                 if not isinstance(page.get(name),dict):continue
+                # Renderer fallback may borrow a cached physical frame view.
+                # Context belongs only to this exact observation's saved facts.
+                page[name]=dict(page[name])
                 context=finding.get('summary_context') or ((finding.get('frame_card') or {}).get('target') or {}).get('summary_context')
                 if context:page[name]['summary_context']=context
+                else:page[name].pop('summary_context',None)
                 agent=finding.get('codrax')
                 if agent:
                     page[name]['agent_investigation']={key:agent[key] for key in

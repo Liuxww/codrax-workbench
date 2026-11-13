@@ -23,6 +23,7 @@ from .run_control import _raise_if_cancelled, cancellation_requested, memory_hea
 from .execution_control import check_cancelled as _check
 from .history_snapshots import freeze_marker_history, record_marker_profiles,prepare_marker_profiles
 from .frame_card_report import compose as compose_frame_report
+from .phase_progress import PhaseProgress
 
 LOG=logging.getLogger('perfsage.vnext')
 
@@ -329,17 +330,20 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
             ready_bypass=tools is None and on_unit is None and on_checkpoint is None,
-            ready=sources_ready,retire=retire_sources))
+            ready=sources_ready,retire=retire_sources,ordered=False))
+        completed_references={};completed_metrics={}
         try:
             for job,working in completed:
-                check();references.append(working['reference'])
-                if stage_metrics is not None:stage_metrics.append(working['stage_metric'])
+                check();completed_references[order[id(job)]]=working['reference']
+                if stage_metrics is not None:completed_metrics[order[id(job)]]=working['stage_metric']
                 append_event(run,run_id=working['manifest']['run_id'],stage=stage,status='completed',
-                             finished=len(references),total=len(jobs),unit_identity=working['unit_id'])
+                             finished=len(completed_references),total=len(jobs),unit_identity=working['unit_id'])
                 LOG.warning('run_id=%s stage=native_unit status=completed progress=%d/%d unit=%s',
-                    working['manifest']['run_id'],len(references),len(jobs),working['unit_id'])
+                    working['manifest']['run_id'],len(completed_references),len(jobs),working['unit_id'])
+            references=[completed_references[index] for index in range(len(jobs))]
         finally:
             abort.set()
+            if stage_metrics is not None:stage_metrics.extend(completed_metrics[index] for index in sorted(completed_metrics))
             if prefetch is not None:prefetch.stop.set()
             if shared_prefetch is not None:shared_prefetch.stop.set()
     _check(cancelled)
@@ -509,14 +513,17 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         finally:
             check_compute.close()
         check()
-        with context.publication_guard():
+        with PhaseProgress('analysis_finalize',heartbeat_seconds=None,run_id=run.name,
+                phase='publication_guard',units=len(references)) as progress,context.publication_guard():
             check()
+            progress.observe(dict(phase='write_unit_order'))
             atomic_json(run/'native-unit-order.json', dict(schema='native-analysis-unit-order/1',
                         analysis_fingerprint=fingerprint, implementation=implementation, receipts=references,
                         marker_history_sha256=hashlib.sha256(_encode(marker_history)).hexdigest(),
                         fragment_plan_sha256=(hashlib.sha256(_encode(fragment_plan)).hexdigest()
                                               if fragment_plan is not None else None)), ensure_ascii=False)
             if capture_case_receipt:
+                progress.observe(dict(phase='write_case_receipts'))
                 atomic_json(run/'case-receipts.json', dict(schema='native-analysis-unit-order/1',
                             analysis_fingerprint=fingerprint, implementation=implementation, receipts=references), ensure_ascii=False)
         from .frame_card_records import SCHEMA
@@ -531,12 +538,16 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                 unprocessed_sources=len(delivery_excluded),cutoff_reached=stop_reason=='delivery_deadline',stop_reason=stop_reason)
             result['case_batch_execution']=dict(batches=len(jobs),completed=len(references),
                 boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
-            record_marker_profiles(result)
-            from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
-            FrameMarkerStatistics(default_statistics_path()).observe_prepared(list(marker_counts.values()))
-            # Embedded callbacks may retain the independently owned rows. The
-            # formal publisher replaces them with saved references and closes.
-            return publish(result,None)
+            with PhaseProgress('analysis_publish',heartbeat_seconds=None,run_id=run.name,
+                    phase='marker_profiles') as progress:
+                record_marker_profiles(result)
+                progress.observe(dict(phase='marker_statistics'))
+                from perfsage.frame_marker_statistics import FrameMarkerStatistics,default_statistics_path
+                FrameMarkerStatistics(default_statistics_path()).observe_prepared(list(marker_counts.values()))
+                # Embedded callbacks may retain the independently owned rows. The
+                # formal publisher replaces them with saved references and closes.
+                progress.observe(dict(phase='publish_report'))
+                return publish(result,None)
         except BaseException:
             _close_findings(result)
             raise

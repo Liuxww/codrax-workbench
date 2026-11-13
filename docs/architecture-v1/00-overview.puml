@@ -21,7 +21,7 @@ interface KernelClientPort <<interface>> {
   +open(facts, context): SessionHandle
 }
 class KernelSession <<C++>> {
-  +query(request): FactView
+  +operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison
 }
 class InvestigationCoordinator <<service>> {
   +start(task): InvestigationRef

@@ -52,7 +52,7 @@ def resident_batch_bytes(sources, byte_capacity):
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
-                     completion_slots=None,slot_limit=None,memory_status=lambda:{}):
+                     completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -73,12 +73,13 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
             raise ValueError('slot_limit must return a positive integer')
         limits[id(job)]=min(job_limit,requested)
     cleanup_errors=[]
+    stop_admission=lambda:None
     def cleanup(phase,action,job=None):
         return _cleanup_failure(cleanup_errors,phase,action,run_id,job)
     def release_result(job,result):
         first=len(cleanup_errors)
-        cleanup('release',lambda:release(result),job)
-        cleanup('retire',lambda:retire(job),job)
+        if not cleanup('release',lambda:release(result),job):stop_admission()
+        if not cleanup('retire',lambda:retire(job),job):stop_admission()
         return cleanup_errors[first:]
     LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s',
                 run_id,capacity,parallel,job_limit,len(jobs),byte_capacity)
@@ -104,7 +105,10 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     pool=ThreadPoolExecutor(max_workers=capacity,thread_name_prefix='case-prepare')
     guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0;pending_slots=0
     submitted=set();order={id(job):index for index,job in enumerate(jobs)}
-    stopped=False;admission_error=None
+    stopped=False;admission_error=None;failed=False
+    def stop_admission():
+        nonlocal stopped
+        with guard:stopped=True;guard.notify_all()
     peak_slots=0;peak_units=0
     wait_reason=None;wait_started=0.;wait_logged=0.
 
@@ -130,14 +134,16 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 'capacity=%d reserved_slots=%d resident_bytes=%d',reason,run_id,capacity,reserved,resident_bytes)
 
     def coordinate():
-        nonlocal cursor,reserved,resident_bytes,pending_slots,admission_error,peak_slots,peak_units
+        nonlocal cursor,reserved,resident_bytes,pending_slots,admission_error,peak_slots,peak_units,failed
         try:
             with guard:
                 while not stopped:
                     for future in list(active):
                         if future.done():
                             lease=active.pop(future);reserved-=lease['held'];lease['held']=0
-                    while cursor<len(jobs) and reserved<capacity and not stopped:
+                            if not ordered and (future.cancelled() or future.exception() is not None):
+                                failed=True
+                    while cursor<len(jobs) and reserved<capacity and not stopped and not failed:
                         check()
                         # Ready later units may compute while an earlier raw
                         # transfer is slow. Leave enough room for that earlier
@@ -180,7 +186,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         while cursor in submitted:cursor+=1
                         guard.notify_all()
                     if cursor<len(jobs) and reserved>=capacity:record_wait('compute_slots')
-                    if cursor==len(jobs) and not active:return
+                    if (cursor==len(jobs) or failed) and not active:return
                     guard.wait(.05)
         except BaseException as exc:
             with guard:
@@ -189,19 +195,29 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
 
     owner=Thread(target=coordinate,name='case-admission',daemon=True);owner.start()
     def consume():
-        nonlocal resident_bytes,pending_slots
+        nonlocal resident_bytes,pending_slots,failed
         expected=0
         while True:
             with guard:
-                while not pending or order[id(pending[0][0])]!=expected:
+                while True:
                     if admission_error is not None:raise admission_error
                     if cursor==len(jobs) and not pending:return
+                    if ordered:
+                        selected=(pending[0] if pending and order[id(pending[0][0])]==expected else None)
+                    else:
+                        # Once a failure is visible, stop admission and drain
+                        # predecessors in input order to retain error priority.
+                        failed=failed or any(f.done() and (f.cancelled() or f.exception() is not None)
+                                             for _,f,_,_ in pending)
+                        selected=(pending[0] if failed and pending else
+                                  next((item for item in pending if item[1].done()),None))
+                    if selected is not None:break
                     guard.wait(.05);check()
-                job,future,weight,slots=pending[0]
+                job,future,weight,slots=selected
             while not future.done():
                 wait([future],timeout=.1);check()
             result=future.result()
-            with guard:pending.pop(0);expected+=1
+            with guard:pending.remove(selected);expected+=1
             try:
                 check();yield job,result
             finally:

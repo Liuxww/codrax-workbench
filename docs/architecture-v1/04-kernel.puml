@@ -704,7 +704,7 @@ class AnalysisWorkflow <<service>> {
   +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
   +own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown
   +prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume
-  +completion-driven case compute leases; residency held until ordered release
+  +completion-driven case compute leases; prepared_batches ordered=True by default, native caller consumes completed units with ordered=False; release/retire outside scheduler lock; restore reference/metric input order
   +native completion releases excess compute slots; retain one completion slot and bound original pending weights to capacity plus per-unit limit
   +per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently
   +Temporal orchestration transports IDs only; database commits arbitrate status
@@ -717,7 +717,9 @@ class AnalysisWorkflow <<service>> {
   +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
 }
 class CompletedFrameResults <<python>> {
-  +save: commit frame-card-checkpoint/1 rows and minimal source/rule identity using SQLite FULL/WAL
+  +save: encode/hash outside publication gate; commit at most 500 rows or 4 MiB per SQLite NORMAL/WAL transaction; oversized single row alone; completion header last; user accepts power-loss rollback and rerun
+  +database_path(run, request): completed-frames/sha256(unit_identity).sqlite; unit writer gate spans save/close; task publication fence only commits header; final checkpoint outside task fence; legacy shared DB read only
+  +cancel/SQL failure: rollback current batch, retain committed batches; log transaction count and max publication lock wait/hold time
   +load: complete units skip native execution; partial units produce opaque completed-frame-token/1
   +C++ validates exact source/range/rules and skips completed root analysis
   +no raw work facts, investigation graphs, population summaries, groups or continuation
@@ -735,6 +737,7 @@ class FrameCardProjection <<python>> {
   +optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting
   +keep visible card fields and final chart data; remove investigation graphs, unused measurements and retired frame comparison_measurements summaries; no observational delta calculation or dedicated chart marks
   +opaque replay payload is interpreted only by presentation; C++ never reads card structure
+  +summary_context binds only the exact saved observation; isolate mutable frame dictionaries and discard renderer fallback context absent from that identity; partial replay keeps cached records unchanged
 }
 class FrameCardReport <<python>> {
   +compose(workers): bounded case verification/projection within the allocated lease; preserve input and error order

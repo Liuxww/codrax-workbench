@@ -3,6 +3,7 @@
 Window and Trace tasks delegate to their existing execution engines.
 """
 from pathlib import Path
+from functools import lru_cache
 from threading import Event
 from contextlib import contextmanager
 from time import time
@@ -47,12 +48,11 @@ def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite
 
 
 def _engine_revision():
-    return _engine_revisions()[0]
+    return _engine_revisions(canonical_only=True)[0]
 
 
-def _engine_revisions():
+def _engine_revisions(*,canonical_only=False):
     """Exact reviewed source aliases; all other code and kernel bytes stay frozen."""
-    from itertools import product
     policy=json.loads(Path(__file__).with_name('resume_compatibility.json').read_text(encoding='utf-8'))
     if policy.get('schema')!='task-resume-compatibility/1':
         raise ValueError('unsupported task resume compatibility policy')
@@ -70,7 +70,16 @@ def _engine_revisions():
     if governed is not None:versions.append([('capability_snapshot',governed)])
     from ..native_unit import implementation_identity
     versions.append([('native_unit_implementation',implementation_identity())])
-    return tuple(stable_id('window-engine',variant) for variant in product(*versions))
+    if canonical_only:return (stable_id('window-engine',[choices[0] for choices in versions]),)
+    return _historical_engine_revisions(json.dumps(versions,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+
+
+@lru_cache(maxsize=2)
+def _historical_engine_revisions(snapshot):
+    # Only immutable results are cached. Source, policy and native identities
+    # are freshly captured above and all participate in this cache key.
+    from itertools import product
+    return tuple(stable_id('window-engine',variant) for variant in product(*json.loads(snapshot)))
 
 
 def _task(db,run_id):

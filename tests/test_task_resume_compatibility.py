@@ -71,22 +71,20 @@ def test_legacy_failed_task_reaches_engine_with_resume_enabled(tmp_path,monkeypa
         frozen=json.loads(db.execute('SELECT payload FROM window_task WHERE run_id=?',(task['run_id'],)).fetchone()[0])
         frozen['engine_revision']=legacy_revision(lock_version)
         db.execute("UPDATE window_task SET payload=?,status='failed' WHERE run_id=?",(json.dumps(frozen),task['run_id']))
-    seen=[]
+    seen=[];registered=[]
     def create(inputs,root,**options):
+        registered.append(options['registered_digests'])
         (root/options['run_id']/'import.json').write_text('{}')
     def analyze(run,**options):
         seen.append(options['resume'])
         return dict(status='succeeded')
     monkeypatch.setattr(engine,'create_run',create)
     monkeypatch.setattr(engine,'analyze_run',analyze)
-    if changed_input:
-        trace.write_text('different input')
-        with pytest.raises(ValueError,match='input content changed'):
-            tasks.execute_window_task(workspace,task['run_id'],resume=True)
-        assert seen==[]
-    else:
-        assert tasks.execute_window_task(workspace,task['run_id'],resume=True)['status']=='completed'
-        assert seen==[True]
+    if changed_input:trace.write_text('different input')
+    # Registered inputs are immutable by contract: forward the frozen digest,
+    # rather than rehashing or silently replacing identity on explicit resume.
+    assert tasks.execute_window_task(workspace,task['run_id'],resume=True)['status']=='completed'
+    assert seen==[True] and registered==[frozen['sources']]
 
 
 @pytest.mark.parametrize('compatible',[True,False])
@@ -116,3 +114,25 @@ def test_previously_engine_changed_job_requires_proven_frozen_run(service,compat
         current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     assert current['status']==('queued' if compatible else 'failed')
     assert current['explicit_resume']==int(compatible)
+
+
+def test_current_revision_does_not_enumerate_historical_combinations(monkeypatch):
+    import itertools
+    expected=tasks._engine_revisions()[0]
+    def forbidden(*args,**kwargs):raise AssertionError('canonical lookup enumerated historical variants')
+    monkeypatch.setattr(itertools,'product',forbidden)
+    assert tasks._engine_revision()==expected
+
+
+def test_historical_revision_cache_is_bounded_and_keys_native_snapshot():
+    versions=[[('file.py','a'),('file.py','b')],[('native',{'artifact':'first'})]]
+    encoded=json.dumps(versions,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    before=tasks._historical_engine_revisions(encoded)
+    assert before==tuple(stable_id('window-engine',variant) for variant in [
+        (versions[0][0],versions[1][0]),(versions[0][1],versions[1][0])])
+    assert tasks._historical_engine_revisions(encoded) is before
+    versions[1][0]=('native',{'artifact':'changed'})
+    after=tasks._historical_engine_revisions(json.dumps(versions))
+    assert set(before).isdisjoint(after)
+    assert tasks._historical_engine_revisions.cache_info().maxsize==2
+    assert tasks._historical_engine_revisions.cache_info().currsize<=2

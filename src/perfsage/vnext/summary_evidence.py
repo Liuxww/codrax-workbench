@@ -183,11 +183,12 @@ class SummaryEvidence:
             roots=self.db.execute('SELECT root FROM roots WHERE fact=?',(identity,)).fetchall()
             rows.append(dict(observation_id=identity,side=frame[0],operation_identity=frame[1],
                 roots=[dict(ref=ref,name=self.statistics.roots[ref]['name'],
+                    group_ref=self.statistics.roots[ref]['group_ref'],
                     function=self.statistics.roots[ref]['function']) for ref, in roots]))
         return rows
 
     def operations(self, after=0):
-        """Page saved operation counters, including unselected operations."""
+        """Bounded discovery counters; execution details have a lossless reader."""
         self.check()
         if type(after) is not int or after < 0:
             raise ValueError('invalid operation cursor')
@@ -195,9 +196,37 @@ class SummaryEvidence:
         if rows is None:
             operation=self.header.get('operation')
             rows=[operation] if isinstance(operation,dict) and operation else []
-        return dict(operations=rows[after:after + PAGE_SIZE],identity_kind='application_operation_report_group',
-            next_after=after + PAGE_SIZE if after + PAGE_SIZE < len(rows) else None,
-            total_operations=len(rows))
+        output=[]
+        def page():
+            end=after+len(output)
+            return dict(operations=output,identity_kind='application_operation_report_group',
+                next_after=end if end<len(rows) else None,total_operations=len(rows))
+        for row in rows[after:after+PAGE_SIZE]:
+            item={key:row[key] for key in ('operation_id','app_name','test_scene_name',
+                'atom_scene_operation','target_count','baseline_count','frame_count_delta') if key in row}
+            startup=row.get('startup_state_comparison')
+            if isinstance(startup,dict):
+                item['startup_state_comparison']={key:value for key,value in startup.items() if key!='executions'}
+                item['execution_details_available']=bool(startup.get('executions'))
+            output.append(item)
+            if len(_json(page()).encode('utf-8'))>FACT_BYTES:
+                output.pop()
+                if not output:raise ValueError('operation inventory too large; use read_operation with its operation_id')
+                break
+        return page()
+
+    def operation(self, operation_id, part=0):
+        """Read the original operation, including every saved startup execution."""
+        self.check()
+        if type(part) is not int or part<0:raise ValueError('invalid operation fragment cursor')
+        rows=self.header.get('operations')
+        if rows is None:rows=[self.header.get('operation') or {}]
+        row=next((row for row in rows if row.get('operation_id')==operation_id),None)
+        if row is None:raise ValueError('summary operation unavailable')
+        fragments=list(_fragments(row,FACT_BYTES,self.check))
+        if part>=len(fragments):raise ValueError('operation fragment out of range')
+        return dict(operation=fragments[part],operation_id=operation_id,
+            next_part=part+1 if part+1<len(fragments) else None)
 
     def metadata(self, part=0):
         """Lossless header paging; operation inventory has its own list tool."""

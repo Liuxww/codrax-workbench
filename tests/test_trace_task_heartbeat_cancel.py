@@ -49,23 +49,30 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
                 if cancelled():
                     observed.append('owner')
                     break
-            except RuntimeError as error:
+            except (RuntimeError,sqlite3.OperationalError) as error:
+                if isinstance(error,sqlite3.OperationalError):
+                    assert failure.startswith('heartbeat') and children[0].poll() is not None
+                    assert str(error)=='disk I/O error'
                 observed.append(str(error))
                 break
             time.sleep(.01)
         return outcome
     monkeypatch.setattr(native_unit, 'execute', controlled)
     if failure.startswith('heartbeat'):
-        with pytest.raises(RuntimeError):
+        # Killing a WAL writer on Windows can surface its original SQLite IO
+        # failure before the process observer reports authority loss. Both
+        # paths must fail closed, reap the child and leave no published rows.
+        with pytest.raises((RuntimeError,sqlite3.OperationalError)) as caught:
             tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
+        if isinstance(caught.value,sqlite3.OperationalError):
+            assert children[0].poll() is not None and str(caught.value)=='disk I/O error'
     else:
         result = tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
         assert result['status'] != 'completed'
     assert observed, 'Trace producer did not see task authority loss before its publication guard'
     run = workspace / 'e' / task['run_id']
     assert not list((run / 'native-unit-checkpoints').glob('*.reference.json'))
-    completed = run / 'completed-frames.sqlite'
-    if completed.exists():
+    for completed in (run / 'completed-frames').glob('*.sqlite'):
         with closing(sqlite3.connect(str(completed))) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in ('completed_unit', 'frame_result'):
@@ -73,6 +80,9 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
                     assert db.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0] == 0
     with PublicationGate(run.parent, run.name, filename='native-execution.lock').hold(timeout_seconds=.1):
         pass
+    for lock in (run/'completed-frames').glob('*.lock'):
+        with PublicationGate(run,'completed-frames',filename=lock.name).hold(timeout_seconds=.1):
+            pass
     assert children and all(child.poll() is not None for child in children)
     with closing(sqlite3.connect(str(database))) as db:
         owner, status = db.execute('SELECT owner,status FROM window_task WHERE run_id=?', (task['run_id'],)).fetchone()

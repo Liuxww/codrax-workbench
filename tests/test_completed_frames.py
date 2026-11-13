@@ -51,14 +51,14 @@ def test_completed_unit_replay_skips_acquisition_and_native_analysis(tmp_path,mo
     assert not (tmp_path/'native-unit-checkpoints').exists()
 
 
-def test_cancellation_preserves_only_committed_frames(tmp_path):
-    calls=[]
-    @contextmanager
-    def guard():
-        calls.append(True)
-        yield
+def test_cancellation_preserves_only_committed_frames(tmp_path,monkeypatch):
+    monkeypatch.setattr(completed_frames,'_BATCH_ROWS',1)
+    committed=[];commit=completed_frames._commit_rows
+    def observed(*args):
+        value=commit(*args);committed.append(True);return value
+    monkeypatch.setattr(completed_frames,'_commit_rows',observed)
     with pytest.raises(NativeUnitCancelled):
-        completed_frames.save(tmp_path,request(),outcome(),guard,lambda:len(calls)>1)
+        completed_frames.save(tmp_path,request(),outcome(),nullcontext,lambda:bool(committed))
     loaded,frames=completed_frames.load(tmp_path,request())
     assert loaded is None
     assert [row['observation_id'] for row in frames]==['frame-0']
@@ -74,7 +74,7 @@ def test_rule_identity_change_does_not_reuse_old_conclusions(tmp_path):
 
 def test_corrupt_conclusion_cannot_be_reused(tmp_path):
     completed_frames.save(tmp_path,request(),outcome(),nullcontext,lambda:False)
-    with sqlite3.connect(tmp_path/'completed-frames.sqlite') as db:
+    with sqlite3.connect(completed_frames.database_path(tmp_path,request())) as db:
         db.execute("UPDATE frame_result SET data='{}' WHERE observation='frame-0'")
     with pytest.raises(NativeUnitRejected,match='checksum'):
         completed_frames.load(tmp_path,request())
@@ -96,7 +96,7 @@ def test_report_can_display_unfinished_frame_without_reusing_it(tmp_path):
     ref=completed_frames.committed_reference(tmp_path,request())
     with CompletedReportSource([ref],lambda:False) as source:
         assert source.read(0,['findings'])['findings']==value['analysis']['findings']
-        with sqlite3.connect(tmp_path/'completed-frames.sqlite') as db:
+        with sqlite3.connect(completed_frames.database_path(tmp_path,request())) as db:
             db.execute("UPDATE frame_result SET data='{}' WHERE observation='frame-0'")
     with CompletedReportSource([ref],lambda:False) as source,pytest.raises(NativeUnitRejected,match='checksum'):
         source.read(0,['findings'])

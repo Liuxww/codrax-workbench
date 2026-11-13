@@ -104,7 +104,12 @@ class SourcePrefetch:
     def release(self,job):
         with self.guard:
             weight=self.weights.get(id(job),0)
-            self.resident-=self._retire(job,weight)
+        # The consumer owns retirement after prepare has exited. A shared
+        # working-copy retirement can wait for writers or delete files; keep
+        # those operations outside the prefetch admission lock.
+        retired=self._retire(job,weight)
+        with self.guard:
+            self.resident-=retired
             self.weights.pop(id(job),None)
             # Drop descriptors after the adapter retires physical ownership.
             self.futures.pop(id(job),None)
