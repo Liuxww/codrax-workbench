@@ -155,7 +155,8 @@ def deliver_assets(objects,ref,workspace,run_id,status,artifacts,execution_worke
                             entry.get('implementation')!=index['implementation']):
                         raise ValueError('native receipt differs from frozen order')
                     path=_filesystem_path(entry['path'])
-                    path.relative_to(analysis_path.parent/'native-unit-checkpoints')
+                    from perfsage.runtime_storage import artifact_directory
+                    path.relative_to(artifact_directory(analysis_path.parent,'native-unit-checkpoints'))
                     validate_local_path(path)
                     if entry['unit_identity'] in seen:raise ValueError('duplicate native unit receipt')
                     seen.add(entry['unit_identity'])

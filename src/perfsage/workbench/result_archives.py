@@ -127,7 +127,14 @@ class ResultArchives:
             with self.store.db(write=True) as db:db.execute("UPDATE result_archives SET state='archived',error_code=NULL,updated=? WHERE job_id=?",(time.time(),job['id']))
             return
         files=[(_controlled(self.store,job['project_id'],row['path']),row) for row in rows]
-        records=[dict(id=row['id'],name=row['name'],sha256=row['sha256'],size=path.stat().st_size,relative_path=path.relative_to(self.store.root).as_posix()) for path,row in files]
+        records=[]
+        for path,row in files:
+            record=dict(id=row['id'],name=row['name'],sha256=row['sha256'],size=path.stat().st_size)
+            if self.store.root in path.parents:record['relative_path']=path.relative_to(self.store.root).as_posix()
+            else:
+                root=Path(self.store.runtime_storage()['results'])
+                record.update(storage='results',relative_path=path.relative_to(root).as_posix())
+            records.append(record)
         manifest=dict(schema='codrax-result-archive/1',job_id=job['id'],project_id=job['project_id'],files=records)
         if previous and previous['object_key'] and previous['manifest']==encode(manifest) and self._remote(previous['object_key']).is_file():
             self._verify(self._remote(previous['object_key']),manifest)
@@ -261,16 +268,24 @@ class ResultArchives:
         for item in manifest['files']:
             relative=Path(item['relative_path'])
             if relative.is_absolute() or '..' in relative.parts or relative.name!=item['name']:raise WorkbenchError('archive_invalid',409)
-            target=self.store.root/relative
+            role=item.get('storage')
+            if role not in (None,'results'):raise WorkbenchError('archive_invalid',409)
+            storage=self.store.runtime_storage()
+            if role and not storage.get(role):raise WorkbenchError('archive_invalid',409)
+            base=Path(storage[role]) if role else self.store.root
+            target=base/relative
             # Keep original engine locations so history IDs remain usable after
             # loading; never overwrite a changed file or follow path aliases.
             from .worker import execution_workspace
             from .inputs import resolve_relative
-            allowed=(self.store.project_dir(job['project_id']),execution_workspace(self.store,job))
+            from ..runtime_storage import namespace
+            workspace=execution_workspace(self.store,job)
+            allowed=(self.store.project_dir(job['project_id']),workspace)
+            if role:allowed+=(base/namespace(workspace),)
             if not any(root in target.parents for root in allowed):raise WorkbenchError('archive_invalid',409)
             ancestor=target.parent
             while not ancestor.exists():ancestor=ancestor.parent
-            resolve_relative(self.store.root,str(ancestor.relative_to(self.store.root)))
+            resolve_relative(base,str(ancestor.relative_to(base)))
             target.parent.mkdir(parents=True,exist_ok=True)
             _controlled(self.store,job['project_id'],target.parent)
             if target.exists() and _digest(_controlled(self.store,job['project_id'],target))!=item['sha256']:raise WorkbenchError('artifact_changed',409)

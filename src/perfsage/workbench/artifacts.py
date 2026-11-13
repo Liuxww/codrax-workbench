@@ -34,7 +34,13 @@ def _scopes(value,entry):
 def _controlled(store,project,path):
     from .inputs import resolve_relative
     from .worker import execution_workspace
-    for root in (store.project_dir(project),execution_workspace(store,{'project_id':project})):
+    workspace=execution_workspace(store,{'project_id':project})
+    roots=[store.project_dir(project),workspace]
+    storage=store.runtime_storage()
+    if storage.get('results'):
+        from ..runtime_storage import namespace
+        roots.append(Path(storage['results'])/namespace(workspace))
+    for root in roots:
         try:relative=Path(path).absolute().relative_to(root.absolute())
         except ValueError:continue
         return resolve_relative(root,str(relative))

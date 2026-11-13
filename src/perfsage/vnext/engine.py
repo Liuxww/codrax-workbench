@@ -57,8 +57,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     or _has_single_case_receipt(run,analysis_fingerprint))):
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
             append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
-            with publication_guard():
-                if not report_path(run).is_file():render_run(run)
+            if not report_path(run).is_file():
+                render_run(run,publication_guard=publication_guard,cancelled=cancelled or (lambda:False))
             return existing
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
     started=perf_counter()

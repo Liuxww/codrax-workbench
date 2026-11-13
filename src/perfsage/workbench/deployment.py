@@ -24,7 +24,7 @@ def load_deployment(path,port):
     if len(data)>65536:raise WorkbenchError('deployment_too_large')
     try:value=json.loads(data)
     except ValueError:raise WorkbenchError('invalid_deployment') from None
-    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source','shared_directories','result_archive_root','evolution_gap_collection','trace_open_url_prefix','librechat','agent_chat'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source','shared_directories','result_archive_root','evolution_gap_collection','trace_open_url_prefix','librechat','agent_chat','storage'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
     if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
     hosts=value['allowed_hosts'];origins=value['allowed_origins']
     intranet=value.get('allow_intranet_http',False)
@@ -61,6 +61,10 @@ def load_deployment(path,port):
            if not (key=='task_timeout_seconds' and number is None)):
         raise WorkbenchError('invalid_deployment_limits')
     settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
+    if 'storage' in value:
+        from ..runtime_storage import validate_storage
+        try:settings['storage']=validate_storage(value['storage'])
+        except ValueError as error:raise WorkbenchError('invalid_deployment_storage',message=str(error)) from error
     if 'trace_open_url_prefix' in value:
         from .trace_links import validate_prefix
         settings['trace_open_url_prefix']=validate_prefix(value['trace_open_url_prefix'])

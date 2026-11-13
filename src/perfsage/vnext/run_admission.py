@@ -30,7 +30,7 @@ def _configuration(path=None):
     """Compatibility export; configuration logic lives outside orchestration."""
     return load_configuration(path, module_path=__file__)
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None,registered_digests=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None,registered_digests=None,runtime_storage=None):
     if runtime_workers is not None and (type(runtime_workers) is not int or not 1<=runtime_workers<=64):
         raise ValueError('runtime_workers must be an integer in 1..64')
     with PhaseProgress('import_prepare',run_id=run_id or 'pending',message='初始化导入任务',
@@ -38,9 +38,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         return _create_run(inputs,workspace,baseline=baseline,metrics=metrics,refresh_hz=refresh_hz,
             run_id=run_id,backend=backend,workers=workers,config_path=config_path,source_index=source_index,
             history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,
-            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources,runtime_workers=runtime_workers,source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests)
+            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources,runtime_workers=runtime_workers,source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests,runtime_storage=runtime_storage)
 
-def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None,registered_digests=None):
+def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None,registered_digests=None,runtime_storage=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -237,6 +237,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
                    provider_events=[],provider_jank_count=0,
                    local_scopes=local['scopes'],local_tool_status=local['status'],
                    config=config,capability_status='unverified_input')
+    if runtime_storage:manifest['_runtime_storage']=runtime_storage
     path=run/'import.json';write_json(path,manifest)
     append_event(run,run_id=run_id,stage='import',status='succeeded',sources=len(sources))
     Catalog(workspace/'catalog.sqlite').create(run_id,config,str(path))

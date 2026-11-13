@@ -71,12 +71,13 @@ def write_indexed(path,value):
         if temporary.exists():temporary.unlink()
 
 
-def update_fields(path,updates):
+def update_fields(path,updates, *, destination=None):
     """Atomic metadata rewrite by byte copying, without decoding evidence."""
     from .result_store import ResultReader,SCHEMA,STORAGE,RESERVED,ENCODER
     if RESERVED.intersection(updates) or 'findings' in updates:
         raise ValueError('metadata update cannot replace the evidence population')
     reader=ResultReader(path)
+    path=Path(path) if destination is None else Path(destination)
     if reader.index_start is None or 'fields' not in reader._record_index():
         from .artifact_io import write_json
         value=reader.read();value.update(updates);return write_json(path,value)

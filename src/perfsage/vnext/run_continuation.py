@@ -139,7 +139,8 @@ def continue_run(run,*,additional_nodes=256,observation_ids=None):
         if 'prior_node_counts' not in journal:
             journal['prior_node_counts']=_continuation_node_counts(base_refs,requested)
         atomic_json(journal_path,journal,ensure_ascii=False)
-        root=run/'native-unit-checkpoints';references=[];started=perf_counter()
+        from ..runtime_storage import artifact_directory
+        root=artifact_directory(run,'native-unit-checkpoints');references=[];started=perf_counter()
         # One immutable metric-location index shared by every continued unit.
         from .metric_locations import MetricLocationIndex
         metric_records=manifest.get('metrics',[])

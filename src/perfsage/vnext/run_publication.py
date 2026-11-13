@@ -10,24 +10,72 @@ from .run_store import write_json, append_event
 from .report_publication import render_mode_report
 from .execution_control import check_cancelled
 from perfsage.report_recovery import atomic_json
+from contextlib import contextmanager,nullcontext
+from tempfile import TemporaryDirectory
+import os
 
 
-def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None) -> Dict[str, Any]:
+@contextmanager
+def prepared_publication(run):
+    """Write each payload once beside its destination, then rename under fence."""
+    run=Path(run);run.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(prefix='.publication-',dir=run) as name:
+        staging=Path(name)
+        plan=[]
+        def prepare():
+            for source in sorted(staging.rglob('*')):
+                if source.is_symlink():raise ValueError('unexpected publication symlink')
+                target=run/source.relative_to(staging)
+                target.parent.resolve().relative_to(run.resolve())
+                target.parent.mkdir(parents=True,exist_ok=True)
+                if source.is_dir():target.mkdir(parents=True,exist_ok=True)
+                else:plan.append((source,target))
+        def publish():
+            for source,target in plan:os.replace(source,target)
+        publish.prepare=prepare
+        yield staging,publish
+
+
+def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None,cancelled=lambda:False) -> Dict[str, Any]:
     """Persist terminal artifacts and report; reconciliation is an explicit export."""
     catalog = context.catalog
     groups = validated.groups
     manifest = context.manifest
     result = validated.result
     run = context.run
-    with context.publication_guard():
-        if not result.get('frame_card_schema'):catalog.save_groups(manifest['run_id'],groups)
-        if finding_reader is None:write_json(run/'analysis.json',result)
+    from .io_writers import disk_writer
+    from .report_publication import render_trace_report
+    # Mark the existing render node before the one result write, rather than
+    # copying the entire result again to change only this metadata.
+    if isinstance(result.get('task_graph'),dict):
+        graph=dict(result['task_graph']);graph['nodes']=[dict(node,status='succeeded')
+            if node.get('kind')=='render' else node for node in graph.get('nodes',[])]
+        result=dict(result,task_graph=graph)
+    from .run_control import cancellation_requested
+    stopped=lambda:cancelled() or cancellation_requested(run)
+    with disk_writer(run,run,stopped),prepared_publication(run) as (staging,publish):
+        check_cancelled(stopped)
+        if finding_reader is None:write_json(staging/'analysis.json',result)
         else:
             from .result_store import write_result
-            write_result(run/'analysis.json',dict(result,findings=finding_reader()))
-        catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
+            def checked_findings():
+                for row in finding_reader():
+                    check_cancelled(stopped);yield row
+            write_result(staging/'analysis.json',dict(result,findings=checked_findings()))
+        check_cancelled(stopped)
+        started=perf_counter()
+        with PhaseProgress('report_generation',heartbeat_seconds=None,run_id=run.name):
+            report=render_trace_report(run,result,output=staging)
+        publish.prepare()
+        with context.publication_guard():
+            check_cancelled(stopped)
+            if not result.get('frame_card_schema'):catalog.save_groups(manifest['run_id'],groups)
+            publish()
+            catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
+            catalog.stage(manifest['run_id'],'render','succeeded',str(run/report.name),elapsed_ms=round((perf_counter()-started)*1000,3))
+            catalog.stage(manifest['run_id'],'complete',result['status'],str(run/report.name))
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
-        render_run(run)
+        append_event(run,run_id=manifest['run_id'],stage='render',status='succeeded',artifact=str(run/report.name))
     if finding_reader is not None:
         # Control-plane completion returns published references, not another
         # full population decoded from checkpoints that are about to be cleaned.
@@ -35,13 +83,13 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
         result=dict(result,findings=ResultFindings(run/'analysis.json'))
     return result
 
-def render_run(run_dir):
+def render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False):
     # The report phase uses synchronous transitions only, never a log heartbeat.
     with PhaseProgress('report_generation',heartbeat_seconds=None,stage_index=3,stage_total=3,run_id=Path(run_dir).name):
-        return _render_run(run_dir)
+        return _render_run(run_dir,publication_guard=publication_guard,cancelled=cancelled)
 
 
-def _render_run(run_dir):
+def _render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False):
     run=Path(run_dir).resolve();started=perf_counter()
     from .result_store import ResultReader
     reader=ResultReader(run/'analysis.json')
@@ -51,11 +99,21 @@ def _render_run(run_dir):
         if node.get('kind')=='render' and node.get('status')!='succeeded':
             node['status']='succeeded';changed=True
     from .result_writer import update_fields
-    if changed:update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})})
     from .report_publication import render_trace_report
-    path=render_trace_report(run,result)
-    Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
-    Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))
+    from .io_writers import disk_writer
+    from .run_control import cancellation_requested
+    stopped=lambda:cancelled() or cancellation_requested(run)
+    with disk_writer(run,run,stopped),prepared_publication(run) as (staging,publish):
+        analysis=run/'analysis.json'
+        if changed:
+            analysis=staging/'analysis.json'
+            update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})},destination=analysis)
+        report=render_trace_report(run,result,output=staging,analysis_path=analysis)
+        publish.prepare();path=run/report.name
+        with publication_guard():
+            check_cancelled(stopped);publish()
+            Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
+            Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
     return path
 
@@ -68,7 +126,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
             if summarize_version:
                 from .operation_agent_summary import add_summaries
                 result=add_summaries(context,result,cancelled=cancelled)
-            return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows))
+            return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
         finally:rows.close()
     reviews=result.get('history_reviews')
     if reviews is not None and not isinstance(reviews,dict):
@@ -92,22 +150,27 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
             committed.append(dict(request_id=row['request_id'],revision_id=row['revision_id'],**receipt))
         if reviews is not None:
             result=dict(result,history_reviews=dict(reviews,persistence_receipts=committed))
-        from .native_preview_projection import PreviewRows
-        rows=result.get('findings')
-        if isinstance(rows,PreviewRows):
-            try:
-                return persist_analysis(context,ValidatedAnalysis(result=result,groups=result['groups']),
-                    finding_reader=lambda:iter(rows))
-            finally:rows.close()
-        return persist_analysis(context,ValidatedAnalysis(result=result,groups=result['groups']))
+    from .native_preview_projection import PreviewRows
+    rows=result.get('findings')
+    if isinstance(rows,PreviewRows):
+        try:
+            return persist_analysis(context,ValidatedAnalysis(result=result,groups=result['groups']),
+                finding_reader=lambda:iter(rows),cancelled=cancelled)
+        finally:rows.close()
+    return persist_analysis(context,ValidatedAnalysis(result=result,groups=result['groups']),cancelled=cancelled)
 
 
 def publish_mode_result(run, result, kind, guard, cancelled, *, result_names):
     """Preserve each established artifact order under the owning publication gate."""
-    with guard():
-        check_cancelled(cancelled)
+    from .io_writers import disk_writer
+    with disk_writer(run,run,cancelled),prepared_publication(run) as (staging,publish):
         for name in result_names:
-            atomic_json(run/name,result,ensure_ascii=False,allow_nan=False)
+            check_cancelled(cancelled)
+            atomic_json(staging/name,result,ensure_ascii=False,allow_nan=False)
         with PhaseProgress('report_generation',heartbeat_seconds=None,stage_index=3,stage_total=3,run_id=run.name):
-            render_mode_report(run,result,kind)
+            render_mode_report(staging,result,kind)
+        publish.prepare()
+        with guard():
+            check_cancelled(cancelled)
+            publish()
     return result

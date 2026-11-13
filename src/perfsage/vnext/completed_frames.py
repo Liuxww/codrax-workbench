@@ -8,6 +8,7 @@ from contextlib import closing
 from time import perf_counter, thread_time
 
 from perfsage.native_unit import NativeUnitRejected
+from perfsage.stage_cache_vnext import _native_path
 from .native_checkpoints import _request_identity, _execution_status
 from .execution_control import check_cancelled
 from .task_publication import PublicationGate
@@ -48,7 +49,8 @@ def _digest(value):
 
 def database_path(run,request):
     """Stable unit ownership without treating an external identity as a path."""
-    return Path(run)/'completed-frames'/(_digest(request['unit_identity'])+'.sqlite')
+    from ..runtime_storage import artifact_directory
+    return artifact_directory(run,'completed-frames')/(_digest(request['unit_identity'])+'.sqlite')
 
 
 def _read_path(run,request):
@@ -106,7 +108,7 @@ def save(run,request,outcome,guard,cancelled):
     path=database_path(run,request)
     # Only this unit owns its writer lock. The task publication gate is taken
     # last, for the fenced completion header; it never acquires a unit lock.
-    unit_gate=PublicationGate(run,'completed-frames',filename=path.stem+'.lock')
+    unit_gate=PublicationGate(path.parent.parent,path.parent.name,filename=path.stem+'.lock')
     started=perf_counter()
     with unit_gate.hold():
         acquired=perf_counter()
@@ -123,7 +125,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     if analysis.get('frame_result_schema')!='completed-frame-results/1':
         raise NativeUnitRejected('native unit omitted completed frame results')
     check_cancelled(cancelled)
-    with closing(sqlite3.connect(path,timeout=30)) as db:
+    with closing(sqlite3.connect(_native_path(path),timeout=30)) as db:
         # Initialization and row commits share this unit's writer gate.
         with guard():
             check_cancelled(cancelled)

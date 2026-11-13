@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from perfsage import native_unit
-from perfsage.report_recovery import atomic_json
+from perfsage.report_recovery import atomic_json,fenced_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
 from .execution_control import check_cancelled as _check
@@ -42,7 +42,7 @@ def _window_source_aliases(input_rows, prepared):
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
              publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
-             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False,registered_digests=None):
+             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False,registered_digests=None,runtime_storage=None):
     """Acquire and freeze inputs before running the selected analysis policy."""
     from .window_inputs import validate_window_rows, acquire_traces
     from .importer import scan
@@ -105,6 +105,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
                              **({'optimization_evidence':evidence} if evidence else {}),
                              sources=_sources_identity(sources)))
         manifest=dict(run_id=run.name, sources=sources, config=config, metrics=[], local_scopes=[], window_rows=prepared)
+        if runtime_storage:manifest['_runtime_storage']=runtime_storage
         def freeze_inputs():
             _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publication_guard,prior)
         if kind=='startup' and (legacy_startup_agent or config.get('analysis_intensity')=='high'):
@@ -135,7 +136,8 @@ def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancel
     by_source={}
     for row in prepared:by_source.setdefault(row['source_id'],[]).append(row)
     history_input=_freeze_mode_history(run,manifest,fingerprint,publication_guard)
-    root=run/'native-unit-checkpoints';jobs=[]
+    from ..runtime_storage import artifact_directory
+    root=artifact_directory(run,'native-unit-checkpoints');jobs=[]
     if kind=='startup' and 'window_rows' not in manifest:
         from .case_batches import source_batches
         batches=source_batches(sources,manifest.get('local_scopes') or [],config.get('trace_conversion'))
@@ -190,11 +192,9 @@ def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancel
     except DeliveryCutoffReached as stop:
         _check(cancelled)
         references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
-    with publication_guard():
-        _check(cancelled)
-        atomic_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
-            analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
-            **history_order_identity(history_input)),ensure_ascii=False)
+    fenced_json(run/'native-unit-order.json',dict(schema='native-analysis-unit-order/1',
+        analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
+        **history_order_identity(history_input)),publication_guard,lambda:_check(cancelled),ensure_ascii=False)
     result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
         **({'history_summary':history_input['history_summary_input']} if history_input else {}))
     if followup_manifest is not None:
@@ -210,7 +210,7 @@ def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancel
 
 def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,workers=4,
                        cancelled=lambda:False,publication_guard=nullcontext,resume=True,
-                       completed_records=None,on_record=None,legacy_startup_agent=False,registered_digests=None):
+                       completed_records=None,on_record=None,legacy_startup_agent=False,registered_digests=None,runtime_storage=None):
     """Run startup analysis on Trace files with frozen source identities."""
     from .configuration import load_configuration
     from .startup_agent import analyze_inputs
@@ -218,7 +218,7 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
         configuration=configuration if configuration is not None else load_configuration(),workers=workers,
         cancelled=cancelled,publication_guard=publication_guard,resume=resume,
         completed_records=completed_records,on_record=on_record,legacy=legacy_startup_agent,
-        registered_digests=registered_digests)
+        registered_digests=registered_digests,runtime_storage=runtime_storage)
     return result
 
 
@@ -256,6 +256,6 @@ def _freeze_mode_inputs(run,kind,input_rows,manifest,fingerprint,identities,publ
                 prior=dict(prior,manifest=dict(previous,window_rows=rebound))
             if prior!=frozen:
                 raise native_unit.NativeUnitRejected('window/startup workspace belongs to different frozen inputs')
-            with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
+            fenced_json(frozen_path,frozen,publication_guard,ensure_ascii=False)
     else:
-        with publication_guard():atomic_json(frozen_path,frozen,ensure_ascii=False)
+        fenced_json(frozen_path,frozen,publication_guard,ensure_ascii=False)

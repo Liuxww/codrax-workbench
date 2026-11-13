@@ -1,5 +1,77 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-13：IO与计算协同第一批（1—3）
+
+本批仅实现发布锁缩短、多盘路径和有界writer；不含代理去双写、工具准入解耦、
+C++ source持续补位、数据库格式/摘要删除或压缩。分析事实、预算和校验规则保留。
+
+- checkpoint使用同一临时文件：编码/长度与SHA计算、flush/fsync、reference准备均在任务发布锁外，
+  锁内重新核对取消/所有权后rename；短写、摘要、来源/attempt和continuation校验不变。
+- 最终JSON和报告在结果所在文件系统内准备，文件与目录清单在锁外准备，锁内发布并登记状态；
+  不复制大文件。render节点在第一次结果写入前置为完成，省去原元数据更新的整文件重写。
+  多文件发布与既有实现一样依赖任务状态门禁，不宣称多文件系统事务；取消不得登记完成。
+- deployment.storage接受traces/checkpoints/results绝对根，以及writers_per_disk、queue_units、queue_bytes。
+  CLI --workspace仍放控制盘，service.sqlite、进度、服务日志和window_task租约catalog留原位。
+  results承载实际执行目录、completed-frames、最终结果/报告；checkpoints承载native-unit-checkpoints和
+  native-planning-results；traces承载版本Trace临时目录。分析stage catalog和events随执行目录存放。
+- 路径按workspace/run命名空间隔离，任务payload和既有import/mode元数据冻结布局。没有目录symlink、
+  没有自动旧数据搬迁、没有跨盘rename失败后复制的回退；新任务使用新Trace根，显式删除覆盖旧、新目录。
+  读取、输出计量、删除、保留策略及结果归档/恢复同步支持外置目录，原有边界与摘要检查保留。
+  其他共享Trace工作副本、转换缓存仍随执行目录；本批traces根只接入版本Trace下载。
+  _runtime_storage只存运行布局，在native request/reduce边界排除，不改变业务分析指纹。
+- 标准线程池接收已计算结果，Future移交资源所有权；计算额度全部返还，writer另取按文件系统设备共享的
+  文件锁额度（工作台跨任务/进程共用控制目录，默认每设备2路）。额度等待发生在数据库和发布锁外。
+  队列默认4个unit/256MiB Python对象估算；一个超大对象可独占，opaque native owner占整个字节额度。
+  正在计算或等待移交的结果另受计算线程数和原USS准入约束；不是整个进程的严格内存上限。
+- 队列满时只在内存中反压，不新增spool。失败/取消停止准入，排空所有已转交任务并close原生owner；
+  不取消拥有资源的writer Future，原生结果成功持久化后才回收输入。无法强制中断内核中的fsync。
+  有序on_unit/on_checkpoint回调在原case线程上等待写入后执行，不占writer线程或磁盘令牌；
+  取消时先排空已移交的writer再退回case，避免跨池等待或提前retire。回调耗时仍计入unit时长。
+  原始输入仍受既有预取前沿约束；完成顺序改变可能提高瞬时驻留，不新增Trace/结果副本。
+- 跨语言分析接口/内核无改动；本批属于Python运行编排与发布职责，复用实际原生ABI验证线程移交。
+
+配置示例（根目录需由运维预先挂载并确认设备/容量；路径名不同不保证物理盘独立）：
+
+```json
+"storage": {
+  "traces": "/data/codrax/traces",
+  "checkpoints": "/data_ext/codrax/checkpoints",
+  "results": "/data_ext2/codrax/results",
+  "writers_per_disk": 2,
+  "queue_units": 4,
+  "queue_bytes": 268435456
+}
+```
+
+部署须先停止旧worker，配对更新本批Python代码，再配置已有挂载根；不在本批自动重启服务。
+布局配置持久化后拒绝静默改变（含额度），变更须停机显式迁移；旧运行的源码身份不默认为兼容。
+单目录full backup遇到外置根会明确拒绝，须对控制目录和各数据根做配套备份，避免生成遗漏产物的“完整备份”。
+回退需停止writer并恢复原代码及匹配的配置/路径映射；已外置任务不能仅删配置后按旧路径运行。
+
+发布分支验收记录（本机Windows，未部署）：
+
+- 从远端cleanup基线852e12e1隔离移植本批增量；不夹带原工作树未提交的动态slot、下载并发、
+  C++或总结改动。47个文件包含实现、定向测试、精确源码身份及架构文档/图。
+- 定向验收145项通过；模式与存储回归57项通过；工作台派发/部署/归档/删除/保留策略
+  163项通过、1项Windows权限相关跳过。含实际原生Trace路径、跨进程writer额度、慢同步/报告期间
+  心跳续租与取消、队列反压/排空、owner移交/关闭、checkpoint严格校验、恢复及清理。
+- 两项N01旧derived receipt聚合/取消用例、一项mode无证据旧指纹期望在未修改的同一远端基线
+  和同一原生库上均复现。未修改冻结期望、未接受legacy receipt或放宽证据校验。
+- 隔离构建85个原生编译单元并验证配套ABI；本批无C++源码变更，不使用前一批未提交C++实现。
+  DLL SHA256：cc09a0a6118824f675a5cefc22a7bdb3b034717f8aa0c1451c9b3486fda4dcba。
+- 长外置路径暴露Windows SQLite WAL打开失败；写连接复用现有_native_path处理，新增255字符
+  数据库路径的保存/加载/恢复收据回归，不改变WAL、NORMAL、摘要或事务语义。
+- 前期等价IO路径受控fsync延迟对照：总时长0.354/0.361s，发布锁持有0.338/0.00359s；
+  checkpoint均1048943字节、业务SHA一致、遗留tmp均0。这是持锁边界证明，不是Linux吞吐或整任务提速证明。
+- 每次持久化仍只写一份载荷；队列不新增spool，正常报告省去render元数据的整文件重写。
+  Linux高负载/flock/真实多盘吞吐仍须现场验收；本机多根目录均在G盘，只证明路由及共享额度。
+  writer以文件系统设备st_dev限流，同一物理盘上的不同分区仍须现场确认；阻塞中的fsync不能被强制中断。
+
+发布证据：G:/codrax_test/validation/io-stage1-publish-20261113/，包含构建清单、各组XML/log、
+远端基线复现和暂存范围审计。初轮验证脚本的Windows spawn重入记录及修复前长路径失败日志保留，
+最终验收使用修正后的入口和源码。原工作树及其他并行未提交改动保留。
+
+
 ## 2026-11-13：进程身份与独立线程匹配序列
 
 改前原生库通过官方 SQLite 导出用例复现：同名线程有多个时，即使其中一个实际进程名

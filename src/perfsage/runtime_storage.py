@@ -1,0 +1,68 @@
+"""Operator-owned IO placement; analytical identities and evidence are untouched."""
+import hashlib
+import json
+from pathlib import Path
+from functools import lru_cache
+
+ROOTS=('traces','checkpoints','results')
+
+
+def analysis_manifest(manifest):
+    """Operational placement is not a native observation/cache identity."""
+    return {key:value for key,value in manifest.items() if key!='_runtime_storage'}
+
+
+def validate_storage(value, *, internal=False):
+    if not isinstance(value,dict):raise ValueError('storage must be an object')
+    allowed=set(ROOTS)|{'writers_per_disk','queue_units','queue_bytes'}
+    if internal:allowed.add('control')
+    if set(value)-allowed:raise ValueError('unknown storage option')
+    result=dict(value)
+    for key in ROOTS+(('control',) if internal else ()):
+        if key in result:
+            path=result[key]
+            if not isinstance(path,str) or not Path(path).is_absolute():
+                raise ValueError('storage '+key+' must be an absolute path')
+            result[key]=str(Path(path).resolve())
+    for key in ('writers_per_disk','queue_units','queue_bytes'):
+        if key in result and (type(result[key]) is not int or result[key]<1):
+            raise ValueError('storage '+key+' must be a positive integer')
+    return result
+
+
+def namespace(path):
+    return hashlib.sha256(str(Path(path).resolve()).encode('utf8')).hexdigest()[:24]
+
+
+def execution_directory(workspace,run_id,kind,storage=None):
+    if Path(run_id).name!=run_id or run_id in ('.','..'):raise ValueError('invalid run identity')
+    workspace=Path(workspace).resolve();storage=storage or {}
+    if storage.get('results'):
+        return Path(storage['results'])/namespace(workspace)/run_id
+    return workspace/'e'/run_id if kind=='trace' else workspace/run_id
+
+
+def run_storage(run):
+    run=Path(run)
+    for name in ('import.json','native-mode-import.json','native-startup-import/import.json','startup-agent-import/import.json'):
+        path=run/name
+        if path.is_file():
+            stamp=path.stat()
+            return dict(_read_storage(str(path),stamp.st_mtime_ns,stamp.st_size))
+    return {}
+
+
+@lru_cache(maxsize=64)
+def _read_storage(path,mtime_ns,size):
+    # Only immutable validated layout scalars are cached, never Trace/results.
+    value=json.loads(Path(path).read_text(encoding='utf8'))
+    return tuple(validate_storage(value.get('_runtime_storage',value.get('manifest',{}).get('_runtime_storage',{})),internal=True).items())
+
+
+def artifact_directory(run,name):
+    run=Path(run);storage=run_storage(run)
+    role='checkpoints' if name in ('native-unit-checkpoints','native-planning-results') else None
+    if name not in ('native-unit-checkpoints','native-planning-results','completed-frames'):
+        raise ValueError('unsupported storage artifact')
+    root=storage.get(role) if role else None
+    return Path(root)/namespace(run)/name if root else run/name

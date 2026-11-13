@@ -58,8 +58,12 @@ def _protected_targets(paths):
 
 def _plan(store,db,data):
     project=safe_target(store.project_dir(data['project_id']),store.root)
+    from .version_trace_files import trace_project_directory
+    trace_root=trace_project_directory(store,data['project_id'])
     request=json.loads(data['request']);manifest=json.loads(data['manifest'] or '{}');targets=[]
-    def add(path):targets.append(safe_target(path,project))
+    def add(path):
+        path=Path(path).absolute()
+        targets.append(safe_target(path,project if project in path.parents else trace_root))
     for row in db.execute('SELECT storage_path,root_id FROM assets WHERE dataset_id=?',(data['id'],)):
         if row['root_id']:continue
         path=Path(row['storage_path']).absolute()
@@ -74,9 +78,9 @@ def _plan(store,db,data):
     if request.get('version_groups') or request.get('download_links'):
         from .version_lifecycle import temporary_prefix
         for path in (project/'uploads').glob(temporary_prefix(data['id'])+'*.part'):add(path)
-        from .version_trace_files import cache_directory
-        directory=cache_directory(store,data['project_id'],data['id'])
-        if directory.exists():add(directory)
+        from .version_trace_files import cache_directories
+        for directory in cache_directories(store,data['project_id'],data['id']):
+            if directory.exists():add(directory)
     protected=[Path(row[0]).absolute() for row in db.execute(
         'SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(data['id'],))]
     protected.extend(Path(row[0]).absolute() for row in db.execute('SELECT path FROM artifacts') if row[0])
@@ -100,8 +104,13 @@ def delete_dataset(store,dataset_id,actor):
             plan=(request.get('deletion') or {}).get('plan')
             if not plan or plan.get('workspace')!=str(store.root):plan=_plan(store,db,data)
             root=safe_target(store.project_dir(data['project_id']),store.root)
+            from .version_trace_files import trace_project_directory
+            trace_root=trace_project_directory(store,data['project_id'])
+            def owned(target):
+                target=Path(target).absolute()
+                return safe_target(target,root if root in target.parents else trace_root)
             if Path(plan['root'])!=root:raise WorkbenchError('unsafe_deletion_path',409)
-            for target in plan['targets']:safe_target(target,root)
+            for target in plan['targets']:owned(target)
             assets=[dict(row) for row in db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset_id,))]
         with store.db(write=True) as db:
             current=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
@@ -124,7 +133,7 @@ def delete_dataset(store,dataset_id,actor):
             # The committed tombstone fences submissions and upload reuse.
             # Slow directory deletion must not own the service catalog writer.
             for target in plan['targets']:
-                path=safe_target(target,root)
+                path=owned(target)
                 if path.is_dir():shutil.rmtree(path)
                 else:path.unlink(missing_ok=True)
                 from .input_capacity import forget_removed

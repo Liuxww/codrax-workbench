@@ -111,11 +111,14 @@ def _save_outcome(root, request, outcome, guard, cancelled, *, prepared=None):
                     or len(set(eligible))!=len(eligible)):
                 raise native_unit.NativeUnitRejected('native unit omitted the continuation eligibility inventory')
             reference['continuation_observation_ids']=eligible
-        with guard():
-            _check(cancelled)
-            root.mkdir(parents=True, exist_ok=True)
-            commit()
-            atomic_json(destination.with_suffix('.reference.json'), reference, ensure_ascii=False)
+        # Both fsync operations are prepared before the task's fencing lock.
+        commit.prepare()
+        with _spooled(reference,cancelled,destination.with_suffix('.reference.json')) as (reference_commit,_,__):
+            reference_commit.prepare()
+            with guard():
+                _check(cancelled)
+                commit.publish()
+                reference_commit.publish()
         return reference
 
 
@@ -199,18 +202,17 @@ def completed_kernel_matches(run):
 
 
 def stage_derived_receipts(run,receipts,fingerprint,guard,cancelled):
-    root=run/'native-unit-checkpoints';references=[]
-    with guard():
-        root.mkdir(parents=True,exist_ok=True)
-        for index,part in enumerate(receipts):
-            _check(cancelled)
-            if part.get('schema')=='native-analysis-unit-reference/1':references.append(part);continue
-            # Lossless legacy receipt codec adaptation is storage IO only. The
-            # native reducer owns matching, validation and all statistical work.
-            path=root/('derived-%d.json'%index)
-            with _spooled(part,cancelled,path) as (commit,digest,size):
-                _check(cancelled);commit()
-                references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
-                    sha256=digest,bytes=size,
-                    codec='case-checkpoint-receipt/1',analysis_fingerprint=fingerprint))
+    from perfsage.runtime_storage import artifact_directory
+    root=artifact_directory(run,'native-unit-checkpoints');references=[]
+    root.mkdir(parents=True,exist_ok=True)
+    for index,part in enumerate(receipts):
+        _check(cancelled)
+        if part.get('schema')=='native-analysis-unit-reference/1':references.append(part);continue
+        path=root/('derived-%d.json'%index)
+        with _spooled(part,cancelled,path) as (commit,digest,size):
+            commit.prepare()
+            with guard():
+                _check(cancelled);commit.publish()
+            references.append(dict(schema='native-derived-receipt-reference/1',path=str(path),
+                sha256=digest,bytes=size,codec='case-checkpoint-receipt/1',analysis_fingerprint=fingerprint))
     return references

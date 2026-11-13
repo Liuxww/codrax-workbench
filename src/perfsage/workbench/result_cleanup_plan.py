@@ -70,7 +70,9 @@ def completed_run_plans(store,job_id=None,*,protected_snapshot=None):
         if (job['project_id'],job['engine_run_id']) in blocked:continue
         if job['project_id'] not in roots:roots[job['project_id']]=execution_workspace(store,job)
         root=roots[job['project_id']];run=Path(artifact['path']).parent.absolute()
-        if run not in (root/job['engine_run_id'],root/'e'/job['engine_run_id']):continue
+        from .worker import execution_run
+        expected=execution_run(store,job)
+        if run not in (root/job['engine_run_id'],root/'e'/job['engine_run_id'],expected):continue
         try:
             # No side effects are planned until the original full proof below.
             # Clean runs need no recursive traversal of retained checkpoints.
@@ -78,7 +80,7 @@ def completed_run_plans(store,job_id=None,*,protected_snapshot=None):
             if not present:
                 if run.parent not in shared:shared[run.parent]=_shared_targets(run.parent,protected)
                 if not shared[run.parent]:continue
-            safe_target(run,store.root)
+            safe_target(run,store.root if store.root in run.parents else expected.parent)
             if not _confirmed_completed(run) or not report_path(run).is_file() or not any((run/name).is_file() for name in ('analysis.json','result.json')):continue
             targets=[path for path in present if not protected.blocks(path)]
         except (OSError,ValueError,sqlite3.Error,WorkbenchError):
@@ -92,6 +94,7 @@ def completed_run_plans(store,job_id=None,*,protected_snapshot=None):
 def shared_cache_plan(store,plan):
     """Legacy shared bytes are eligible only after all consumers are complete."""
     parent=plan['run'].parent
+    if store.root not in parent.parents and parent!=store.root:return None
     targets=_shared_targets(parent,plan['protected'])
     if not targets:return None
     manifest=plan['run']/'import.json'

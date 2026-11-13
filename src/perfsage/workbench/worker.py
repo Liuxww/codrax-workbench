@@ -29,6 +29,14 @@ def execution_workspace(store,job):
     return store.root/'e'/project
 
 
+def execution_run(store,job):
+    from ..runtime_storage import execution_directory
+    projection=json.loads(job['projection'] or '{}') if 'projection' in job.keys() else {}
+    request=json.loads(job['request'] or '{}') if 'request' in job.keys() else {}
+    return execution_directory(execution_workspace(store,job),job['engine_run_id'],
+                               request.get('kind','trace'),projection.get('runtime_storage'))
+
+
 def validate_request(job):
     """Diagnose persisted malformed requests before they reach any parser."""
     try:request=json.loads(job['request'])
@@ -191,7 +199,8 @@ def analysis_failure_summary(workspace,result):
     name='result.json' if startup else 'analysis.json'
     path=result.get('artifacts',{}).get(name)
     root=Path(workspace).resolve()
-    expected=(root/result['run_id'] if startup else root/'e'/result['run_id'])/name
+    expected=(tasks.task_execution_directory(root,result['run_id']) if (root/'catalog.sqlite').is_file()
+              else root/result['run_id'] if startup else root/'e'/result['run_id'])/name
     if not path or Path(path).resolve()!=expected:return summary
     from ..vnext.result_store import read_result
     try:payload=read_result(expected,('stage_metrics','coverage','schema_version',
@@ -358,13 +367,13 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
         if len(metrics)>1:raise ValueError('multiple_metric_files')
         return tasks.submit_source_plan(workspace,job['engine_request_id'],planned_sources,configuration=config,
-                                       metrics=metrics[0] if metrics else None,registered_digests=registered_digests)
+                                       metrics=metrics[0] if metrics else None,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
     kind=request.get('kind','trace')
     if kind=='startup' and not request.get('windows') and not any(entry.get('kind')=='windows' for entry in entries):
         traces=[entry for entry in entries if entry.get('kind')=='trace']
         return tasks.submit_startup_task(workspace,job['engine_request_id'],
             [entry['path'] for entry in traces if entry['side']=='target'],configuration=config,
-            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None,registered_digests=registered_digests)
+            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
     if kind=='trace':
         trace=[entry for entry in entries if entry.get('kind','trace')=='trace']
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
@@ -372,7 +381,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         return tasks.submit_trace_task(workspace,job['engine_request_id'],
             [entry['path'] for entry in trace if entry['side']=='target'],configuration=config,
             baseline=[entry['path'] for entry in trace if entry['side']=='baseline'] or None,
-            metrics=metrics[0] if metrics else None,registered_digests=registered_digests)
+            metrics=metrics[0] if metrics else None,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
     by_id={entry['asset_id']:entry for entry in entries}
     rows=[];unresolved=[]
     declared=request.get('windows',[])
@@ -434,7 +443,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if not rows and has_platform_case_filter(request,excel_windows=excel_windows):
         raise WorkbenchError('window_selection_empty',409,
             message='时间窗经平台和用例筛选后为空，请检查所选平台与 Excel 用例名；安卓普通应用仅保留名称含 _DH 的用例，鸿蒙应用排除这些用例。')
-    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config,registered_digests=registered_digests)
+    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
 
 
 def optional_input_summary(store,request):

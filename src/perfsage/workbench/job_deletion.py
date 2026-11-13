@@ -44,6 +44,13 @@ def _plan(store,db,job,archives):
         'SELECT 1 FROM evidence e JOIN assets a ON a.id=e.asset_id '
         'WHERE a.dataset_id=? AND e.job_id!=? LIMIT 1',(value,job['id'])).fetchone()]
     targets=[]
+    from .worker import execution_run
+    from ..runtime_storage import artifact_directory
+    external=[]
+    if job['engine_run_id']:
+        execution=execution_run(store,job)
+        external=[execution.parent]
+        external.extend(artifact_directory(execution,name).parent for name in ('native-unit-checkpoints','native-planning-results'))
     def add(path,root):
         if store.root in Path(root).parents:_safe_target(root,store.root)
         targets.append(dict(path=str(_safe_target(path,root)),root=str(root)))
@@ -53,14 +60,21 @@ def _plan(store,db,job,archives):
         if any(row['engine_run_id']==run and row['project_id']==job['project_id'] for row in other):
             raise WorkbenchError('task_data_in_use',409)
         for directory in (engine/run,engine/'e'/run):add(directory,engine)
+        if execution not in (engine/run,engine/'e'/run):add(execution,execution.parent)
+        for name in ('native-unit-checkpoints','native-planning-results'):
+            directory=artifact_directory(execution,name)
+            if execution not in directory.parents and directory.exists():add(directory,directory.parent)
     for row in db.execute('SELECT path FROM artifacts WHERE job_id=?',(job['id'],)).fetchall():
         if db.execute('SELECT 1 FROM artifacts WHERE path=? AND job_id!=?',(row['path'],job['id'])).fetchone():
             raise WorkbenchError('task_data_in_use',409)
         path=Path(row['path']).absolute()
-        root=next((root for root in (project,engine) if root in path.parents),None)
+        root=next((root for root in (project,engine,*external) if root in path.parents),None)
         if root is None:raise WorkbenchError('unsafe_deletion_path',409)
         add(path,root)
     for dataset in datasets:
+        from .version_trace_files import cache_directories,trace_project_directory
+        for directory in cache_directories(store,job['project_id'],dataset):
+            if directory.exists():add(directory,project if project in directory.parents else trace_project_directory(store,job['project_id']))
         prepared=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
         metadata=(json.loads(prepared[0]).get('prepared_metadata') or {}) if prepared and prepared[0] else {}
         for directory in metadata.get('directories',[]):
@@ -107,7 +121,15 @@ def _clear_engine(store,job,run):
 def _validate_plan(store,job,archives,plan):
     """A restored retry plan may not delete paths in the old workspace."""
     roots={store.project_dir(job['project_id']),execution_workspace(store,job),store.root/'logs'}
+    if job['engine_run_id']:
+        from .worker import execution_run
+        from ..runtime_storage import artifact_directory
+        run=execution_run(store,job)
+        roots.add(run.parent)
+        roots.update(artifact_directory(run,name).parent for name in ('native-unit-checkpoints','native-planning-results'))
     if archives.root is not None:roots.add(archives.root)
+    from .version_trace_files import trace_project_directory
+    roots.add(trace_project_directory(store,job['project_id']))
     for item in plan['targets']:
         root=Path(item['root'])
         if root not in roots:raise WorkbenchError('unsafe_deletion_path',409)

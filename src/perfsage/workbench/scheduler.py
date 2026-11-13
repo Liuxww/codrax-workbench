@@ -212,7 +212,15 @@ class Scheduler:
             if output_limit is not None:
                 workspace=execution_workspace(self.store,job)
                 run=job['engine_run_id']
-                roots=[workspace/run,workspace/'e'/run] if run else []
+                from .worker import execution_run
+                roots=[workspace/run,execution_run(self.store,job)] if run else []
+                if run:
+                    from ..runtime_storage import artifact_directory
+                    execution=roots[-1]
+                    for name in ('completed-frames','native-unit-checkpoints','native-planning-results'):
+                        path=artifact_directory(execution,name)
+                        if not any(root==path or root in path.parents for root in roots):roots.append(path)
+                    roots=list(dict.fromkeys(roots))
                 observed=self.output_sampler.sample((job_id,job['attempt']),roots)
                 if observed is not None:item['output_bytes']=observed
                 sample['output_sample_complete']=observed is not None
@@ -369,11 +377,11 @@ class Scheduler:
         job=next(row for row in members if row['creator']==users[0])
         self.last_project=project;self.last_user[project]=job['creator'];return job
     def _launch(self,job,workers=None):
-        queue_projection={}
+        queue_projection={'runtime_storage':dict(self.store.runtime_storage(),control=str(self.store.root))}
         if job['kind']=='analysis':
             from .analysis_queues import classify
             lane,count=classify(self.store,validate_request(job),self.limits['workers'])
-            queue_projection=dict(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
+            queue_projection.update(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
             queue_projection['input_limits']={key:self.limits[key] for key in ('max_project_bytes','max_upload_bytes','max_files')}
             budget=self.limits['task_timeout_seconds']
             queue_projection['delivery_policy']=None

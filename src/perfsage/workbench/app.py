@@ -22,10 +22,11 @@ from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .job_names import display_name, catalog_version_name
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix="", agent_chat=None):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix="", agent_chat=None, storage=None):
     from .trace_links import validate_prefix
     trace_open_url_prefix=validate_prefix(trace_open_url_prefix)
     store=Store(workspace).initialize(); quota=runtime_limits(limits)
+    store.configure_storage(storage)
     from .evolution_collection import configure as configure_gap_collection
     configure_gap_collection(store,evolution_gap_collection)
     from .job_progress import with_progress

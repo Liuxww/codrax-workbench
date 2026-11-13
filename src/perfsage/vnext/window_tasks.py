@@ -136,7 +136,7 @@ def _verify_task_inputs(request):
         elif digest(path)!=identity:raise ValueError('task input content changed')
 
 
-def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered_digests=None):
+def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered_digests=None,storage=None):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
     if not isinstance(configuration,dict):raise ValueError('configuration must be an operator-provided object')
@@ -149,19 +149,19 @@ def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered
         if str(path) not in sources:sources[str(path)]=_input_identity(path,configuration,registered_digests)
     request=dict(schema=VERSION,kind=kind,rows=rows,configuration=configuration,sources=sources,
         engine_revision=_engine_revision())
-    return _submit(workspace,request_id,request)
+    return _submit(workspace,request_id,request,storage)
 
 
-def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None,registered_digests=None):
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests)
+def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None,registered_digests=None,storage=None):
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests,storage=storage)
 
 
-def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None,registered_digests=None):
+def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None,registered_digests=None,storage=None):
     """Freeze whole Trace inputs for automatic launch discovery."""
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup',registered_digests=registered_digests)
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup',registered_digests=registered_digests,storage=storage)
 
 
-def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None,registered_digests=None):
+def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None,registered_digests=None,storage=None):
     """Freeze immutable locators; the owning worker acquires bytes per execution."""
     from .source_lifecycle import validate_plan
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -183,10 +183,10 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     request=dict(schema=VERSION,kind='trace',metrics=metrics,inputs=[row['path'] for row in sources if row['side']=='target'],
         baseline=[row['path'] for row in sources if row['side']=='baseline'],planned_sources=sources,
         configuration=configuration,sources=snapshots,engine_revision=_engine_revision())
-    return _submit(workspace,request_id,request)
+    return _submit(workspace,request_id,request,storage)
 
 
-def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None,registered_digests=None):
+def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None,registered_digests=None,storage=None):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
     from .importer import _directory_candidates,_trace_candidate
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -237,13 +237,16 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         _snapshot_files(sources,(path for context in acquisition_metadata['source_contexts'].values()
             for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else [])),registered_digests)
         request['acquisition_metadata']=acquisition_metadata
-    return _submit(workspace,request_id,request)
+    return _submit(workspace,request_id,request,storage)
 
 
-def _submit(workspace,request_id,request):
+def _submit(workspace,request_id,request,storage=None):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     from ..analysis_execution_policy import deterministic_configuration,execution_policy
     kind=request.get('kind','trace')
+    if storage:
+        from ..runtime_storage import validate_storage
+        request=dict(request,runtime_storage=validate_storage(storage,internal=True))
     level=request['configuration'].get('analysis_intensity','low')
     request=dict(request,configuration=deterministic_configuration(request['configuration'],kind=kind),
                  execution_policy=execution_policy(kind,level))
@@ -269,7 +272,8 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
         request,status,cancelled,_=_task(db,run_id)
         lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
     run=Path(workspace).resolve()/run_id
-    execution=Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run
+    from ..runtime_storage import execution_directory
+    execution=execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))
     from ..output_branding import report_path
     artifacts={name:str(path) for name in ('result.json','analysis.json','report.html')
         if (path := report_path(execution) if name=='report.html' else execution/name).is_file()}
@@ -282,6 +286,12 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
     except (OSError,ValueError):pass
     return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,input_notice=notice,
         cancel_requested=cancelled,lease_active=status=='running' and lease>time(),artifacts=artifacts)
+
+
+def task_execution_directory(workspace,run_id):
+    from ..runtime_storage import execution_directory
+    with _catalog(workspace).db(write=False) as db:request,_,__,___=_task(db,run_id)
+    return execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))
 
 
 def lookup_window_task(workspace,request_id):
@@ -307,10 +317,13 @@ def cancel_window_task(workspace,run_id):
         if status in ('completed','partial'):return window_task_status(workspace,run_id)
         with catalog.db() as db:
             db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
-        execution=Path(workspace).resolve()/'e'/run_id
-        if request['kind']=='trace' and (execution/'import.json').is_file():
-            from perfsage.vnext.run_control import request_cancel
-            request_cancel(execution)
+    from ..runtime_storage import execution_directory
+    execution=execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))
+    # The authoritative control flag is committed already. Auxiliary result-disk
+    # telemetry must not hold the task fence while waiting for that disk.
+    if request['kind']=='trace' and (execution/'import.json').is_file():
+        from perfsage.vnext.run_control import request_cancel
+        request_cancel(execution)
     return window_task_status(workspace,run_id)
 
 
@@ -417,7 +430,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         _verify_task_inputs(request)
         if request['kind']=='trace':
             from .engine import create_run,analyze_run
-            execution=Path(workspace).resolve()/'e'/run_id
+            from ..runtime_storage import execution_directory
+            execution=execution_directory(workspace,run_id,'trace',request.get('runtime_storage'))
             if not (execution/'import.json').is_file():
                 marker=execution/'task-initialization.json'
                 initialization=stable_id('task-initialization',request)
@@ -433,8 +447,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 if request.get('source_bindings') is not None:options['source_bindings']=request['source_bindings']
                 if request.get('acquisition_metadata') is not None:options['acquisition_metadata']=request['acquisition_metadata']
                 options['registered_digests']=request['sources']
-                create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
-                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True,**options)
+                create_run(request['inputs'],execution.parent,run_id=run_id,baseline=request['baseline'],
+                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True,runtime_storage=request.get('runtime_storage'),**options)
             if is_cancelled():
                 result={'status':'cancelled'}
             else:
@@ -445,6 +459,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs
+            from ..runtime_storage import execution_directory
+            run=execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))
             config=request['configuration']
             runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
             startup_policy=({'legacy_startup_agent':True}
@@ -452,7 +468,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             if request['kind']=='startup' and 'inputs' in request:
                 result=run_startup_inputs(request['inputs'],run,baselines=request.get('baseline',()),
                     configuration=config,workers=runtime_workers,cancelled=is_cancelled,
-                    publication_guard=publication_guard,resume=resume,registered_digests=request['sources'],**startup_policy)
+                    publication_guard=publication_guard,resume=resume,registered_digests=request['sources'],runtime_storage=request.get('runtime_storage'),**startup_policy)
             else:
                 legacy_path=run/'startup-checkpoints.json'
                 completed_records={}
@@ -464,7 +480,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                     for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
                 result=run_rows(request['rows'],run,kind=request['kind'],configuration=config,
                     summary_model=summary_model,registered_digests=request['sources'],
-                    workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,
+                    workers=runtime_workers,cancelled=is_cancelled,publication_guard=publication_guard,runtime_storage=request.get('runtime_storage'),
                     resume=resume,completed_batches=completed,completed_records=completed_records,
                     on_batch=commit if request['kind']=='fence-gap' else None,
                     on_batch_checkpoint=commit_native if request['kind']=='fence-gap' else None,allow_partial=True,
@@ -490,7 +506,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             # expired worker cannot promote its late result to completed.
             if state and (state[1] or state[2]!='running' or state[3]<=time()):final='cancelled'
             changed=db.execute("UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=? AND status='running'",(final,run_id,owner)).rowcount
-        if changed and final=='completed' and not defer_retention:
-            from ..result_retention import clean_completed_run
-            clean_completed_run(Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run,final)
+    if changed and final=='completed' and not defer_retention:
+        from ..result_retention import clean_completed_run
+        clean_completed_run(execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage')),final)
     return window_task_status(workspace,run_id)

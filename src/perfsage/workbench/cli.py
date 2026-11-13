@@ -139,6 +139,7 @@ def main(argv=None):
         if args.listen_ip!='127.0.0.1' and not args.deployment:raise SystemExit('指定监听IP时须提供 --deployment 配置文件。')
         from .deployment import validate_listener
         validate_listener(settings,args.listen_ip,args.port)
+        store.configure_storage(settings.get('storage'))
         scheduler=Scheduler(store,limits=settings['limits'],summary_model=settings.get('assistant_model'));scheduler.start()
         try:
             from ..runtime.cluster_monitor import from_environment

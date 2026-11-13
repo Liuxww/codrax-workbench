@@ -1,27 +1,29 @@
 """Render only saved native conclusions; no execution, Catalog or task transitions."""
 
-def render_trace_report(run, result):
+def render_trace_report(run, result, *, output=None,analysis_path=None):
+    output=run if output is None else output
+    analysis_path=output/'analysis.json' if analysis_path is None else analysis_path
     from .result_store import ResultReader
     from .frame_card_records import SCHEMA
-    if ResultReader(run/'analysis.json').read(('frame_card_schema',)).get('frame_card_schema')==SCHEMA:
+    if ResultReader(analysis_path).read(('frame_card_schema',)).get('frame_card_schema')==SCHEMA:
         from .frame_card_report import render_chunks
         from ..output_branding import write_report
         from .artifact_io import write_text_chunks
         from ..trace_validity import annotate_report,save_notice
         invalid=result.get('coverage',{}).get('invalid_traces',0)
-        save_notice(run,invalid)
-        return write_report(run/'report.html',lambda:(annotate_report(chunk,invalid) for chunk in render_chunks(run/'analysis.json')),write_text_chunks)
+        save_notice(output,invalid)
+        return write_report(output/'report.html',lambda:(annotate_report(chunk,invalid) for chunk in render_chunks(analysis_path)),write_text_chunks)
     from .frame_explanation_assets import prepare
     from ..output_branding import write_report
     from ..trace_validity import annotate_report,save_notice
     invalid=result.get('coverage',{}).get('invalid_traces',0)
-    save_notice(run,invalid)
+    save_notice(output,invalid)
     from .artifact_io import write_text_chunks
     from .report import render_saved_chunks
     from .prepared_report_frames import PreparedReportFrames
     with PreparedReportFrames(run) as frame_rows:
-        prepare(run/'analysis.json',frame_rows=frame_rows)
-        path=write_report(run/'report.html',lambda:render_saved_chunks(run/'analysis.json',
+        prepare(analysis_path,frame_rows=frame_rows)
+        path=write_report(output/'report.html',lambda:render_saved_chunks(analysis_path,
             transform=lambda html:annotate_report(html,invalid),frame_rows=frame_rows),write_text_chunks)
     return path
 

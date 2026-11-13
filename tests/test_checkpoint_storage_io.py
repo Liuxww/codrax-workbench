@@ -34,7 +34,11 @@ def test_native_checkpoint_writes_payload_once_before_gate_without_readback(tmp_
         try:yield
         finally:inside[0]=False
     reference=checkpoints._save_outcome(tmp_path,request,outcome,gate,lambda:False)
-    assert sum(writes)==len(expected) and max(writes)<=65536
+    # The small reference is now also prepared outside the fence. Account for
+    # every byte of both final files, retaining the no-copy/no-readback check.
+    reference_path=tmp_path/'unit.reference.json'
+    assert sum(writes)==len(expected)+reference_path.stat().st_size and max(writes)<=65536
+    assert json.loads(reference_path.read_text(encoding='utf8'))==reference
     assert (tmp_path/'unit.json').read_bytes()==expected
     assert reference['bytes']==len(expected) and reference['sha256']==hashlib.sha256(expected).hexdigest()
     assert checkpoints._load_outcome(reference)==outcome

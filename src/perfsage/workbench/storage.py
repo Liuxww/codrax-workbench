@@ -139,6 +139,24 @@ class Store:
         self.root=Path(workspace).resolve()
         self.path=self.root/'service.sqlite'
 
+    def runtime_storage(self):
+        with self.db() as db:
+            row=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def configure_storage(self,value):
+        from ..runtime_storage import validate_storage
+        if value is None:return
+        value=validate_storage(value or {})
+        with self.db(write=True) as db:
+            prior=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
+            # Layout changes require an explicit migration; do not strand live
+            # downloads or silently relocate existing receipts on restart.
+            if prior and json.loads(prior[0])!=value:
+                raise ValueError('storage layout changed; migrate the workspace explicitly')
+            if not prior and value:
+                db.execute("INSERT INTO settings(key,value) VALUES('runtime-storage',?)",(encode(value),))
+
     def initialize(self,*,recover=True):
         self.root.mkdir(parents=True,exist_ok=True)
         with self.db(write=True) as db:

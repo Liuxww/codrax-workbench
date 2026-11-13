@@ -12,7 +12,7 @@ import hashlib
 import logging
 
 from perfsage import native_unit
-from perfsage.report_recovery import atomic_json
+from perfsage.report_recovery import atomic_json,prepared_json,fenced_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
 from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, durable_outcome, _save_native_checkpoint
@@ -36,6 +36,8 @@ def _supports_frame_fact_windows(request,assets):
 
 
 def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', rows=(), continuation=None, output_profile=None):
+    from ..runtime_storage import analysis_manifest
+    manifest=analysis_manifest(manifest)
     preparation={}
     if any(row.get('format')=='openharmony_sys' for row in manifest['sources']):
         from perfsage.trace_streamer import identity
@@ -60,9 +62,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if window is not None and _supports_frame_fact_windows(request,request['manifest']['sources']):
             request['frame_fact_window_ms']=window
     direct=bool(jobs) and all(job['request'].get('final_frame_results') for job in jobs)
-    abort=Event();root=run/'native-unit-checkpoints';references=[]
+    from ..runtime_storage import artifact_directory
+    abort=Event();root=artifact_directory(run,'native-unit-checkpoints');references=[]
     stage='fragment_inventory' if jobs and all(job['request'].get('planning_mode') for job in jobs) else 'native_unit'
-    if stage=='fragment_inventory':root=run/'native-planning-results'
+    if stage=='fragment_inventory':root=artifact_directory(run,'native-planning-results')
     def stopped(): return abort.is_set() or cancelled()
     def check(): _check(stopped)
     from .native_tools import ToolSession
@@ -139,11 +142,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                         outcome=resources.enter_context(native_unit.execute_owned(deferred,cancelled=stopped))
                     else:outcome=native_unit.execute(request,cancelled=stopped)
                 elif checkpoint_stream and not postprocess and not request.get('planning_mode'):
-                    with ExitStack() as stream_phases:
-                        def stream_started():
-                            complete_compute()
-                            stream_phases.enter_context(timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])))
-                        streamed_reference,outcome=_save_native_checkpoint(root,request,guard,stopped,on_stream=stream_started)
+                    outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
                 elif checkpoint_stream and postprocess and not request.get('planning_mode'):
                     outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
                 else:outcome=native_unit.execute(request,cancelled=stopped)
@@ -201,44 +200,71 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 LOG.warning('run_id=%s stage=native_sys_decode source=%s mode=%s scanned=%s payload=%s header_only=%s',
                     request['manifest']['run_id'],row.get('source_id'),decoding.get('mode'),
                     decoding.get('records_scanned'),decoding.get('payload_attempts'),decoding.get('header_only_attempts'))
-        if direct:
-            from . import completed_frames as frame_store
-            if request.get('frame_cards_only'):
-                from .frame_card_records import prepare
-                (marker_profiles or record_marker_profiles)(outcome['analysis'])
-                with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                    outcome=prepare(outcome,request['manifest'])
-            if pending_io:
-                by_observation={}
-                for item in pending_io:
-                    if str(item['raw_identity']['dev'])=='0:0':continue
-                    slim=dict(source_id=item['source_id'],raw_identity=item['raw_identity'])
-                    for occurrence in item.get('occurrences',[]):
-                        by_observation.setdefault(occurrence['observation_id'],{})[item['conversion_id']]=slim
-                for row in outcome['analysis']['findings']:
-                    row['io_path_requests']=list(by_observation.get(row['observation_id'],{}).values())
-                pending_io=None
-            with timing.phase('completed_frames_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                reference=frame_store.save(run,request,outcome,guard,stopped)
-        elif streamed_reference is None:
-            with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                if isinstance(outcome,native_unit.NativeOwnedOutcome):
-                    owned=outcome
-                    reference,outcome=_save_native_checkpoint(root,request,guard,stopped,producer=owned.write_checkpoint)
-                    owned.close()
-                else:reference=_save_outcome(root,request,outcome,guard,stopped)
-        else:reference=streamed_reference
-        memory.mark("result_saved_result_retained")
+        owned_resources=resources.pop_all()
+        def persist():
+            nonlocal outcome,pending_io
+            try:
+                from .io_writers import disk_writer
+                target=run if direct else root
+                with disk_writer(run,target,stopped):
+                    if direct:
+                        from . import completed_frames as frame_store
+                        if request.get('frame_cards_only'):
+                            from .frame_card_records import prepare
+                            (marker_profiles or record_marker_profiles)(outcome['analysis'])
+                            with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                                outcome=prepare(outcome,request['manifest'])
+                        if pending_io:
+                            by_observation={}
+                            for item in pending_io:
+                                if str(item['raw_identity']['dev'])=='0:0':continue
+                                slim=dict(source_id=item['source_id'],raw_identity=item['raw_identity'])
+                                for occurrence in item.get('occurrences',[]):
+                                    by_observation.setdefault(occurrence['observation_id'],{})[item['conversion_id']]=slim
+                            for row in outcome['analysis']['findings']:
+                                row['io_path_requests']=list(by_observation.get(row['observation_id'],{}).values())
+                            pending_io=None
+                        with timing.phase('completed_frames_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                            reference=frame_store.save(run,request,outcome,guard,stopped)
+                    elif streamed_reference is None:
+                        with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                            if isinstance(outcome,native_unit.NativeOwnedOutcome):
+                                owned=outcome
+                                reference,outcome=_save_native_checkpoint(root,request,guard,stopped,producer=owned.write_checkpoint)
+                                owned.close()
+                            else:reference=_save_outcome(root,request,outcome,guard,stopped)
+                    else:reference=streamed_reference
+                    memory.mark("result_saved_result_retained")
+                    return dict(working,reference=reference,committed=True,
+                                stage_metric=dict(stage=stage,cache_hit=False,
+                                    cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
+                                    elapsed_ms=round((perf_counter()-started)*1000,3)),
+                                release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
+            finally:owned_resources.close()
+        try:pending=writers.submit(outcome,persist)
+        except BaseException:
+            owned_resources.close();raise
+        if on_unit is None and on_checkpoint is None:return pending
+        # Ordered callbacks may wait for a predecessor. Never run them on a
+        # bounded writer pool or while holding its device slot: later callbacks
+        # could otherwise prevent that predecessor from being written at all.
+        from concurrent.futures import wait
+        try:
+            while not pending.done():wait([pending],timeout=.1);check()
+            result=pending.result()
+        except BaseException as error:
+            from ..failure_diagnostics import preserve_failure
+            with preserve_failure(error,'completion_writer_drain'):pending.result()
+            raise
+        check()
+        reference=result['reference']
         if on_unit is not None:
             on_unit(job,durable_outcome(_load_outcome(reference,cancelled=stopped) if checkpoint_stream and not direct else outcome))
         if on_checkpoint is not None:
             with timing.phase('checkpoint_callback',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 on_checkpoint(job,reference)
-        return dict(working,reference=reference,committed=True,
-                    stage_metric=dict(stage=stage,cache_hit=False,
-                        cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
-                        elapsed_ms=round((perf_counter()-started)*1000,3)),
-                    release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
+        result['stage_metric']['elapsed_ms']=round((perf_counter()-started)*1000,3)
+        return result
     def prepare(job,slots,complete_compute):
         from ..memory_observation import MemoryObservation
         memory=MemoryObservation('native_job',job['request']['unit_identity'])
@@ -252,7 +278,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             memory.mark('job_scope_failed')
             raise
         memory.mark('job_locals_released')
-        timing.finish_unit(job)
+        def completed(future):
+            timing.finish_unit(job,failed=future.exception() is not None)
+        if hasattr(result,'add_done_callback'):result.add_done_callback(completed)
+        else:timing.finish_unit(job)
         return result
     def release(value):
         from ..memory_observation import MemoryObservation
@@ -279,7 +308,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         needed={row['source_id'] for row in request['manifest']['sources']}
         return not (recovered and {row.get('source_id') for row in recovered}==needed and
                     all(Path(row['path']).is_file() for row in recovered))
+    from .io_writers import CompletionWriters
     with timing,ExitStack() as stack:
+        writers=stack.enter_context(CompletionWriters(run,stopped))
         if directory_io:
             from .io_converter import DirectoryMaps
             native_unit.require_io_mapping()
@@ -327,6 +358,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
+            deferred_completion=True,
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
             ready_bypass=tools is None and on_unit is None and on_checkpoint is None,
@@ -351,6 +383,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
 
 
 def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None,streamed=False,output_profile=None):
+    from ..runtime_storage import analysis_manifest
+    manifest=analysis_manifest(manifest)
     from ..memory_observation import MemoryObservation
     memory=MemoryObservation('native_reduce',manifest['run_id'])
     memory.mark('before_reduce')
@@ -476,8 +510,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                     elapsed_ms=round((perf_counter()-planning_started)*1000,3),cache_hit=False))
                 if fragment_plan.get('schema')!='native-fragment-plan/1':
                     raise native_unit.NativeUnitRejected('native fragment planner omitted its plan identity')
-                with context.publication_guard():
-                    check_compute();atomic_json(run/'native-fragment-plan.json',fragment_plan,ensure_ascii=False)
+                fenced_json(run/'native-fragment-plan.json',fragment_plan,context.publication_guard,check_compute,ensure_ascii=False)
                 for reference in catalogues:
                     for asset in _load_outcome(reference)['continuation'].get('assets',[]):
                         planning_assets[asset['source_id']]=asset
@@ -514,18 +547,21 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             check_compute.close()
         check()
         with PhaseProgress('analysis_finalize',heartbeat_seconds=None,run_id=run.name,
-                phase='publication_guard',units=len(references)) as progress,context.publication_guard():
+                phase='publication_guard',units=len(references)) as progress,ExitStack() as staged:
             check()
             progress.observe(dict(phase='write_unit_order'))
-            atomic_json(run/'native-unit-order.json', dict(schema='native-analysis-unit-order/1',
+            commits=[staged.enter_context(prepared_json(run/'native-unit-order.json', dict(schema='native-analysis-unit-order/1',
                         analysis_fingerprint=fingerprint, implementation=implementation, receipts=references,
                         marker_history_sha256=hashlib.sha256(_encode(marker_history)).hexdigest(),
                         fragment_plan_sha256=(hashlib.sha256(_encode(fragment_plan)).hexdigest()
-                                              if fragment_plan is not None else None)), ensure_ascii=False)
+                                              if fragment_plan is not None else None)),check,ensure_ascii=False))]
             if capture_case_receipt:
                 progress.observe(dict(phase='write_case_receipts'))
-                atomic_json(run/'case-receipts.json', dict(schema='native-analysis-unit-order/1',
-                            analysis_fingerprint=fingerprint, implementation=implementation, receipts=references), ensure_ascii=False)
+                commits.append(staged.enter_context(prepared_json(run/'case-receipts.json', dict(schema='native-analysis-unit-order/1',
+                            analysis_fingerprint=fingerprint, implementation=implementation, receipts=references),check,ensure_ascii=False)))
+            with context.publication_guard():
+                check()
+                for commit_index in commits:commit_index()
         from .frame_card_records import SCHEMA
         reduction_manifest=dict(manifest,frame_card_schema=SCHEMA,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan

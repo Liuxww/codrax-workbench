@@ -9,8 +9,22 @@ from .contracts import WorkbenchError
 from ..stage_cache_vnext import _native_path
 
 
+def trace_project_directory(store,project):
+    storage=store.runtime_storage()
+    base=(Path(storage['traces'])/hashlib.sha256(str(store.root).encode()).hexdigest()[:24]
+          if storage.get('traces') else store.root/'projects')
+    return base/project
+
+
 def cache_directory(store,project,dataset):
-    return store.root/'projects'/project/'uploads'/('version-files-'+hashlib.sha256(dataset.encode()).hexdigest()[:24])
+    name='version-files-'+hashlib.sha256(dataset.encode()).hexdigest()[:24]
+    return trace_project_directory(store,project)/'uploads'/name
+
+
+def cache_directories(store,project,dataset):
+    current=cache_directory(store,project,dataset)
+    legacy=store.root/'projects'/project/'uploads'/current.name
+    return tuple(dict.fromkeys((current,legacy)))
 
 
 def object_directory(store,entry):
@@ -20,6 +34,7 @@ def object_directory(store,entry):
 
 
 def completed_file(directory):
+    directory=Path(_native_path(directory))
     if not directory.exists():return None
     # Only this object's directory is inspected, never the whole project.
     for path in sorted(Path(_native_path(directory)).iterdir()):
@@ -38,7 +53,7 @@ def admit(store,job,entries,*,unit_id=None):
         if unit_id is not None:
             directory=directory/('unit-'+hashlib.sha256((job['id']+':'+unit_id).encode()).hexdigest()[:24])
             entry['unit_directory']=str(directory)
-        directory.mkdir(parents=True,exist_ok=True)
+        Path(_native_path(directory)).mkdir(parents=True,exist_ok=True)
 
 
 def release(store,job,entries):
@@ -65,6 +80,7 @@ def release(store,job,entries):
 class TraceFileSink:
     """The existing transport's narrow write/size/digest interface, without SQL."""
     def __init__(self,directory,item,limits):
+        directory=Path(_native_path(directory))
         directory.mkdir(parents=True,exist_ok=True)
         self.directory,self.item,self.limits=directory,item,limits
         self.max_bytes=None  # Demo version downloads have no disk-space quota.

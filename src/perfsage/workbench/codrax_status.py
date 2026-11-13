@@ -14,7 +14,8 @@ def endpoint_progress(store, job, endpoint_id, now):
     if not isinstance(run,str) or len(run)!=32 or any(c not in '0123456789abcdef' for c in run):return None
     from .worker import execution_workspace
     from ..codrax_runtime import progress_path,retained_progress_path
-    directory=execution_workspace(store,job)/'e'/run/'codrax'
+    from .worker import execution_run
+    directory=execution_run(store,job)/'codrax'
     path=progress_path(directory,endpoint_id)
     if not path.is_file():path=retained_progress_path(directory,endpoint_id)
     try:
@@ -104,7 +105,8 @@ def invocation_bindings(store,job):
     run=job.get('engine_run_id')
     if not isinstance(run,str) or len(run)!=32 or any(char not in '0123456789abcdef' for char in run):return {}
     from .worker import execution_workspace
-    directory=execution_workspace(store,job)/'e'/run/'codrax'
+    from .worker import execution_run
+    directory=execution_run(store,job)/'codrax'
     bindings={}
     for index,path in enumerate(directory.glob('*/codrax-runtime.json')):
         if index>=1000:break

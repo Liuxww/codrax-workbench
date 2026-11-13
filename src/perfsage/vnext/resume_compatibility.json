@@ -10,6 +10,10 @@
         "96e1ed2d4c8c76226945e60cc52c1b191ca38d230f37e356f469584a502a86cb",
         "ec46a4dca77c0a6e2bfbf09ea48fd6f6582a88c5f5a851dd2a4018ba9a11534e",
         "08e4b175981875afa4ae62b722c33e084c8c336944faabc648f9e96e210852cb"
+      ],
+      [
+        "3069bd081490d26077baf1fa80ae0475cb86f03ca17a6f08c0923be0be202ad7",
+        "b99f40307d8b81161d0d24c37d845ff6389e83453fd8014b719da07086ac722e"
       ]
     ],
     "vnext/task_publication.py": [
@@ -47,6 +51,10 @@
         "65065214344df1bf8225a5326f0b39f9d31acc801bc6f125cdb9dcde89c04810",
         "4aa1550023b4a4532aa5238aadbdff82a26a667613d4d555f8e13323d7d6e2cc",
         "998289778fc9b54abd3c93211f4aaf7c36e55ec6bdbdb03a74e35e71c0aac433"
+      ],
+      [
+        "9fc47b056af48ef99d65e9d3aed6a29a3f45aabc02b0b5cc8ee062ceab464ad0",
+        "dff83c20f84d996eb7eff44ad55e15ff4d4fde5b1dcf077cbd1ef511af45ed0c"
       ]
     ],
     "vnext/case_working_set.py": [
@@ -102,6 +110,10 @@
         "85c46d55cd36b4539d4032d8b6df2056907245a69bee6bc57f1acc5d6ae8d5bd",
         "4a82b58461e9d38a1f36b4b0ac3d41074fb61ba026d84c70ae79a3bff45f075e",
         "83707d48d7bab5966f5be218205a779806b355fd65c7876d7f2283f3770c28bc"
+      ],
+      [
+        "7421b89b8db96142cc686f4587679c599072b46310bad7e893ddeca035ad7e82",
+        "611907a6e0742c2686b1cd36f7bcf3ff13540b403aba4981d32b0afb69b93b69"
       ]
     ],
     "codrax_capacity.py": [
@@ -127,6 +139,10 @@
         "7a23f33984484358d342adebcfea98a240a5a0aeef14a6c643d81bdcef2c7133",
         "5bbc386e2c8c99f4dd0311cb69b7855867b9ce48ebf476002bbcd4df2669e625",
         "c95378eb09ed61032bb16693d39151dd7e6618be4b2a8c0c246445ac4ee81716"
+      ],
+      [
+        "1ba777430f0c116301813c8d79c258b92eaf5e80fbe09d5547901e3b1c0335a8",
+        "750180b4f97a69425f8e608825bd2610dfe93cc6a96fded2446cbe03cadb81a8"
       ]
     ],
     "vnext/source_prefetch.py": [
@@ -141,6 +157,10 @@
         "548245d6f5203e78ebe7a630c1379001874bb30cced530d12f85c2d9666416f2",
         "af2003a065c7e07db1772fa2a1783d3ce005be5ab832939f80527f944855da2f",
         "ddaa7ba4d8a09a790bdeb226bdb907fa025f07cea05b76b1cdce67a4e829cc8d"
+      ],
+      [
+        "30e7dbcaf1824efbd9acb86805591cf5426eba38decd10e61bb5d00cf3b34dd0",
+        "d871ca9112155ef1d3e45b094ada59a254b4abdd2436c2e4db8038ca2a48a96b"
       ]
     ]
   }

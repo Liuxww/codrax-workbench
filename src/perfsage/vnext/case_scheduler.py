@@ -1,5 +1,5 @@
 """Completion-driven compute admission, ordered publication, separate residency."""
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, wait, Future
 from contextlib import contextmanager
 from threading import Condition, Thread
 import logging
@@ -9,6 +9,21 @@ from time import sleep
 from .source_lifecycle import SourceCapacityError
 
 LOG=logging.getLogger('perfsage.vnext')
+
+
+def completion_future(computed):
+    """Flatten a transferred writer future without blocking a compute thread."""
+    result=Future()
+    # Drain owns cleanup even if admission is cancelled after the handoff.
+    result.set_running_or_notify_cancel()
+    def transfer(source):
+        try:
+            value=source.result()
+            if isinstance(value,Future):value.add_done_callback(transfer)
+            else:result.set_result(value)
+        except BaseException as error:result.set_exception(error)
+    computed.add_done_callback(transfer)
+    return result
 
 
 def _cleanup_failure(errors,phase,action,run_id,job=None):
@@ -52,7 +67,8 @@ def resident_batch_bytes(sources, byte_capacity):
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
-                     completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True):
+                     completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
+                     deferred_completion=False):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -83,7 +99,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         return cleanup_errors[first:]
     LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s',
                 run_id,capacity,parallel,job_limit,len(jobs),byte_capacity)
-    if not parallel or capacity == 1:
+    if not parallel or (capacity == 1 and not deferred_completion):
         def serial():
             for job in jobs:
                 check()
@@ -91,6 +107,18 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 while not ready(job):check();sleep(.05)
                 result=(prepare(job,limits[id(job)],lambda:None) if completion_slots is not None else
                         prepare(job,limits[id(job)]))
+                if isinstance(result,Future):
+                    future=result
+                    try:
+                        while not future.done():wait([future],timeout=.1);check()
+                        result=future.result()
+                    except BaseException:
+                        primary=sys.exc_info()[1]
+                        def drain():
+                            value=future.result();release_result(job,value)
+                        cleanup('writer_drain',drain,job)
+                        _raise_cleanup(cleanup_errors,primary)
+                        raise
                 try:
                     check();yield job,result
                 finally:
@@ -157,7 +185,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                    if ready_bypass else cursor if head_ready else None)
                         if candidate is None or room<1:
                             record_wait('source_prefetch');break
-                        if completion_slots is not None:
+                        if completion_slots is not None and not deferred_completion:
                             room=min(room,capacity+job_limit-pending_slots-head_slots)
                             if room<1:
                                 record_wait('completion_backpressure');break
@@ -171,7 +199,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         record_wait(None)
                         slots=min(room,limits[id(job)],max(1,len(job['batch']['sources'])))
                         lease={'held':slots}
-                        def complete_compute(lease=lease,retained=min(slots,completion_slots or slots)):
+                        def complete_compute(lease=lease,retained=0 if deferred_completion else min(slots,completion_slots or slots)):
                             nonlocal reserved
                             with guard:
                                 returned=max(0,lease['held']-retained)
@@ -179,6 +207,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 guard.notify_all()
                         future=(pool.submit(prepare,job,slots,complete_compute) if completion_slots is not None else
                                 pool.submit(prepare,job,slots))
+                        if deferred_completion:future=completion_future(future)
                         active[future]=lease;reserved+=slots;resident_bytes+=weight;pending_slots+=slots
                         peak_slots=max(peak_slots,reserved);peak_units=max(peak_units,len(active))
                         pending.append((job,future,weight,slots));pending.sort(key=lambda item:order[id(item[0])])
