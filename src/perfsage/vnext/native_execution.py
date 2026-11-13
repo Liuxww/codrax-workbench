@@ -342,15 +342,20 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # Most unit stages run on the calling thread; reserving four workers
         # throughout execute limited a 32-worker batch to eight such stages.
         # Pass the same allowance to C++ so its inner pools cannot oversubscribe.
-        slot_limits={id(job):1 if parallel else 4 for job in jobs}
-        spare=max(0,workers-len(jobs))
+        # A large unit must not enter with one slot merely because the run
+        # contains many other units. Keep small-unit breadth and spend spare
+        # capacity on additional source lanes only after these demands.
+        minimums={id(job):min(workers,4,max(1,(len(job['batch']['sources'])+3)//4))
+                  if parallel else 1 for job in jobs}
+        slot_limits={id(job):minimums[id(job)] if parallel else 4 for job in jobs}
+        spare=max(0,workers-sum(slot_limits.values()))
         if parallel:
             # Fill one level at a time, keeping independent units runnable.
             # Skip sources that cannot use another slot so their share is not
             # stranded when units contain different numbers of sources.
             for width in (2,3,4):
                 for job in jobs:
-                    if spare and len(job['batch']['sources'])>=width:
+                    if spare and slot_limits[id(job)]<width<=len(job['batch']['sources']):
                         slot_limits[id(job)]+=1;spare-=1
         job_slots=max(slot_limits.values(),default=1 if parallel else 4)
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
@@ -358,7 +363,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
-            deferred_completion=True,
+            minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
             # Ordered tool/callback waits retain large outcomes. Do not let
             # later waiters consume memory needed to admit their predecessor.
             ready_bypass=tools is None and on_unit is None and on_checkpoint is None,

@@ -12,8 +12,10 @@ from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
 from perfsage.vnext.configuration import load_configuration
 
 
-@pytest.mark.parametrize('same_case,resume,paired,external',[(False,False,False,False),(True,False,False,False),(False,True,False,False),(True,False,True,False),(True,False,False,True)])
-def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_committed_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired,external):
+@pytest.mark.parametrize('same_case,resume,paired,cpu,downloads',[
+    (False,False,False,2,2),(True,False,False,2,2),(False,True,False,2,2),(True,False,True,2,2),
+    (True,False,False,1,4)])
+def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_committed_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired,cpu,downloads):
     import test_workbench_version_paths
     payload=TRACE.replace(b'demo-10',b'com.example.app-10').replace(b'|doFrame',b'|Choreographer#doFrame 123').replace(b'1.020001',b'1.080001')
     monkeypatch.setattr(test_workbench_version_paths,'TRACE',payload)
@@ -33,7 +35,8 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
         .replace('capture/b.ftrace','capture/'+second+'_01/hitrace/b.ftrace')
         .replace("path_prefix='capture/')","path_prefix='capture/',size="+str(len(payload))+",sha256="+repr(hashlib.sha256(payload).hexdigest())+")"))
     app,client,headers,base=service(tmp_path.parent/('vp'+str(int(same_case))+str(int(resume))+str(int(paired))+
-                                  '-'+str(int(external))),local_tool)
+                                  '-'+str(cpu)+'-'+str(downloads)),local_tool)
+    external=cpu==1 and downloads==4
     storage={}
     if external:
         disks=tmp_path.parent/('io-'+hashlib.sha256(str(tmp_path).encode()).hexdigest()[:8])
@@ -71,7 +74,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     identity=reply.json()['id']
     with app.state.store.db(write=True) as db:
         db.execute("UPDATE jobs SET attempt=1,status='running',projection=? WHERE id=?",
-                   (json.dumps({'allocated_workers':2,
+                   (json.dumps({'allocated_workers':cpu,'allocated_download_workers':downloads,
                                 **({'runtime_storage':dict(storage,control=str(app.state.store.root))} if storage else {})}),identity))
     barrier=Barrier(2);release=Event();lock=Lock();active=0;peak=0;released=[]
     original_acquire=VersionSourceLifecycle._acquire

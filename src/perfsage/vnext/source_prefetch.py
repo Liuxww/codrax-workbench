@@ -27,7 +27,10 @@ class SourcePrefetch:
         self.check();check_cancelled(self.stop.is_set)
 
     def _make_pool(self,workers):
-        return ThreadPoolExecutor(max_workers=max(1,workers),thread_name_prefix='source-prefetch')
+        # These threads coordinate unit futures, not individual transfers.
+        # Keep the existing 2*workers frontier; a slow first unit must not
+        # prevent another admitted unit from using the source download pool.
+        return ThreadPoolExecutor(max_workers=self.max_pending,thread_name_prefix='source-prefetch')
 
     def _weight(self,job):
         return resident_batch_bytes(job['batch']['sources'],self.capacity)
@@ -59,27 +62,33 @@ class SourcePrefetch:
             for job in self.jobs:
                 if not self.needed(job):continue
                 sources=job['batch']['sources'];weight=self._weight(job)
-                with self.guard:
-                    def full():
-                        return (len(self.futures)>=self.max_pending or
-                                (self.capacity is not None and self.resident+weight>self.capacity))
-                    if full():
-                        LOG.warning('stage=source_prefetch status=waiting reason=%s unit=%s resident_bytes=%d required_bytes=%d limit_bytes=%s',
-                            'unit_slots' if len(self.futures)>=self.max_pending else 'resident_storage',
-                            job.get('request',{}).get('unit_identity'),self.resident,weight,self.capacity)
-                    while full() and not self.stop.is_set():
+                waiting=False
+                while True:
+                    # Cancellation can read the control database. Never do it
+                    # while holding the prefetch state lock.
+                    self.check()
+                    with self.guard:
+                        if self.stop.is_set():return
+                        full=(len(self.futures)>=self.max_pending or
+                              (self.capacity is not None and self.resident+weight>self.capacity))
+                        if not full:
+                            self.resident+=weight
+                            LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d limit_bytes=%s',
+                                job.get('request',{}).get('unit_identity'),len(sources),self.resident,self.capacity)
+                            future=self._submit(job)
+                            self.futures[id(job)]=future;self.weights[id(job)]=weight
+                            for index,source in enumerate(sources):
+                                self.by_source[source['source_id']]=(future,index)
+                            self.guard.notify_all()
+                            break
+                        if not waiting:
+                            LOG.warning('stage=source_prefetch status=waiting reason=%s unit=%s resident_bytes=%d required_bytes=%d limit_bytes=%s',
+                                'unit_slots' if len(self.futures)>=self.max_pending else 'resident_storage',
+                                job.get('request',{}).get('unit_identity'),self.resident,weight,self.capacity)
+                            waiting=True
                         if self.capacity is not None and self.resident+weight>self.capacity:
                             self._storage_blocked(job)
-                        self.guard.wait(.1);self.check()
-                    if self.stop.is_set():return
-                    self.check();self.resident+=weight
-                    LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d limit_bytes=%s',
-                        job.get('request',{}).get('unit_identity'),len(sources),self.resident,self.capacity)
-                    future=self._submit(job)
-                    self.futures[id(job)]=future;self.weights[id(job)]=weight
-                    for index,source in enumerate(sources):
-                        self.by_source[source['source_id']]=(future,index)
-                    self.guard.notify_all()
+                        self.guard.wait(.1)
         except BaseException as exc:
             with self.guard:self.error=exc;self.guard.notify_all()
 

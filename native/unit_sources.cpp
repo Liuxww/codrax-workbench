@@ -49,6 +49,16 @@ using perfsage::facts::Store;
 using perfsage::facts::Value;
 using I=std::int64_t;
 
+// Windowed inputs are streamed into a catalogue or selected fact ranges.
+// Original file bytes are not their retained parser working set. Keep the
+// legacy byte window for full parsing; source count/path ownership still gate
+// every batch in load_sources below.
+constexpr std::uintmax_t parallel_source_weight(std::uintmax_t bytes,bool windowed) noexcept {
+    return windowed?0:bytes;
+}
+static_assert(parallel_source_weight(2ULL*1024*1024*1024,true)==0);
+static_assert(parallel_source_weight(2ULL*1024*1024*1024,false)>1024ULL*1024*1024);
+
 // Whole-input emptiness is distinct from corruption, budgets and cancellation.
 struct NoUsableEvents:perfsage::EmptyInputError {using perfsage::EmptyInputError::EmptyInputError;};
 struct ParseBudgetExceeded:perfsage::InputSizeLimitExceeded {using perfsage::InputSizeLimitExceeded::InputSizeLimitExceeded;};
@@ -2166,6 +2176,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     // Completed facts and query indexes live until this unit returns. The
     // parser worker cap is not a fact-residency budget.
     constexpr std::uintmax_t source_window_bytes=1024ULL*1024*1024;
+    const bool windowed=parser_policy.at("_frame_catalogue_only").integer()!=0||
+                        !parser_policy.at("_frame_fact_ranges").null();
     const auto workers=std::max(std::size_t(1),std::min(control.workers,source_worker_limit));
     struct Resources {std::string read,write;std::uintmax_t bytes=0;bool independent=false;};
     auto normalized_path=[](const std::string& path) {
@@ -2198,8 +2210,10 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         resource.read=normalized_path(asset.path);
         if(resource.read.empty())return resource;
         std::error_code error;
-        resource.bytes=std::filesystem::file_size(perfsage::native_io_path(asset.path),error);
-        if(error||resource.bytes>source_window_bytes)return resource;
+        const auto input_bytes=std::filesystem::file_size(perfsage::native_io_path(asset.path),error);
+        if(error)return resource;
+        resource.bytes=parallel_source_weight(input_bytes,windowed);
+        if(resource.bytes>source_window_bytes)return resource;
         if(!is_recovery_asset(asset)) {
             const auto directory=text(asset.value->at("cache_directory"));
             if(!directory.empty()) {

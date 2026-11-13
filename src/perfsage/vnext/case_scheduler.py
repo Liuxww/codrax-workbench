@@ -68,7 +68,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
-                     deferred_completion=False):
+                     minimum_slots=None,deferred_completion=False):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -82,12 +82,18 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     job_limit=capacity if max_job_slots is None else min(capacity,max_job_slots)
     if slot_limit is not None and not callable(slot_limit):
         raise ValueError('slot_limit must be callable')
-    limits={}
+    if minimum_slots is not None and not callable(minimum_slots):
+        raise ValueError('minimum_slots must be callable')
+    limits={};minimums={}
     for job in jobs:
         requested=job_limit if slot_limit is None else slot_limit(job)
         if type(requested) is not int or requested<1:
             raise ValueError('slot_limit must return a positive integer')
         limits[id(job)]=min(job_limit,requested)
+        minimum=1 if minimum_slots is None else minimum_slots(job)
+        if type(minimum) is not int or minimum<1 or minimum>requested:
+            raise ValueError('minimum_slots must return a positive integer within slot_limit')
+        minimums[id(job)]=min(limits[id(job)],minimum,max(1,len(job['batch']['sources'])))
     cleanup_errors=[]
     stop_admission=lambda:None
     def cleanup(phase,action,job=None):
@@ -101,10 +107,16 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 run_id,capacity,parallel,job_limit,len(jobs),byte_capacity)
     if not parallel or (capacity == 1 and not deferred_completion):
         def serial():
-            for job in jobs:
+            remaining=list(jobs)
+            while remaining:
                 check()
+                while True:
+                    job=(next((item for item in remaining if ready(item)),None)
+                         if not ordered and ready_bypass else remaining[0] if ready(remaining[0]) else None)
+                    if job is not None:break
+                    check();sleep(.05)
+                remaining.remove(job)
                 resident_batch_bytes(job['batch']['sources'],byte_capacity)
-                while not ready(job):check();sleep(.05)
                 result=(prepare(job,limits[id(job)],lambda:None) if completion_slots is not None else
                         prepare(job,limits[id(job)]))
                 if isinstance(result,Future):
@@ -178,18 +190,21 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         # unit: ordered tool admission can otherwise deadlock
                         # when all slots belong to later units waiting for it.
                         head_ready=ready(jobs[cursor])
-                        head_slots=0 if head_ready else min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources'])))
+                        head_slots=(0 if head_ready or (not ordered and ready_bypass) else
+                                    min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources']))))
                         room=capacity-reserved-head_slots
                         candidate=(next((index for index in range(cursor,len(jobs))
                                         if index not in submitted and ready(jobs[index])),None)
                                    if ready_bypass else cursor if head_ready else None)
                         if candidate is None or room<1:
                             record_wait('source_prefetch');break
+                        job=jobs[candidate]
                         if completion_slots is not None and not deferred_completion:
                             room=min(room,capacity+job_limit-pending_slots-head_slots)
                             if room<1:
                                 record_wait('completion_backpressure');break
-                        job=jobs[candidate]
+                        if room<minimums[id(job)]:
+                            record_wait('compute_slots');break
                         if not can_admit():
                             record_wait('memory_headroom');break
                         weight=resident_batch_bytes(job['batch']['sources'],byte_capacity)

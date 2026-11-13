@@ -29,8 +29,13 @@ class VersionSourceLifecycle:
         self.cases=selected_cases(request)
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         self.prefetcher=None
-        allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
-        self.download_workers=max(1,int(allocation))
+        projection=json.loads(job['projection'] or '{}')
+        allocation=projection.get('allocated_workers',request['configuration'].get('workers',2))
+        # The dispatcher leases this independent IO dimension with the task.
+        # Legacy/direct callers retain their existing CPU-sized download grant.
+        self.download_workers=projection.get('allocated_download_workers',max(1,int(allocation)))
+        if type(self.download_workers) is not int or self.download_workers<1:
+            raise ValueError('version analysis requires a positive download grant')
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
         self.objects={};self.sources=[]
         self.residency_limit=None

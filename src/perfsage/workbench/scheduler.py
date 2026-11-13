@@ -285,6 +285,19 @@ class Scheduler:
                 self.output_sampler.discard((job_id,job['attempt']))
                 if item.get('stop_timer'):item['stop_timer'].cancel()
                 tree.close();del self.active[job_id]
+    def _free_download_workers(self,live=None):
+        capacity=self.limits['download_workers']
+        if live is None:
+            with self.store.db() as db:
+                rows=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
+            live=[row for row in rows if process_alive(row['pid'],row['start_identity'])]
+        # An unadopted older owner has no independent IO grant. Reserve the
+        # whole dimension until that process exits; never oversubscribe it.
+        reserved=sum(json.loads(row['projection'] or '{}').get('allocated_download_workers',capacity)
+                     for row in live if row['kind']=='analysis')
+        used=sum(item.get('download_workers',0) for item in self.active.values() if item['kind']=='analysis')
+        return max(0,capacity-reserved-used)
+
     def _queue(self,kind):
         if not self.memory_sample_complete:return []
         capacity=self.limits['prepare_workers'] if kind=='prepare' else self.limits['workers']
@@ -292,6 +305,7 @@ class Scheduler:
             rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
         live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
+        download_free=self._free_download_workers(live) if kind=='analysis' else 0
         preparation_keys={}
         occupied_preparation=set()
         if kind=='prepare':
@@ -354,6 +368,8 @@ class Scheduler:
                 from .version_registration import is_deferred_version
                 eager=[row for row in datasets if row and (not is_deferred_version(json.loads(row['request'])) or
                        json.loads(row['request']).get('version_auxiliary_prepare'))]
+                if download_free<1 and any(row and json.loads(row['request']).get('version_groups') for row in datasets):
+                    continue
                 if any(not row for row in datasets) or any(row['status'] in ('failed','cancelled') for row in eager):
                     with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'failed','dataset_unavailable')
                     continue
@@ -377,8 +393,18 @@ class Scheduler:
         job=next(row for row in members if row['creator']==users[0])
         self.last_project=project;self.last_user[project]=job['creator'];return job
     def _launch(self,job,workers=None):
-        queue_projection={'runtime_storage':dict(self.store.runtime_storage(),control=str(self.store.root))}
+        workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
+        queue_projection={};download_workers=0
+        storage=self.store.runtime_storage()
+        queue_projection['runtime_storage']=dict(storage,control=str(self.store.root))
         if job['kind']=='analysis':
+            from .version_source_lifecycle import owns_versions
+            if owns_versions(self.store,validate_request(job)):
+                free=self._free_download_workers()
+                if not free:return False
+                share=max(1,self.limits['download_workers']*workers//self.limits['workers'])
+                download_workers=min(free,share)
+            queue_projection['allocated_download_workers']=download_workers
             from .analysis_queues import classify
             lane,count=classify(self.store,validate_request(job),self.limits['workers'])
             queue_projection.update(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
@@ -416,6 +442,7 @@ class Scheduler:
             with self.guard:
                 if self.stop_event.is_set():raise RuntimeError('dispatcher stopped before worker launch')
                 self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt,
+                                           download_workers=download_workers,
                                            delivery_policy=queue_projection.get('delivery_policy'))
                 if self.summary_model is None:tree.release(token)
                 else:tree.release(token,summary_model=self.summary_model)
@@ -479,7 +506,7 @@ class Scheduler:
                     # its capacity across independent paths; analysis uses
                     # the remaining capacity of its logical queue.
                     allocation=demand if chosen['engine_run_id'] else min(demand,free,share)
-                    self._launch(chosen,allocation)
+                    if self._launch(chosen,allocation) is False:break
                     if lane and chosen['id'] in self.active:
                         self.active[chosen['id']]['analysis_lane']=lane
                         self.last_analysis_lane=lane
