@@ -93,7 +93,7 @@ def test_single_and_paired_production_publication_and_resume(tmp_path, monkeypat
     ctx = context(tmp_path, format, comparison, window)
     result, data = publish_html(ctx)
     try:
-        assert (ctx.run / 'completed-frames.sqlite').is_file()
+        assert list((ctx.run / 'completed-frames').glob('*.sqlite'))
         card = next(f for f in data['frame']['items'] if f['target'].get('vsync_id') == 42)
         assert card['conclusion_mode'] == 'target'
         if comparison != 'single':

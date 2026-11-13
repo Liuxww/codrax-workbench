@@ -57,7 +57,7 @@ def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, m
                                      workers, nullcontext, lambda: False, resume=False)
     expected = [job['request']['unit_identity'] for job in jobs]
     assert [ref['unit_identity'] for ref in result] == expected
-    assert released == expected
+    assert sorted(released) == expected  # Independent completed units retire first.
     assert allocations == dict.fromkeys(expected, 1)
     assert admissions == (expected if tools_enabled else [])
 

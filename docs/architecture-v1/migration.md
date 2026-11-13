@@ -4632,7 +4632,7 @@ cleanup 分支将生产 Trace 的检查点缩到最终帧页数据。C++ 保留�
 Python 复用既有帧格式化与总览统计，删除完成单元的全局原生报告归并和回读回调。
 权威类图新增 FrameCardProjection/FrameCardReport，CompletedReportSource 改为只读
 逐帧流。恢复只提交完成标记及不透明展示载荷，不恢复调查过程。
-同输入实测、可见输出对照和剩余验证见 ../../docs/frame-page-only-cleanup-20261028.md。
+同输入实测、可见输出对照和剩余验证见 ../archive/2026-10/frame-page-only-cleanup-20261028.md。
 未部署；回退使用原配套候选包，不能混用 DLL 与绑定，不能重写冻结基线。
 
 ### 2026-10-28 SYS 窗口事实测量原型
