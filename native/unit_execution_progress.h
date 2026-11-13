@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdint>
 #include <utility>
+#include <array>
 
 namespace perfsage::unit {
 class ExecutionProgress {
@@ -59,6 +60,7 @@ private:
     }
 public:
     explicit ExecutionProgress(std::chrono::milliseconds interval=std::chrono::seconds(5)):interval_(interval) {}
+    const char* unit() const noexcept {return unit_.c_str();}
     ExecutionProgress(const ExecutionProgress&)=delete;
     ExecutionProgress& operator=(const ExecutionProgress&)=delete;
     void context(std::string unit,bool planning=false) {unit_=std::move(unit);planning_=planning;emit("started");}
@@ -81,6 +83,49 @@ public:
     }
     ~ExecutionProgress() {
         emit(std::uncaught_exceptions()>exceptions_?"failed":"completed");
+    }
+};
+
+// One bounded stderr summary per planning call. No timer callbacks, monitor
+// threads, per-function logging, result fields or additional artifact files.
+class SubstageTimings {
+    using Clock=std::chrono::steady_clock;
+    struct Entry {const char* name=nullptr;double ms=0;};
+    std::array<Entry,12> entries_{};
+    std::size_t size_=0,current_=0;
+    Clock::time_point started_=Clock::now();
+    const ExecutionProgress* progress_;
+    const char* group_;
+    int exceptions_=std::uncaught_exceptions();
+    void finish() noexcept {
+        if(current_<size_)entries_[current_].ms+=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
+    }
+public:
+    std::uint64_t functions=0,receive_candidates=0,frame_regex_calls=0,marker_checks=0;
+    SubstageTimings(const ExecutionProgress* progress,const char* group):progress_(progress),group_(group) {}
+    SubstageTimings(const SubstageTimings&)=delete;
+    SubstageTimings& operator=(const SubstageTimings&)=delete;
+    void next(const char* name) noexcept {
+        finish();current_=0;
+        while(current_<size_&&std::strcmp(entries_[current_].name,name)!=0)++current_;
+        if(current_==size_&&size_<entries_.size())entries_[size_++]={name,0};
+        started_=Clock::now();
+    }
+    ~SubstageTimings() {
+        finish();char line[2048];
+        auto used=std::snprintf(line,sizeof(line),"[native_subphases] unit=%s group=%s status=%s",
+            progress_?progress_->unit():"null",group_,std::uncaught_exceptions()>exceptions_?"failed":"completed");
+        if(used<0)return;
+        for(std::size_t i=0;i<size_&&std::size_t(used)<sizeof(line);++i) {
+            const auto n=std::snprintf(line+used,sizeof(line)-std::size_t(used)," %s_ms=%.3f",entries_[i].name,entries_[i].ms);
+            if(n<0)return;used+=n;
+        }
+        if(std::size_t(used)<sizeof(line))std::snprintf(line+used,sizeof(line)-std::size_t(used),
+            " functions=%llu receive_candidates=%llu frame_regex_calls=%llu marker_checks=%llu",
+            static_cast<unsigned long long>(functions),static_cast<unsigned long long>(receive_candidates),
+            static_cast<unsigned long long>(frame_regex_calls),static_cast<unsigned long long>(marker_checks));
+        // Single stdio call keeps summaries from concurrent units intact.
+        std::fprintf(stderr,"%s\n",line);std::fflush(stderr);
     }
 };
 

@@ -30,7 +30,7 @@ class AnalysisWorkflow <<service>> {
   +Other Trace units receive checkpoint refs; tools use explicit native result owner + same plan/apply; callbacks keep full inputs; pure units return compute capacity at first serialized chunk
   +Workbench: no default time cutoff; explicit deadline/reserve only; no 90% USS partial-report cutoff
   +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
-  +native admission requests ceil(source_count/4), capped by four and task CPU grant; minimum_slots waits rather than narrowing large units; restore final input order; no running-unit resize
+  +native admission minimum one slot per independent unit; spare granted in levels 2/3/4 before execution, bounded by source count/task lease; restore input order; no running-unit or tail resize
   +native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence
 }
 class WorkPlanner <<service>> {

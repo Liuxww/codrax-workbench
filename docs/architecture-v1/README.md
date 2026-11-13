@@ -462,3 +462,5 @@ require observed waiting; Ark GC/JIT execution points reuse existing root IDs.
 This cleanup publication is not a local-service deployment or wall-time acceptance.
 
 2026-11-13 IO/compute 第二批：工具链持锁 IO 清理、C++ source 持续补位、最终结果内存证据池已接入；行为边界和验收层级见 contracts.md 同日条目，Linux 满盘现场验收仍由部署侧执行。
+
+2026-11-13 规划热点批次：C++子段计时与保守正则前置、completed frames header复用、单槽批量准入；验证及大unit尾部限制见contracts.md同日条目。

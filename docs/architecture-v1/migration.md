@@ -5478,3 +5478,28 @@ C++ `load_source_lanes` 用标准 `std::async` / future 替换分组 join：最�
 等待、慢 fsync、写入失败及 owner 清理。20 源约 89.6MB 合成 SYS unit 在相同窗口
 配置下新旧业务 SHA 一致且无 facts 落盘；此为组件对照，不代表 Linux 满盘现场、
 75 份版本批次或 4000 Trace 的端到端验收。Linux 需重新构建原生库并跑完整发布门禁。
+
+
+## 2026-11-13 规划热点与批量单槽准入
+
+frame_catalogue_plan 保留原四个业务调用和次序，新增其分段墙钟计时；plan_scopes
+汇总 source_acquire、source_inventory、collect_frames、external_metrics、auto_detectors、
+explicit_rows、unlabelled、application_select、finalize 九段及函数/候选/正则调用计数。每次规划仅向原stderr
+追加有界汇总，不新增结果字段、监控线程、落盘文件或逐函数日志。
+
+collect_frames 先按原大小写敏感 ReceiveVsync contains 条件再捕获 now/vsyncId，
+其他前置仅排除确定的阴性，保留原regex、空/all平台行为、无数字/溢出、未闭合及
+冲突证据。原始完整性匹配与HiTrace清洗捕获各用对应前置，不改变旧aosp_prefix的
+完整性分支；复用同一次非stack判断。两遍长扫每4096函数读既有取消位，无Python/
+SQLite回调。轻目录释放、窗口事实加载和证据范围不变，不切回全量facts持久化。
+
+completed_frames保存复用已计算identity、header编码和SHA构造原格式reference；
+独立reference()和legacy读取仍独立计算、严格校验。行编码、事务、锁范围、缓存格式
+及证据校验不变；不新增全局缓存。源码兼容仅登记本次两文件的精确等价字节，保持
+既有canonical首项；原生实现变化仍按既有内核身份约束处理。
+
+批量准入minimums统一为1，小批次按现有2/3/4层级分配spare，总槽数不超任务租约。
+同unit的execution_slots固定到结束，不在尾部热扩容。宽批次下大unit可能只获1槽，
+其source加载会串行；必须分别报告整批吞吐与大unit尾延迟，不能以准入数推算耗时。
+取消/发布/原始工具顺序、writer限流和收尾责任沿用。本次不包含工作区已有的取消
+控制面试验，也不调整部署workers、writer池或调查并行。

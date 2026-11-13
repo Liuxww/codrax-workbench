@@ -342,11 +342,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # Most unit stages run on the calling thread; reserving four workers
         # throughout execute limited a 32-worker batch to eight such stages.
         # Pass the same allowance to C++ so its inner pools cannot oversubscribe.
-        # A large unit must not enter with one slot merely because the run
-        # contains many other units. Keep small-unit breadth and spend spare
-        # capacity on additional source lanes only after these demands.
-        minimums={id(job):min(workers,4,max(1,(len(job['batch']['sources'])+3)//4))
-                  if parallel else 1 for job in jobs}
+        # Admit independent units with one slot. Small batches still spend
+        # spare capacity on bounded source lanes below; a running unit keeps
+        # its original grant, including at the tail of a large batch.
+        minimums={id(job):1 for job in jobs}
         slot_limits={id(job):minimums[id(job)] if parallel else 4 for job in jobs}
         spare=max(0,workers-sum(slot_limits.values()))
         if parallel:

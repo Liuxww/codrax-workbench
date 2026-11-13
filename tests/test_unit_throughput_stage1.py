@@ -65,19 +65,19 @@ def test_live_legacy_owner_reserves_unknown_download_grant(store):
         scheduler.output_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
 
 
-@pytest.mark.parametrize('sources,expected_slots',[(5,2),(9,3),(13,4),(20,4)])
-def test_large_units_get_weighted_slots_without_exceeding_total_or_changing_order(tmp_path,monkeypatch,sources,expected_slots):
+@pytest.mark.parametrize('sources',[5,9,13,20])
+def test_large_units_keep_breadth_then_share_spare_without_changing_order(tmp_path,monkeypatch,sources):
     jobs=[]
     for i in range(5):
         value=_job();value['request']['unit_identity']='large-'+str(i)
         value['batch']['sources']=[{}]*sources
         value['request']['manifest']['sources']*=sources
         jobs.append(value)
-    allocations=[];active=0;peak=0;guard=Lock()
+    allocations={};active=0;peak=0;guard=Lock()
     def compute(request,**kwargs):
         nonlocal active,peak
         slots=request['execution_slots']
-        with guard:allocations.append(slots);active+=slots;peak=max(peak,active)
+        with guard:allocations[request['unit_identity']]=slots;active+=slots;peak=max(peak,active)
         try:
             time.sleep(.02)
             return _outcome(request)
@@ -88,7 +88,8 @@ def test_large_units_get_weighted_slots_without_exceeding_total_or_changing_orde
     monkeypatch.setattr(execution,'release_sources',lambda *a:None)
     refs=execution._execute_jobs(tmp_path,jobs,{'budgets':{'max_trace_bytes':1024}},8,
                                   lambda:__import__('contextlib').nullcontext(),lambda:False,resume=False)
-    assert allocations==[expected_slots]*5 and peak<=8 and active==0
+    assert [allocations[j['request']['unit_identity']] for j in jobs]==[2,2,2,1,1]
+    assert peak<=8 and active==0
     assert [r['unit_identity'] for r in refs]==[j['request']['unit_identity'] for j in jobs]
 
 

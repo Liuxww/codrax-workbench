@@ -93,15 +93,20 @@ def load(run,request):
 
 
 def reference(run,request,outcome):
+    header=dict(outcome,analysis={k:v for k,v in outcome['analysis'].items() if k!='findings'},
+                frame_order=[r['observation_id'] for r in outcome['analysis']['findings']])
+    return _reference(request,outcome,_read_path(run,request),_request_identity(request),_digest(_encode(header)))
+
+
+def _reference(request,outcome,path,identity,header_sha256):
     return dict(schema='completed-frame-result-reference/1',unit_identity=request['unit_identity'],
-                analysis_fingerprint=request['analysis_fingerprint'],request_identity=_request_identity(request),
-                path=str(_read_path(run,request)),frames=len(outcome['analysis']['findings']),
+                analysis_fingerprint=request['analysis_fingerprint'],request_identity=identity,
+                path=str(path),frames=len(outcome['analysis']['findings']),
                 reusable=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass') and
                     all(row.get('frame_result_complete') is True for row in outcome['analysis']['findings']),
                 source_identities=outcome['receipt']['source_identities'],implementation=request['implementation'],
                 frame_card_schema=outcome['analysis'].get('frame_card_schema'),
-                header_sha256=_digest(_encode(dict(outcome,analysis={k:v for k,v in outcome['analysis'].items()
-                    if k!='findings'},frame_order=[r['observation_id'] for r in outcome['analysis']['findings']]))))
+                header_sha256=header_sha256)
 
 
 def save(run,request,outcome,guard,cancelled):
@@ -193,7 +198,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                     publication_acquired-header_prepared,publication_held,
                     header_prepared-header_started,commit_started-publication_acquired,
                     committed-commit_started,publication_released-committed,thread_time()-publication_cpu)
-    return reference(run,request,outcome)
+    return _reference(request,outcome,path,identity,digest)
 
 
 def committed_reference(run,request):

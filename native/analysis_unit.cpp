@@ -621,9 +621,15 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(windowed) {
         memory.mark("frame_catalogue_loaded");
         enter("frame_catalogue_plan");
-        plan=plan_scopes(sources,range_input,config,control);bind_observation_identities(plan,sources);
-        startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
-        operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
+        {
+            SubstageTimings subtiming(control.execution_progress,"frame_catalogue_plan");
+            subtiming.next("plan_scopes");plan=plan_scopes(sources,range_input,config,control);
+            subtiming.next("bind_observation_identities");bind_observation_identities(plan,sources);
+            subtiming.next("operation_startup_states");
+            startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
+            subtiming.next("apply_frame_detail_demand");
+            operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
+        }
         std::vector<ScopeRequest> catalogue_requests;
         if(std::any_of(manifest.at("sources").items().begin(),manifest.at("sources").items().end(),
                 [](const Value& row){return row.at("side").text()=="baseline";})) {

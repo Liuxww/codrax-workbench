@@ -1,4 +1,6 @@
 #include "unit_scope_identity.h"
+#include "frame_marker_prefix.h"
+#include "unit_execution_progress.h"
 #include "analysis_dependencies.h"
 #include "unit_jank_features.h"
 #include "analysis_unit_contract.h"
@@ -580,7 +582,8 @@ std::string python_string(const Value& value) {
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
-    const Value& detection,
+    const Value& detection,perfsage::unit::SubstageTimings& timing,
+    const perfsage::unit::ControlView& control,
     const std::string& requested={},Value* completeness=nullptr) {
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
@@ -609,35 +612,52 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<std::pair<I,I>,ReceiveIdentity> receive_ids;
     std::set<I> receive_threads;
     const auto& store=*source.store;
+    const auto captured=[&](const std::regex& pattern,std::string_view name) {
+        ++timing.frame_regex_calls;return capture(pattern,name);
+    };
+    const auto matches=[&](const std::regex& pattern,std::string_view name) {
+        ++timing.frame_regex_calls;return std::regex_search(name.begin(),name.end(),pattern);
+    };
+    const auto non_stack=[&](const Function& fn) {
+        ++timing.marker_checks;return perfsage::non_stack_marker(fn.name,fn.asynchronous);
+    };
+    using perfsage::unit::maybe_aosp_frame;
+    using perfsage::unit::maybe_frame_marker;
     std::map<std::pair<I,I>,std::vector<perfsage::analysis::FrameFunctionRef>> render_frames;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
         for(const auto& fn:thread.second) {
+            if((++timing.functions&4095u)==0)check_cancelled(control);
             if(fn.closed&&fn.end>fn.start&&!fn.asynchronous) {
                 const I identity=perfsage::analysis::render_frame_identity(fn.name);
                 if(identity>=0)render_frames[{*pid,identity}].push_back({thread.first,&fn});
             }
             // Reuse the existing marker walk. No scheduler decoding or extra
             // Trace pass is needed for exact same-thread/process/frame-ID links.
-            if(fn.closed&&fn.end>fn.start&&!fn.asynchronous&&
-               !perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+            const bool stack=fn.closed&&fn.end>fn.start&&!fn.asynchronous&&!non_stack(fn);
+            if(stack) {
                 if(fn.pid>0&&(fn.name.find("Vsync")!=std::string::npos||fn.name.find("vsync")!=std::string::npos))
-                    if(const auto id=capture(on_vsync,fn.name))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start);
+                    if(const auto id=captured(on_vsync,fn.name))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start);
                 if(const auto count=aosp_jank_count(fn))if(const auto frame=containing_frame(thread.second,fn))
                     counted_frames.emplace(std::make_pair(thread.first,I(frame->index)),*count);
             }
-            if(fn.closed&&fn.end>fn.start&&!fn.asynchronous&&
-                !perfsage::non_stack_marker(fn.name,fn.asynchronous)&&capture(harmony_receive,fn.name))
+            if(stack&&maybe_frame_marker(fn.name,"receivevsync")&&captured(harmony_receive,fn.name))
                 receive_threads.insert(thread.first);
-            const auto now=capture(receive_now,fn.name);
-            const auto vsync=capture(receive_vsync_id,fn.name);
-            if(fn.name.find("ReceiveVsync")!=std::string::npos&&now&&vsync) {
-                auto& identity=receive_ids[{*pid,*now}];
-                if(identity.vsync<0)identity.vsync=*vsync;
-                else if(identity.vsync!=*vsync)identity.conflict=true;
+            // Keep the exact existing spelling/contains condition and admit
+            // the same incomplete rows; only move the expensive captures.
+            if(fn.name.find("ReceiveVsync")!=std::string::npos) {
+                ++timing.receive_candidates;
+                const auto now=captured(receive_now,fn.name);
+                const auto vsync=captured(receive_vsync_id,fn.name);
+                if(now&&vsync) {
+                    auto& identity=receive_ids[{*pid,*now}];
+                    if(identity.vsync<0)identity.vsync=*vsync;
+                    else if(identity.vsync!=*vsync)identity.conflict=true;
+                }
             }
         }
     }
+    std::uint64_t visited=0;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);
         const bool aosp_candidate=app_thread(store,thread.first)||(!requested.empty()&&pid&&*pid==thread.first&&
@@ -650,32 +670,33 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         I previous_frame_end=-1;
         I previous_process=-1;
         for(std::size_t index=0;index<thread.second.size();++index) {
+            if((++visited&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[index];
-            if(!fn.closed||fn.end<=fn.start||fn.asynchronous||perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+            if(!fn.closed||fn.end<=fn.start||fn.asynchronous||non_stack(fn)) {
                 // Only the otherwise skipped rows need an additional marker
                 // check. Valid rows reuse the established captures below.
                 const bool aosp_marker=completeness&&aosp_candidate&&aosp_platform(platform)&&
-                    std::regex_search(fn.name.begin(),fn.name.end(),aosp_frame_marker);
+                    perfsage::unit::maybe_raw_aosp_frame(fn.name)&&matches(aosp_frame_marker,fn.name);
                 if(aosp_marker&&!fn.closed){previous_frame_end=-1;previous_process=-1;}
                 const bool oh_marker=completeness&&pid&&harmony_platform(platform)&&
-                    (capture(harmony_receive,fn.name)||std::regex_search(
-                        perfsage::hitrace_name(fn.name).begin(),perfsage::hitrace_name(fn.name).end(),harmony_frame));
+                    ((maybe_frame_marker(fn.name,"receivevsync")&&captured(harmony_receive,fn.name))||
+                     (maybe_frame_marker(fn.name,"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name))));
                 if(aosp_marker||oh_marker)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
                 continue;
             }
             I identity=-1;std::string kind;
-            if(aosp_candidate&&aosp_platform(platform)) {
-                const auto id=capture(do_frame,fn.name);if(id){identity=*id;kind="aosp";}
+            if(aosp_candidate&&aosp_platform(platform)&&maybe_aosp_frame(fn.name)) {
+                const auto id=captured(do_frame,fn.name);if(id){identity=*id;kind="aosp";}
             }
             // Harmony app callbacks need a proven thread-to-process identity.
             // System-service callbacks with the same marker spelling must not
             // leak into the application frame directory.
             if(kind.empty()&&pid&&harmony_platform(platform)) {
-                const auto receive=capture(harmony_receive,fn.name);
+                const auto receive=maybe_frame_marker(fn.name,"receivevsync")?captured(harmony_receive,fn.name):std::optional<I>{};
                 if(receive) {kind="harmony";identity=*receive;}
-                else if(!has_receive&&std::regex_search(perfsage::hitrace_name(fn.name).begin(),perfsage::hitrace_name(fn.name).end(),harmony_frame)) {
+                else if(!has_receive&&maybe_frame_marker(fn.name,"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name))) {
                     kind="harmony";
-                    const auto now=capture(receive_now,fn.name);
+                    const auto now=captured(receive_now,fn.name);
                     if(now) {
                         const auto match=receive_ids.find({*pid,*now});
                         if(match!=receive_ids.end()&&!match->second.conflict)identity=match->second.vsync;
@@ -684,7 +705,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             }
             if(kind.empty()) {
                 if(completeness&&aosp_candidate&&aosp_platform(platform)&&aosp_prefix(fn.name)&&
-                        std::regex_search(fn.name.begin(),fn.name.end(),aosp_frame_marker))
+                        matches(aosp_frame_marker,fn.name))
                     (*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
                 continue;
             }
@@ -4806,6 +4827,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         throw std::runtime_error("presentation_ledger mode=on is not supported before M5");
     if(ledger_mode!="off"&&ledger_mode!="diagnose")
         throw std::runtime_error("invalid presentation_ledger mode");
+    SubstageTimings timing(control.execution_progress,"scope_plan");
+    timing.next("scope_source_inventory");
     ScopePlan plan;plan.presentation_ledger_mode=ledger_mode;auto directory=std::make_shared<FrameDirectory>();plan.frames=directory;
     directory->diagnostics=Object{{"source_frame_completeness",Object{}}};
     plan.metrics=Value::array();plan.frame_inventory=Object{};plan.metric_associations=Value::array();
@@ -4817,7 +4840,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     std::vector<std::size_t> function_counts(sources.entries.size(),0),frame_counts(sources.entries.size(),0);
     std::vector<bool> has_frame_timeline(sources.entries.size(),false);
     for(std::size_t source=0;source<sources.entries.size();++source) {
+        timing.next("scope_source_acquire");
         check_cancelled(control);const auto& entry=sources.acquire(source);
+        timing.next("scope_source_inventory");
         Object source_identity;
         for(const auto* key:{"source_id","sha256","side","clock_alignment","test_case_name","test_case_execution_id"})
             if(!entry.descriptor.at(key).null())source_identity.emplace(key,entry.descriptor.at(key));
@@ -4834,8 +4859,10 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         for(const auto& thread:entry.store->function_threads())function_counts[source]+=thread.second.size();
         const auto platform=normalize_platform(entry.descriptor,range_policy);
         Value frame_completeness=Object{{"scan_complete",false},{"incomplete_threads",Object{}}};
-        frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows,directory->aosp_windows,jank,
+        timing.next("scope_collect_frames");
+        frame_refs[source]=collect_frames(sources,source,platform,directory->applications,directory->rows,directory->aosp_windows,jank,timing,control,
             text(range_policy.at("application_name")),&frame_completeness);
+        timing.next("scope_source_inventory");
         frame_completeness["scan_complete"]=true;
         directory->diagnostics["source_frame_completeness"][std::to_string(source)]=std::move(frame_completeness);
         frame_counts[source]=frame_refs[source].size();
@@ -4860,6 +4887,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         plan.fragment_inventory["sources"].push(Value(std::move(metadata)));
     }
 
+    timing.next("scope_external_metrics");
     const auto* input=object(range_input);
     const auto* metrics=optional_array(range_input,"metrics");
     const auto kind=text(range_input.at("kind"));
@@ -4876,6 +4904,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     }
     // An explicit workbook authorizes its rows, including invalid/outside rows;
     // the configured ordinary detector must not create unrelated Trace scopes.
+    timing.next("scope_auto_detectors");
     if(kind.empty()||kind=="trace") {
         auto_duration_scopes(plan,*directory,sources,frame_refs,jank,control);
         auto_interval_scopes(plan,*directory,sources,range_policy,frame_refs,control);
@@ -4903,6 +4932,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         discovery_policy["_native_startup_execution"]["application"]=Value();
         auto_startup_scopes(discovered_startups,sources,frame_refs,discovery_policy,control);
     }
+    timing.next("scope_explicit_rows");
     WindowStartupIndexCache window_indices;
     WindowSubmissionIndexCache submission_indices;
     ContentPathIndexCache content_indices;
@@ -4962,7 +4992,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     }
     plan.diagnostics["operation_catalogue_binding_only_rows"]=catalogue_rows;
 
+    timing.next("scope_unlabelled");
     perfsage::unit::plan_unlabelled_scopes(plan,sources,range_input,range_policy,control);
+    timing.next("scope_application_select");
     const auto& requested_application=range_policy.at("application_name");
     if(!requested_application.null()) {
         const auto* name=string(requested_application);
@@ -4971,6 +5003,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         select_requested_application(plan,sources,frame_refs,*directory,kind,trim_space(*name),control);
     }
 
+    timing.next("scope_finalize");
     bind_window_desktop_associations(plan,sources,discovered_startups,range_policy,control,window_indices);
     // Preserve observed milestone boundaries on all startup platforms.
     for(auto& scope:plan.scopes)if(scope.purpose=="startup") {

@@ -9,9 +9,9 @@ from perfsage.vnext import native_execution as execution
 from test_native_execution_n01 import _job, _outcome
 
 
-@pytest.mark.parametrize('workers,count', [(32, 40), (8, 20)])
+@pytest.mark.parametrize('workers,count,sources', [(32,40,4),(8,20,4),(43,53,8),(43,53,20)])
 @pytest.mark.parametrize('tools_enabled', [False, True])
-def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, monkeypatch, workers, count, tools_enabled):
+def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, monkeypatch, workers, count, sources,tools_enabled):
     full = Event()
     lock = Lock()
     allocations = {}
@@ -21,7 +21,7 @@ def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, m
     for index in range(count):
         job = _job()
         job['request']['unit_identity'] = 'unit-%03d' % index
-        job['request']['manifest']['sources'] *= 4
+        job['request']['manifest']['sources'] *= sources
         jobs.append(job)
 
     def execute(request, **kwargs):

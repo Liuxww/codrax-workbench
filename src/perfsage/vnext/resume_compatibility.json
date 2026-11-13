@@ -13,7 +13,9 @@
       ],
       [
         "3069bd081490d26077baf1fa80ae0475cb86f03ca17a6f08c0923be0be202ad7",
-        "b99f40307d8b81161d0d24c37d845ff6389e83453fd8014b719da07086ac722e"
+        "b99f40307d8b81161d0d24c37d845ff6389e83453fd8014b719da07086ac722e",
+        "95526f77fee71f576c0399c7ed2b70fad35ace0a7eb5e22b76ba52ea17c80d7d",
+        "d83eeaf3a3c45f15ec963f38970ca68b2c30ed82ac8163a228c810a5853329c4"
       ]
     ],
     "vnext/task_publication.py": [
@@ -117,7 +119,9 @@
       ],
       [
         "d6e0c2be65ab849e6ec447673f7e29f84658f478670af69313e8d83612eff61d",
-        "70e5e959130967256d9142f2a75dd27ab8a63d7e9dc2bd5126dba2e0ca50b8fa"
+        "70e5e959130967256d9142f2a75dd27ab8a63d7e9dc2bd5126dba2e0ca50b8fa",
+        "115cd4c25f2c75c4947f0320d27ca4c256c82e052a5609a32e810af9ee19d037",
+        "8dd72229f0ae728602b20081ebc1c7ba007e0ae1a3e832cbdaea3057e0a87303"
       ]
     ],
     "codrax_capacity.py": [
