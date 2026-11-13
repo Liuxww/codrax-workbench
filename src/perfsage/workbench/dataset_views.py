@@ -18,7 +18,12 @@ def public_dataset(db, row):
         saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(row['id'],)).fetchone()
         manifest=json.loads(saved[0] or '{}') if saved else {}
     value['test_cases']=choices(request,manifest)
-    value['trace_count']=sum(entry['kind']=='trace' for entry in manifest.get('entries',[]))
+    if is_deferred_version(request):
+        # Frozen members count selected Traces even before (or during) download.
+        value['trace_count']=sum(len(unit['members']) for unit in
+                                 request.get('version_execution_units',{}).get('units',[]))
+    else:
+        value['trace_count']=sum(entry['kind']=='trace' for entry in manifest.get('entries',[]))
     sources=request.get('sources', [])
     assets=[dict(asset) for asset in db.execute(
         'SELECT id,name,side,kind,available FROM assets WHERE dataset_id=? ORDER BY id LIMIT 20', (row['id'],))]
