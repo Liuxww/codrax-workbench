@@ -11,13 +11,15 @@ from test_native_execution_n01 import _job, _outcome
 
 @pytest.mark.parametrize('workers,count,sources', [(32,40,4),(8,20,4),(43,53,8),(43,53,20)])
 @pytest.mark.parametrize('tools_enabled', [False, True])
-def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, monkeypatch, workers, count, sources,tools_enabled):
+def test_bulk_admits_only_units_with_source_weighted_minimum(tmp_path, monkeypatch, workers, count, sources,tools_enabled):
     full = Event()
     lock = Lock()
     allocations = {}
     released = []
     admissions = []
     jobs = []
+    minimum=min(workers,4,(sources+3)//4)
+    concurrent_units=workers//minimum
     for index in range(count):
         job = _job()
         job['request']['unit_identity'] = 'unit-%03d' % index
@@ -27,9 +29,9 @@ def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, m
     def execute(request, **kwargs):
         with lock:
             allocations[request['unit_identity']] = request['execution_slots']
-            if len(allocations) >= workers:
+            if len(allocations) >= concurrent_units:
                 full.set()
-        assert full.wait(3), 'source-count reservations blocked independent native units'
+        assert full.wait(3), 'units with sufficient reserved slots did not enter compute'
         return _outcome(request)
 
     monkeypatch.setattr(native_unit, 'execute', execute)
@@ -58,7 +60,7 @@ def test_bulk_admits_full_lease_before_any_multisource_unit_finishes(tmp_path, m
     expected = [job['request']['unit_identity'] for job in jobs]
     assert [ref['unit_identity'] for ref in result] == expected
     assert sorted(released) == expected  # Independent completed units retire first.
-    assert allocations == dict.fromkeys(expected, 1)
+    assert allocations == dict.fromkeys(expected, minimum)
     assert admissions == (expected if tools_enabled else [])
 
 

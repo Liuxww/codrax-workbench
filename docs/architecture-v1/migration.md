@@ -5503,3 +5503,9 @@ completed_frames保存复用已计算identity、header编码和SHA构造原格�
 其source加载会串行；必须分别报告整批吞吐与大unit尾延迟，不能以准入数推算耗时。
 取消/发布/原始工具顺序、writer限流和收尾责任沿用。本次不包含工作区已有的取消
 控制面试验，也不调整部署workers、writer池或调查并行。
+
+2026-11-14：按 source 最低槽数等待准入取代上述 minimums=1。Python 复用现有
+prepared_batches.minimum_slots，最低 min(workers,4,max(1,ceil(source_count/4)))；
+预算不足则等待计算槽归还，不改 C++ 固定 execution_slots、不新增运行期扩缩容。
+验证涵盖不同 source/worker 数、工具顺序、取消后重跑、资源归还与原生行为对照。
+等待凑槽可能闲置不足最低配额的余量，不能承诺整批吞吐提高。

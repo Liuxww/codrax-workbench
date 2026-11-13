@@ -65,8 +65,9 @@ def test_live_legacy_owner_reserves_unknown_download_grant(store):
         scheduler.output_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
 
 
+@pytest.mark.parametrize('workers',[1,3,8])
 @pytest.mark.parametrize('sources',[5,9,13,20])
-def test_large_units_keep_breadth_then_share_spare_without_changing_order(tmp_path,monkeypatch,sources):
+def test_large_units_wait_for_source_weighted_minimum_without_changing_order(tmp_path,monkeypatch,sources,workers):
     jobs=[]
     for i in range(5):
         value=_job();value['request']['unit_identity']='large-'+str(i)
@@ -86,10 +87,11 @@ def test_large_units_keep_breadth_then_share_spare_without_changing_order(tmp_pa
     monkeypatch.setattr(execution.native_unit,'execute',compute)
     monkeypatch.setattr(execution,'prepare_sources',lambda *a,**k:([],[]))
     monkeypatch.setattr(execution,'release_sources',lambda *a:None)
-    refs=execution._execute_jobs(tmp_path,jobs,{'budgets':{'max_trace_bytes':1024}},8,
+    refs=execution._execute_jobs(tmp_path,jobs,{'budgets':{'max_trace_bytes':1024}},workers,
                                   lambda:__import__('contextlib').nullcontext(),lambda:False,resume=False)
-    assert [allocations[j['request']['unit_identity']] for j in jobs]==[2,2,2,1,1]
-    assert peak<=8 and active==0
+    minimum=min(workers,4,(sources+3)//4)
+    assert [allocations[j['request']['unit_identity']] for j in jobs]==[minimum]*len(jobs)
+    assert peak<=workers and active==0
     assert [r['unit_identity'] for r in refs]==[j['request']['unit_identity'] for j in jobs]
 
 
@@ -109,6 +111,29 @@ def test_minimum_grant_waits_instead_of_starting_large_unit_with_one_slot():
                           minimum_slots=lambda j:1 if j['id']==0 else 4,ordered=False) as result:
         assert sorted(value for _,value in result)==[0,1]
     assert allocations=={0:3,1:4}
+
+
+def test_waiting_for_minimum_cancels_and_can_run_again_without_leaked_slots():
+    cancelled=Event();big_started=Event();released=[]
+    jobs=[dict(id=i,batch=dict(sources=[{}]*n)) for i,n in enumerate([3,20])]
+    def check():
+        if cancelled.is_set():raise NativeUnitCancelled('cancelled while waiting for slots')
+    def prepare(job,slots):
+        if job['id']==0:
+            assert slots==3 and not big_started.wait(.05)
+            cancelled.set()
+        else:big_started.set()
+        return job['id']
+    options=dict(max_job_slots=4,slot_limit=lambda j:3 if j['id']==0 else 4,
+                 minimum_slots=lambda j:1 if j['id']==0 else 4,ordered=False)
+    with pytest.raises(NativeUnitCancelled):
+        with prepared_batches(jobs,4,prepare,released.append,check,**options) as result:list(result)
+    assert released==[0] and not big_started.is_set()
+    cancelled.clear();allocations={};released.clear()
+    def resumed(job,slots):allocations[job['id']]=slots;return job['id']
+    with prepared_batches(jobs,4,resumed,released.append,check,**options) as result:
+        assert sorted(value for _,value in result)==[0,1]
+    assert allocations=={0:3,1:4} and sorted(released)==[0,1]
 
 
 @pytest.mark.parametrize('workers',[1,2,4])

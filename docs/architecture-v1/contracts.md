@@ -9361,3 +9361,12 @@ completed_frames保存复用已计算identity、header编码和SHA构造原格�
 其source加载会串行；必须分别报告整批吞吐与大unit尾延迟，不能以准入数推算耗时。
 取消/发布/原始工具顺序、writer限流和收尾责任沿用。本次不包含工作区已有的取消
 控制面试验，也不调整部署workers、writer池或调查并行。
+
+## 2026-11-14 按 source 最低槽数等待准入
+
+替代上节 minimums=1：并行 unit 最低槽数恢复为
+min(workers, 4, max(1, ceil(source_count / 4)))；不足时复用 prepared_batches
+的 compute_slots 条件等待，释放的计算槽满足最低配额后再准入，不降为单槽。
+小批次仍按原 spare 规则补齐，总预算、工具顺序和执行中固定配额不变。
+等待使用现有条件变量，不新增锁、线程、持久化或跨语言接口；取消和异常沿用原清理。
+单个大 unit 可占 4 槽，但槽数不足时余量暂闲置，整批并发可能下降；不实现动态补槽。
