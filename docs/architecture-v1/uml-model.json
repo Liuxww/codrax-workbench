@@ -2267,7 +2267,8 @@
         "plan_tools/apply_tools: same native tools rules and selected preanalysis",
         "write_checkpoint: bounded stream consumes owner; close on success/cancel/error",
         "Python retains validation header, not the complete result",
-        "finalize_frames: finish shared native explanations after tools, then transfer compact final results"
+        "finalize_frames: finish shared native explanations after tools, then transfer compact final results",
+        "execute_owned: non-planning trace/fence-gap/startup share execute_unit validation; same checkpoint codec and single-owner close; deployment fence_window exercises actual mode path"
       ]
     },
     "SourceSet": {

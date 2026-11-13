@@ -1446,7 +1446,9 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             publish(std::move(output),true,streamed_findings);
             if(control.progress)control.progress->enter("native_completed");
         }else if(retained) {
-            if(request.at("schema").text()!="native-analysis-unit-request/1"||request.at("kind").text()!="trace"||
+            // Owned checkpoint transport serves trace, fence and startup jobs.
+            // execute_unit retains the complete kind/rows/evidence validation.
+            if(request.at("schema").text()!="native-analysis-unit-request/1"||
                     !request.at("planning_mode").null())throw std::invalid_argument("invalid owned analysis request");
             auto owned=std::make_unique<OwnedUnitOutcome>();owned->value=execute_unit(request,control);
             publish(checkpoint_header(owned->value));*retained=owned.release();

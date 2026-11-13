@@ -1,5 +1,19 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-13：部署门禁的owned模式传输修复
+
+异步checkpoint路径会为Fence与启动unit调用execute_owned；原C++入口仅接受trace，
+导致部署fence_window门禁报invalid owned analysis request。Owned传输现复用execute_unit的
+完整请求校验，支持既有trace/fence-gap/startup三种kind；schema检查及planning_mode排除保持。
+原生决策、来源/attempt/预算/摘要校验、checkpoint格式和owner关闭责任不变，无新增落盘。
+部署须配对重建原生库；只更新Python或继续使用旧.so不能修复该限制。新内核身份不静默兼容旧任务。
+回退使用上一成套source/native发布。实际门禁Fence场景及行为对照记录位于
+G:/codrax_test/validation/owned-mode-hotfix-20261113/；本机验证不等于Linux部署现场验收。
+
+本轮主工作区原生构建完成，99项相关回归通过，包括实际部署Fence场景、三种kind的完整结果对照、
+部分/完成状态恢复、心跳、取消及清理；原生构建收据/符号门禁通过。两项旧流式等值测试在旧库复现失败，
+现有部署严格比较器验证业务一致，仅允许既定runnable-contention非负计时值不同；未修改冻结期望。
+
 ## 2026-11-13：unit吞吐第一批
 
 版本Trace下载使用独立download_workers总额度，默认max(8, workers)，可显式配置；
