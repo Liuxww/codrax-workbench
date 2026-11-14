@@ -18,7 +18,8 @@ namespace perfsage::unit {
 // and publish receives results in input order. Async futures join on unwind.
 template<class ResourceFor,class Load,class Publish,class Check>
 void load_source_lanes(std::size_t count,std::size_t workers,std::uintmax_t limit,
-                       ResourceFor resource_for,Load load,Publish publish,Check check) {
+                       ResourceFor resource_for,Load load,Publish publish,Check check,
+                       std::size_t result_window=0) {
     if(workers<=1) {
         for(std::size_t index=0;index<count;++index) {check();publish(index,load(index));}
         return;
@@ -38,7 +39,9 @@ void load_source_lanes(std::size_t count,std::size_t workers,std::uintmax_t limi
     // A slow head must not let finished later Stores accumulate without
     // bound. One extra wave preserves refill while bounding unpublished
     // owners, independently of the active parser byte allowance.
-    const auto lookahead=workers>count/2?count:workers*2;
+    // Compact planning results may use the full input frontier; parser callers
+    // retain the bounded Store lookahead unless explicitly overridden.
+    const auto lookahead=result_window?result_window:(workers>count/2?count:workers*2);
     std::uintmax_t bytes=0;
     bool failed=false;
     auto hold=[&](std::size_t index,const Resource& resource) {

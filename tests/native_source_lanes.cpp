@@ -136,9 +136,29 @@ void completed_results_are_bounded() {
     assert(published==20&&live==0&&peak<=4);
 }
 
+void compact_results_do_not_block_refill() {
+    std::mutex mutex;std::condition_variable changed;bool tail=false;
+    std::atomic<int> active{0};std::size_t published=0;
+    auto load=[&](std::size_t index) {
+        Active owner(active);assert(active<=2);
+        if(index==0) {
+            std::unique_lock<std::mutex> lock(mutex);
+            if(!changed.wait_for(lock,2s,[&]{return tail;}))
+                throw std::runtime_error("compact planning results blocked the source frontier");
+        } else if(index==11) {
+            {std::lock_guard<std::mutex> lock(mutex);tail=true;}changed.notify_all();
+        }
+        return index;
+    };
+    perfsage::unit::load_source_lanes(12,2,12,resource,load,
+        [&](auto index,auto value){assert(index==published++&&index==value);},[]{},12);
+    assert(tail&&published==12&&active==0);
+}
+
 int main() {
     refill();admission();cleanup();completed_path_is_retained_until_publication();
     completed_results_are_bounded();
+    compact_results_do_not_block_refill();
     auto load=[](std::size_t index){std::this_thread::sleep_for(index%5==0?60ms:5ms);return index;};
     const auto start=std::chrono::steady_clock::now();
     // Controlled reference of the prior four-source join barrier, not a Trace benchmark.
