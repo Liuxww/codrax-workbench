@@ -2942,13 +2942,15 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     continue;
                 }
                 const auto& function=functions[index];
+                const bool is_jank=jank_prefix(function.name);
                 const bool radar_prefix=function.name.rfind("JANK_FRAME_UNFILTERED:",0)==0||
                     function.name.rfind("H:JANK_FRAME_UNFILTERED:",0)==0;
+                if(!is_jank&&!radar_prefix)continue;
                 const bool is_harmony_radar=radar_prefix&&std::regex_search(function.name,radar_event);
                 if(!function.closed||function.end<=function.start||
                     (!is_harmony_radar&&(function.asynchronous||
                      perfsage::non_stack_marker(function.name,function.asynchronous))))continue;
-                if(jank_prefix(function.name)&&std::regex_match(function.name,jank_event)) {
+                if(is_jank&&std::regex_match(function.name,jank_event)) {
                     if(!aosp_platform(selected_platform))continue;
                     ++std::get<I>(counters["matched_markers"].data);
                     const auto parsed_count=aosp_jank_count(function);I count=parsed_count.value_or(0);
