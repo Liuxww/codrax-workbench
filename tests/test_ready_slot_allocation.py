@@ -1,0 +1,53 @@
+"""Share the live compute lease among ready sources without resizing a unit."""
+from threading import Event, Lock
+
+from perfsage.vnext.case_scheduler import prepared_batches
+from test_case_scheduler import jobs
+
+
+def allocation(widths, capacity, initially_ready, expected):
+    planned = jobs(len(widths))
+    for job, width in zip(planned, widths):
+        job['batch']['sources'] = [{}] * width
+    release, full = Event(), Event()
+    lock = Lock()
+    granted, active, peak = {}, {}, [0]
+
+    def prepare(job, slots, done):
+        with lock:
+            granted[job['id']] = slots
+            active[job['id']] = slots
+            total = sum(active.values())
+            peak[0] = max(peak[0], total)
+            assert total <= capacity
+            if total == capacity:
+                full.set()
+        try:
+            assert release.wait(5)
+            return job['id']
+        finally:
+            with lock:
+                active.pop(job['id'])
+            done()
+
+    minimum = lambda job: min(capacity, 4, max(1, (widths[job['id']] + 3) // 4))
+    with prepared_batches(planned, capacity, prepare, lambda _: None, lambda: None,
+        ordered=False, completion_slots=1, deferred_completion=True, ready_slots=True,
+        ready=lambda job: job['id'] in initially_ready or release.is_set(),
+        slot_limit=lambda job: min(capacity, widths[job['id']]), minimum_slots=minimum) as results:
+        try:
+            assert full.wait(5), granted
+            with lock:
+                assert granted == expected
+        finally:
+            release.set()
+        assert sorted(value for _, value in results) == list(range(len(planned)))
+    assert not active and peak[0] == capacity
+
+
+def test_few_ready_units_share_spares_even_when_total_job_count_exceeds_capacity():
+    allocation([20, 2] + [8] * 51, 16, {0, 1}, {0: 14, 1: 2})
+
+
+def test_many_ready_units_keep_source_weighted_minimums_before_spares():
+    allocation([8] * 53, 43, set(range(53)), {0: 3, **{i: 2 for i in range(1, 21)}})

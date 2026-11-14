@@ -68,7 +68,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
-                     minimum_slots=None,deferred_completion=False,ordered_followup=False):
+                     minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -105,8 +105,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         if not cleanup('release',lambda:release(result),job):stop_admission()
         if not cleanup('retire',lambda:retire(job),job):stop_admission()
         return cleanup_errors[first:]
-    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s ready_bypass=%s ordered_followup=%s',
-                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,ready_bypass,ordered_followup)
+    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s ready_bypass=%s ordered_followup=%s ready_slots=%s',
+                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,ready_bypass,ordered_followup,ready_slots)
     if not parallel or (capacity == 1 and not deferred_completion):
         def serial():
             remaining=list(jobs)
@@ -161,9 +161,11 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
             if reason is not None and now-wait_logged>=60:
                 observed=memory_status()
                 LOG.warning('stage=case_admission_wait status=waiting reason=%s elapsed_s=%.6f run_id=%s '
-                    'capacity=%d reserved_slots=%d uss_bytes=%s budget_bytes=%s resident_bytes=%d',
+                    'capacity=%d reserved_slots=%d uss_bytes=%s budget_bytes=%s resident_bytes=%d '
+                    'available_bytes=%s memory_sample_complete=%s unmeasured_processes=%s root_pid=%s',
                     reason,now-wait_started,run_id,capacity,reserved,observed.get('uss_bytes'),
-                    observed.get('budget_bytes'),resident_bytes)
+                    observed.get('budget_bytes'),resident_bytes,observed.get('available_bytes'),
+                    observed.get('memory_sample_complete'),observed.get('unmeasured_processes'),observed.get('root_pid'))
                 wait_logged=now
             return
         if wait_reason is not None:
@@ -194,6 +196,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         head_ready=ready(jobs[cursor])
                         protect_head=not head_ready and (ordered or ordered_followup)
                         head_slots=(0 if not protect_head else
+                                    minimums[id(jobs[cursor])] if ready_slots else
                                     min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources']))))
                         room=capacity-reserved-head_slots
                         candidate=(next((index for index in range(cursor,len(jobs))
@@ -225,6 +228,26 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 record_wait('ordered_head' if protect_head else 'resident_storage');break
                         record_wait(None)
                         slots=min(room,limits[id(job)],max(1,len(job['batch']['sources'])))
+                        if ready_slots:
+                            # Guarantee ready units their source-weighted base
+                            # before sharing spare permits. Grants are immutable
+                            # after admission and never exceed the task lease.
+                            grants={};ceilings={};left=room
+                            for index in range(cursor,len(jobs)):
+                                other=jobs[index];key=id(other)
+                                if index in submitted or not ready(other):continue
+                                base=minimums[key]
+                                if base>left:break
+                                grants[key]=base;left-=base
+                                ceilings[key]=min(limits[key],max(1,len(other['batch']['sources'])))
+                            while left:
+                                progressed=False
+                                for key in grants:
+                                    if grants[key]<ceilings[key]:
+                                        grants[key]+=1;left-=1;progressed=True
+                                        if not left:break
+                                if not progressed:break
+                            slots=grants[id(job)]
                         lease={'held':slots}
                         def complete_compute(lease=lease,retained=0 if deferred_completion else min(slots,completion_slots or slots)):
                             nonlocal reserved

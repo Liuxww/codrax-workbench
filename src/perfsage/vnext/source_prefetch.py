@@ -12,12 +12,16 @@ LOG=logging.getLogger('perfsage.vnext')
 
 
 class SourcePrefetch:
-    def __init__(self,jobs,workers,byte_capacity,acquire,check,needed):
+    def __init__(self,jobs,workers,byte_capacity,acquire,check,needed,*,download_workers=None):
+        if download_workers is not None and (type(download_workers) is not int or download_workers<1):
+            raise ValueError('download_workers must be a positive integer')
         self.jobs=jobs;self.capacity=byte_capacity;self.acquire=acquire
-        self.max_pending=2*max(1,workers)
+        self.download_workers=download_workers
+        self.max_pending=2*max(1,workers,download_workers or 1)
         self.check=check;self.needed=needed;self.stop=Event();self.guard=Condition()
         self.pool=self._make_pool(workers)
         self.futures={};self.by_source={};self.weights={};self.resident=0;self.error=None
+        self.pending_transfers=0;self.finished_sources=set()
         self.owner=Thread(target=self._coordinate,name='source-prefetch-admission',daemon=True)
 
     def __enter__(self):
@@ -28,8 +32,9 @@ class SourcePrefetch:
 
     def _make_pool(self,workers):
         # These threads coordinate unit futures, not individual transfers.
-        # Keep the existing 2*workers frontier; a slow first unit must not
-        # prevent another admitted unit from using the source download pool.
+        # The transfer pool remains owned by the adapter. Version downloads
+        # use a completion-driven prefix; shared-copy callers keep their
+        # original resident-unit window and retirement policy.
         return ThreadPoolExecutor(max_workers=self.max_pending,thread_name_prefix='source-prefetch')
 
     def _weight(self,job):
@@ -57,6 +62,23 @@ class SourcePrefetch:
     def _cancel(self,pending):
         pending.cancel()
 
+    def _window_full(self):
+        if self.download_workers is None:return len(self.futures)>=self.max_pending
+        # Completed inputs retain their byte ownership, not a download turn.
+        # Concentrate transfers on a small prefix, widening it for small units
+        # so the independent download lease can still be filled.
+        pending=[job for job in self.jobs if id(job) in self.futures
+                 and not self._done(self.futures[id(job)])]
+        return len(pending)>=8 and self.pending_transfers>=self.download_workers
+
+    def source_finished(self,source):
+        """Release a transfer turn, never raw-input ownership or compute slots."""
+        with self.guard:
+            identity=source['source_id']
+            if identity in self.by_source and identity not in self.finished_sources:
+                self.finished_sources.add(identity);self.pending_transfers-=1
+                self.guard.notify_all()
+
     def _coordinate(self):
         try:
             for job in self.jobs:
@@ -69,12 +91,17 @@ class SourcePrefetch:
                     self.check()
                     with self.guard:
                         if self.stop.is_set():return
-                        full=(len(self.futures)>=self.max_pending or
+                        window_full=self._window_full()
+                        full=(window_full or
                               (self.capacity is not None and self.resident+weight>self.capacity))
                         if not full:
                             self.resident+=weight
-                            LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d limit_bytes=%s',
-                                job.get('request',{}).get('unit_identity'),len(sources),self.resident,self.capacity)
+                            self.pending_transfers+=sum(bool(row.get('acquisition_ref')) for row in sources)
+                            LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d '
+                                'limit_bytes=%s pending_units=%d pending_sources=%s download_workers=%s',
+                                job.get('request',{}).get('unit_identity'),len(sources),self.resident,self.capacity,
+                                1+sum(not self._done(item) for item in self.futures.values()),
+                                self.pending_transfers if self.download_workers is not None else None,self.download_workers)
                             future=self._submit(job)
                             self.futures[id(job)]=future;self.weights[id(job)]=weight
                             for index,source in enumerate(sources):
@@ -83,7 +110,7 @@ class SourcePrefetch:
                             break
                         if not waiting:
                             LOG.warning('stage=source_prefetch status=waiting reason=%s unit=%s resident_bytes=%d required_bytes=%d limit_bytes=%s',
-                                'unit_slots' if len(self.futures)>=self.max_pending else 'resident_storage',
+                                'download_window' if window_full else 'resident_storage',
                                 job.get('request',{}).get('unit_identity'),self.resident,weight,self.capacity)
                             waiting=True
                         if self.capacity is not None and self.resident+weight>self.capacity:
@@ -122,7 +149,9 @@ class SourcePrefetch:
             self.weights.pop(id(job),None)
             # Drop descriptors after the adapter retires physical ownership.
             self.futures.pop(id(job),None)
-            for source in job['batch']['sources']:self.by_source.pop(source['source_id'],None)
+            for source in job['batch']['sources']:
+                self.by_source.pop(source['source_id'],None)
+                self.finished_sources.discard(source['source_id'])
             self.guard.notify_all()
 
     def __exit__(self,*exc):

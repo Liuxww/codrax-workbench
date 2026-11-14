@@ -2172,14 +2172,12 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     };
     SourceSet result;result.entries.reserve(rows->size());
     // One lease is shared by this unit, never multiplied by a nested pool.
-    // Cap in-flight parser temporaries; completed Store owners remain resident.
-    constexpr std::size_t source_worker_limit=4;
-    // Completed facts and query indexes live until this unit returns. The
-    // parser worker cap is not a fact-residency budget.
+    // Parser concurrency follows the unit lease. Path/byte admission still
+    // bounds temporary loads; completed facts remain resident until return.
     constexpr std::uintmax_t source_window_bytes=1024ULL*1024*1024;
     const bool windowed=parser_policy.at("_frame_catalogue_only").integer()!=0||
                         !parser_policy.at("_frame_fact_ranges").null();
-    const auto workers=std::max(std::size_t(1),std::min(control.workers,source_worker_limit));
+    const auto workers=std::max(std::size_t(1),std::min(control.workers,rows->size()));
     struct Resources {std::string read,write;std::uintmax_t bytes=0;bool independent=false;};
     auto normalized_path=[](const std::string& path) {
         if(path.empty()||path.find('\0')!=std::string::npos)return std::string();

@@ -248,7 +248,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                                     elapsed_ms=round((perf_counter()-started)*1000,3)),
                                 release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
             finally:owned_resources.close()
-        try:pending=writers.submit(outcome,persist)
+        try:pending=writers.submit(outcome,persist,unit=request['unit_identity'])
         except BaseException:
             owned_resources.close();raise
         if on_unit is None and on_checkpoint is None:return pending
@@ -354,16 +354,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # Grants remain fixed during execution and within the task lease.
         minimums={id(job):min(workers,4,max(1,(len(job['batch']['sources'])+3)//4))
                   if parallel else 1 for job in jobs}
-        slot_limits={id(job):minimums[id(job)] if parallel else 4 for job in jobs}
-        spare=max(0,workers-sum(slot_limits.values()))
-        if parallel:
-            # Fill one level at a time, keeping independent units runnable.
-            # Skip sources that cannot use another slot so their share is not
-            # stranded when units contain different numbers of sources.
-            for width in (2,3,4):
-                for job in jobs:
-                    if spare and slot_limits[id(job)]<width<=len(job['batch']['sources']):
-                        slot_limits[id(job)]+=1;spare-=1
+        slot_limits={id(job):min(workers,max(1,len(job['batch']['sources']))) if parallel else 4 for job in jobs}
         job_slots=max(slot_limits.values(),default=1 if parallel else 4)
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
@@ -371,6 +362,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
+            ready_slots=parallel,
             # Computing ready successors does not reorder tool budget grants.
             # Reserve the missing head's permits, prepare thread and raw bytes.
             ready_bypass=parallel and workers>1,

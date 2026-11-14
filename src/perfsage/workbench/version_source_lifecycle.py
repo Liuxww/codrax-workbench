@@ -59,7 +59,8 @@ class VersionSourceLifecycle:
         from ..vnext.source_prefetch import SourcePrefetch
         @contextmanager
         def session():
-            prefetch=SourcePrefetch(jobs,workers,self.residency_limit,self._acquire_batch,check,needed)
+            prefetch=SourcePrefetch(jobs,workers,self.residency_limit,self._acquire_batch,check,needed,
+                                    download_workers=self.download_workers)
             self.prefetcher=prefetch
             try:
                 with prefetch:yield prefetch
@@ -200,6 +201,7 @@ class VersionSourceLifecycle:
         return self._acquire_batch(sources,check)
 
     def _acquire_batch(self,sources,check):
+        prefetch=self.prefetcher
         provider=self.validate(sources)
         self._admit_batch(sources)
         def acquire_source(row):
@@ -216,6 +218,8 @@ class VersionSourceLifecycle:
                     self.progress('download',downloaded_files=self.done,total_files=len(self.objects),
                         source_id=row['source_id'],error_code=error.code)
                 return failed
+            finally:
+                if prefetch is not None:prefetch.source_finished(row)
         futures=[self.pool.submit(acquire_source,row) if row.get('acquisition_ref') else None for row in sources]
         # Completion order never changes input order or the case budget ledger.
         return [future.result() if future else row for row,future in zip(sources,futures)]

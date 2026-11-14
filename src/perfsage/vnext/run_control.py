@@ -50,4 +50,7 @@ def admission_memory_status(run,workers):
     from ..parse_admission import settings,memory_observation
     policy=settings(run.parent,workers=workers)
     observed=memory_observation(policy.get('root_pid'))
-    return dict(uss_bytes=observed['uss_bytes'],budget_bytes=policy.get('memory_bytes'))
+    return dict(uss_bytes=observed['uss_bytes'],budget_bytes=policy.get('memory_bytes'),
+                available_bytes=observed['available_bytes'],root_pid=policy.get('root_pid'),
+                memory_sample_complete=observed['memory_sample_complete'],
+                unmeasured_processes=observed['unmeasured_processes'])

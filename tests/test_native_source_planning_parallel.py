@@ -76,7 +76,7 @@ def test_source_planning_matches_one_slot_for_all_detectors(tmp_path, mode, wind
     assert expected['analysis']['frame_inventory']['frame_count'] > 0
     if mode in ('frame_duration', 'jank_event_sync', 'trace_marker', 'present_fence'):
         assert expected['analysis']['metrics']
-    for slots in (2, 4):
+    for slots in (2, 4, 8):
         assert_equal_execution(native_unit.execute(dict(value, execution_slots=slots)), expected)
     if mode == 'jank_event_sync':
         metrics = expected['analysis']['metrics']
@@ -94,7 +94,8 @@ def test_twenty_source_comparison_and_failed_source_preserve_order(tmp_path, mod
     expected = native_unit.execute(value)
     assert len(expected['analysis']['sources']) == 20
     assert expected['analysis']['findings'] or mode == 'frame_interval'
-    assert_equal_execution(native_unit.execute(dict(value, execution_slots=4)), expected)
+    for slots in (4, 8, 16):
+        assert_equal_execution(native_unit.execute(dict(value, execution_slots=slots)), expected)
     assert not list(tmp_path.rglob('*.psfacts'))
 
 

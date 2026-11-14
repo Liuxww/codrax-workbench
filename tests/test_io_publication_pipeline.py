@@ -119,6 +119,33 @@ def test_completion_queue_bounds_and_drains_owned_actions_on_cancel(tmp_path):
     assert closed==[True] and writers.count==writers.bytes==0
 
 
+@pytest.mark.parametrize('queue_units,reason',[(1,'unit_limit'),(2,'none')])
+def test_completion_queue_separates_admission_and_dispatch_wait(tmp_path,caplog,queue_units,reason):
+    layout(tmp_path,queue_units=queue_units)
+    release=Event();entered=Event()
+    def first():
+        entered.set();assert release.wait(5)
+    with CompletionWriters(tmp_path,lambda:False) as writers:
+        initial=writers.submit({},first,unit='first')
+        assert entered.wait(3)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending=pool.submit(writers.submit,{},lambda:'done',unit='second')
+            try:
+                time.sleep(.08)
+                assert pending.done()==(queue_units==2)
+            finally:release.set()
+            assert pending.result(timeout=3).result(timeout=3)=='done'
+        initial.result(timeout=3)
+    text=next(record.getMessage() for record in caplog.records
+              if 'stage=completion_queue ' in record.getMessage() and 'unit=second ' in record.getMessage())
+    fields=dict(part.split('=',1) for part in text.split())
+    assert fields['status']=='completed' and fields['wait_reason']==reason
+    assert float(fields['estimate_s'])>=0 and float(fields['action_s'])>=0
+    field='admission_wait_s' if queue_units==1 else 'dispatch_wait_s'
+    assert float(fields[field])>=.05
+    assert writers.count==writers.bytes==0
+
+
 def test_compute_continues_while_first_checkpoint_writer_is_slow(tmp_path,monkeypatch):
     layout(tmp_path,queue_units=3);writing=Event();second_compute=Event();release=Event()
     jobs=[]

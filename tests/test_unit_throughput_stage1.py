@@ -67,7 +67,7 @@ def test_live_legacy_owner_reserves_unknown_download_grant(store):
 
 @pytest.mark.parametrize('workers',[1,3,8])
 @pytest.mark.parametrize('sources',[5,9,13,20])
-def test_large_units_wait_for_source_weighted_minimum_without_changing_order(tmp_path,monkeypatch,sources,workers):
+def test_large_units_preserve_minimum_budget_and_result_order(tmp_path,monkeypatch,sources,workers):
     jobs=[]
     for i in range(5):
         value=_job();value['request']['unit_identity']='large-'+str(i)
@@ -90,7 +90,9 @@ def test_large_units_wait_for_source_weighted_minimum_without_changing_order(tmp
     refs=execution._execute_jobs(tmp_path,jobs,{'budgets':{'max_trace_bytes':1024}},workers,
                                   lambda:__import__('contextlib').nullcontext(),lambda:False,resume=False)
     minimum=min(workers,4,(sources+3)//4)
-    assert [allocations[j['request']['unit_identity']] for j in jobs]==[minimum]*len(jobs)
+    # Minimums still gate admission. Remaining ready units can now receive
+    # additional permits instead of leaving the tail permanently at minimum.
+    assert all(minimum<=allocations[j['request']['unit_identity']]<=min(workers,sources) for j in jobs)
     assert peak<=workers and active==0
     assert [r['unit_identity'] for r in refs]==[j['request']['unit_identity'] for j in jobs]
 
@@ -174,7 +176,7 @@ def test_source_downloads_are_independent_of_one_cpu_and_write_each_source_once(
     monkeypatch.setattr(lifecycle,'_acquire',acquire)
     try:
         with lifecycle.prefetch(jobs,1,lambda:None,lambda _:True) as owner:
-            assert owner.max_pending==2
+            assert owner.download_workers==4 and owner.max_pending==8
             def compute(j,slots):return owner.acquired(j['batch']['sources'])
             def release(rows):
                 retired.append(rows[0]['source_id'][0])

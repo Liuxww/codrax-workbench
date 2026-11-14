@@ -67,23 +67,40 @@ class CompletionWriters:
         self.count=0;self.bytes=0;self.closed=False
         self.pool=ThreadPoolExecutor(max_workers=workers,thread_name_prefix='result-writer')
 
-    def submit(self,value,action):
+    def submit(self,value,action,*,unit=None):
         from ..native_unit import NativeOwnedOutcome
+        started=monotonic()
         weight=self.capacity if isinstance(value,NativeOwnedOutcome) else resident_size(value,self.capacity)
+        measured=monotonic();wait_reason='none'
         # One oversized result may enter alone; never deadlock on its own size.
         while True:
-            check_cancelled(self.cancelled)
+            try:check_cancelled(self.cancelled)
+            except BaseException:
+                LOG.warning('stage=completion_queue status=cancelled run_id=%s unit=%s '
+                    'estimate_s=%.6f admission_wait_s=%.6f wait_reason=%s result_bytes=%d',
+                    Path(self.run).name,unit,measured-started,monotonic()-measured,wait_reason,weight)
+                raise
             with self.guard:
                 if self.closed:raise RuntimeError('completion writer is closed')
                 if self.count<self.units and (self.count==0 or self.bytes+weight<=self.capacity):
-                    self.count+=1;self.bytes+=weight;break
+                    self.count+=1;self.bytes+=weight
+                    count,owned=self.count,self.bytes
+                    break
+                wait_reason='unit_limit' if self.count>=self.units else 'byte_limit'
                 self.guard.wait(.05)
+        admitted=monotonic()
         def finish():
+            dispatched=monotonic();status='failed'
             try:
-                return action()
+                result=action();status='completed';return result
             finally:
                 with self.guard:
                     self.count-=1;self.bytes-=weight;self.guard.notify_all()
+                LOG.warning('stage=completion_queue status=%s run_id=%s unit=%s estimate_s=%.6f admission_wait_s=%.6f '
+                    'dispatch_wait_s=%.6f action_s=%.6f wait_reason=%s result_bytes=%d queued_units=%d '
+                    'queued_bytes=%d limit_units=%d limit_bytes=%d',
+                    status,Path(self.run).name,unit,measured-started,admitted-measured,dispatched-admitted,
+                    monotonic()-dispatched,wait_reason,weight,count,owned,self.units,self.capacity)
         try:return self.pool.submit(finish)
         except BaseException:
             with self.guard:self.count-=1;self.bytes-=weight;self.guard.notify_all()

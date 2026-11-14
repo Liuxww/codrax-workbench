@@ -9424,3 +9424,23 @@ Python 完成 writer 将该元数据以只读视图交给原收集回调，并�
 
 旧 Python 兼容/oracle 实现保留用于独立行为对照，不由生产报告调用本段已迁移的规则。
 该边界是新增窄原生能力，不改变整单元分析 ABI、原始首根因、测量、输出基线及统计口径。
+
+
+## 2026-11-14：下载前沿与已就绪 source 槽位
+
+本段替代前文版本预取的 2*计算 workers 全生命周期窗口及静态 1..4 槽分配。
+版本下载先集中在 8 个尚未完成下载的 unit；待传输 source 数不足下载授予时扩大前沿。
+source_finished(source) 只归还下载轮次，幂等处理；输入字节仍到消费端 release(job) 才归还。
+每个 batch 捕获所属预取会话，失败/取消的尾部回调不能计入下一会话。共享文件复制窗口不变。
+
+计算准入按当前 ready 集合先授予 source 加权最低槽，再轮转分配余量；上限为
+min(source_count, task workers)。未就绪且有序后处理的队首预留最低槽、准备线程和输入额度。
+unit 开始后额度固定，C++ source 加载、轻量扫描和自动检测复用同一额度；保留路径冲突、
+解析字节预算、输入序归并、取消收拢和证据不足边界。不修改缓存身份、证据或 C ABI。
+
+CompletionWriters.submit 的 unit 为可选诊断标签。只增加结果估算、队列准入等待、
+executor 派发等待及 action 耗时计时；writer 数量、单位/字节队列、磁盘限流和锁顺序不变。
+不新增 Trace 副本、事实缓存或中间结果落盘。源码模式和 UML 类图权威源同步这些契约。
+
+内存等待诊断补充 available_bytes、memory_sample_complete、unmeasured_processes、root_pid；
+继续使用实测进程树 USS 与原预算，不按单 unit 估算乘以并发数，不放宽采样完整性保护。

@@ -87,7 +87,7 @@ void check_cancelled(const perfsage::unit::ControlView& control){if(cancelled(co
 template<class Work,class Publish>
 void plan_source_lanes(std::size_t count,const perfsage::unit::ControlView& control,Work work,Publish publish) {
     struct Resource {std::string read,write;std::uintmax_t bytes=0;bool independent=true;};
-    const auto workers=std::max(std::size_t(1),std::min({count,control.workers,std::size_t(4)}));
+    const auto workers=std::max(std::size_t(1),std::min(count,control.workers));
     perfsage::unit::load_source_lanes(count,workers,0,
         [](std::size_t index){return Resource{std::to_string(index),{},0,true};},
         work,publish,[&]{check_cancelled(control);},count);
