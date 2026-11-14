@@ -4,6 +4,7 @@
 #include <cassert>
 #include <condition_variable>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -103,8 +104,41 @@ void completed_path_is_retained_until_publication() {
     assert(published);
 }
 
+void completed_results_are_bounded() {
+    std::mutex mutex;std::condition_variable changed;
+    bool release_head=false;std::size_t started=0,published=0;
+    std::atomic<int> live{0},peak{0};
+    struct Payload {
+        std::atomic<int>& live;
+        Payload(std::atomic<int>& count,std::atomic<int>& maximum):live(count) {
+            const auto current=++live;auto previous=maximum.load();
+            while(previous<current&&!maximum.compare_exchange_weak(previous,current)){}
+        }
+        ~Payload(){--live;}
+    };
+    auto load=[&](std::size_t index) {
+        {std::unique_lock<std::mutex> lock(mutex);++started;changed.notify_all();
+            if(index==0)changed.wait(lock,[&]{return release_head;});}
+        return std::make_unique<Payload>(live,peak);
+    };
+    auto work=std::async(std::launch::async,[&]{
+        perfsage::unit::load_source_lanes(20,2,20,resource,load,
+            [&](auto index,auto owner){assert(index==published++);assert(owner);},[]{});
+    });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        assert(changed.wait_for(lock,2s,[&]{return started>=4;}));
+        // With the first source held, a fifth start would violate the window.
+        assert(!changed.wait_for(lock,30ms,[&]{return started>4;}));
+        assert(started==4&&live<=3);release_head=true;
+    }
+    changed.notify_all();work.get();
+    assert(published==20&&live==0&&peak<=4);
+}
+
 int main() {
     refill();admission();cleanup();completed_path_is_retained_until_publication();
+    completed_results_are_bounded();
     auto load=[](std::size_t index){std::this_thread::sleep_for(index%5==0?60ms:5ms);return index;};
     const auto start=std::chrono::steady_clock::now();
     // Controlled reference of the prior four-source join barrier, not a Trace benchmark.

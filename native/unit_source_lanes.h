@@ -35,6 +35,10 @@ void load_source_lanes(std::size_t count,std::size_t workers,std::uintmax_t limi
     std::vector<Slot> active;active.reserve(workers);
     std::optional<Resource> candidate;
     std::size_t next=0,published=0;
+    // A slow head must not let finished later Stores accumulate without
+    // bound. One extra wave preserves refill while bounding unpublished
+    // owners, independently of the active parser byte allowance.
+    const auto lookahead=workers>count/2?count:workers*2;
     std::uintmax_t bytes=0;
     bool failed=false;
     auto hold=[&](std::size_t index,const Resource& resource) {
@@ -81,7 +85,7 @@ void load_source_lanes(std::size_t count,std::size_t workers,std::uintmax_t limi
                 if(errors[index])std::rethrow_exception(errors[index]);
             std::rethrow_exception(control_error);
         }
-        while(!failed&&next<count&&active.size()<workers) {
+        while(!failed&&next<count&&active.size()<workers&&next-published<lookahead) {
             if(!candidate)candidate.emplace(resource_for(next));
             const auto& resource=*candidate;
             if(!resource.independent||resource.bytes>limit) {
