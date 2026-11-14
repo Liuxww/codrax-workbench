@@ -640,8 +640,10 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     using perfsage::unit::maybe_aosp_frame;
     using perfsage::unit::maybe_frame_marker;
     std::map<std::pair<I,I>,std::vector<perfsage::analysis::FrameFunctionRef>> render_frames;
+    std::map<I,std::vector<std::uint8_t>> stack_by_thread;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
+        auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
             if(fn.closed&&fn.end>fn.start&&!fn.asynchronous) {
@@ -651,6 +653,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             // Reuse the existing marker walk. No scheduler decoding or extra
             // Trace pass is needed for exact same-thread/process/frame-ID links.
             const bool stack=fn.closed&&fn.end>fn.start&&!fn.asynchronous&&!non_stack(fn);
+            stack_flags.push_back(static_cast<std::uint8_t>(stack));
             if(stack) {
                 if(fn.pid>0&&(fn.name.find("Vsync")!=std::string::npos||fn.name.find("vsync")!=std::string::npos))
                     if(const auto id=captured(on_vsync,fn.name))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start);
@@ -683,12 +686,16 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         if(std::find(applications.begin(),applications.end(),app)==applications.end())applications.push_back(app);
         const auto app_code=static_cast<I>(std::find(applications.begin(),applications.end(),app)-applications.begin());
         const bool has_receive=receive_threads.count(thread.first)!=0;
+        const auto cached_stack=stack_by_thread.find(thread.first);
         I previous_frame_end=-1;
         I previous_process=-1;
         for(std::size_t index=0;index<thread.second.size();++index) {
             if((++visited&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[index];
-            if(!fn.closed||fn.end<=fn.start||fn.asynchronous||non_stack(fn)) {
+            // Threads without a process were not visited by the first pass.
+            const bool stack=cached_stack!=stack_by_thread.end()?cached_stack->second[index]!=0:
+                fn.closed&&fn.end>fn.start&&!fn.asynchronous&&!non_stack(fn);
+            if(!stack) {
                 // Only the otherwise skipped rows need an additional marker
                 // check. Valid rows reuse the established captures below.
                 const bool aosp_marker=completeness&&aosp_candidate&&aosp_platform(platform)&&
