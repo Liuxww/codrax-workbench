@@ -205,9 +205,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # IO occurrence plan while writing a potentially large checkpoint.
         io_plan=None;io_replies=None
         if direct and isinstance(outcome,native_unit.NativeOwnedOutcome):
-            with timing.phase('finalize_frame_results',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                outcome=outcome.finalize_frames(request['manifest'],stopped,
-                    marker_learning=bool(request.get('frame_cards_only')))
+            from contextlib import nullcontext
+            reacquire=getattr(complete_compute,'reacquire',None)
+            with reacquire() if reacquire is not None else nullcontext(completion_workers) as final_slots:
+                with timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
+                    outcome=outcome.finalize_frames(request['manifest'],stopped,
+                        marker_learning=bool(request.get('frame_cards_only')),execution_slots=final_slots)
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,(dict,native_unit.NativeOwnedOutcome)) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:

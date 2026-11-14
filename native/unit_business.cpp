@@ -164,6 +164,7 @@ std::string physical_execution_identity(const Value& source,const Value& scope) 
 }
 
 void compact_completed_frame_results(Value& analysis,const ControlView& control){
+    const auto compact_row=[&](Value& row) {
     std::set<std::string> display_functions;
     std::set<std::pair<std::string,std::string>> display_calls;
     bool legacy_lock_calls=false;
@@ -236,12 +237,11 @@ void compact_completed_frame_results(Value& analysis,const ControlView& control)
             for(auto& entry:*fields)self(self,entry.second,sleep_witness||entry.first=="sleep_investigation");
         } else if(auto* items=std::get_if<A>(&row.data))for(auto& item:*items)self(self,item,sleep_witness);
     };
-    if(auto* findings=std::get_if<A>(&analysis["findings"].data))for(auto& row:*findings) {
-        if(!row.at("completed_result_payload").null())continue;
-        display_functions.clear();display_calls.clear();legacy_lock_calls=false;
+        if(!row.at("completed_result_payload").null())return;
         for(const auto* key:{"primary_conclusion","hypotheses","native_frame_explanations","frame_components"})collect(collect,f(row,key));
         compact(compact,row,false);
-    }
+    };
+    ArrayFindingEditor(analysis["findings"]).transform_sources(control,compact_row);
     for(const auto* key:{"native_scope_measurements","scope_views","receipt_index"})
         std::get<O>(analysis.data).erase(key);
 }
@@ -255,6 +255,8 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
 }
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,
         std::string_view workspace,FindingRowEditor& findings,bool optimization_advice){
+    auto row_control=control;
+    if(!workspace.empty())row_control.workers=1; // A spill map owns a seekable stream.
     {
     // Producer populations are temporary. Release them before the final gate
     // and optimization portfolio allocate their own population-wide output.
@@ -264,7 +266,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
     const ProjectedFindingReader policy_rows(findings,{{"constraints"},{"supplementary_policy"}});
     for(const auto& finding:policy_rows)
         if(f(finding,"constraints").null()||f(finding,"supplementary_policy").null()){missing_policy=true;break;}
-    if(missing_policy)findings.transform([&](Value& finding){
+    if(missing_policy)findings.transform_sources(row_control,[&](Value& finding){
         if(f(finding,"constraints").null())finding["constraints"]=policy.at("_constraints");
         if(f(finding,"supplementary_policy").null())finding["supplementary_policy"]=fallback(f(finding,"analysis_policy"),policy);
     });
@@ -280,7 +282,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
     supplementary_frame_explanations_to(findings,policy,control,
         [&](const std::string& id,Value row){common.put(id,row);},workspace);
     phase("explanation_merge");
-    findings.transform([&](Value& finding){
+    findings.transform_sources(row_control,[&](Value& finding){
         const char* substage="frame_explanation_target";
         try {
         if(!frame_explanation_target(finding))return;
@@ -342,7 +344,7 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         }catch(const std::bad_variant_access& error){frame_type_error(substage,finding,error);}
     });
     }
-    findings.transform([&](Value& finding){
+    findings.transform_sources(row_control,[&](Value& finding){
         const char* substage="gate_trace_finding";
         try {
         facts::gate_trace_finding(finding,f(f(finding,"query_coverage"),"trace_integrity"));

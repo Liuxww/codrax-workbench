@@ -345,12 +345,13 @@ class NativeOwnedOutcome:
         require_io_mapping()
         return _invoke(dict(schema='native-analysis-tools-request/1',action='io_plan'),
             'perfsage_execute_analysis_unit',cancelled,owned=self)
-    def finalize_frames(self,manifest,cancelled,*,marker_learning=False):
+    def finalize_frames(self,manifest,cancelled,*,marker_learning=False,execution_slots=1):
         extra={}
         if marker_learning:
             require_marker_learning_transport()
             extra['marker_learning_transport']='native-marker-learning-batches/1'
-        return _invoke(dict(schema='native-analysis-tools-request/1',action='finalize_frames',manifest=manifest,**extra),
+        return _invoke(dict(schema='native-analysis-tools-request/1',action='finalize_frames',manifest=manifest,
+                            execution_slots=execution_slots,**extra),
             'perfsage_execute_analysis_unit',cancelled,owned=self)
     def write_checkpoint(self,write,*,cancelled,on_stream=None):
         self.header=_invoke(dict(schema='native-owned-checkpoint-request/1'),

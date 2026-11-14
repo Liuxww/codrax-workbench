@@ -160,7 +160,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     inputs={};input_submitted=set()
     guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0;pending_slots=0
     submitted=set();order={id(job):index for index,job in enumerate(jobs)}
-    stopped=False;admission_error=None;failed=False
+    stopped=False;admission_error=None;failed=False;waiting_completions=0
     def input_completed(_):
         # Memory admission may be sampling while holding this existing state
         # lock. Never park an IO worker on its notification; the owner also
@@ -227,6 +227,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             future.add_done_callback(input_completed)
                             resident_bytes+=weight;room_units-=1;room_threads-=1
                     while cursor<len(jobs) and reserved<capacity and not stopped and not failed:
+                        # Completed tool turns re-enter the same CPU budget.
+                        # They hold no permits while waiting for ordered tools.
+                        if waiting_completions:break
                         check()
                         # Ready later units may compute while an earlier raw
                         # transfer is slow. Leave enough room for that earlier
@@ -306,6 +309,33 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 returned=max(0,lease['held']-retained)
                                 lease['held']-=returned;reserved-=returned
                                 guard.notify_all()
+                        @contextmanager
+                        def completion_compute(lease=lease,maximum=slots):
+                            nonlocal reserved,waiting_completions,peak_slots
+                            granted=0;waiting=True
+                            with guard:
+                                waiting_completions+=1;guard.notify_all()
+                            try:
+                                while True:
+                                    check()  # Never call authority/DB checks under this lock.
+                                    with guard:
+                                        if stopped or failed:
+                                            raise RuntimeError('completion compute admission stopped')
+                                        room=capacity-reserved
+                                        if room:
+                                            granted=min(maximum,8,room)
+                                            lease['held']+=granted;reserved+=granted
+                                            peak_slots=max(peak_slots,reserved)
+                                            waiting_completions-=1;waiting=False
+                                            guard.notify_all();break
+                                        guard.wait(.05)
+                                yield granted
+                            finally:
+                                with guard:
+                                    if waiting:waiting_completions-=1
+                                    lease['held']-=granted;reserved-=granted
+                                    guard.notify_all()
+                        complete_compute.reacquire=completion_compute
                         future=(pool.submit(prepare,job,slots,complete_compute,inputs[candidate][0].result())
                                 if input_pool is not None else
                                 pool.submit(prepare,job,slots,complete_compute) if completion_slots is not None else

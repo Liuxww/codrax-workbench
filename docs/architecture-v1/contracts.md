@@ -9514,3 +9514,21 @@ source_prepare 的 unit_phase workers=0 表示未占 native 计算额度，不�
 递归调查不再创建并行层。worker 收拢后按原 scope 顺序归并结论、证据与诊断，
 统一执行最终投影；worker 不更新共享进度。取消和异常沿用 future 收拢及 SourceLease
 释放，不新增缓存文件、checkpoint 或事实落盘，不改变 C ABI、缓存版本或证据范围。
+
+## 2026-11-14：完成帧的 source 并行与预算重新准入
+
+完成帧的补充解释、逐帧门禁、元数据补齐及证据裁剪按 source 分 lane，最多使用
+`min(8, leased workers, source count)`；同 source 顺序不变，跨 source 只修改不同
+数组位置。补充解释先建立原全量只读候选/基线索引，再并行计算，sink 按原位置归并。
+全局人口统计、预算、分组与优化组合保持原顺序；证据阈值、完成标记及缓存身份不变。
+
+`FindingRowReader.concurrent_reads()` 默认 false，仅内存数组显式启用；
+`FindingRowEditor.transform_sources(control, edit)` 默认调用原串行 transform。
+落盘 reader、seekable spill map 保持串行，不新增 spill、writer 或中间结果。
+
+工具后处理已归还原计算槽，故只在工具调用结束后，通过调度回调的
+`reacquire()` 临时重新申请同一任务容量内的 1～8 槽，完成/失败后归还。
+等待者优先于新 unit 准入；取消/租约校验在状态锁外执行，锁内仅修改额度并通知。
+`NativeOwnedOutcome.finalize_frames(..., execution_slots=1)` 将实际授予值交给原生
+`execution_control` 校验；旧调用默认单槽。原 C ABI、工具调用顺序与发布流程不变。
+取消/异常排空全部 future 后才能销毁输入；不自动发布部分结果。

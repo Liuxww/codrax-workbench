@@ -4316,6 +4316,14 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
   std::map<std::string,std::vector<Candidate>> memory_cache;
   std::unique_ptr<ReductionRowMap> cache;
   if(!workspace.empty())cache=std::make_unique<ReductionRowMap>(control,workspace,true);
+  const bool parallel=!cache&&findings.concurrent_reads()&&control.workers>1;
+  std::vector<std::vector<Candidate>> selected_rows(parallel?findings.size():0);
+  if(parallel)for_finding_sources(findings.size(),control,
+      [&](std::size_t i){return text(*findings.read_fields(i,{{"source_id"}}),"source_id");},
+      [&](std::size_t i) {
+          const auto finding=findings.read(i);
+          if(frame_explanation_target(*finding))selected_rows[i]=candidates(*finding);
+      });
   std::size_t position=0;
   for (const auto &finding : findings) {
     operation_analysis::check_cancelled(control);
@@ -4325,18 +4333,26 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
     ++position;
     if (!frame_explanation_target(finding))
       continue;
-    auto selected = candidates(finding);
+    auto selected = parallel?std::move(selected_rows[position-1]):candidates(finding);
     if(cache)cache->put(id,candidate_cache_row(selected));
     else memory_cache[id]=std::move(selected);
   }
-  for (const auto &original : findings) {
+  // Only immutable in-memory readers opt in. Spill-backed readers retain
+  // their serial IO/cache contract; sinks are called in original row order.
+  std::vector<std::optional<std::pair<std::string,V>>> completed(parallel?findings.size():0);
+  auto parallel_control=control;
+  if(!parallel)parallel_control.workers=1;
+  for_finding_sources(findings.size(),parallel_control,
+      [&](std::size_t i){return text(*findings.read_fields(i,{{"source_id"}}),"source_id");},
+      [&](std::size_t i) {
+    const auto owner=findings.read(i);const auto& original=*owner;
     const bool add_constraints=f(original, "constraints").null() && !f(policy, "_constraints").null();
     V decorated;
     if(add_constraints) {decorated=original;decorated["constraints"]=f(policy, "_constraints");}
     const V& finding=add_constraints?decorated:original;
     operation_analysis::check_cancelled(control);
     if (!frame_explanation_target(finding))
-      continue;
+      return;
     const auto id = text(finding, "observation_id");
     const V &local_policy = truth(f(finding, "supplementary_policy"))
                                 ? f(finding, "supplementary_policy")
@@ -4357,7 +4373,7 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
       auto cached=cache->get(id);
       if(cached)decoded=read_candidate_cache(std::move(*cached));
       selected=&decoded;
-    } else selected=&memory_cache[id];
+    } else selected=&memory_cache.at(id);
     V causes = mechanism_causes(finding, baseline, *selected, local_policy);
     const auto &hypotheses = rows(f(finding, "hypotheses"));
     if (hypotheses.empty() ||
@@ -4372,7 +4388,12 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
     }
     for (std::size_t i = 0; i < causes.items().size(); ++i)
       causes.items()[i]["rank"] = I(i + 2);
-    emit(id,std::move(causes));
+    if(parallel)completed[i].emplace(id,std::move(causes));
+    else emit(id,std::move(causes)); // Preserve streaming for serial/spill readers.
+  });
+  for(auto& row:completed)if(row) {
+    operation_analysis::check_cancelled(control);
+    emit(row->first,std::move(row->second));
   }
 }
 Value supplementary_frame_explanations(const Value &findings,const Value &policy,

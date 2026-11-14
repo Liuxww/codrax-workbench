@@ -1,4 +1,9 @@
 #include "unit_record_merge.h"
+#include "unit_finding_rows.h"
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cassert>
 #include <iostream>
 #include <set>
@@ -23,6 +28,44 @@ std::size_t indexed_ordinals(const RecordArrayMergeIndex& index) {
 }
 
 int main() {
+    {
+        using namespace perfsage::unit;
+        Array input;
+        for(int round=0;round<2;++round)for(int source=0;source<20;++source)
+            input.emplace_back(Object{{"source_id",std::to_string(source)},
+                {"round",round},{"payload",std::string(10000,'x')}});
+        Value data=std::move(input);ArrayFindingEditor editor(data);
+        const auto* buffer=std::get<std::string>(data.items()[0].at("payload").data).data();
+        std::array<std::atomic<int>,20> sequence{};
+        std::atomic<int> active{0},peak{0};std::uint32_t cancelled=0;
+        ControlView control{&cancelled};control.workers=16;
+        editor.transform_sources(control,[&](Value& row) {
+            const auto source=std::stoul(row.at("source_id").text());
+            assert(sequence[source].fetch_add(1)==row.at("round").integer());
+            const auto current=++active;auto saved=peak.load();
+            while(saved<current&&!peak.compare_exchange_weak(saved,current)){}
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            row["edited"]=true;--active;
+        });
+        assert(active==0&&peak>=2&&peak<=8);
+        assert(std::get<std::string>(data.items()[0].at("payload").data).data()==buffer);
+        for(std::size_t i=0;i<data.items().size();++i) {
+            assert(data.items()[i].at("source_id").text()==std::to_string(i%20));
+            assert(std::get<bool>(data.items()[i].at("edited").data));
+        }
+        bool failed=false;
+        try {
+            editor.transform_sources(control,[&](Value& row) {
+                ++active;
+                if(row.at("source_id").text()=="0"){--active;throw std::runtime_error("source failed");}
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));--active;
+            });
+        } catch(const std::runtime_error&){failed=true;}
+        assert(failed&&active==0); // No borrower survives failure/unwind.
+        cancelled=1;failed=false;
+        try{editor.transform_sources(control,[](Value&){});}catch(const std::runtime_error&){failed=true;}
+        assert(failed);cancelled=0;editor.transform_sources(control,[](Value&){});
+    }
     const Value a=Object{{"id","same"},{"evidence","A"}};
     const Value b=Object{{"id","same"},{"evidence","B"}};
     Array expected{a,a},actual=expected;

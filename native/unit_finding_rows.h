@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_unit_contract.h"
+#include "unit_finding_source_lanes.h"
 #include <functional>
 
 namespace perfsage::unit {
@@ -33,6 +34,7 @@ class FindingRowReader {
 public:
     virtual ~FindingRowReader()=default;
     virtual std::size_t size()const=0;
+    virtual bool concurrent_reads()const noexcept{return false;}
     virtual std::shared_ptr<const Value> read(std::size_t)const=0;
     virtual std::shared_ptr<const Value> read_fields(std::size_t at,const FindingFields& fields)const{
         return std::make_shared<const Value>(select_finding_fields(*read(at),fields));
@@ -59,6 +61,7 @@ protected:
     const facts::Array* rows_;
 public:
     explicit ArrayFindingReader(const Value& value):rows_(std::get_if<facts::Array>(&value.data)){}
+    bool concurrent_reads()const noexcept override{return true;}
     std::size_t size()const override{return rows_?rows_->size():0;}
     std::shared_ptr<const Value> read(std::size_t at)const override{
         if(!rows_)throw std::out_of_range("finding row outside array");
@@ -68,6 +71,7 @@ public:
 class FindingRowEditor:public FindingRowReader {
 public:
     virtual void transform(const std::function<void(Value&)>&)=0;
+    virtual void transform_sources(const ControlView&,const std::function<void(Value&)>& edit){transform(edit);}
 };
 class SelectedFindingReader final:public FindingRowReader {
     const FindingRowReader& source_;const std::vector<std::size_t>& positions_;
@@ -81,10 +85,17 @@ class ArrayFindingEditor final:public FindingRowEditor {
     Value& value_;
 public:
     explicit ArrayFindingEditor(Value& value):value_(value){}
+    bool concurrent_reads()const noexcept override{return true;}
     std::size_t size()const override{return ArrayFindingReader(value_).size();}
     std::shared_ptr<const Value> read(std::size_t at)const override{return ArrayFindingReader(value_).read(at);}
     void transform(const std::function<void(Value&)>& edit)override{
         if(auto* rows=std::get_if<facts::Array>(&value_.data))for(auto& row:*rows)edit(row);
+    }
+    void transform_sources(const ControlView& control,const std::function<void(Value&)>& edit)override{
+        if(auto* rows=std::get_if<facts::Array>(&value_.data))
+            for_finding_sources(rows->size(),control,
+                [&](std::size_t i){return rows->at(i).at("source_id").text();},
+                [&](std::size_t i){edit(rows->at(i));});
     }
 };
 }

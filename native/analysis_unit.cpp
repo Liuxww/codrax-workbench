@@ -489,15 +489,15 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
     analysis["target_source_count"]=targets;analysis["baseline_source_count"]=baselines;
     analysis["analysis_mode"]=baselines?"comparison":"single_dataset";
     analysis["case_comparison_contracts"]=Array{analysis.at("comparison_contract")};
-    for(auto& row:analysis["findings"].items()) {
-        if(const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);done&&*done)continue;
+    ArrayFindingEditor(analysis["findings"]).transform_sources(control,[&](Value& row) {
+        if(const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);done&&*done)return;
         if(!cards_only&&row.at("side").text()=="baseline")row["completed_comparison_facts"]=completed_comparison_facts(row);
         for(const auto& source:manifest.at("sources").items())if(source.at("source_id").text()==row.at("source_id").text())
             row["completion_source_sha256"]=source.at("sha256");
         row["completion_analysis_fingerprint"]=outcome.at("analysis_fingerprint");
         const auto* pending=std::get_if<bool>(&row.at("completed_investigation_pending").data);
         row["frame_result_complete"]=!(pending&&*pending);
-    }
+    });
     substage="compact_completed_frame_results";
     compact_completed_frame_results(analysis,control);
     substage="project_frame_cards";
@@ -1435,7 +1435,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                 else if(action=="io_plan")publish(external_tools::io_plan(borrowed->value));
                 else if(action=="finalize_frames") {
                     auto current=std::move(borrowed->value);borrowed->value=Value{};
-                    publish(finalize_owned_frames(std::move(current),request.at("manifest"),control));
+                    publish(finalize_owned_frames(std::move(current),request.at("manifest"),execution_control(request,control)));
                 }
                 else if(action=="apply") {
                     auto current=std::move(borrowed->value);borrowed->value=Value{};
