@@ -1,5 +1,6 @@
 #include "observed_scheduler.h"
 #include "unit_scope_identity.h"
+#include "unit_source_lanes.h"
 #include "function_load_identity.h"
 #include "value_array.h"
 #include "unit_execution_progress.h"
@@ -562,10 +563,11 @@ public:
         }
         (void)budget;
         generations_.resize(sources.entries.size());
+        for(std::size_t i=0;i<sources.entries.size();++i)cache_mutexes_.push_back(std::make_unique<std::mutex>());
         dependencies_.resize(sources.entries.size());
         buffer_dependencies_.resize(sources.entries.size());
         if(sources.residency)residency_observer_=sources.residency->observe(this,[this](std::size_t index) {
-            std::lock_guard<std::mutex> lock(dependency_mutex_);
+            std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
             buffer_dependencies_[index].reset();dependencies_[index].reset();generations_[index].reset();
         });
         for(std::size_t index=0;index<sources.entries.size();++index) {
@@ -590,7 +592,7 @@ public:
         const auto lease=sources_->acquire(source_index);
         auto& generation=generation_for(source_index);
         {std::lock_guard<std::mutex> lock(generation.mutex);generation.initialize();}
-        std::lock_guard<std::mutex> lock(dependency_mutex_);
+        std::lock_guard<std::mutex> lock(*cache_mutexes_.at(source_index));
         auto& entry=dependencies_[source_index];
         if(!entry) {
             const auto* store=lease.store;
@@ -605,7 +607,7 @@ public:
         if(index>=sources_->entries.size()||!sources_->acquire(index).store)
             throw std::invalid_argument("buffer dependency source is unavailable");
         const auto lease=sources_->acquire(index);
-        std::lock_guard<std::mutex> lock(dependency_mutex_);
+        std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
         auto& entry=buffer_dependencies_[index];
         if(!entry)entry=std::make_unique<BufferDependencyIndex>(*lease.store,control_,
             lease.descriptor.at("source_id").text());
@@ -650,7 +652,7 @@ private:
     SourceQueryGeneration& generation_for(std::size_t index) {
         // Every caller already holds this source's lease, excluding eviction.
         if(auto* ready=generations_.at(index).get())return *ready;
-        std::lock_guard<std::mutex> lock(dependency_mutex_);
+        std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
         auto& generation=generations_.at(index);
         if(!generation)generation=std::make_unique<SourceQueryGeneration>(*sources_,index,control_,true);
         return *generation;
@@ -664,7 +666,7 @@ private:
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
-    std::mutex dependency_mutex_;
+    std::vector<std::unique_ptr<std::mutex>> cache_mutexes_;
     std::shared_ptr<void> residency_observer_;
 };
 
@@ -2505,16 +2507,43 @@ std::unique_ptr<ScopeQueryPort> make_scope_queries(const SourceSet& sources,cons
     return std::make_unique<UnitQueryPort>(sources,query_policy,budget_state,control,count_only_sources);
 }
 
+// Each lane owns a source; its scopes keep their input order. External
+// query ports retain their serial contract. No extra execution pool or slots.
+using ScopeLane=std::vector<std::size_t>;
+std::vector<ScopeLane> scope_lanes(const ScopePlan& plan,bool parallel) {
+    std::vector<ScopeLane> lanes;
+    std::map<std::size_t,std::size_t> positions;
+    for(std::size_t i=0;i<plan.scopes.size();++i) {
+        const auto source=parallel?plan.scopes[i].source_index:0;
+        auto found=positions.emplace(source,lanes.size());
+        if(found.second)lanes.emplace_back();
+        lanes[found.first->second].push_back(i);
+    }
+    return lanes;
+}
+template<class Work,class Publish>
+void scope_source_lanes(std::size_t count,const ControlView& control,Work work,Publish publish) {
+    struct Resource {std::string read,write;std::uintmax_t bytes=0;bool independent=true;};
+    const auto workers=std::max(std::size_t(1),std::min({count,control.workers,std::size_t(8)}));
+    load_source_lanes(count,workers,0,
+        [](std::size_t i){return Resource{std::to_string(i),{},0,true};},
+        work,publish,[&]{check_cancel(control);},count);
+}
+
 EvidenceSet measure_scopes(const ScopePlan& plan,ScopeQueryPort& query,const ControlView& control) {
     EvidenceSet result;result.scopes.resize(plan.scopes.size());
-    Array diagnostics;std::size_t missing=0;
+    std::vector<Value> failures(plan.scopes.size());
+    const auto lanes=scope_lanes(plan,control.workers>1&&dynamic_cast<UnitQueryPort*>(&query));
+    std::size_t completed_count=0;
     ProgressItems progress(control.execution_progress,"scope_measurement","scopes",plan.scopes.size());
-    for(std::size_t i=0;i<plan.scopes.size();++i) {
-        ProgressItems::Item completed(progress,i+1);
+    scope_source_lanes(lanes.size(),control,[&](std::size_t lane) {
+      for(const auto i:lanes[lane]) {
+        std::optional<ProgressItems::Item> completed;
+        if(lanes.size()==1)completed.emplace(progress,i+1);
         check_cancel(control);const auto& scope=plan.scopes[i];
         if(value_text(member(scope.observation,"frame_window_status"))=="unavailable") {
-            ++missing;diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
-                {"status","unavailable"},{"reason","frame_window_unavailable"}});continue;
+            failures[i]=Object{{"ordinal",I(scope.ordinal)},
+                {"status","unavailable"},{"reason","frame_window_unavailable"}};continue;
         }
         if(scope.tid<=0||!valid_span(scope.start_ns,scope.end_ns))
             throw std::invalid_argument("invalid native scope descriptor");
@@ -2525,12 +2554,19 @@ EvidenceSet measure_scopes(const ScopePlan& plan,ScopeQueryPort& query,const Con
             {"observation",scope_observation_identity(scope)}};
         auto evidence=query.query(request);
         if(!evidence) {
-            ++missing;diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
-                {"source_index",I(scope.source_index)},{"status","source_unavailable"}});
+            failures[i]=Object{{"ordinal",I(scope.ordinal)},
+                {"source_index",I(scope.source_index)},{"status","source_unavailable"}};
             continue;
         }
         result.scopes[i]=std::move(evidence);
     }
+      return lanes[lane].size();
+    },[&](std::size_t,std::size_t count) {
+        completed_count+=count;ProgressItems::Item published(progress,completed_count);
+    });
+    Array diagnostics;
+    for(auto& failure:failures)if(!failure.null())diagnostics.push_back(std::move(failure));
+    const auto missing=diagnostics.size();
     result.diagnostics=Object{{"status",missing?"partial":"complete"},
         {"scope_count",I(plan.scopes.size())},{"missing_scope_count",I(missing)},
         {"scopes",std::move(diagnostics)}};
@@ -2985,6 +3021,79 @@ static Value unavailable_frame_finding(const SourceEntry& source,const ScopeDesc
     return finding;
 }
 
+// Continuation allowances belong to a query identity, not to a unit-wide
+// counter. Give each source only its existing ledger rows; never duplicate a
+// grant or share a mutable Value between workers. Unknown rows stay untouched.
+bool source_budgets(const SourceSet& sources,const ScopePlan& plan,
+        const std::vector<ScopeLane>& lanes,const Value& budget,std::vector<Value>& output) {
+    if(!std::holds_alternative<Object>(budget.data))return false;
+    const auto& ledger=member(budget,"native_dependency_continuation");
+    const auto& queries=member(ledger,"queries");
+    if((!ledger.null()&&!std::holds_alternative<Object>(ledger.data))||
+       (!queries.null()&&!std::holds_alternative<Object>(queries.data)))return false;
+    std::map<std::string,std::size_t> owners;
+    for(std::size_t lane=0;lane<lanes.size();++lane) {
+        const auto index=plan.scopes[lanes[lane].front()].source_index;
+        if(index>=sources.entries.size())return false;
+        const auto& descriptor=sources.entries[index].descriptor;
+        auto snapshot=member(descriptor,"dependency_source_snapshot");
+        if(!std::holds_alternative<Object>(snapshot.data))snapshot=Object{
+            {"source_id",member(descriptor,"source_id")},{"sha256",member(descriptor,"sha256")}};
+        if(!owners.emplace(snapshot.json(),lane).second)return false;
+    }
+    Object base;
+    for(const auto& field:std::get<Object>(budget.data)) {
+        if(field.first!="native_dependency_continuation")base.emplace(field);
+        else {
+            Object fields;
+            if(const auto* object=std::get_if<Object>(&field.second.data))
+                for(const auto& entry:*object)if(entry.first!="queries")fields.emplace(entry);
+            base.emplace(field.first,std::move(fields));
+        }
+    }
+    output.assign(lanes.size(),Value(base));
+    if(const auto* rows=std::get_if<Object>(&queries.data))for(const auto& row:*rows) {
+        // An unrecognized/corrupt ledger must take the original validation
+        // path, never lose its cached policy/grant checks through sharding.
+        const auto& identity=member(row.second,"query_identity");
+        if(!std::holds_alternative<Object>(identity.data)||
+                value_text(member(row.second,"query_json"))!=identity.json())return false;
+        const auto found=owners.find(member(member(row.second,"query_identity"),"source_snapshot").json());
+        if(found!=owners.end()) {
+            auto& lane_ledger=output[found->second]["native_dependency_continuation"];
+            if(lane_ledger.null())lane_ledger=Object{};
+            auto& lane_queries=lane_ledger["queries"];
+            if(lane_queries.null())lane_queries=Object{};
+            lane_queries[row.first]=row.second;
+        }
+    }
+    return true;
+}
+void merge_source_budget(Value& budget,Value& source) {
+    auto& ledger=source["native_dependency_continuation"];
+    const auto* fields=std::get_if<Object>(&ledger.data);
+    if(!fields)return;
+    const auto found=fields->find("queries");
+    if(found==fields->end())return;
+    auto* rows=std::get_if<Object>(&ledger["queries"].data);
+    if(!rows)return;
+    auto& target_ledger=budget["native_dependency_continuation"];
+    if(target_ledger.null())target_ledger=Object{};
+    auto& target_queries=target_ledger["queries"];
+    if(target_queries.null())target_queries=Object{};
+    for(auto& row:*rows) {
+        auto& target=target_queries[row.first];
+        if(!target.null()&&member(target,"query_json").json()!=member(row.second,"query_json").json())
+            throw std::invalid_argument("dependency query fingerprint collision");
+        target=std::move(row.second);
+    }
+}
+struct ScopeInvestigationRows {
+    Array findings,decisions,receipts,diagnostics;
+    Object dependency_queries;
+    I completed_count=0;
+};
+
 static InvestigationResults investigate_scopes_impl(const SourceSet& sources,const ScopePlan& plan,
         const EvidenceSet& evidence,const ComparisonPlan& comparison,ScopeQueryPort& query,
         const Value& analysis_policy,Value& budget_state,const ControlView& control,
@@ -3020,11 +3129,30 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 {"reason","additional_evidence_request_source_unavailable"}});continue;
         }
     }
+    const bool can_parallel=requested_profile.empty()&&!difference_witness&&!frame_participant&&
+        control.workers>1&&dynamic_cast<UnitQueryPort*>(&query);
+    auto lanes=scope_lanes(plan,can_parallel);
+    std::vector<Value> budgets;
+    const bool parallel=can_parallel&&lanes.size()>1&&source_budgets(sources,plan,lanes,budget_state,budgets);
+    if(!parallel)lanes=scope_lanes(plan,false);
+    std::vector<ScopeInvestigationRows> rows(plan.scopes.size());
     ProgressItems progress(control.execution_progress,"scope_investigation","scopes",plan.scopes.size());
-    for(std::size_t i=0;i<plan.scopes.size();++i) {
-        ProgressItems::Item completed(progress,i+1);
+    std::size_t published_count=0;
+    auto worker_control=control;
+    if(parallel)worker_control.execution_progress=nullptr;
+    const auto investigate=[&](std::size_t lane,Value& budget_state,const ControlView& control) {
+      const ScopeDescriptor* type_scope=nullptr;
+      const char* type_stage="scope_entry";
+      try {
+      for(const auto i:lanes[lane]) {
+        std::optional<ProgressItems::Item> completed;
+        if(!parallel)completed.emplace(progress,i+1);
+        auto& findings=rows[i].findings;auto& decisions=rows[i].decisions;
+        auto& receipts=rows[i].receipts;auto& diagnostics=rows[i].diagnostics;
+        auto& dependency_queries=rows[i].dependency_queries;
+        auto& completed_count=rows[i].completed_count;
         check_cancel(control);auto scope=plan.scopes[i];
-        type_scope=&scope;type_stage="scope_entry";
+        type_scope=&plan.scopes[i];type_stage="scope_entry";
         const auto current_id=value_text(member(scope.observation,"observation_id").null()?
             member(scope.observation,"id"):member(scope.observation,"observation_id"));
         if(!only_observation.empty()&&current_id!=only_observation)continue;
@@ -4463,6 +4591,32 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         findings.push_back(std::move(projected.finding));
         for(auto& row:frame_decisions)decisions.push_back(std::move(row));
         for(auto& row:frame_receipts)receipts.push_back(std::move(row));
+    }
+      } catch(const std::bad_variant_access& error) {
+        scope_type_error("investigate_scopes",type_stage,type_scope,error);
+      }
+      return lanes[lane].size();
+    };
+    scope_source_lanes(lanes.size(),control,[&](std::size_t lane) {
+        return investigate(lane,parallel?budgets[lane]:budget_state,worker_control);
+    },[&](std::size_t,std::size_t count) {
+        published_count+=count;ProgressItems::Item completed(progress,published_count);
+    });
+    // Results and ledgers are only published after every borrowed worker joins.
+    // Source completion order never changes scope order, budgets or receipts.
+    if(parallel)for(auto& budget:budgets)merge_source_budget(budget_state,budget);
+    for(auto& row:rows) {
+        for(auto& value:row.findings)findings.push_back(std::move(value));
+        for(auto& value:row.decisions)decisions.push_back(std::move(value));
+        for(auto& value:row.receipts)receipts.push_back(std::move(value));
+        for(auto& value:row.diagnostics)diagnostics.push_back(std::move(value));
+        completed_count+=row.completed_count;
+        for(auto& item:row.dependency_queries) {
+            const auto found=dependency_queries.find(item.first);
+            if(found!=dependency_queries.end()&&found->second.at("query_identity").json()!=item.second.at("query_identity").json())
+                throw std::runtime_error("duplicate observation id has different dependency query identities");
+            dependency_queries[item.first]=std::move(item.second);
+        }
     }
     type_scope=nullptr;type_stage="aggregate_optimization_projection";
     result.findings=std::move(findings);result.decisions=std::move(decisions);

@@ -9464,3 +9464,17 @@ prepared_batches 增加可选 input_prepare(job)、input_workers；回调在独�
 
 source_prepare 的 unit_phase workers=0 表示未占 native 计算额度，不表示无 CPU 成本；
 解压/外部转换仍受准备池数量约束。writer 并发、持久化格式、证据、复制次数和布局不变。
+
+## 2026-11-14：窗口事实查询与根因调查的 source 并行
+
+`measure_scopes` 和首次 `investigate_scopes` 复用 `load_source_lanes`，并行度为
+`min(8, leased workers, sources with scopes)`；不申请额外 compute 槽。同一 source
+内按原 scope 顺序执行；查询会话、依赖索引与缓存互斥量均按 source 隔离。跨 source
+的基线窗口查询仍经其 source 会话锁保护。
+
+依赖查询的预算准入、深度、证据和 continuation/grant 身份保持原规则；既有查询
+账本按 source snapshot 分配给唯一 lane，归并保留其他账本项并校验指纹碰撞。
+重复 source snapshot、非原生查询适配器或无法安全拆分的预算状态保留串行路径。
+递归调查不再创建并行层。worker 收拢后按原 scope 顺序归并结论、证据与诊断，
+统一执行最终投影；worker 不更新共享进度。取消和异常沿用 future 收拢及 SourceLease
+释放，不新增缓存文件、checkpoint 或事实落盘，不改变 C ABI、缓存版本或证据范围。

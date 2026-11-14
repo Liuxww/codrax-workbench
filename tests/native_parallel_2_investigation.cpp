@@ -672,6 +672,83 @@ void assert_joint_cohort_is_recomputed() {
         require(diagnostic.at("reason").text()!="comparison_joint_responsibility_measurement_unavailable",
             "paired joint data was recomputed for cohort baselines");
 }
+// Preserve every output field and ordering; remove only query CPU stopwatches.
+void clear_query_stopwatch(Value& value) {
+    if(auto* object=std::get_if<Object>(&value.data)) {
+        auto found=object->find("runnable_contention");
+        if(found!=object->end())if(auto* timer=std::get_if<Object>(&found->second.data))timer->erase("elapsed_ns");
+        for(auto& field:*object)clear_query_stopwatch(field.second);
+    } else if(auto* array=std::get_if<Array>(&value.data))for(auto& row:*array)clear_query_stopwatch(row);
+}
+Value investigation_value(const InvestigationResults& result) {
+    Value value=Object{{"findings",result.findings},{"decisions",result.decisions},
+        {"optimizations",result.optimizations},{"explanation_receipts",result.explanation_receipts},
+        {"display_evidence",result.display_evidence},{"diagnostics",result.diagnostics},
+        {"analysis_fields",result.analysis_fields},{"continuation",result.continuation},
+        {"model_candidates",result.model_candidates}};
+    clear_query_stopwatch(value);return value;
+}
+void assert_source_parallel_investigation_preserves_order_and_budget() {
+    SourceSet sources;ScopePlan plan;
+    for(std::size_t index=0;index<20;++index) {
+        auto store=function_store(10,0,100000000,0,100000000,"work");
+        store->first=0;store->last=100000000;
+        if(index%2) {
+            store->states[10][0].kind=3;
+            store->functions.clear();
+        }
+        const auto id="parallel-source-"+std::to_string(index);
+        sources.entries.push_back(source_entry(store,id.c_str(),index%3?"target":"baseline"));
+    }
+    // Deliberately interleave scopes: merging whole source arrays is incorrect.
+    for(std::size_t round=0;round<2;++round)for(std::size_t index=0;index<20;++index) {
+        const auto id="parallel-scope-"+std::to_string(round)+":"+std::to_string(index);
+        plan.scopes.push_back(simple_scope(plan.scopes.size(),index,10,
+            0,100000000,id.c_str()));
+    }
+    for(const I nodes:{I(0),I(2)}) {
+        Value expected,expected_budget,expected_next,expected_next_budget;
+        for(const std::size_t slots:{1u,4u,8u,16u}) {
+            std::uint32_t cancelled=0;ControlView control{&cancelled};control.workers=slots;
+            Value budget=Object{{"unrelated",Object{{"retained",true}}}};
+            auto query=make_scope_queries(sources,Value::object(),budget,control);
+            auto resolved=policy();resolved["_query_budget"]["max_investigation_nodes"]=nodes;
+            resolved["_query_budget"]["max_wakeup_depth"]=I(2);
+            auto evidence=measure_scopes(plan,*query,control);
+            ComparisonPlan comparison;
+            const auto result=investigate_scopes(sources,plan,evidence,comparison,*query,resolved,budget,control);
+            auto actual=investigation_value(result);auto actual_budget=budget;clear_query_stopwatch(actual_budget);
+            require(!budget.at("native_dependency_continuation").at("queries").null(),"dependency ledger exercised");
+            if(slots==1){expected=actual;expected_budget=actual_budget;}
+            else {
+                require(actual.json()==expected.json(),"parallel full results and interleaved scope order match serial");
+                require(actual_budget.json()==expected_budget.json(),"parallel budgets and query ledgers match serial");
+            }
+            auto next_plan=plan;
+            for(auto& scope:next_plan.scopes) {
+                const auto id=scope.observation.at("id").text()+"-next";
+                scope.observation["id"]=id;scope.observation["observation_id"]=id;
+            }
+            const auto next_evidence=measure_scopes(next_plan,*query,control);
+            const auto next=investigation_value(investigate_scopes(sources,next_plan,next_evidence,
+                comparison,*query,resolved,budget,control));
+            auto next_budget=budget;clear_query_stopwatch(next_budget);
+            if(slots==1){expected_next=next;expected_next_budget=next_budget;}
+            else {
+                require(next.json()==expected_next.json(),"existing source query ledger preserves subsequent results");
+                require(next_budget.json()==expected_next_budget.json(),"existing ledger is retained without duplicating grants");
+            }
+            cancelled=1;bool stopped=false;
+            try{measure_scopes(plan,*query,control);}catch(const std::runtime_error&){stopped=true;}
+            require(stopped,"source queries observe cancellation");cancelled=0;
+            const auto retry=measure_scopes(plan,*query,control);
+            Value retry_budget=Object{{"unrelated",Object{{"retained",true}}}};
+            require(investigation_value(investigate_scopes(sources,plan,retry,comparison,*query,
+                resolved,retry_budget,control)).json()==expected.json(),"cancelled query resources permit retry");
+        }
+    }
+}
+
 }
 
 static void assert_final_work_observation_priority() {
@@ -725,6 +802,7 @@ int main(int argc,char** argv) {
         assert_incremental_profiles_and_identity();
         std::cerr<<"case: assert_joint_cohort_is_recomputed\n";
         assert_joint_cohort_is_recomputed();
+        assert_source_parallel_investigation_preserves_order_and_budget();
         std::cout<<"native parallel task 2 investigation tests passed\n";
         return 0;
     } catch(const std::exception& error) {

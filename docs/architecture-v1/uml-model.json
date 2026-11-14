@@ -2292,6 +2292,7 @@
         "entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate",
         "explicit SYS window experiment releases catalogue Stores before strict window hydration; FrameDirectory/FrameMatchPlan keep value identities; outside-window queries unavailable without expansion",
         "acquire(index): SourceLease through borrowed fact consumption",
+        "scope measurement and initial root investigation: source-local lanes within min(8, leased workers), sequential per-source scopes, isolated query ledgers/cache locks, original scope-order merge after future drain; no new persistence",
         "loaded(): ordered source lease range",
         "windowed source loading: catalogue-only or selected fact ranges do not charge original file bytes to the legacy 1GiB parallel window; at most four leased lanes and independent read/write paths; full parsing keeps legacy byte gate",
         "load_source_lanes: standard future continuous refill, max four parser lanes; return bytes at parse completion, retain read/write paths through input-order publication; drain on cancellation/error and report earliest input failure"
