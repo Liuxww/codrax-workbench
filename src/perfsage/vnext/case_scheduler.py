@@ -193,13 +193,21 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         # transfer is slow. Leave enough room for that earlier
                         # unit: ordered tool admission can otherwise deadlock
                         # when all slots belong to later units waiting for it.
-                        head_ready=ready(jobs[cursor])
+                        # Downloads can finish while can_admit samples memory.
+                        # Use one readiness snapshot for selection and grants:
+                        # a newly ready predecessor must not consume the chosen
+                        # successor's grant midway through this admission.
+                        ready_indices=([index for index in range(cursor,len(jobs))
+                                        if index not in submitted and ready(jobs[index])]
+                                       if ready_slots else None)
+                        head_ready=(cursor in ready_indices if ready_slots else ready(jobs[cursor]))
                         protect_head=not head_ready and (ordered or ordered_followup)
                         head_slots=(0 if not protect_head else
                                     minimums[id(jobs[cursor])] if ready_slots else
                                     min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources']))))
                         room=capacity-reserved-head_slots
-                        candidate=(next((index for index in range(cursor,len(jobs))
+                        candidate=(next(iter(ready_indices),None) if ready_slots and ready_bypass else
+                                   next((index for index in range(cursor,len(jobs))
                                         if index not in submitted and ready(jobs[index])),None)
                                    if ready_bypass else cursor if head_ready else None)
                         if candidate is None:
@@ -233,9 +241,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             # before sharing spare permits. Grants are immutable
                             # after admission and never exceed the task lease.
                             grants={};ceilings={};left=room
-                            for index in range(cursor,len(jobs)):
+                            for index in ready_indices:
                                 other=jobs[index];key=id(other)
-                                if index in submitted or not ready(other):continue
                                 base=minimums[key]
                                 if base>left:break
                                 grants[key]=base;left-=base
