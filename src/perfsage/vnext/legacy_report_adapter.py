@@ -19,7 +19,8 @@ from ..analysis.results import _hypothesis_title, _display_hypothesis
 from ..analysis.model_candidates import is_llm_candidate, llm_candidates, separate_llm_candidates
 from .experience_impact import normalize_experience
 from .trace_display_names import resolve_frame_trace_names,recover_application_labels
-from ..analysis.lock_owners import JAVA_LOCK_KINDS, java_lock_owners
+from ..analysis.lock_owners import JAVA_LOCK_KINDS
+from ..analysis.report_kernel import java_lock_owners
 
 LOG=logging.getLogger(__name__)
 
@@ -920,7 +921,7 @@ def independent_frame_page(finding,profile,mechanisms,audit):
 def _saved_frame_conclusions(finding, explanations=()):
     """Format an already investigated matched frame; never query Trace facts."""
     from ..analysis.results import project_native_cause_titles
-    from ..analysis.explanations import append_explanations
+    from ..analysis.report_kernel import append_explanations
     from .native_supplementary_projection import (
         append_native_supplementary, append_content_submission_summaries,
         append_native_investigation_evidence,
@@ -1111,7 +1112,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         for work in interval.get('interval_work') or []:
             target['analysis_results'].append(dict(work, rank=len(target['analysis_results'])+1,
                                                    high_load_threads=[], priority_competitors=[]))
-        from ..analysis.explanations import append_explanations
+        from ..analysis.report_kernel import append_explanations
         target['analysis_results'] = append_explanations(target['analysis_results'],
             project_io_files(list(mechanism_results.get(finding['observation_id'], [])),finding)+list(interval.get('explanations') or []),
             context=dict(finding,hypotheses=[hypothesis]))

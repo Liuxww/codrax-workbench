@@ -3,6 +3,10 @@
 #include <functional>
 #include "unit_finding_rows.h"
 namespace perfsage::unit {
+// Saved-result boundary: no Trace IO or fresh causal/measurement decisions.
+Value project_saved_report_conclusions(const Value&, const ControlView&);
+Value prepare_frame_marker_statistics(const Value&, const ControlView&);
+Value prepare_frame_marker_profiles(const Value&, const ControlView&);
 // Synchronous ownership transfer. Repeated IDs replace earlier rows, exactly
 // as in the materialized population; a sink must not retain borrowed inputs.
 using FrameExplanationSink=std::function<void(const std::string&,Value)>;

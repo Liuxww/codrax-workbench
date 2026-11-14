@@ -103,7 +103,7 @@ def main(argv=None):
                     'unit_operations.cpp','unit_population.cpp','unit_reduction_inputs.cpp','unit_fragments.cpp',
                     'unit_frame_matching.cpp','unit_grouping.cpp','oh_trace_semantics.cpp','unit_fragment_catalogues.cpp',
                     'unit_window_submission.cpp','unit_frame_experience.cpp','unit_content_paths.cpp','unit_presentation.cpp','unit_presentation_ledger.cpp','unit_frame_work_facts.cpp',
-                    'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp','oh_object_evidence.cpp',
+                    'unit_frame_explanations.cpp','unit_supplementary_explanations.cpp','unit_marker_statistics.cpp','oh_object_evidence.cpp',
                     'unit_lifecycle_facts.cpp','lock_owner_resolution.cpp','unit_constraint_facts.cpp','unit_buffer_dependencies.cpp',
                     'unit_optimization_knowledge.cpp','unit_optimization_advisor.cpp',
                     'unit_optimization_evidence.cpp','unit_source_verification.cpp','unit_buffer_solution.cpp','unit_resource_solution.cpp',

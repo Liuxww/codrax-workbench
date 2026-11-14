@@ -840,7 +840,9 @@
         "shared canonical cause identity: strip timestamp/vsyncID/instanceID only; bounded nested root depth8",
         "cause_ref.path resolves supported terminal root independently of blocked caller; per-frame/formal groups preserved",
         "project_window_categories + window_scope_identity: same cause builder, source-window union; version-tagged finite-number canonical identity",
-        "core grouping/validation/overview only; no app resource lenses or page cause directory"
+        "core grouping/validation/overview only; no app resource lenses or page cause directory",
+        "prepare_frame_marker_profiles(borrowed native Value): same batch counts/SHA256; no Python assembly or profile JSON round trip",
+        "prepare_frame_marker_statistics: native frame-identity last-write dedup, per-frame name presence counts and unchanged UTF-8 SHA256 batch identity; Python SQLite only"
       ]
     },
     "AnalysisBatch": {
@@ -1547,7 +1549,8 @@
         "no precomputed frames, roots or Trace event payload",
         "planning_mode=fragment_inventory: source acquisition only; no root decisions",
         "native-fragment-plan-request/1: catalogue refs, budget and workspace; same JSON execute ABI",
-        "manifest.fragment_plan: frozen source lineage, bounded selected keys and global inventory"
+        "manifest.fragment_plan: frozen source lineage, bounded selected keys and global inventory",
+        "marker_learning_transport?: native-marker-learning-batches/1; transport-only, excluded from checkpoint request identity; required native capability"
       ]
     },
     "NativeUnitOutcome": {
@@ -1572,7 +1575,8 @@
         "ABI-1 buffered and legacy stream publication: INT_MAX encoded bytes; shared Value JSON codec; cancellation/too_large before owner release",
         "stream64 capability/1: additive execute/reduce/owned-checkpoint entries; signed-int64 cumulative bytes; <=65536-byte callbacks; bounded header; unchanged roots/statistics; transport accepted in recorded source snapshot",
         "retired page fields absent from units/checkpoints/reduction; per-frame first root, operation binding and startup contracts preserved",
-        "completed-frame-results/1: finalized report rows; compact receipt metadata; no query continuation; exact completed records support native frame skip"
+        "completed-frame-results/1: finalized report rows; compact receipt metadata; no query continuation; exact completed records support native frame skip",
+        "_native_marker_learning?: transient schema + prepared batches; returned with final frame cards, consumed before persistence; analysis fields unchanged"
       ]
     },
     "NativeFrameWorkFacts": {
@@ -1614,7 +1618,8 @@
         "AOSP marker semantic view + measured Running: shared frame/Fence/startup additions, preserve primary",
         "IO evidence labels: prefer saved path, otherwise exact dev + ino_text/ino; unknown count explicitly unrecorded",
         "Running family 7 texture_upload / CPU Running only; preserve graphics API family2 and generic marker6 non-causal; native matcher excludes parameter-only names",
-        "final native-root-cause-display/1 title: linear numeric parameter/unit cleanup for ordinary and window summary; raw facts/groups unchanged; Python admission first then saved display"
+        "final native-root-cause-display/1 title: linear numeric parameter/unit cleanup for ordinary and window summary; raw facts/groups unchanged; Python admission first then saved display",
+        "project_saved_report_conclusions: shared native identify/merge/priority; saved-lock grouping preserves report first root, names, order, impact and aliases; no Trace query"
       ]
     },
     "OptimizationEvidence": {
@@ -4170,6 +4175,18 @@
           "OhObjectBindings",
           "dependency",
           "bounded selected-function text; exact fragments; primary unchanged"
+        ],
+        [
+          "FrameCardProjection",
+          "NativeExplanationProjection",
+          "dependency",
+          "saved conclusion assembly"
+        ],
+        [
+          "AnalysisWorkflow",
+          "StatisticsProjector",
+          "dependency",
+          "native marker learning batches"
         ]
       ]
     },

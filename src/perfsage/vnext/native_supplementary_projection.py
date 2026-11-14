@@ -46,7 +46,7 @@ def append_native_supplementary(existing,finding):
     accounting remain with their existing owners. Canonical identity is the
     shared conclusion contract, used here only to avoid duplicate display rows.
     """
-    from ..analysis.conclusion_merge import identify_conclusions
+    from ..analysis.report_kernel import identify_conclusions
     from ..analysis.results import _hypothesis_title,wait_evidence_text
     output=list(existing)
     candidates=[row for index,row in enumerate(finding.get('hypotheses') or [])

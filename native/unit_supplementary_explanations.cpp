@@ -64,6 +64,18 @@ const V &facts(const V &finding) {
   const auto &raw = f(finding, "native_frame_work_facts");
   return std::holds_alternative<O>(raw.data) ? raw : f(finding, "result");
 }
+V worker_context(const V& finding) {
+  const auto* fields=std::get_if<O>(&finding.data);
+  if(!fields)return finding;
+  O context;
+  // Both recursive worker adapters immediately replace these four fields.
+  // Copy the retained context directly instead of first cloning the parent's
+  // complete nested fact graph and then destroying those copies.
+  for(const auto& field:*fields)
+    if(field.first!="thread_id"&&field.first!="native_frame_work_facts"&&
+       field.first!="result"&&field.first!="evidence")context.emplace(field.first,field.second);
+  return V(std::move(context));
+}
 std::string fixed(double value, int precision = 2) {
   std::ostringstream out;
   out << std::fixed << std::setprecision(precision) << value;
@@ -2130,7 +2142,7 @@ void append_unique(A &values, const V &item) {
                    [&](const V &row) { return row.json() == item.json(); }))
     values.push_back(item);
 }
-V identify(V cause, const V &context) {
+V identify(V cause, const V &context, bool report=false, bool normalize=true, bool context_present=true) {
   cause = classify_lock(cause);
   const auto &hypothesis = f(cause, "state_hypothesis").null()
                                ? cause
@@ -2151,7 +2163,12 @@ V identify(V cause, const V &context) {
   V tid = f(cause, "root_cause_thread_id").null()
               ? f(cause, "thread_id")
               : f(cause, "root_cause_thread_id");
-  const V *nested = &hypothesis;
+  const V* effective=&hypothesis;
+  if(report&&!truth(f(cause,"state_hypothesis"))&&text(hypothesis,"mechanism").empty()) {
+    const auto& candidates=rows(f(context,"hypotheses"));
+    if(!candidates.empty()&&text(candidates.front(),"mechanism")==id)effective=&candidates.front();
+  }
+  const V *nested = effective;
   bool dependency = false;
   while (id == "sleep_dependency" &&
          text(*nested, "mechanism") == "sleep_dependency") {
@@ -2173,7 +2190,7 @@ V identify(V cause, const V &context) {
   if (rows(*marks).empty())
     marks = &f(cause, "trace_markers");
   if (rows(*marks).empty())
-    marks = &f(hypothesis, "trace_markers");
+    marks = &f(*effective, "trace_markers");
   const auto &hypotheses = rows(f(context, "hypotheses"));
   if (tid.null() && rows(*marks).empty() && !hypotheses.empty() &&
       id == text(hypotheses.front(), "mechanism"))
@@ -2229,28 +2246,33 @@ V identify(V cause, const V &context) {
   if (text(cause, "analysis_context") == "pre_frame")
     participant = dependency = false;
   const auto scope_name = text(cause, "root_cause_scope");
+  if(report&&std::get<O>(cause.data).count("root_cause_scope")&&
+     scope_name!="unresolved"&&scope_name!="frame_thread"&&scope_name!="blocking_dependency")
+    throw std::invalid_argument("invalid saved conclusion root_cause_scope");
   int scope = scope_name == "frame_thread"          ? 1
               : scope_name == "blocking_dependency" ? 2
                                                     : 0;
   const auto lock_kind = text(cause, "lock_kind").empty()
-                             ? text(f(hypothesis, "wait_detail"), "lock_kind")
+                             ? text(f(*effective, "wait_detail"), "lock_kind")
                              : text(cause, "lock_kind");
   char canonical[512];
   if (perfsage_conclusion_identity(id.c_str(), lock_kind.c_str(), participant,
                                    dependency, scope, canonical,
                                    sizeof(canonical), &scope))
     throw std::runtime_error("invalid frame conclusion identity");
-  if (!tid.null())
+  if (!tid.null()&&(!report||context_present))
     cause["root_cause_thread_id"] = tid;
+  if(!report||context_present||scope!=0||std::get<O>(cause.data).count("root_cause_scope"))
   cause["root_cause_scope"] = scope == 1   ? "frame_thread"
                               : scope == 2 ? "blocking_dependency"
                                            : "unresolved";
-  if (canonical != text(cause, "root_cause_id")) {
+  if ((!report||normalize)&&(canonical != text(cause, "root_cause_id")||
+                            (report&&f(cause,"root_cause_id").null()))) {
     if (f(cause, "original_root_cause_id").null())
       cause["original_root_cause_id"] = f(cause, "root_cause_id");
     cause["root_cause_id"] = canonical;
   }
-  if (!f(cause, "original_root_cause_id").null()) {
+  if ((!report||normalize)&&!f(cause, "original_root_cause_id").null()) {
     A originals = rows(f(cause, "original_root_cause_ids"));
     const auto original = f(cause, "original_root_cause_id");
     if (std::none_of(originals.begin(), originals.end(), [&](const V &value) {
@@ -2274,7 +2296,7 @@ double impact_ms(const V &cause) {
     }
   return -1;
 }
-A prioritize(const A &input) {
+A prioritize(const A &input, bool report=false, bool preserve_primary=false) {
   std::vector<double> packed;
   for (const auto &cause : input) {
     double bound = -1;
@@ -2294,32 +2316,44 @@ A prioritize(const A &input) {
       if (valid)
         bound = double(duration(std::move(spans))) / 1e6;
     }
-    const bool frequency_observation=perfsage::analysis::frequency_source_explanation(cause)&&
+    const bool frequency_observation=!report&&perfsage::analysis::frequency_source_explanation(cause)&&
         text(cause,"status")=="candidate";
     // Zero is the non-additive display amount of an unquantified cap
     // observation, not evidence that the observation should be discarded.
     packed.insert(packed.end(), {frequency_observation?-1.:impact_ms(cause), bound});
   }
   std::vector<I> positions(input.size() + 1);
-  if (perfsage_prioritize_impacts(packed.data(), input.size(), 0,
+  if (perfsage_prioritize_impacts(packed.data(), input.size(), preserve_primary,
                                   positions.data()))
     throw std::runtime_error("invalid supplementary impacts");
   A out;
   for (I n = 0; n < positions[0]; ++n) {
     auto row = input.at(std::size_t(positions[std::size_t(n + 1)]));
-    row["rank"] = n + 1;
+    if(!preserve_primary||n!=0)row["rank"] = n + 1;
     out.push_back(std::move(row));
   }
   return out;
 }
-V merge_details(V first, const V &extra) {
+V merge_details(V first, const V &extra, bool report=false) {
+  static const auto report_details=[] {
+    auto values=record_details;
+    values.erase(std::remove(values.begin(),values.end(),"optimization_direction"),values.end());
+    values.erase(std::remove(values.begin(),values.end(),"verification"),values.end());
+    values.push_back("waiting_thread_id");return values;
+  }();
+  const auto& details=report?report_details:record_details;
   for (const auto *key : {"trace_markers", "baseline_trace_markers",
                           "semantic_tracks", "evidence_refs", "lock_event_refs"}) {
+    if(report&&std::string(key)=="lock_event_refs")continue;
     A values = rows(f(first, key));
     for (const auto &value : rows(f(extra, key)))
       append_unique(values, value);
     if (!values.empty())
       first[key] = values;
+  }
+  if(report)for(const char* key:{"trace_event_refs","trace_relation_refs"}) {
+    A values=rows(f(first,key));for(const auto& value:rows(f(extra,key)))append_unique(values,value);
+    if(!values.empty())first[key]=std::move(values);
   }
   const auto detail = text(extra, "evidence");
   if (!detail.empty() &&
@@ -2328,14 +2362,14 @@ V merge_details(V first, const V &extra) {
         (text(first, "evidence").empty() ? ""
                                          : text(first, "evidence") + "；") +
         "补充证据：" + detail;
-  for (const auto &key : record_details)
+  for (const auto &key : details)
     if (!truth(f(first, key.c_str())) && truth(f(extra, key.c_str())))
       first[key] = f(extra, key.c_str());
   A records = rows(f(first, "merged_explanations"));
   for (const auto &record : rows(f(extra, "merged_explanations")))
     append_unique(records, record);
   bool differs = text(extra, "root_cause_id") != text(first, "root_cause_id");
-  for (const auto &key : record_details)
+  for (const auto &key : details)
     if (!f(extra, key.c_str()).null() &&
         f(extra, key.c_str()).json() != f(first, key.c_str()).json())
       differs = true;
@@ -2355,7 +2389,7 @@ V merge_details(V first, const V &extra) {
           "primary_function_markers"})
       if (std::get<O>(extra.data).count(key))
         record[key] = f(extra, key);
-    for (const auto &key : record_details)
+    for (const auto &key : details)
       if (std::get<O>(extra.data).count(key))
         record[key] = f(extra, key.c_str());
     append_unique(records, V(record));
@@ -2431,24 +2465,9 @@ void coalesce_oh_build_explanations(Value& causes,const Value& finding,const Con
   for(std::size_t i=0;i<all->size();++i)if(!merged.count(i))kept.push_back(std::move((*all)[i]));
   causes=std::move(kept);
 }
-Value merge_frame_explanations(const Value &existing, const Value &causes,
-                               const Value &context,
-                               const ControlView &control) {
-  operation_analysis::check_cancelled(control);
-  const auto lock_measurements=measured_locks(context,control);
-  A input,contexts,existing_roots,added_roots;
-  for(const auto& value:rows(existing))
-    (truth(f(value,"context_only"))?contexts:existing_roots).push_back(value);
-  for(const auto& value:rows(causes))
-    (truth(f(value,"context_only"))?contexts:added_roots).push_back(value);
-  for (const auto &value : existing_roots)
-    for (auto row : split_lock(value,context,lock_measurements,control))
-      input.push_back(identify(std::move(row), context));
-  for (const auto &value : prioritize(added_roots))
-    for (auto row : split_lock(value,context,lock_measurements,control))
-      input.push_back(identify(std::move(row), context));
-  if (input.empty())
-    return contexts;
+namespace {
+A merge_conclusion_rows(const A& input,const ControlView& control,bool report=false) {
+  if(input.size()<2)return input;
   std::map<std::string, I> codes;
   const auto code = [&](const V &value) {
     const auto key = std::holds_alternative<std::string>(value.data)
@@ -2538,7 +2557,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
       status = text(hypothesis, "status");
     const bool llm = text(cause, "source") == "llm" ||
                      text(cause, "source") == "codrax" ||
-                     mechanism == "llm_candidate";
+                     (report?text(cause,"mechanism"):mechanism) == "llm_candidate";
     bool coarse = text(cause, "source") == "trace_mechanism" ||
                   text(cause, "source") == "deterministic_explanation" ||
                   text(cause, "source") == "deterministic_public_mechanism" ||
@@ -2549,7 +2568,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
         coarse = false;
     // Frequency sources belong to a particular thread and Running interval.
     // A coarse merge can otherwise copy a worker parent onto the main source.
-    if(perfsage::analysis::frequency_source_explanation(cause))coarse=false;
+    if(!report&&perfsage::analysis::frequency_source_explanation(cause))coarse=false;
     if(!f(cause,"measurement_basis").null()&&text(cause,"measurement_basis")!="exclusive_running")coarse=false;
     const bool legacy_stage_cpu=text(cause,"source")=="deterministic_oh_frame_stage"&&
         f(cause,"measurement_basis").null()&&text(cause,"scheduler_state")=="running"&&
@@ -2559,10 +2578,11 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
         !truth(f(cause,"markers_truncated"));
     for(const auto* key:{"network_detail","gc_detail","wait_detail","state_hypothesis","explanation_of_primary","lock_group"})
       if(truth(f(cause,key)))exact_stage=false;
-    const auto measured_ns=impact_ms(cause)*1e6;
+    const auto measured_ns=report&&std::holds_alternative<I>(f(cause,"impact_duration_ns").data)?
+        double(integer(cause,"impact_duration_ns")):impact_ms(cause)*1e6;
     if((truth(f(cause,"primary_function"))||exact_stage)&&std::isfinite(measured_ns)&&
         measured_ns>0&&measured_ns<double(std::numeric_limits<I>::max()))
-      identities.insert(identities.end(),{I(i),std::numeric_limits<I>::max(),I(std::llround(measured_ns))});
+      identities.insert(identities.end(),{I(i),std::numeric_limits<I>::max(),I(report?std::nearbyint(measured_ns):std::llround(measured_ns))});
     const auto scope = text(cause, "root_cause_scope");
     packed.insert(packed.end(),
                   {qualifier.empty() ? -1 : code(V(qualifier)),
@@ -2612,9 +2632,31 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
       merged.push_back(std::move(row));
     } else if (actions[i] == 1) {
       auto &row = merged.at(positions.at(owners[i]));
-      row = merge_details(std::move(row), input[i]);
+      row = merge_details(std::move(row), input[i],report);
     }
   }
+  return merged;
+}
+}
+Value merge_frame_explanations(const Value &existing, const Value &causes,
+                               const Value &context,
+                               const ControlView &control) {
+  operation_analysis::check_cancelled(control);
+  const auto lock_measurements=measured_locks(context,control);
+  A input,contexts,existing_roots,added_roots;
+  for(const auto& value:rows(existing))
+    (truth(f(value,"context_only"))?contexts:existing_roots).push_back(value);
+  for(const auto& value:rows(causes))
+    (truth(f(value,"context_only"))?contexts:added_roots).push_back(value);
+  for (const auto &value : existing_roots)
+    for (auto row : split_lock(value,context,lock_measurements,control))
+      input.push_back(identify(std::move(row), context));
+  for (const auto &value : prioritize(added_roots))
+    for (auto row : split_lock(value,context,lock_measurements,control))
+      input.push_back(identify(std::move(row), context));
+  if (input.empty())
+    return contexts;
+  A merged=merge_conclusion_rows(input,control);
   for (auto &row : merged)
     row = classify_lock(std::move(row));
   merged = prioritize(merged);
@@ -2636,6 +2678,106 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
     merged[i]["rank"] = I(i + 1);
   for(auto& context:contexts)merged.push_back(std::move(context));
   return merged;
+}
+
+namespace {
+// Report projection groups saved markers only. Analysis split_lock above owns
+// new measured attribution; invoking it here would change existing reports.
+A split_saved_lock(const V& value) {
+  auto cause=classify_lock(value);const auto id=text(cause,"root_cause_id"),kind=text(cause,"lock_kind");
+  if(id!="android_monitor_wait"&&id!="lock_contention")return A{cause};
+  if(id=="lock_contention"&&kind!="java_monitor"&&kind!="art_runtime_lock"&&kind!="mixed_java_locks")return A{cause};
+  struct Group{std::string kind,key;A markers;};std::vector<Group> groups;
+  for(const auto& event:lock_events(rows(f(cause,"trace_markers")))) {
+    auto found=std::find_if(groups.begin(),groups.end(),[&](const auto& group){return group.kind==event.kind&&group.key==event.key;});
+    if(found==groups.end()){groups.push_back({event.kind,event.key,{}});found=groups.end()-1;}
+    for(const auto& marker:rows(f(cause,"trace_markers")))
+      if(text(marker,"name")==text(event.event,"marker")&&f(marker,"start_ns").json()==f(event.event,"start_ns").json()&&
+         f(marker,"end_ns").json()==f(event.event,"end_ns").json()){found->markers.push_back(marker);break;}
+  }
+  if(groups.empty()||(groups.size()==1&&id=="lock_contention"))return A{cause};
+  A output;
+  for(const auto& group:groups) {
+    auto row=cause;
+    row["root_cause_id"]="java_lock_"+sha256_bytes("("+repr(group.kind)+", "+repr(group.key)+")").substr(0,12);
+    row["root_cause"]=group.kind=="art_runtime_lock"?lock_title(group.kind,group.key):"Java Monitor锁竞争";
+    row["lock_kind"]=group.kind;row["lock_group"]=A{group.kind,group.key};row["trace_markers"]=group.markers;
+    row["impact_duration_ms"]=groups.size()==1?f(cause,"impact_duration_ms"):V();
+    row["evidence"]="锁等待："+group.key+"；观测到 "+std::to_string(group.markers.size())+" 个等待片段，位置及持锁线程见关键证据";
+    output.push_back(classify_lock(std::move(row)));
+  }
+  return output;
+}
+A saved_lock_owners(const V& context,const V& markers) {
+  A output;
+  for(const auto& event:lock_events(rows(markers))) {
+    if(f(event.event,"owner_tid").null())continue;
+    const auto tid=integer(event.event,"owner_tid");
+    V record=O{{"thread_id",tid},{"marker",f(event.event,"marker")},
+      {"start_ns",f(event.event,"start_ns")},{"end_ns",f(event.event,"end_ns")},
+      {"activity_status","not_observed"},{"states_ns",O{}}};
+    for(const auto& segment:rows(f(f(facts(context),"sleep_investigation"),"segments"))) {
+      if(text(segment,"blocked_function")!=text(event.event,"marker"))continue;
+      if(!f(event.event,"start_ns").null()&&!f(event.event,"end_ns").null()&&
+         std::min(real(f(event.event,"end_ns")),real(f(segment,"end_ns")))<=
+         std::max(real(f(event.event,"start_ns")),real(f(segment,"start_ns"))))continue;
+      bool found=false;
+      for(const auto& node:rows(f(f(segment,"wakeup_source_graph"),"nodes")))
+        if(f(node,"thread_id").json()==V(tid).json()) {
+          record["activity_status"]="observed";record["states_ns"]=truth(f(node,"states_ns"))?f(node,"states_ns"):V(O{});
+          found=true;break;
+        }
+      if(found)break;
+    }
+    append_unique(output,record);
+  }
+  return output;
+}
+}
+Value project_saved_report_conclusions(const Value& request,const ControlView& control) {
+  operation_analysis::check_cancelled(control);
+  const auto action=text(request,"action");const auto& context=f(request,"context");
+  const bool present=truth(f(request,"context_present"));A output;
+  if(action=="marker_statistics")output=prepare_frame_marker_statistics(request,control).items();
+  else if(action=="marker_profiles")output=prepare_frame_marker_profiles(f(request,"profiles"),control).items();
+  else if(action=="lock_owners")output=saved_lock_owners(context,f(request,"markers"));
+  else if(action=="identify"||action=="merge"||action=="append") {
+    const auto& causes=rows(f(request,"causes"));
+    if(action=="identify") {
+      for(const auto& cause:causes)output.push_back(identify(cause,context,true,truth(f(request,"normalize")),present));
+    } else if(action=="merge") {
+      for(const auto& cause:causes)output.push_back(identify(cause,context,true,true,present));
+      output=merge_conclusion_rows(output,control,true);
+    } else {
+      const auto count=integer(request,"existing_count",-1);
+      if(count<0||std::size_t(count)>causes.size())throw std::invalid_argument("invalid saved conclusion boundary");
+      const bool preserve=truth(f(request,"preserve_primary"));A extras;
+      for(std::size_t i=0;i<causes.size();++i) {
+        auto cause=identify(causes[i],context,true,false,present);
+        if(i>=std::size_t(count))extras.push_back(std::move(cause));
+        else if(preserve&&i==0)output.push_back(classify_lock(std::move(cause)));
+        else for(auto row:split_saved_lock(cause))output.push_back(std::move(row));
+      }
+      for(const auto& cause:prioritize(extras,true))for(auto row:split_saved_lock(cause)) {
+        row["rank"]=I(output.size()+1);output.push_back(std::move(row));
+      }
+      for(auto& row:output)row=identify(std::move(row),context,true,true,present);
+      output=merge_conclusion_rows(output,control,true);
+      for(auto& row:output)row=classify_lock(std::move(row));
+      output=prioritize(output,true,count>0&&preserve);
+      const bool concrete=std::any_of(output.begin(),output.end(),[](const V& row){
+        const auto title=text(row,"root_cause"),status=text(row,"status");
+        return !title.empty()&&!placeholder(title)&&status!="insufficient"&&status!="candidate"&&status!="unavailable";
+      });
+      if(concrete) {
+        const auto end=std::remove_if(output.begin(),output.end(),[](const V& row){return placeholder(text(row,"root_cause"));});
+        if(end!=output.end()) {
+          output.erase(end,output.end());for(std::size_t i=0;i<output.size();++i)output[i]["rank"]=I(i+1);
+        }
+      }
+    }
+  } else throw std::invalid_argument("unsupported saved report projection action: "+action);
+  return O{{"rows",std::move(output)}};
 }
 
 namespace {
@@ -3621,7 +3763,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
     for (std::size_t offset = 0; offset < sizes[3]; ++offset) {
       const auto &record = records.at(std::size_t(columns[3][offset]));
       for (const auto &worker : rows(f(record, "worker_results"))) {
-        auto child = finding;
+        auto child = worker_context(finding);
         child["thread_id"] = f(record, "worker_tid");
         child["start_ns"] = f(worker, "start_time_us").null()
                                 ? f(worker, "start_ns")
@@ -3862,7 +4004,7 @@ A investigated_causes(const V &finding, const V &policy,
           contribution <
               I(real(f(policy, "explanation_min_duration_ms"), 1) * 1e6))
         continue;
-      auto child = finding;
+      auto child = worker_context(finding);
       child["thread_id"] = f(blocker, "thread_id");
       child["native_frame_work_facts"] = worker;
       child["result"] = worker;

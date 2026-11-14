@@ -11,6 +11,7 @@
 #include "unit_investigation.h"
 #include "unit_frame_difference.h"
 #include "unit_frame_work_facts.h"
+#include "unit_supplementary_explanations.h"
 #include "unit_frame_matching.h"
 #include "unit_fragments.h"
 #include "unit_tools.h"
@@ -1119,10 +1120,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         projecting("trace_frame_explanations");
         if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
             project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
+        memory.mark("trace_frame_explanations_complete");
         projecting("trace_previews");
         refresh_published_previews(sources,analysis["findings"],control);
         projecting("validation_previews");
         refresh_published_previews(sources,analysis["validation_findings"],control);
+        memory.mark("trace_previews_complete");
         // Summary context is factual output, including shallow/unknown frames
         // that never produced work facts. Extract once before Store release.
         projecting("summary_context");
@@ -1149,6 +1152,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         // the same source owners until their bounded previews are assembled;
         // release all Trace stores before checkpoint/final serialization.
         projecting("release_trace_facts");
+        memory.mark("trace_summary_context_complete");
         sources.residency.reset();
         for(auto& source:sources.entries) {
             source.store=nullptr;
@@ -1338,10 +1342,22 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
     if(!result)return 2;*result={nullptr,0,nullptr};
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
-    bool shared_transport=false,checkpoint_storage=false;std::string result_subtree_codec;
+    bool shared_transport=false,checkpoint_storage=false,marker_learning_transport=false;std::string result_subtree_codec;
     const auto publish=[&](Value value,bool observe_cancellation=true,const ReductionFindings* finding_rows=nullptr){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
+        if(marker_learning_transport&&observe_cancellation&&!retained) {
+            const auto& analysis=field(value,"analysis");
+            if(writer||reduce||field(analysis,"frame_card_schema").text()!="frame-card-checkpoint/1")
+                throw std::invalid_argument("marker learning transport requires completed frame-card analysis");
+            const auto started=std::chrono::steady_clock::now();
+            const auto& profiles=field(field(field(analysis,"comparison_contract"),"frame_matching"),"marker_profiles");
+            auto batches=prepare_frame_marker_profiles(profiles,ControlView{stop});
+            const auto count=batches.items().size();
+            value["_native_marker_learning"]=Object{{"schema","native-marker-learning-batches/1"},{"batches",std::move(batches)}};
+            std::fprintf(stderr,"stage=native_marker_learning batches=%zu elapsed_us=%lld\n",count,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()));
+        }
         if(writer&&observe_cancellation) {
             auto header=checkpoint_storage?checkpoint_header(value):Value(Object{{"schema","native-stream-result/1"}});
             if(checkpoint_storage) {
@@ -1385,6 +1401,11 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         ReductionProgress progress;progress.callback=observer;progress.context=observer_context;
         ControlView control{cancelled};control.progress=observer?&progress:nullptr;
         check(control);auto request=parse_json({bytes,size});check(control);
+        const auto& marker_transport=request.at("marker_learning_transport");
+        if(!marker_transport.null()) {
+            if(marker_transport.text()!="native-marker-learning-batches/1")throw std::invalid_argument("unsupported marker learning transport");
+            marker_learning_transport=true;
+        }
         const auto codec=field(request,"transport_codec").text();
         if(!codec.empty()&&codec!="native-checkpoint-shared-fields/1")throw std::invalid_argument("unsupported native result transport codec");
         shared_transport=!codec.empty();
@@ -1423,6 +1444,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                 } else throw std::invalid_argument("invalid owned tool action");
             }
         }
+        else if(request.at("schema").text()=="native-report-projection-request/1")publish(project_saved_report_conclusions(request,control));
         else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
         else if(request.at("schema").text()=="native-startup-state-comparison-request/1")
             publish(operation_analysis::compare_operation_startup_states(request.at("records"),control));
@@ -1481,6 +1503,28 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
 } // namespace perfsage::unit
 
 PERFSAGE_KERNEL int perfsage_analysis_unit_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_report_projection_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_marker_learning_transport_abi(){return 1;}
+PERFSAGE_KERNEL void perfsage_saved_report_result_free(void* owner){delete static_cast<perfsage::unit::Output*>(owner);}
+// Small saved-result batches do not need source residency, a worker thread or
+// per-stage process diagnostics. Share the existing result owner/free ABI.
+PERFSAGE_KERNEL int perfsage_project_saved_report(const char* bytes,std::size_t size,PerfsageAnalysisUnitResult* result) {
+    if(!result)return 2;*result={};
+    const auto publish=[&](const perfsage::facts::Value& value) {
+        auto owner=std::make_unique<perfsage::unit::Output>();
+        owner->text=perfsage::facts::bounded_result_json(value,nullptr,perfsage::facts::result_transport_limit);
+        result->data=owner->text.data();result->size=owner->text.size();result->owner=owner.release();
+    };
+    try {
+        if(!bytes||!size)throw std::invalid_argument("empty saved report projection request");
+        auto request=perfsage::unit::parse_json({bytes,size});
+        if(request.at("schema").text()!="native-report-projection-request/1")throw std::invalid_argument("invalid saved report projection schema");
+        publish(perfsage::unit::project_saved_report_conclusions(request,{}));return 0;
+    } catch(const std::bad_alloc&){return 4;}
+      catch(const std::exception& error){
+        try{publish(perfsage::facts::Object{{"error",error.what()}});}catch(...){return 4;}return 2;
+    }
+}
 PERFSAGE_KERNEL int perfsage_analysis_unit_tool_pipeline_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_analysis_unit_io_mapping_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_analysis_unit_transport_abi(){return 1;}

@@ -1,8 +1,6 @@
 """Frame-presence learning, independent of matching and raw Trace storage."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import closing, contextmanager
-import hashlib
-import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -78,15 +76,8 @@ class FrameMarkerStatistics:
 
     @staticmethod
     def prepare(frames):
-        # Hash compact facts, not paths/task IDs: retries do not teach twice.
-        prepared = []
-        for (app, role), rows in population(frames).items():
-            values = sorted(rows.values())
-            digest = hashlib.sha256(json.dumps([app, role, values], ensure_ascii=False).encode('utf-8')).hexdigest()
-            counts = Counter(name for names in values for name in names)
-            counts[''] = len(values)
-            prepared.append((digest, app, role, counts))
-        return prepared
+        from .native_marker_statistics import prepare
+        return prepare(frames)
 
     def observe(self, frames):
         self.observe_prepared(self.prepare(frames))

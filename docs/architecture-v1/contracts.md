@@ -9388,3 +9388,39 @@ source 总数作为待归并前沿，避免慢队首阻止后续扫描补位。�
 Store 前沿和路径/字节准入不变。规划工作不持发布锁、不写中间文件或 checkpoint，
 不共享修改进度对象。失败停止派发并收拢借用资源，保持原输入序错误优先级。
 匹配、详细事实加载、根因调查、恢复账本和持久化协议均保持原边界；本段不改变 C ABI。
+
+## 2026-11-14 帧标记学习的原生结果传输
+
+生产帧卡请求使用内部 `marker_learning_transport=native-marker-learning-batches/1`，
+要求 `perfsage_marker_learning_transport_abi()==1`。C++ 在仍持有原始 profile Value 时
+调用共用聚合器；普通执行及 owned finalize 均随最终结果附带
+`_native_marker_learning={schema,batches}`，不重新发送 profile 入参、不重新解析事实。
+原 `analysis` 及 marker_profiles 字段保持原样；元数据只属于这次传输。
+
+Python 完成 writer 将该元数据以只读视图交给原收集回调，并在保存帧卡前消费，SQLite
+仍使用原批次摘要和事务。新路径不调用 standalone prepare_profiles；保存数据/独立调用
+仍保留既有原生适配。请求已声明传输时，能力或元数据缺失明确失败，不静默重新计算。
+新字段不参与 `_request_identity`；源码只登记本轮新字节 LF/CRLF 的独立等价组，不与旧
+实现登记为等价。原生构建代次、取消/恢复和所有权检查继续有效。
+
+## 2026-11-14 报告结论与帧标记学习的原生收敛
+
+`native-report-projection-request/1` 只接收已保存的结论、身份见证和紧凑标记样本，
+不读取 Trace、不启动调查、不改变预算、缓存版本或统计人口。`append/identify/merge`
+复用原生结论身份、锁点位解码、合并和影响排序；报告模式保留原首因及既有显示规则，
+不使用分析阶段的锁测量拆分替代报告的已保存分组，不补造影响。`lock_owners` 仅关联
+保存的等待片段。Python 只装配这些窄输入、发布返回行及执行模板显示。
+
+窄 C ABI 能力为 `perfsage_report_projection_abi()==1`，同步调用
+`perfsage_project_saved_report(bytes,size,result)`，并以
+`perfsage_saved_report_result_free(owner)` 释放原生结果；错误保留 action 与原始原因。
+该入口不创建工作线程或运行时状态。标记输入按 `[batch,app,role,frames]` 分批，帧行
+仅携带原来源/线程/时间身份及原名称列表；报告和统计均不传输整个 Trace。
+
+`marker_statistics` 在 C++ 按应用/角色及原帧身份最后写入去重，按帧内名称集合统计出现
+次数，空名称计数仍由帧数覆盖；批次摘要保持原 Python 默认 JSON 分隔、UTF-8、名称及
+帧集合排序和 SHA-256，因此旧 SQLite batches 仍能阻止重复学习。Python 保留 SQLite
+事务、持久化、快照及发布去重。缺少新能力显式拒绝，不新增静默 Python 回退。
+
+旧 Python 兼容/oracle 实现保留用于独立行为对照，不由生产报告调用本段已迁移的规则。
+该边界是新增窄原生能力，不改变整单元分析 ABI、原始首根因、测量、输出基线及统计口径。

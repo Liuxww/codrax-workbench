@@ -128,6 +128,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
         request=dict(request,input_assets=assets,execution_slots=slots)
+        if direct and request.get('frame_cards_only'):
+            native_unit.require_marker_learning_transport()
+            request['marker_learning_transport']='native-marker-learning-batches/1'
         if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
             request['frame_fact_window_ms']=config['frame_fact_window_ms']
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
@@ -189,7 +192,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         io_plan=None;io_replies=None
         if direct and isinstance(outcome,native_unit.NativeOwnedOutcome):
             with timing.phase('finalize_frame_results',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                outcome=outcome.finalize_frames(request['manifest'],stopped)
+                outcome=outcome.finalize_frames(request['manifest'],stopped,
+                    marker_learning=bool(request.get('frame_cards_only')))
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,(dict,native_unit.NativeOwnedOutcome)) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:
@@ -211,7 +215,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                         from . import completed_frames as frame_store
                         if request.get('frame_cards_only'):
                             from .frame_card_records import prepare
-                            (marker_profiles or record_marker_profiles)(outcome['analysis'])
+                            if '_native_marker_learning' not in outcome:
+                                raise native_unit.NativeUnitRejected('native marker learning transport missing from completed unit')
+                            prepared=outcome.pop('_native_marker_learning')
+                            (marker_profiles or record_marker_profiles)(dict(outcome['analysis'],_native_marker_learning=prepared))
                             with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                                 outcome=prepare(outcome,request['manifest'])
                         if pending_io:

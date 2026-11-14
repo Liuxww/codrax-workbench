@@ -83,7 +83,7 @@ def project_causes(target, charts, causes=None):
     investigation = (target.get('comparison') or {}).get('investigation') or {}
     if investigation.get('schema') == 'native-frame-difference/1':
         causes = [_native_difference_row(cause) for cause in causes]
-    from ..analysis.conclusion_merge import merge_conclusions
+    from ..analysis.report_kernel import merge_conclusions
     causes=[dict(cause,rank=index+1) for index,cause in enumerate(merge_conclusions(causes,target))]
     for cause in causes:
         for side, field in (('target', 'trace_markers'), ('baseline', 'baseline_trace_markers')):

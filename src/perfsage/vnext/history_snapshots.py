@@ -246,18 +246,12 @@ def freeze_marker_history(run, *, require_existing=False):
     return snapshot
 
 def prepare_marker_profiles(result):
-    from perfsage.frame_marker_statistics import FrameMarkerStatistics
+    if '_native_marker_learning' in result:
+        from perfsage.native_marker_statistics import prepared_batches
+        return prepared_batches(result['_native_marker_learning'])
+    from perfsage.native_marker_statistics import prepare_profiles
     profiles=((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('marker_profiles') or []
-    prepared=[]
-    for profile in profiles:
-        frames=[]
-        role=profile.get('role')
-        if role not in ('main','render'):raise native_unit.NativeUnitRejected('invalid native marker profile role')
-        for row in profile['frames']:
-            frames.append(dict(row,app_name=profile['app'],**{
-                '_behavior_profile' if role=='main' else '_render_behavior_profile':dict.fromkeys(row['names'],1)}))
-        if frames:prepared.extend(FrameMarkerStatistics.prepare(frames))
-    return prepared
+    return prepare_profiles(profiles) if profiles else []
 
 
 def record_marker_profiles(result):
