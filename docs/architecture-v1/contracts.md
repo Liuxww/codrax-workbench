@@ -1,5 +1,41 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-14：共享输入元数据 IO 与多挂载复制
+
+输入接入和运行编排继续由Python负责。frozen_inputs复用_input_results，按job projection
+的allocated_workers有界并行执行登记描述、授权、alias和可读性检查，再按原清单顺序
+投影任务角色。新增frozen_inputs阶段日志，复用PhaseProgress记录真实完成数和等待时间。
+resolve_relative对根及全部路径组件逐级lstat拒绝符号链接/reparse point；relative_parts
+拒绝绝对路径、盘符和父级穿越后，不再额外resolve同一路径及根。安全检查不跨任务缓存。
+
+for_analysis仅对准备清单的已登记路径和目录关联键使用absolute，不重新遍历祖先；
+registered_input_path复用登记摘要键或file_identity上下文中的规范路径，未登记入口
+保留resolve。Trace提交的登记文件类型检查及执行前可读性检查使用标准线程池和现有
+bounded_results并行完成，保留目录替换拒绝、读取失败、工具摘要校验和原冻结身份。
+create_run跳过immutable已登记文件的重复目录类型查询，以目录集合和逐父目录缓存
+匹配最近输入根；目录选择复杂度从源数乘根数改为不同父目录数乘路径深度。
+
+WorkingSetPrefetch按首次扫描file_identity.fingerprint[0]的设备号区分挂载，不为分池
+查询挂载或重新stat。每挂载使用标准ThreadPoolExecutor，最多8线程，全任务最多64；
+超过64挂载时共享部分executor，缺少设备号的旧清单保守按路径anchor合并。多个登记根
+位于同一设备时不增加该设备并发。仍保持原有用例前瞻、空间驻留预算、取消、失败保留
+和drain后清理。_weight优先size_bytes（0有效），其次扫描fingerprint[2]，仅缺少两者
+的旧描述符才stat。SourcePrefetch的内部_shutdown_pool钩子统一排空适配器拥有的池。
+
+完成帧持久化只消除每行第二次UTF-8编码，JSON字节与SHA256、事务、发布门禁及恢复
+格式不变。completed_frames_io区分encode_s、batch_write_s、close_checkpoint_s、
+total_s和thread_cpu_s；原有队列日志区分估算、准入等待、调度等待和写入。未扩大反压
+队列、writer数量或延长超时，不以累计并行阶段耗时推算任务墙钟时间。
+
+本轮源码等价别名加入既有resume_compatibility精确哈希组（含LF/CRLF），不更改分析
+缓存版本。执行恢复只查询历史身份是否命中，命中即停止枚举，避免为新增源码别名先
+构建完整笛卡尔积；未命中仍精确拒绝，旧完整枚举接口保持。相关契约与类图同步。
+不跨准备/分析阶段持久缓存文件可用性或授权结果，不因复用清单忽略新一轮接入的发现。
+
+部署：沿既有配对运行包流程更新本轮Python文件及兼容策略，使用匹配原生库，无数据库
+迁移；仅对更新后的新执行/恢复生效，不中断现有D状态内核调用。回退只逆向本轮增量，
+保留主工作区其他未提交修改、现有数据与报告。本轮未部署、提交或推送。
+
 ## 2026-11-13：部署门禁的owned模式传输修复
 
 异步checkpoint路径会为Fence与启动unit调用execute_owned；原C++入口仅接受trace，

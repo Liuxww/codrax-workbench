@@ -37,6 +37,9 @@ class SourcePrefetch:
         # original resident-unit window and retirement policy.
         return ThreadPoolExecutor(max_workers=self.max_pending,thread_name_prefix='source-prefetch')
 
+    def _shutdown_pool(self):
+        self.pool.shutdown(wait=True)
+
     def _weight(self,job):
         return resident_batch_bytes(job['batch']['sources'],self.capacity)
 
@@ -159,5 +162,5 @@ class SourcePrefetch:
         with self.guard:self.guard.notify_all()
         self.owner.join()
         for future in self.futures.values():self._cancel(future)
-        self.pool.shutdown(wait=True)
+        self._shutdown_pool()
         self._close_pending()

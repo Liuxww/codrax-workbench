@@ -1,5 +1,26 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-14：共享目录提交元数据与复制并发
+
+现场输入由用户报告：724 Trace、4个数据集/挂载、43 workers，约24分钟等待发现/提交，
+host05约23465文件、QueryInfo约20次/秒，worker D状态且CPU很低；8流152MB/s、
+13流235MB/s及单挂载8线程饱和均为用户实测，本机未复测。这些信息指向元数据IO和
+多挂载复制并发约束，不作为已经定位全部耗时的证明。
+
+本轮核对并修改frozen_inputs、for_analysis、_submit_trace_inputs与create_run的重复
+resolve/目录类型查询及串行文件检查。复用已有线程池、bounded_results/_input_results、
+PhaseProgress，不新增全树持久缓存、后台协调服务或C++业务规则。首次共享发现仍沿用
+既有九类目录剪枝，不把提交阶段的逐路径祖先查询称为重复scandir全树枚举。
+复制按扫描设备号分池，2/4挂载合成慢IO测试分别到16/32路，单设备峰值8；旧清单
+缺失size保留兼容stat，已登记0字节不再触发fallback。取消、清理、空间和角色顺序回归
+均沿实际编排入口验证。完成帧消除一次冗余编码并补分段计时，未宣称写盘反压已解决。
+
+合成2000条coverage共享目录的同输出对照，注入每次resolve 1ms：修改前2002次远端
+resolve、3.726秒，修改后0次、0.028秒，投影输出相同。该结果仅证明该元数据投影
+消除了重复查询，不代表真实CIFS吞吐、724/4000 Trace启动或端到端提速。
+证据：G:/codrax_test/validation/shared-input-io-20261114/metadata-benchmark.json。
+其他验证与旧失败对照见同目录XML收据及code-maintainability-review本日条目。
+
 ## 2026-11-14：真实流水线对照与递归上下文复制
 
 原 182.0→188.1ms 是小型生成输入的局部流水线结果，不能据此认定真实任务回退。

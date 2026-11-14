@@ -65,6 +65,7 @@ class MetadataPreparation <<service>> {
   +Trace/inode/operations reuse: availability and ownership only; retain first digest as registered identity; no repeat content hash or timestamp comparison
   +window_tasks execution input gate: Trace and capture auxiliaries require availability only; tool/script and other input checks remain; initial task identity format unchanged
   +prepared manifest -> worker/tasks registered_digests?: canonical path to first SHA256; snapshot reuses identity; request.sources -> create_run -> importer.scan verified_sha256; unregistered inputs retain initial hash
+  +shared submission: frozen_inputs uses allocated workers via bounded input_results; prepared catalog joins lexical canonical directories; task/import reuse registered paths without ancestor resolve; registered file-only checks parallel; create_run caches nearest input root per parent
   +reuse_upload: stored project/kind/SHA256/size registration plus ownership/readability; no stored-byte rehash; first streamed upload digest unchanged
   +original inputs include Excel/metrics: registered identity and availability only; links resume without content rehash; metrics reuse task digest; converted Trace cache reuses atomic first-digest receipt
   +window/startup execution: request.sources or frozen mode source digests -> scan/create_run; URL receipt -> transient trace_sha256 -> scan/task registration; cache hits skip content rehash; transient digest removed before persistence

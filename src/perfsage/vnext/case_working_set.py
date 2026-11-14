@@ -1,11 +1,21 @@
 """Task-owned Trace copies; external inputs and their cache identities stay intact."""
 from pathlib import Path
 import os
+import logging
 
 from perfsage.source_identity import immutable_identity, fingerprint, LOCAL_KIND
 from perfsage.result_retention import _owned_files
 from perfsage.stage_cache_vnext import _native_path
 from .source_prefetch import SourcePrefetch
+
+
+def _mount_key(source):
+    """Discovery's device identity identifies mounts without another stat."""
+    identity=source.get('file_identity') or {}
+    observed=identity.get('fingerprint') or []
+    if observed and observed[0]:return ('device',observed[0])
+    # Legacy manifests without device observations keep one conservative pool.
+    return ('legacy',Path(source['path']).anchor)
 
 
 def _stage_root(run, batch_id):
@@ -102,13 +112,32 @@ class WorkingSetPrefetch(SourcePrefetch):
 
     def _make_pool(self,workers):
         from concurrent.futures import ThreadPoolExecutor
-        return ThreadPoolExecutor(max_workers=8,thread_name_prefix='shared-copy')
+        mounts=dict.fromkeys(_mount_key(source) for job in self.jobs for source in job['batch']['sources'])
+        # Separate executors prevent one slow mount from occupying another's
+        # copy turns. At most eight per mount and 64 threads across this run.
+        count=min(64,max(1,len(mounts)))
+        lanes=min(8,max(1,64//count))
+        pools=[ThreadPoolExecutor(max_workers=lanes,thread_name_prefix='shared-copy') for _ in range(count)]
+        self.copy_pools={key:pools[index%count] for index,key in enumerate(mounts)}
+        self._copy_executors=pools
+        logging.getLogger('perfsage.vnext').warning(
+            'stage=shared_copy_pool mounts=%d pools=%d workers_per_pool=%d total_workers=%d',
+            len(mounts),count,lanes,count*lanes)
+        return None  # This adapter owns per-mount pools, drained by the hook.
+
+    def _shutdown_pool(self):
+        for pool in self._copy_executors:pool.shutdown(wait=True)
 
     def _weight(self,job):
         from .source_lifecycle import SourceCapacityError
         weight=0
         for source in job['batch']['sources']:
-            try:weight+=int(source.get('size_bytes') or Path(_native_path(source['path'])).stat().st_size)
+            try:
+                size=source.get('size_bytes')
+                if size is None:
+                    observed=(source.get('file_identity') or {}).get('fingerprint') or []
+                    size=observed[2] if len(observed)>2 else Path(_native_path(source['path'])).stat().st_size
+                weight+=int(size)
             except OSError:pass  # Acquisition preserves the per-source error.
         if weight>self.capacity:
             raise SourceCapacityError('shared working set exceeds available local storage')
@@ -128,7 +157,8 @@ class WorkingSetPrefetch(SourcePrefetch):
         for source in sources:
             key=(source['source_id'],source['path'])
             if key not in unique:
-                unique[key]=self.pool.submit(_stage_source,root,batch,unit,source,_source_snapshot_error,self._check)
+                unique[key]=self.copy_pools[_mount_key(source)].submit(
+                    _stage_source,root,batch,unit,source,_source_snapshot_error,self._check)
             futures.append(unique[key])
         return futures
 

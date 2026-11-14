@@ -63,7 +63,10 @@ def resolve_relative(root, relative):
             current = current / part
             if _linked(current):
                 raise WorkbenchError('path_alias_forbidden')
-        current.resolve(strict=True).relative_to(root.resolve(strict=True))
+        # Every component has just been lstat-ed and aliases rejected. The
+        # validated relative parts cannot escape root; resolving both paths
+        # repeats all ancestor metadata IO on CIFS.
+        current.relative_to(root)
     except (OSError, ValueError) as exc:
         raise WorkbenchError('input_unavailable') from exc
     return current

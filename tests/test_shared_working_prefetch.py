@@ -36,6 +36,33 @@ def wait_ready(owner,job):
         time.sleep(.01)
 
 
+@pytest.mark.parametrize('mounts',[2,4])
+def test_multiple_mounts_copy_concurrently_with_eight_turns_each(tmp_path,monkeypatch,mounts):
+    planned=jobs(tmp_path/'shared',2,8*mounts);run=tmp_path/'run';run.mkdir()
+    # The first mount is queued first. It must not occupy the second mount's
+    # threads while all its copies are blocked on slow IO.
+    for job in planned:
+        for i,source in enumerate(job['batch']['sources']):
+            source['file_identity']['fingerprint'][0]=100+i//8
+    lock=Lock();release=Event();full=Event();active={100+i:0 for i in range(mounts)};peaks=dict(active)
+    def blocked(root,batch,unit,source,*args):
+        device=source['file_identity']['fingerprint'][0]
+        with lock:
+            active[device]+=1;peaks[device]=max(peaks[device],active[device])
+            if sum(active.values())==8*mounts:full.set()
+        try:
+            assert release.wait(8)
+            return source
+        finally:
+            with lock:active[device]-=1
+    monkeypatch.setattr(copies,'_stage_source',blocked)
+    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
+        try:assert full.wait(4),'multiple mounts must provide more than eight copy turns'
+        finally:release.set()
+        for job in planned:wait_ready(owner,job)
+    assert peaks=={100+i:8 for i in range(mounts)}
+
+
 @pytest.mark.parametrize('lanes,files',[(1,8),(4,1)])
 def test_eight_real_copy_workers_with_bounded_lookahead(tmp_path,monkeypatch,lanes,files):
     planned=jobs(tmp_path/'shared',4*lanes,files);run=tmp_path/'run';run.mkdir()

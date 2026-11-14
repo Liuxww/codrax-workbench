@@ -291,9 +291,9 @@ def for_analysis(store,request):
             metadata=manifest.get('prepared_metadata') or {}
             for entry in manifest.get('entries',[]):
                 if entry.get('kind') in ('trace','operations','io_map','metrics') and entry.get('sha256'):
-                    registered_digests.setdefault(str(Path(entry['path']).resolve()),entry['sha256'])
+                    registered_digests.setdefault(str(Path(entry['path']).absolute()),entry['sha256'])
             for mapping in metadata.get('maps',[]):
-                if mapping.get('sha256'):registered_digests.setdefault(str(Path(mapping['path']).resolve()),mapping['sha256'])
+                if mapping.get('sha256'):registered_digests.setdefault(str(Path(mapping['path']).absolute()),mapping['sha256'])
             datasets.append((dataset_id,metadata))
     verified=set()
     for dataset_id,metadata in datasets:
@@ -307,10 +307,10 @@ def for_analysis(store,request):
         role=(request.get('dataset_roles') or {}).get(dataset_id)
         scopes.extend(dict(value,side=role or value['side']) for value in metadata.get('scopes',[]))
         catalog=metadata.get('status',{}).get('scope_catalog',{})
-        statuses={(value['side'],str(Path(value['data_directory']).resolve())):value['status']
+        statuses={(value['side'],str(Path(value['data_directory']).absolute())):value['status']
                   for value in catalog.get('sources',[])}
         for value in metadata.get('coverage',[]):
-            status=statuses.get((value['side'],str(Path(value['data_directory']).resolve())),
+            status=statuses.get((value['side'],str(Path(value['data_directory']).absolute())),
                                 catalog.get('status','succeeded'))
             coverage.append(dict(value,side=role or value['side'],status=status))
         LOG.warning('stage=operation_prepared dataset_id=%s scopes=%d coverage=%d catalog_status=%s',

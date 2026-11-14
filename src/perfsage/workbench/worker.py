@@ -169,16 +169,22 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
                       platform_allows_case(request,entry_case(entry,assets),
                           request.get('dataset_roles',{}).get(dataset_id,entry.get('side')),excel_windows=excel_windows)]
             entries.extend(selected);dataset_ids.extend([dataset_id]*len(selected))
-    # Recheck content and authorization immediately before task submission.
-    from .inputs import validate_manifest_entry
-    for index,entry in enumerate(entries):
-        verified=validate_manifest_entry(store,job['project_id'],entry,
-                                        lambda:cancellation_requested(store,job['id'],job['attempt']))
-        if Path(entry['path']).absolute()!=verified.absolute():raise ValueError('input_path_changed')
-        entry['path']=str(verified)
-        # Validate the stored asset contract first, then project its task-local role.
-        from .dataset_roles import apply_role
-        entries[index]=apply_role(entry,request,dataset_ids[index])
+    # Recheck availability and authorization immediately before submission.
+    from .inputs import validate_manifest_entry, _input_results
+    from ..vnext.phase_progress import PhaseProgress
+    cancelled=lambda:cancellation_requested(store,job['id'],job['attempt'])
+    allocation=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}').get('allocated_workers',1)
+    def verify(index):
+        return validate_manifest_entry(store,job['project_id'],entries[index],cancelled)
+    with PhaseProgress('frozen_inputs',inputs=len(entries),workers=allocation) as progress:
+        for index,verified in _input_results(list(range(len(entries))),verify,allocation,cancelled):
+            entry=entries[index]
+            if Path(entry['path']).absolute()!=verified.absolute():raise ValueError('input_path_changed')
+            entry['path']=str(verified)
+            # Validate the stored asset contract first, then project its task-local role.
+            from .dataset_roles import apply_role
+            entries[index]=apply_role(entry,request,dataset_ids[index])
+            progress.update(finished=index+1)
     return entries
 
 
@@ -277,7 +283,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             contexts.setdefault(entry['path'],{}).update(entry['prepared_context'])
     for entry in entries:
         if entry.get('file_identity'):
-            context=contexts.setdefault(str(Path(entry['path']).resolve()),{})
+            context=contexts.setdefault(str(Path(entry['path']).absolute()),{})
             context['file_identity']=entry['file_identity']
             context['prepared_format']=entry.get('format')
     if contexts:config['source_contexts']=contexts
@@ -291,7 +297,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     from .prepared_metadata import for_analysis
     prepared=for_analysis(store,request)
-    registered_digests={str(Path(entry['path']).resolve()):entry['sha256'] for entry in entries
+    registered_digests={str(Path(entry['path']).absolute()):entry['sha256'] for entry in entries
         if entry.get('kind') in ('trace','operations','io_map','metrics') and entry.get('sha256')}
     if prepared is not None:
         prepared=dict(prepared)

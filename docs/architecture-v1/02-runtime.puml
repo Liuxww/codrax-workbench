@@ -32,6 +32,7 @@ class AnalysisWorkflow <<service>> {
   +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
   +native admission minimum min(workers,4,ceil(source_count/4)); wait for compute slots before admission; spare granted in levels 2/3/4 within source/task budget; restore input order; no running-unit or tail resize
   +native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence
+  +prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary.
 }
 class WorkPlanner <<service>> {
   +plan(manifest, scope): WorkUnitStream
@@ -116,6 +117,8 @@ class AnalysisWorker <<service>> {
   +job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat
   +committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit
   +ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged; memory_status() supplies USS/budget for each 60s unchanged-reason wait alongside resident bytes
+  +Ready-source admission: source-weighted minima first, then round-robin spare slots among currently ready units; per-unit ceiling min(8, source_count, task lease); fixed grants until compute completes; reserve missing ordered head minimum/thread/raw bytes.
+  +source_prepare holds zero native compute slots; at most min(workers,8) preparations and twice that many unclaimed inputs; raw-byte ownership transfers into native pending state until consumer release. Native readiness/grants use one prepared-future snapshot, with ordered-head preparation/thread/byte reserves; native unit cap is 8.
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: Optional[int]; demo version inputs use None (worker-bounded, no disk quota)
@@ -137,6 +140,7 @@ class VersionSourceLifecycle <<service>> {
   +published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain
   +analysis Trace: .part -> atomic complete file; demo downloads reserve no disk capacity and write no capacity SQL during unit setup, header/body transfer, temporary unlink or task exit; declared size/digest/cancellation/disk errors still checked; UnitCapacity removed
   +download_workers: independent allocated_download_workers task projection; Workbench Scheduler counts global download_workers alongside CPU; default max(8,workers); legacy direct callers retain CPU-sized download pool; no additional Trace/fact writes
+  +prefetch passes the independent download lease; each source completion/failure notifies its captured prefetch session, without provider protocol changes or IO under prefetch state lock.
 }
 class SourcePrefetch <<service>> {
   +ready(job): bool; acquired(sources): ordered source descriptors
@@ -145,6 +149,7 @@ class SourcePrefetch <<service>> {
   +raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection
   +shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch
   +same 2*compute-workers frontier and byte bound; coordinator pool covers that frontier, independent leased source pool bounds actual downloads; cancellation/control reads outside state lock; unordered no-tool ready bypass also works at capacity one
+  +Version-only download frontier: start with 8 unfinished units, widen when pending source transfers cannot fill the download lease; source_finished(source) is idempotent and releases transfer turns only; raw bytes remain owned until release(job). Shared-copy resident frontier unchanged.
 }
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
@@ -286,7 +291,8 @@ class InputCapacityLedger <<module>> {
 }
 class WorkingSetPrefetch <<service>> {
   +SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned
-  +ThreadPoolExecutor(8): independent per-run file IO; existing 8 MiB copy / identity / rename protocol
+  +per-mount ThreadPoolExecutor: discovery st_dev groups, up to 8 copies per mount and 64 threads per run; legacy anchor fallback; no mount stat; existing 8 MiB copy / identity / rename protocol
+  +weight reuses size_bytes including zero, then discovery fingerprint size; stat only legacy sources without either; source pool shutdown hook drains every mount before cleanup
   +ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged
   +lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes
   +drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes
@@ -303,6 +309,7 @@ class CompletionWriters <<service>> {
   +shared per-device filesystem slots before unit/task locks; wait observes cancellation without owning either
   +drain all queued actions on failure/cancel; action finally closes native owner before retire
   +ordered callbacks wait on case threads after writer/device release; drain transferred writes before cancellation returns; callback time remains unit time
+  +submit(outcome, action, unit=None): existing writer/queue limits unchanged; completion_queue records result estimate, admission wait, executor dispatch wait, action duration and unit/byte backpressure reason outside queue lock.
 }
 class RuntimeStorage <<value>> {
   +operator traces/checkpoints/results roots; service workspace retains service DB and task lease catalog

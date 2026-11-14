@@ -11,7 +11,7 @@ from .catalog import Catalog
 from .configuration import load_configuration
 from .contracts import stable_id, validate_constraints
 from .jank_detection import validate_config as validate_jank_detection
-from .importer import scan, read_metric_bundle
+from .importer import scan, read_metric_bundle, registered_input_path
 from .function_candidate_policy import validate_function_candidate_policy
 from .fence_input_policy import validate_present_fence_adapter
 from .case_identity import from_trace_path, from_source
@@ -141,9 +141,10 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
         config['jank_detection']['fence_refresh_hz']=fence_config.get('refresh_hz')
         config['jank_detection']['fence_period_tolerance']=fence_config.get('period_tolerance',.20)
     max_trace_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024))
-    sides={str(Path(p).resolve()):'target' for p in inputs}
+    def input_path(path):return registered_input_path(path,config,registered_digests)
+    sides={str(input_path(p)):'target' for p in inputs}
     all_inputs=list(inputs)
-    for path in baseline or []:sides[str(Path(path).resolve())]='baseline';all_inputs.append(path)
+    for path in baseline or []:sides[str(input_path(path))]='baseline';all_inputs.append(path)
     known=dict(registered_digests or {})
     if source_bindings is not None:
         from .source_bindings import validate_bindings
@@ -163,14 +164,19 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     if source_bindings is not None:
         from .source_bindings import apply_bindings
         apply_bindings(sources,source_bindings)
-    input_roots=[Path(path).resolve() for path in all_inputs]
-    directory_roots=[root for root in input_roots if root.is_dir()]
+    # Exact registered Trace paths are files, not discovery roots. Do not stat
+    # them again. Directory matching is O(depth) per unique parent, not O(N*M).
+    immutable_contexts=config.get('source_contexts') or {}
+    directory_roots={root for path in all_inputs for root in [input_path(path)]
+                     if not (immutable_contexts.get(str(root)) or {}).get('file_identity') and root.is_dir()}
+    data_directories={}
     for source in sources:
-        trace_path=Path(source['path']).resolve()
+        trace_path=input_path(source['path'])
         case_identity=from_trace_path(trace_path)
-        directories=[root for root in directory_roots if root in trace_path.parents]
-        source['data_directory']=str(max(directories,key=lambda root:len(root.parts))
-                                     if directories else trace_path.parent)
+        parent=trace_path.parent
+        if parent not in data_directories:
+            data_directories[parent]=next((root for root in trace_path.parents if root in directory_roots),parent)
+        source['data_directory']=str(data_directories[parent])
         if case_identity:
             source.update(case_identity)
             source['data_directory']=case_identity['case_directory']

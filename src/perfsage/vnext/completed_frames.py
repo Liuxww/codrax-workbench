@@ -124,6 +124,8 @@ def save(run,request,outcome,guard,cancelled):
 
 
 def _save_database(run,request,outcome,guard,publication_guard,cancelled):
+    started=perf_counter();cpu_started=thread_time()
+    encode_s=sqlite_s=0.;encoded_bytes=0
     identity=_request_identity(request)
     path=database_path(run,request)
     analysis=outcome['analysis'];rows=analysis['findings'];order=[];seen=set()
@@ -146,9 +148,11 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             db.commit()
         batch=[];batch_bytes=0;commits=0;max_wait=0.;max_hold=0.
         def flush():
-            nonlocal batch_bytes,commits,max_wait,max_hold
+            nonlocal batch_bytes,commits,max_wait,max_hold,sqlite_s
             if not batch:return
+            writing=perf_counter()
             waited,held=_commit_rows(db,batch,guard,cancelled)
+            sqlite_s+=perf_counter()-writing
             commits+=1;max_wait=max(max_wait,waited);max_hold=max(max_hold,held)
             batch.clear();batch_bytes=0
         for ordinal,row in enumerate(rows):
@@ -160,10 +164,12 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                 raise NativeUnitRejected('native unit omitted frame completion state')
             if observation in seen:raise NativeUnitRejected('duplicate completed frame identity')
             seen.add(observation)
-            data=_encode(row)
-            size=len(data.encode('utf8'))
+            encoding=perf_counter()
+            data=_encode(row);encoded=data.encode('utf8')
+            size=len(encoded);checksum=hashlib.sha256(encoded).hexdigest()
+            encode_s+=perf_counter()-encoding;encoded_bytes+=size
             if batch and batch_bytes+size>_BATCH_BYTES:flush()
-            batch.append((identity,observation,ordinal,data,_digest(data)))
+            batch.append((identity,observation,ordinal,data,checksum))
             batch_bytes+=size
             order.append(observation)
             if len(batch)>=_BATCH_ROWS or batch_bytes>=_BATCH_BYTES:flush()
@@ -198,6 +204,11 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                     publication_acquired-header_prepared,publication_held,
                     header_prepared-header_started,commit_started-publication_acquired,
                     committed-commit_started,publication_released-committed,thread_time()-publication_cpu)
+        closing_started=perf_counter()
+    LOG.warning('stage=completed_frames_io unit=%s rows=%d encoded_bytes=%d encode_s=%.6f '
+                'batch_write_s=%.6f close_checkpoint_s=%.6f total_s=%.6f thread_cpu_s=%.6f',
+                request['unit_identity'],len(order),encoded_bytes,encode_s,sqlite_s,
+                perf_counter()-closing_started,perf_counter()-started,thread_time()-cpu_started)
     return _reference(request,outcome,path,identity,digest)
 
 

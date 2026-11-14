@@ -13,7 +13,7 @@ import logging
 import sqlite3
 from .catalog import Catalog
 from .contracts import stable_id
-from .importer import digest
+from .importer import digest, registered_input_path as _input_path
 from .window_inputs import validate_window_rows
 from ..report_recovery import atomic_text
 from .task_publication import PublicationGate
@@ -51,7 +51,7 @@ def _engine_revision():
     return _engine_revisions(canonical_only=True)[0]
 
 
-def _engine_revisions(*,canonical_only=False):
+def _engine_revisions(*,canonical_only=False,expected=None):
     """Exact reviewed source aliases; all other code and kernel bytes stay frozen."""
     policy=json.loads(Path(__file__).with_name('resume_compatibility.json').read_text(encoding='utf-8'))
     if policy.get('schema')!='task-resume-compatibility/1':
@@ -71,14 +71,19 @@ def _engine_revisions(*,canonical_only=False):
     from ..native_unit import implementation_identity
     versions.append([('native_unit_implementation',implementation_identity())])
     if canonical_only:return (stable_id('window-engine',[choices[0] for choices in versions]),)
-    return _historical_engine_revisions(json.dumps(versions,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+    snapshot=json.dumps(versions,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    return _historical_engine_revisions(snapshot,expected)
 
 
 @lru_cache(maxsize=2)
-def _historical_engine_revisions(snapshot):
+def _historical_engine_revisions(snapshot,expected=None):
     # Only immutable results are cached. Source, policy and native identities
     # are freshly captured above and all participate in this cache key.
     from itertools import product
+    if expected is not None:
+        # Resume needs membership, not a materialized Cartesian product of
+        # reviewed source aliases. Stop as soon as the exact identity matches.
+        return any(stable_id('window-engine',variant)==expected for variant in product(*json.loads(snapshot)))
     return tuple(stable_id('window-engine',variant) for variant in product(*json.loads(snapshot)))
 
 
@@ -96,10 +101,11 @@ def _task_lease_control(db,run_id):
 
 
 def _input_identity(path,configuration,registered_digests=None):
-    identity=((configuration.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
+    canonical=_input_path(path,configuration,registered_digests)
+    identity=((configuration.get('source_contexts') or {}).get(str(canonical)) or {}).get('file_identity')
     if identity:
         return identity['key']
-    saved=(registered_digests or {}).get(str(Path(path).resolve()))
+    saved=(registered_digests or {}).get(str(canonical))
     if saved is not None:
         if not isinstance(saved,str) or len(saved)!=64 or any(c not in '0123456789abcdef' for c in saved):
             raise ValueError('invalid registered input digest')
@@ -112,7 +118,7 @@ def _snapshot_files(snapshots,paths,registered_digests=None):
     resolved={}
     for path in paths:
         key=str(path)
-        if key not in resolved:resolved[key]=str(Path(path).resolve())
+        if key not in resolved:resolved[key]=str(_input_path(path,{},registered_digests))
         canonical=resolved[key]
         if canonical not in snapshots:snapshots[canonical]=_input_identity(canonical,{},registered_digests)
 
@@ -129,11 +135,20 @@ def _verify_task_inputs(request):
         inputs.extend(context.get('operation_files',[]))
         inputs.extend(context.get('io_map_files',[]))
         if context.get('io_map_file'):inputs.append(context['io_map_file'])
-    analysis_inputs={str(Path(path).resolve()) for path in inputs}
-    for path,identity in request['sources'].items():
-        if str(Path(path).resolve()) in analysis_inputs:
+    analysis_inputs={str(_input_path(path,request['configuration'],request['sources'])) for path in inputs}
+    def verify(item):
+        path,identity=item
+        if str(_input_path(path,request['configuration'],request['sources'])) in analysis_inputs:
             with Path(path).open('rb'):pass
         elif digest(path)!=identity:raise ValueError('task input content changed')
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query_runtime import bounded_results
+    from .phase_progress import PhaseProgress
+    workers=max(1,int(request['configuration'].get('workers',8)))
+    with PhaseProgress('task_input_availability',inputs=len(request['sources']),workers=workers) as progress:
+        with ThreadPoolExecutor(max_workers=min(workers,max(1,len(request['sources'])))) as pool:
+            for count,_ in enumerate(bounded_results(pool,verify,request['sources'].items(),workers),1):
+                progress.update(finished=count)
 
 
 def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered_digests=None,storage=None):
@@ -195,10 +210,10 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         found=[]
         for value in values:
             if not isinstance(value,str) or not value:raise ValueError('input path must be a string')
-            root=Path(value).resolve()
             registered=((configuration.get('source_contexts') or {}).get(str(Path(value).absolute())) or {}).get('file_identity')
-            if root.is_file():paths=[root]
-            elif registered:raise ValueError('registered input is no longer a file')
+            root=_input_path(value,configuration,registered_digests)
+            if registered:paths=[root]  # Availability was checked at the facade; execution opens it again.
+            elif root.is_file():paths=[root]
             else:
                 if not root.exists():raise ValueError('input path missing')
                 paths=_directory_candidates(root,configuration.get('trace_conversion'))
@@ -206,6 +221,22 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         if not found:raise ValueError('input has no Trace files')
         return list(dict.fromkeys(found))
     targets=expand(inputs);baselines=expand(baseline) if baseline else []
+    # Direct callers may supply a registered identity without a workbench
+    # availability check. Preserve the file-only contract, but overlap these
+    # single metadata reads instead of resolving every ancestor serially.
+    registered=[path for path in targets+baselines if
+        ((configuration.get('source_contexts') or {}).get(path) or {}).get('file_identity')]
+    if registered:
+        from concurrent.futures import ThreadPoolExecutor
+        from ..query_runtime import bounded_results
+        from .phase_progress import PhaseProgress
+        def check_file(path):
+            if not Path(path).is_file():raise ValueError('registered input is no longer a file')
+        workers=max(1,int(configuration.get('workers',8)))
+        with PhaseProgress('trace_submission_availability',inputs=len(registered),workers=workers) as progress:
+            with ThreadPoolExecutor(max_workers=min(workers,len(registered))) as pool:
+                for count,_ in enumerate(bounded_results(pool,check_file,registered,workers),1):
+                    progress.update(finished=count)
     if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
     known=dict(registered_digests or {})
     if source_bindings is not None:
@@ -425,7 +456,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             interval=HEARTBEAT_INTERVAL_SECONDS,retry=HEARTBEAT_RETRY_SECONDS,
             lock_wait=LOCK_WAIT_SECONDS,on_error=fail_heartbeat)
         revision=_engine_revision()
-        if revision!=request['engine_revision'] and request['engine_revision'] not in _engine_revisions():
+        if revision!=request['engine_revision'] and not _engine_revisions(expected=request['engine_revision']):
             raise EngineChangedError('engine changed; submit a new task')
         _verify_task_inputs(request)
         if request['kind']=='trace':

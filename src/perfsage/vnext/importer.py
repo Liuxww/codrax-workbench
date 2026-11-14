@@ -19,6 +19,15 @@ SUPPORTED_FORMATS=('text_ftrace','gzip_text_ftrace','html_systrace','zip_text_ft
                    'zip_html_systrace','external_binary','openharmony_sys')
 
 
+def registered_input_path(path,configuration,registered_digests=None):
+    """Reuse canonical registered keys; resolve unregistered paths once."""
+    absolute=Path(path).absolute()
+    if (str(absolute) in (registered_digests or {}) or
+        ((configuration.get('source_contexts') or {}).get(str(absolute)) or {}).get('file_identity')):
+        return absolute
+    return Path(path).resolve()
+
+
 def _trace_candidate(path,trace_conversion):
     name=Path(path).name.lower()
     if name.endswith('.txt'):
