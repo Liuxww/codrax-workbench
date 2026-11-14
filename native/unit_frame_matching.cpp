@@ -909,6 +909,15 @@ MatchingDemand matching_demand(const SourceSet& sources,const ScopePlan& plan,
     return demand;
 }
 
+bool maybe_render_draw(std::string_view name) {
+    constexpr std::string_view token="drawframe";
+    // Necessary token only. The original regex still decides separators,
+    // required whitespace and numeric boundaries. Non-ASCII stays conservative.
+    return std::search(name.begin(),name.end(),token.begin(),token.end(),
+        [](unsigned char c,char expected) {
+            return c>=128||c==expected||(c>='A'&&c<='Z'&&c+('a'-'A')==expected);
+        })!=name.end();
+}
 std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,const ControlView& control,
     const std::vector<std::uint8_t>* detail_mask=nullptr) {
     std::vector<V> result;if(!plan.frames)return result;result.reserve(plan.frames->rows.size());std::map<std::pair<std::size_t,std::int64_t>,std::vector<V*>> threads;
@@ -933,11 +942,21 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     std::map<std::pair<std::size_t,std::int64_t>,std::vector<std::pair<std::int64_t,const Function*>>> draws;
     std::deque<Function> owned_draws;
     std::map<const Function*,std::int64_t> draw_identities;
-    std::set<std::size_t> detail_sources;for(const auto& group:threads)detail_sources.insert(group.first.first);
+    // Mirror the consumers below: Harmony frames never request an AOSP render
+    // link. Keep every thread in a required source, including unnamed workers.
+    std::set<std::size_t> render_sources;
+    for(std::size_t i=0;i<result.size();++i)
+        if(plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i))&&
+           str(result[i],"_frame_platform")!="harmony")
+            render_sources.insert(plan.frames->rows[i].source_index);
+    std::size_t visited=0;
     for(std::size_t s=0;s<sources.entries.size();++s) {
-        if(!detail_sources.count(s))continue;
+        if(!render_sources.count(s))continue;
+        check_cancelled(control);
         const auto source=sources.acquire(s);if(!source.store)continue;
         for(const auto& thread:source.store->function_threads())for(const auto& call:thread.second) {
+            if((visited++&4095u)==0)check_cancelled(control);
+            if(!maybe_render_draw(call.name))continue;
             std::smatch match;if(!std::regex_search(call.name,match,draw))continue;
             try {
                 const auto identity=std::stoll(match[1].str());
