@@ -9444,3 +9444,23 @@ executor 派发等待及 action 耗时计时；writer 数量、单位/字节队�
 
 内存等待诊断补充 available_bytes、memory_sample_complete、unmeasured_processes、root_pid；
 继续使用实测进程树 USS 与原预算，不按单 unit 估算乘以并发数，不放宽采样完整性保护。
+
+
+## 2026-11-14：输入准备与 native 计算分阶段准入
+
+prepared_batches 增加可选 input_prepare(job)、input_workers；回调在独立有界线程池
+完成输入准备，compute 回调接收已完成的准备结果，不在准备线程等待计算槽。
+原调用方不提供该回调时保留既有行为；非 parallel 路径仍串行准备/计算。
+
+原生编排的准备并发为 min(task workers, 8)，待交接输入最多为该值两倍。准备阶段
+使用 0 个 native compute 槽；准备完成后才按同一份 ready 快照分配计算额度。
+每 unit 上限 min(8, source_count, task workers)，加权最低额度与固定授予规则保留。
+本段替代此前按 source_count 放开上限的策略；不改变 C++ 内部配额或 C ABI。
+
+输入字节在准备提交时预留，交接不归还，到原消费释放点才归还；有序后处理仍为
+未就绪队首保留准备窗口、线程及字节/计算最低额度。完成通知不等待状态锁，
+忙时由既有轮询发现结果。失败先通知 owner，再取消/排空准备和计算任务并逐项 retire。
+排队的可复用 checkpoint 在使用前重新校验冻结源，源变化不得发布缓存结果。
+
+source_prepare 的 unit_phase workers=0 表示未占 native 计算额度，不表示无 CPU 成本；
+解压/外部转换仍受准备池数量约束。writer 并发、持久化格式、证据、复制次数和布局不变。

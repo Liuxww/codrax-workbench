@@ -68,15 +68,23 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
-                     minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False):
+                     minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
+                     input_prepare=None,input_workers=8):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
     Completion retains its own CPU allowance and a bounded residency window.
     Ordered follow-up callers reserve execution room for an unready head even
     when already-ready later units are allowed to compute first.
+    input_prepare(job) optionally runs on a separately bounded IO pool before
+    a compute grant; prepare then receives its completed value as a fourth
+    argument. Raw bytes remain reserved through both phases until retirement.
     """
     capacity = max(1, capacity)
+    if input_prepare is not None and (not callable(input_prepare) or completion_slots is None):
+        raise ValueError('input_prepare requires a callable and phased completion')
+    if type(input_workers) is not int or input_workers<1:
+        raise ValueError('input_workers must be positive')
     if max_job_slots is not None and (type(max_job_slots) is not int or max_job_slots<1):
         raise ValueError('max_job_slots must be a positive integer')
     if completion_slots is not None and (type(completion_slots) is not int or completion_slots<1):
@@ -105,8 +113,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         if not cleanup('release',lambda:release(result),job):stop_admission()
         if not cleanup('retire',lambda:retire(job),job):stop_admission()
         return cleanup_errors[first:]
-    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s ready_bypass=%s ordered_followup=%s ready_slots=%s',
-                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,ready_bypass,ordered_followup,ready_slots)
+    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s ready_bypass=%s ordered_followup=%s ready_slots=%s input_workers=%d input_window_units=%d',
+                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,ready_bypass,ordered_followup,ready_slots,
+                input_workers if input_prepare is not None else 0,2*input_workers if input_prepare is not None else 0)
     if not parallel or (capacity == 1 and not deferred_completion):
         def serial():
             remaining=list(jobs)
@@ -119,7 +128,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                     check();sleep(.05)
                 remaining.remove(job)
                 resident_batch_bytes(job['batch']['sources'],byte_capacity)
-                result=(prepare(job,limits[id(job)],lambda:None) if completion_slots is not None else
+                result=(prepare(job,limits[id(job)],lambda:None,input_prepare(job)) if input_prepare is not None else
+                        prepare(job,limits[id(job)],lambda:None) if completion_slots is not None else
                         prepare(job,limits[id(job)]))
                 if isinstance(result,Future):
                     future=result
@@ -145,9 +155,19 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
             _raise_cleanup(cleanup_errors,primary)
         return
     pool=ThreadPoolExecutor(max_workers=capacity,thread_name_prefix='case-prepare')
+    input_pool=(ThreadPoolExecutor(max_workers=input_workers,thread_name_prefix='source-prepare')
+                if input_prepare is not None else None)
+    inputs={};input_submitted=set()
     guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0;pending_slots=0
     submitted=set();order={id(job):index for index,job in enumerate(jobs)}
     stopped=False;admission_error=None;failed=False
+    def input_completed(_):
+        # Memory admission may be sampling while holding this existing state
+        # lock. Never park an IO worker on its notification; the owner also
+        # polls, so skipping a busy notification cannot lose a ready result.
+        if guard.acquire(False):
+            try:guard.notify_all()
+            finally:guard.release()
     def stop_admission():
         nonlocal stopped
         with guard:stopped=True;guard.notify_all()
@@ -187,6 +207,25 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             lease=active.pop(future);reserved-=lease['held'];lease['held']=0
                             if not ordered and (future.cancelled() or future.exception() is not None):
                                 failed=True
+                    if input_pool is not None and not failed:
+                        for index,(future,_) in inputs.items():
+                            if future.done() and (future.cancelled() or future.exception() is not None):
+                                future.result()  # Surface preparation failure before ordered tool waits.
+                        waiting=[i for i in range(cursor,len(jobs)) if i not in input_submitted]
+                        raw_ready=[i for i in waiting if ready(jobs[i])]
+                        protect_input=bool(waiting and waiting[0] not in raw_ready and (ordered or ordered_followup))
+                        room_units=2*input_workers-len(inputs)-int(protect_input)
+                        room_threads=input_workers-sum(not f.done() for f,_ in inputs.values())-int(protect_input)
+                        for index in raw_ready:
+                            if room_units<=0 or room_threads<=0:break
+                            weight=resident_batch_bytes(jobs[index]['batch']['sources'],byte_capacity)
+                            head_weight=(resident_batch_bytes(jobs[waiting[0]]['batch']['sources'],byte_capacity)
+                                         if protect_input else 0)
+                            if byte_capacity is not None and resident_bytes+weight+head_weight>byte_capacity:break
+                            future=input_pool.submit(input_prepare,jobs[index])
+                            inputs[index]=(future,weight);input_submitted.add(index)
+                            future.add_done_callback(input_completed)
+                            resident_bytes+=weight;room_units-=1;room_threads-=1
                     while cursor<len(jobs) and reserved<capacity and not stopped and not failed:
                         check()
                         # Ready later units may compute while an earlier raw
@@ -197,10 +236,12 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         # Use one readiness snapshot for selection and grants:
                         # a newly ready predecessor must not consume the chosen
                         # successor's grant midway through this admission.
+                        def compute_ready(index):
+                            return (index in inputs and inputs[index][0].done()) if input_pool is not None else ready(jobs[index])
                         ready_indices=([index for index in range(cursor,len(jobs))
-                                        if index not in submitted and ready(jobs[index])]
+                                        if index not in submitted and compute_ready(index)]
                                        if ready_slots else None)
-                        head_ready=(cursor in ready_indices if ready_slots else ready(jobs[cursor]))
+                        head_ready=(cursor in ready_indices if ready_slots else compute_ready(cursor))
                         protect_head=not head_ready and (ordered or ordered_followup)
                         head_slots=(0 if not protect_head else
                                     minimums[id(jobs[cursor])] if ready_slots else
@@ -208,10 +249,12 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         room=capacity-reserved-head_slots
                         candidate=(next(iter(ready_indices),None) if ready_slots and ready_bypass else
                                    next((index for index in range(cursor,len(jobs))
-                                        if index not in submitted and ready(jobs[index])),None)
+                                        if index not in submitted and compute_ready(index)),None)
                                    if ready_bypass else cursor if head_ready else None)
                         if candidate is None:
-                            record_wait('source_prefetch');break
+                            record_wait('source_prepare' if input_pool is not None and
+                                        any(ready(jobs[i]) for i in range(cursor,len(jobs)) if i not in submitted)
+                                        else 'source_prefetch');break
                         if room<1:
                             record_wait('ordered_head' if protect_head else 'compute_slots');break
                         job=jobs[candidate]
@@ -228,8 +271,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             record_wait('ordered_head' if protect_head else 'compute_slots');break
                         if not can_admit():
                             record_wait('memory_headroom');break
-                        weight=resident_batch_bytes(job['batch']['sources'],byte_capacity)
-                        if byte_capacity is not None:
+                        weight=(inputs[candidate][1] if input_pool is not None else
+                                resident_batch_bytes(job['batch']['sources'],byte_capacity))
+                        if byte_capacity is not None and input_pool is None:
                             head_weight=(resident_batch_bytes(jobs[cursor]['batch']['sources'],byte_capacity)
                                          if protect_head else 0)
                             if resident_bytes+weight+head_weight>byte_capacity:
@@ -262,10 +306,14 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 returned=max(0,lease['held']-retained)
                                 lease['held']-=returned;reserved-=returned
                                 guard.notify_all()
-                        future=(pool.submit(prepare,job,slots,complete_compute) if completion_slots is not None else
+                        future=(pool.submit(prepare,job,slots,complete_compute,inputs[candidate][0].result())
+                                if input_pool is not None else
+                                pool.submit(prepare,job,slots,complete_compute) if completion_slots is not None else
                                 pool.submit(prepare,job,slots))
+                        if input_pool is not None:inputs.pop(candidate)
                         if deferred_completion:future=completion_future(future)
-                        active[future]=lease;reserved+=slots;resident_bytes+=weight;pending_slots+=slots
+                        active[future]=lease;reserved+=slots;pending_slots+=slots
+                        if input_pool is None:resident_bytes+=weight
                         peak_slots=max(peak_slots,reserved);peak_units=max(peak_units,len(active))
                         pending.append((job,future,weight,slots));pending.sort(key=lambda item:order[id(item[0])])
                         submitted.add(candidate)
@@ -330,12 +378,18 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         cleanup('iterator_close',iterator.close)
         cleanup('admission_join',owner.join)
         for job,future,_,_ in pending:cleanup('future_cancel',future.cancel,job)
+        if input_pool is not None:
+            for future,_ in inputs.values():cleanup('input_cancel',future.cancel)
+            cleanup('input_shutdown',lambda:input_pool.shutdown(wait=True))
         cleanup('pool_shutdown',lambda:pool.shutdown(wait=True))
         for job,future,_,_ in pending:
             def release_pending(future=future):
                 if not future.cancelled() and future.exception() is None:release(future.result())
             cleanup('release',release_pending,job)
             cleanup('retire',lambda job=job:retire(job),job)
+        for index in inputs:
+            cleanup('retire_prepared',lambda index=index:retire(jobs[index]),jobs[index])
+        inputs.clear()
         try:
             LOG.warning('stage=case_admission status=finished run_id=%s capacity=%d parallel=%s admitted=%d peak_units=%d peak_reserved_slots=%d',
                         run_id,capacity,parallel,cursor,peak_units,peak_slots)

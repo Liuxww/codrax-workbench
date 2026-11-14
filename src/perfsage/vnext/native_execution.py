@@ -84,9 +84,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
     shared_prefetch=None
-    def prepare_impl(job,slots,memory,complete_compute,resources):
+    def prepare_input_state(job):
         started=perf_counter()
-        completion_workers=1 if parallel and workers>1 else slots
         check();request=job['request']
         cached_outcome=None;completed_frames=[]
         if direct and resume:
@@ -99,10 +98,38 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             saved=None;completed_frames=[];cached_outcome=None
         working=dict(unit_id=request['unit_identity'],manifest=request['manifest'],sources=[],committed=False)
         if saved and saved.get('reusable'):
+            return dict(started=started,request=request,working=working,saved=saved,cached=cached_outcome)
+        if direct and completed_frames:request=dict(request,completed_frame_results=completed_frames)
+        if saved: request=dict(request,continuation=_resume_state(saved))
+        previous=request['continuation'].get('previous') or {}
+        if previous.get('budget_receipt'):request=dict(request,budget_receipt=previous['budget_receipt'])
+        recovered=previous.get('assets') or []
+        needed={row['source_id'] for row in request['manifest']['sources']}
+        if recovered and {row.get('source_id') for row in recovered}==needed and all(Path(row['path']).is_file() for row in recovered):
+            assets,acquired=recovered,[]
+        else:
+            with timing.phase('source_prepare',request['unit_identity'],0,len(request['manifest']['sources'])):
+                staged_options=({'staged_sources':shared_prefetch.acquired_job(job)}
+                                if shared_prefetch is not None and shared_prefetch.contains_job(job) else {})
+                assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
+        working['sources']=acquired
+        return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome)
+    def prepare_input(job):
+        try:return prepare_input_state(job)
+        except BaseException:
+            timing.start_unit(job);timing.finish_unit(job,failed=True)
+            raise
+    def prepare_impl(job,slots,memory,complete_compute,resources,prepared):
+        check()
+        started=prepared['started'];request=prepared['request'];working=prepared['working']
+        saved=prepared['saved'];cached_outcome=prepared['cached']
+        completion_workers=1 if parallel and workers>1 else slots
+        if saved and saved.get('reusable'):
+            # The prepared header may wait for a compute turn. Revalidate its
+            # frozen source before reuse; never publish a stale queued replay.
+            if any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+                raise native_unit.NativeUnitRejected('source changed after checkpoint preparation')
             complete_compute()
-            # Replay publication/checkpoint callbacks after a crash between the
-            # durable native outcome and its outer task callback, without
-            # re-running any native analysis or downloading the source again.
             if on_unit is not None:
                 with timing.phase('completed_frames_replay' if direct else 'checkpoint_replay',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                     on_unit(job,durable_outcome(cached_outcome if direct else _load_outcome(saved,cancelled=stopped)))
@@ -113,20 +140,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             return dict(working,reference=saved,committed=True,release_safe=False,
                         stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_frames' if direct else 'completed_unit_checkpoint',
                             elapsed_ms=round((perf_counter()-started)*1000,3)))
-        if direct and completed_frames:request=dict(request,completed_frame_results=completed_frames)
-        if saved: request=dict(request,continuation=_resume_state(saved))
-        previous=request['continuation'].get('previous') or {}
-        if previous.get('budget_receipt'):request=dict(request,budget_receipt=previous['budget_receipt'])
-        recovered=previous.get('assets') or []
-        needed={row['source_id'] for row in request['manifest']['sources']}
-        if recovered and {row.get('source_id') for row in recovered}==needed and all(Path(row['path']).is_file() for row in recovered):
-            assets,acquired=recovered,[]
-        else:
-            with timing.phase('source_prepare',request['unit_identity'],slots,len(request['manifest']['sources'])):
-                staged_options=({'staged_sources':shared_prefetch.acquired_job(job)}
-                                if shared_prefetch is not None and shared_prefetch.contains_job(job) else {})
-                assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
-        working['sources']=acquired
+        assets=prepared['assets']
         request=dict(request,input_assets=assets,execution_slots=slots)
         if direct and request.get('frame_cards_only'):
             native_unit.require_marker_learning_transport()
@@ -272,14 +286,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 on_checkpoint(job,reference)
         result['stage_metric']['elapsed_ms']=round((perf_counter()-started)*1000,3)
         return result
-    def prepare(job,slots,complete_compute):
+    def prepare(job,slots,complete_compute,prepared):
         from ..memory_observation import MemoryObservation
         memory=MemoryObservation('native_job',job['request']['unit_identity'])
         memory.mark('before_prepare')
         timing.start_unit(job)
         try:
             with ExitStack() as resources:
-                result=prepare_impl(job,slots,memory,complete_compute,resources)
+                result=prepare_impl(job,slots,memory,complete_compute,resources,prepared)
         except BaseException:
             timing.finish_unit(job,failed=True)
             memory.mark('job_scope_failed')
@@ -354,7 +368,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # Grants remain fixed during execution and within the task lease.
         minimums={id(job):min(workers,4,max(1,(len(job['batch']['sources'])+3)//4))
                   if parallel else 1 for job in jobs}
-        slot_limits={id(job):min(workers,max(1,len(job['batch']['sources']))) if parallel else 4 for job in jobs}
+        slot_limits={id(job):min(workers,8,max(1,len(job['batch']['sources']))) if parallel else min(workers,8) for job in jobs}
         job_slots=max(slot_limits.values(),default=1 if parallel else 4)
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
@@ -362,6 +376,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
+            input_prepare=prepare_input,input_workers=min(workers,8) if parallel else 1,
             ready_slots=parallel,
             # Computing ready successors does not reorder tool budget grants.
             # Reserve the missing head's permits, prepare thread and raw bytes.

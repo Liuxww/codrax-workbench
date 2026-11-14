@@ -169,7 +169,9 @@ def test_native_orchestrator_releases_parallel_allowance_before_durable_write(tm
     monkeypatch.setattr(execution,'_save_outcome',save)
     result=execution._execute_jobs(tmp_path,planned,{'budgets':{'max_trace_bytes':1024}},
         4,nullcontext,lambda:False,resume=False)
-    assert allocations=={'unit-0':2,'unit-1':2}
+    # Preparation completion now determines the ready set at native admission;
+    # a lone ready unit may receive spare slots before its peer is prepared.
+    assert set(allocations)=={'unit-0','unit-1'} and all(1<=slots<=4 for slots in allocations.values())
     assert [ref['unit_identity'] for ref in result]==['unit-0','unit-1']
     assert sorted(writes)==['unit-0','unit-1']
 

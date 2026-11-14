@@ -176,7 +176,8 @@
         "Workbench: no default time cutoff; explicit deadline/reserve only; no 90% USS partial-report cutoff",
         "Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes",
         "native admission minimum min(workers,4,ceil(source_count/4)); wait for compute slots before admission; spare granted in levels 2/3/4 within source/task budget; restore input order; no running-unit or tail resize",
-        "native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence"
+        "native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence",
+        "prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary."
       ]
     },
     "WorkPlanner": {
@@ -297,7 +298,8 @@
         "job stderr progress: analysis pipeline 1/3 units, 2/3 reduction, 3/3 report; pass-scoped unit/unique-source completion counts, including replay; no new heartbeat",
         "committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit",
         "ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged; memory_status() supplies USS/budget for each 60s unchanged-reason wait alongside resident bytes",
-        "Ready-source admission: source-weighted minima first, then round-robin spare slots among currently ready units; per-unit ceiling min(source_count, task lease); fixed grants until compute completes; reserve missing ordered head minimum/thread/raw bytes."
+        "Ready-source admission: source-weighted minima first, then round-robin spare slots among currently ready units; per-unit ceiling min(8, source_count, task lease); fixed grants until compute completes; reserve missing ordered head minimum/thread/raw bytes.",
+        "source_prepare holds zero native compute slots; at most min(workers,8) preparations and twice that many unclaimed inputs; raw-byte ownership transfers into native pending state until consumer release. Native readiness/grants use one prepared-future snapshot, with ordered-head preparation/thread/byte reserves; native unit cap is 8."
       ]
     },
     "BatchSourceLifecycle": {
