@@ -717,8 +717,23 @@ void test_independent_state_selection_and_priority() {
     assert(!perfsage_blocker_priority(states,47085000,10,120,flags,output));
     assert(output[0]!=1);
 }
+void test_render_frame_candidates() {
+    const std::vector<std::pair<std::string,I>> rows={
+        {"",-1},{"ordinaryFunction",-1},{"drawFrame12",12},{"DrawFrames 42",42},
+        {"prefix#SYNCANDDRAWFRAME 42",42},{"prefix.drawFrame\t42",42},
+        {"prefix:drawFrame 42",42},{"xdrawFrame 42",-1},{"prefix\tdrawFrame 42",-1},
+        {"drawFrame -1",-1},{"drawFrame 42x",-1},{"drawFrame 42_",-1},
+        {"drawFrame 42.",42},{"drawFrame 9223372036854775807",9223372036854775807LL},
+        {"drawFrame 9223372036854775808",-1},{"drawFrame 999999999999999999999999",-1},
+        {"drawFrame bad drawFrame 7",7},{std::string("\xFF")+"#drawFrame 42",42}};
+    for(const auto& row:rows)assert(perfsage::analysis::render_frame_identity(row.first)==row.second);
+    for(const auto* prefix:{"", "H:", "x#", "x::", "x "})
+        for(const auto* marker:{"drawFrame", "DRAWFRAMES", "syncAndDrawFrame", "sYnCaNdDrAwFrAmE"})
+            assert(perfsage::analysis::render_frame_identity(std::string(prefix)+marker+" 42")==42);
+}
 int main() {
     try {
+        test_render_frame_candidates();
         test_independent_state_selection_and_priority();
         test_saved_sleep_hypothesis_without_optional_priority_relation();
         test_unexecuted_child_keeps_observed_facts();

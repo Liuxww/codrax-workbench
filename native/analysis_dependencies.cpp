@@ -464,6 +464,10 @@ I app_frame_id(const std::string& name) {
 }
 I render_frame_id(const std::string& name) {
     for(std::size_t p=0;p<name.size();++p) {
+        // Every supported token starts with s/d. Keep locale-sensitive bytes
+        // on the original path, and leave prefixes/numeric bounds unchanged.
+        const auto first=static_cast<unsigned char>(name[p]);
+        if(first<128&&first!='s'&&first!='S'&&first!='d'&&first!='D')continue;
         if(p&&!(name[p-1]=='#'||name[p-1]=='.'||name[p-1]==':'||name[p-1]==' '))continue;
         std::size_t length=0;
         if(ascii_equal_at(name,p,"syncAndDrawFrame",16))length=16;

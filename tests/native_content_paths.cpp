@@ -43,6 +43,27 @@ facts::Store fixture() {
         [](const auto& a,const auto& b){return a.start<b.start;});
     return s;
 }
+void request_vsync_candidates() {
+    const std::vector<std::pair<std::string,bool>> rows={
+        {"RequestNextVSync",true},{"requestnextvsync",true},{"REQUESTNEXTVSYNC(42)",true},
+        {"H:RS::RequestNextVSync 42",true},{"x#ReQuEsTnExTvSyNc",true},
+        {"x RequestNextVSync",true},{"x\tRequestNextVSync",true},
+        {"XRequestNextVSync",false},{"RequestNextVSyncExtra",false},
+        {"RequestNextVSync_",false},{"RequestNextVSync42",false},
+        {"ordinaryFunction",false},{"",false},{std::string("\xFF")+"#RequestNextVSync",true}};
+    for(const auto& row:rows) {
+        auto s=fixture();s.functions[300][0].name=row.first;
+        ContentPathIndex index(s,{});
+        const auto paths=index.request_vsync_paths(90,180,{});
+        require(!paths.items().empty()==row.second,"request candidate guard must preserve regex boundaries and case");
+        if(row.second)require(paths.items()[0].at("presentation_claim").integer()==0,
+            "request recognition cannot establish presentation");
+        std::uint32_t cancelled=1;bool stopped=false;
+        try{index.request_vsync_paths(90,180,{&cancelled,1});}catch(const std::runtime_error&){stopped=true;}
+        // A nonempty request walk must retain its original cancellation check.
+        if(row.second)require(stopped,"request query must honor cancellation");
+    }
+}
 void reverse_paths() {
     auto s=fixture();ContentPathIndex index(s,{});
     const auto paths=index.reverse_fence(210,251,150,"com.example.app",{});
@@ -429,4 +450,5 @@ void content_preview_refs_are_source_owned_and_bounded() {
         "preview prefix shares the existing 100ms hard bound");
 }
 int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();bounded_preview_seed_identity_and_cancellation();content_preview_refs_are_source_owned_and_bounded();
+    request_vsync_candidates();
     std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence, interval limits and cancellation passed\n";}

@@ -91,10 +91,21 @@ struct ServiceIndex {
     std::map<I,std::vector<I>> prefix_end;
 };
 struct Flush {const Function* call;I queue,sequence;std::string name;};
+bool maybe_vsync_request(std::string_view name) {
+    constexpr std::string_view token="requestnextvsync";
+    // Candidate selection only: the regex still owns separators and boundaries.
+    // Treat non-ASCII bytes as possible matches for locale compatibility.
+    return std::search(name.begin(),name.end(),token.begin(),token.end(),
+        [](unsigned char c,char expected) {
+            return c>=128||c==expected||(c>='A'&&c<='Z'&&c+('a'-'A')==expected);
+        })!=name.end();
+}
 std::string node_identity(const Function& f,bool parent=false,bool draw=false) {
     static const std::regex node(R"(surfaceHandler\(id:\s*([0-9]+)\))"),ancestor(R"(parentNodeId\s*=\s*([0-9]+))"),
         drawn(R"(^RSSurfaceRenderNodeDrawable::OnDraw\[.*\].*?, id:([0-9]+), alpha:)" );
-    const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> match;
+    const auto name=perfsage::hitrace_name(f.name);
+    if(!draw&&name.find(parent?"parentNodeId":"surfaceHandler(id:")==std::string_view::npos)return {};
+    std::match_results<std::string_view::const_iterator> match;
     if(!std::regex_search(name.begin(),name.end(),match,draw?drawn:parent?ancestor:node))return {};
     std::uint64_t id=0;const auto* first=name.data()+match.position(1);const auto* last=first+match.length(1);
     const auto parsed=std::from_chars(first,last,id);
@@ -495,7 +506,8 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 if(stamp>=0)data->buffer_present_times[{data->pid(f.tid),stamp}].push_back(&f);
             }
             static const std::regex request(R"((^|::|#|\s)RequestNextVSync(?:\b|\())",std::regex::icase);
-            if(application_pid<=0&&std::regex_search(semantic.begin(),semantic.end(),request))data->vsync_requests.push_back(&f);
+            if(application_pid<=0&&maybe_vsync_request(semantic)&&
+               std::regex_search(semantic.begin(),semantic.end(),request))data->vsync_requests.push_back(&f);
             if(has(f,"ProducerSurfaceDelegator::QueueBuffer")||semantic.rfind("queueBuffer",0)==0||
                 has(f,"::queueBuffer")||named(f,"NativeWindowFlushBuffer"))data->producers[thread.first].push_back(&f);
             if(named(f,"eglSwapBuffers")||named(f,"eglSwapBuffersWithDamageKHR"))
