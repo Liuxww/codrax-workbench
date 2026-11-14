@@ -347,6 +347,28 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
     if(query_entry!=queries.end()&&text(get(query_entry->second,"query_json"))!=query_json)
         throw std::invalid_argument("dependency query fingerprint collision");
 
+    const auto cached_result=[&](const V& outcome,const V& continuation)->DependencyExecutionResult {
+        auto result=deserialize_result(outcome);
+        if(root.project) {
+            // A cached graph outcome does not run the caller's frame projector.
+            // Replay only its saved graph to restore that transient projection:
+            // no new graph nodes, grants, receipt fields or persisted payloads.
+            I limit=0,visited=0,remaining=0;
+            const auto& saved=get(continuation,"effective_budget");
+            if(!integer(get(saved,"max_dependency_nodes"),limit)||limit<0||limit>kMaximumBudget||
+               !integer(get(saved,"investigated_dependency_nodes"),visited)||visited<0||
+               !integer(get(saved,"remaining_dependency_nodes"),remaining)||remaining<0||
+               visited>limit||remaining>limit-visited)
+                throw std::invalid_argument("cached dependency budget receipt is invalid");
+            auto states=parse_graph_states(get(continuation,"wait_graphs"));
+            auto allowance=visited+remaining;
+            auto replay_budget=budget;replay_budget.max_nodes=limit;replay_budget.remaining_nodes=&allowance;
+            auto replay=analysis::continue_dependencies(source,request,replay_budget,std::move(root),builder,states,0);
+            if(replay.status==analysis::DependencyStatus::cancelled)
+                return {std::move(replay),continuation};
+        }
+        return {std::move(result),continuation};
+    };
     std::string request_signature;
     std::string grant_key;
     if(has_request) {
@@ -365,7 +387,7 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
                     throw std::invalid_argument("dependency grant fingerprint collision");
                 if(const auto* cached=field(found->second,"outcome")) {
                     const auto& cached_continuation=get(found->second,"continuation");
-                    return {deserialize_result(*cached),cached_continuation};
+                    return cached_result(*cached,cached_continuation);
                 }
             }
             for(const auto& entry:*grants)if(get(entry.second,"generation").integer()==generation&&entry.first!=grant_key)
@@ -380,7 +402,7 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
             if(!integer(get(get(cached_continuation,"effective_budget"),"max_dependency_nodes"),saved_limit)||
                     saved_limit!=effective_limit)
                 throw std::invalid_argument("initial dependency budget changed for an existing query");
-            return {deserialize_result(*cached),cached_continuation};
+            return cached_result(*cached,cached_continuation);
         }
     }
 

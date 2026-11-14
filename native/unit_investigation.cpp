@@ -1,4 +1,5 @@
 #include "observed_scheduler.h"
+#include <atomic>
 #include "unit_scope_identity.h"
 #include "unit_source_lanes.h"
 #include "function_load_identity.h"
@@ -4752,14 +4753,32 @@ void append_frame_differences(const SourceSet& sources,const ScopePlan& plan,con
     }
 }
 
-InvestigationResults investigate_requested_scopes(const SourceSet& sources,const ScopePlan& original_plan,
+namespace {
+struct RequestedRowSpan {
+    std::array<std::size_t,6> begin{},end{};
+};
+struct RequestedRowCapture {
+    RequestedRowSpan* span;
+    std::array<Array*,6> arrays;
+    RequestedRowCapture(RequestedRowSpan* value,std::array<Array*,6> rows):span(value),arrays(rows) {
+        if(span)for(std::size_t i=0;i<arrays.size();++i)span->begin[i]=arrays[i]->size();
+    }
+    ~RequestedRowCapture() {
+        if(span)for(std::size_t i=0;i<arrays.size();++i)span->end[i]=arrays[i]->size();
+    }
+};
+}
+
+static InvestigationResults investigate_requested_scopes_serial(const SourceSet& sources,const ScopePlan& original_plan,
         const EvidenceSet& evidence,const ComparisonPlan& comparison,ScopeQueryPort& query,
         const Value& resolved_policy,Value& budget_state,const std::vector<ScopeRequest>& new_requests,
-        const ControlView& control) {
+        const ControlView& control,const ScopeLane* indices=nullptr,
+        std::vector<RequestedRowSpan>* spans=nullptr,std::size_t* current=nullptr,
+        const std::atomic<std::size_t>* stop_before=nullptr) {
     const char* type_stage="request_binding";
     try {
     InvestigationResults result;Array findings,decisions,receipts,optimizations,diagnostics,eligible;
-    facts::reserve_value_append(findings,new_requests.size());
+    facts::reserve_value_append(findings,indices?indices->size():new_requests.size());
     Object dependency_queries;std::map<std::string,std::string> request_keys;std::set<std::string> eligible_ids;
     (void)comparison;
     const auto observation_id_of=[](const Value& value) {
@@ -4774,7 +4793,12 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
     const auto scope_identity=[](const ScopeDescriptor& scope) {
         return make_scope_identity(scope);
     };
-    for(std::size_t n=0;n<new_requests.size();++n) {
+    for(std::size_t position=0;position<(indices?indices->size():new_requests.size());++position) {
+        const auto n=indices?indices->at(position):position;
+        if(stop_before&&n>=stop_before->load(std::memory_order_relaxed))break;
+        if(current)*current=n;
+        RequestedRowCapture capture(spans?&spans->at(n):nullptr,
+            {{&findings,&decisions,&receipts,&optimizations,&diagnostics,&eligible}});
         check_cancel(control);const auto& request=new_requests[n];
         if(request.source_index>=sources.entries.size())throw std::invalid_argument("incremental source index is out of range");
         if(request.tid<=0||request.ranges.empty()||!std::holds_alternative<Object>(request.identity.data))
@@ -5299,11 +5323,101 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
         {"eligible_observation_ids",std::move(eligible)}};
     result.diagnostics=Object{{"status",diagnostics.empty()?"complete":"partial"},
         {"items",std::move(diagnostics)}};
-    result.model_candidates=build_candidate_facts(result.findings.items(),resolved_policy);
+    if(!indices)result.model_candidates=build_candidate_facts(result.findings.items(),resolved_policy);
     return result;
     } catch(const std::bad_variant_access& error) {
         scope_type_error("investigate_requested_scopes",type_stage,nullptr,error);
     }
+}
+
+InvestigationResults investigate_requested_scopes(const SourceSet& sources,const ScopePlan& original_plan,
+        const EvidenceSet& evidence,const ComparisonPlan& comparison,ScopeQueryPort& query,
+        const Value& resolved_policy,Value& budget_state,const std::vector<ScopeRequest>& new_requests,
+        const ControlView& control) {
+    const auto serial=[&] {
+        return investigate_requested_scopes_serial(sources,original_plan,evidence,comparison,query,
+            resolved_policy,budget_state,new_requests,control);
+    };
+    if(control.workers<=1||new_requests.size()<2||!dynamic_cast<UnitQueryPort*>(&query))return serial();
+    ScopePlan requests;
+    std::map<std::string,std::size_t> identities;
+    for(const auto& request:new_requests) {
+        check_cancel(control);
+        if(request.source_index>=sources.entries.size()||
+                !std::holds_alternative<Object>(request.identity.data))return serial();
+        const auto id=value_text(request.identity.at("observation_id")).empty()?
+            value_text(request.identity.at("id")):value_text(request.identity.at("observation_id"));
+        if(id.empty())return serial();
+        const auto prior=identities.emplace(id,request.source_index);
+        // Cross-source identity conflicts retain the original ordered validator.
+        if(!prior.second&&prior.first->second!=request.source_index)return serial();
+        ScopeDescriptor scope;scope.source_index=request.source_index;
+        requests.scopes.push_back(std::move(scope));
+    }
+    const auto lanes=scope_lanes(requests,true);
+    std::vector<Value> budgets;
+    if(lanes.size()<2||!source_budgets(sources,requests,lanes,budget_state,budgets))return serial();
+    struct LaneResult {
+        InvestigationResults value;
+        std::exception_ptr error;
+        std::size_t current=0;
+    };
+    std::vector<LaneResult> completed(lanes.size());
+    std::vector<RequestedRowSpan> spans(new_requests.size());
+    std::atomic<std::size_t> stop_before{new_requests.size()};
+    auto worker_control=control;
+    worker_control.workers=1; // One shared unit lease, never nested source pools.
+    worker_control.execution_progress=nullptr;
+    scope_source_lanes(lanes.size(),control,[&](std::size_t lane) {
+        LaneResult out;out.current=lanes[lane].front();
+        try {
+            out.value=investigate_requested_scopes_serial(sources,original_plan,evidence,comparison,
+                query,resolved_policy,budgets[lane],new_requests,worker_control,&lanes[lane],&spans,&out.current,&stop_before);
+        } catch(...) {
+            out.error=std::current_exception();
+            auto prior=stop_before.load(std::memory_order_relaxed);
+            while(out.current<prior&&!stop_before.compare_exchange_weak(prior,out.current,std::memory_order_relaxed)){}
+        }
+        return out;
+    },[&](std::size_t lane,LaneResult out){completed[lane]=std::move(out);});
+    const LaneResult* failed=nullptr;
+    for(const auto& lane:completed)if(lane.error&&(!failed||lane.current<failed->current))failed=&lane;
+    if(failed)std::rethrow_exception(failed->error);
+    InvestigationResults result;
+    Array findings,decisions,receipts,optimizations,diagnostics,eligible;
+    std::array<Array*,6> output{{&findings,&decisions,&receipts,&optimizations,&diagnostics,&eligible}};
+    std::vector<std::size_t> owner(new_requests.size());
+    for(std::size_t lane=0;lane<lanes.size();++lane)for(auto index:lanes[lane])owner[index]=lane;
+    std::set<std::string> eligible_ids;
+    for(std::size_t n=0;n<new_requests.size();++n) {
+        check_cancel(control);
+        auto& row=completed[owner[n]].value;
+        std::array<Array*,6> input{{&row.findings.items(),&row.decisions.items(),
+            &row.explanation_receipts.items(),&row.optimizations.items(),
+            &row.diagnostics["items"].items(),&row.continuation["eligible_observation_ids"].items()}};
+        for(std::size_t field=0;field<input.size();++field)
+            for(auto i=spans[n].begin[field];i<spans[n].end[field];++i) {
+                auto& value=input[field]->at(i);
+                if(field!=5||eligible_ids.insert(value_text(value)).second)output[field]->push_back(std::move(value));
+            }
+    }
+    Object dependency_queries;
+    for(std::size_t lane=0;lane<completed.size();++lane) {
+        for(auto& item:std::get<Object>(completed[lane].value.continuation["dependency_queries"].data)) {
+            const auto found=dependency_queries.find(item.first);
+            if(found!=dependency_queries.end()&&found->second.json()!=item.second.json())
+                throw std::runtime_error("incremental dependency continuation identity conflict");
+            dependency_queries[item.first]=std::move(item.second);
+        }
+        merge_source_budget(budget_state,budgets[lane]);
+    }
+    result.findings=std::move(findings);result.decisions=std::move(decisions);
+    result.optimizations=std::move(optimizations);result.explanation_receipts=std::move(receipts);
+    result.continuation=Object{{"dependency_queries",std::move(dependency_queries)},
+        {"eligible_observation_ids",std::move(eligible)}};
+    result.diagnostics=Object{{"status",diagnostics.empty()?"complete":"partial"},{"items",std::move(diagnostics)}};
+    result.model_candidates=build_candidate_facts(result.findings.items(),resolved_policy);
+    return result;
 }
 
 

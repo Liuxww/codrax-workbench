@@ -101,6 +101,83 @@ int main() {
         REQUIRE(!deep_finding.at("sleep_investigation").null());
         REQUIRE(deep_finding.at("dependency_remaining_nodes").integer()<16);
         REQUIRE(!std::get<O>(deep.continuation.at("dependency_queries").data).empty());
+        // Interleaved sources must keep original request ordinals, duplicate
+        // diagnostics, per-query grants and continuation routing at every width.
+        {
+            SourceSet many;
+            for(int i=0;i<3;++i) {
+                auto entry=source;
+                entry.descriptor["source_id"]="requested-"+std::to_string(i);
+                entry.descriptor["side"]=i==1?"baseline":"target";
+                many.entries.push_back(std::move(entry));
+            }
+            const auto make_request=[&](std::size_t index,const char* id,const char* profile) {
+                auto r=full;r.source_index=index;r.profile=profile;
+                r.identity=O{{"observation_id",id},{"purpose","normal_control"},
+                    {"side",index==1?"baseline":"target"},{"metric_kind","jank_control"},
+                    {"count",I(0)},{"scope",O{{"application","app.main"}}}};
+                return r;
+            };
+            const auto a=make_request(0,"parallel-a","all");
+            const auto b=make_request(1,"parallel-b","shallow");
+            const auto c=make_request(2,"parallel-c","all");
+            const auto d=make_request(1,"parallel-d","all");
+            std::vector<ScopeRequest> requests{a,b,a,c,d};
+            const auto canonical=[](const InvestigationResults& r,const Value& state) {
+                Value value=O{{"findings",r.findings},{"decisions",r.decisions},
+                    {"receipts",r.explanation_receipts},{"optimizations",r.optimizations},
+                    {"continuation",r.continuation},{"diagnostics",r.diagnostics},
+                    {"model_candidates",r.model_candidates},{"budget",state}};
+                const auto clean=[&](auto&& self,Value& v,const std::string& parent)->void {
+                    if(auto* fields=std::get_if<O>(&v.data)) {
+                        if(parent=="diagnostics")fields->erase("elapsed_ms");
+                        if(parent=="runnable_contention")fields->erase("elapsed_ns");
+                        for(auto& field:*fields)self(self,field.second,field.first);
+                    } else if(auto* rows=std::get_if<A>(&v.data))
+                        for(auto& row:*rows)self(self,row,parent);
+                };
+                clean(clean,value,"");return value.json();
+            };
+            const auto execute=[&](std::size_t width,const std::vector<ScopeRequest>& pending,Value& state) {
+                auto current=control;current.workers=width;
+                auto port=make_scope_queries(many,policy,state,current);
+                EvidenceSet facts;
+                for(const auto* r:{&a,&b,&c,&d}) {
+                    auto measured_request=*r;measured_request.profile="all";
+                    facts.additional.push_back({measured_request,port->query(measured_request)});
+                }
+                ScopePlan empty;ComparisonPlan pairs;
+                return investigate_requested_scopes(many,empty,facts,pairs,*port,
+                    policy,state,pending,current);
+            };
+            Value serial_state=Value::object();
+            const auto expected=execute(1,requests,serial_state);
+            REQUIRE(expected.findings.items().size()==4);
+            for(const auto width:{2u,4u,8u}) {
+                Value state=Value::object();
+                const auto actual=execute(width,requests,state);
+                REQUIRE(canonical(actual,state)==canonical(expected,serial_state));
+                auto serial_resume=serial_state;
+                const auto resumed_expected=execute(1,requests,serial_resume);
+                REQUIRE(canonical(resumed_expected,serial_resume)==canonical(expected,serial_state));
+                const auto resumed=execute(width,requests,state);
+                REQUIRE(canonical(resumed,state)==canonical(resumed_expected,serial_resume));
+            }
+            const auto failure=[&](std::size_t width,std::vector<ScopeRequest> pending) {
+                Value state=Value::object();
+                try{execute(width,pending,state);}catch(const std::exception& e){return std::string(e.what());}
+                return std::string();
+            };
+            auto invalid=requests;invalid[1].profile="invalid";invalid[2].tid=0;
+            REQUIRE(failure(1,invalid)==failure(8,invalid));
+            REQUIRE(failure(8,invalid).find("unknown native query profile")!=std::string::npos);
+            auto conflict=requests;conflict[1].identity["observation_id"]="parallel-a";
+            REQUIRE(failure(1,conflict)==failure(8,conflict));
+            REQUIRE(failure(8,conflict).find("conflicting requests")!=std::string::npos);
+            cancelled=1;REQUIRE(!failure(8,requests).empty());cancelled=0;
+            Value recovered=Value::object();
+            REQUIRE(canonical(execute(8,requests,recovered),recovered)==canonical(expected,serial_state));
+        }
         ScopeRequest stable=full;stable.profile="shallow";
         stable.identity=O{{"observation_id","stable-control"},{"purpose","normal_control"},
             {"side","target"},{"metric_kind","jank_control"},{"count",I(0)}};
