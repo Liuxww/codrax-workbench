@@ -58,11 +58,14 @@ def test_platform_selection_is_resolved_per_comparison_side(tmp_path):
     assert {row['scope']['platform'] for row in analysis['metrics'] if row['side']=='baseline'}=={'openharmony'}
 
 
-def joint_trace(path,post_wait=True,render_process=100,render_name='RenderThread',render_identity=42):
+def joint_trace(path,post_wait=True,render_process=100,render_name='RenderThread',render_identity=42,previous_frame=False):
     rows=[]
     def event(stamp,tid,name,body,pid=100):
         rows.append((stamp,'%s-%d (%d) [000] .... %.9f: %s\n'%(name,tid,pid,stamp,body)))
     event(.99,0,'swapper','sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120',0)
+    if previous_frame:
+        event(.999,100,'com.example.app','print: B|100|Choreographer#doFrame 41')
+        event(1,100,'com.example.app','print: E')
     event(1,100,'com.example.app','print: B|100|Choreographer#doFrame 42')
     event(1.001,100,'com.example.app','print: B|100|measureWork')
     event(1.009,100,'com.example.app','print: E')
@@ -77,7 +80,7 @@ def joint_trace(path,post_wait=True,render_process=100,render_name='RenderThread
     if post_wait:event(1.095,100,'com.example.app','print: E')
     event(1.1,100,'com.example.app','print: E')
     event(1.11,100,'com.example.app','sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
-    path.write_text(''.join(row for _,row in sorted(rows)),encoding='utf-8')
+    path.write_text(''.join(row for _,row in sorted(rows,key=lambda item:item[0])),encoding='utf-8')
     return path
 
 
@@ -123,7 +126,7 @@ def test_joint_thread_facts_and_trace_preview_reach_actual_html(tmp_path,post_wa
 
 @pytest.mark.parametrize('pid,frame',[(999,42),(100,43)])
 def test_renderer_requires_same_process_and_exact_frame(tmp_path,pid,frame):
-    path=joint_trace(tmp_path/'unlinked.ftrace',render_process=pid,render_identity=frame)
+    path=joint_trace(tmp_path/'unlinked.ftrace',render_process=pid,render_identity=frame,previous_frame=True)
     analysis=execute(tmp_path,[_source('unlinked',path,platform='all')],'guest')
     finding=next(row for row in analysis['findings'] if row['metric_kind']=='jank')
     assert not finding.get('render_thread_ids')
@@ -132,7 +135,7 @@ def test_renderer_requires_same_process_and_exact_frame(tmp_path,pid,frame):
 
 def test_version_plan_without_checksum_binds_acquired_dependency_snapshot_and_recovery(tmp_path):
     from test_native_parallel_1_sources_scopes import _execute
-    path=joint_trace(tmp_path/'version.ftrace',post_wait=False,render_identity=999)
+    path=joint_trace(tmp_path/'version.ftrace',post_wait=False,render_identity=999,previous_frame=True)
     checksum=hashlib.sha256(path.read_bytes()).hexdigest()
     planned=_source('version-source',path,platform='aosp',
         plan_identity='frozen-version-plan',acquisition_identity='version-object-revision-1')
@@ -157,15 +160,22 @@ def test_version_plan_without_checksum_binds_acquired_dependency_snapshot_and_re
 def test_fence_dependency_observations_survive_recovery_and_separate_windows(tmp_path,explicit_thread):
     from test_native_parallel_1_sources_scopes import _execute
     path=joint_trace(tmp_path/'fence.ftrace',post_wait=False,render_identity=999)
+    # A frame whose end is inside a prior window is deliberately excluded.
+    # Use two observed frames to test independent dependency receipts, leaving
+    # overlapping-window exclusion to test_native_fence_previous_window.
+    second=joint_trace(tmp_path/'second.ftrace',post_wait=False,render_identity=999)
+    shifted=re.sub(r'(\.\.\.\. )([0-9.]+)(:)',
+                   lambda match:match[1]+f'{float(match[2])+.2:.9f}'+match[3],
+                   second.read_text(encoding='utf8').replace('Choreographer#doFrame 42','Choreographer#doFrame 43'))
+    path.write_text(path.read_text(encoding='utf8')+shifted,encoding='utf8')
     checksum=hashlib.sha256(path.read_bytes()).hexdigest()
     source=_source('fence-source',path,sha256=checksum)
     rows=[dict(row=index+2,source_id='fence-source',kind='fence-gap',start_ns=start,
-               end_ns=1_105_000_000,platform='aosp',threshold_ms=33.3)
-          for index,start in enumerate((1_090_000_000,1_095_000_000))]
+               end_ns=1_105_000_000+index*200_000_000,platform='aosp',threshold_ms=33.3)
+          for index,start in enumerate((1_090_000_000,1_290_000_000))]
     if explicit_thread:
-        for row in rows:
-            row.update(thread_id=100,start_ns=1_000_000_000)
-        rows[1]['end_ns']=1_100_000_000
+        for index,row in enumerate(rows):
+            row.update(thread_id=100,start_ns=1_000_000_000+index*200_000_000)
     def run(directory,selected,assets=None):
         return _execute(directory,[source],kind='fence-gap',rows=selected,input_assets=assets)
     first=run(tmp_path,rows)
@@ -193,7 +203,7 @@ def test_fence_dependency_observations_survive_recovery_and_separate_windows(tmp
     assert not set(ids)&set(independent['continuation']['investigation']['dependency_queries'])
 
 
-def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_path,monkeypatch):
+def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_path,monkeypatch,offline_summary_model):
     from test_vnext_window_inputs import _workbook
     from perfsage.vnext.window_inputs import read_windows
     from perfsage.vnext.mode_execution import run_rows
@@ -207,10 +217,12 @@ def test_excel_guest_fence_window_reaches_native_investigation_and_report(tmp_pa
     rows=read_windows(book,default_application='com.example.app')
     config=_config('present_fence');config['frame_platform']='guest'
     workspace=tmp_path/'run'
-    result=run_rows(rows,workspace,kind='fence-gap',configuration=config,workers=1)
+    result=run_rows(rows,workspace,kind='fence-gap',configuration=config,workers=1,summary_model=offline_summary_model)
     assert len(result['windows'])==1
     window=result['windows'][0]
     assert window['status']=='analyzed'
     assert window['window']['start_ms']==1095 and window['window']['end_ms']==1105
-    assert (workspace/'report.html').is_file()
+    from perfsage.output_branding import REPORT_NAME
+    assert (workspace/REPORT_NAME).is_file()
+    assert not (workspace/'report.html').exists()
     assert (workspace/'result.json').is_file()

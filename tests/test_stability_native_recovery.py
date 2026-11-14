@@ -44,10 +44,11 @@ def test_actual_native_checkpoint_rejects_corruption_then_restores(tmp_path):
 
 
 @pytest.mark.parametrize('fault',['memory','disk'])
-def test_native_done_publication_fault_rolls_back_and_explicit_resume_publishes(service,monkeypatch,fault,tmp_path):
+def test_native_done_publication_fault_rolls_back_and_explicit_resume_publishes(service,monkeypatch,fault,tmp_path,offline_summary_model):
     from perfsage.workbench import job_authority
     actual_implementation()
     request,_=prepared_request(service,'trace')
+    request['analysis_intensity']='low'
     selected=create_job(service,'publish-'+fault,request)
     real_outcome=job_authority.record_worker_outcome
     calls=[];injected=[]
@@ -67,7 +68,7 @@ def test_native_done_publication_fault_rolls_back_and_explicit_resume_publishes(
             raise OSError(errno.ENOSPC,'controlled publication disk-full failure')
         return real_outcome(db,job_id,attempt,status,*args,**kwargs)
     monkeypatch.setattr(job_authority,'record_worker_outcome',fail_commit)
-    worker.execute_job(service,selected['id'],1)
+    worker.execute_job(service,selected['id'],1,summary_model=offline_summary_model)
     assert injected and calls
     with service.db() as db:
         failed=dict(db.execute('SELECT * FROM jobs WHERE id=?',(selected['id'],)).fetchone())
@@ -83,7 +84,7 @@ def test_native_done_publication_fault_rolls_back_and_explicit_resume_publishes(
         assert request_resume(db,selected['id'],1,'failed','u')
         attempt=begin_attempt(db,selected['id'],1,authorized=worker.authorized,workers=1,parse_admission={})
     assert attempt==2
-    worker.execute_job(service,selected['id'],attempt)
+    worker.execute_job(service,selected['id'],attempt,summary_model=offline_summary_model)
     with service.db() as db:
         saved=dict(db.execute('SELECT * FROM jobs WHERE id=?',(selected['id'],)).fetchone())
         artifacts=[dict(row) for row in db.execute('SELECT name,path FROM artifacts WHERE job_id=?',(selected['id'],))]

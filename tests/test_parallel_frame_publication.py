@@ -3,6 +3,7 @@ import copy
 import shutil
 from contextlib import nullcontext
 from threading import Barrier,Event,Lock,Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,7 +53,7 @@ def test_readers_overlap_with_bounded_pending_results_and_ordered_release(monkey
         return index,[]
     monkeypatch.setattr(report,'CompletedReportSource',Reader)
     monkeypatch.setattr(report,'_project_case',project)
-    with report._case_projections(None,list(range(8)),2,lambda:False,validated.append) as values:
+    with report._case_projections(SimpleNamespace(io_paths=None),list(range(8)),2,lambda:False,validated.append) as values:
         first=next(values)
         assert first==(0,[])
         assert validated==[0,1] and set(started)<={0,1}
@@ -71,7 +72,7 @@ def test_later_validation_error_cannot_replace_earlier_checksum_failure(monkeypa
     monkeypatch.setattr(report,'CompletedReportSource',Reader)
     monkeypatch.setattr(report,'_project_case',project)
     with pytest.raises(native_unit.NativeUnitRejected,match='earlier checksum'):
-        with report._case_projections(None,[0,1],2,lambda:False,validate) as values:list(values)
+        with report._case_projections(SimpleNamespace(io_paths=None),[0,1],2,lambda:False,validate) as values:list(values)
     assert all(reader.closed for reader in readers)
 
 
@@ -107,7 +108,7 @@ def test_cancellation_stops_active_readers_and_drains_before_close(monkeypatch):
     controller=Thread(target=cancel);controller.start()
     try:
         with pytest.raises(native_unit.NativeUnitCancelled):
-            with report._case_projections(None,list(range(20)),2,cancelled.is_set,lambda ref:None) as values:list(values)
+            with report._case_projections(SimpleNamespace(io_paths=None),list(range(20)),2,cancelled.is_set,lambda ref:None) as values:list(values)
     finally:cancelled.set();controller.join(6)
     assert not controller.is_alive() and readers and all(reader.closed for reader in readers)
 

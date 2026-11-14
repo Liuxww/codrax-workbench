@@ -35,9 +35,9 @@ def test_real_process_writer_upload_prepare_retry(environment,tmp_path,monkeypat
     setup_started=time.monotonic()
     process=subprocess.Popen([sys.executable,'-c',code,str(store.path),str(ready),str(release)],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     writing=Event();attempted=[];real_admission=storage._acquire_write
-    def admission(db,cancelled):
+    def admission(db,cancelled,wait_seconds=None):
         attempted.append(time.monotonic());writing.set()
-        return real_admission(db,cancelled)
+        return real_admission(db,cancelled,wait_seconds)
     def upload():
         sink=UploadSink(store,'project','user','process.ftrace',serialize_stream_writes=False)
         sink.write(TRACE);return sink.finish()
@@ -217,7 +217,7 @@ def _registered_child(store,tmp_path,name,program,budget):
     return tree,scheduler
 
 
-def test_real_child_memory_limit_cancels_without_host_oom(store,tmp_path):
+def test_observed_memory_preserves_admitted_child_and_explicit_cancel_reaps_it(store,tmp_path):
     budget=32*1024**2
     program="import json,sys,pathlib,time;json.loads(sys.stdin.readline());data=bytearray(64*1024*1024);pathlib.Path(sys.argv[1]).write_text('ready');time.sleep(20)"
     tree,scheduler=_registered_child(store,tmp_path,'memory',program,budget)
@@ -229,15 +229,41 @@ def test_real_child_memory_limit_cancels_without_host_oom(store,tmp_path):
         sample=tree.sample()
         assert sample['uss_bytes']>budget and sample['rss_bytes']>0
         scheduler._poll()
+        # Memory is an admission budget, not permission to kill an admitted run.
+        assert tree.process.poll() is None and 'memory' in scheduler.active
+        assert not get_job(store,'memory')['cancel_requested']
+        assert not scheduler.active['memory'].get('resource_diagnostic')
+        with store.db(write=True) as db:
+            db.execute('UPDATE jobs SET cancel_requested=1 WHERE id=?',('memory',))
+        deadline=time.monotonic()+5
+        while scheduler.active and time.monotonic()<deadline:
+            scheduler._poll();time.sleep(.02)
         assert tree.process.poll() is not None and not scheduler.active
         value=get_job(store,'memory');assert value['status']=='cancelled' and value['cancel_requested']
         projection=json.loads(value['projection'])
-        assert projection['resource_limit_kind']=='memory' and projection['memory_observed_bytes']>budget
+        assert projection.get('resource_limit_kind')!='memory'
         assert not scheduler._queue('analysis')
-        evidence(tmp_path,controlled_allocation_bytes=64*1024**2,budget_bytes=budget,real_sample=sample,status=value['status'],child_exit=tree.process.returncode)
+        evidence(tmp_path,controlled_allocation_bytes=64*1024**2,budget_bytes=budget,real_sample=sample,
+                 admitted_run_preserved=True,explicit_cancel=True,status=value['status'],child_exit=tree.process.returncode)
     finally:
         if tree.process.poll() is None:tree.terminate()
         tree.close();scheduler.stop()
+
+
+@pytest.mark.skipif(os.name!='nt',reason='Windows Job exit proof must survive handle cleanup')
+def test_closed_windows_tree_retains_confirmed_exit(tmp_path):
+    from perfsage.workbench.processes import ProcessTree
+    tree=ProcessTree([sys.executable,'-c',
+        "import json,sys,time;json.loads(sys.stdin.readline());time.sleep(60)"],log_path=tmp_path/'closed-child.log')
+    try:
+        tree.release('test');tree.terminate()
+        assert tree.stopped()
+        tree.close()
+        assert tree.stopped()
+        tree.close()
+        assert tree.stopped()
+    finally:
+        tree.terminate();tree.close()
 
 
 def test_real_worker_exit_requires_explicit_resume(store,tmp_path):

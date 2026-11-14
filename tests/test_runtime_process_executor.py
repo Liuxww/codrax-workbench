@@ -81,6 +81,10 @@ def test_cancel_before_launch_is_a_tombstone(setup,tmp_path):
 def test_running_cancellation_stops_grandchild_and_releases_grant(setup,tmp_path):
     import psutil
     store,repository,task,unit=setup
+    # Isolate explicit cancellation from lease expiry during cold interpreter
+    # startup/SQLite IO. Readiness and cancellation retain real wall deadlines;
+    # expiry/fencing has its own controlled-clock commit-authority test.
+    now=repository.clock();repository.clock=lambda:now
     command=lambda unit,lease,path,token:[sys.executable,'-c',CHILD,str(path),token,json.dumps(asdict(unit.input_refs[0])),'yes']
     executor=ProcessWorkExecutor(tmp_path/'scratch',ProcessTree,command,timeout_seconds=20,release_storage=lambda _:True)
     worker=WorkerActivity(repository,executor,'node',lambda _:ResourceDemand(),access_domains=('project',),publication=PublicationService(repository,store),ttl=.3)
@@ -89,16 +93,22 @@ def test_running_cancellation_stops_grandchild_and_releases_grant(setup,tmp_path
         try:worker.execute(unit.unit_id)
         except Exception as exc:errors.append(exc)
     thread=Thread(target=execute);thread.start()
-    deadline=time.monotonic()+10;marker=None
-    while marker is None and time.monotonic()<deadline:
-        candidates=list((tmp_path/'scratch').glob('*/grandchild'))
-        if candidates:marker=candidates[0]
-        else:time.sleep(.02)
-    assert marker is not None
-    descendant=psutil.Process(int(marker.read_text()));identity=descendant.create_time()
-    repository.request_cancel(task.task_id,repository.load(task.task_id).revision)
-    thread.join(15)
-    assert not thread.is_alive() and errors
-    assert not psutil.pid_exists(descendant.pid) or psutil.Process(descendant.pid).create_time()!=identity
-    assert repository.load_unit_commit(unit.unit_id) is None
-    assert repository.finish_cancel_if_stopped(task.task_id).status=='cancelled'
+    try:
+        deadline=time.monotonic()+10;marker=None
+        while marker is None and thread.is_alive() and time.monotonic()<deadline:
+            candidates=list((tmp_path/'scratch').glob('*/grandchild'))
+            if candidates:marker=candidates[0]
+            else:time.sleep(.02)
+        assert marker is not None,repr(errors)
+        descendant=psutil.Process(int(marker.read_text()));identity=descendant.create_time()
+        repository.request_cancel(task.task_id,repository.load(task.task_id).revision)
+        thread.join(15)
+        assert not thread.is_alive() and errors and isinstance(errors[0],StaleLease)
+        assert not psutil.pid_exists(descendant.pid) or psutil.Process(descendant.pid).create_time()!=identity
+        assert repository.load_unit_commit(unit.unit_id) is None
+        assert repository.finish_cancel_if_stopped(task.task_id).status=='cancelled'
+    finally:
+        if thread.is_alive():
+            repository.request_cancel(task.task_id,repository.load(task.task_id).revision)
+            thread.join(15)
+        assert not thread.is_alive(),'cancellation witness left its worker running'

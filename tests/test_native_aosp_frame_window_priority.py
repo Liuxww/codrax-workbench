@@ -7,7 +7,9 @@ from perfsage.vnext.legacy_report_adapter import adapt
 @pytest.mark.parametrize('windowed',[False,True])
 @pytest.mark.parametrize('marker',['BusinessPaint','jank_event_sync: jank_frames=invalid'])
 def test_previous_doframe_end_is_last_window_and_does_not_create_jank(tmp_path,windowed,marker):
-    result=execute(tmp_path,[frame(40,1.,.005),frame(41,1.5,.1)],
+    # Keep matching signatures aligned; this test varies the evidence-window
+    # basis, not the correspondence policy's preference for the same work.
+    result=execute(tmp_path,[frame(40,1.,.005),frame(41,1.5,.1,(marker,))],
         [frame(900,1.,.005),frame(901,1.5,.005,(marker,))],
         baseline_calls=[(100,'BetweenFramesWork',1.2,1.3)],windowed=windowed)
     _,row,reference=match_for(result,41)
@@ -31,10 +33,12 @@ def test_previous_doframe_end_is_last_window_and_does_not_create_jank(tmp_path,w
 @pytest.mark.parametrize('windowed',[False,True])
 def test_counter_then_onvsync_then_previous_end_without_detector_change(tmp_path,count,windowed):
     markers=('BusinessPaint',) if count is None else ('BusinessPaint',f'jank_event_sync: jank_frames={count}')
-    result=execute(tmp_path,[frame(40,1.,.005),frame(41,1.5,.1)],
+    result=execute(tmp_path,[frame(40,1.,.005),frame(41,1.5,.1,markers)],
         [frame(900,1.,.005),frame(901,1.5,.005,markers)],
+        target_calls=[(100,'Choreographer#onVsync 41',1.4,1.4001)],
         baseline_calls=[(100,'Choreographer#onVsync 901',1.4,1.4001)],windowed=windowed)
     _,row,reference=match_for(result,41)
+    assert reference['frame_identity']==901
     expected=105000000 if count is None else count*16000000
     assert reference['end_ns']-reference['start_ns']==expected
     assert row['frame_duration_features']['baseline']['duration_source']==('on_vsync' if count is None else 'jank_frames')

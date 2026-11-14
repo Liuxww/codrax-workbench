@@ -147,7 +147,7 @@ def _resume_windows_process(pid):
 
 class ProcessTree:
     def __init__(self,command,*,log_path,memory_bytes=0,process_limit=0,cwd=None):
-        self.stop_lock=RLock();self.closed=False;self.members={}
+        self.stop_lock=RLock();self.closed=False;self.members={};self.exit_confirmed=False
         self.memory_budget_bytes=memory_bytes
         self.log=Path(log_path).open('ab');self.job=None;self.peak_rss=0;self.peak_uss=0;self.started=time.monotonic()
         try:
@@ -209,17 +209,24 @@ class ProcessTree:
                         raise RuntimeError('owned Windows Job descendants did not exit after termination')
                     time.sleep(.01)
     def stopped(self):
-        if self.process.poll() is None:return False
-        if self.job:return self.job.active_processes()==0
-        if any(process.is_running() for process in self.members.values()):return False
-        # A vanished root alone does not prove descendants are gone. Do not
-        # signal a potentially reused process group when the owner has exited.
-        try:os.killpg(self.pid,0)
-        except ProcessLookupError:return True
-        except PermissionError:return False
-        return False
+        with self.stop_lock:
+            if self.closed:return self.exit_confirmed
+            if self.process.poll() is None:return False
+            if self.job:return self.job.active_processes()==0
+            if any(process.is_running() for process in self.members.values()):return False
+            # A vanished root alone does not prove descendants are gone. Do not
+            # signal a potentially reused process group when the owner has exited.
+            try:os.killpg(self.pid,0)
+            except ProcessLookupError:return True
+            except PermissionError:return False
+            return False
     def close(self):
         with self.stop_lock:
+            if self.closed:return
+            # Retain confirmed tree exit before dropping the Windows Job handle.
+            # A concurrent stop observer must not fall into the POSIX path after
+            # close, or infer descendant exit from the root process alone.
+            self.exit_confirmed=hasattr(self,'process') and self.stopped()
             self.closed=True
             if self.job:self.job.close();self.job=None
             if getattr(self,'log',None):self.log.close()

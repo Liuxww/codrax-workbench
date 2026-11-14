@@ -43,6 +43,30 @@ def request(tmp_path,paired,baseline_duration=20_000_000):
     return result
 
 
+def primary_with_verified_source_refs(finding):
+    """Compact Store indexes differ; prove their original Trace identity."""
+    functions={(row['thread_id'],row['id']):row
+               for row in finding.get('native_frame_work_facts',{}).get('functions',[])}
+    primary=copy.deepcopy(finding['primary_conclusion'])
+    def verify(node):
+        if isinstance(node,dict):
+            for ref in node.get('source_call_refs',[]):
+                function=functions[(ref['thread_id'],ref['source_call_id'])]
+                assert ref['source_id']==finding['source_id']
+                assert (ref['start_ns'],ref['end_ns'],ref['name'])==(
+                    function['start_ns'],function['end_ns'],function['name'])
+                lines=function['source_lines']
+                assert len(lines)==2 and all(type(line) is int and line>=0 for line in lines)
+                # Retain the reference in the comparison, identified by the
+                # original begin/end event lines rather than compact indexes.
+                ref['source_call_id']=lines
+            for value in node.values():verify(value)
+        elif isinstance(node,list):
+            for value in node:verify(value)
+    verify(primary)
+    return primary
+
+
 @pytest.mark.parametrize('paired',[False,True])
 @pytest.mark.parametrize('window_ms',[200,500])
 def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired,window_ms):
@@ -58,7 +82,7 @@ def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired,
     for old,new in zip(a,b):
         for key in ('start_ns','end_ns','metric_kind','count'):
             assert old.get(key)==new.get(key),key
-        assert old['primary_conclusion']==new['primary_conclusion']
+        assert primary_with_verified_source_refs(old)==primary_with_verified_source_refs(new)
         assert old['primary_conclusion']
         def comparison_semantics(value):
             if isinstance(value,dict):
