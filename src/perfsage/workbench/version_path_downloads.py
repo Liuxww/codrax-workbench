@@ -93,6 +93,8 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
     """Stream an owned input; expected_sha256 is retained for API compatibility.
 
     Completion uses byte counts. The observed digest only names the input.
+    Body cancellation polls are limited to once per second; start/completion
+    and the caller's pre-publication check remain unconditional.
     """
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self,*args):return None
@@ -100,6 +102,12 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
     if api_key:headers['Authorization']='Bearer '+api_key
     deadline=time.monotonic()+seconds
     if cancelled():raise WorkbenchError('cancelled',409)
+    next_cancel_check=time.monotonic()+1.0
+    def check_cancelled():
+        nonlocal next_cancel_check
+        if time.monotonic()>=next_cancel_check:
+            if cancelled():raise WorkbenchError('cancelled',409)
+            next_cancel_check=time.monotonic()+1.0
     try:
         opener=build_opener(ProxyHandler({}),NoRedirect(),*_download_handlers(deadline))
         with opener.open(Request(url,headers=headers),timeout=min(CONNECT_SECONDS,seconds)) as response:
@@ -120,19 +128,22 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
                     raise WorkbenchError('timeout',504,message='下载响应体超过空闲时限未收到数据。',retryable=True)
                 return now
             while True:
-                if cancelled():raise WorkbenchError('cancelled',409)
+                check_cancelled()
                 check_body_deadline()
                 try:block=response.read1(1024*1024)
                 except (TimeoutError,socket.timeout):
                     check_body_deadline()
                     raise WorkbenchError('timeout',504,message='下载响应体超过空闲时限未收到数据。',retryable=True) from None
                 received_at=check_body_deadline()
-                if cancelled():raise WorkbenchError('cancelled',409)
+                check_cancelled()
                 if not block:break
                 last_body_progress=received_at
                 if expected_size and sink.size+len(block)>expected_size:raise WorkbenchError('version_content_changed',409)
                 sink.write(block)
                 if progress:progress(sink.size)
+        # The loop throttles potentially database-backed cancellation checks.
+        # Never carry that cached decision across the completion boundary.
+        if cancelled():raise WorkbenchError('cancelled',409)
         if declared is not None and sink.size!=declared:
             raise WorkbenchError('version_content_changed',409,retryable=sink.size<declared)
         if expected_size and sink.size!=expected_size:
