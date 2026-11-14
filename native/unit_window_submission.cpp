@@ -72,7 +72,8 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
     std::size_t visited=0;
     for(const auto& thread:store.function_threads()) {
         const auto* owner=store.process_id(thread.first);const auto* name=store.thread_name(thread.first);
-        if(owner&&name&&std::regex_search(*name,render_name))data->render_threads[*owner].insert(thread.first);
+        const bool is_render_thread=name&&std::regex_search(*name,render_name);
+        if(owner&&is_render_thread)data->render_threads[*owner].insert(thread.first);
         for(const auto& call:thread.second) {
             if((visited++&4095u)==0)check(control);
             if(!call.closed&&!call.asynchronous&&analysis::application_frame_identity(call.name)>=0)
@@ -82,7 +83,7 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
             const I main_id=analysis::application_frame_identity(call.name);
             if(main_id>=0)data->application_frames[thread.first].push_back({thread.first,pid,main_id,&call});
             if(std::regex_search(call.name,blocking))data->blocking_calls[thread.first].rows.push_back({thread.first,pid,-1,&call});
-            if(name&&std::regex_search(*name,render_name))data->render_threads[pid].insert(thread.first);
+            if(is_render_thread)data->render_threads[pid].insert(thread.first);
             const I id=identity(call.name);Event event{thread.first,pid,id,&call};
             if(id>=0){data->frames[{pid,id}].push_back(event);data->render_threads[pid].insert(thread.first);}
             else if(std::regex_search(call.name,swap)) {

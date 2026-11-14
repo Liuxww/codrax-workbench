@@ -68,11 +68,13 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
-                     minimum_slots=None,deferred_completion=False):
+                     minimum_slots=None,deferred_completion=False,ordered_followup=False):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
     Completion retains its own CPU allowance and a bounded residency window.
+    Ordered follow-up callers reserve execution room for an unready head even
+    when already-ready later units are allowed to compute first.
     """
     capacity = max(1, capacity)
     if max_job_slots is not None and (type(max_job_slots) is not int or max_job_slots<1):
@@ -103,8 +105,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         if not cleanup('release',lambda:release(result),job):stop_admission()
         if not cleanup('retire',lambda:retire(job),job):stop_admission()
         return cleanup_errors[first:]
-    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s',
-                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity)
+    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s ready_bypass=%s ordered_followup=%s',
+                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,ready_bypass,ordered_followup)
     if not parallel or (capacity == 1 and not deferred_completion):
         def serial():
             remaining=list(jobs)
@@ -190,27 +192,37 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         # unit: ordered tool admission can otherwise deadlock
                         # when all slots belong to later units waiting for it.
                         head_ready=ready(jobs[cursor])
-                        head_slots=(0 if head_ready or (not ordered and ready_bypass) else
+                        protect_head=not head_ready and (ordered or ordered_followup)
+                        head_slots=(0 if not protect_head else
                                     min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources']))))
                         room=capacity-reserved-head_slots
                         candidate=(next((index for index in range(cursor,len(jobs))
                                         if index not in submitted and ready(jobs[index])),None)
                                    if ready_bypass else cursor if head_ready else None)
-                        if candidate is None or room<1:
+                        if candidate is None:
                             record_wait('source_prefetch');break
+                        if room<1:
+                            record_wait('ordered_head' if protect_head else 'compute_slots');break
                         job=jobs[candidate]
+                        # A completed computation can still occupy its prepare
+                        # thread while waiting for ordered tools/callbacks.
+                        # Compute permits alone cannot protect the missing head.
+                        if protect_head and ordered_followup and len(active)>=capacity-1:
+                            record_wait('ordered_head');break
                         if completion_slots is not None and not deferred_completion:
                             room=min(room,capacity+job_limit-pending_slots-head_slots)
                             if room<1:
                                 record_wait('completion_backpressure');break
                         if room<minimums[id(job)]:
-                            record_wait('compute_slots');break
+                            record_wait('ordered_head' if protect_head else 'compute_slots');break
                         if not can_admit():
                             record_wait('memory_headroom');break
                         weight=resident_batch_bytes(job['batch']['sources'],byte_capacity)
                         if byte_capacity is not None:
-                            if resident_bytes+weight>byte_capacity:
-                                record_wait('resident_storage');break
+                            head_weight=(resident_batch_bytes(jobs[cursor]['batch']['sources'],byte_capacity)
+                                         if protect_head else 0)
+                            if resident_bytes+weight+head_weight>byte_capacity:
+                                record_wait('ordered_head' if protect_head else 'resident_storage');break
                         record_wait(None)
                         slots=min(room,limits[id(job)],max(1,len(job['batch']['sources'])))
                         lease={'held':slots}
@@ -246,13 +258,20 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 while True:
                     if admission_error is not None:raise admission_error
                     if cursor==len(jobs) and not pending:return
-                    if ordered:
+                    if not ordered:
+                        failed=failed or any(f.done() and (f.cancelled() or f.exception() is not None)
+                                             for _,f,_,_ in pending)
+                    if ordered_followup and failed:
+                        # An earlier successor can be waiting for a tool turn
+                        # owned by the failed/unsubmitted head. Surface a real
+                        # completed failure so the caller can abort and drain.
+                        selected=next((item for item in pending if item[1].done() and
+                                       (item[1].cancelled() or item[1].exception() is not None)),None)
+                    elif ordered:
                         selected=(pending[0] if pending and order[id(pending[0][0])]==expected else None)
                     else:
                         # Once a failure is visible, stop admission and drain
                         # predecessors in input order to retain error priority.
-                        failed=failed or any(f.done() and (f.cancelled() or f.exception() is not None)
-                                             for _,f,_,_ in pending)
                         selected=(pending[0] if failed and pending else
                                   next((item for item in pending if item[1].done()),None))
                     if selected is not None:break

@@ -23,6 +23,97 @@ using namespace perfsage;
 using namespace perfsage::unit;
 using I=std::int64_t;
 
+// Frozen pre-guard regexes exercise the production EvidencePacket path.
+#include <regex>
+#include <random>
+namespace {
+int original_network_kind(const std::string& name) {
+    // Order is the existing mechanism ABI, not a new list of root names.
+    static const std::array<std::pair<int,std::regex>,5> patterns{{
+        {1,std::regex(R"((?:^|[ :.#])(?:getaddrinfo|android_getaddrinfofornet|InetAddress[.#]getAllByName)(?:\b|[ (]))")},
+        {0,std::regex(R"((?:tcp_v[46]_connect|Socket[.#]connect)(?:\b|[ (]))")},
+        {4,std::regex(R"((?:SSL_connect|SSL_do_handshake|ConscryptEngine[.#]beginHandshake)(?:\b|[ (]))")},
+        {3,std::regex(R"((?:tcp_recvmsg|SocketInputStream[.#](?:read|socketRead0)|SSL_read)(?:\b|[ (]))")},
+        {2,std::regex(R"(HttpExec::(?:BuildRequestCallback|RequestCallback)(?:\b|[ (]))")}}};
+    for(const auto& pattern:patterns)if(std::regex_search(name,pattern.second))return pattern.first;return -1;
+}
+I original_supplementary_mask(const std::string& name) {
+    static const std::array<std::regex,13> patterns{{
+        std::regex(R"((?:sqlite3_step|SQLiteConnection[.#]execute(?:For\w+)?|RdbStore::(?:Query|ExecuteSql))\b)"),
+        std::regex(R"((?:SQLiteConnectionPool[.#]waitForConnection(?:Locked)?|sqlite3_blocking_step)\b)"),
+        std::regex(R"((?:^|[ :.#])(?:fsync|fdatasync|FileChannel[.#]force)\b)"),
+        std::regex(R"((?:SQLiteSession[.#]endTransaction|sqlite3BtreeCommitPhase(?:One|Two))\b)"),
+        std::regex(R"((?:JSON[.:#]+(?:parse|Parse)|cJSON_Parse(?:WithOpts)?|nlohmann::.*\bparse)\b)"),
+        std::regex(R"((?:JSON[.:#]+(?:stringify|Stringify)|cJSON_Print(?:Unformatted)?|ObjectOutputStream[.#]writeObject)\b)"),
+        std::regex(R"((?:zlib::(?:inflate|deflate)|Brotli(?:DecoderDecompress|EncoderCompress)|ZSTD_(?:decompress|compress)|LZ4_(?:decompress_safe|compress_default))\b)"),
+        std::regex(R"((?:EVP_(?:Encrypt|Decrypt)(?:Update|Final_ex)|AES_(?:encrypt|decrypt)|Cipher[.#]doFinal)\b)"),
+        std::regex(R"((?:std::(?:stable_sort|sort)|Arrays[.#]sort|Collections[.#]sort)\b)"),
+        std::regex(R"((?:art::gc::Heap::AllocObject\w*|ObjectFactory::New\w+)\b)"),
+        std::regex(R"((?:WaitForGcToComplete|WaitForGC|SuspendAll|StopTheWorld|SafepointSynchronize::begin)\b)"),
+        std::regex(R"((?:handle_mm_fault|do_swap_page|major_page_fault)\b)"),
+        std::regex(R"((?:try_to_free_pages|do_try_to_free_pages|direct[ _]reclaim)\b)")}};
+    I mask=0;for(std::size_t i=0;i<patterns.size();++i)if(std::regex_search(name,patterns[i]))mask|=I(1)<<i;return mask;
+}
+
+void test_mechanism_guards_preserve_evidence() {
+    // Exercise the real EvidencePacket path against frozen pre-guard regexes.
+    const std::vector<std::string> tokens={
+        "getaddrinfo","android_getaddrinfofornet","InetAddress.getAllByName","tcp_v4_connect",
+        "tcp_v6_connect","Socket#connect","SSL_connect","SSL_do_handshake",
+        "ConscryptEngine.beginHandshake","tcp_recvmsg","SocketInputStream.read",
+        "SocketInputStream#socketRead0","SSL_read","HttpExec::BuildRequestCallback","HttpExec::RequestCallback",
+        "sqlite3_step","SQLiteConnection.executeForLong","SQLiteConnection#execute","RdbStore::Query",
+        "RdbStore::ExecuteSql","SQLiteConnectionPool.waitForConnectionLocked","sqlite3_blocking_step",
+        "fsync","fdatasync","FileChannel.force","SQLiteSession.endTransaction",
+        "sqlite3BtreeCommitPhaseOne","sqlite3BtreeCommitPhaseTwo","JSON.parse","JSON::Parse",
+        "cJSON_ParseWithOpts","nlohmann::json parse","JSON#stringify","JSON.Stringify","cJSON_PrintUnformatted",
+        "ObjectOutputStream.writeObject","zlib::inflate","zlib::deflate","BrotliDecoderDecompress",
+        "BrotliEncoderCompress","ZSTD_decompress","ZSTD_compress","LZ4_decompress_safe","LZ4_compress_default",
+        "EVP_EncryptUpdate","EVP_DecryptFinal_ex","AES_encrypt","AES_decrypt","Cipher.doFinal",
+        "std::stable_sort","std::sort","Arrays.sort","Collections#sort","art::gc::Heap::AllocObjectFoo",
+        "ObjectFactory::NewArray","WaitForGcToComplete","WaitForGC","SuspendAll","StopTheWorld",
+        "SafepointSynchronize::begin","handle_mm_fault","do_swap_page","major_page_fault",
+        "try_to_free_pages","do_try_to_free_pages","direct reclaim","direct_reclaim",
+        "Work.function","H:ordinary","SSL_connect SSL_read getaddrinfo","sqlite3_step fsync JSON.parse"};
+    std::vector<std::string> names;
+    for(const auto& token:tokens)for(const auto& prefix:std::vector<std::string>{"","H:","x","foo#"})
+        for(const auto& suffix:std::vector<std::string>{"","(","x","_"," ",std::string("\0tail",5)})
+            names.push_back(prefix+token+suffix);
+    std::mt19937 random(6519);
+    for(int i=0;i<2000;++i) {
+        std::string name;
+        for(unsigned int j=0,n=random()%40;j<n;++j)name+=static_cast<char>(random()%256);
+        names.push_back(std::move(name));
+    }
+    facts::Store store;store.states[31]={{100,200,1,1,0,3}};
+    std::vector<I> calls,states;std::vector<std::pair<I,I>> expected_network,expected_supplementary;
+    for(std::size_t i=0;i<names.size();++i) {
+        store.functions[31].push_back(facts::Function{100,200,I(i+1),I(i+1),31,0,300,-1,names[i],{},false,true});
+        calls.insert(calls.end(),{100,200,0,1,0,I(i),I(i),1,1});
+        states.insert(states.end(),{0,100,0,0,0,0});
+        const auto kind=original_network_kind(names[i]);
+        const auto mask=original_supplementary_mask(names[i]);
+        if(kind>=0)expected_network.emplace_back(I(i),kind);
+        if(mask)expected_supplementary.emplace_back(I(i),mask);
+    }
+    analysis::EvidencePacket packet(store,31,100,200,calls,names,states,0,
+        std::vector<std::pair<I,I>>{{100,200}},true);
+    assert(packet.network_functions.size()==expected_network.size()*9);
+    assert(packet.supplementary_functions.size()==expected_supplementary.size()*6);
+    for(std::size_t i=0;i<expected_network.size();++i) {
+        assert(packet.network_source_calls[i]==expected_network[i].first);
+        assert(packet.network_functions[i*9]==expected_network[i].second);
+        assert(packet.network_markers[i]==names[std::size_t(expected_network[i].first)]);
+    }
+    for(std::size_t i=0;i<expected_supplementary.size();++i) {
+        assert(packet.supplementary_source_calls[i]==expected_supplementary[i].first);
+        assert(packet.supplementary_functions[i*6+3]==expected_supplementary[i].second);
+        assert(packet.supplementary_markers[i]==names[std::size_t(expected_supplementary[i].first)]);
+    }
+    std::cout<<"mechanism guard evidence oracle passed names="<<names.size()<<"\n";
+}
+}
+
 
 namespace {
 void test_runnable_origins_and_same_cpu_witnesses() {
@@ -223,6 +314,7 @@ void result_transport_codec_cases() {
 }
 
 int main() {
+    test_mechanism_guards_preserve_evidence();
     test_runnable_origins_and_same_cpu_witnesses();
     test_complete_drawing_directory_is_independent_of_preview_cap();
     result_transport_codec_cases();

@@ -371,9 +371,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
-            # Ordered tool/callback waits retain large outcomes. Do not let
-            # later waiters consume memory needed to admit their predecessor.
-            ready_bypass=tools is None and on_unit is None and on_checkpoint is None,
+            # Computing ready successors does not reorder tool budget grants.
+            # Reserve the missing head's permits, prepare thread and raw bytes.
+            ready_bypass=parallel and workers>1,
+            ordered_followup=tools is not None or on_unit is not None or on_checkpoint is not None,
             ready=sources_ready,retire=retire_sources,ordered=False))
         completed_references={};completed_metrics={}
         try:

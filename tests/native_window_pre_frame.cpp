@@ -48,6 +48,20 @@ int main() {
     WindowSubmissionIndex reused(store,control);scope=reused.pre_frame_scope(frame,control);
     assert(scope.at("reason").text()=="previous_frame_process_mismatch");
     assert(scope.at("accounted_duration_ns").integer()==5000000);
+    // Thread owner and individual function pid need not be identical. Name
+    // classification reuse must keep both existing process associations.
+    facts::Store render_store;
+    render_store.names[20]="RenderThread";render_store.processes[20]=100;
+    auto render_call=call(100000000,110000000,"ordinary");
+    render_call.tid=20;render_call.pid=200;
+    render_store.functions[20]={render_call};
+    WindowSubmissionIndex render_index(render_store,control);
+    for(const I pid:{100,200}) {
+        frame["process_id"]=pid;
+        const auto projected=render_index.project(Array{frame},100000000,155000000,control);
+        const auto& ids=projected.at("renderthread_submission").at("thread_ids").items();
+        assert(ids.size()==1&&ids[0].integer()==20);
+    }
     cancelled=1;bool rejected=false;
     try {blocked.pre_frame_scope(frame,control);}catch(const std::runtime_error&){rejected=true;}
     assert(rejected);std::cout<<"unified frame work, partial boundary, idle, blocking and cancellation passed\n";

@@ -29,6 +29,8 @@ def test_non_stack_guard_preserves_original_regex(tmp_path):
         assert measurement['checked']>100000
         assert measurement['original_ms']>0 and measurement['guarded_ms']>0
         (tmp_path/'measurement.json').write_text(json.dumps(measurement,indent=2),encoding='utf8')
+        subprocess.run([str(executable),'--custom-locale'],env=environment,
+                       capture_output=True,text=True,timeout=30,check=True)
         builder.validate()
     finally:
         builder.close()
