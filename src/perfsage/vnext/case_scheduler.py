@@ -69,7 +69,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
                      minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
-                     input_prepare=None,input_workers=8):
+                     input_prepare=None,input_workers=8,completion_slot_limit=8):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -89,6 +89,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         raise ValueError('max_job_slots must be a positive integer')
     if completion_slots is not None and (type(completion_slots) is not int or completion_slots<1):
         raise ValueError('completion_slots must be a positive integer')
+    if type(completion_slot_limit) is not int or not 1<=completion_slot_limit<=8:
+        raise ValueError('completion_slot_limit must be an integer in 1..8')
     job_limit=capacity if max_job_slots is None else min(capacity,max_job_slots)
     if slot_limit is not None and not callable(slot_limit):
         raise ValueError('slot_limit must be callable')
@@ -310,7 +312,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 lease['held']-=returned;reserved-=returned
                                 guard.notify_all()
                         @contextmanager
-                        def completion_compute(lease=lease,maximum=slots):
+                        def completion_compute(lease=lease,maximum=min(slots,completion_slot_limit)):
                             nonlocal reserved,waiting_completions,peak_slots
                             granted=0;waiting=True
                             with guard:

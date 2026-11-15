@@ -54,6 +54,9 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
                   parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None):
     from .case_scheduler import prepared_batches
+    completion_limit=config.get('completed_frame_workers',8)
+    if type(completion_limit) is not int or not 2<=completion_limit<=8:
+        raise ValueError('completed_frame_workers must be an integer in 2..8')
     window=config.get('frame_fact_window_ms')
     for job in jobs:
         request=job['request']
@@ -207,7 +210,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if direct and isinstance(outcome,native_unit.NativeOwnedOutcome):
             from contextlib import nullcontext
             reacquire=getattr(complete_compute,'reacquire',None)
-            with reacquire() if reacquire is not None else nullcontext(completion_workers) as final_slots:
+            with reacquire() if reacquire is not None else nullcontext(min(completion_workers,completion_limit)) as final_slots:
                 with timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
                     outcome=outcome.finalize_frames(request['manifest'],stopped,
                         marker_learning=bool(request.get('frame_cards_only')),execution_slots=final_slots)
@@ -376,6 +379,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
+            completion_slot_limit=completion_limit,
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,

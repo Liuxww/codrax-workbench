@@ -9532,3 +9532,12 @@ source_prepare 的 unit_phase workers=0 表示未占 native 计算额度，不�
 `NativeOwnedOutcome.finalize_frames(..., execution_slots=1)` 将实际授予值交给原生
 `execution_control` 校验；旧调用默认单槽。原 C ABI、工具调用顺序与发布流程不变。
 取消/异常排空全部 future 后才能销毁输入；不自动发布部分结果。
+
+## 2026-11-15：补齐计算额度与原生预算事务
+
+`completed_frame_workers` 是 Python 原生任务编排的可选补齐额度上限，允许 2～8，
+默认仍为 8。`prepared_batches(..., completion_slot_limit=...)` 仅限制 compute 完成、
+工具调用结束后重新取得的额度；实际值不超过原 unit grant、8 和当前可用额度。
+单 worker／单 source 的实际额度仍可为 1，不将全局补齐策略统一改成 1。主计算、
+source_prepare 和下载并发不受该选项影响。取消检查继续在调度锁外，退出沿原 finally
+归还额度；无新增线程池、锁、落盘或原生 ABI。2／4 槽用于整批对照，默认不据小样本下调。

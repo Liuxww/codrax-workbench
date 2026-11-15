@@ -34,7 +34,8 @@ def test_completed_frames_reenter_shared_capacity_after_tool_wait():
     assert sorted(released)==list(range(8))
 
 
-def test_cancelled_completion_wait_drains_native_and_releases_sources():
+@pytest.mark.parametrize('completion_limit',[2,8])
+def test_cancelled_completion_wait_drains_native_and_releases_sources(completion_limit):
     waiting=Event();holder=Event();abort=Event();released=[];retired=[]
     def check():
         if abort.is_set():raise native_unit.NativeUnitCancelled('cancelled completion wait')
@@ -50,6 +51,7 @@ def test_cancelled_completion_wait_drains_native_and_releases_sources():
     with pytest.raises(native_unit.NativeUnitCancelled,match='completion wait'):
         with prepared_batches(jobs(2,4),4,work,released.append,check,
             max_job_slots=4,minimum_slots=lambda _:4,completion_slots=1,
+            completion_slot_limit=completion_limit,
             deferred_completion=True,ordered=False,retire=lambda job:retired.append(job['id'])) as results:
             list(results)
     assert sorted(retired)==[0,1]
@@ -74,13 +76,15 @@ def test_finalization_failure_returns_temporary_permits_and_drains():
     assert sorted(retired)==[0,1]
 
 
-def test_actual_owned_finalizer_receives_reacquired_source_slots(tmp_path,monkeypatch):
+@pytest.mark.parametrize('completion_limit,expected',[(None,6),(2,2),(4,4),(8,6)])
+def test_actual_owned_finalizer_receives_reacquired_source_slots(tmp_path,monkeypatch,completion_limit,expected):
     from contextlib import nullcontext
     from perfsage.vnext import native_execution as execution, native_tools
     from test_native_source_planning_parallel import planning_request
     request=planning_request(tmp_path/'inputs','frame_duration',count=6)
     request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
     config=request['manifest']['config']
+    if completion_limit is not None:config['completed_frame_workers']=completion_limit
     config['codrax']['enabled']=True
     class Tools:
         def __enter__(self):return self
@@ -98,5 +102,38 @@ def test_actual_owned_finalizer_receives_reacquired_source_slots(tmp_path,monkey
     run=tmp_path/'run';run.mkdir()
     refs=execution._execute_jobs(run,[dict(batch=dict(sources=request['manifest']['sources']),request=request)],
         config,8,nullcontext,lambda:False,resume=False)
-    assert calls==[6] and len(refs)==1
+    assert calls==[expected] and len(refs)==1
     assert not list(tmp_path.rglob('*.psfacts'))
+
+
+def test_completion_cap_shares_existing_capacity_without_holding_scheduler_lock():
+    from threading import Barrier
+    native_ready=Barrier(2,timeout=5);final_ready=Barrier(2,timeout=5)
+    lock=Lock();active=0;peak=0;grants=[];retired=[]
+    def work(job,slots,done):
+        nonlocal active,peak
+        assert slots==4
+        native_ready.wait();done()
+        with done.reacquire() as final_slots:
+            with lock:
+                grants.append(final_slots);active+=final_slots;peak=max(peak,active)
+            try:final_ready.wait()
+            finally:
+                with lock:active-=final_slots
+        return job['id']
+    with prepared_batches(jobs(2,4),8,work,lambda _:None,lambda:None,
+            max_job_slots=4,minimum_slots=lambda _:4,completion_slots=1,
+            completion_slot_limit=2,deferred_completion=True,ordered=False,
+            retire=lambda job:retired.append(job['id'])) as rows:
+        assert sorted(value for _,value in rows)==[0,1]
+    assert grants==[2,2] and peak==4 and active==0 and sorted(retired)==[0,1]
+
+
+@pytest.mark.parametrize('limit',[None,0,1,9,True,'2'])
+def test_invalid_completion_config_fails_before_preparing_sources(tmp_path,limit):
+    from contextlib import nullcontext
+    from perfsage.vnext.native_execution import _execute_jobs
+    with pytest.raises(ValueError,match='completed_frame_workers'):
+        _execute_jobs(tmp_path,[],dict(completed_frame_workers=limit),8,
+                      nullcontext,lambda:False,resume=False)
+    assert not list(tmp_path.iterdir())

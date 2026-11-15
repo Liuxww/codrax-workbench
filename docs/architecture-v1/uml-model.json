@@ -161,6 +161,7 @@
       "implementation": "runtime.temporal_workflow.CodraxAnalysisWorkflow: actual SDK/RPC verified; native child separately verified; console composition pending",
       "members": [
         "run(task, manifest): ResultSetRef",
+        "completed-frame reacquisition: optional completed_frame_workers=2..8, default 8; prepared_batches completion_slot_limit bounds only reacquired compute, within original grant; no new pool/lock/IO; source order and finalization evidence unchanged",
         "on_cancel(reason): void",
         "resume(checkpoint): void",
         "freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef",
