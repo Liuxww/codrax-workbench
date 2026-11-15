@@ -1191,8 +1191,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         enter("complete_frame_results");
         analysis["frame_results_reused"]=investigation.diagnostics.at("completed_frames_reused");
         Value result=Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
-            {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")},
-            {"analysis",std::move(analysis)}};
+            {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")}};
+        // initializer_list elements are const: putting analysis in that list
+        // deep-copies it even when its temporary pair was constructed by move.
+        result["analysis"]=std::move(analysis);
         result=finalize_owned_frames(std::move(result),manifest,control,true);
         memory.mark("frame_results_finalized");return result;
     }
