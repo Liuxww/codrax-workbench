@@ -74,7 +74,10 @@ def test_selected_long_frame_does_not_publish_short_predecessor_conclusions(tmp_
     assert [frame['frame_identity'] for frame in decision['candidate_frames']] == [1, 2, 3, 4]
     assert decision['representative']['frame_identity'] == 4
     main = [detail for detail in window['details'] if detail['thread_id'] == 100]
-    assert [(detail['start_ns'], detail['end_ns']) for detail in main] == [(1060000000, 1120000000)]
+    # The existing pre-frame admission includes the observed 2 ms Running
+    # before this already-long frame. It must still exclude prior short work.
+    assert decision['pre_frame_scope']['pre_frame_included_ns'] == 2_000_000
+    assert [(detail['start_ns'], detail['end_ns']) for detail in main] == [(1045000000, 1120000000)]
     assert main[0]['primary_conclusion']['status'] == 'supported'
     assert window['conclusion'] not in SHORT_TITLES
     payload = _payload(analysis, manifest, monkeypatch)
@@ -83,7 +86,12 @@ def test_selected_long_frame_does_not_publish_short_predecessor_conclusions(tmp_
     assert all(cause.get('root_cause') not in SHORT_TITLES for cause in target['analysis_results'])
     assert not any('KnownShortWork' in cause.get('root_cause', '') for cause in target['analysis_results'])
     assert any('KnownLongWork' in cause.get('root_cause', '') for cause in target['analysis_results'])
-    assert all(case['title'] not in SHORT_TITLES for case in payload['root_cause_evidence']['cases'])
+    # Current reports publish the saved causes on each frame card, rather
+    # than recreating the removed whole-report root-cause evidence pool.
+    assert 'root_cause_evidence' not in payload
+    assert all(cause.get('root_cause') not in SHORT_TITLES
+               for item in payload['frame']['items']
+               for cause in item['target']['analysis_results'])
 
 
 def test_same_trace_short_and_long_window_rows_remain_independent(tmp_path, monkeypatch):

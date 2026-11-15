@@ -8,6 +8,7 @@ from perfsage.vnext.native_execution import _request
 from perfsage.vnext.application_checks import application_checks
 from test_native_parallel_1_sources_scopes import _source,_config,STARTUP_TRACE
 from test_native_fence_application_load import trace,window_trace
+from test_native_result_stream import without_probe_timings
 
 
 def execute(tmp_path,path,app=None,kind='trace',rows=(),configuration=None):
@@ -111,7 +112,7 @@ def test_missing_requested_startup_preserves_other_app_startup_result(tmp_path):
     before=execute(tmp_path,path,kind='startup')
     after=execute(tmp_path,path,'com.missing.app','startup')
     assert check(after)['selection']=='default_analysis'
-    assert after['startup_calculations']==before['startup_calculations']
+    assert without_probe_timings(after['startup_calculations'])==without_probe_timings(before['startup_calculations'])
 
 
 def test_app_in_trace_without_startup_is_explicitly_recorded(tmp_path):
@@ -161,7 +162,7 @@ def test_fence_window_without_requested_frames_restores_default_analysis(tmp_pat
     decision=result['window_calculations'][0]['frame_decision']
     assert decision==before['window_calculations'][0]['frame_decision']
     assert {r['thread_id'] for r in decision['candidate_frames']}=={2000}
-    assert result['findings']==before['findings']
+    assert without_probe_timings(result['findings'])==without_probe_timings(before['findings'])
     assert check(result)['selection']=='default_analysis'
     assert check(result)['status']=='no_application_frame_in_window'
 
@@ -174,8 +175,8 @@ def test_fence_window_missing_application_restores_default_analysis(tmp_path,lab
     after=execute(tmp_path,path,'com.missing.app','fence-gap',rows)
     assert before['findings']
     assert before['window_calculations'][0]['frame_decision']['candidate_frames']
-    assert after['window_calculations']==before['window_calculations']
-    assert after['findings']==before['findings']
+    assert without_probe_timings(after['window_calculations'])==without_probe_timings(before['window_calculations'])
+    assert without_probe_timings(after['findings'])==without_probe_timings(before['findings'])
     assert check(after)['status']=='application_not_observed'
     assert check(after)['selection']=='default_analysis'
 

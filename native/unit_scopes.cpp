@@ -215,6 +215,18 @@ I jank_severity_ns(I,double);
 // Fence application inference is Trace-owned, rather than a side effect of
 // whichever callback happens to be nearest the observation window.
 bool requested_application_thread(const Store&,I,const std::string&);
+bool fence_application_thread(const Store& store,I tid,bool harmony,const std::string& requested={}) {
+    const auto* pid=store.process_id(tid);
+    const auto* name=store.thread_name(tid);
+    if(pid&&*pid>0&&*pid!=tid)return false;
+    if(name&&system_application_name(*name))return false;
+    // A recorded main thread can have a package comm truncated to 15 bytes,
+    // including a suffix without dots. Its observed frame must not appear
+    // only when the caller supplies a matching application preference.
+    const bool truncated_main=pid&&*pid==tid&&name&&name->size()==15;
+    return harmony||app_thread(store,tid)||truncated_main||
+        (!requested.empty()&&requested_application_thread(store,tid,requested));
+}
 Value fence_application_selection(const Store& store,const std::vector<FrameRef>& frames,
     const std::string& platform,const perfsage::unit::ControlView& control,const std::string& requested={}) {
     std::set<I> tids,observed;
@@ -228,14 +240,7 @@ Value fence_application_selection(const Store& store,const std::vector<FrameRef>
            (!requested.empty()&&requested_application_thread(store,thread.first,requested))))observed.insert(thread.first);
     }
     for(const auto tid:observed) {
-        const auto* pid=store.process_id(tid);
-        const auto* name=store.thread_name(tid);
-        std::string normalized=name?*name:std::string();
-        std::transform(normalized.begin(),normalized.end(),normalized.begin(),
-            [](unsigned char c){return char(std::tolower(c));});
-        if(system_application_name(normalized)||
-           (!harmony&&!app_thread(store,tid)&&(requested.empty()||!requested_application_thread(store,tid,requested)))||
-           (pid&&*pid>0&&*pid!=tid))continue;
+        if(!fence_application_thread(store,tid,harmony,requested))continue;
         tids.insert(tid);
     }
     std::vector<std::pair<I,I>> ranked;
@@ -331,7 +336,9 @@ bool startup_binder_worker(const std::string&);
 Value window_application_selection(const Store& store,const std::vector<const FrameRef*>& frames,
     I start,I end,FenceWindowIndex& index,const perfsage::unit::ControlView& control) {
     std::map<I,std::vector<const FrameRef*>> grouped;
-    for(const auto* frame:frames)grouped[frame->tid].push_back(frame);
+    for(const auto* frame:frames)
+        if(fence_application_thread(store,frame->tid,frame->platform=="harmony"))
+            grouped[frame->tid].push_back(frame);
     const auto count=grouped.size();
     static const std::regex system(R"(^(?:android\.anim|system_server|surfaceflinger|render_service|rsmainthread|sceneboard|.*launcher.*)$)",std::regex::icase);
     if(count>=2)for(auto it=grouped.begin();it!=grouped.end();) {
@@ -600,7 +607,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
     const Value& detection,FrameScanStats& timing,
     const perfsage::unit::ControlView& control,
-    const std::string& requested={},Value* completeness=nullptr) {
+    const std::string& requested={},Value* completeness=nullptr,bool fence=false) {
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
     static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
@@ -679,7 +686,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::uint64_t visited=0;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);
-        const bool aosp_candidate=app_thread(store,thread.first)||(!requested.empty()&&pid&&*pid==thread.first&&
+        const bool aosp_candidate=app_thread(store,thread.first)||(fence&&fence_application_thread(store,thread.first,false))||(!requested.empty()&&pid&&*pid==thread.first&&
             requested_application_thread(store,thread.first,requested));
         const auto* thread_name=store.thread_name(thread.first);
         const std::string app=thread_name?*thread_name:std::string();
@@ -4905,7 +4912,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             auto worker_control=control;worker_control.execution_progress=nullptr;
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
                 result.applications,result.rows,result.windows,jank,result.stats,worker_control,
-                text(range_policy.at("application_name")),&result.completeness);
+                text(range_policy.at("application_name")),&result.completeness,
+                text(range_input.at("kind"))=="fence-gap"||text(range_input.at("kind"))=="fence-window");
             result.completeness["scan_complete"]=true;
         }
         return result;

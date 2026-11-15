@@ -27,7 +27,10 @@ int main() {
     gap_store.states[10][0].end=120000000;
     WindowSubmissionIndex gap_index(gap_store,control);
     const auto gap_scope=gap_index.pre_frame_scope(frame,control);
-    assert(std::get<bool>(gap_scope.at("complete").data));
+    assert(!std::get<bool>(gap_scope.at("complete").data));
+    assert(gap_scope.at("status").text()=="incomplete");
+    assert(gap_scope.at("coverage_gaps").items().size()==1);
+    assert(gap_scope.at("coverage_gaps").items()[0].text()=="scheduler_coverage_incomplete");
     assert(gap_scope.at("unknown_ns").integer()==10000000);
     assert(gap_scope.at("accounted_duration_ns").integer()==25000000);
     store.functions[10].erase(store.functions[10].begin());

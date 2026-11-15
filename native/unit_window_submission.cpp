@@ -288,6 +288,10 @@ Value WindowSubmissionIndex::pre_frame_scope(const Value& frame,const ControlVie
         cursor=right;
     }
     if(cursor<a){unknown+=a-cursor;first_unknown=std::min(first_unknown,cursor);}
+    if(unknown>0) {
+        if(complete)reason="scheduler_coverage_incomplete";
+        complete=false;gaps.emplace_back("scheduler_coverage_incomplete");
+    }
     // Query the real incomplete frame context together with its known work.
     // Unknown time never contributes to accounted_duration_ns or admission.
     if(!previous.null()&&active+blocking_ns>0)first_work=std::min(first_work,first_unknown);
