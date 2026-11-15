@@ -9541,3 +9541,10 @@ source_prepare 的 unit_phase workers=0 表示未占 native 计算额度，不�
 单 worker／单 source 的实际额度仍可为 1，不将全局补齐策略统一改成 1。主计算、
 source_prepare 和下载并发不受该选项影响。取消检查继续在调度锁外，退出沿原 finally
 归还额度；无新增线程池、锁、落盘或原生 ABI。2／4 槽用于整批对照，默认不据小样本下调。
+
+direct 完成路径通过移动 assignment 交接 analysis，避免 initializer_list 的 const 元素
+复制整份结果。native continuation 只暂存当前 query 的预算分支：查询、取消、异常及
+回执构造期间不修改原账本；成功后只以 map 插入或 noexcept Value 移动提交一次。
+其他 source、query、grant 及未知字段完整保留，缓存重放不创建额度。回执字段、规范
+JSON、SHA256、token、指纹、预算准入与证据检查完全沿用原规则；内部 Value 移动减少
+中间复制，不删除持久化字段或改变缓存协议版本。

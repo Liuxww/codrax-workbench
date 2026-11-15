@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <type_traits>
 
 namespace perfsage::unit {
 namespace {
@@ -40,6 +41,40 @@ O& require_object(V& value,const char* label) {
     auto* fields=std::get_if<O>(&value.data);
     if(!fields)throw std::invalid_argument(std::string(label)+" must be an object");
     return *fields;
+}
+const O* read_object(const V& value,const char* label) {
+    if(value.null())return nullptr;
+    const auto* fields=object(value);
+    if(!fields)throw std::invalid_argument(std::string(label)+" must be an object");
+    return fields;
+}
+
+// Stage only the selected query. Build any missing parent objects detached,
+// then attach once; allocation failure/cancellation cannot partly edit the
+// caller's ledger. Existing unrelated sources, grants and fields stay owned.
+void commit_query(V& state,const std::string& key,V row) {
+    static_assert(std::is_nothrow_move_assignable<V>::value,"query commit must not throw on replacement");
+    const auto nested=[](const std::string& name,V value) {
+        O fields;fields.emplace(name,std::move(value));return V(std::move(fields));
+    };
+    const auto attach=[](O& fields,const std::string& name,V value) {
+        const auto found=fields.find(name);
+        if(found==fields.end())fields.emplace(name,std::move(value));
+        else found->second=std::move(value);
+    };
+    if(auto* root=std::get_if<O>(&state.data)) {
+        const auto ledger=root->find("native_dependency_continuation");
+        if(ledger!=root->end()&&!ledger->second.null()) {
+            auto& fields=std::get<O>(ledger->second.data);
+            const auto queries=fields.find("queries");
+            if(queries!=fields.end()&&!queries->second.null()) {
+                attach(std::get<O>(queries->second.data),key,std::move(row));return;
+            }
+            attach(fields,"queries",nested(key,std::move(row)));return;
+        }
+        attach(*root,"native_dependency_continuation",nested("queries",nested(key,std::move(row))));return;
+    }
+    state=nested("native_dependency_continuation",nested("queries",nested(key,std::move(row))));
 }
 std::string short_hash(const std::string& value) {
     std::uint64_t hash=14695981039346656037ULL;
@@ -214,10 +249,11 @@ std::string analysis_fingerprint(const V& identity,const V& unit_identity,
 std::string receipt_fingerprint(const V& identity,const std::string& query_json,
         const std::string& analysis_hash,I generation,const V& graphs,const V& completed,const V& gaps,
         const V& effective_budget,const V& visited,const V& frontier) {
-    const V signature=O{{"identity",identity},{"query_json",query_json},
-        {"analysis_fingerprint",analysis_hash},{"generation",generation},
-        {"wait_graphs",graphs},{"completed",completed},{"quality_gaps",gaps},
-        {"effective_budget",effective_budget},{"visited",visited},{"frontier",frontier}};
+    V signature=V::object();
+    signature["identity"]=identity;signature["query_json"]=query_json;
+    signature["analysis_fingerprint"]=analysis_hash;signature["generation"]=generation;
+    signature["wait_graphs"]=graphs;signature["completed"]=completed;signature["quality_gaps"]=gaps;
+    signature["effective_budget"]=effective_budget;signature["visited"]=visited;signature["frontier"]=frontier;
     return short_hash(signature.json());
 }
 
@@ -232,21 +268,24 @@ Value make_receipt(const V& identity,const std::string& query_json,const std::st
     const char* status=result.status==analysis::DependencyStatus::ready?"ready":
         result.status==analysis::DependencyStatus::cancelled?"cancelled":"unresolved";
     auto completed=serialize_result(result);
-    const V effective_budget=O{{"max_dependency_nodes",effective_limit},
+    V effective_budget=O{{"max_dependency_nodes",effective_limit},
         {"remaining_dependency_nodes",result.remaining_nodes},
         {"investigated_dependency_nodes",result.investigated_nodes},
         {"graph_node_allowance",graph_allowance}};
+    V saved_gaps(std::move(gaps));
     const auto integrity=receipt_fingerprint(identity,query_json,analysis_hash,generation,
-        graphs,completed,V(gaps),effective_budget,visited,frontier);
+        graphs,completed,saved_gaps,effective_budget,visited,frontier);
     const V token=resumable?V("native-dependency/1/"+integrity):V();
-    return O{{"schema","native-dependency-continuation/1"},{"query_identity",identity},
-        {"query_fingerprint",short_hash(query_json)},{"generation",generation},
-        {"analysis_fingerprint",analysis_hash},{"receipt_fingerprint",integrity},
-        {"effective_budget",effective_budget},
-        {"wait_graphs",graphs},{"visited",visited},{"frontier",frontier},
-        {"completed",std::move(completed)},{"quality_gaps",std::move(gaps)},
-        {"status",status},{"continuation_token",token},
-        {"eligible_observation_ids",resumable?A{get(identity,"observation_id")}:A{}}};
+    V receipt=V::object();receipt["schema"]="native-dependency-continuation/1";
+    receipt["query_identity"]=identity;receipt["query_fingerprint"]=short_hash(query_json);
+    receipt["generation"]=generation;receipt["analysis_fingerprint"]=analysis_hash;
+    receipt["receipt_fingerprint"]=integrity;receipt["effective_budget"]=std::move(effective_budget);
+    receipt["wait_graphs"]=std::move(state["graph_states"]);
+    receipt["visited"]=std::move(state["visited"]);receipt["frontier"]=std::move(state["frontier"]);
+    receipt["completed"]=std::move(completed);receipt["quality_gaps"]=std::move(saved_gaps);
+    receipt["status"]=status;receipt["continuation_token"]=token;
+    receipt["eligible_observation_ids"]=resumable?A{get(identity,"observation_id")}:A{};
+    return receipt;
 }
 
 analysis::DependencyResult cached_result(const V& receipt) {
@@ -336,13 +375,12 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
     if(effective_limit<0||effective_limit>kMaximumBudget||replay_allowance<0||replay_allowance>kMaximumBudget)
         throw std::invalid_argument("effective dependency budget is outside the supported range");
 
-    V next_budget_state=budget_state;
-    V& state_root=next_budget_state;
-    auto& root_fields=require_object(state_root,"budget state");
-    auto state_entry=root_fields.find("native_dependency_continuation");
-    if(state_entry==root_fields.end())state_entry=root_fields.emplace("native_dependency_continuation",V::object()).first;
-    auto& ledger=require_object(state_entry->second,"native dependency continuation ledger");
-    auto& queries=require_object(ledger["queries"],"native dependency query ledger");
+    (void)read_object(budget_state,"budget state");
+    const auto& ledger=get(budget_state,"native_dependency_continuation");
+    (void)read_object(ledger,"native dependency continuation ledger");
+    const auto* saved_queries=read_object(get(ledger,"queries"),"native dependency query ledger");
+    const O empty_queries;
+    const auto& queries=saved_queries?*saved_queries:empty_queries;
     auto query_entry=queries.find(query_key);
     if(query_entry!=queries.end()&&text(get(query_entry->second,"query_json"))!=query_json)
         throw std::invalid_argument("dependency query fingerprint collision");
@@ -431,21 +469,21 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
     const I receipt_generation=has_request?generation:1;
     auto receipt=make_receipt(query_identity,query_json,analysis_hash,receipt_generation,effective_limit,
         has_request?additional_nodes:budget.graph_nodes,result);
-    if(query_entry==queries.end())query_entry=queries.emplace(query_key,V::object()).first;
-    auto& query_row=require_object(query_entry->second,"native dependency query receipt");
+    V staged_query=query_entry==queries.end()?V::object():query_entry->second;
+    auto& query_row=require_object(staged_query,"native dependency query receipt");
     query_row["query_json"]=query_json;query_row["query_identity"]=query_identity;
     query_row["analysis_fingerprint"]=analysis_hash;
     if(has_request) {
         auto& grants=require_object(query_row["grants"],"native dependency grant ledger");
-        auto& grant=grants[grant_key];grant=O{{"request_signature",request_signature},
-            {"generation",generation},{"additional_nodes",additional_nodes},
-            {"effective_limit",effective_limit},{"outcome",serialize_result(result)},
-            {"continuation",receipt}};
+        V grant=V::object();grant["request_signature"]=request_signature;
+        grant["generation"]=generation;grant["additional_nodes"]=additional_nodes;
+        grant["effective_limit"]=effective_limit;grant["outcome"]=serialize_result(result);
+        grant["continuation"]=receipt;grants[grant_key]=std::move(grant);
     } else {
         query_row["initial_outcome"]=serialize_result(result);
         query_row["initial_continuation"]=receipt;
     }
-    budget_state=std::move(next_budget_state);
+    commit_query(budget_state,query_key,std::move(staged_query));
     return {std::move(result),std::move(receipt)};
 }
 }

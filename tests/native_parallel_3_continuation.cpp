@@ -234,6 +234,38 @@ void test_no_frontier_cannot_be_granted_again() {
     } catch(const std::invalid_argument&) {rejected=true;}
     assert(rejected);
 }
+
+void test_query_transaction_preserves_foreign_state_and_rolls_back_failure() {
+    auto store=chain_store();perfsage::analysis::DependencySource source(store);
+    Value::Array payload;for(int i=0;i<1000;++i)payload.emplace_back(std::string(128,'x'));
+    const Value foreign=Value::Object{{"saved_facts",std::move(payload)},{"grant",17}};
+    Value state=Value::Object{{"foreign_budget",foreign},{"native_dependency_continuation",Value::Object{
+        {"owner","source-owned"},{"queries",Value::Object{{"foreign-query",foreign}}}}}};
+    const auto foreign_json=foreign.json();
+    (void)call(source,make_request(),make_budget(32),identity(),execution(),state);
+    assert(state.at("foreign_budget").json()==foreign_json);
+    assert(state.at("native_dependency_continuation").at("owner").text()=="source-owned");
+    assert(state.at("native_dependency_continuation").at("queries").at("foreign-query").json()==foreign_json);
+    const auto committed=state.json();
+    (void)call(source,make_request(),make_budget(32),identity(),execution(),state);
+    assert(state.json()==committed); // A cached replay must not create a grant.
+    auto root=prepare_frame({{0,0,100,0,0}},10);
+    root.project=[](const DependencyNodeFacts&,const PerfsageFrameOutput&)->Value {throw std::bad_alloc();};
+    bool rejected=false;
+    try {
+        auto builder=[](const DependencyNodeFacts& facts){
+            return prepare_frame(facts.frame_states_ns,facts.thread_id,facts.start_ns,facts.end_ns);
+        };
+        (void)execute_dependency_investigation(source,make_request(),make_budget(32),std::move(root),builder,
+            identity("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","new-query"),execution(),state);
+    } catch(const std::bad_alloc&) {rejected=true;}
+    assert(rejected&&state.json()==committed);
+    for(auto initial:{Value(),Value(Value::Object{{"native_dependency_continuation",Value()}}),
+            Value(Value::Object{{"native_dependency_continuation",Value::Object{{"queries",Value()}}}})}) {
+        (void)call(source,make_request(),make_budget(32),identity(),execution(),initial);
+        assert(std::get<Value::Object>(initial.at("native_dependency_continuation").at("queries").data).size()==1);
+    }
+}
 }
 
 int main() {
@@ -244,6 +276,7 @@ int main() {
         test_changed_snapshot_and_non_exact_lifecycle_scopes_are_rejected();
         test_same_tid_disjoint_lifetimes_are_persisted_as_exact_graphs();
         test_no_frontier_cannot_be_granted_again();
+        test_query_transaction_preserves_foreign_state_and_rolls_back_failure();
         std::puts("native parallel task 3 continuation tests passed");
     } catch(const std::exception& error) {
         std::fprintf(stderr,"exception: %s\n",error.what());return 2;
