@@ -102,6 +102,11 @@ def _project_saved_lock_aliases(existing,finding):
         group=row.get('lock_group')
         return (tuple(group),row.get('thread_id')) if group else None
     target_keys={key(causes[index]) for row in decisions.values() for index in row['target_indices']}
+    from ..analysis.results import _display_hypothesis
+    primary=_display_hypothesis(finding)
+    if not primary.get('id'):
+        primary=finding.get('primary_conclusion') or {}
+    primary_id=primary.get('id') if primary.get('status')=='supported' else None
     output=[];emitted={}
     for row in existing:
         identity=row.get('native_decision_id') or (row.get('state_hypothesis') or {}).get('id')
@@ -112,6 +117,19 @@ def _project_saved_lock_aliases(existing,finding):
                 if group in emitted:continue
                 emitted[group]=len(output)
             output.append(dict(row))
+            continue
+        if not output and primary_id and identity==primary_id:
+            # The native alias plan proves shared wait evidence, not a new
+            # primary decision. Keep its title, identity and measurements;
+            # retain specific lock evidence without counting it a second time.
+            aliases=list(row.get('lock_wait_aliases') or [])
+            if decision not in aliases:aliases.append(decision)
+            details=list(row.get('merged_explanations') or [])
+            for index in decision['target_indices']:
+                saved=causes[index];emitted[key(saved)]=len(output)
+                detail=dict(saved,root_cause=_title(saved))
+                if detail not in details:details.append(detail)
+            output.append(dict(row,lock_wait_aliases=aliases,merged_explanations=details))
             continue
         for index in decision['target_indices']:
             saved=causes[index];group=key(saved)

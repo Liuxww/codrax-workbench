@@ -115,8 +115,15 @@ def test_native_group_impact_and_owner_activity(tmp_path, format, window, mode):
     a=locks['art_runtime_lock','A lock'];b=locks['art_runtime_lock','B lock']
     page=next(f['frame_card'] for f in prepare(result,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==42)
     public=page['target']['analysis_results']
-    assert not any(c.get('root_cause_id')=='lock_contention' for c in public)
-    assert {tuple(c['lock_group']) for c in public if c.get('lock_group')}=={('art_runtime_lock','A lock'),('art_runtime_lock','B lock')}
+    from perfsage.analysis.results import _display_hypothesis, _hypothesis_title
+    primary=_display_hypothesis(finding)
+    assert public[0]['root_cause']==_hypothesis_title(primary)
+    assert public[0]['root_cause_id']==primary['mechanism']
+    # Aliases explain the original first cause; they must not replace it or
+    # lose the distinct native lock groups and their owner evidence.
+    public_evidence=[detail for cause in public
+                     for detail in [cause]+cause.get('merged_explanations',[])]
+    assert {tuple(c['lock_group']) for c in public_evidence if c.get('lock_group')}=={('art_runtime_lock','A lock'),('art_runtime_lock','B lock')}
     assert a['impact_duration_ns']==(58_000_000 if mode=='repeated_late' else 48_000_000 if mode=='repeated' else 40_000_000)
     assert b['impact_duration_ns']==20_000_000
     assert a['impact_duration_ms']==a['impact_duration_ns']/1e6
@@ -140,11 +147,11 @@ def test_native_group_impact_and_owner_activity(tmp_path, format, window, mode):
             assert not any(c.get('root_cause_id')=='lock_worker_running' and c.get('thread_id')==200
                            for c in finding['native_frame_explanations'])
     page=next(f for f in prepare(result,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==42)
-    assert any(c.get('lock_owners') for c in page['frame_card']['target']['analysis_results'])
+    assert any(c.get('lock_owners') for c in public_evidence)
     chart=page['frame_card']['trace_evidence']['target']
     calls={(t['thread_id'],str(e['id']).rsplit(':',1)[-1])
            for t in chart['tracks'] if t['kind']=='slice' for e in t['events']}
-    for cause in public:
+    for cause in public_evidence:
         for marker in cause.get('trace_markers') or []:
             ref=marker.get('source_function_ref') or {}
             if ref.get('schema')=='native-work-function-ref/1':
