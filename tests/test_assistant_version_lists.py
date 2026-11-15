@@ -63,12 +63,14 @@ def test_actual_http_plan_keeps_all_four_and_has_no_side_effects(service):
         assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==0
 
 
-def test_two_side_datasets_preserve_every_version_page_and_queue_one_job(tmp_path,internal_tool):
+@pytest.mark.parametrize('has_execution_path',[False,True])
+def test_two_side_datasets_preserve_every_version_page_and_queue_one_job(tmp_path,internal_tool,has_execution_path):
     import json
     from test_workbench_version_flow import service as version_service,group,run_prepare
     from perfsage.vnext.configuration import load_configuration
     state,config=internal_tool
     state['pages']=True
+    state['same_execution']=has_execution_path
     app,client,headers,base=version_service(tmp_path,config)
     datasets=[]
     for side in ('target','baseline'):
@@ -89,8 +91,14 @@ def test_two_side_datasets_preserve_every_version_page_and_queue_one_job(tmp_pat
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',(profile,'test',json.dumps(load_configuration())))
     payload=dict(dataset_ids=datasets,dataset_roles=dict(zip(datasets,('target','baseline'))),
-                 profile_id=profile,kind='trace',mode='frame_duration',request_key='comparison-analysis')
+                 profile_id=profile,kind='trace',mode='frame_duration',request_key='comparison-analysis',
+                 **({'test_case_names':['music']} if has_execution_path else {}))
     response=client.post(base+'/jobs',headers=headers,json=payload)
+    if not has_execution_path:
+        assert response.status_code==400 and response.json()['error_code']=='no_common_test_cases'
+        with app.state.store.db() as db:
+            assert db.execute("SELECT count(*) FROM jobs WHERE kind='analysis'").fetchone()[0]==0
+        return
     assert response.status_code==202,response.text
     assert client.post(base+'/jobs',headers=headers,json=payload).json()['id']==response.json()['id']
     with app.state.store.db() as db:

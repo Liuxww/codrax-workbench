@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
-const functions=source.slice(source.indexOf('  function groupLockEvents('),source.indexOf('  function researchInspirationMarkup('));
+const functions=source.slice(source.indexOf('  function groupLockEvents('),source.indexOf('  const issueFramesByKey'));
 const fixture={rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}],high_load_threads:[{thread_name:'reclaim',cpu_load:4.5}]};
 const hidden={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
 vm.createContext(hidden);vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=false;'+functions,hidden);

@@ -11,7 +11,7 @@ async function scenario(outcome) {
   const state={generation:1,assistantConversation:'one'},observed=[];
   const start={id:1,kind:'mcp',server:'private_server',tool:'lookup<script>',status:'running',elapsed_seconds:0};
   const context={state,assistantConversations:[conversation],ReadableStream,TextDecoder,TextEncoder,AbortController,
-    node:element,$:()=>log,renderConversationList(){},updateAssistantComposer(){},saveAssistantConversation(){},
+    openAssistant(){},node:element,$:()=>log,renderConversationList(){},updateAssistantComposer(){},saveAssistantConversation(){},
     persistConversation(){},guarded:fn=>fn(),assistantActivity:()=>({update(){},finish(){}}),
     uploadAssistantAttachments:async()=>{},
     renderChatText(node,text){node.textContent=text;node.dataset.rawText=text;},
@@ -38,7 +38,7 @@ async function scenario(outcome) {
       return {provider:'langchain',reply:'verified complete',tool_calls:[end]};
     }};
   vm.createContext(context);
-  vm.runInContext(source.slice(source.indexOf('async function sendInquiry('),source.indexOf("$('assistant-provider').addEventListener")),context);
+  vm.runInContext(source.slice(source.indexOf('async function sendInquiry('),source.indexOf("$('assistant-close').addEventListener")),context);
   vm.runInContext(source.slice(source.indexOf('function appendInquirySources('),source.indexOf('function scheduleConversationSave(')),context);
   await context.sendInquiry('使用工具查询');
   const snapshot=context.conversationSnapshot({...conversation,input:''});

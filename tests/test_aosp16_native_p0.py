@@ -155,12 +155,13 @@ def test_fence_uses_same_source_label_rules(tmp_path):
     assert all(row['primary_conclusion'] == row['hypotheses'][0] for row in details if row.get('hypotheses'))
 
 
-def test_startup_uses_same_component_rule_without_changing_endpoint(tmp_path):
+@pytest.mark.parametrize('bind_ms',[8,16])
+def test_startup_uses_same_component_rule_without_changing_endpoint(tmp_path,bind_ms):
     path = tmp_path/'startup.ftrace'
     original = STARTUP_TRACE.read_text(encoding='utf-8')
     original += ''.join(f'com.example.app-100 (100) [000] .... {t:.9f}: {event}\n' for t,event in [
         (1.99, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120'),
-        (2.021, 'print: B|100|RV onBindViewHolder type=0x1'), (2.029, 'print: E'),
+        (1.9915, 'print: B|100|RV onBindViewHolder type=0x1'), (1.9915+bind_ms/1000, 'print: E'),
         (2.05, 'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')])
     lines = original.splitlines(True)
     lines.sort(key=lambda line: float(line.split(' .... ')[1].split(':')[0]))
@@ -169,11 +170,20 @@ def test_startup_uses_same_component_rule_without_changing_endpoint(tmp_path):
     findings = [row for row in analysis.get('scope_findings', analysis.get('findings', []))
                 if row.get('metric_kind') == 'startup' or row.get('analysis_purpose') == 'startup']
     assert findings
-    assert any(any(cause['root_cause_id'] == 'android_rv_bind' for cause in additions(finding)) for finding in findings)
+    roots=[cause for finding in findings for cause in additions(finding) if cause['root_cause_id']=='android_rv_bind']
+    if bind_ms>=10:
+        # The 16ms marker encloses 1ms activityStart; count exclusive Running.
+        assert roots and roots[0]['impact_duration_ns']==(bind_ms-1)*1_000_000
+    else:
+        assert not roots
+        primary=findings[0]['primary_conclusion']
+        assert primary['status']=='insufficient' and primary['impact_duration_ns'] is None
+        assert primary['candidate_impact_ns']==bind_ms*1_000_000
+        assert primary['impact_threshold_ns']==10_000_000
     assert analysis['startup_calculations']['startups'][0]['first_frame_endpoint']['draw']['frame_identity'] == 91
     from perfsage.startup_native_report import render
     html=render(analysis['startup_calculations'])
-    assert 'RecyclerView 列表项绑定占用关键帧' in html
+    assert ('RecyclerView 列表项绑定占用关键帧' in html)==(bind_ms>=10)
 
 
 def test_weak_running_does_not_suppress_io_file_identity(tmp_path):

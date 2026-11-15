@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import RLock, local
 from time import monotonic, sleep
 import os
+from ..stage_cache_vnext import _native_path
 
 
 class PublicationGate:
@@ -19,8 +20,9 @@ class PublicationGate:
             if getattr(self.state,'active',False):
                 yield
                 return
-            self.path.parent.mkdir(parents=True,exist_ok=True)
-            with self.path.open('a+b') as stream:
+            path=Path(_native_path(self.path))
+            path.parent.mkdir(parents=True,exist_ok=True)
+            with path.open('a+b') as stream:
                 # Both flock and Windows byte-range locks support an empty
                 # file. Initializing a sentinel races with a concurrent lock
                 # owner and can itself fail with EACCES on Windows.

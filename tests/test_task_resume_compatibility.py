@@ -136,3 +136,67 @@ def test_historical_revision_cache_is_bounded_and_keys_native_snapshot():
     assert set(before).isdisjoint(after)
     assert tasks._historical_engine_revisions.cache_info().maxsize==2
     assert tasks._historical_engine_revisions.cache_info().currsize<=2
+
+
+@pytest.mark.parametrize('relative',['vnext/case_scheduler.py','vnext/native_execution.py'])
+def test_current_scheduler_newline_alias_does_not_admit_historical_code(monkeypatch,relative):
+    import hashlib
+    root=Path(tasks.__file__).resolve().parents[1]
+    raw=(root/relative).read_bytes().replace(b'\r\n',b'\n')
+    digests=[hashlib.sha256(value).hexdigest() for value in (raw,raw.replace(b'\n',b'\r\n'))]
+    groups=policy()[relative]
+    current=next(group for group in groups if digests[0] in group)
+    assert set(current)==set(digests)
+    expected=tasks._engine_revision();original=tasks.digest
+    def use(value):
+        monkeypatch.setattr(tasks,'digest',lambda path:value if path.relative_to(root).as_posix()==relative else original(path))
+    for value in digests:
+        use(value)
+        assert tasks._engine_revision()==expected
+    historical=next(group[0] for group in groups if not set(group)&set(current))
+    for value in (historical,hashlib.sha256(raw+b'\n# unknown\n').hexdigest()):
+        use(value)
+        assert not tasks._engine_revisions(expected=expected)
+
+
+@pytest.mark.parametrize('versions',[
+    [],[[['file.py','a']]],
+    [[['中文.py','a'],['中文.py','b']],[['native',{'z':2,'a':'值'}]]],
+    [[['one','a'],['one','b']],[['fixed','x']],[['two',0],['two',1],['two',None]]],
+    [[],[['native','a']]],
+])
+def test_incremental_historical_identity_is_byte_exact(versions):
+    from itertools import product
+    expected=tuple(stable_id('window-engine',variant) for variant in product(*versions))
+    snapshot=json.dumps(versions,ensure_ascii=False)
+    assert tasks._historical_engine_revisions(snapshot)==expected
+    for value in expected:assert tasks._historical_engine_revisions(snapshot,value)
+    assert not tasks._historical_engine_revisions(snapshot,'unknown-engine')
+
+
+@pytest.mark.parametrize('payload,run_id,allowed',[
+    ({'engine_revision':'window-engine-'+'a'*16},'run',True),
+    ({'engine_revision':'window-engine-'+'b'*16},'run',False),
+    ({'engine_revision':'window-engine-'+'a'*16},'different-run',False),
+    ({'engine_revision':'unreviewed-engine'},'run',False),
+    ({},'run',False),({'engine_revision':None},'run',False),
+    ({'engine_revision':[]},'run',False),([], 'run',False),
+    (None,'run',False),('invalid-json','run',False),
+])
+def test_saved_resume_checks_only_proven_requested_revision(tmp_path,monkeypatch,payload,run_id,allowed):
+    import sqlite3
+    from perfsage.workbench import analysis_reuse,worker
+    calls=[]
+    def revisions(*,expected):
+        calls.append(expected)
+        return expected=='window-engine-'+'a'*16
+    monkeypatch.setattr(tasks,'_engine_revisions',revisions)
+    monkeypatch.setattr(worker,'execution_workspace',lambda *args:tmp_path)
+    with sqlite3.connect(tmp_path/'catalog.sqlite') as db:
+        db.execute('CREATE TABLE window_task(run_id TEXT,payload TEXT)')
+        saved=payload if payload=='invalid-json' else json.dumps(payload)
+        db.execute('INSERT INTO window_task VALUES(?,?)',('run',saved))
+    actual=analysis_reuse.compatible_resume_run(None,{'engine_run_id':run_id})
+    assert actual==('run' if allowed else None)
+    expected_calls=[payload['engine_revision']] if isinstance(payload,dict) and isinstance(payload.get('engine_revision'),str) and payload['engine_revision'].startswith('window-engine-') and run_id=='run' else []
+    assert calls==expected_calls

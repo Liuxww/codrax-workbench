@@ -1,12 +1,12 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const ctx={esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
+const ctx={cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
   frameDisplayName:()=> 'frame'};
 vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
-vm.runInContext(source.slice(source.indexOf('  function ohFrameDependencies('),source.indexOf('  function frameKeyEvidence(')),ctx);
+assert(!source.includes('function ohFrameDependencies('),'retired OH-only context must not return');
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function renderFrames(')),ctx);
 const item={baseline_match:{matched:true},conclusion_mode:'target',difference_results:[],
   difference_investigation:{status:'not_investigated'},
@@ -22,11 +22,13 @@ for(const text of ['基线帧也丢帧，不进行两帧差异根因分析','tar
 assert(!baselineJank.includes('已比较两帧原始事实'));
 const diagnosed=ctx.frameCard({...item,oh_frame_diagnosis:{stages:[{
   title:'<OH stage>',exclusive_states_ns:{running:1000000}}]}},0);
-for(const text of ['target cause','baseline cause','&lt;OH stage&gt;'])assert(diagnosed.includes(text));
+for(const text of ['target cause','baseline cause'])assert(diagnosed.includes(text));
+assert(!diagnosed.includes('OH stage'),'unadmitted legacy stage context must not become evidence');
 const chained=ctx.frameCard({...item,oh_frame_diagnosis:{dependency_chains:{status:'partial',
   transaction_chains:[{application:{process_id:42},identity:{index:'<transaction>'},
     status:'unknown',missing_evidence:['<capture>']} ]}}},0);
-for(const text of ['target cause','baseline cause','&lt;transaction&gt;','&lt;capture&gt;'])assert(chained.includes(text));
+for(const text of ['target cause','baseline cause'])assert(chained.includes(text));
+assert(!chained.includes('transaction')&&!chained.includes('capture'),'legacy unverified dependencies must not be projected');
 const unavailable=ctx.frameCard({...item,baseline:{}},0);
 assert(unavailable.includes('未提供该基线帧的分析结论'));
 assert(!unavailable.includes('baseline cause'));

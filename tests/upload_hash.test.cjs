@@ -21,7 +21,7 @@ for(const size of [0,1,3,55,56,63,64,65,127,128,1048593]) {
   assert(messages.some(value=>value.loaded>0 && value.total===bytes.length));
   console.log('upload hash known vectors, chunk boundaries and worker PASS');
   const app=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8');
-  const start=app.indexOf('async function admitAttachment('),end=app.indexOf('async function uploadAssistantAttachments(',start);
+  const start=app.indexOf('async function admitAttachment('),end=app.indexOf('\n}',start)+2;
   const calls=[],state={generation:1,project:{id:'project'}},file={name:'one.ftrace',size:400};
   let hit=true;
   const client=vm.createContext({state,hashAttachment:async()=> 'a'.repeat(64),encodeURIComponent,URLSearchParams,

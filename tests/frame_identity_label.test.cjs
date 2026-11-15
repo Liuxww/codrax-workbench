@@ -9,7 +9,7 @@ assert.equal(context.frameIdentityLabel({function_name:'H:OnVsyncEvent now:123',
 assert.equal(context.frameIdentityLabel({frame_display_name:'doFrame 1、doFrame 2',function_name:'doFrame 2',vsync_id:'1、2'}),'doFrame 1、doFrame 2');
 assert.equal(context.frameIdentityLabel({}),'未提供');
 assert(source.includes('${kv("帧 ID",frameIdentityLabel(data))}'));
-const issueContext={items:[
+const issueContext={causeTitle:String,items:[
   {frame_key:'observation-a',target:{frame_display_name:'doFrame 2649',vsync_id:2649}},
   {frame_key:'observation-b',target:{function_name:'H:OnVsyncEvent now:123',vsync_id:42}},
   {frame_key:'observation-c',target:{function_name:'H:OnVsyncEvent now:456'}},

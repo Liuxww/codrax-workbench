@@ -1,6 +1,7 @@
 """Project-scoped reuse of frozen analytical inputs, independent of submitter."""
 import json
 import sqlite3
+import re
 from pathlib import Path
 
 from .contracts import request_digest
@@ -20,7 +21,10 @@ def compatible_resume_run(store,job):
         if not row:return None
         frozen=json.loads(row[0])
         from ..vnext.window_tasks import _engine_revisions
-        if frozen.get('engine_revision') in _engine_revisions():return job['engine_run_id']
+        revision=frozen.get('engine_revision')
+        if (isinstance(revision,str) and re.fullmatch(r'window-engine-[0-9a-f]{16}',revision)
+                and _engine_revisions(expected=revision)):
+            return job['engine_run_id']
     except (OSError,sqlite3.Error,ValueError,TypeError,AttributeError):return None
     return None
 

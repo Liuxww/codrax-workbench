@@ -4,7 +4,7 @@ const vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const body=source.slice(source.indexOf('  function sourceCodeGuidance('),source.indexOf('  function analysisResultList('));
 const context={esc:v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')};
-vm.createContext(context);vm.runInContext(body,context);
+vm.createContext(context);vm.runInContext('const SHOW_OPTIMIZATION_SOLUTIONS=true;'+body,context);
 const guide={status:'investigation_direction',implementation_locations:[{symbol:'DrawFrameTask::postAndWait',
   path:'libs/hwui/renderthread/DrawFrameTask.cpp',commit:'a'.repeat(40),line:84,url:'https://github.com/aosp-mirror/test/blob/aaaa/x.cpp#L84'}],
   direction:'仅调查，不删除同步',verification:'同帧原始事实'};

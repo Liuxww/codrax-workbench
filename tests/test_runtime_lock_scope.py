@@ -33,3 +33,17 @@ def test_shared_cleanup_is_deferred_while_task_is_active(store,monkeypatch):
     monkeypatch.setattr(result_cleanup,'completed_run_plans',forbidden)
     monkeypatch.setattr('perfsage.workbench.version_lifecycle.cleanup_finished',forbidden)
     result_cleanup.cleanup_completed(store)
+
+
+def test_plain_and_extended_publication_paths_share_one_os_lock(tmp_path):
+    from pathlib import Path
+    import pytest
+    from perfsage.stage_cache_vnext import _native_path
+    from perfsage.vnext.task_publication import PublicationGate
+    plain=PublicationGate(tmp_path,'shared')
+    extended=PublicationGate(Path(_native_path(tmp_path)),'shared')
+    with plain.hold():
+        with plain.hold():pass  # Existing same-owner reentrancy is unchanged.
+        with pytest.raises(TimeoutError):
+            with extended.hold(timeout_seconds=.05):pass
+    with extended.hold(timeout_seconds=.2):pass

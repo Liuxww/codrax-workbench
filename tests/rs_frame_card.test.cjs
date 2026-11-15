@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const context={
-  esc:v=>String(v??'').replaceAll('<','&lt;').replaceAll('>','&gt;'),
+  cpuStageContext:()=>'',esc:v=>String(v??'').replaceAll('<','&lt;').replaceAll('>','&gt;'),
   frameDisplayName:i=>i.target.frame_display_name,
   versionPanel:(side,target,label)=>`<div>${label} ${target.frame_duration_ms} ms</div>`,
   targetFrameAnalysis:target=>(target.analysis_results||[]).map(r=>r.root_cause).join(' '),

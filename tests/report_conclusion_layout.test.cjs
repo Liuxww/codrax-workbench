@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('static/report.js', 'utf8');
 const context = {
-  esc: String, causeTitle: String, mergedConclusionDetails: () => '',
+  workerEvidence:()=>'',esc: String, causeTitle: String, mergedConclusionDetails: () => '',
   sourceCodeGuidance: () => '', compactCauseEvidence: () => '',
 };
 vm.createContext(context);

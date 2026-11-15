@@ -112,3 +112,42 @@ def test_report_reader_cancellation_closes_connections(tmp_path):
         reader.read(0,['findings']);stopped[0]=True
         reader.read(0,['findings'])
     assert not reader.connections
+
+
+@pytest.mark.parametrize('long_path',[False,True])
+@pytest.mark.parametrize('corrupt',[None,'frame','header'])
+def test_completed_readers_keep_checksums_and_readonly_contract_on_long_paths(tmp_path,long_path,corrupt):
+    from pathlib import Path
+    from contextlib import closing
+    from perfsage.vnext.completed_reports import CompletedReportSource
+    from perfsage.stage_cache_vnext import _native_path
+    run=tmp_path/'目录 % #'
+    if long_path:
+        while len(str(completed_frames.database_path(run,request())))<285:
+            run=run/('nested-'+'x'*24)
+    ref=completed_frames.save(run,request(),outcome(),nullcontext,lambda:False)
+    path=Path(ref['path'])
+    assert completed_frames.load(run,request())[0]==outcome()
+    assert completed_frames.committed_reference(run,request())['header_sha256']==ref['header_sha256']
+    with CompletedReportSource([ref],lambda:False) as source:
+        assert source.read(0,['findings'])['findings']==outcome()['analysis']['findings']
+        assert list(source.iter_records(0))==outcome()['analysis']['findings']
+    assert not source.connections
+    # The URI must keep its read-only option, including encoded %/# characters.
+    with closing(sqlite3.connect(completed_frames._read_uri(path),uri=True)) as db:
+        with pytest.raises(sqlite3.OperationalError,match='readonly'):
+            db.execute('DELETE FROM completed_unit')
+    if corrupt:
+        with closing(sqlite3.connect(_native_path(path))) as db, db:
+            table='frame_result' if corrupt=='frame' else 'completed_unit'
+            db.execute('UPDATE '+table+" SET data='{}'")
+        with pytest.raises(NativeUnitRejected,match='checksum'):
+            completed_frames.load(run,request())
+        with CompletedReportSource([ref],lambda:False) as source:
+            with pytest.raises(NativeUnitRejected,match='checksum'):
+                source.read(0,['findings'])
+        assert not source.connections
+    renamed=path.with_suffix('.released')
+    Path(_native_path(path)).rename(_native_path(renamed))
+    Path(_native_path(renamed)).rename(_native_path(path))
+    assert not list(run.rglob('*.tmp'))

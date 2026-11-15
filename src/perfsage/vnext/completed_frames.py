@@ -4,6 +4,7 @@ import json
 import sqlite3
 import logging
 from pathlib import Path
+from urllib.parse import quote
 from contextlib import closing
 from time import perf_counter, thread_time
 
@@ -53,17 +54,25 @@ def database_path(run,request):
     return artifact_directory(run,'completed-frames')/(_digest(request['unit_identity'])+'.sqlite')
 
 
+def _read_uri(path):
+    # SQLite may open -wal/-shm even when the database path itself fits Win32's
+    # limit. Use the same extended path as the writer, retaining read-only IO.
+    value=_native_path(Path(path).resolve())
+    uri=('file:'+quote(value,safe='/:') if value.startswith('\\\\?\\') else Path(value).as_uri())
+    return uri+'?mode=ro'
+
+
 def _read_path(run,request):
     path=database_path(run,request)
     legacy=Path(run)/'completed-frames.sqlite'
-    return legacy if not path.is_file() and legacy.is_file() else path
+    return legacy if not Path(_native_path(path)).is_file() and Path(_native_path(legacy)).is_file() else path
 
 
 def load(run,request):
     path=_read_path(run,request)
-    if not path.is_file():return None,[]
+    if not Path(_native_path(path)).is_file():return None,[]
     identity=_request_identity(request)
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+    with closing(sqlite3.connect(_read_uri(path),uri=True)) as db:
         db.execute('BEGIN')
         tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {'frame_result','completed_unit'}<=tables:return None,[]
@@ -215,9 +224,9 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
 def committed_reference(run,request):
     """Recover a finished publication, including reported-but-unfinished frames."""
     path=_read_path(run,request)
-    if not path.is_file():return None
+    if not Path(_native_path(path)).is_file():return None
     identity=_request_identity(request)
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+    with closing(sqlite3.connect(_read_uri(path),uri=True)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='completed_unit'").fetchone():return None
         item=db.execute('SELECT data,digest FROM completed_unit WHERE identity=?',(identity,)).fetchone()
     if item is None:return None

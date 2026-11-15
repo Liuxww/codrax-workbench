@@ -22,7 +22,7 @@ vm.runInContext(source.slice(source.indexOf('function appendInquirySources('),so
 (async()=>{
   answers.push({provider:'langchain',reply:'布局[1]',report_job_id:job,sources:[ref],inquiry_context:focus});
   await context.sendInquiry('布局为什么慢');
-  assert.ok(calls[0].timeout_ms>=1805000,'browser must leave the server its full 1800-second investigation budget');
+  assert.equal(calls[0].timeout_ms,null,'browser must not shorten the server investigation deadline');
   assert.equal(calls[0].body.selected_job_id,job,'must use owning conversation rather than unrelated UI selection');
   assert.equal(c1.inquiryContext.question,'RV OnLayout');
   assert.equal(rendered.at(-1).inquirySources[0].sha256,sha);

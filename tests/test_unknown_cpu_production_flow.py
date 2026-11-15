@@ -138,7 +138,7 @@ def test_batch_keeps_known_roots_and_counts_every_sparse_frame(tmp_path, monkeyp
     result, data = publish_html(ctx)
     try:
         roots = {r['root_cause']: r['affected_frames'] for r in data['overview']['root_cause_distribution']}
-        assert roots == {TITLE: 24, 'measure高负载': 6}
+        assert roots == {TITLE: 24, '测量高负载': 6}
         assert data['overview']['version_comparison']['target_frame_count'] == 30
     finally:
         result['findings'].close()

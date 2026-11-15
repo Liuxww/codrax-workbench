@@ -178,7 +178,8 @@ for(const name of ['inputconsumer','phaseCounter','hmCounter','spaceCounter','as
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startupMarkerWindow,
   evidence_kind:'wakeup_chain',focus_regions:[{label:'normalWork高负载',start_ms:0,end_ms:10,duration_ms:10,
     evidence_events:[{id:'normal-name',rank:1,label:'normalWork高负载'}]}]}}});
-assert(html.includes('data-startup-phase-cause="normalWork高负载"'));
+assert(html.includes('data-startup-focus=')&&html.includes('normalWork高负载'));
+assert(!html.includes('data-startup-phase-cause='),'retired phase-local causal buttons must stay absent');
 const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
   overview_stages:[{label:'初始化',start_ms:3,end_ms:9}],focus_regions:[{label:'工作线程阻塞',start_ms:4,end_ms:6,duration_ms:2}]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:startup}});
@@ -257,11 +258,9 @@ console.log('startup overview/focus: 5 assertions passed');
   for(const handler of listeners.change)handler({target:{closest:()=>picker}});
   assert(local.innerHTML.includes('阶段全景 · 首帧 · 3.00 ～ 10.00 ms'));
   assert(!local.innerHTML.includes('根因分布'));
-  assert(local.innerHTML.includes('data-startup-phase-cause="本阶段根因"'));
-  assert(local.innerHTML.includes('data-startup-phase-cause="其他阶段根因"'));
-  assert(local.innerHTML.includes('data-cause-thread="0"'));
-  assert(local.innerHTML.includes('data-cause-thread="1"'));
-  assert(local.innerHTML.includes('y="73"'));
+  assert(!local.innerHTML.includes('data-startup-phase-cause='));
+  assert.equal(problems[0].hidden,false);assert.equal(problems[1].hidden,false);
+  assert(focusButtons.every(button=>!button.hidden),'saved cause controls remain usable outside the timeline');
   assert(local.innerHTML.includes('>3.00 ms</text>'));
   assert(local.innerHTML.includes('>10.00 ms</text>'));
   picker.value='';
@@ -277,10 +276,9 @@ console.log('startup overview/focus: 5 assertions passed');
   picker.dataset.startupStagePicker=limitedMarkup.match(/data-startup-focus-panel="([^"]+)"/)[1];
   picker.value='phase:1';
   for(const handler of listeners.change)handler({target:{closest:()=>picker}});
-  assert.equal((local.innerHTML.match(/data-startup-phase-cause=/g)||[]).length,3);
-  assert(local.innerHTML.includes('>最大影响问题</text>'));
-  assert(local.innerHTML.includes('>第二大影响问题</text>'));
-  assert(local.innerHTML.includes('>其他阶段根因</text>'));
+  assert(!local.innerHTML.includes('data-startup-phase-cause='));
+  assert(limitedMarkup.includes('最大影响问题')&&limitedMarkup.includes('第二大影响问题'));
+  assert(local.innerHTML.includes('阶段全景 · 首帧'));
   assert(!local.innerHTML.includes('本阶段根因'));
   assert(!local.innerHTML.includes('极小影响问题'));
   const baselineView={...view,comparison_side:'baseline',duration_ms:30,

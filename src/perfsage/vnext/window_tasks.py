@@ -79,12 +79,28 @@ def _engine_revisions(*,canonical_only=False,expected=None):
 def _historical_engine_revisions(snapshot,expected=None):
     # Only immutable results are cached. Source, policy and native identities
     # are freshly captured above and all participate in this cache key.
-    from itertools import product
-    if expected is not None:
-        # Resume needs membership, not a materialized Cartesian product of
-        # reviewed source aliases. Stop as soon as the exact identity matches.
-        return any(stable_id('window-engine',variant)==expected for variant in product(*json.loads(snapshot)))
-    return tuple(stable_id('window-engine',variant) for variant in product(*json.loads(snapshot)))
+    import hashlib
+    # Encode each reviewed choice once. Copy the immutable hash prefix instead
+    # of serializing every unchanged source for every historical combination.
+    # Bytes remain exactly stable_id's JSON array; accepted identities do not
+    # change. Fold singleton runs to keep recursion bounded by alias groups.
+    blocks=[];fixed=b'['
+    for index,choices in enumerate(json.loads(snapshot)):
+        encoded=[(b',' if index else b'')+json.dumps(choice,ensure_ascii=False,
+            sort_keys=True,separators=(',',':')).encode('utf-8') for choice in choices]
+        if len(encoded)==1:fixed+=encoded[0]
+        else:
+            blocks.append([fixed+value for value in encoded]);fixed=b''
+    blocks.append([fixed+b']'])
+    def identities(index,prefix):
+        if index==len(blocks):
+            yield 'window-engine-'+prefix.hexdigest()[:16]
+            return
+        for value in blocks[index]:
+            branch=prefix.copy();branch.update(value)
+            yield from identities(index+1,branch)
+    values=identities(0,hashlib.sha256())
+    return any(value==expected for value in values) if expected is not None else tuple(values)
 
 
 def _task(db,run_id):

@@ -1,16 +1,17 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
-const body=source.slice(source.indexOf('  function matchScoreMarkup('),source.indexOf('  function frameSolutionList('));
-const context={esc:String};vm.createContext(context);vm.runInContext(body,context);
-const refs=Array.from({length:6},(_,i)=>({title:'source'+i,url:'https://example.org/'+i}));
-const cite=context.stepCitations({reference_materials:refs});
-assert.equal(cite({change:'same category only'}),'');
-const first=cite({reference_urls:refs.slice(0,3).map(r=>r.url)});
-const second=cite({reference_urls:refs.slice(3).map(r=>r.url)});
-assert(first.includes('［1］')&&first.includes('［3］'));
-assert(second.includes('［4］')&&second.includes('［6］'));
-assert.equal(cite({reference_urls:['https://unknown.org']}),'');
-assert.equal(context.matchScoreMarkup({evidence_match:{score:99}}),'');
-assert(!source.includes('该行号对应 Android 16 AOSP；内部存在派生实现时需映射后再修改。'));
-assert.equal((context.stepCitations({reference_materials:refs})({reference_urls:refs.map(r=>r.url)}).match(/class="solution-citation"/g)||[]).length,3);
-console.log('step citations: explicit binding, no padding, max 3, continuous numbers');
+const context={SHOW_OPTIMIZATION_SOLUTIONS:true,esc:value=>String(value).replaceAll('<','&lt;').replaceAll('>','&gt;')};
+vm.createContext(context);
+const start=source.indexOf('  function optimizationProposalList('),end=source.indexOf('\n  }',start)+4;
+assert(start>=0&&end>start);
+vm.runInContext(source.slice(start,end),context);
+const proposal={title:'saved advice',readiness:'ready_for_implementation',change_target:'Callsite',
+ before_after_behavior:{after:'Use saved work'},verification_plan:['Replay evidence'],preconditions:[],
+ reference_materials:[{title:'unbound',url:'https://unknown.invalid/'}],reference_urls:['https://unknown.invalid/']};
+const before=JSON.stringify(proposal),html=context.optimizationProposalList([proposal]);
+assert(html.includes('Callsite')&&html.includes('Replay evidence'));
+assert(!html.includes('unknown.invalid')&&!html.includes('solution-citation'),'unbound references must not become evidence citations');
+assert.equal(context.optimizationProposalList([{...proposal,preconditions:[{status:'unverified'}]}]),'');
+assert.equal(JSON.stringify(proposal),before);
+assert(!source.includes('function stepCitations('),'retired citation projection must not be restored');
+console.log('Current saved advice keeps evidence admission and does not invent citations');

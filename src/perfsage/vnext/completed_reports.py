@@ -4,10 +4,9 @@ import sqlite3
 from collections import OrderedDict
 from threading import RLock
 from pathlib import Path
-from urllib.parse import quote
 
 from perfsage.native_unit import NativeUnitRejected
-from .completed_frames import _digest
+from .completed_frames import _digest, _read_uri
 from .execution_control import check_cancelled
 
 
@@ -59,19 +58,11 @@ class CompletedReportSource:
             path=str(Path(ref['path']).resolve())
             db=self.connections.pop(path,None)
             if db is None:
-                # Keep Win32's extended prefix for long CAS paths. Percent
-                # encoding makes its '?' a filename character, not a URI host
-                # or query delimiter.
-                uri=('file:'+quote(path,safe='/:') if path.startswith('\\\\?\\')
-                     else Path(path).as_uri())
-                # CAS descriptors carry the verified whole-file digest/size.
-                # These closed snapshots have no live WAL; immutable avoids
-                # creating -shm/-wal files beside a content-addressed object
-                # (which can also exceed Win32's sidecar path limit).
-                options='?mode=ro'
+                uri=_read_uri(path)
+                # Verified closed CAS snapshots need no writable sidecars.
                 if ref.get('sha256') and ref.get('bytes') is not None:
-                    options+='&immutable=1'
-                db=sqlite3.connect(uri+options,uri=True,check_same_thread=False)
+                    uri+='&immutable=1'
+                db=sqlite3.connect(uri,uri=True,check_same_thread=False)
                 db.execute('BEGIN')
             self.connections[path]=db
             while len(self.connections)>self.max_connections:self.connections.popitem(last=False)[1].close()

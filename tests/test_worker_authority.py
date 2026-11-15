@@ -10,9 +10,12 @@ from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
 
 @pytest.mark.parametrize('workers',[1,16,32])
 def test_version_acquisition_reaches_allocated_capacity_and_returns_source_order(store,monkeypatch,workers):
-    rendezvous=Barrier(workers)
+    rendezvous=Barrier(workers);admitted=[]
     monkeypatch.setattr(VersionSourceLifecycle,'_plan',lambda self:None)
     monkeypatch.setattr(VersionSourceLifecycle,'validate',lambda *args:None)
+    # This acquisition-capacity fixture bypasses provider planning; isolate its
+    # paired admission dependency too, while asserting the full batch reaches it.
+    monkeypatch.setattr(VersionSourceLifecycle,'_admit_batch',lambda self,rows:admitted.append(list(rows)))
     def acquire(self,source,provider,check):
         rendezvous.wait(timeout=10)
         return source
@@ -24,6 +27,7 @@ def test_version_acquisition_reaches_allocated_capacity_and_returns_source_order
     try:
         assert lifecycle.download_workers==workers
         assert lifecycle.acquire(sources,lambda:None)==sources
+        assert admitted==[sources]
     finally:lifecycle.close()
 
 

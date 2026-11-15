@@ -2,11 +2,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const context={
-  esc:String,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
+  workerEvidence:()=>'',esc:String,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:fact=>fact?`FACT:${fact.label}`:'',
 };
 vm.createContext(context);
-vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  function researchInspirationMarkup(')),context);
+vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),context);
 const rows=[
   {root_cause:'GC暂停',root_cause_id:'first',evidence:'FIRST_DETAIL',evidence_details:'FIRST_RECORD'},
   {root_cause:'GC暂停',root_cause_id:'other',rank:20,evidence:'DUPLICATE_DETAIL',evidence_details:'DUPLICATE_RECORD',priority_competitors:[{thread_name:'OTHER_THREAD'}]},

@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const context={REPORT_DATA:{root_cause_evidence:{cases:[{id:'other',title:'目录根因'}],frame_roots:{frame:['other']}}},
-  esc:String,causeTitle:String,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',compactCauseEvidence:()=>''};
+  workerEvidence:()=>'',esc:String,causeTitle:String,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',compactCauseEvidence:()=>''};
 vm.createContext(context);
 for(const name of ['analysisResultList','targetFrameAnalysis','getFrameRootCauses']){
   const start=source.indexOf(`  function ${name}(`),end=source.indexOf('\n  }',start)+4;
