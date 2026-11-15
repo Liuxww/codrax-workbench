@@ -2,6 +2,7 @@
 #include "unit_clock.h"
 #include "unit_operations_detail.h"
 #include "analysis_evidence.h"
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -102,7 +103,64 @@ void verify_export_supplement(const char* database,const char* raw_path){
     assert(!loaded.entries[0].store&&loaded.entries[0].descriptor.at("status").text()=="failed");
 }
 
+void verify_marker_field_ownership(){
+    using namespace perfsage::facts;
+    for(int mode=0;mode<3;++mode) {
+        Builder builder;builder.catalogue_only=mode==1;builder.selected_windows=mode==2;
+        builder.windows={{0,20}};I line=0;
+        const auto emit=[&](I stamp,I tid,std::string body) {
+            builder.consume({stamp,tid,0,++line,"print","app",std::move(body),{}});
+        };
+        const auto child=std::string(160,'x')+"|pipe|Mnot-a-tag";
+        emit(1,10,"B|+10|outer");
+        emit(2,10,"B|10||M0538");
+        emit(3,10,"B|10|"+child);
+        emit(4,10,"E|arbitrary|M17");
+        emit(5,10,"E");
+        emit(6,10,"E|I42");
+        const std::string start="S|10|async|cookie|with|pipes|M7";
+        const std::string end="F|10|async|cookie|with|pipes|I7";
+        emit(7,10,start);emit(8,20,end);
+        emit(9,10,"C|10|counter|extra|M2");
+        emit(10,10," \ttrace_event_clock_sync: realtime_ts=1234\r\n");
+        emit(11,10,"B|10|unfinished");
+        // Borrowed event fields must survive neither consume nor a later event.
+        // Persisted names/cookies/raw evidence must retain their owned bytes.
+        builder.finish({{10,"app"},{20,"worker"}},{{10,10},{20,10}});
+        const auto& functions=builder.store.function_rows(10);
+        const auto find=[&](const std::string& name)->const Function& {
+            const auto row=std::find_if(functions.begin(),functions.end(),[&](const auto& f){return f.name==name;});
+            assert(row!=functions.end());return *row;
+        };
+        assert(functions.size()==3);
+        assert(find("outer").start==1&&find("outer").end==6&&find("outer").closed);
+        assert(find(child).start==3&&find(child).end==4&&find(child).closed);
+        assert(find(child).parent>=0&&functions.at(std::size_t(find(child).parent)).name=="outer");
+        const auto& async=find("async");
+        assert(async.start==7&&async.end==8&&async.finish==20&&async.asynchronous);
+        assert(async.cookie=="cookie|with|pipes");
+        assert(std::none_of(functions.begin(),functions.end(),[](const auto& f){return f.name=="unfinished";}));
+        assert(builder.store.open_markers==1);
+        assert(builder.store.metadata.at("ignored_empty_marker_count").integer()==1);
+        const auto& raw=builder.store.metadata.at("async_marker_endpoints").items();
+        assert(raw.size()==2&&raw[0].at("body").text()==start&&raw[1].at("body").text()==end);
+        const auto& instant=builder.store.metadata.at("instant_markers").items();
+        assert(instant.size()==1&&instant[0].at("name").text()=="counter|extra");
+        assert(builder.store.metadata.at("clock_sync_points").items().size()==1);
+        assert(builder.store.metadata.at("clock_sync_points").items()[0].at("unix_ns").integer()==1234000000);
+    }
+    for(const auto* body:{"B|bad|name","B|-1|name","S|10|name","F|10||cookie","C|bad|counter","E"}) {
+        Builder builder;builder.consume({1,10,0,1,"print","app",body,{}});
+        assert(builder.store.quality_count==1);
+    }
+    Builder overflow;bool rejected=false;
+    try{overflow.consume({1,10,0,1,"print","app","B|9223372036854775808|name",{}});}
+    catch(const std::runtime_error&){rejected=true;}
+    assert(rejected);
+}
+
 int main(int argc,char** argv){
+    verify_marker_field_ownership();
     verify_builder_finalization();
     if(argc==3)verify_export_supplement(argv[1],argv[2]);
     perfsage::facts::Store facts;facts.first=1000000101;

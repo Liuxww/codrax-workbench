@@ -22,6 +22,7 @@
 #include <iomanip>
 #include <regex>
 #include <cstring>
+#include <string_view>
 
 namespace perfsage::facts {
 bool valid_utf8(const std::string& value) noexcept{
@@ -259,11 +260,12 @@ void CompactRows::validate()const{
     for(std::size_t i=0;i<cells_.size();++i)if(types_[i]==6){double v;std::memcpy(&v,&cells_[i],sizeof(v));if(!std::isfinite(v))throw std::runtime_error("non-finite number in native fact store");}
     for(const auto& row:fallback_)validate_value(row,2);
 }
-static std::string trim(std::string value){
+static std::string_view trim_view(std::string_view value){
     const auto a=value.find_first_not_of(" \t\r\n"),b=value.find_last_not_of(" \t\r\n");
-    return a==std::string::npos?std::string():value.substr(a,b-a+1);
+    return a==std::string_view::npos?std::string_view():value.substr(a,b-a+1);
 }
-static bool parse_integer(const std::string& text,std::int64_t& output,int base=10){
+static std::string trim(std::string value){return std::string(trim_view(value));}
+static bool parse_integer(std::string_view text,std::int64_t& output,int base=10){
     if(text.empty())return false;
     const char* first=text.data();const char* last=first+text.size();
     if(*first=='+')++first;
@@ -491,7 +493,7 @@ void Builder::consume(Event e){
 void Builder::event(Event& e){
     auto& f=e.fields;const auto& k=e.kind;const auto t=e.stamp,l=e.line,tid=e.tid,cpu=e.cpu;
     const bool marker=(event_uses(k)&marker_payload)!=0;
-    if(k=="trace_event_clock_sync"||(marker&&trim(e.body).rfind("trace_event_clock_sync:",0)==0)){
+    if(k=="trace_event_clock_sync"||(marker&&trim_view(e.body).rfind("trace_event_clock_sync:",0)==0)){
         static const std::regex key(R"(\brealtime_ts\s*=)");
         static const std::regex value(R"(\brealtime_ts\s*=\s*([0-9]+)(?=\s|$))");
         const auto keys=std::distance(std::sregex_iterator(e.body.begin(),e.body.end(),key),std::sregex_iterator());
@@ -585,19 +587,25 @@ void Builder::event(Event& e){
             k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false});
         if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
     }else if(marker){
-        auto body=e.body;
+        std::string_view body=e.body;
         // API 19 tag/level suffix is metadata, not part of the name/cookie.
         for(std::size_t p=body.find('|');p!=std::string::npos;p=body.find('|',p+1)){
             if(p+2>=body.size()||(body[p+1]!='M'&&body[p+1]!='I'))continue;
             auto end=body.find('|',p+2);const auto stop=end==std::string::npos?body.size():end;
-            if(stop>p+2&&std::all_of(body.begin()+std::ptrdiff_t(p+2),body.begin()+std::ptrdiff_t(stop),[](unsigned char c){return c>='0'&&c<='9';})){body.resize(p);break;}
+            if(stop>p+2&&std::all_of(body.begin()+std::ptrdiff_t(p+2),body.begin()+std::ptrdiff_t(stop),[](unsigned char c){return c>='0'&&c<='9';})){body=body.substr(0,p);break;}
         }
-        std::vector<std::string> parts;std::size_t a=0;
+        // E uses only the normalized body. Other actions need at most four
+        // borrowed fields; materialize strings only when the store owns them.
+        const char action=body.empty()?'\0':body[0];
+        std::array<std::string_view,4> parts{};std::size_t count=0,a=0;
         const auto maximum=body.empty()?0:(body[0]=='S'||body[0]=='F'?3:2);
-        for(int n=0;n<maximum;++n){const auto b=body.find('|',a);if(b==std::string::npos)break;parts.push_back(body.substr(a,b-a));a=b+1;}
-        parts.push_back(body.substr(a));std::int64_t pid=0;
+        if(action!='E') {
+            for(int n=0;n<maximum;++n){const auto b=body.find('|',a);if(b==std::string::npos)break;parts[count++]=body.substr(a,b-a);a=b+1;}
+            parts[count++]=body.substr(a);
+        }
+        std::int64_t pid=0;
         if((body.rfind("B|",0)==0||body.rfind("S|",0)==0||body.rfind("F|",0)==0)&&
-           parts.size()>2&&!parts[2].empty()&&parse_integer(parts[1],pid)&&pid>0&&tid) {
+           count>2&&!parts[2].empty()&&parse_integer(parts[1],pid)&&pid>0&&tid) {
             auto& candidates=process_candidates[tid];
             // Only unique versus ambiguous is consumed at finish; two distinct
             // candidates are sufficient, and explicit header identities still
@@ -606,9 +614,8 @@ void Builder::event(Event& e){
         }
         if(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0)store.metadata["async_marker_endpoints"].push(Object{
             {"timestamp_ns",t},{"emitter_tid",tid},{"body",e.body},{"source_line",l},{"source_ref_kind","decoded_event_index"}});
-        const char action=body.empty()?'\0':body[0];
         if(action=='B'){
-            if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0)throw std::runtime_error("invalid marker begin");
+            if(count!=3||!parse_integer(parts[1],pid)||pid<0)throw std::runtime_error("invalid marker begin");
             auto& stack=stacks[tid];if(stack.size()>=128){issue(l,"marker_nesting_budget_reset");stack.clear();}
             // Ignore the unnamed call, not its nesting: its E must never
             // close a named ancestor. No Function or capture-loss is emitted.
@@ -631,20 +638,22 @@ void Builder::event(Event& e){
             node.end=t;node.end_line=l;node.closed=true;
             if(!retains(node.start,node.end))spans[tid].resize(index);
         }else if(action=='S'||action=='F'){
-            if(parts.size()!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
+            if(count!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
                 throw std::runtime_error(action=='S'?"invalid async marker begin":"invalid async marker end");
-            const auto key=parts[1]+'\0'+parts[2]+'\0'+parts[3];auto& candidates=asynchronous[key];
+            std::string key;key.reserve(parts[1].size()+parts[2].size()+parts[3].size()+2);
+            key.append(parts[1]);key+='\0';key.append(parts[2]);key+='\0';key.append(parts[3]);
+            auto& candidates=asynchronous[key];
             if(action=='S'){
                 Function node;node.start=t;node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];node.cookie=parts[3];node.asynchronous=true;
                 candidates.push_back(std::move(node));
             }else if(candidates.size()!=1){issue(l,"async_marker_end_without_unique_begin");candidates.clear();}
             else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start,node.end))spans[node.tid].push_back(std::move(node));}
         }else if(action=='C'){
-            if(parts.size()!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()){
+            if(count!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()){
                 issue(l,"invalid instant marker");return;
             }
             store.metadata["instant_markers"].push(Object{{"timestamp_ns",t},{"emitter_tid",tid},
-                {"process_id",pid},{"name",parts[2]},{"source_line",l},
+                {"process_id",pid},{"name",std::string(parts[2])},{"source_line",l},
                 {"source_ref_kind","trace_event_line"}});
         }
     }else if(k=="cpu_frequency"){
