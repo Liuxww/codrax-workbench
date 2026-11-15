@@ -3246,7 +3246,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::string effective_profile=requested_profile;
         // Root janks always receive the shared deep investigation. Explicit
         // narrow profiles still belong to dependency/reference queries.
-        if(effective_profile.empty())effective_profile="all";
+        // Unlabelled candidates authorize only the shallow facts already
+        // queried. A later explicit deep request still promotes them normally.
+        if(effective_profile.empty())effective_profile=scope.purpose=="basic_investigation"&&
+            value_text(member(scope.observation,"analysis_depth"))=="shallow"?"shallow":"all";
         type_stage="query_joint_frame_evidence";
         auto joint=query_joint_frame_evidence(source,scope,*measured,query,control,effective_profile);
         const bool unified_frame=joint.ready&&!difference_witness&&!perfsage::unit::startup_impact(scope);

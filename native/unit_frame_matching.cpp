@@ -57,6 +57,7 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
     }
     const auto basis=str(frame,"_frame_window_basis");
     if(basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end") {
+        if(!object(&frame.at("_matching_jank_marker")))throw std::runtime_error("baseline jank marker missing: basis="+basis+" source="+str(frame,"_vnext_source_id"));
         scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
         scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
         for(const auto* field:{"marker_start_ns","marker_end_ns","frame_association"})
@@ -1167,10 +1168,29 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         {"candidate_frames",I(std::count(demand.candidates.begin(),demand.candidates.end(),std::uint8_t(1)))},
         {"threads",I(demand.threads.size())},{"anomaly_discovery_preserved",true}};
     V projected_features;
-    if(cleanup_policy)projected_features=trace_frame_jank_features(sources,input.at("config").at("jank_detection"),control,&demand.threads);
+    const auto* supplied_features=array(get(input,"_trace_jank_duration_features"));
+    const A* features=supplied_features;
+    if(cleanup_policy) {
+        projected_features=trace_frame_jank_features(sources,input.at("config").at("jank_detection"),control,&demand.threads);
+        features=array(&projected_features);
+    } else if(!supplied_features) {
+        // No operation catalogue is required to retain the baseline's own
+        // counter evidence. Borrow the shared exact marker/frame association;
+        // restrict projection to baseline threads with observed counters.
+        std::set<std::pair<std::size_t,I>> threads;
+        for(const auto& window:plan.frames->aosp_windows)if(window.second.jank_frames>=0) {
+            const auto& frame=plan.frames->rows.at(window.first);
+            if(first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"})=="baseline")
+                threads.emplace(frame.source_index,frame.tid);
+        }
+        if(!threads.empty()) {
+            projected_features=trace_frame_jank_features(sources,input.at("config").at("jank_detection"),control,&threads);
+            features=array(&projected_features);
+        }
+    }
     // Standalone supplies only native-projected Trace features. Normal analysis
     // has no override; correspondence, ordering and admission remain shared.
-    if(const auto* features=cleanup_policy?array(&projected_features):array(get(input,"_trace_jank_duration_features"))) {
+    if(features) {
         using FeatureKey=std::tuple<std::string,I,I,I,I>;
         std::map<FeatureKey,const V*> index;
         for(const auto& feature:*features)index.emplace(FeatureKey{str(feature,"source_id"),
@@ -1190,7 +1210,9 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 {"marker_end_ns",feature->second->at("marker_end_ns")},
                 {"frame_association",feature->second->at("frame_association")}};
             const bool jank=truthy(get(*feature->second,"is_jank"));
-            if(!cleanup_policy){frame["_observed_jank"]=jank;frame["_detection_state"]=I(jank?1:0);}
+            // Only the explicit standalone override may reclassify a frame.
+            // Native counter projection must retain duration-mode detection.
+            if(!cleanup_policy&&supplied_features){frame["_observed_jank"]=jank;frame["_detection_state"]=I(jank?1:0);}
             else if(!jank&&int_at(frame,"_detection_state").value_or(-1)<0&&
                 str(input.at("config").at("jank_detection"),"mode")=="jank_event_sync") {
                 // A recorded valid count below the configured threshold proves

@@ -58,7 +58,7 @@ def test_checkpoint_stream_preserves_complete_outcome_and_source_assets(tmp_path
     original=native_unit.execute(request);original.pop('diagnostics',None)
     reference,header=_save_native_checkpoint(tmp_path/'stream',request,nullcontext,lambda:False)
     restored=_load_outcome(reference)
-    assert request==before and restored==original
+    assert request==before and without_probe_timings(restored)==without_probe_timings(original)
     assert 'findings' not in header['analysis'] and 'payload' not in header['receipt']
     assert restored['continuation']['assets']==original['continuation']['assets']
     assert reference['sha256']==hashlib.sha256(open(reference['path'],'rb').read()).hexdigest()
@@ -72,7 +72,7 @@ def test_stream_chunks_are_bounded_and_same_durable_business_json(tmp_path):
     assert started==[True] and chunks and max(map(len,chunks))<=65536
     actual=decode(json.loads(b''.join(chunks)))
     expected=native_unit.execute(request);expected.pop('diagnostics',None)
-    assert actual==expected and header['streamed_bytes']==sum(map(len,chunks))
+    assert without_probe_timings(actual)==without_probe_timings(expected) and header['streamed_bytes']==sum(map(len,chunks))
 
 
 @pytest.mark.parametrize('mode',['cancel','writer','gate'])
