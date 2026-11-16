@@ -9,6 +9,33 @@ from perfsage.vnext.case_scheduler import prepared_batches
 from test_case_scheduler import jobs
 
 
+@pytest.mark.parametrize('capacity',[1,2])
+def test_queued_prepare_does_not_own_permits_needed_by_running_completion(capacity):
+    from time import monotonic
+    deadline=monotonic()+3
+    released=[];retired=[];lock=Lock();active=0;peak=0
+    def check():
+        if monotonic()>deadline:raise TimeoutError('prepare/completion permit deadlock')
+    def work(job,slots,done):
+        nonlocal active,peak
+        done()
+        # Let admission observe the released native grant before this same
+        # callable re-enters finalization, matching the actual IO-mapping gap.
+        sleep(.1)
+        with done.reacquire() as final_slots:
+            with lock:active+=final_slots;peak=max(peak,active)
+            try:sleep(.005)
+            finally:
+                with lock:active-=final_slots
+        return job['id']
+    with prepared_batches(jobs(4,1),capacity,work,released.append,check,
+            max_job_slots=1,completion_slots=1,deferred_completion=True,
+            ordered=False,retire=lambda job:retired.append(job['id'])) as rows:
+        assert sorted(value for _,value in rows)==list(range(4))
+    assert active==0 and 0<peak<=capacity
+    assert sorted(released)==sorted(retired)==list(range(4))
+
+
 def test_completed_frames_reenter_shared_capacity_after_tool_wait():
     next_native=Event();lock=Lock();active=0;peak=0;grants=[];released=[]
     def work(job,slots,done):

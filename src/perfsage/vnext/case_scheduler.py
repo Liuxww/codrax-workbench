@@ -160,7 +160,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     input_pool=(ThreadPoolExecutor(max_workers=input_workers,thread_name_prefix='source-prepare')
                 if input_prepare is not None else None)
     inputs={};input_submitted=set()
-    guard=Condition();pending=[];active={};cursor=0;reserved=0;resident_bytes=0;pending_slots=0
+    guard=Condition();pending=[];active={};preparing=set();cursor=0;reserved=0;resident_bytes=0;pending_slots=0
     submitted=set();order={id(job):index for index,job in enumerate(jobs)}
     stopped=False;admission_error=None;failed=False;waiting_completions=0
     def input_completed(_):
@@ -204,6 +204,11 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         try:
             with guard:
                 while not stopped:
+                    # Flattened completion may still be writing after its
+                    # prepare callable has returned. Count the original pool
+                    # futures, so queued work cannot reserve the permits a
+                    # running callable needs to re-enter frame finalization.
+                    preparing.difference_update([future for future in preparing if future.done()])
                     for future in list(active):
                         if future.done():
                             lease=active.pop(future);reserved-=lease['held'];lease['held']=0
@@ -228,7 +233,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             inputs[index]=(future,weight);input_submitted.add(index)
                             future.add_done_callback(input_completed)
                             resident_bytes+=weight;room_units-=1;room_threads-=1
-                    while cursor<len(jobs) and reserved<capacity and not stopped and not failed:
+                    while cursor<len(jobs) and reserved<capacity and len(preparing)<capacity and not stopped and not failed:
                         # Completed tool turns re-enter the same CPU budget.
                         # They hold no permits while waiting for ordered tools.
                         if waiting_completions:break
@@ -248,6 +253,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                        if ready_slots else None)
                         head_ready=(cursor in ready_indices if ready_slots else compute_ready(cursor))
                         protect_head=not head_ready and (ordered or ordered_followup)
+                        if protect_head and len(preparing)>=capacity-1:
+                            record_wait('ordered_head');break
                         head_slots=(0 if not protect_head else
                                     minimums[id(jobs[cursor])] if ready_slots else
                                     min(limits[id(jobs[cursor])],max(1,len(jobs[cursor]['batch']['sources']))))
@@ -343,6 +350,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 pool.submit(prepare,job,slots,complete_compute) if completion_slots is not None else
                                 pool.submit(prepare,job,slots))
                         if input_pool is not None:inputs.pop(candidate)
+                        preparing.add(future)
                         if deferred_completion:future=completion_future(future)
                         active[future]=lease;reserved+=slots;pending_slots+=slots
                         if input_pool is None:resident_bytes+=weight
@@ -352,6 +360,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         while cursor in submitted:cursor+=1
                         guard.notify_all()
                     if cursor<len(jobs) and reserved>=capacity:record_wait('compute_slots')
+                    elif cursor<len(jobs) and len(preparing)>=capacity:record_wait('prepare_workers')
                     if (cursor==len(jobs) or failed) and not active:return
                     guard.wait(.05)
         except BaseException as exc:
