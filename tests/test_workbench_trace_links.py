@@ -116,7 +116,7 @@ def test_download_provenance_covers_version_plan_links_zip_and_baseline(service,
 
 
 def test_online_and_download_html_share_the_link_projection(service,monkeypatch):
-    store,result=registered(service);publish_job(store,'job',result,attempt=1)
+    store,result=registered(service)
     from perfsage.vnext import report,frame_explanation_assets
     monkeypatch.setattr(frame_explanation_assets,'prepare',lambda source:None)
     observed=[]
@@ -127,6 +127,8 @@ def test_online_and_download_html_share_the_link_projection(service,monkeypatch)
     monkeypatch.setattr(report,'render_saved_chunks',render)
     with store.db(write=True) as db:
         db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(PREFIX),))
+    publish_job(store,'job',result,attempt=1)
+    with store.db() as db:
         artifact=db.execute("SELECT id FROM artifacts WHERE name='report.html'").fetchone()[0]
     client=service[1];url='/api/workbench/v1/artifacts/'+artifact
     online=client.get(url+'/online');download=client.get(url+'/download')
@@ -135,6 +137,21 @@ def test_online_and_download_html_share_the_link_projection(service,monkeypatch)
     assert 'attachment' in download.headers['content-disposition']
     assert 'sandbox allow-scripts' in online.headers['content-security-policy']
     assert all(row['local_trace']=='' for row in observed)
+    assert len(observed)==2 # Once at publication, once for online reading.
+    from pathlib import Path
+    assert Path(result['artifacts']['report.html']).read_text(encoding='utf-8')==download.text
+    from perfsage.workbench import trace_links,report_index
+    def unexpected(*args,**kwargs):raise AssertionError('download must only read the published HTML')
+    monkeypatch.setattr(report,'render_saved_chunks',unexpected)
+    monkeypatch.setattr(trace_links,'report_projection',unexpected)
+    Path(result['artifacts']['analysis.json']).unlink()
+    again=client.get(url+'/download',headers={'Range':'bytes=0-15'})
+    assert again.status_code==206
+    assert again.content==download.content[:16]
+    with store.db() as db:
+        paths={r['name']:Path(r['path']) for r in db.execute("SELECT name,path FROM artifacts WHERE job_id='job'")}
+        receipt=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
+    assert receipt['report.html']==report_index.file_identity(paths['report.html'])
 
 
 @pytest.mark.parametrize('direct',[{},dict(base_url='https://download-proxy.example/root/')])

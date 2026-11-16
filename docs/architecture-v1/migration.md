@@ -1,5 +1,25 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 2026-11-16：HTML 发布投影与直接下载
+
+报告链接处理和启动报告请求清理从下载请求移至 Workbench 发布阶段；无投影需要时
+原 HTML 字节保持。投影使用共用生成器流式写入同目录临时文件，复用既有发布门禁、
+原子替换、SHA-256 和索引文件身份。下载使用 FileResponse，在线阅读行为保留。
+没有分析规则、C++ 职责或跨模块接口变更，不新增框架、状态表或配置项。
+
+基线对照：在测试进程内加载 HEAD 原 artifacts.py，新回归复现下载内容与磁盘 HTML
+不一致；修改后通过。相关报告/链接/归档与扩展索引/原子发布验证分批执行，新增覆盖
+三类报告、重复及并发发布、渲染/索引失败、取消清理、源 JSON 缺失、禁用渲染器、
+Range 和 8 MiB 字节一致性。扩展索引测试
+test_saved_frame_thread_windows_pagination_and_missing_facts 的部分结论断言仍失败，
+换回 HEAD 原 artifacts.py 同样复现，未修改该逻辑或冻结基线。
+
+本机将 119.14 MiB 实际已生成报告复制到 G 盘隔离目录，经真实 Workbench HTTP 路由
+及 TestClient 下载返回 200、SHA-256 相同，Range 返回 206；删除源 JSON 并禁止投影和
+渲染调用后仍成功。此为本机文件/接口验证，不是重新执行 Trace 分析或远端现场验收。
+产物与缓存位于 G:/codrax_test/tmp/report-download-* 及 pytest-cache/report-download-*。
+验证阶段未部署。部署/回退及旧报告链接冻结语义见 contracts.md 同日条目。
+
 ## 2026-11-14：共享目录提交元数据与复制并发
 
 现场输入由用户报告：724 Trace、4个数据集/挂载、43 workers，约24分钟等待发现/提交，

@@ -45,12 +45,16 @@ def test_artifact_hashing_does_not_hold_writer_and_cancel_is_revalidated(service
     with store.db() as db:assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==0
 
 
-def test_concurrent_preparation_publishes_one_index_with_valid_file_seal(service,monkeypatch):
+@pytest.mark.parametrize('projected',[False,True])
+def test_concurrent_preparation_publishes_one_index_with_valid_file_seal(service,monkeypatch,projected):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from pathlib import Path
     from perfsage.workbench import report_index
     store,result=registered(service)
+    if projected:
+        monkeypatch.setattr('perfsage.workbench.trace_links.report_projection',lambda *args:('https://viewer/',lambda value:value))
+        monkeypatch.setattr('perfsage.workbench.artifacts._report_chunks',lambda *args:iter(['<html>published</html>']))
     original=report_index.build;ready=Barrier(2)
     def build(*args,**kwargs):
         candidate=original(*args,**kwargs)
@@ -65,6 +69,7 @@ def test_concurrent_preparation_publishes_one_index_with_valid_file_seal(service
         receipt=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
     assert report_index.seal(paths)==receipt
     assert not list(paths[report_index.NAME].parent.glob('publication-*'))
+    assert not list(paths['report.html'].parent.glob('publication-html-*'))
 
 
 def registered(service):
@@ -96,7 +101,7 @@ def test_only_confirmed_current_authorized_attempt_publishes(service):
         assert db.execute('SELECT COUNT(*) FROM report_indexes').fetchone()[0]==1
 
 
-def test_online_startup_agent_uses_published_report_without_local_report_files(service):
+def test_online_startup_agent_uses_published_report_without_local_report_files(service,monkeypatch):
     from pathlib import Path
     from html import escape
     store,result=registered(service)
@@ -117,13 +122,91 @@ def test_online_startup_agent_uses_published_report_without_local_report_files(s
     assert response.status_code==200
     assert 'PRIVATE_HANDOFF_JSON' not in response.text
     assert 'AGENT_RESULT' in response.text and '实际问题' in response.text
-    download=client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/download')
+    from perfsage.vnext import result_store
+    def unexpected(*args,**kwargs):raise AssertionError('download must not read saved JSON')
+    with monkeypatch.context() as download_patch:
+        download_patch.setattr(result_store,'read_result',unexpected)
+        download=client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/download')
     assert download.status_code==200 and 'PRIVATE_HANDOFF_JSON' not in download.text
     assert 'AGENT_RESULT' in download.text
     assert 'frame-src about:' in response.headers['content-security-policy']
     assert 'allow-same-origin' not in response.headers['content-security-policy']
     Path(result['artifacts']['report.html']).write_text('tampered',encoding='utf-8')
     assert client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/online').status_code==409
+
+
+@pytest.mark.parametrize('failure',['render','index','cancel'])
+def test_projected_publication_failure_keeps_generated_html_and_cleans_scratch(service,monkeypatch,failure):
+    from pathlib import Path
+    from perfsage.workbench import artifacts,report_index
+    store,result=registered(service)
+    path=Path(result['artifacts']['report.html']);original=path.read_bytes()
+    monkeypatch.setattr('perfsage.workbench.trace_links.report_projection',lambda *args:('https://viewer/',lambda value:value))
+    def chunks(*args):
+        yield '<html>projected'
+        if failure=='render':raise RuntimeError('render failed')
+        if failure=='cancel':
+            with store.db(write=True) as db:db.execute("UPDATE jobs SET cancel_requested=1 WHERE id='job'")
+        yield '</html>'
+    monkeypatch.setattr(artifacts,'_report_chunks',chunks)
+    if failure=='index':
+        def failed(*args,**kwargs):raise RuntimeError('index failed')
+        monkeypatch.setattr(report_index,'build',failed)
+    if failure=='cancel':publish_job(store,'job',result,attempt=1)
+    else:
+        with pytest.raises(RuntimeError,match=failure+' failed'):publish_job(store,'job',result,attempt=1)
+    assert path.read_bytes()==original
+    assert not list(path.parent.glob('publication-html-*'))
+    with store.db() as db:assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==0
+
+
+@pytest.mark.parametrize('kind',['trace','fence-gap','startup'])
+def test_download_reuses_publication_with_no_source_or_renderer(service,monkeypatch,kind):
+    from pathlib import Path
+    from perfsage.workbench import artifacts,report_index
+    store,result=registered(service)
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind=kind)),))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode('https://viewer/'),))
+    calls=[]
+    def chunks(*args):
+        calls.append(kind)
+        yield '<!doctype html><p>saved '+kind+'</p>'
+    monkeypatch.setattr(artifacts,'_report_chunks',chunks)
+    publish_job(store,'job',result,attempt=1)
+    publish_job(store,'job',result,attempt=1)
+    assert calls==[kind]
+    with store.db() as db:
+        rows=db.execute("SELECT * FROM artifacts WHERE job_id='job'").fetchall()
+        receipt=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
+    paths=report_index.source_paths(rows)
+    assert report_index.seal(paths)==receipt
+    path=Path(result['artifacts']['report.html']);expected=path.read_bytes()
+    Path(result['artifacts']['analysis.json']).unlink()
+    def unexpected(*args,**kwargs):raise AssertionError('download invoked report processing')
+    monkeypatch.setattr(artifacts,'_report_chunks',unexpected)
+    monkeypatch.setattr('perfsage.workbench.trace_links.report_projection',unexpected)
+    row=next(row for row in rows if row['media_type']=='text/html')
+    response=service[1].get('/api/workbench/v1/artifacts/'+row['id']+'/download')
+    assert response.status_code==200 and response.content==expected
+    assert int(response.headers['content-length'])==len(expected)
+    assert not list(path.parent.glob('publication-html-*'))
+
+
+def test_large_generated_html_download_keeps_exact_bytes(service,monkeypatch):
+    from pathlib import Path
+    from perfsage.workbench import artifacts
+    store,result=registered(service)
+    payload=b'<!doctype html><script>'+b'x'*(8*1024*1024)+b'</script>'
+    Path(result['artifacts']['report.html']).write_bytes(payload)
+    def unexpected(*args,**kwargs):raise AssertionError('unchanged HTML must not be rendered')
+    monkeypatch.setattr(artifacts,'_report_chunks',unexpected)
+    publish_job(store,'job',result,attempt=1)
+    Path(result['artifacts']['analysis.json']).unlink()
+    with store.db() as db:artifact=db.execute("SELECT id FROM artifacts WHERE name='report.html'").fetchone()[0]
+    response=service[1].get('/api/workbench/v1/artifacts/'+artifact+'/download')
+    assert response.status_code==200 and response.content==payload
+    assert int(response.headers['content-length'])==len(payload)
 
 
 def test_direct_online_sandbox_and_download_is_attachment(service):
@@ -180,6 +263,9 @@ def test_saved_scope_requires_matching_registered_observation():
 @pytest.mark.parametrize('kind',['trace','fence-gap','startup'])
 def test_analysis_json_is_internal_even_for_direct_download(service,kind):
     store,result=registered(service)
+    if kind=='startup':
+        from pathlib import Path
+        Path(result['artifacts']['analysis.json']).write_text(encode(dict(schema_version='startup-agent-report/1',startups=[])),encoding='utf-8')
     with store.db(write=True) as db:db.execute('UPDATE jobs SET request=? WHERE id=?',(encode({'kind':kind}),'job'))
     publish_job(store,'job',result,attempt=1)
     _,client,_,_,_=service

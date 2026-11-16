@@ -110,20 +110,40 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 if row and row['manifest']:entries.extend(json.loads(row['manifest']).get('entries',[]))
     # File reads, hashing and result traversal must never hold the catalog writer.
     prepared=[]
+    replacements={}
+    from .trace_links import report_projection
+    prefix,link_projection=report_projection(store,job_id)
+    def projection(value):return _project(link_projection(value))
     for name,path in engine_status.get('artifacts',{}).items():
         if name not in RESULT_NAMES:continue
         candidate=_controlled(store,job['project_id'],path)
-        prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',_digest(candidate)))
+        content=candidate
+        if name.endswith('.html') and (prefix or request.get('kind')=='startup'):
+            with store.db() as db:
+                existing=db.execute('SELECT sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()
+            if existing is None:
+                sources=engine_status.get('artifacts',{})
+                source=next((sources[key] for key in ('analysis.json','result.json') if key in sources),None)
+                if source is None:raise WorkbenchError('report_projection_unavailable',409)
+                source=_controlled(store,job['project_id'],source)
+                fd,temporary=tempfile.mkstemp(prefix='publication-html-',suffix='.tmp',dir=candidate.parent)
+                content=Path(temporary)
+                cleanup.callback(content.unlink,missing_ok=True)
+                with os.fdopen(fd,'w',encoding='utf-8',newline='') as stream:
+                    for chunk in _report_chunks(store,job_id,request,candidate,source,projection):stream.write(chunk)
+                    stream.flush();os.fsync(stream.fileno())
+                replacements[name]=(content,candidate)
+        prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',_digest(content)))
     if outcome_status is not None:
         names={row[0] for row in prepared}
         if 'report.html' not in names or not names.intersection(('analysis.json','result.json')):
             raise WorkbenchError('publication_incomplete')
     from .report_index import NAME as INDEX_NAME, build as build_query_index,file_identity
     index_identities=None
-    source_rows={name:(Path(path),digest) for name,path,_,digest in prepared
+    source_rows={name:(replacements[name][0] if name in replacements else Path(path),digest) for name,path,_,digest in prepared
                  if name in ('report.html','analysis.json','result.json')}
     if 'report.html' in source_rows:
-        report=source_rows['report.html'][0]
+        report=next(Path(path) for name,path,_,_ in prepared if name=='report.html')
         index_path=report.parent/(report.stem+'-query')/INDEX_NAME
         index_path.parent.mkdir(parents=True,exist_ok=True)
         descriptor,temporary=tempfile.mkstemp(prefix='publication-',suffix='.sqlite',dir=index_path.parent)
@@ -174,6 +194,15 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if not current or current['cancel_requested'] or not authorized(db,current):return
         if current['attempt']!=attempt or current['status']!='running' or current['engine_run_id']!=engine_status['run_id']:return
         if current['request']!=job['request']:return
+        for name,(temporary,target) in replacements.items():
+            existing=db.execute('SELECT sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()
+            digest=next(row[3] for row in prepared if row[0]==name)
+            if existing is not None:
+                if existing['sha256']!=digest:raise WorkbenchError('artifact_changed',409)
+            else:
+                os.replace(temporary,target)
+            if index_identities is not None and name in index_identities:
+                index_identities[name]=file_identity(target)
         if index_identities is not None:
             os.replace(index_candidate,index_path)
             index_identities[INDEX_NAME]=file_identity(index_path)
@@ -240,16 +269,15 @@ def artifact_response(store,row,operation,load_id=None):
     path=_controlled(store,row['project_id'],row['path'])
     if not path.is_file() or _digest(path)!=row['sha256']:
         raise WorkbenchError('artifact_changed',409)
-    from .trace_links import report_projection
-    prefix,link_projection=report_projection(store,row['job_id'])
-    def projection(value):return _project(link_projection(value))
-    startup=json.loads(job['request']).get('kind')=='startup'
-    if operation=='download' and not ((prefix or startup) and row['media_type']=='text/html'):
+    if operation=='download' and row['media_type']!='application/json':
         from ..output_branding import public_output_name
-        if row['media_type']=='application/json':
-            from ..vnext.result_store import read_result
-            return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
         return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
+    from .trace_links import report_projection
+    _,link_projection=report_projection(store,row['job_id'])
+    def projection(value):return _project(link_projection(value))
+    if operation=='download':
+        from ..vnext.result_store import read_result
+        return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     # Shared offline renderer remains the sole report projection. Online mode
     # removes local raw-file links while preserving supplied HTTP viewer URLs.
@@ -258,7 +286,13 @@ def artifact_response(store,row,operation,load_id=None):
         candidates=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name IN ('analysis.json','result.json') ORDER BY name",(row['job_id'],)).fetchall()
     if not candidates:raise WorkbenchError('report_projection_unavailable',409)
     source=_controlled(store,row['project_id'],candidates[0]['path'])
-    kind=json.loads(job['request']).get('kind','trace')
+    html=''.join(_report_chunks(store,row['job_id'],json.loads(job['request']),path,source,projection))
+    return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})
+
+
+def _report_chunks(store,job_id,request,path,source,projection):
+    """Shared publication/online projection; downloads only serve sealed files."""
+    kind=request.get('kind','trace')
     if kind=='trace':
         from ..vnext.frame_explanation_assets import prepare
         from ..vnext.report import render_saved_chunks
@@ -268,29 +302,25 @@ def artifact_response(store,row,operation,load_id=None):
         from .evolution_collection import read_job_status
         try:
             with store.db() as db:
-                gap_collection_status=read_job_status(db,row['job_id'])
+                gap_collection_status=read_job_status(db,job_id)
         except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
             gap_collection_status=dict(status='unavailable',coverage='unknown',
                 reason='gap_collection_status_unavailable',error=type(exc).__name__)
-        html=''.join(render_saved_chunks(source,projection=projection,
-            gap_collection_status=gap_collection_status))
+        yield from render_saved_chunks(source,projection=projection,
+            gap_collection_status=gap_collection_status)
     else:
         from ..vnext.result_store import read_result
         saved=read_result(source)
         data=projection(saved)
         if kind=='fence-gap':
             from ..vnext.window_report import render_fence_window_report as render
-            html=render(data)
+            yield render(data)
         elif saved.get('schema_version')=='startup-agent-report/1':
             # Agent reports are self-contained published artifacts. Re-rendering
             # projected JSON turns private report paths into basenames and also
             # needlessly depends on the original agent workspace remaining live.
             from ..startup_report_projection import without_request_html
-            html=without_request_html(path.read_text(encoding='utf-8-sig'))
+            yield without_request_html(path.read_text(encoding='utf-8-sig'))
         else:
             from ..startup_report import render_startup_report
-            html=render_startup_report(data)
-    if operation=='download':
-        from ..output_branding import public_output_name
-        return HTMLResponse(html,headers={'Content-Disposition':'attachment; filename="'+public_output_name(row['name'])+'"','Cache-Control':'private, no-store'})
-    return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})
+            yield render_startup_report(data)
