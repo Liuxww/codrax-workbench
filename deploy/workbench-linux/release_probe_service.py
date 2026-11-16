@@ -204,11 +204,20 @@ def synthetic_summary_message(message):
     """Reply to the real saved-evidence tool protocol, without a model."""
     messages=message['messages']
     initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
+    isolated=initial.get('stage') in ('final_summary','final_review')
+    delivered=initial.get('delivered_data',[]) if isolated else []
+    final_review=isolated and initial['stage']=='final_review'
+    if isolated:
+        assert message.get('tool_choice')=='none' and not message.get('tools'), 'final summary must disable tools'
+        assert message.get('response_format')=={'type':'json_object'}, 'final summary JSON mode missing'
+        assert [row['role'] for row in messages]==['system','user'], 'final summary retained tool control history'
+        initial=initial['initial']
     assert isinstance(initial.get('inventory'),dict), 'summary agent inventory missing'
     names={call['id']:call['function']['name'] for row in messages
            for call in row.get('tool_calls',[])}
     replies=[(names[row['tool_call_id']],json.loads(row['content']))
              for row in messages if row['role']=='tool']
+    if isolated:replies=[(row['tool'],row['result']) for row in delivered]
     def tool(name,arguments,phase):
         advertised={row['function']['name'] for row in message.get('tools',[])}
         assert name in advertised, 'summary tool not advertised: '+name
@@ -228,6 +237,7 @@ def synthetic_summary_message(message):
     summaries=initial.get('operation_summary_status',[])
     summary_requests=[json.loads(call['function']['arguments']) for row in messages
         for call in row.get('tool_calls',[]) if call['function']['name']=='read_operation_summary']
+    if isolated:summary_requests=[row['arguments'] for row in delivered if row['tool']=='read_operation_summary']
     if replies and replies[-1][0]=='read_operation_summary' and replies[-1][1].get('next_part') is not None:
         return tool('read_operation_summary',dict(operation_id=summary_requests[-1]['operation_id'],
             part=replies[-1][1]['next_part']),'operation-read-'+str(replies[-1][1]['next_part']))
@@ -254,7 +264,7 @@ def synthetic_summary_message(message):
                 name='Synthetic saved pattern',finding=text,evidence_refs=refs,counterevidence_refs=[],
                 uncertainty='Synthetic protocol only; no Trace-wide inference.')])],
         other_issues='',limitations='Synthetic protocol check only.')
-    review=messages[-1]['role']=='user' and '最后进行一次事实复核' in messages[-1]['content']
+    review=final_review or messages[-1]['role']=='user' and '最后进行一次事实复核' in messages[-1]['content']
     return dict(role='assistant',content=json.dumps(answer)), 'review' if review else 'answer'
 
 

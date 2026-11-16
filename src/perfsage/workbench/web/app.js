@@ -758,6 +758,7 @@ function jobActions(job, only) {
       await loadJobs();if(state.detailJob===job.id && !$('job-detail').hidden) await showJob(job.id,{refresh:true});
     }));
   }
+  if (actions.includes('regenerate-version-summary')) row.append(button('重新生成版本总结',async () => {await submitJobAction(job,'regenerate-version-summary');await loadJobs();}));
   if (actions.includes('cancel')) row.append(button('请求取消',async () => {await submitJobAction(job,'cancel'); await loadJobs();}));
   if(job.kind==='analysis' && job.error_code==='analysis_engine_changed' && (actions.includes('rerun') || only==='resume')) row.append(button('恢复原任务',() => notice(errors.analysis_engine_changed)));
   if (actions.includes('resume') && job.error_code!=='analysis_engine_changed') row.append(button('恢复原任务',async () => {await submitJobAction(job,'resume'); await loadJobs();}));

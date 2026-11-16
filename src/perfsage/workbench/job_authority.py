@@ -108,7 +108,8 @@ def recover_attempt(db,job_id,attempt,status,progress,*,owner_alive,now=None):
     return True
 
 
-def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,compatible_engine_run_id=None,allow_incomplete_summary=False):
+def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,compatible_engine_run_id=None,allow_incomplete_summary=False,resume_stage=None):
+    if resume_stage not in (None,'version_summary_only'):raise ValueError('unknown summary resume stage')
     row=db.execute('SELECT * FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
     if (not row or row['status']!=expected_status or not (row['status'] in ('failed','cancelled','recovery_required')
                 or row['status']=='completed' and row['kind']=='analysis' and allow_incomplete_summary is True)
@@ -116,6 +117,7 @@ def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,com
                 (not compatible_engine_run_id or row['engine_run_id']!=compatible_engine_run_id))):
         return None
     projection=json.loads(row['projection'] or '{}');projection['resume_actor']=resume_actor
+    if resume_stage is not None:projection['resume_stage']=resume_stage
     db.execute("UPDATE jobs SET status='queued',cancel_requested=0,explicit_resume=1,control_revision=control_revision+1,projection=?,updated=? "
         'WHERE id=? AND attempt=?',(encode(projection),time.time() if now is None else now,job_id,attempt))
     from .job_intents import enqueue

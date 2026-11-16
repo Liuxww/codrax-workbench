@@ -289,7 +289,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if contexts:config['source_contexts']=contexts
     if planned_sources is not None:
         for source in planned_sources:
-            contexts[source['path']]={key:source[key] for key in ('data_directory','operation_files','io_map_files','io_map_file','io_map_prepared','io_map_deferred','prepared_source_id','capture_name','case_directory','business_identity_required') if key in source}
+            contexts[source['path']]={key:source[key] for key in ('data_directory','operation_files','io_map_files','io_map_file','io_map_prepared','io_map_deferred','prepared_source_id','capture_name','case_directory','business_identity_required',
+                'display_execution_id','execution_label','execution_display_name','execution_display_kind') if key in source}
         config['source_contexts']=contexts
     if contexts:
         with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
@@ -581,6 +582,8 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
             options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
             if summary_model is not None:options['summary_model']=summary_model
             options['summary_observer']=summary_observer
+            resume_stage=json.loads(job['projection'] or '{}').get('resume_stage')
+            if resume_stage is not None:options['resume_stage']=resume_stage
             result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
             if result['status'] in ('completed','partial','failed'):
                 # The facade may return a minimal ack. Read its authoritative

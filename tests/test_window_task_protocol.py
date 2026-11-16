@@ -62,6 +62,30 @@ def test_submission_idempotence_is_concurrent_and_configuration_frozen(tmp_path)
         tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={'workers':3})
 
 
+@pytest.mark.parametrize('proof',[True,False])
+def test_completed_trace_facade_version_retry_requires_explicit_proof_and_forwards_stage(tmp_path,monkeypatch,proof):
+    from perfsage.vnext import engine,summary_publication
+    from perfsage.vnext.catalog import Catalog
+    trace=tmp_path/'input.ftrace';trace.write_text('# saved trace','utf8')
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_trace_task(workspace,'version-retry',[str(trace)],configuration={})
+    from perfsage.runtime_storage import execution_directory
+    execution=execution_directory(workspace,task['run_id'],'trace',None);execution.mkdir(parents=True,exist_ok=True)
+    (execution/'import.json').write_text(json.dumps(dict(run_id=task['run_id'],config={})),encoding='utf8')
+    with Catalog(workspace/'catalog.sqlite').db() as db:
+        db.execute("UPDATE window_task SET status='completed' WHERE run_id=?",(task['run_id'],))
+    monkeypatch.setattr(summary_publication,'version_summary_retry_input',lambda *a:dict(path='saved') if proof else None)
+    calls=[]
+    monkeypatch.setattr(engine,'analyze_run',lambda run,**kwargs:calls.append(kwargs) or dict(status='succeeded'))
+    if proof:
+        assert tasks.execute_window_task(workspace,task['run_id'],resume=True,resume_stage='version_summary_only',defer_retention=True)['status']=='completed'
+        assert calls[0]['resume_stage']=='version_summary_only' and calls[0]['resume'] is True
+    else:
+        with pytest.raises(ValueError,match='retry proof'):
+            tasks.execute_window_task(workspace,task['run_id'],resume=True,resume_stage='version_summary_only',defer_retention=True)
+        assert not calls
+
+
 
 
 

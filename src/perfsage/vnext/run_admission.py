@@ -184,7 +184,8 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
         if acquisition_metadata is not None:
             context=acquisition_metadata['source_contexts'].get(str(trace_path),context)
         if context:
-            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','io_map_prepared','io_map_deferred','prepared_source_id','capture_name','case_directory','business_identity_required') if key in context})
+            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','io_map_prepared','io_map_deferred','prepared_source_id','capture_name','case_directory','business_identity_required',
+                'display_execution_id','execution_label','execution_display_name','execution_display_kind') if key in context})
             if acquisition_metadata is not None:
                 source.update({key:context[key] for key in ('test_case_name','test_case_execution_id') if key in context})
         # A version/shared acquisition may store the Trace under an opaque

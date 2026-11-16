@@ -20,6 +20,15 @@ ARCHITECTURE='langchain-framewise-codrax/1'
 FRAME_PROMPT_VERSION='frame-standard-request/4'
 
 
+def _execution_display_label(source):
+    """Use declared presentation metadata, never the internal joining key."""
+    for key in ('display_execution_id','execution_label','execution_display_name'):
+        value=source.get(key)
+        if type(value) is int:return str(value)
+        if isinstance(value,str) and value.strip():return value.strip()
+    return '未提供'
+
+
 def standard_runtime_arguments(endpoint):
     """Keep provider options while this adapter owns standard input/output flags."""
     owned={'--request','--request-json','--htrace','--trace','--root-causes-out','--report-html','--report-md',
@@ -114,7 +123,7 @@ class FramewisePlan:
         value={key:row.get(key) for key in ('observation_id','source_id','side','thread_id','start_ns','end_ns')}
         source=self.sources.get(row.get('source_id'),{})
         value['execution_id']=source.get('test_case_execution_id')
-        value['execution_label']=source.get('execution_display_name') or value['execution_id']
+        value['execution_label']=_execution_display_label(source)
         value['operation_id']=self.operation['operation_id']
         value['vsync_id']=(row.get('frame_metrics') or {}).get('vsync_id',row.get('vsync_id'))
         keys=('source_id','side','thread_id','start_ns','end_ns')
@@ -425,7 +434,7 @@ def comparison_coverage(plan):
     for identity in plan.targets:
         frame=plan.frame(identity);execution=frame['execution_id']
         key=execution or '身份未记录：'+str(frame['source_id'])
-        row=groups.setdefault(key,dict(execution_id=execution,execution_label=frame['execution_label'] or '未记录',target_frames=0,saved_candidate_frames=0))
+        row=groups.setdefault(key,dict(execution_id=execution,execution_label=frame['execution_label'],target_frames=0,saved_candidate_frames=0))
         row['target_frames']+=1
         row['saved_candidate_frames']+=bool(plan.candidates.get(identity))
     missing=[row for row in groups.values() if row['execution_id'] and row['execution_id'] not in baseline_executions]
@@ -449,13 +458,17 @@ def comparison_coverage(plan):
     summary='目标丢帧观察涉及 %d 次执行；基线缺少同执行 ID 的 %d 次执行，涉及 %d 条目标丢帧观察。'%(len(groups),len(missing),value['missing_baseline_target_frames'])
     if 'comparable_frame_count_delta' in value:
         summary+='原始丢帧差值 %+d；排除测试用例执行差异 %d 帧后，可对照执行的丢帧差值 %+d。'%(value['raw_frame_count_delta'],value['excluded_test_execution_frames'],value['comparable_frame_count_delta'])
-    identities={source.get('test_case_execution_id'):source.get('execution_display_name') or source.get('test_case_execution_id') for source in plan.sources.values()}
+    display_labels={}
+    for source in plan.sources.values():
+        label=_execution_display_label(source)
+        if label!='未提供':display_labels.setdefault(source.get('test_case_execution_id'),set()).add(label)
+    identities={key:' / '.join(sorted(labels)) for key,labels in display_labels.items()}
     executions=[]
     if counts:
         for row in counts['executions']:
             if not (row['target_frames'] or row['baseline_frames'] or row['execution_id'] in groups):continue
             identity=row['execution_id'];common=row['category']=='common'
-            executions.append(dict(row,execution_label=identities.get(identity) or '未记录',
+            executions.append(dict(row,execution_label=identities.get(identity) or '未提供',
                 target_operation_ms=_saved_operation_duration_ms(plan,identity,'target') if row['target_execution_present'] else None,
                 baseline_operation_ms=_saved_operation_duration_ms(plan,identity,'baseline') if row['baseline_execution_present'] else None,
                 comparable_frame_delta=row['frame_delta'] if common and identity not in {r['execution_id'] for r in incomplete} else None))
@@ -482,7 +495,9 @@ def comparison_coverage(plan):
     if incomplete:
         summary+='另有 %d 次执行存在同执行基线 Trace，但未保存本操作/帧的对照证据，不能据此断言操作缺失或性能劣化。'%len(incomplete)
     html='<details class="execution-coverage"><summary><h3 style="display:inline">测试任务执行与对照覆盖</h3></summary><p>'+message+'</p><p>'+summary+'</p>'
-    if any(source.get('execution_display_kind')=='original_capture_directory' for source in plan.sources.values()):
+    if any(row['execution_label']=='未提供' for row in executions):
+        html+='<p>部分来源未保存原始执行标识，显示为“未提供”；内部关联键仅用于匹配与统计，不作为原始标识展示。</p>'
+    if any(source.get('execution_display_kind')=='original_capture_directory' and _execution_display_label(source)!='未提供' for source in plan.sources.values()):
         html+='<p>本批原始数据未提供独立执行 ID；下表使用原始版本与采集目录标识，不使用联调数据的内部生成值。</p>'
     html+='<p>当前操作：'+escape(plan.operation.get('atom_scene_operation') or '未提供')+'。操作时长按保存的半开操作区间换算为 ms，不是丢帧耗时之和；无对应执行不记为零时长。</p>'
     headers=['原始执行标识','目标丢帧','基线丢帧','共有执行差值','目标操作时长（ms）','基线操作时长（ms）','对照状态']
@@ -492,6 +507,69 @@ def comparison_coverage(plan):
     html+='</details>'
     markdown='### 测试任务执行与对照覆盖\n\n'+message+'\n\n'+summary+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(lines)+'\n\n'
     return value,html,markdown
+
+
+def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:False):
+    """Rebuild host presentation from frozen inputs and original frame answers."""
+    check=lambda:check_cancelled(cancelled)
+    check()
+    if analysis.get('summary_architecture')!=ARCHITECTURE:
+        raise ValueError('host reprojection requires saved framewise operation results')
+    facts=Path(analysis['saved_input_path']);checksum=analysis['saved_input_sha256']
+    directory=Path(directory)
+    if directory.resolve()==facts.parent.resolve():
+        raise ValueError('host reprojection must not overwrite the original operation report')
+    if digest(facts)!=checksum:raise ValueError('saved operation facts changed before host reprojection')
+    with facts.open(encoding='utf8') as stream:header=json.loads(next(stream))
+    operation=header.get('operation')
+    if not isinstance(operation,dict) or not operation.get('operation_id'):
+        raise ValueError('saved operation header is unavailable')
+    review_path=facts.parent/'frame-matching-review.json'
+    review=json.loads(review_path.read_text('utf8')) if review_path.is_file() else None
+    if review is not None and review.get('input_sha256')!=checksum:
+        raise ValueError('saved matching review is not bound to the operation facts')
+    plan=FramewisePlan(directory,manifest,operation,facts,[])
+    reviews=(review or {}).get('reviews') or []
+    plan.reviews={row['target_observation_id']:row for row in reviews}
+    if len(plan.reviews)!=len(reviews) or not set(plan.reviews)<=set(plan.targets):
+        raise ValueError('saved matching review target identities changed')
+    frames=analysis.get('frame_comparisons') or []
+    seen=set();verified_files=[]
+    for frame in frames:
+        check()
+        identity=frame.get('target_observation_id')
+        saved_review=frame.get('matching_review') or {}
+        if (identity in seen or identity not in plan.targets or saved_review.get('target_observation_id')!=identity
+                or identity in plan.reviews and saved_review!=plan.reviews[identity]):
+            raise ValueError('saved frame answer does not match its original matching review')
+        if saved_review.get('decision') not in ('retain','reference_only','no_correspondence','insufficient','target_only'):
+            raise ValueError('saved frame answer has no explicit matching decision')
+        if saved_review.get('candidate_observation_id') and saved_review['candidate_observation_id']!=plan.candidates.get(identity):
+            raise ValueError('saved frame answer changes the original baseline candidate')
+        plan.reviews[identity]=saved_review
+        seen.add(identity)
+        for kind in ('html','markdown'):
+            saved=frame.get('report') or {}
+            if saved.get(kind+'_path') and (not saved.get(kind+'_sha256') or
+                    digest(saved[kind+'_path'])!=saved[kind+'_sha256']):
+                raise ValueError('saved Codrax '+kind+' changed before host reprojection')
+            if saved.get(kind+'_path'):verified_files.append((saved[kind+'_path'],saved[kind+'_sha256']))
+    if set(plan.dispatch_targets)!=seen:
+        raise ValueError('saved frame answers do not cover the original eligible target identities')
+    check();directory.mkdir(parents=True,exist_ok=True)
+    matching_complete=(not operation.get('has_baseline',True) or bool(review and review.get('complete') is True and plan.ready))
+    report=assemble_framewise(directory,dict(answer={},display_answer={}),{},frames,plan,matching_complete,None,'','')
+    check()
+    if digest(facts)!=checksum or any(digest(path)!=expected for path,expected in verified_files):
+        raise ValueError('saved operation evidence changed during host reprojection')
+    from .operation_agent_summary import _analysis
+    projected=_analysis(report,directory)
+    host_fields=('html','comparison_coverage','retained_statistics','generation_in_progress','auxiliary_conclusion')
+    return dict(analysis,**{key:projected[key] for key in host_fields},
+        host_projection=dict(input_sha256=checksum,original_frame_reports_verified=True,
+            matching_review_source='saved_matching_receipt' if review is not None else 'saved_frame_results',
+            matching_review_complete=matching_complete,
+            **{key:report[key] for key in ('html_path','html_sha256','markdown_path','markdown_sha256')}))
 
 
 def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown):
@@ -516,7 +594,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         statistic_rows.append('<tr>'+''.join('<td>'+escape(value)+'</td>' for value in cells)+'</tr>')
         statistic_lines.append('| '+' | '.join(cells)+' |')
     headers=['原始根因分类','目标涉及帧','目标影响量','基线涉及帧','基线影响量','原始涉及帧数量差']
-    statistics_note='复用既有原生计数、去重与影响量投影；不包含 LangChain 生成的问题优先级、判断或建议。同帧可能涉及多类原因，各行不能相加；这些原始统计尚未排除测试执行覆盖差异，不等同于版本劣化。'
+    statistics_note='复用既有原生计数、去重与影响量投影。同帧可能涉及多类原因，各行不能相加；这些原始统计尚未排除测试执行覆盖差异，不等同于版本劣化。'
     columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (34,12,15,12,15,12))+'</colgroup>'
     statistics_html='<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary><p>'+statistics_note+'</p><table class="root-statistics">'+columns+'<thead><tr>'+''.join('<th>'+value+'</th>' for value in headers)+'</tr></thead><tbody>'+''.join(statistic_rows)+'</tbody></table></details>'
     statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(statistic_lines)+'\n\n'

@@ -175,6 +175,34 @@ class SummaryEvidence:
             raise ValueError('operation summary refers outside frozen version facts')
         for ref in refs:self.known[ref]=dict(self.statistics.known[ref])
 
+    def reuse_operation_result(self,summary):
+        """Admit delivered Codrax results, without claiming full native facts were read."""
+        if summary.get('status')!='succeeded':return
+        admitted={}
+        for result in summary.get('frame_results') or []:
+            self.check()
+            if result.get('status')!='succeeded' or not isinstance(result.get('answer_markdown'),str) or not result['answer_markdown'].strip():
+                continue
+            frames=[('target',result.get('target_frame')),*[('baseline',frame) for frame in result.get('baseline_frames') or []]]
+            for side,frame in frames:
+                if not isinstance(frame,dict):raise ValueError('saved operation result lacks frame identity')
+                identity=frame.get('observation_id')
+                location=self.db.execute('SELECT position,size FROM facts WHERE id=?',(identity,)).fetchone()
+                if not location:raise ValueError('saved operation result observation unavailable')
+                with self.path.open('rb') as stream:
+                    stream.seek(location[0]);saved=json.loads(stream.read(location[1]))
+                fields=('source_id','side','thread_id','start_ns','end_ns','operation_id')
+                if (frame.get('side')!=side or any(frame.get(key) is None or frame[key]!=saved.get(key) for key in fields)
+                        or frame['operation_id']!=summary.get('operation_id')
+                        or type(frame['start_ns']) is not int or type(frame['end_ns']) is not int
+                        or frame['start_ns']>=frame['end_ns']):
+                    raise ValueError('saved operation result frame scope does not match frozen facts')
+                admitted[identity]=dict(evidence_scope(saved),**{key:saved[key] for key in fields},
+                    fact_view='saved_operation_result')
+        # Validate the whole handoff before admitting any identity. A prior full
+        # read or explicit core view retains its stronger delivery receipt.
+        for identity,scope in admitted.items():self.known.setdefault(identity,scope)
+
     def read_memberships(self):
         """Project saved membership of already fully read frames for final review."""
         rows=[]

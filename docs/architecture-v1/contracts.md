@@ -9686,3 +9686,11 @@ direct 完成路径通过移动 assignment 交接 analysis，避免 initializer_
 其他 source、query、grant 及未知字段完整保留，缓存重放不创建额度。回执字段、规范
 JSON、SHA256、token、指纹、预算准入与证据检查完全沿用原规则；内部 Value 移动减少
 中间复制，不删除持久化字段或改变缓存协议版本。
+
+# 版本总结单独重试控制契约（2026-11-17）
+
+`regenerate-version-summary` 仅对已完成、版本汇总失败或部分可用且保存输入证明有效的任务开放。它经既有 `job_authority.request_resume` CAS、`job_intents` outbox 和新 attempt 运行；`projection.resume_stage=version_summary_only` 逐级传给 worker、`execute_window_task` 与 `analyze_run`，可选参数默认 `None`，不进入冻结分析配置或原生缓存身份。取消后恢复同一重试阶段。
+
+`version_summary_retry_input` 检查实际 run 目录身份、保存版本输入 SHA、分析指纹、操作集合、逐帧答案/配对/边界及辅助统计一致性。engine 另保留源快照、kernel、成功状态和帧卡 schema 校验；任一不符应拒绝该阶段，不能退回 native 或操作/逐帧调查。保存 findings 经既有 `JsonRows` 流式保留，旧版本输入与失败 receipt 不覆盖，新独立目录承载本次重试材料。
+
+仅允许纯宿主 HTML 重投影和版本 LangChain 汇总，不重做匹配，不调用 Codrax，不修改原始 findings 或 Codrax 原文。结果经既有 `SummaryPublication`、publication fence 和 running attempt 的渐进发布生成新 immutable revision，原 artifact ID 更新到新版本；中间失败保留旧可下载报告。终态发布证明与版本汇总完整性分别记录，partial 汇总不能被当作完整生成成功。

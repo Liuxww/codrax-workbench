@@ -8,6 +8,163 @@ from perfsage.vnext.summary_publication import SummaryPublication
 from perfsage.vnext.tasks import task_progress
 
 
+def _version_retry_fixture(tmp_path):
+    from perfsage.vnext.contracts import stable_id
+    from perfsage.vnext.importer import digest
+    run,saved=_saved_summary_fixture(tmp_path)
+    analysis=dict(status='succeeded',retained_statistics=[dict(count=2)],
+        comparison_coverage=dict(executions=[dict(execution_id='internal-id',execution_label='old label',target_frames=2)]),
+        frame_comparisons=[dict(comparison_id='saved-pair',status='succeeded',answer_markdown='unchanged Codrax answer')])
+    row=dict(app_name='app',test_scene_name='case',atom_scene_operation='op',agent_analysis=analysis)
+    saved['overview']['operation_comparison']['rows']=[row]
+    saved['overview']['agent_version_summary']=dict(status='succeeded',synthesis_status='partial')
+    from perfsage.vnext.result_store import write_result
+    write_result(run/'analysis.json',saved)
+    directory=run/'operation-summaries'/'version-investigation-old';directory.mkdir(parents=True)
+    facts=directory/'input.jsonl';facts.write_text(json.dumps(dict(analysis_fingerprint='frozen'))+'\n',encoding='utf8')
+    fields=('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')
+    request=dict(run_id=run.name,analysis_task='version_investigation_summary',input_sha256=digest(facts),input_record_count=1,
+        operation_summaries=[dict(operation_id=stable_id('operation',('app','case','op')),
+            frame_results=[{key:frame.get(key) for key in fields} for frame in analysis['frame_comparisons']],
+            auxiliary_statistics=analysis['retained_statistics'],execution_coverage=analysis['comparison_coverage'])])
+    (directory/'request.json').write_text(json.dumps(request),encoding='utf8')
+    return run,saved,directory
+
+
+@pytest.mark.parametrize('damage',['none','low','complete','frame','facts','run','missing_receipt','stats'])
+def test_version_retry_requires_saved_failure_and_unchanged_material(tmp_path,damage):
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    from perfsage.vnext.result_store import write_result
+    run,saved,directory=_version_retry_fixture(tmp_path)
+    if damage=='low':
+        manifest=json.loads((run/'import.json').read_text('utf8'));manifest['config']['analysis_intensity']='low'
+        (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
+    if damage=='complete':saved['overview']['agent_version_summary']=dict(status='succeeded')
+    if damage=='frame':saved['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons'][0]['answer_markdown']='changed'
+    if damage=='facts':(directory/'input.jsonl').write_text('changed',encoding='utf8')
+    if damage=='run':saved['run_id']='other'
+    if damage=='missing_receipt':(directory/'request.json').unlink()
+    if damage=='stats':saved['overview']['operation_comparison']['rows'][0]['agent_analysis']['retained_statistics'][0]['count']=99
+    write_result(run/'analysis.json',saved)
+    assert bool(version_summary_retry_input(run)) is (damage=='none')
+
+
+def test_version_retry_skips_incomplete_new_receipt_and_ignores_only_execution_label(tmp_path):
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    from perfsage.vnext.result_store import write_result
+    run,saved,_=_version_retry_fixture(tmp_path)
+    (run/'operation-summaries'/'version-investigation-zzzz-incomplete').mkdir()
+    coverage=saved['overview']['operation_comparison']['rows'][0]['agent_analysis']['comparison_coverage']
+    coverage['executions'][0]['execution_label']='未提供'
+    write_result(run/'analysis.json',saved)
+    assert version_summary_retry_input(run)
+    coverage['executions'][0]['execution_id']='different-internal-id'
+    write_result(run/'analysis.json',saved)
+    assert version_summary_retry_input(run) is None
+
+
+def test_cancel_after_reprojection_pending_snapshot_still_has_valid_version_retry_proof(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    from perfsage.vnext import summary_publication,summary_framewise,run_publication,version_summary
+    from perfsage.vnext.result_store import write_result,read_result
+    run,saved,_=_version_retry_fixture(tmp_path);stopped=[]
+    analysis=saved['overview']['operation_comparison']['rows'][0]['agent_analysis']
+    analysis['summary_architecture']='langchain-framewise-codrax/1'
+    context=SimpleNamespace(run=run,manifest=json.loads((run/'import.json').read_text('utf8')),
+        summary_observer=None,publication_guard=nullcontext)
+    def project(directory,manifest,analysis,**kwargs):
+        import copy
+        projected=copy.deepcopy(analysis)
+        projected['comparison_coverage']['executions'][0]['execution_label']='未提供'
+        return projected
+    monkeypatch.setattr(summary_framewise,'reproject_saved_operation',project)
+    monkeypatch.setattr(version_summary,'add_investigation',lambda *a,**k:pytest.fail('cancelled pending snapshot invoked LLM'))
+    def persist(context,validated,**kwargs):
+        assert validated.result['overview']['agent_version_summary']['status']=='pending'
+        assert '结论生成中' in validated.result['overview']['agent_version_summary']['html']
+        write_result(run/'analysis.json',dict(validated.result,findings=list(kwargs['finding_reader']())))
+        stopped.append(True)
+        return validated.result
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        summary_publication.retry_version_summary(context,saved,saved['findings'],cancelled=lambda:bool(stopped))
+    assert saved['overview']['agent_version_summary']['synthesis_status']=='partial'
+    assert summary_publication.version_summary_retry_input(run)
+    assert list(read_result(run/'analysis.json')['findings'])==saved['findings']
+
+
+def test_explicit_version_retry_never_runs_operations_native_or_codrax(tmp_path,monkeypatch):
+    from perfsage.vnext import engine,native_checkpoints,native_execution,operation_agent_summary,version_summary,run_publication
+    from perfsage.vnext.result_store import write_result
+    run,saved,directory=_version_retry_fixture(tmp_path)
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    def forbidden(*a,**k):raise AssertionError('version retry started other analysis')
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',forbidden)
+    monkeypatch.setattr(operation_agent_summary,'_run',forbidden)
+    monkeypatch.setattr('perfsage.vnext.summary_llm.model_settings',lambda *a:{})
+    calls=[]
+    def version(context,result,facts,*a,**k):
+        assert list(result['findings'])==saved['findings']
+        assert facts[0]!=directory/'input.jsonl' and facts[0].read_bytes()==(directory/'input.jsonl').read_bytes()
+        calls.append('version')
+        return dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='succeeded')))
+    monkeypatch.setattr(version_summary,'add_investigation',version)
+    def persist(context,validated,**kwargs):
+        snapshot=dict(validated.result,findings=list(kwargs['finding_reader']()))
+        assert snapshot['findings']==saved['findings']
+        assert snapshot['overview']['operation_comparison']==saved['overview']['operation_comparison']
+        write_result(run/'analysis.json',snapshot)
+        return snapshot
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    result=engine._analyze_run(run,resume=True,resume_stage='version_summary_only')
+    assert calls==['version'] and result['overview']['agent_version_summary']==dict(status='succeeded')
+    assert (directory/'request.json').exists()
+    marker=json.loads((run/'summary-progress.json').read_text('utf8'))
+    assert marker['terminal_published'] and marker['finished']==marker['total']==1
+
+
+@pytest.mark.parametrize('damage',['fingerprint','kernel','source','missing_analysis','schema'])
+def test_version_only_retry_rejects_invalid_saved_native_proof_without_fallback(tmp_path,monkeypatch,damage):
+    from perfsage.vnext import engine,native_checkpoints,native_execution
+    from perfsage.vnext.result_store import write_result
+    run,saved,_=_version_retry_fixture(tmp_path)
+    if damage=='schema':saved['frame_card_schema']='unknown';write_result(run/'analysis.json',saved)
+    if damage=='missing_analysis':(run/'analysis.json').unlink()
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'changed' if damage=='fingerprint' else 'frozen')
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:'changed' if damage=='source' else None)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:damage!='kernel')
+    monkeypatch.setattr(native_execution,'run_trace',lambda *a,**k:pytest.fail('invalid version retry ran native fallback'))
+    with pytest.raises(ValueError,match='retry proof'):engine._analyze_run(run,resume=True,resume_stage='version_summary_only')
+
+
+@pytest.mark.parametrize('failure',['cancel','final_publish'])
+def test_version_retry_cancel_or_final_failure_keeps_saved_conclusions(tmp_path,monkeypatch,failure):
+    from perfsage.vnext import summary_publication,run_publication,version_summary
+    from contextlib import nullcontext
+    run,saved,directory=_version_retry_fixture(tmp_path);stopped=[]
+    context=SimpleNamespace(run=run,manifest=json.loads((run/'import.json').read_text('utf8')),
+        summary_observer=None,publication_guard=nullcontext)
+    monkeypatch.setattr('perfsage.vnext.summary_llm.model_settings',lambda *a:{})
+    def version(context,result,*a,**k):
+        if failure=='cancel':stopped.append(True)
+        return result
+    monkeypatch.setattr(version_summary,'add_investigation',version)
+    def persist(context,validated,**kwargs):
+        assert list(kwargs['finding_reader']())==saved['findings']
+        if kwargs.get('terminal',True):raise OSError('final report unavailable')
+        return validated.result
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    error=native_unit.NativeUnitCancelled if failure=='cancel' else OSError
+    with pytest.raises(error):summary_publication.retry_version_summary(context,saved,saved['findings'],cancelled=lambda:bool(stopped))
+    assert (run/'report.html').read_text('utf8')=='saved native report'
+    assert (directory/'request.json').exists()
+    marker=json.loads((run/'summary-progress.json').read_text('utf8'))
+    assert not marker.get('terminal_published') and not marker.get('summary_complete')
+
+
 def test_intermediate_refresh_failure_keeps_analysis_and_previous_report(tmp_path,monkeypatch):
     events=[];calls=[];run=tmp_path/'run';run.mkdir()
     context=SimpleNamespace(run=run,manifest=dict(run_id='run'),summary_observer=events.append)

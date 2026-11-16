@@ -54,7 +54,8 @@
         "Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart",
         "release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback",
         "update deployment: declared dependencies resolved in fresh updater-Python venv; freeze candidate; pre-stop config/unit validation and drift checks; service-owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity",
-        "frame marker learning storage: writable workspace default; explicit environment preserved; legacy SQLite snapshot keeps counts/batches without overwrite; metadata backup/restore; acceptance history isolated in scratch"
+        "frame marker learning storage: writable workspace default; explicit environment preserved; legacy SQLite snapshot keeps counts/batches without overwrite; metadata backup/restore; acceptance history isolated in scratch",
+        "regenerate-version-summary: completed failed/partial synthesis proof; CAS/outbox queues a new attempt with projection.resume_stage=version_summary_only; worker/tasks/engine optional resume_stage defaults None; frozen request unchanged"
       ],
       "implementation": "production workbench.app + worker/tasks; jobs/job_intents single authority; native execution; sprint external client/observation input pending"
     },
@@ -2657,7 +2658,8 @@
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
         "five complete operation workflows; native first roots, counts and raw-delta overview order/colors unchanged",
         "reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction",
-        "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds"
+        "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds",
+        "explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls"
       ]
     },
     "SummarySourceInputs": {

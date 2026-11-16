@@ -36,6 +36,31 @@ def test_completed_resume_requires_explicit_internal_summary_proof(store,allow):
     assert get_job(store,'task')['status']==('queued' if allow else 'completed')
 
 
+def test_version_only_retry_uses_fenced_queue_and_preserves_frozen_request(store):
+    running(store);assert complete(store)
+    before=get_job(store,'task')
+    with store.db(write=True) as db:
+        assert request_resume(db,'task',0,'completed','u1',allow_incomplete_summary=True,resume_stage='version_summary_only') is None
+        resumed=request_resume(db,'task',1,'completed','u1',allow_incomplete_summary=True,resume_stage='version_summary_only')
+        assert request_resume(db,'task',1,'completed','u1',allow_incomplete_summary=True,resume_stage='version_summary_only') is None
+        intent=db.execute("SELECT * FROM job_intents WHERE job_id='task'").fetchall()
+    assert resumed['request']==before['request'] and resumed['engine_run_id']==before['engine_run_id']
+    assert json.loads(resumed['projection'])['resume_stage']=='version_summary_only'
+    assert resumed['status']=='queued' and len(intent)==1
+
+
+def test_cancelled_version_retry_resumes_the_same_narrow_stage(store):
+    running(store);assert complete(store)
+    with store.db(write=True) as db:
+        assert request_resume(db,'task',1,'completed','u1',allow_incomplete_summary=True,resume_stage='version_summary_only')
+        assert begin_attempt(db,'task',1,authorized=authorized,workers=1,parse_admission={})==2
+        request_cancel(db,'task',expected_attempt=2)
+        assert record_worker_outcome(db,'task',2,'cancelled',{},authorized=authorized)
+        resumed=request_resume(db,'task',2,'cancelled','u1')
+    assert resumed['status']=='queued'
+    assert json.loads(resumed['projection'])['resume_stage']=='version_summary_only'
+
+
 def test_terminal_outcome_is_idempotent_and_rejects_stale_failure(store):
     running(store);assert complete(store)
     assert complete(store,now=20)

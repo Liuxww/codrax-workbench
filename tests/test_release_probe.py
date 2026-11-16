@@ -190,6 +190,24 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
         'query','read','answer','review','operation-read-0','query','read','answer','review']
 
 
+@pytest.mark.parametrize('stage',['final_summary','final_review'])
+def test_synthetic_summary_accepts_isolated_final_data_and_keeps_wire_guards(stage):
+    from release_probe_service import synthetic_summary_message
+    frame=dict(observation_id='saved-frame',conclusions=[dict(root_cause_ref='saved-root')])
+    snapshot=dict(stage=stage,initial=dict(inventory={}),delivered_data=[
+        dict(tool='query_facts',arguments={},result=dict(facts=[dict(side='target')])),
+        dict(tool='read_evidence',arguments=dict(observation_id='saved-frame'),
+             result=dict(fact=frame,fully_read=True,next_part=None))])
+    payload=dict(tool_choice='none',response_format={'type':'json_object'},messages=[
+        dict(role='system',content='JSON finalization'),dict(role='user',content=json.dumps(snapshot))])
+    message,phase=synthetic_summary_message(payload)
+    assert phase==('review' if stage=='final_review' else 'answer')
+    assert json.loads(message['content'])['issues'][0]['evidence_refs']==['saved-frame']
+    for field,value in [('tool_choice','auto'),('response_format',{'type':'text'}),
+                        ('messages',[*payload['messages'],dict(role='tool',tool_call_id='old',content='{}')])]:
+        with pytest.raises(AssertionError):synthetic_summary_message(dict(payload,**{field:value}))
+
+
 @pytest.mark.parametrize('payload',[
     dict(model='wrong-model',stream=False,messages=[]),
     dict(model='synthetic-summary',stream='false',messages=[]),

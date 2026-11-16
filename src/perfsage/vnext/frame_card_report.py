@@ -275,8 +275,11 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     meta=reader.read_metadata()
     # Scan once for both views; retain positions and compact baseline heads,
     # never the large Trace evidence used by the individual cards.
+    from .report_conclusions import PreanalysisDetails
+    evidence_details=PreanalysisDetails(meta['overview'])
     positions={'target':[],'baseline':[]};baseline_summaries={}
     for index,row in enumerate(reader.iter_findings()):
+        evidence_details.add(row)
         side=row.get('side')
         # Pair references may have count=1 for an already detected baseline
         # jank. Only the detected inventory belongs in the baseline list.
@@ -304,6 +307,7 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     if 'operation_comparison' in data['overview']:
         from .operation_count_projection import restore_count_deltas
         data['overview']=dict(data['overview'],operation_comparison=restore_count_deltas(data['overview']['operation_comparison']))
+        data['overview']=evidence_details.project(data['overview'])
     if projection:
         data=projection(data)
         meta=projection(meta)

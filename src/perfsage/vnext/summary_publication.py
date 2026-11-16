@@ -52,6 +52,106 @@ def summary_run_pending(run,*,capture_case_receipt=False):
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):return False
 
 
+def version_summary_retryable(manifest,result):
+    """A terminal report may explicitly retry only its failed version synthesis."""
+    from .frame_card_records import SCHEMA
+    from .version_summary import _eligible
+    if (not _summary_requested(manifest,False) or result.get('status')!='succeeded'
+            or result.get('frame_card_schema')!=SCHEMA or not _eligible(manifest,result)):return False
+    overview=result.get('overview') or {};version=overview.get('agent_version_summary') or {}
+    retry_pending=(version.get('status')=='pending' and version.get('generation_in_progress') is True
+        and version.get('generation_mode')=='version_summary_retry')
+    if not retry_pending and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
+    analyses=[row.get('agent_analysis') for row in (overview.get('operation_comparison') or {}).get('rows') or []
+        if row.get('agent_analysis')]
+    return bool(analyses) and all(analysis.get('status')=='succeeded' and
+        all(frame.get('status')=='succeeded' and frame.get('answer_markdown')
+            for frame in analysis.get('frame_comparisons') or []) for analysis in analyses)
+
+
+def _coverage_facts(value):
+    # Only this explicit presentation label changed; IDs, counts and windows
+    # remain part of the retry proof, including nested execution rows.
+    if isinstance(value,dict):return {key:_coverage_facts(item) for key,item in value.items() if key!='execution_label'}
+    if isinstance(value,list):return [_coverage_facts(item) for item in value]
+    return value
+
+
+def version_summary_retry_input(run,result=None):
+    """Verify a saved version packet and return its bounded facts receipt."""
+    from .run_store import read_json
+    from .result_store import ResultReader
+    from .importer import digest
+    from ijson.common import JSONError
+    run=Path(run)
+    try:
+        manifest=read_json(run/'import.json')
+        if not _summary_requested(manifest,False):return None
+        result=result if result is not None else ResultReader(run/'analysis.json').read(
+            ('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
+        if manifest.get('run_id')!=run.name or result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
+        from .contracts import stable_id
+        operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row['agent_analysis']
+            for row in (result['overview'].get('operation_comparison') or {}).get('rows') or [] if row.get('agent_analysis')}
+        for directory in sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True):
+            try:
+                request=read_json(directory/'request.json');facts=directory/'input.jsonl'
+                with facts.open('rb') as stream:header=json.loads(stream.readline(1048577))
+                if header.get('analysis_fingerprint')!=result.get('analysis_fingerprint'):continue
+                saved=request.get('operation_summaries') or []
+                if {item.get('operation_id') for item in saved}!=set(operations):continue
+                valid=True
+                for item in saved:
+                    analysis=operations[item['operation_id']]
+                    fields=('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')
+                    frames=[{key:frame.get(key) for key in fields} for frame in analysis.get('frame_comparisons') or []]
+                    if (item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
+                            or _coverage_facts(item.get('execution_coverage') or {})!=_coverage_facts(analysis.get('comparison_coverage') or {})):valid=False;break
+                if not valid:continue
+                if (request.get('run_id')==run.name and request.get('analysis_task')=='version_investigation_summary'
+                        and request.get('input_sha256')==digest(facts)):
+                    return dict(path=facts,count=request['input_record_count'],input_sha256=request['input_sha256'])
+            except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):pass
+    return None
+
+
+def retry_version_summary(context,result,rows,*,cancelled):
+    """Retry synthesis alone; the saved operation/frame conclusions are inputs."""
+    import shutil
+    from tempfile import mkdtemp
+    from .summary_llm import model_settings
+    from .version_summary import add_investigation
+    from .run_publication import persist_analysis
+    from .run_pipeline import ValidatedAnalysis
+    proof=version_summary_retry_input(context.run,result)
+    if proof is None:raise ValueError('saved version summary retry proof is unavailable')
+    check_cancelled(cancelled)
+    directory=Path(mkdtemp(prefix='version-retry-',dir=context.run/'operation-summaries'))
+    path=directory/'version-input.jsonl';shutil.copyfile(proof['path'],path)
+    from .summary_framewise import reproject_saved_operation
+    overview=result['overview'];comparison=overview['operation_comparison'];operations=[]
+    for position,row in enumerate(comparison.get('rows') or []):
+        check_cancelled(cancelled)
+        analysis=row.get('agent_analysis') or {}
+        if analysis.get('summary_architecture')=='langchain-framewise-codrax/1':
+            analysis=reproject_saved_operation(directory/('operation-'+str(position)),context.manifest,analysis,cancelled=cancelled)
+            row=dict(row,agent_analysis=analysis)
+        operations.append(row)
+    result=dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=operations)))
+    with SummaryPublication(context,result,rows,cancelled,total=1) as publication:
+        publication.state['unit']='version_summaries'
+        pending=dict(status='pending',generation_in_progress=True,generation_mode='version_summary_retry',
+            html='<section><h3>版本总结</h3><p>结论生成中，已有操作统计与逐帧结论仍可查看。</p></section>')
+        publication.refresh(dict(result,overview=dict(result['overview'],agent_version_summary=pending)),finished=0)
+        updated=add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled)
+        publication.refresh(updated,finished=1)
+        updated=persist_analysis(context,ValidatedAnalysis(result=updated,groups=[]),
+            finding_reader=lambda:iter(rows),cancelled=cancelled)
+        publication.published()
+        return updated
+
+
 class SummaryPublication:
     def __init__(self,context,result,rows,cancelled,*,total=0):
         self.context,self.result,self.rows,self.cancelled=context,result,rows,cancelled

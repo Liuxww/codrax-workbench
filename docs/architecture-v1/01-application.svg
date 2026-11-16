@@ -12,28 +12,29 @@
 <!-- AnalysisApplication -->
 <g id="node1" class="node">
 <title>AnalysisApplication</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="5333.53,-3322.6 5333.53,-3322.6 7416.6,-3322.6 7416.6,-3322.6 5333.53,-3322.6"/>
-<polygon fill="none" stroke="#9ca3af" points="5333.53,-2804.8 5333.53,-3364.6 7416.6,-3364.6 7416.6,-2804.8 5333.53,-2804.8"/>
-<polygon fill="#f3f4f6" stroke="none" points="5334.53,-3322.6 5334.53,-3363.6 7415.6,-3363.6 7415.6,-3322.6 5334.53,-3322.6"/>
-<text xml:space="preserve" text-anchor="start" x="6347.09" y="-3346.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="6314.77" y="-3333" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AnalysisApplication</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3302.6" font-family="Consolas" font-size="12.00">+submit(request, actor): TaskRef</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3272.2" font-family="Consolas" font-size="12.00">+version_query jank_only?: bool &#45;&gt; VersionCatalog.query(filters) &#45;&gt; selected_lookup_request(filters.jank_only); tool owns filtering; version&#45;import unchanged</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3241.8" font-family="Consolas" font-size="12.00">+shared submit: metadata&#45;only acceptance; worker resolves prepared manifest identity cache and completed&#45;result reuse</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3211.4" font-family="Consolas" font-size="12.00">+job_names.display_name(metadata): source label frozen at submission; read&#45;only legacy projection</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3181" font-family="Consolas" font-size="12.00">+cancel(task, actor): CancelReceipt</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3150.6" font-family="Consolas" font-size="12.00">+resume(task, actor): TaskRef</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3120.2" font-family="Consolas" font-size="12.00">+window_tasks publication_guard: task file gate + read&#45;only current owner/cancel/status/live lease; no per&#45;checkpoint lease write</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3089.8" font-family="Consolas" font-size="12.00">+startup terminal status: completed when execution_status succeeds without input/window errors; explanation coverage remains separate native evidence quality</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3059.4" font-family="Consolas" font-size="12.00">+TaskHeartbeat: independent process owns WAL/NORMAL lease&#45;only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3029" font-family="Consolas" font-size="12.00">+run_store.append_event: best&#45;effort telemetry bool; durable checkpoints and task state remain authoritative</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2998.6" font-family="Consolas" font-size="12.00">+job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2968.2" font-family="Consolas" font-size="12.00">+window_tasks resume compatibility: exact reviewed Python SHA256 alias groups preserve legacy revision family; unreviewed source, native implementation and capability changes invalidate checkpoints; prior analysis_engine_changed resumes require proof bound to the exact frozen engine_run_id</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2937.8" font-family="Consolas" font-size="12.00">+failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2907.4" font-family="Consolas" font-size="12.00">+Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2877" font-family="Consolas" font-size="12.00">+release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified&#45;generation rollback</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2846.6" font-family="Consolas" font-size="12.00">+update deployment: declared dependencies resolved in fresh updater&#45;Python venv; freeze candidate; pre&#45;stop config/unit validation and drift checks; service&#45;owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity</text>
-<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2816.2" font-family="Consolas" font-size="12.00">+frame marker learning storage: writable workspace default; explicit environment preserved; legacy SQLite snapshot keeps counts/batches without overwrite; metadata backup/restore; acceptance history isolated in scratch</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="5333.53,-3337.8 5333.53,-3337.8 7416.6,-3337.8 7416.6,-3337.8 5333.53,-3337.8"/>
+<polygon fill="none" stroke="#9ca3af" points="5333.53,-2789.6 5333.53,-3379.8 7416.6,-3379.8 7416.6,-2789.6 5333.53,-2789.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="5334.53,-3337.8 5334.53,-3378.8 7415.6,-3378.8 7415.6,-3337.8 5334.53,-3337.8"/>
+<text xml:space="preserve" text-anchor="start" x="6347.09" y="-3361.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="6314.77" y="-3348.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AnalysisApplication</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3317.8" font-family="Consolas" font-size="12.00">+submit(request, actor): TaskRef</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3287.4" font-family="Consolas" font-size="12.00">+version_query jank_only?: bool &#45;&gt; VersionCatalog.query(filters) &#45;&gt; selected_lookup_request(filters.jank_only); tool owns filtering; version&#45;import unchanged</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3257" font-family="Consolas" font-size="12.00">+shared submit: metadata&#45;only acceptance; worker resolves prepared manifest identity cache and completed&#45;result reuse</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3226.6" font-family="Consolas" font-size="12.00">+job_names.display_name(metadata): source label frozen at submission; read&#45;only legacy projection</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3196.2" font-family="Consolas" font-size="12.00">+cancel(task, actor): CancelReceipt</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3165.8" font-family="Consolas" font-size="12.00">+resume(task, actor): TaskRef</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3135.4" font-family="Consolas" font-size="12.00">+window_tasks publication_guard: task file gate + read&#45;only current owner/cancel/status/live lease; no per&#45;checkpoint lease write</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3105" font-family="Consolas" font-size="12.00">+startup terminal status: completed when execution_status succeeds without input/window errors; explanation coverage remains separate native evidence quality</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3074.6" font-family="Consolas" font-size="12.00">+TaskHeartbeat: independent process owns WAL/NORMAL lease&#45;only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3044.2" font-family="Consolas" font-size="12.00">+run_store.append_event: best&#45;effort telemetry bool; durable checkpoints and task state remain authoritative</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-3013.8" font-family="Consolas" font-size="12.00">+job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2983.4" font-family="Consolas" font-size="12.00">+window_tasks resume compatibility: exact reviewed Python SHA256 alias groups preserve legacy revision family; unreviewed source, native implementation and capability changes invalidate checkpoints; prior analysis_engine_changed resumes require proof bound to the exact frozen engine_run_id</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2953" font-family="Consolas" font-size="12.00">+failure_diagnostics: preserve primary operation error; annotate secondary state/close failure without fabricated success</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2922.6" font-family="Consolas" font-size="12.00">+Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2892.2" font-family="Consolas" font-size="12.00">+release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified&#45;generation rollback</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2861.8" font-family="Consolas" font-size="12.00">+update deployment: declared dependencies resolved in fresh updater&#45;Python venv; freeze candidate; pre&#45;stop config/unit validation and drift checks; service&#45;owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2831.4" font-family="Consolas" font-size="12.00">+frame marker learning storage: writable workspace default; explicit environment preserved; legacy SQLite snapshot keeps counts/batches without overwrite; metadata backup/restore; acceptance history isolated in scratch</text>
+<text xml:space="preserve" text-anchor="start" x="5342.53" y="-2801" font-family="Consolas" font-size="12.00">+regenerate&#45;version&#45;summary: completed failed/partial synthesis proof; CAS/outbox queues a new attempt with projection.resume_stage=version_summary_only; worker/tasks/engine optional resume_stage defaults None; frozen request unchanged</text>
 </g>
 <!-- ActorContext -->
 <g id="node2" class="node">
@@ -50,7 +51,7 @@
 <!-- AnalysisApplication&#45;&gt;ActorContext -->
 <g id="edge12" class="edge">
 <title>AnalysisApplication&#45;&gt;ActorContext</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M6706.92,-3364.54C7022.35,-3631.33 7449.6,-3992.7 7449.6,-3992.7 7449.6,-3992.7 7703.77,-4132.7 7703.77,-4132.7 7703.77,-4132.7 8099.54,-4179.8 8294.82,-4203.04"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M6724.61,-3379.5C7038.08,-3644.63 7449.6,-3992.7 7449.6,-3992.7 7449.6,-3992.7 7703.77,-4132.7 7703.77,-4132.7 7703.77,-4132.7 8099.54,-4179.8 8294.82,-4203.04"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8294.47,-4205.82 8302.74,-4203.98 8295.13,-4200.25 8294.47,-4205.82"/>
 <text xml:space="preserve" text-anchor="middle" x="7560.19" y="-4115.68" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authorization context</text>
 </g>
@@ -91,7 +92,7 @@
 <!-- AnalysisApplication&#45;&gt;AuthorizationPort -->
 <g id="edge1" class="edge">
 <title>AnalysisApplication&#45;&gt;AuthorizationPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M7003.47,-2804.86C7347.09,-2651.59 7703.77,-2492.5 7703.77,-2492.5 7703.77,-2492.5 9801.77,-2484.44 10373.5,-2482.25"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M7037.49,-2789.68C7370.22,-2641.27 7703.77,-2492.5 7703.77,-2492.5 7703.77,-2492.5 9801.77,-2484.44 10373.5,-2482.25"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="10373.13,-2485.05 10381.12,-2482.22 10373.11,-2479.45 10373.13,-2485.05"/>
 <text xml:space="preserve" text-anchor="middle" x="8402.23" y="-2495.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">check</text>
 </g>
@@ -126,7 +127,7 @@
 <!-- AnalysisApplication&#45;&gt;WorkflowPort -->
 <g id="edge4" class="edge">
 <title>AnalysisApplication&#45;&gt;WorkflowPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M6783.44,-3364.53C7173.73,-3632.61 7703.77,-3996.7 7703.77,-3996.7 7703.77,-3996.7 8054.68,-4030.91 8258.69,-4050.8"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M6805.3,-3379.54C7193.21,-3645.99 7703.77,-3996.7 7703.77,-3996.7 7703.77,-3996.7 8054.68,-4030.91 8258.69,-4050.8"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8258.25,-4053.57 8266.48,-4051.56 8258.79,-4048 8258.25,-4053.57"/>
 <text xml:space="preserve" text-anchor="middle" x="7560.19" y="-3974.46" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">start / signal</text>
 </g>
@@ -155,7 +156,7 @@
 <!-- AnalysisApplication&#45;&gt;TaskRepository -->
 <g id="edge3" class="edge">
 <title>AnalysisApplication&#45;&gt;TaskRepository</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M7062.03,-3364.57C7272.43,-3450.41 7449.6,-3522.7 7449.6,-3522.7 7449.6,-3522.7 7751.43,-3598.5 8015.12,-3664.73"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M7099.2,-3379.74C7292.88,-3458.76 7449.6,-3522.7 7449.6,-3522.7 7449.6,-3522.7 7751.43,-3598.5 8015.12,-3664.73"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8014.18,-3667.38 8022.63,-3666.61 8015.55,-3661.95 8014.18,-3667.38"/>
 <text xml:space="preserve" text-anchor="middle" x="7560.19" y="-3577.62" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">submit / cancel</text>
 </g>
@@ -197,7 +198,7 @@
 <!-- AnalysisApplication&#45;&gt;UploadSink -->
 <g id="edge21" class="edge">
 <title>AnalysisApplication&#45;&gt;UploadSink</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M7394.16,-3364.58C7573.3,-3413.83 7703.77,-3449.7 7703.77,-3449.7 7703.77,-3449.7 9100.68,-3513.5 9100.68,-3513.5 9100.68,-3513.5 9485.27,-3631.7 9485.27,-3631.7 9485.27,-3631.7 9727.91,-3665.6 9977.74,-3700.51"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M7416.5,-3370.73C7584.04,-3416.79 7703.77,-3449.7 7703.77,-3449.7 7703.77,-3449.7 9100.68,-3513.5 9100.68,-3513.5 9100.68,-3513.5 9485.27,-3631.7 9485.27,-3631.7 9485.27,-3631.7 9727.91,-3665.6 9977.74,-3700.51"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="9977.19,-3703.26 9985.5,-3701.59 9977.97,-3697.71 9977.19,-3703.26"/>
 <text xml:space="preserve" text-anchor="middle" x="8402.23" y="-3516.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">direct upload admission</text>
 </g>
@@ -235,7 +236,7 @@
 <!-- AnalysisApplication&#45;&gt;BusinessObservationImport -->
 <g id="edge23" class="edge">
 <title>AnalysisApplication&#45;&gt;BusinessObservationImport</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M6840.69,-2805.03C7130.83,-2630.38 7449.6,-2438.5 7449.6,-2438.5 7449.6,-2438.5 7827.73,-2401.63 8107.28,-2374.36"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M6866.1,-2789.73C7149.12,-2619.37 7449.6,-2438.5 7449.6,-2438.5 7449.6,-2438.5 7827.73,-2401.63 8107.28,-2374.36"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="8107.15,-2377.19 8114.85,-2373.63 8106.61,-2371.62 8107.15,-2377.19"/>
 <text xml:space="preserve" text-anchor="middle" x="7560.19" y="-2441.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">A12/A13 design only</text>
 </g>

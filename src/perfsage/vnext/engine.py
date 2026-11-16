@@ -23,8 +23,10 @@ from .history_snapshots import freeze_history
 LOG=logging.getLogger('perfsage.vnext')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None):
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
+    if resume_stage not in (None,'version_summary_only'):raise ValueError('unknown summary resume stage')
+    if resume_stage and (not resume or capture_case_receipt):raise ValueError('version summary retry requires explicit non-capture resume')
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
     if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
@@ -84,7 +86,12 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                 and existing.get('status')=='succeeded' and (not capture_case_receipt
                     or _has_single_case_receipt(run,analysis_fingerprint)))
         from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
-        if reusable and pending and existing.get('frame_card_schema')==FRAME_CARD_SCHEMA:
+        if resume_stage=='version_summary_only':
+            from .summary_publication import version_summary_retry_input
+            if not reusable or not version_summary_retry_input(run,existing):
+                raise ValueError('saved version summary retry proof is unavailable')
+            summary_resume=(existing,saved_reader)
+        elif reusable and pending and existing.get('frame_card_schema')==FRAME_CARD_SCHEMA:
             summary_resume=(existing,saved_reader)
         elif reusable and not unfinished_summary:
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
@@ -92,6 +99,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             if not report_path(run).is_file():
                 render_run(run,publication_guard=publication_guard,cancelled=cancelled or (lambda:False))
             return read_json(existing_path)
+    if resume_stage and summary_resume is None:raise ValueError('saved version summary retry proof is unavailable')
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
     started=perf_counter()
     context = AnalysisContext(
@@ -126,6 +134,9 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     rows.append_row(row)
                 LOG.warning('run_id=%s stage=resume status=reused reason=saved_native_summary_pending',manifest['run_id'])
                 append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='saved_native_summary_pending')
+                if resume_stage=='version_summary_only':
+                    from .summary_publication import retry_version_summary
+                    return retry_version_summary(context,dict(existing,findings=rows),rows,cancelled=cancelled or (lambda:False))
                 return publish_trace(context,dict(existing,findings=rows),[],cancelled=cancelled or (lambda:False))
         return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,cancelled=cancelled,
             load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
@@ -150,7 +161,7 @@ def _has_single_case_receipt(run,fingerprint):
     return False
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
@@ -158,7 +169,7 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
         result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
-            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model,summary_observer=summary_observer)
+            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:

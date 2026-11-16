@@ -242,3 +242,12 @@ def reusable_job_id(db, job_id, *, verified_paths=None,store=None):
 def remember_job(db, key, job):
     if key:
         db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', (key, encode(job['id'])))
+
+
+def retryable_version_summary(store,job):
+    if job['kind']!='analysis' or not job['engine_run_id']:return False
+    try:
+        from .worker import execution_run
+        from ..vnext.summary_publication import version_summary_retry_input
+        return version_summary_retry_input(execution_run(store,job)) is not None
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False

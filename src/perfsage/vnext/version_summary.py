@@ -37,12 +37,12 @@ def saved_operation_rollup(result,error):
         coverage.append(dict(operation=label,status='available' if usable else 'unavailable',
             synthesis_status=analysis.get('synthesis_status','complete') if usable else 'unavailable'))
         sections.append('<li><strong>'+escape(label)+'</strong><p>'+escape(str(text) if usable else
-            '本操作总结未完成；请查看原生统计，原因尚未形成结论。')+'</p></li>')
+            '本操作总结生成失败；已保存的逐帧调查与原生统计仍可查看。')+'</p></li>')
     available=sum(item['status']=='available' for item in coverage)
     if not available:
         return dict(status='failed',schema=SCHEMA,error='version_summary_investigation_failed',
             synthesis_status='unavailable',operation_coverage=coverage,error_type=type(error).__name__)
-    notice='跨操作综合未完成。以下仅汇集已保存的操作结论，未形成新的版本级根因判断；缺失项已标明。'
+    notice='跨操作综合生成失败。以下仅汇集已保存的操作结论，未形成新的版本级根因判断；缺失项已标明。'
     return dict(status='succeeded',schema=SCHEMA,synthesis_status='partial',
         generation_mode='saved_operation_rollup',input_coverage='available_saved_operation_summaries',
         operation_coverage=coverage,available_operations=available,unavailable_operations=len(coverage)-available,

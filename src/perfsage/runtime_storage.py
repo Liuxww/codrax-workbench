@@ -8,8 +8,13 @@ ROOTS=('traces','checkpoints','results')
 
 
 def analysis_manifest(manifest):
-    """Operational placement is not a native observation/cache identity."""
-    return {key:value for key,value in manifest.items() if key!='_runtime_storage'}
+    """Operational placement and source display labels are not native facts."""
+    result={key:value for key,value in manifest.items() if key!='_runtime_storage'}
+    display=('display_execution_id','execution_label','execution_display_name','execution_display_kind')
+    if any(any(key in source for key in display) for source in manifest.get('sources') or []):
+        result['sources']=[{key:value for key,value in source.items() if key not in display}
+            for source in manifest['sources']]
+    return result
 
 
 def validate_storage(value, *, internal=False):

@@ -892,6 +892,49 @@ def test_completed_job_can_resume_only_proven_unfinished_summary(service,marker)
     assert bool(after['explicit_resume'])==pending
 
 
+def test_version_summary_regeneration_is_explicit_and_preserves_frozen_job(service,monkeypatch):
+    from perfsage.workbench import analysis_reuse
+    _,client,headers,_,_=service
+    store,_,_=saved_completed_summary(service,marker='terminal')
+    monkeypatch.setattr(analysis_reuse,'retryable_version_summary',lambda *a:True)
+    route='/api/workbench/v1/jobs/job'
+    assert 'regenerate-version-summary' in client.get(route).json()['allowed_actions']
+    with store.db() as db:before=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+    assert client.post(route+'/regenerate-version-summary',headers=headers).status_code==202
+    assert client.post(route+'/regenerate-version-summary',headers=headers).status_code==409
+    with store.db() as db:after=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+    assert after['request']==before['request'] and after['engine_run_id']==before['engine_run_id']
+    assert after['attempt']==before['attempt'] and after['status']=='queued'
+    assert json.loads(after['projection'])['resume_stage']=='version_summary_only'
+
+
+def test_version_summary_regeneration_revalidates_before_queue(service,monkeypatch):
+    from perfsage.workbench import analysis_reuse
+    _,client,headers,_,_=service
+    store,_,_=saved_completed_summary(service,marker='terminal');calls=[]
+    def proof(*args):calls.append(1);return len(calls)==1
+    monkeypatch.setattr(analysis_reuse,'retryable_version_summary',proof)
+    assert client.post('/api/workbench/v1/jobs/job/regenerate-version-summary',headers=headers).status_code==409
+    with store.db() as db:assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='completed'
+
+
+@pytest.mark.parametrize('changed',['attempt','engine_run_id'])
+def test_version_summary_regeneration_proof_cannot_reopen_another_owner(service,monkeypatch,changed):
+    from perfsage.workbench import analysis_reuse
+    _,client,headers,_,_=service
+    store,_,_=saved_completed_summary(service,marker='terminal');calls=[]
+    def proof(*args):
+        calls.append(1)
+        if len(calls)==2:
+            with store.db(write=True) as db:
+                if changed=='attempt':db.execute("UPDATE jobs SET attempt=2 WHERE id='job'")
+                else:db.execute("UPDATE jobs SET engine_run_id='another-run' WHERE id='job'")
+        return True
+    monkeypatch.setattr(analysis_reuse,'retryable_version_summary',proof)
+    assert client.post('/api/workbench/v1/jobs/job/regenerate-version-summary',headers=headers).status_code==409
+    with store.db() as db:assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='completed'
+
+
 def test_completed_summary_resume_revalidates_terminal_receipt_after_action_offer(service,monkeypatch):
     from perfsage.workbench import analysis_reuse
     _,client,headers,_,_=service

@@ -1236,7 +1236,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['status'] in ('completed','partial'):
             from .analysis_reuse import incomplete_summary
             resume=['resume'] if row['status']=='completed' and incomplete_summary(store,row) else []
-            return resume+['rerun']+archive_actions+deletion
+            from .analysis_reuse import retryable_version_summary
+            retry=['regenerate-version-summary'] if row['status']=='completed' and retryable_version_summary(store,row) else []
+            return resume+retry+['rerun']+archive_actions+deletion
         return []
 
     @app.post(API+'/projects/{project}/jobs',status_code=202)
@@ -1451,6 +1453,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .analysis_reuse import compatible_resume_run
             compatible_run=compatible_resume_run(store,row)
         allow_incomplete_summary=False
+        resume_stage=None
+        if action=='regenerate-version-summary':
+            from .analysis_reuse import retryable_version_summary
+            if not retryable_version_summary(store,row):raise WorkbenchError('action_unavailable',409)
+            allow_incomplete_summary=True
+            resume_stage='version_summary_only'
         if action=='resume' and row['status']=='completed':
             from .analysis_reuse import incomplete_summary
             allow_incomplete_summary=incomplete_summary(store,row)
@@ -1468,7 +1476,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id)
                 from .job_authority import request_resume
                 result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'],
-                                      compatible_engine_run_id=compatible_run,allow_incomplete_summary=allow_incomplete_summary)
+                                      compatible_engine_run_id=compatible_run,allow_incomplete_summary=allow_incomplete_summary,resume_stage=resume_stage)
                 if result is None:raise WorkbenchError('state_conflict',409)
             audit(db,actor['id'],'job.'+action,job_id,row['project_id'])
         if scheduler:scheduler.notify_revocation()

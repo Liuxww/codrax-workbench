@@ -205,6 +205,84 @@ def test_missing_execution_is_test_coverage_not_regression(tmp_path):
     assert '不能据此断言操作缺失' in markdown
 
 
+def test_execution_display_never_falls_back_to_internal_joining_key(tmp_path):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.sources['s']['test_case_execution_id']='546e1995afc9'
+    assert owner.frame('f0')['execution_id']=='546e1995afc9'
+    assert owner.frame('f0')['execution_label']=='未提供'
+    before,html,markdown=module.comparison_coverage(owner)
+    assert before['missing_baseline_executions'][0]['execution_id']=='546e1995afc9'
+    assert all(row['execution_label']=='未提供' for row in before['executions'])
+    assert '546e1995afc9' not in html and '546e1995afc9' not in markdown
+    assert '未提供' in html
+    owner.sources['s']['display_execution_id']='原始执行-002'
+    after,html,markdown=module.comparison_coverage(owner)
+    assert owner.frame('f0')['execution_label']=='原始执行-002'
+    assert '原始执行-002' in html and '原始执行-002' in markdown
+    def accounting(value):
+        return {key:value[key] for key in ('target_executions','missing_baseline_target_frames','common_executions')}
+    assert accounting(before)==accounting(after)
+    assert [r['execution_id'] for r in before['executions']]==[r['execution_id'] for r in after['executions']]
+
+
+@pytest.mark.parametrize('field',['display_execution_id','execution_label','execution_display_name'])
+def test_saved_explicit_execution_labels_are_displayed_verbatim(tmp_path,field):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.sources['s'][field]='capture-A／execute-17'
+    assert owner.frame('f0')['execution_label']=='capture-A／execute-17'
+    _,html,markdown=module.comparison_coverage(owner)
+    assert 'capture-A／execute-17' in html and 'capture-A／execute-17' in markdown
+
+
+def test_saved_operation_host_reprojection_preserves_original_frames_and_never_investigates(tmp_path,monkeypatch):
+    import copy
+    _,_,owner=plan(tmp_path)
+    facts=owner.facts_path
+    records=[json.loads(line) for line in facts.read_text('utf8').splitlines()]
+    records[0]['operation']=owner.operation
+    facts.write_text('\n'.join(json.dumps(row,ensure_ascii=False) for row in records)+'\n','utf8')
+    manifest=dict(config={},sources=list(owner.sources.values()))
+    owner=module.FramewisePlan(tmp_path,manifest,owner.operation,facts,[])
+    owner.inventory();owner.review(list(owner.reviews.values()))
+    frames=[];original_files={}
+    for identity in owner.targets:
+        html=tmp_path/(identity+'.html');markdown=tmp_path/(identity+'.md')
+        html.write_text('<body><h1>回答</h1><p>saved original '+identity+'</p></body>','utf8')
+        markdown.write_text('# 回答\n\nsaved original '+identity,'utf8')
+        report=dict(html_path=str(html),html_sha256=module.digest(html),markdown_path=str(markdown),markdown_sha256=module.digest(markdown))
+        frame=owner.record(identity,'succeeded',report=report);frame['answer_markdown']='saved original '+identity
+        frames.append(frame)
+        for path in (html,markdown):original_files[path]=path.read_bytes()
+    analysis=dict(summary_architecture=module.ARCHITECTURE,saved_input_path=str(facts),saved_input_sha256=module.digest(facts),
+        frame_comparisons=frames,codrax_investigations=[dict(original='unchanged')],html='<p>old host</p>')
+    before=copy.deepcopy(analysis);facts_before=facts.read_bytes();review_path=tmp_path/'frame-matching-review.json';review_before=review_path.read_bytes()
+    def forbidden(*a,**k):raise AssertionError('host reprojection must not analyze or review frames')
+    monkeypatch.setattr(module.FramewisePlan,'run',forbidden)
+    monkeypatch.setattr(module.FramewisePlan,'review',forbidden)
+    monkeypatch.setattr(module,'export_frame_window',forbidden)
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',forbidden)
+    monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',forbidden)
+    output=module.reproject_saved_operation(tmp_path/'reprojected',manifest,analysis)
+    assert analysis==before
+    assert output['frame_comparisons']==before['frame_comparisons']
+    assert output['codrax_investigations']==before['codrax_investigations']
+    assert output['host_projection']['original_frame_reports_verified']
+    assert output['html']!=analysis['html']
+    assert all(frame['answer_markdown'] in output['html'] for frame in frames)
+    assert facts.read_bytes()==facts_before and review_path.read_bytes()==review_before
+    assert all(path.read_bytes()==raw for path,raw in original_files.items())
+    review_path.unlink()
+    fallback=module.reproject_saved_operation(tmp_path/'without-review-receipt',manifest,analysis)
+    assert fallback['frame_comparisons']==before['frame_comparisons']
+    assert fallback['host_projection']['matching_review_source']=='saved_frame_results'
+    with pytest.raises(ValueError,match='overwrite'):
+        module.reproject_saved_operation(tmp_path,manifest,analysis)
+    Path(frames[0]['report']['markdown_path']).write_text('changed original','utf8')
+    with pytest.raises(ValueError,match='markdown changed'):
+        module.reproject_saved_operation(tmp_path/'rejected',manifest,analysis)
+    assert not (tmp_path/'rejected').exists()
+
+
 def test_adjusted_delta_reuses_native_counts_and_original_display_identity(tmp_path):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s'].update(test_case_name='Case',execution_display_name='100版本／3、LOG_ftrace_20261019_11.29.58')

@@ -5710,3 +5710,7 @@ prepared_batches.minimum_slots，最低 min(workers,4,max(1,ceil(source_count/4)
 预算不足则等待计算槽归还，不改 C++ 固定 execution_slots、不新增运行期扩缩容。
 验证涵盖不同 source/worker 数、工具顺序、取消后重跑、资源归还与原生行为对照。
 等待凑槽可能闲置不足最低配额的余量，不能承诺整批吞吐提高。
+
+# 版本汇总修复验证入口（2026-11-17）
+
+版本 provider 协议修复后，使用显式 `version_summary_only` 新 attempt 验证，不重跑已有操作或5帧调查。验收须证明原生执行、操作分析、匹配复核和 Codrax 调用均为零，保存逐帧答案/报告 SHA 及 findings 不变；新版本汇总写入同一报告下载入口。验证取消及失去 lease 不可发布、发布失败保留上一 revision、重复动作只入队一次；普通 completed、低强度和已完整汇总不得开放此动作。该入口仅重用现有任务控制、磁盘行流和发布能力，不增加基础调度框架或原生事实构建。

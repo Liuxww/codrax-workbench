@@ -376,16 +376,16 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None,summary_observer=None):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None,summary_observer=None,resume_stage=None):
     """Execute a fenced task with lease renewal independent of analysis's GIL."""
     from .task_heartbeat import TaskHeartbeat
     with TaskHeartbeat() as heartbeat:
         return _execute_window_task(workspace,run_id,resume=resume,defer_retention=defer_retention,
             source_lifecycle=source_lifecycle,execution_workers=execution_workers,
-            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model,summary_observer=summary_observer)
+            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage)
 
 
-def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None,summary_observer=None):
+def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None,summary_observer=None,resume_stage=None):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Complete native units commit ordered durable receipts. The cancellation
@@ -402,12 +402,20 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             request,status,cancelled,_=_task(db,run_id)
             lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
         if capture_case_receipt and request['kind']!='trace':raise ValueError('derived case receipt is only supported for Trace tasks')
+        if (resume_stage not in (None,'version_summary_only') or
+                resume_stage and (not resume or capture_case_receipt or request['kind']!='trace')):raise ValueError('invalid summary resume stage')
         pending_summary=False
         if status=='completed' and resume:
             from ..runtime_storage import execution_directory
             from .summary_publication import summary_run_pending
             pending_summary=summary_run_pending(execution_directory(workspace,run_id,request['kind'],
                 request.get('runtime_storage')),capture_case_receipt=capture_case_receipt)
+        if resume_stage=='version_summary_only':
+            from ..runtime_storage import execution_directory
+            from .summary_publication import version_summary_retry_input
+            if not version_summary_retry_input(execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))):
+                raise ValueError('saved version summary retry proof is unavailable')
+            pending_summary=True
         if (status=='completed' and not pending_summary) or (status=='running' and lease>time()):
             return dict(run_id=run_id,status=status)
         if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
@@ -513,6 +521,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 if capture_case_receipt:options['capture_case_receipt']=True
                 if summary_model is not None:options['summary_model']=summary_model
                 if summary_observer is not None:options['summary_observer']=summary_observer
+                if resume_stage is not None:options['resume_stage']=resume_stage
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs

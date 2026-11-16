@@ -10,6 +10,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReportingTest(unittest.TestCase):
+    def test_version_retry_pending_and_failed_states_remain_explicit_after_sanitization(self):
+        for status in ('pending','failed','unavailable','timeout'):
+            with self.subTest(status=status):
+                data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf8'))
+                data['report_layout']=dict(report_kind='trace',has_baseline=True)
+                data['overview']['agent_version_summary']=dict(status=status,html='PRIVATE-OLD-FAILURE')
+                html=ReportRenderer(project_root=ROOT).render(data)
+                overview=html.split('id="page-overview"',1)[1].split('id="page-',1)[0]
+                self.assertIn('结论生成中' if status=='pending' else '版本总结生成失败',overview)
+                self.assertNotIn('PRIVATE-OLD-FAILURE',html)
+                if status=='pending':self.assertIn('LangChain 汇总',overview)
+
+    def test_no_version_generation_plan_does_not_show_pending(self):
+        data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf8'))
+        data['overview'].pop('agent_version_summary',None)
+        html=ReportRenderer(project_root=ROOT).render(data)
+        overview=html.split('id="page-overview"',1)[1].split('id="page-',1)[0]
+        self.assertNotIn('结论生成中',overview)
+
     def test_stage_two_review_visible_without_legacy_frame_items(self):
         data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
         data['frame']['items']=[]
