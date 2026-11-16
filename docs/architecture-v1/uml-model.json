@@ -179,7 +179,9 @@
         "Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes",
         "native admission minimum min(workers,4,ceil(source_count/4)); wait for compute slots before admission; spare granted in levels 2/3/4 within source/task budget; restore input order; no running-unit or tail resize",
         "native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence",
-        "prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary."
+        "prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary.",
+        "ordinary Trace windows: all detector modes; registered raw hints normalized once at source preparation and early admission; configured 200/500ms only, preserve null/startup/explicit Fence/planning boundaries",
+        "serial frame-card projection reacquires maximum=1 outside disk writer; completed frame/checkpoint writes own zero compute slots; result residency and ordered callbacks remain bounded until durable consume"
       ]
     },
     "WorkPlanner": {
@@ -435,7 +437,8 @@
       "kind": "adapter",
       "members": [
         "probe(source): CapabilitySet",
-        "parse(source, options): ParsedArtifactRef"
+        "parse(source, options): ParsedArtifactRef",
+        "catalogue/window SYS and text keep declared PresentFence adapter events; source/phase thread CPU and Linux fault/block-read stderr diagnostics; no inferred CPU leases or new analysis facts"
       ]
     },
     "LogAdapter": {
@@ -2421,7 +2424,8 @@
         "ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged",
         "lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes",
         "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
-        "prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged"
+        "prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged",
+        "acquisition-only round-robin by first source mount; keep the ordered head and within-mount order; never reorder caller jobs, source lists or final references; existing lookahead/byte limits remain"
       ]
     },
     "TraceFileSink": {
@@ -2611,7 +2615,8 @@
         "shared per-device filesystem slots before unit/task locks; wait observes cancellation without owning either",
         "drain all queued actions on failure/cancel; action finally closes native owner before retire",
         "ordered callbacks wait on case threads after writer/device release; drain transferred writes before cancellation returns; callback time remains unit time",
-        "submit(outcome, action, unit=None): existing writer/queue limits unchanged; completion_queue records result estimate, admission wait, executor dispatch wait, action duration and unit/byte backpressure reason outside queue lock."
+        "submit(outcome, action, unit=None): existing writer/queue limits unchanged; completion_queue records result estimate, admission wait, executor dispatch wait, action duration and unit/byte backpressure reason outside queue lock.",
+        "Python frame-card projection leaves disk_writer, reacquires one existing compute permit, then returns it before result save; preserve queue count/byte backpressure and deferred cleanup ownership"
       ]
     },
     "RuntimeStorage": {
@@ -4702,6 +4707,50 @@
           "NativeStartupTextExport",
           "dependency",
           "startup context +-500ms; no full text export"
+        ]
+      ]
+    },
+    {
+      "id": "08-shared-pipeline",
+      "title": "codrax 共享Trace窗口与挂载预取",
+      "nodes": [
+        "AnalysisWorkflow",
+        "WorkingSetPrefetch",
+        "SourcePrefetch",
+        "CompletionWriters",
+        "NativeTraceAdapter",
+        "ResourceScheduler"
+      ],
+      "edges": [
+        [
+          "WorkingSetPrefetch",
+          "SourcePrefetch",
+          "inheritance",
+          "reuse bounded residency/cancel/drain"
+        ],
+        [
+          "AnalysisWorkflow",
+          "WorkingSetPrefetch",
+          "dependency",
+          "mount-interleaved acquisition; preserve compute order"
+        ],
+        [
+          "AnalysisWorkflow",
+          "NativeTraceAdapter",
+          "dependency",
+          "all ordinary Trace modes; raw parser hints; strict windows"
+        ],
+        [
+          "AnalysisWorkflow",
+          "CompletionWriters",
+          "dependency",
+          "serial projection: 1 compute permit, no disk turn; write: 0 compute"
+        ],
+        [
+          "AnalysisWorkflow",
+          "ResourceScheduler",
+          "dependency",
+          "existing lease; native phase handoff not implemented"
         ]
       ]
     }

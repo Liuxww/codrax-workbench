@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <utility>
 #include <array>
+#include "unit_memory_observation.h"
 
 namespace perfsage::unit {
 class ExecutionProgress {
@@ -26,6 +27,7 @@ private:
     const char* phase_="request_validation";
     Clock::time_point started_=Clock::now(),last_advance_=started_;
     Clock::time_point last_emit_=started_;
+    ThreadWorkSnapshot work_started_=thread_work_snapshot();
     std::chrono::milliseconds interval_;
     bool planning_=false;
     Items items_;
@@ -49,6 +51,7 @@ private:
         const auto now=Clock::now();
         const auto ms=std::chrono::duration<double,std::milli>(now-started_).count();
         const auto stalled=std::chrono::duration<double>(now-last_advance_).count();
+        const auto work=thread_work_snapshot();
         if(items_.known)
             std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f phase_scope=unit phase_index=%u phase_total=%u step=%s finished=%llu total=%llu count_unit=%s progress_known=true last_advance_s=%.3f\n",
                 unit_.c_str(),phase_,status,ms,index(),planning_?4u:12u,items_.step,
@@ -56,6 +59,10 @@ private:
         else
             std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f phase_scope=unit phase_index=%u phase_total=%u step=%s finished=unknown total=unknown progress_known=false last_advance_s=%.3f\n",
                 unit_.c_str(),phase_,status,ms,index(),planning_?4u:12u,items_.step,stalled);
+        std::fprintf(stderr,"[native_thread_work] unit=%s phase=%s status=%s wall_ms=%.3f calling_thread_cpu_ms=%.3f major_faults=%lld block_reads=%lld scope=calling_thread\n",
+            unit_.c_str(),phase_,status,ms,work.cpu_ms<0||work_started_.cpu_ms<0?-1:work.cpu_ms-work_started_.cpu_ms,
+            static_cast<long long>(work.major_faults<0||work_started_.major_faults<0?-1:work.major_faults-work_started_.major_faults),
+            static_cast<long long>(work.block_reads<0||work_started_.block_reads<0?-1:work.block_reads-work_started_.block_reads));
         std::fflush(stderr);
     }
 public:
@@ -66,7 +73,7 @@ public:
     void context(std::string unit,bool planning=false) {unit_=std::move(unit);planning_=planning;emit("started");}
     void enter(const char* phase) {
         emit("completed");phase_=phase;items_=Items{};
-        started_=last_advance_=Clock::now();emit("started");
+        started_=last_advance_=Clock::now();work_started_=thread_work_snapshot();emit("started");
     }
     Items items(Items next) {
         const auto previous=items_;items_=next;last_advance_=Clock::now();emit("running");return previous;

@@ -16,7 +16,7 @@ from perfsage.report_recovery import atomic_json,prepared_json,fenced_json
 from .contracts import stable_id
 from .task_publication import PublicationGate
 from .native_checkpoints import _document, _encode, _execution_status, _save_outcome, _saved, _load_outcome, _resume_state, durable_outcome, _save_native_checkpoint
-from .source_preparation import prepare_sources, release_sources
+from .source_preparation import prepare_sources, release_sources, native_raw_format
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
 from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom, admission_memory_status
@@ -31,8 +31,7 @@ LOG=logging.getLogger('perfsage.vnext')
 def _supports_frame_fact_windows(request,assets):
     """Select native SYS/text frame acquisition; other task contracts stay intact."""
     return (request.get('kind')=='trace' and not request.get('planning_mode')
-        and (request.get('manifest',{}).get('config',{}).get('jank_detection') or {}).get('mode') in ('frame_duration','jank_event_sync')
-        and bool(assets) and all(asset.get('format') in ('openharmony_sys','text_ftrace') for asset in assets))
+        and bool(assets) and all(native_raw_format(asset) in ('openharmony_sys','text_ftrace') for asset in assets))
 
 
 def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', rows=(), continuation=None, output_profile=None):
@@ -154,6 +153,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             request['marker_learning_transport']='native-marker-learning-batches/1'
         if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
             request['frame_fact_window_ms']=config['frame_fact_window_ms']
+        LOG.warning('stage=frame_fact_route unit=%s kind=%s mode=%s window_ms=%s assets=%d local_copy_assets=%d formats=%s',
+            request['unit_identity'],request['kind'],(config.get('jank_detection') or {}).get('mode'),
+            request.get('frame_fact_window_ms'),len(assets),sum(bool(row.get('local_copy_identity')) for row in assets),
+            ','.join(sorted({str(row.get('format') or 'unknown') for row in assets})))
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
         LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
@@ -234,17 +237,23 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             try:
                 from .io_writers import disk_writer
                 target=run if direct else root
+                if direct and request.get('frame_cards_only'):
+                    from .frame_card_records import prepare
+                    from contextlib import nullcontext
+                    if '_native_marker_learning' not in outcome:
+                        raise native_unit.NativeUnitRejected('native marker learning transport missing from completed unit')
+                    prepared=outcome.pop('_native_marker_learning')
+                    with disk_writer(run,target,stopped):
+                        (marker_profiles or record_marker_profiles)(dict(outcome['analysis'],_native_marker_learning=prepared))
+                    reacquire=getattr(complete_compute,'reacquire',None)
+                    # Python projection is serial. It must neither hold a disk
+                    # writer turn nor reserve the unit's original source grant.
+                    with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as projection_slots:
+                        with timing.phase('frame_card_projection',request['unit_identity'],projection_slots,len(request['manifest']['sources'])):
+                            outcome=prepare(outcome,request['manifest'])
                 with disk_writer(run,target,stopped):
                     if direct:
                         from . import completed_frames as frame_store
-                        if request.get('frame_cards_only'):
-                            from .frame_card_records import prepare
-                            if '_native_marker_learning' not in outcome:
-                                raise native_unit.NativeUnitRejected('native marker learning transport missing from completed unit')
-                            prepared=outcome.pop('_native_marker_learning')
-                            (marker_profiles or record_marker_profiles)(dict(outcome['analysis'],_native_marker_learning=prepared))
-                            with timing.phase('frame_card_projection',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                                outcome=prepare(outcome,request['manifest'])
                         if pending_io:
                             by_observation={}
                             for item in pending_io:
@@ -255,10 +264,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                             for row in outcome['analysis']['findings']:
                                 row['io_path_requests']=list(by_observation.get(row['observation_id'],{}).values())
                             pending_io=None
-                        with timing.phase('completed_frames_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                        with timing.phase('completed_frames_write',request['unit_identity'],0,len(request['manifest']['sources'])):
                             reference=frame_store.save(run,request,outcome,guard,stopped)
                     elif streamed_reference is None:
-                        with timing.phase('checkpoint_write',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+                        with timing.phase('checkpoint_write',request['unit_identity'],0,len(request['manifest']['sources'])):
                             if isinstance(outcome,native_unit.NativeOwnedOutcome):
                                 owned=outcome
                                 reference,outcome=_save_native_checkpoint(root,request,guard,stopped,producer=owned.write_checkpoint)

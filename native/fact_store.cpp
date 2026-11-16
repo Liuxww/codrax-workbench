@@ -480,7 +480,8 @@ void Builder::consume(Event e){
     const bool marker=e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||
         e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write";
     if(catalogue_only&&!marker&&e.kind!="trace_event_clock_sync"&&e.kind!="sched_process_fork"&&e.kind!="sched_process_exit"&&e.kind!="sched_process_free"&&e.kind!="task_newtask"&&
-       e.kind!="sched_switch"&&e.kind!="sched_wakeup"&&e.kind!="sched_wakeup_new"&&e.kind!="sched_waking")return;
+       e.kind!="sched_switch"&&e.kind!="sched_wakeup"&&e.kind!="sched_wakeup_new"&&e.kind!="sched_waking"&&
+       std::find(present_names.begin(),present_names.end(),e.kind)==present_names.end())return;
     try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
         if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
         if(e.kind.rfind("sched_",0)==0||e.kind=="binder_set_priority")scheduler_damage(e.line,error.what(),{e.tid},e.cpu);

@@ -92,7 +92,9 @@
         "ea122f2dce9b3294989ff4fdba17d3de3f63d264e5f9d91363b03479b1c99fea",
         "238f7aeb59a51e30f3cf01e13269c4a565ddda5877ac51c3f0b5a8dec8ce02fc",
         "03f37af7b296993acb2a528e5e77c7d580a202c89fcb3a187796eabbf8310056",
-        "5e6c987ac98164bb32b5ca4d07ad6dffd0b07bf39882fc5f2bf1967fae694b60"
+        "5e6c987ac98164bb32b5ca4d07ad6dffd0b07bf39882fc5f2bf1967fae694b60",
+        "7cb3785986f7fe9896013e877a285f5f1a1d0ead268bc5f9eba7b31a9a4b2488",
+        "d78397d9aef8a88268269f0bff87be4fcaa16359def495948ed200659961b243"
       ]
     ],
     "vnext/source_preparation.py": [
@@ -107,6 +109,10 @@
       ],
       [
         "1626d5dc9ebb5e16e211f16a4abcd777e0dc0ae39f9f9e23d228936b3baf4b7c"
+      ],
+      [
+        "5df84d3583692202b37e1001a957b41707bd8e87089d0782875381c5500731e2",
+        "39f09ae3eb905e3e07e864a9b5ff0e9a0d2bdf6792118b6570fef3c879fbf0e6"
       ]
     ],
     "vnext/native_execution.py": [
@@ -144,6 +150,10 @@
       [
         "cc905d51d88200bed32feca696bc5e8ccb7aacf5f37edd6fcb662b0678ffa51a",
         "cddcc75cdf56d5045a1ea03dd342e6e0da834fc765b6ae0f141354b16a569a03"
+      ],
+      [
+        "c01af0531ab8506cde7ffe85b040d706ab4d03192f5759eac4df33fd821720fa",
+        "ad36ecb929278ab7976ae9c559c01de004ec833f78c8c0cb2b9242e8c70b5921"
       ]
     ],
     "codrax_capacity.py": [

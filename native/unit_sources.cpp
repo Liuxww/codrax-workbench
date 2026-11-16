@@ -821,7 +821,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                     const bool in_window=!builder.selected_windows||builder.retains(row.timestamp_ns,point_end);
                     const bool catalogue_event=marker||kind=="sched_process_fork"||kind=="sched_process_exit"||
                         kind=="sched_process_free"||kind=="task_newtask"||kind=="trace_event_clock_sync"||
-                        kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking";
+                        kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking"||
+                        std::find(builder.present_names.begin(),builder.present_names.end(),kind)!=builder.present_names.end();
                     const bool names_only=builder.catalogue_only&&
                         (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
                     if(in_window||builder.catalogue_only)remember_header(row,raw_line);
@@ -2031,6 +2032,25 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             set_failure(entry,"failed","prepared input asset must provide path and format");
             return entry;
         }
+        struct LoadTiming {
+            const ControlView& control;
+            const Value& descriptor;
+            bool windowed,local_copy;
+            std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
+            ThreadWorkSnapshot before=thread_work_snapshot();
+            ~LoadTiming() {
+                const auto after=thread_work_snapshot();
+                const auto wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+                std::fprintf(stderr,"[native_source_load] unit=%s source=%s workers=%llu windowed=%s local_copy=%s wall_ms=%.3f thread_cpu_ms=%.3f major_faults=%lld block_reads=%lld\n",
+                    control.execution_progress?control.execution_progress->unit():"null",descriptor.at("source_id").text().c_str(),
+                    static_cast<unsigned long long>(control.workers),windowed?"true":"false",local_copy?"true":"false",wall,
+                    after.cpu_ms<0||before.cpu_ms<0?-1:after.cpu_ms-before.cpu_ms,
+                    static_cast<long long>(after.major_faults<0||before.major_faults<0?-1:after.major_faults-before.major_faults),
+                    static_cast<long long>(after.block_reads<0||before.block_reads<0?-1:after.block_reads-before.block_reads));
+                std::fflush(stderr);
+            }
+        } load_timing{control,entry.descriptor,parser_policy.at("_frame_catalogue_only").integer()!=0||
+            !parser_policy.at("_frame_fact_ranges").null(),!asset.value->at("local_copy_identity").null()};
         try {
             check_cancelled(control);
             std::uint64_t event_count=0,quality_count=0;
@@ -2212,6 +2232,12 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         const auto input_bytes=std::filesystem::file_size(perfsage::native_io_path(asset.path),error);
         if(error)return resource;
         resource.bytes=parallel_source_weight(input_bytes,windowed);
+        std::fprintf(stderr,"[native_source_admission] unit=%s source=%s workers=%llu windowed=%s input_bytes=%llu parser_weight_bytes=%llu parser_limit_bytes=%llu oversized_serial=%s\n",
+            control.execution_progress?control.execution_progress->unit():"null",descriptor.at("source_id").text().c_str(),
+            static_cast<unsigned long long>(workers),windowed?"true":"false",static_cast<unsigned long long>(input_bytes),
+            static_cast<unsigned long long>(resource.bytes),static_cast<unsigned long long>(source_window_bytes),
+            resource.bytes>source_window_bytes?"true":"false");
+        std::fflush(stderr);
         if(resource.bytes>source_window_bytes)return resource;
         if(!is_recovery_asset(asset)) {
             const auto directory=text(asset.value->at("cache_directory"));

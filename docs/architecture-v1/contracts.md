@@ -1,5 +1,49 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-16：共享Trace窗口准入、挂载交错与阶段许可
+
+普通kind=trace且非planning_mode的请求，在既有frame_fact_window_ms=200/500配置下，
+所有检测模式使用相同原生目录/窗口入口，不再限定frame_duration/jank_event_sync。
+仅原生SYS与文本格式适用，启动、显式fence-gap及规划请求保持原路径；不改写旧冻结
+配置，不覆盖显式null，不把Trace Streamer数据库等不支持格式静默当成原始Trace。
+source_preparation.native_raw_format只对登记的unverified_trace按.sys/.ftrace/.systrace
+后缀提供解析提示，不读取或证明内容格式。早期准入和准备资产复用同一函数，避免请求
+身份在缓存检查后才增加窗口字段；source描述符、登记身份和原始摘要不改写。
+
+声明的PresentFence适配事件是目录范围选择所需事实。C++ SYS/text/Builder的轻扫准入
+保留这些明确声明的事件，复用既有事件解析与检测，不开放任意新事实族。否则普通Trace
+的present_fence模式会在轻扫阶段丢失自身范围。正式窗口仍用既有strict-event-time/1，
+不恢复窗口外完整payload，不伪造调度carry-in。窗口内无完整调度端点时可产生未知证据；
+扩大模式准入是本次明确行为变化，不声称与旧全量解析在所有Trace上输出相同。
+
+WorkingSetPrefetch仅将needed unit的获取顺序按首个source的扫描设备号轮转，各挂载
+内部保持原顺序，首个待获取unit仍先进入。含多个挂载的unit仍一次提交其全部sources；
+不拆unit，不修改调用方jobs、source顺序、用例比较作用域或最终引用顺序。原2*workers
+前瞻、每挂载8路/全任务64路、空间、失败保留、取消和排空约束不变。空间不足仍可限制
+实际活跃挂载，不能保证任何预算下都同时填满四个挂载。
+
+帧卡片Python投影复用complete_compute.reacquire(maximum=1)，不占原多source计算
+额度，不持disk_writer。标记学习写入与结果保存分别使用既有磁盘门禁；完成帧/检查点
+写入的unit_phase workers=0，表示不占计算许可。Future、结果内存、源文件和有序回调
+仍保留到持久化/消费后释放，不能用取消unit驻留上限来假装提高CPU并发。
+
+诊断新增frame_fact_route（配置模式/实际窗口/格式/工作副本数）、native_source_load
+（逐lane墙钟、线程CPU、Linux主缺页/块读次数和local_copy标识）、native_thread_work
+（当前调用线程阶段CPU，明确不含子lane）、native_scope_lanes（源lane数、授予/实际
+lane workers）以及native_source_admission（原文件size、解析预算权重、1GiB超限串行）。
+Windows仅提供线程CPU，缺页/块读为-1；Linux指标待现场验证。local_copy只表示工作副本，
+不证明部署的副本目录位于本地SSD；块读次数也不能单独证明CIFS等待。输出仅stderr，
+不增加监控线程、全局状态、分析字段或C ABI。41许可不等于41个活跃CPU核。
+
+C++内部load/measure/investigate/projection阶段目前仍共享同一unit执行许可，未实现
+跨语言的动态阶段许可交接。investigate按源并行只在既有profile/预算条件满足时生效；
+其余串行段是否是现场5.3核的主因，须用新日志验证。本轮不据日志采样直接修改运行中
+内核并行额度，也不声称已完成所有原生串行阶段的槽位回收。
+
+部署需要本轮Python与新DLL配对，无数据库迁移；新任务获取新路由，旧冻结配置不重写。
+原生实现身份变化仍由既有严格恢复门禁处理，不将旧全量任务结果冒充新窗口结果。
+回退使用原配对运行包；本轮不部署、重启或推送，保留其他在途改动。
+
 ## 2026-11-16：HTML 下载复用发布文件
 
 Workbench HTML 下载在权限、受控路径和既有 SHA-256 校验后直接使用 FileResponse，

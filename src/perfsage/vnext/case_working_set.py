@@ -18,6 +18,21 @@ def _mount_key(source):
     return ('legacy',Path(source['path']).anchor)
 
 
+def _interleave_mounts(jobs):
+    """Vary the acquisition frontier only; retain unit/source compute order."""
+    from collections import deque
+    groups={}
+    for job in jobs:
+        sources=job['batch']['sources']
+        key=_mount_key(sources[0]) if sources else ('empty',)
+        groups.setdefault(key,deque()).append(job)
+    pending=deque(groups.values());ordered=[]
+    while pending:
+        group=pending.popleft();ordered.append(group.popleft())
+        if group:pending.append(group)
+    return ordered
+
+
 def _stage_root(run, batch_id):
     run_root = Path(run).resolve()
     root = run_root / 'case-inputs' / batch_id
@@ -105,7 +120,7 @@ class WorkingSetPrefetch(SourcePrefetch):
     def __init__(self,run,jobs,lanes,check,needed):
         import shutil
         self.run=Path(run);self.states={}
-        planned=[job for job in jobs if needed(job)]
+        planned=_interleave_mounts([job for job in jobs if needed(job)])
         self.eligible={id(job) for job in planned}
         super().__init__(planned,lanes,shutil.disk_usage(run).free,None,check,
                          lambda job:id(job) in self.eligible)

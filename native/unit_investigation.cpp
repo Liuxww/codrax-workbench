@@ -2526,6 +2526,11 @@ template<class Work,class Publish>
 void scope_source_lanes(std::size_t count,const ControlView& control,Work work,Publish publish) {
     struct Resource {std::string read,write;std::uintmax_t bytes=0;bool independent=true;};
     const auto workers=std::max(std::size_t(1),std::min({count,control.workers,std::size_t(8)}));
+    std::fprintf(stderr,"[native_scope_lanes] unit=%s source_lanes=%llu granted_workers=%llu lane_workers=%llu\n",
+        control.execution_progress?control.execution_progress->unit():"null",
+        static_cast<unsigned long long>(count),static_cast<unsigned long long>(control.workers),
+        static_cast<unsigned long long>(workers));
+    std::fflush(stderr);
     load_source_lanes(count,workers,0,
         [](std::size_t i){return Resource{std::to_string(i),{},0,true};},
         work,publish,[&]{check_cancel(control);},count);

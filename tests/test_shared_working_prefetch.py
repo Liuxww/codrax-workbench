@@ -36,6 +36,29 @@ def wait_ready(owner,job):
         time.sleep(.01)
 
 
+def test_prefetch_interleaves_mounts_across_units_without_reordering_compute(tmp_path,monkeypatch):
+    planned=jobs(tmp_path/'shared',16,8);run=tmp_path/'run';run.mkdir()
+    order=[id(job) for job in planned]
+    for index,job in enumerate(planned):
+        for source in job['batch']['sources']:source['file_identity']['fingerprint'][0]=100+index//4
+    release=Event();full=Event();lock=Lock();active={100+i:0 for i in range(4)}
+    def blocked(root,batch,unit,source,*args):
+        device=source['file_identity']['fingerprint'][0]
+        with lock:
+            active[device]+=1
+            if all(count==8 for count in active.values()):full.set()
+        assert release.wait(8)
+        return source
+    monkeypatch.setattr(copies,'_stage_source',blocked)
+    with copies.WorkingSetPrefetch(run,planned,2,lambda:None,lambda job:True) as owner:
+        try:
+            assert full.wait(3),'the four-unit prefetch window must reach all four mounts'
+            assert id(planned[0]) in owner.states,'keep the ordered head in the prefetch frontier'
+            assert len(owner.states)==4
+        finally:release.set()
+    assert [id(job) for job in planned]==order
+
+
 @pytest.mark.parametrize('mounts',[2,4])
 def test_multiple_mounts_copy_concurrently_with_eight_turns_each(tmp_path,monkeypatch,mounts):
     planned=jobs(tmp_path/'shared',2,8*mounts);run=tmp_path/'run';run.mkdir()

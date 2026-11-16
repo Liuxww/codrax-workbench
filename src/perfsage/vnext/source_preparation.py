@@ -12,6 +12,16 @@ from .source_snapshot import _source_snapshot_error
 LOG=logging.getLogger('perfsage.vnext')
 
 
+def native_raw_format(source):
+    """Parser hint for registered raw inputs; C++ still validates the bytes."""
+    value=source.get('format')
+    if value=='unverified_trace':
+        suffix=Path(source.get('path') or '').suffix.lower()
+        if suffix=='.sys':return 'openharmony_sys'
+        if suffix in ('.ftrace','.systrace'):return 'text_ftrace'
+    return value
+
+
 @contextmanager
 def _step(timings,name):
     started=perf_counter();timings['step']=name
@@ -77,6 +87,7 @@ def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, tra
                                        'error_code', 'retryable', 'acquisition_attempts',
                                        'file_identity', 'local_copy_identity') if key in row}
         asset['cache_directory']=str(run/'native-facts'/row['source_id'])
+        if asset.get('format')=='unverified_trace':asset['format']=native_raw_format(asset)
         if row.get('status') in ('observed','discovered') and row.get('format') in (
                 'zip_text_ftrace','zip_html_systrace','html_systrace','gzip_text_ftrace'):
             try:

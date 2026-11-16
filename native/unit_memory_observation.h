@@ -15,9 +15,33 @@
 #include <psapi.h>
 #else
 #include <unistd.h>
+#include <sys/resource.h>
 #endif
 
 namespace perfsage::unit {
+struct ThreadWorkSnapshot {
+    double cpu_ms=-1;
+    std::int64_t major_faults=-1,block_reads=-1;
+};
+inline ThreadWorkSnapshot thread_work_snapshot() noexcept {
+    ThreadWorkSnapshot out;
+#ifdef _WIN32
+    FILETIME created{},exited{},kernel{},user{};
+    if(GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user)) {
+        const auto ticks=[](FILETIME value){return (std::uint64_t(value.dwHighDateTime)<<32)|value.dwLowDateTime;};
+        out.cpu_ms=double(ticks(kernel)+ticks(user))/10000.;
+    }
+#elif defined(__linux__)
+    rusage usage{};
+    if(getrusage(RUSAGE_THREAD,&usage)==0) {
+        out.cpu_ms=1000.*double(usage.ru_utime.tv_sec+usage.ru_stime.tv_sec)+
+            double(usage.ru_utime.tv_usec+usage.ru_stime.tv_usec)/1000.;
+        out.major_faults=usage.ru_majflt;out.block_reads=usage.ru_inblock;
+    }
+#endif
+    return out;
+}
+
 struct ProcessMemorySnapshot {
     std::int64_t rss=-1,private_committed=-1,anonymous_resident=-1;
 };
