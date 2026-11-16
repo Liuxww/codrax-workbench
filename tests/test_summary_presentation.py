@@ -1,6 +1,7 @@
 import copy
 import re
 import subprocess
+import pytest
 
 from perfsage.vnext.summary_llm import render_saved_summary
 
@@ -41,8 +42,30 @@ def test_agent_failure_keeps_numbers_and_primary_problems_visible(tmp_path):
         issues=[],other_issues='',limitations='',agent_failure='TimeoutError: 1200 seconds')
     render_saved_summary(tmp_path,display,{})
     text=tmp_path.joinpath('report.html').read_text('utf8')
-    assert '整体数量差' in text and '+24' in text and 'agent 未完成' in text
+    assert '整体数量差' in text and '+24' in text and '分析失败' in text
     assert 'TimeoutError: 1200 seconds' in text and '<iframe' not in text
+
+
+@pytest.mark.parametrize('status,ongoing,answer_text,label',[
+    ('pending',False,'','结论生成中'),('running',False,'','结论生成中'),
+    ('not_started',False,'','结论生成中'),
+    ('partial',True,'<p>已回收原文</p>','部分结论已生成，其他结论生成中'),
+    ('partial',False,'<p>已回收原文</p>','分析部分完成'),
+    ('failed',True,'','分析失败'),('succeeded',False,'<p>已回收原文</p>','分析完成'),
+])
+@pytest.mark.parametrize('template_name',['AGENT_REPORT','REPORT'])
+def test_host_status_distinguishes_active_partial_and_terminal_failure(status,ongoing,answer_text,label,template_name):
+    from perfsage.vnext import compact_summary
+    display=dict(has_baseline=False,agent_status=status,in_progress=ongoing,agent_answer_html=answer_text,
+        issues=[],summary='',highlights=[],other_issues='',limitations='',agent_failure='saved failure detail' if status in ('failed','partial') else '')
+    html=getattr(compact_summary,template_name).render(answer=display,root_rows=[],primary_root_indices=set(),
+        agent_answer_body_html=answer_text,evidence={})
+    assert label in html
+    assert '分析暂未生成' not in html and '分析未完成' not in html
+    if answer_text:assert answer_text in html
+    if status in ('failed','partial'):assert 'saved failure detail' in html
+    if status in ('failed','succeeded') or status=='partial' and not ongoing:
+        assert '结论生成中' not in html
 
 
 def test_root_table_expansion_preserves_rows():
@@ -62,3 +85,29 @@ rootClick();assert.ok(extraRows.every(row=>!row.hidden));assert.equal(rootToggle
 rootClick();assert.ok(extraRows.every(row=>row.hidden));assert.equal(rootToggle.expanded,'false');assert.equal(rootToggle.textContent,'展开其余 2 项');
 '''.replace('SCRIPT',json.dumps(script,ensure_ascii=False))
     subprocess.run(['node','-e',check],check=True,capture_output=True,text=True,encoding='utf8')
+
+
+def test_operation_snapshot_success_with_explicit_generation_marker_is_still_generating():
+    from perfsage.vnext import compact_summary
+    display=dict(has_baseline=False,agent_status='succeeded',generation_in_progress=True,
+        agent_answer_html='<p>unchanged partial original</p>',issues=[],summary='',highlights=[],other_issues='',limitations='')
+    for template in (compact_summary.AGENT_REPORT,compact_summary.REPORT):
+        html=template.render(answer=display,root_rows=[],primary_root_indices=set(),
+            agent_answer_body_html=display['agent_answer_html'],evidence={})
+        assert '部分结论已生成，其他结论生成中' in html
+        assert '分析完成' not in html
+        assert display['agent_answer_html'] in html
+    assert compact_summary.generation_state('succeeded',True,True)['in_progress'] is False
+
+
+def test_operation_generation_marker_never_hides_terminal_failure():
+    from perfsage.vnext import compact_summary
+    display=dict(has_baseline=False,agent_status='failed',generation_in_progress=True,
+        agent_answer_html='<p>unchanged partial original</p>',agent_failure='terminal provider failure',
+        issues=[],summary='',highlights=[],other_issues='',limitations='')
+    for template in (compact_summary.AGENT_REPORT,compact_summary.REPORT):
+        html=template.render(answer=display,root_rows=[],primary_root_indices=set(),
+            agent_answer_body_html=display['agent_answer_html'],evidence={})
+        assert '分析失败' in html and 'terminal provider failure' in html
+        assert '结论生成中' not in html
+        assert display['agent_answer_html'] in html

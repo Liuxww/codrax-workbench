@@ -32,7 +32,21 @@ console.log('operation comparison pagination, escaping, bounds and unavailable d
 const analyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',rank:1,title:'<title>',conclusion:'<script>evil()</script>'}},{...rows[1],agent_analysis:{status:'failed',rank:2,error:'/srv/private/report.html'}}]);
 assert(analyzed.body.innerHTML.includes('查看分析'));
 assert(!analyzed.body.innerHTML.includes('evil()')&&!analyzed.body.innerHTML.includes('&lt;title&gt;'));
-assert(analyzed.body.innerHTML.includes('分析未生成')&&!analyzed.body.innerHTML.includes('/srv/private'));
+assert(analyzed.body.innerHTML.includes('分析失败')&&!analyzed.body.innerHTML.includes('/srv/private'));
+const generating=fixture([{...rows[0],agent_analysis:{status:'pending'}}]);
+assert(generating.body.innerHTML.includes('结论生成中')&&!generating.body.innerHTML.includes('分析未生成'));
+const progressing=fixture([{...rows[0],agent_analysis:{status:'succeeded',generation_in_progress:true,html:'<p>partial original</p>'}}]);
+assert(progressing.body.innerHTML.includes('查看分析（结论生成中）'));
+// Existing immutable stages have no generation_in_progress field. Explicit
+// pending frame receipts still prove the operation is being generated.
+const savedStage=fixture([{...rows[0],agent_analysis:{status:'succeeded',synthesis_status:'partial',html:'<p>saved original</p>',
+ frame_comparisons:[{status:'pending',target_frame:{observation_id:'pending-frame'}},{status:'succeeded',target_frame:{observation_id:'saved-frame'}}]}}]);
+assert(savedStage.body.innerHTML.includes('查看分析（结论生成中）'));
+savedStage.open(0);assert.equal(savedStage.answer.srcdoc,'<p>saved original</p>');
+const endedPartial=fixture([{...rows[0],agent_analysis:{status:'succeeded',synthesis_status:'partial',html:'<p>saved original</p>',
+ frame_comparisons:[{status:'failed',target_frame:{observation_id:'failed-frame'}},{status:'succeeded',target_frame:{observation_id:'saved-frame'}}]}}]);
+assert(endedPartial.body.innerHTML.includes('查看分析（部分完成）'));
+assert(!endedPartial.body.innerHTML.includes('结论生成中'));
 assert(!analyzed.dialog.open&&!analyzed.answer.srcdoc);
 analyzed.open(0);
 assert(analyzed.dialog.open&&analyzed.answer.srcdoc.includes('&lt;script&gt;evil()&lt;/script&gt;'));

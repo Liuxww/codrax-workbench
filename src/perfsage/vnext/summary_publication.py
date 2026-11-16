@@ -91,7 +91,9 @@ class SummaryPublication:
         try:
             from .run_publication import persist_analysis
             from .run_pipeline import ValidatedAnalysis
-            persist_analysis(self.context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(self.rows),
+            from .operation_agent_summary import pending_summary_snapshot
+            snapshot=pending_summary_snapshot(result,self.context.manifest.get('config') or {})
+            persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=lambda:iter(self.rows),
                 cancelled=self.cancelled,terminal=False)
             self.state.update(report_available=True,revision=self.state['revision']+1)
             self.state.pop('refresh_error',None)

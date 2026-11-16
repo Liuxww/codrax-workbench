@@ -36,6 +36,31 @@ def test_summary_publication_cancellation_is_not_swallowed(tmp_path):
     with pytest.raises(native_unit.NativeUnitCancelled):summary.refresh({},finished=0)
 
 
+@pytest.mark.parametrize('intensity',['low','medium','high'])
+def test_native_snapshot_marks_only_scheduled_operations_without_changing_final_input(tmp_path,monkeypatch,intensity):
+    import copy
+    rows=[dict(app_name='app',test_scene_name='case',atom_scene_operation='op'+str(i),
+        target_count=10-i,baseline_count=0,frame_count_delta=10-i) for i in range(7)]
+    rows[0]['agent_analysis']=dict(status='failed',error='terminal failure')
+    rows[1]['agent_analysis']=dict(status='succeeded',html='<p>original answer</p>')
+    result=dict(report_layout=dict(has_baseline=True),overview=dict(operation_comparison=dict(status='available',rows=rows)))
+    original=copy.deepcopy(result);snapshots=[]
+    context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run',config=dict(
+        summary_architecture='langchain-framewise-codrax/1',analysis_intensity=intensity)),summary_observer=None)
+    def persist(context,validated,**kwargs):snapshots.append(validated.result)
+    monkeypatch.setattr('perfsage.vnext.run_publication.persist_analysis',persist)
+    SummaryPublication(context,result,[],lambda:False).refresh(result,finished=0)
+    displayed=snapshots[0]['overview']['operation_comparison']['rows']
+    assert result==original
+    assert displayed[0]['agent_analysis']==rows[0]['agent_analysis']
+    assert displayed[1]['agent_analysis']==rows[1]['agent_analysis']
+    for index,row in enumerate(displayed[2:],2):
+        scheduled=intensity=='high' or intensity=='medium' and index<5
+        assert bool((row.get('agent_analysis') or {}).get('generation_in_progress'))==scheduled
+        if scheduled:assert row['agent_analysis']['status']=='pending'
+        else:assert 'agent_analysis' not in row
+
+
 def test_lost_publication_lease_is_not_treated_as_refresh_fault(tmp_path,monkeypatch):
     stopped=[False]
     context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run'),summary_observer=None)

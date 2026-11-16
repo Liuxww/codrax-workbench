@@ -10,6 +10,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   const esc = v => String(typeof v === 'number' ? displayNumber(v) : v ?? "")
     .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
     .replaceAll('"',"&quot;").replaceAll("'","&#039;");
+  const hostGeneration = (status,hasAnswer=false,inProgress=false) => {
+    const active=['pending','queued','running','not_started','summarizing'].includes(status)||
+      (inProgress===true&&!['succeeded','compared','failed','timed_out','cancelled'].includes(status));
+    return {active,label:active?(hasAnswer?'部分结论已生成，其他结论生成中':'结论生成中'):
+      ({succeeded:'分析完成',compared:'已完成对比',partial:'部分完成',inconclusive:'证据不足',failed:'分析失败',timed_out:'分析失败（超时）',cancelled:'分析已取消'})[status]||'状态未确认'};
+  };
   const uniq = values => [...new Set(values.filter(v => v !== null && v !== undefined && String(v).trim() !== ""))]
     .sort((a,b)=>String(a).localeCompare(String(b),"zh-CN"));
   const setOptions = (el, values, current, maxLabelLength=0) => {
@@ -127,11 +133,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const color=rawDelta==null||rawDelta===0?'diff-neutral':rawDelta>0?'diff-positive':'';
         const style=rawDelta!=null&&rawDelta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
+        const operationGenerating=agent?.generation_in_progress===true||(agent?.frame_comparisons||[]).some(frame=>
+          hostGeneration(frame.status,false,frame.in_progress).active);
         const missingAnalysis=!hasBaseline?((page-1)*pageSize+index>=5?'未纳入 TOP5':row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysis=agent?.status==='succeeded'
-          ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${agent.generation_mode==='deterministic_no_correspondence'?'查看对应情况':'查看分析'}${agent.synthesis_status==='partial'?'（部分完成）':agent.synthesis_status==='unavailable'?'（未形成可靠归纳）':''}</button>`
-          : `<span class="muted">${agent?'分析未生成':missingAnalysis}</span>`;
+          ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${agent.generation_mode==='deterministic_no_correspondence'?'查看对应情况':'查看分析'}${operationGenerating?'（结论生成中）':agent.synthesis_status==='partial'?'（部分完成）':agent.synthesis_status==='unavailable'?'（未形成可靠归纳）':''}</button>`
+          : `<span class="muted">${agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:missingAnalysis}</span>`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         const rawTitle=adjusted?` title="原始丢帧差值：${esc(row.frame_count_delta>0?'+'+row.frame_count_delta:row.frame_count_delta)}；排除不对应执行后仅比较共有执行的数量变化"`:'';
         return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}</td><td>${analysis}</td></tr>`;
@@ -198,7 +206,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         section.appendChild(heading);
         const status=document.createElement('p');
         status.className='muted';
-        status.textContent=({compared:'已完成对比',succeeded:'分析完成',partial:'部分完成',inconclusive:'证据不足',failed:'分析失败',timed_out:'分析失败（超时）',not_started:'分析未完成',pending:'尚未完成'})[result.status]||'状态未确认';
+        const generation=hostGeneration(result.status,Boolean(result.answer_html||result.answer_markdown),result.in_progress);
+        status.textContent=generation.label;
         section.appendChild(status);
         if(result.source_identity_note){
           const note=document.createElement('p');
@@ -220,8 +229,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           section.appendChild(iframe);
         }else{
           const answer=document.createElement('pre');
-          answer.textContent=result.answer_markdown||result.error||'未取得有效分析结论。';
+          answer.textContent=result.answer_markdown||(generation.active?'结论生成中。':result.error||'未取得有效分析结论。');
           section.appendChild(answer);
+        }
+        if(result.error&&!generation.active&&(result.answer_html||result.answer_markdown)){
+          const failure=document.createElement('p');failure.textContent=result.error;section.appendChild(failure);
         }
         body.appendChild(section);
       }

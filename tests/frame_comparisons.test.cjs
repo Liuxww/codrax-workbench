@@ -18,7 +18,8 @@ const row={app_name:'app',test_scene_name:'case',atom_scene_operation:'open',age
   status:'partial',answer_markdown:'原文 <script>unsafe()</script>\r\n',target_frame:{observation_id:'t'},baseline_frames:[{observation_id:'b'}]
 }]}};
 const context=vm.createContext({document:doc,ov:{operation_comparison:{rows:[row]}},esc:s=>String(s).replaceAll('&','&amp;').replaceAll('"','&quot;')});
-vm.runInContext(script.slice(start,end),context);
+const generationHelper=script.slice(script.indexOf('  const hostGeneration ='),script.indexOf('  const uniq ='));
+vm.runInContext(generationHelper+script.slice(start,end),context);
 const frame={frame_key:'t',app_name:'app',test_scene_name:'case',atom_scene_operation:'open'};
 context.frame=frame;
 assert.match(vm.runInContext('frameComparisonButton(frame)',context),/>分析详情<\/button>/);
@@ -59,4 +60,15 @@ close.listeners.click();assert.equal(body.children.length,0);
 assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',context),false,'failed investigation without an answer is excluded');
 single.answer_html='<table><tr><td>Codrax original answer</td></tr></table>';
 assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',context),true,'saved native HTML counts as a Codrax answer');
+single.answer_html='';single.error='temporary diagnostic';single.status='pending';
+doc.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['single','app','case','open'])}})}});
+assert.equal(body.children[0].children[1].textContent,'结论生成中');
+assert.equal(body.children[0].children[3].textContent,'结论生成中。');
+single.status='partial';single.in_progress=true;single.answer_html='<p>partial original</p>';
+doc.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['single','app','case','open'])}})}});
+assert.equal(body.children[0].children[1].textContent,'部分结论已生成，其他结论生成中');
+single.in_progress=false;
+doc.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['single','app','case','open'])}})}});
+assert.equal(body.children[0].children[1].textContent,'部分完成');
+assert.equal(body.children[0].children[4].textContent,'temporary diagnostic');
 console.log('Frame comparison exact binding, stored original display and close passed');

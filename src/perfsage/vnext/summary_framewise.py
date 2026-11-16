@@ -497,6 +497,7 @@ def comparison_coverage(plan):
 def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown):
     """Pure saved-result projection, also used for immutable progress snapshots."""
     directory=Path(directory)
+    from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
     saved_statistics=SavedStatistics()
     saved_statistics.set_baseline_scope(plan.operation)
@@ -550,16 +551,20 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         if frame.get('baseline_frames'):
             label+=' · 基线 VSync '+', '.join(vsync(value) for value in frame['baseline_frames'])
         label+=' · 线程 %s · %.9f–%.9f s'%(target['thread_id'],target['start_ns']/1e9,target['end_ns']/1e9)
-        text=frame['answer_markdown'] or frame.get('error') or '尚未形成调查结论。'
-        state={'succeeded':'分析完成','partial':'部分完成','failed':'分析失败','timed_out':'分析失败（超时）','not_started':'分析未完成','pending':'待完成'}.get(frame['status'],frame['status'])
+        generation=generation_state(frame['status'],bool(frame.get('answer_html') or frame['answer_markdown']),frame.get('in_progress'))
+        text=frame['answer_markdown'] or ('结论生成中。' if generation['in_progress'] else frame.get('error') or '未取得有效分析结论。')
+        state=generation['label']
         button='<button type="button" data-codrax-frame="'+escape(frame['comparison_id'],quote=True)+'">查看帧分析</button>'
         body='<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+escape(text)+'</pre>'
         if frame.get('answer_html'):
             document='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><main>'+frame['answer_html']+'</main>'
             body='<iframe title="'+escape(label,quote=True)+' · Codrax 原始回答" sandbox="" srcdoc="'+escape(document,quote=True)+'" style="width:100%;height:720px;border:0"></iframe>'
-        blocks.append('<details class="codrax-frame-result"><summary>'+escape(label)+' · '+escape(state)+'</summary><p>'+escape(state)+' · '+button+'</p>'+('<p>'+escape(source_note)+'</p>' if source_note else '')+body+'</details>')
+        failure=('<p>'+escape(frame['error'])+'</p>' if frame.get('error') and not generation['in_progress'] and (frame.get('answer_html') or frame['answer_markdown']) else '')
+        blocks.append('<details class="codrax-frame-result"><summary>'+escape(label)+' · '+escape(state)+'</summary><p>'+escape(state)+' · '+button+'</p>'+('<p>'+escape(source_note)+'</p>' if source_note else '')+body+failure+'</details>')
         frame_markdown.append('## '+label+'\n\n状态：'+state+'\n\n'+(source_note+'\n\n' if source_note else '')+text)
     scope_note='本轮调查 %d 个目标帧。'%len(frames)
+    generation_in_progress=any(generation_state(f['status'],False,f.get('in_progress'))['in_progress'] for f in frames)
+    if generation_in_progress:scope_note+='结论生成中，已生成的逐帧结论持续更新。'
     if plan.investigation_scope=='paired':
         scope_note+='仅包含复核后的匹配/参考帧对，其他 %d 个目标帧未纳入本轮，不据此认定版本劣化原因。'%(len(plan.targets)-len(frames))
     elif plan.investigation_scope=='eligible':
@@ -595,7 +600,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         frame_investigation_scope=plan.investigation_scope,investigation_target_count=len(frames),
         codrax_investigations=[dict(investigation_id=f['comparison_id'],operation_ids=[plan.operation['operation_id']],
             status=f['status'],report=f['report']) for f in frames if f.get('report')],
-        retained_statistics=statistics,comparison_coverage=coverage,synthesis_status='complete' if complete else 'partial',preanalysis_error=error)
+        retained_statistics=statistics,comparison_coverage=coverage,generation_in_progress=generation_in_progress,
+        synthesis_status='complete' if complete else 'partial',preanalysis_error=error)
     response.update(answer={},display_answer={})
     atomic_json(directory/'response.json',response,ensure_ascii=False)
     return dict(report,**paths,**{k:v for k,v in response.items() if k not in ('answer','display_answer')},

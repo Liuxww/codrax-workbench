@@ -71,6 +71,20 @@ def _attach(result,selected,analyses):
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows,agent_analysis_enabled=True)))
 
 
+def pending_summary_snapshot(result,configuration):
+    """Mark only scheduled operations in a transient publication projection."""
+    if configuration.get('summary_architecture')!='langchain-framewise-codrax/1' or configuration.get('analysis_intensity')=='low':return result
+    overview=result.get('overview') or {};comparison=overview.get('operation_comparison') or {}
+    selected=select(overview,has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
+        intensity=configuration.get('analysis_intensity','medium'))
+    identities={row['operation_id'] for row in selected};rows=[]
+    for row in comparison.get('rows') or []:
+        identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+        rows.append(dict(row,agent_analysis=dict(status='pending',generation_in_progress=True))
+            if identity in identities and not row.get('agent_analysis') else row)
+    return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows))) if identities else result
+
+
 def _prepare(context,result,selected,check,*,include_version=False):
     root=context.run/'operation-summaries';root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
@@ -175,6 +189,7 @@ def _analysis(report,directory):
         value.update(summary_architecture=report['summary_architecture'],frame_comparisons=report.get('frame_comparisons') or [])
         value['comparison_coverage']=report.get('comparison_coverage') or {}
         value['retained_statistics']=report.get('retained_statistics') or []
+        value['generation_in_progress']=report.get('generation_in_progress') is True
         frames=value['frame_comparisons']
         ready=sum(bool(row.get('answer_markdown')) for row in frames)
         failed=sum(row.get('status') in ('failed','timed_out') for row in frames)

@@ -150,6 +150,27 @@ def test_original_answers_use_vsync_labels_and_exact_navigation(tmp_path):
     assert '<details open>' not in html
 
 
+@pytest.mark.parametrize('status,ongoing,original,expected',[
+    ('pending',False,'','结论生成中'),('not_started',False,'','结论生成中'),
+    ('partial',True,'unchanged partial answer','部分结论已生成，其他结论生成中'),
+    ('partial',False,'unchanged partial answer','分析部分完成'),
+    ('failed',False,'','分析失败'),('succeeded',False,'unchanged complete answer','分析完成'),
+])
+def test_frame_delivery_status_is_active_only_until_terminal(tmp_path,status,ongoing,original,expected):
+    _,_,owner=plan(tmp_path);owner.finish_unconfirmed('saved scope')
+    frame=owner.record('f0',status,error='saved investigation failure')
+    frame.update(answer_markdown=original,in_progress=ongoing)
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'','')
+    html=Path(result['html_path']).read_text('utf8')
+    assert expected in html
+    assert result['generation_in_progress']==(status in ('pending','not_started') or ongoing)
+    from perfsage.vnext.operation_agent_summary import _analysis
+    assert _analysis(result,tmp_path)['generation_in_progress']==result['generation_in_progress']
+    if original:assert original in html
+    if status in ('failed','partial') and not ongoing:assert 'saved investigation failure' in html
+    if not result['generation_in_progress']:assert '结论生成中' not in html
+
+
 def test_saved_codrax_html_is_reused_with_native_styles(tmp_path):
     _,_,owner=plan(tmp_path)
     owner.finish_unconfirmed('saved scope')
