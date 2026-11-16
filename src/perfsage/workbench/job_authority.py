@@ -103,9 +103,10 @@ def recover_attempt(db,job_id,attempt,status,progress,*,owner_alive,now=None):
     return True
 
 
-def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,compatible_engine_run_id=None):
+def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,compatible_engine_run_id=None,allow_incomplete_summary=False):
     row=db.execute('SELECT * FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
-    if (not row or row['status']!=expected_status or row['status'] not in ('failed','cancelled','recovery_required')
+    if (not row or row['status']!=expected_status or not (row['status'] in ('failed','cancelled','recovery_required')
+                or row['status']=='completed' and row['kind']=='analysis' and allow_incomplete_summary is True)
             or (row['error_code']=='analysis_engine_changed' and
                 (not compatible_engine_run_id or row['engine_run_id']!=compatible_engine_run_id))):
         return None

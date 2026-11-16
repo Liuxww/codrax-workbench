@@ -111,13 +111,145 @@ def test_resume_only_reuses_summary_after_final_publication(tmp_path,monkeypatch
         summary_complete=True,terminal_published=sealed)),encoding='utf8')
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    monkeypatch.setattr('perfsage.vnext.tasks.task_execution_directory',lambda *a:run)
     calls=[]
     def resume(*a,**k):calls.append('resume');return dict(saved,resumed=True)
     monkeypatch.setattr(native_execution,'run_trace',resume)
     result=engine._analyze_run(run,resume=True)
     assert calls==([] if sealed else ['resume'])
     assert result.get('resumed',False) is (not sealed)
-    assert not (run/'summary-progress.json').exists()
+    marker=json.loads((run/'summary-progress.json').read_text('utf8'))
+    assert marker['stage']=='native_resume' and marker['summary_unbounded'] is False
+    assert marker['terminal_published'] is sealed
+
+
+@pytest.mark.parametrize('initial_marker',['pending','missing','different_run'])
+def test_repeated_cancelled_resumes_keep_required_summary_unfinished(tmp_path,monkeypatch,initial_marker):
+    from perfsage.vnext import engine,native_checkpoints,native_execution
+    from perfsage.vnext.frame_card_records import SCHEMA
+    run=tmp_path/'run';run.mkdir()
+    manifest=dict(run_id='run',sources=[],config=dict(analysis_intensity='medium',
+        summary_architecture='langchain-framewise-codrax/1'))
+    saved=dict(run_id='run',status='succeeded',analysis_fingerprint='frozen',frame_card_schema=SCHEMA,
+        overview=dict(operation_comparison=dict(status='available',rows=[])))
+    (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
+    (run/'analysis.json').write_text(json.dumps(saved),encoding='utf8')
+    (run/'report.html').write_text('native snapshot only',encoding='utf8')
+    path=run/'summary-progress.json'
+    if initial_marker!='missing':
+        path.write_text(json.dumps(dict(run_id='other' if initial_marker=='different_run' else 'run',
+            stage='summary_finalization',terminal_published=False,summary_unbounded=True)),encoding='utf8')
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    monkeypatch.setattr('perfsage.vnext.tasks.task_execution_directory',lambda *a:run)
+    calls=[]
+    def resume(*a,**k):
+        calls.append('checkpoint resume')
+        raise native_unit.NativeUnitCancelled('cancel during native checkpoint replay')
+    monkeypatch.setattr(native_execution,'run_trace',resume)
+    for _ in range(2):
+        with pytest.raises(engine.AnalysisCancelled,match='checkpoint replay'):
+            engine._analyze_run(run,resume=True)
+        marker=json.loads(path.read_text('utf8'))
+        assert marker['run_id']=='run' and marker['terminal_published'] is False
+        assert marker['stage']=='native_resume' and marker['summary_unbounded'] is False
+        assert task_progress(tmp_path,'run').get('summary_unbounded') is not True
+    assert calls==['checkpoint resume','checkpoint resume']
+    assert json.loads((run/'analysis.json').read_text('utf8'))==saved
+
+
+@pytest.mark.parametrize('level,eligible,marker_kind,capture',[
+    ('medium',True,'complete',False),('low',True,'pending',False),
+    ('medium',False,'missing',False),('medium',True,'pending',True),
+])
+def test_summary_receipt_does_not_disable_valid_native_fast_resume(tmp_path,monkeypatch,level,eligible,marker_kind,capture):
+    from perfsage.vnext import engine,native_checkpoints,native_execution
+    from perfsage.vnext.frame_card_records import SCHEMA
+    run=tmp_path/'run';run.mkdir()
+    manifest=dict(run_id='run',sources=[],config=dict(analysis_intensity=level,
+        summary_architecture='langchain-framewise-codrax/1'))
+    saved=dict(run_id='run',status='succeeded',analysis_fingerprint='frozen',
+        overview=dict(operation_comparison=dict(status='available',rows=[])))
+    if eligible:saved['frame_card_schema']=SCHEMA
+    (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
+    (run/'analysis.json').write_text(json.dumps(saved),encoding='utf8')
+    (run/'report.html').write_text('published report',encoding='utf8')
+    if marker_kind!='missing':
+        (run/'summary-progress.json').write_text(json.dumps(dict(run_id='run',terminal_published=marker_kind=='complete')),
+            encoding='utf8')
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(engine,'_has_single_case_receipt',lambda *a:True)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    def forbidden(*a,**k):raise AssertionError('valid completed analysis restarted native execution')
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
+    assert engine._analyze_run(run,resume=True,capture_case_receipt=capture)==saved
+
+
+@pytest.mark.parametrize('marker,pending',[
+    (None,True),({},True),({'run_id':'other','terminal_published':True},True),
+    ({'run_id':'run','terminal_published':'true'},True),
+    ({'run_id':'run','terminal_published':True},False),
+])
+def test_summary_completion_requires_its_own_explicit_terminal_receipt(marker,pending):
+    from perfsage.vnext.summary_publication import summary_publication_pending
+    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    result=dict(frame_card_schema='saved cards',overview=dict(operation_comparison=dict(status='available')))
+    assert summary_publication_pending(manifest,result,marker) is pending
+
+
+@pytest.mark.parametrize('marker,pending',[
+    ('missing',True),('broken',True),('oversized',True),('other_run',True),('published',False),
+])
+def test_saved_summary_adapter_reads_metadata_and_bounds_terminal_marker(tmp_path,monkeypatch,marker,pending):
+    from perfsage.vnext.summary_publication import summary_run_pending
+    from perfsage.vnext.result_store import ResultReader,write_result
+    run=tmp_path/'run';run.mkdir()
+    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
+    write_result(run/'analysis.json',dict(run_id='run',frame_card_schema='saved cards',
+        overview=dict(operation_comparison=dict(status='available')),findings=[dict(private_facts='must not be loaded')]))
+    if marker!='missing':
+        value=('{bad' if marker=='broken' else json.dumps(dict(run_id='other' if marker=='other_run' else 'run',
+            terminal_published=True,padding='x'*16384 if marker=='oversized' else '')))
+        (run/'summary-progress.json').write_text(value,encoding='utf8')
+    read=ResultReader.read;keys=[]
+    def observed(self,selected=None):
+        if self.path.name=='analysis.json':keys.append(selected)
+        return read(self,selected)
+    def forbidden(*a,**k):raise AssertionError('resume proof loaded frame facts')
+    monkeypatch.setattr(ResultReader,'read',observed)
+    monkeypatch.setattr(ResultReader,'iter_findings',forbidden)
+    assert summary_run_pending(run) is pending
+    assert keys==[('kind','frame_card_schema','overview','run_id')]
+
+
+@pytest.mark.parametrize('damage',['missing_manifest','broken_manifest','missing_analysis','broken_analysis','different_analysis_run','different_directory'])
+def test_saved_summary_adapter_does_not_open_resume_without_analysis_proof(tmp_path,damage):
+    from perfsage.vnext.summary_publication import summary_run_pending
+    run=tmp_path/('other-directory' if damage=='different_directory' else 'run');run.mkdir()
+    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    result=dict(run_id='other' if damage=='different_analysis_run' else 'run',frame_card_schema='saved cards',
+        overview=dict(operation_comparison=dict(status='available')))
+    if damage!='missing_manifest':(run/'import.json').write_text('{bad' if damage=='broken_manifest' else json.dumps(manifest),encoding='utf8')
+    if damage!='missing_analysis':(run/'analysis.json').write_text('{bad' if damage=='broken_analysis' else json.dumps(result),encoding='utf8')
+    assert summary_run_pending(run) is False
+
+
+@pytest.mark.parametrize('architecture,level,capture',[
+    (None,'medium',False),('langchain-framewise-codrax/1','low',False),
+    ('langchain-framewise-codrax/1','medium',True),
+])
+def test_saved_summary_adapter_skips_analysis_for_tasks_without_agent_summary(tmp_path,monkeypatch,architecture,level,capture):
+    from perfsage.vnext.summary_publication import summary_run_pending
+    from perfsage.vnext.result_store import ResultReader
+    manifest=dict(run_id='run',config=dict(summary_architecture=architecture,analysis_intensity=level))
+    (tmp_path/'import.json').write_text(json.dumps(manifest),encoding='utf8')
+    original=ResultReader.__init__
+    def opened(self,path):
+        if Path(path).name=='analysis.json':raise AssertionError('unrelated report metadata was read')
+        original(self,path)
+    monkeypatch.setattr(ResultReader,'__init__',opened)
+    assert summary_run_pending(tmp_path,capture_case_receipt=capture) is False
 
 
 @pytest.mark.parametrize('has_baseline,intensity,count,expected',[

@@ -27,6 +27,15 @@ def test_late_cancel_cannot_change_completed_task(store):
     assert row['status']=='completed' and not row['cancel_requested'] and row['error_code'] is None
 
 
+@pytest.mark.parametrize('allow',[False,True])
+def test_completed_resume_requires_explicit_internal_summary_proof(store,allow):
+    running(store);assert complete(store)
+    with store.db(write=True) as db:
+        resumed=request_resume(db,'task',1,'completed','u1',allow_incomplete_summary=allow)
+    assert (resumed is not None)==allow
+    assert get_job(store,'task')['status']==('queued' if allow else 'completed')
+
+
 def test_terminal_outcome_is_idempotent_and_rejects_stale_failure(store):
     running(store);assert complete(store)
     assert complete(store,now=20)

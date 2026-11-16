@@ -402,7 +402,14 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             request,status,cancelled,_=_task(db,run_id)
             lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
         if capture_case_receipt and request['kind']!='trace':raise ValueError('derived case receipt is only supported for Trace tasks')
-        if status=='completed' or (status=='running' and lease>time()):return dict(run_id=run_id,status=status)
+        pending_summary=False
+        if status=='completed' and resume:
+            from ..runtime_storage import execution_directory
+            from .summary_publication import summary_run_pending
+            pending_summary=summary_run_pending(execution_directory(workspace,run_id,request['kind'],
+                request.get('runtime_storage')),capture_case_receipt=capture_case_receipt)
+        if (status=='completed' and not pending_summary) or (status=='running' and lease>time()):
+            return dict(run_id=run_id,status=status)
         if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
         if status!='queued' and not resume:raise ValueError('task needs explicit resume')
         heartbeat.prepare()

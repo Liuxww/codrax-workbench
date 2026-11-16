@@ -29,14 +29,20 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     _raise_if_cancelled(run,'analysis_start')
     if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
     # An intermediate successful native snapshot is not a completed summary.
-    # Keep its recovery boundary before removing the prior attempt's time policy.
-    unfinished_summary=False
+    # Retain this receipt across repeated resumes; only its time policy resets.
+    summary=None;summary_path=run/'summary-progress.json'
     try:
-        summary=read_json(run/'summary-progress.json')
-        unfinished_summary=(isinstance(summary,dict) and summary.get('run_id')==manifest['run_id'] and not summary.get('terminal_published'))
+        summary=read_json(summary_path)
     except (OSError,ValueError):pass
-    # A resumed compute phase must not inherit the prior summary's time policy.
-    (run/'summary-progress.json').unlink(missing_ok=True)
+    if not isinstance(summary,dict) or summary.get('run_id')!=manifest['run_id']:summary=None
+    summary_published=summary is not None and summary.get('terminal_published') is True
+    unfinished_summary=(not capture_case_receipt and summary is not None and not summary_published
+                        and config.get('analysis_intensity')!='low')
+    if summary is not None:
+        with publication_guard():
+            _raise_if_cancelled(run,'summary_resume')
+            if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
+            write_json(summary_path,dict(summary,stage='native_resume',summary_unbounded=False))
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
     if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
     if any(row.get('acquisition_ref') for row in manifest['sources']):
@@ -59,6 +65,15 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     existing_path=run/'analysis.json'
     if resume and existing_path.is_file():
         existing=read_json(existing_path)
+        from .summary_publication import summary_publication_pending
+        if summary_publication_pending(manifest,existing,summary,capture_case_receipt=capture_case_receipt):
+            unfinished_summary=True
+            if summary is None:
+                with publication_guard():
+                    _raise_if_cancelled(run,'summary_resume')
+                    if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
+                    write_json(summary_path,dict(run_id=manifest['run_id'],stage='native_resume',
+                        summary_unbounded=False,terminal_published=False))
         from .native_checkpoints import completed_kernel_matches
         if (not unfinished_summary and not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
                 and completed_kernel_matches(run)

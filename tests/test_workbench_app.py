@@ -830,6 +830,131 @@ def test_engine_changed_job_requires_new_task(service):
     assert result.status_code==202 and result.json()['id']!=job_id
 
 
+def saved_completed_summary(service,marker='missing'):
+    from perfsage.workbench.worker import execution_run
+    from test_workbench_artifacts import registered
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.frame_card_records import SCHEMA
+    store,result=registered(service)
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='completed' WHERE id='job'")
+        row=db.execute("SELECT * FROM jobs WHERE id='job'").fetchone()
+    run=execution_run(store,row);run.mkdir(parents=True,exist_ok=True)
+    (run/'import.json').write_text(json.dumps(dict(run_id='run',config=dict(
+        summary_architecture='langchain-framewise-codrax/1',analysis_intensity='medium'))),'utf8')
+    write_result(run/'analysis.json',dict(run_id='run',kind='trace',frame_card_schema=SCHEMA,
+        overview=dict(operation_comparison=dict(status='available',rows=[])),findings=[]))
+    if marker!='missing':
+        data=('{broken' if marker=='damaged' else json.dumps(dict(
+            run_id='other' if marker=='wrong-run' else 'run',terminal_published=True)))
+        (run/'summary-progress.json').write_text(data,'utf8')
+    return store,run,result
+
+
+@pytest.mark.parametrize('marker',['missing','damaged','wrong-run','terminal'])
+def test_completed_job_can_resume_only_proven_unfinished_summary(service,marker):
+    app,client,headers,_,_=service
+    store,run,_=saved_completed_summary(service,marker)
+    route='/api/workbench/v1/jobs/job'
+    pending=marker!='terminal'
+    detail=client.get(route).json()
+    assert ('resume' in detail['allowed_actions'])==pending
+    with store.db() as db:before=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+    response=client.post(route+'/resume',headers=headers)
+    assert response.status_code==(202 if pending else 409),response.text
+    with store.db() as db:after=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+    assert after['status']==('queued' if pending else 'completed')
+    assert after['request']==before['request'] and after['engine_run_id']=='run' and after['attempt']==1
+    assert bool(after['explicit_resume'])==pending
+
+
+def test_completed_summary_resume_revalidates_terminal_receipt_after_action_offer(service,monkeypatch):
+    from perfsage.workbench import analysis_reuse
+    _,client,headers,_,_=service
+    store,run,_=saved_completed_summary(service)
+    original=analysis_reuse.incomplete_summary;calls=[]
+    def became_terminal(store,job):
+        value=original(store,job);calls.append(value)
+        if len(calls)==1:
+            (run/'summary-progress.json').write_text(json.dumps(dict(run_id='run',terminal_published=True)),'utf8')
+        return value
+    monkeypatch.setattr(analysis_reuse,'incomplete_summary',became_terminal)
+    assert client.post('/api/workbench/v1/jobs/job/resume',headers=headers).status_code==409
+    assert calls==[True,False]
+    with store.db() as db:assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='completed'
+
+
+@pytest.mark.parametrize('changed',['attempt','engine_run_id'])
+def test_completed_summary_resume_cannot_target_a_changed_attempt_or_run(service,monkeypatch,changed):
+    from perfsage.workbench import analysis_reuse
+    _,client,headers,_,_=service
+    store,_,_=saved_completed_summary(service)
+    original=analysis_reuse.incomplete_summary;calls=[]
+    def changed_owner(store,job):
+        value=original(store,job);calls.append(value)
+        if len(calls)==2:
+            with store.db(write=True) as db:
+                if changed=='attempt':db.execute("UPDATE jobs SET attempt=2 WHERE id='job'")
+                else:db.execute("UPDATE jobs SET engine_run_id='other-run' WHERE id='job'")
+        return value
+    monkeypatch.setattr(analysis_reuse,'incomplete_summary',changed_owner)
+    assert client.post('/api/workbench/v1/jobs/job/resume',headers=headers).status_code==409
+    assert calls==[True,True]
+    with store.db() as db:assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='completed'
+
+
+def test_incomplete_completed_report_is_not_reused_or_backfilled(service,monkeypatch):
+    from perfsage.workbench import analysis_reuse as reuse
+    store,run,result=saved_completed_summary(service)
+    report=result['artifacts']['report.html']
+    with store.db(write=True) as db:
+        row=db.execute("SELECT * FROM jobs WHERE id='job'").fetchone()
+        db.execute("INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access) VALUES(?,?,?,?,?,?,?)",
+            ('report','job',row['project_id'],'report.html',report,'text/html','report'))
+        reuse.remember_job(db,'summary-reuse',row)
+        previous=dict(row)
+    assert reuse.verified_report_paths(store,'summary-reuse',None)==frozenset()
+    with store.db() as db:
+        assert reuse.reusable_job_id(db,'job',store=store) is None
+        assert reuse.reusable_job(db,'summary-reuse',store=store) is None
+    monkeypatch.setattr(reuse,'analysis_identity',lambda *args,**kwargs:'summary-reuse')
+    assert reuse.background_shared_identity(store,dict(previous,id='new-job'),dict(dataset_ids=[]),'engine') is None
+    (run/'summary-progress.json').write_text(json.dumps(dict(run_id='run',terminal_published=True)),'utf8')
+    with store.db(write=True) as db:reuse.remember_job(db,'summary-reuse',previous)
+    verified=reuse.verified_report_paths(store,'summary-reuse',None)
+    assert verified==frozenset([report])
+    with store.db() as db:
+        assert reuse.reusable_job_id(db,'job',store=store)['id']=='job'
+        assert reuse.reusable_job(db,'summary-reuse',verified_paths=verified,store=store)['id']=='job'
+
+
+def test_incomplete_summary_is_rejected_by_legacy_reuse_backfill(service,monkeypatch):
+    import sqlite3
+    from perfsage.workbench import analysis_reuse as reuse
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    from perfsage.workbench.worker import execution_workspace
+    store,_,_=saved_completed_summary(service)
+    with store.db(write=True) as db:
+        profile=db.execute('SELECT * FROM profiles LIMIT 1').fetchone()
+        config=deterministic_configuration(json.loads(profile['config']),kind='trace',analysis_intensity='medium')
+        value=dict(profile_id=profile['id'],dataset_ids=[],kind='trace',analysis_intensity='medium')
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(json.dumps(dict(value,configuration=config)),))
+        row=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        reuse.remember_job(db,'legacy-reuse',row)
+    catalog=execution_workspace(store,row)/'catalog.sqlite'
+    with sqlite3.connect(catalog) as db:
+        db.execute('CREATE TABLE window_task(run_id TEXT,payload TEXT)')
+        db.execute('INSERT INTO window_task VALUES(?,?)',('run',json.dumps(dict(engine_revision='engine'))))
+    checked=[];original=reuse.incomplete_summary
+    def check(store,job):checked.append(job['id']);return original(store,job)
+    monkeypatch.setattr(reuse,'incomplete_summary',check)
+    monkeypatch.setattr(reuse,'analysis_identity',lambda *args,**kwargs:'legacy-reuse')
+    monkeypatch.setattr(reuse,'defer_shared_identity',lambda *args:False)
+    _,key,historical=reuse.submission_identity(store,row['project_id'],value,'engine')
+    assert key=='legacy-reuse' and historical is None
+    assert checked==['job','job']
+
+
 def test_non_creator_can_cancel_resume_and_rerun_with_own_audit_identity(service):
     app,client,headers,project,outsider=service
     base='/api/workbench/v1/projects/'+project['id']

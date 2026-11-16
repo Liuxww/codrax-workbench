@@ -1,5 +1,29 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-17：总结最终发布缺失时的显式恢复
+
+原生分析成功或服务任务被标为 completed，不能单独证明新总结已经完成。
+`summary_publication_pending(manifest, result, marker)` 只对新 framewise 架构、非低强度、
+符合既有 `_eligible` 条件且非派生 case receipt 的运行生效；缺少对应 run_id 的
+`terminal_published=True` 收据即待补总结。旧架构、低强度及不适用任务不改变完成语义。
+该判定是保存元数据的状态解释，不新增 Trace 查询或根因规则。
+同模块 `summary_run_pending(run, *, capture_case_receipt=False)` 负责受控运行目录的
+元数据读取；服务层 `incomplete_summary(store, job)` 委托此边界，不复制判断规则。
+
+显式恢复必须保留待补标记，先置 `stage=native_resume, summary_unbounded=False`，
+防止沿用上次总结阶段的无限墙钟标记跳过原生阶段预算；反复中断仍可再次恢复。
+Facade 仅在显式 resume 且待补总结时越过 completed 快返；原生检查点仍按原身份、
+源校验和预算规则复用，不因补总结重算或扩大半开取证区间。服务复用索引不得把待补
+总结作为完整结果交付给另一任务。
+
+仅在受控本地元数据足以证明待补总结时，completed 任务才开放专用显式 resume。
+动作列表只作展示，执行端重新校验权限、项目、当前 attempt/status、绑定的 engine_run_id
+和待补证明；必要元数据缺失不能作为放行理由。任务 authority 的
+`allow_incomplete_summary=False` 仅接受可信调用方显式传入 `True`，仍走原状态比较、
+控制版本及 outbox，不绕过取消、
+租约、所有权或原生兼容校验。最终发布收据只能由当前所有者在发布成功后写入；
+错误 run_id、损坏或缺失收据不能冒充成功，也不能单凭这种错误扩大恢复授权。
+
 ## 2026-11-17：当前总结流程与历史兼容边界
 
 本条取代下面显式协作实验的默认路由、代表帧分流和 3600/2700 秒预算描述；旧章节

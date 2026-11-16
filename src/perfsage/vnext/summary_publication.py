@@ -1,5 +1,6 @@
 """Publish recoverable summary snapshots through the existing publication fence."""
 import logging
+import json
 from contextlib import nullcontext
 from pathlib import Path
 from time import time
@@ -11,6 +12,44 @@ from .execution_control import check_cancelled
 
 LOG=logging.getLogger(__name__)
 NAME='summary-progress.json'
+
+
+def _summary_requested(manifest,capture_case_receipt):
+    config=manifest.get('config') or {}
+    return (not capture_case_receipt and config.get('summary_architecture')=='langchain-framewise-codrax/1'
+            and config.get('analysis_intensity')!='low')
+
+
+def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=False):
+    """Whether saved native success still lacks its required summary receipt."""
+    if not _summary_requested(manifest,capture_case_receipt):return False
+    from .version_summary import _eligible
+    if not _eligible(manifest,result):return False
+    run_id=manifest.get('run_id') or result.get('run_id')
+    return not (run_id and isinstance(marker,dict) and marker.get('run_id')==run_id
+                and marker.get('terminal_published') is True)
+
+
+def summary_run_pending(run,*,capture_case_receipt=False):
+    """Read saved metadata only; absent analysis cannot prove resumability."""
+    from .run_store import read_json
+    from .result_store import ResultReader
+    from ijson.common import JSONError
+    run=Path(run)
+    try:
+        manifest=read_json(run/'import.json')
+        if (not isinstance(manifest,dict) or not isinstance(manifest.get('config'),dict)
+                or not _summary_requested(manifest,capture_case_receipt)):return False
+        result=ResultReader(run/'analysis.json').read(('kind','frame_card_schema','overview','run_id'))
+        if (not isinstance(result,dict) or not manifest.get('run_id')
+                or result.get('run_id')!=manifest['run_id'] or manifest['run_id']!=run.name):return False
+        marker=None
+        try:
+            with (run/NAME).open('rb') as stream:payload=stream.read(16385)
+            if len(payload)<=16384:marker=json.loads(payload)
+        except (OSError,ValueError,TypeError):pass
+        return summary_publication_pending(manifest,result,marker,capture_case_receipt=capture_case_receipt)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):return False
 
 
 class SummaryPublication:

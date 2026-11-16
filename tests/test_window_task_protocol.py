@@ -27,6 +27,32 @@ def request(tmp_path):
     return [dict(trace=str(trace),application_name='app',start_ms=1,end_ms=2)]
 
 
+@pytest.mark.parametrize('resume,terminal,expected_calls',[(False,False,0),(True,True,0),(True,False,1)])
+def test_completed_trace_facade_resumes_only_unfinished_summary(tmp_path,monkeypatch,resume,terminal,expected_calls):
+    from perfsage.vnext import engine
+    from perfsage.vnext.catalog import Catalog
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.runtime_storage import execution_directory
+    trace=tmp_path/'input.ftrace';trace.write_text('# saved trace','utf8')
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_trace_task(workspace,'completed-summary',[str(trace)],configuration={})
+    execution=execution_directory(workspace,task['run_id'],'trace',None);execution.mkdir(parents=True,exist_ok=True)
+    (execution/'import.json').write_text(json.dumps(dict(run_id=task['run_id'],config=dict(
+        summary_architecture='langchain-framewise-codrax/1',analysis_intensity='medium'))),'utf8')
+    write_result(execution/'analysis.json',dict(run_id=task['run_id'],kind='trace',frame_card_schema=SCHEMA,
+        overview=dict(operation_comparison=dict(status='available',rows=[])),findings=[]))
+    if terminal:(execution/'summary-progress.json').write_text(json.dumps(dict(run_id=task['run_id'],terminal_published=True)),'utf8')
+    with Catalog(workspace/'catalog.sqlite').db() as db:
+        db.execute("UPDATE window_task SET status='completed' WHERE run_id=?",(task['run_id'],))
+    calls=[]
+    def analyze(run,**kwargs):calls.append(kwargs);return dict(status='succeeded')
+    monkeypatch.setattr(engine,'analyze_run',analyze)
+    assert tasks.execute_window_task(workspace,task['run_id'],resume=resume,defer_retention=True)['status']=='completed'
+    assert len(calls)==expected_calls
+    if calls:assert calls[0]['resume'] is True
+
+
 def test_submission_idempotence_is_concurrent_and_configuration_frozen(tmp_path):
     rows=request(tmp_path);workspace=tmp_path/'tasks'
     def submit(_):return tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})

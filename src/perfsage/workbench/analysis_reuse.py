@@ -9,6 +9,16 @@ from .storage import encode
 from .case_selection import has_platform_case_filter,selected_cases
 
 
+def incomplete_summary(store,job):
+    """Only saved run metadata may reopen a completed summary publication."""
+    if job['kind']!='analysis' or not job['engine_run_id']:return False
+    try:
+        from .worker import execution_run
+        from ..vnext.summary_publication import summary_run_pending
+        return summary_run_pending(execution_run(store,job))
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False
+
+
 def compatible_resume_run(store,job):
     """Return a proven frozen run; missing/corrupt legacy metadata fails closed."""
     if not job['engine_run_id']:return None
@@ -57,7 +67,7 @@ def background_shared_identity(store, job, request, engine_revision):
         cache='shared-manifest-identity:'+request_digest(identity)
         saved=db.execute('SELECT value FROM settings WHERE key=?',(cache,)).fetchone()
         key=json.loads(saved[0]) if saved else analysis_identity(db,job['project_id'],request,engine_revision,verify_files=False)
-        previous=reusable_job(db,key) if key else None
+        previous=reusable_job(db,key,store=store) if key else None
     if key:
         with store.db(write=True) as db:
             db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(cache,encode(key)))
@@ -82,12 +92,12 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
         if defer_shared_identity(store,project,value['dataset_ids']):
             request = dict(value, configuration=configuration)
             key = analysis_identity(db, project, request, engine_revision, verify_files=False)
-            if key and reusable_job(db, key):
+            if key and reusable_job(db, key,store=store):
                 key = analysis_identity(db, project, request, engine_revision)
             return configuration, key, None
         key = analysis_identity(db, project, dict(value, configuration=configuration), engine_revision)
         historical = None
-        if key and reusable_job(db, key):
+        if key and reusable_job(db, key,store=store):
             return configuration, key, None
         # Legacy engine metadata predates the execution-only case policy.
         if key and not has_platform_case_filter(dict(value,configuration=configuration)):
@@ -117,7 +127,7 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                         continue
                 except (sqlite3.Error, ValueError):
                     continue
-                if analysis_identity(db, project, request, engine_revision) == key and reusable_job_id(db, job['id']):
+                if analysis_identity(db, project, request, engine_revision) == key and reusable_job_id(db, job['id'],store=store):
                     historical = job['id']
                     break
         return configuration, key, historical
@@ -195,27 +205,34 @@ def verified_report_paths(store,key,historical_job):
     with store.db() as db:
         index=db.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone() if key else None
         if index:ids.add(json.loads(index['value']))
-        rows=[row['path'] for value in ids for row in db.execute(
-            "SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",(value,))]
+        rows=[]
+        for value in ids:
+            job=db.execute('SELECT * FROM jobs WHERE id=?',(value,)).fetchone()
+            if job and incomplete_summary(store,job):continue
+            rows.extend(row['path'] for row in db.execute(
+                "SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",(value,)))
     return frozenset(path for path in rows if Path(path).is_file())
 
 
-def reusable_job(db, key, *, verified_paths=None):
+def reusable_job(db, key, *, verified_paths=None,store=None):
     if not key:
         return None
     index = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
     if not index:
         return None
-    return reusable_job_id(db, json.loads(index['value']),verified_paths=verified_paths)
+    return reusable_job_id(db, json.loads(index['value']),verified_paths=verified_paths,store=store)
 
 
-def reusable_job_id(db, job_id, *, verified_paths=None):
+def reusable_job_id(db, job_id, *, verified_paths=None,store=None):
     row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
     if not row or row['cancel_requested']:
         return None
     if row['status'] in ('queued', 'ready', 'preparing', 'running'):
         return dict(row)
     if row['status'] == 'completed':
+        # HTTP admission supplies the prevalidated paths from outside its write
+        # transaction. Other reuse callers validate the same saved run here.
+        if verified_paths is None and store is not None and incomplete_summary(store,row):return None
         reports = db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'", (row['id'],))
         if any(report['path'] in verified_paths if verified_paths is not None else Path(report['path']).is_file() for report in reports):
             return dict(row)

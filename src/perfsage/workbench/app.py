@@ -1233,7 +1233,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .analysis_reuse import compatible_resume_run
             incompatible=(row['error_code']=='analysis_engine_changed' and not compatible_resume_run(store,row))
             return (['rerun'] if incompatible else ['resume','rerun'])+deletion
-        if row['status'] in ('completed','partial'):return ['rerun']+archive_actions+deletion
+        if row['status'] in ('completed','partial'):
+            from .analysis_reuse import incomplete_summary
+            resume=['resume'] if row['status']=='completed' and incomplete_summary(store,row) else []
+            return resume+['rerun']+archive_actions+deletion
         return []
 
     @app.post(API+'/projects/{project}/jobs',status_code=202)
@@ -1386,7 +1389,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if archive_summary(db,prior)['state'] not in ('local','archive_failed'):raise WorkbenchError('history_results_archived',409)
             if old and old['request_digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
             if reuse_config!=frozen['configuration']:reuse_key=None;historical_job=None
-            job=(reusable_job_id(db,historical_job,verified_paths=verified_paths) if historical_job else None) or reusable_job(db,reuse_key,verified_paths=verified_paths)
+            job=(reusable_job_id(db,historical_job,verified_paths=verified_paths,store=store) if historical_job else None) or reusable_job(db,reuse_key,verified_paths=verified_paths,store=store)
             reused=job is not None
             if not reused:
                 job=queued(db,actor,project,'analysis',frozen,key,scheduled_at=scheduled_at)
@@ -1447,9 +1450,15 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if action=='resume' and row['error_code']=='analysis_engine_changed':
             from .analysis_reuse import compatible_resume_run
             compatible_run=compatible_resume_run(store,row)
+        allow_incomplete_summary=False
+        if action=='resume' and row['status']=='completed':
+            from .analysis_reuse import incomplete_summary
+            allow_incomplete_summary=incomplete_summary(store,row)
         with store.db(write=True) as db:
             current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             if current['status']!=row['status']:raise WorkbenchError('state_conflict',409)
+            if allow_incomplete_summary and (current['attempt']!=row['attempt'] or current['engine_run_id']!=row['engine_run_id']):
+                raise WorkbenchError('state_conflict',409)
             if action=='rerun':result=queued(db,actor,row['project_id'],row['kind'],json.loads(row['request']),rerun['request_key'],row['dataset_id'])
             elif action=='cancel':
                 from .job_authority import request_cancel
@@ -1459,7 +1468,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id)
                 from .job_authority import request_resume
                 result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'],
-                                      compatible_engine_run_id=compatible_run)
+                                      compatible_engine_run_id=compatible_run,allow_incomplete_summary=allow_incomplete_summary)
                 if result is None:raise WorkbenchError('state_conflict',409)
             audit(db,actor['id'],'job.'+action,job_id,row['project_id'])
         if scheduler:scheduler.notify_revocation()
