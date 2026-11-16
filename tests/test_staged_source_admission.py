@@ -9,6 +9,37 @@ from perfsage.vnext.case_scheduler import prepared_batches
 from test_case_scheduler import jobs
 
 
+def test_disabled_bypass_keeps_input_room_for_delayed_head():
+    from time import monotonic
+    head_ready,first_successor,second_successor=Event(),Event(),Event()
+    prepared=[];released=[];retired=[];deadline=monotonic()+3
+    def check():
+        if monotonic()>deadline:raise TimeoutError('head blocked by successor input window')
+    def inputs(job):
+        prepared.append(job['id'])
+        if job['id']==1:first_successor.set()
+        if job['id']==2:second_successor.set()
+        return job['id']
+    def compute(job,slots,done,value):
+        assert slots==1
+        done();return value
+    with prepared_batches(jobs(3,1),1,compute,released.append,check,
+            ordered=False,ready_bypass=False,completion_slots=1,deferred_completion=True,
+            input_prepare=inputs,input_workers=1,
+            ready=lambda job:job['id']!=0 or head_ready.is_set(),
+            retire=lambda job:retired.append(job['id'])) as results:
+        # The fixed scheduler may reserve its only input worker for the head;
+        # the old scheduler prepares both successors before the head is ready.
+        first_successor.wait(.2)
+        # Before the fix both ready successors fill the two-input window;
+        # compute cannot bypass them, and the newly ready head has no room.
+        second_successor.wait(.2)
+        head_ready.set()
+        assert [value for _,value in results]==[0,1,2]
+    assert prepared.index(0)<prepared.index(2)
+    assert released==retired==[0,1,2]
+
+
 def test_slow_preparation_does_not_reserve_native_compute_slots():
     planned=jobs(2,20);slow=Event();native=Event();released=[]
     def inputs(job):

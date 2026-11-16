@@ -146,11 +146,20 @@ def test_current_scheduler_newline_alias_does_not_admit_historical_code(monkeypa
     digests=[hashlib.sha256(value).hexdigest() for value in (raw,raw.replace(b'\n',b'\r\n'))]
     groups=policy()[relative]
     current=next(group for group in groups if digests[0] in group)
-    assert set(current)==set(digests)
+    if relative=='vnext/case_scheduler.py':
+        # The reviewed delayed-head admission repair changes no native facts,
+        # budgets or ordering, so existing completed units remain reusable.
+        assert current==[
+            'fd5235b43841900e8c2cd35087476687c6ae2eb0a7da032ed969749630dd3ba2',
+            '12f299c4e8c5b5abc629a04387081999126f749356f93c5121a53b12ffe82fcc',
+            '499f90308a3efa325414384fee78c249314093e22282a53802014c4bacc323a8',
+            'ca2d484629b5ec26bc93fda95d5f391ae0d8539fd2cd30c94f65679a917da2f7']
+        assert set(digests)<=set(current)
+    else:assert set(current)==set(digests)
     expected=tasks._engine_revision();original=tasks.digest
     def use(value):
         monkeypatch.setattr(tasks,'digest',lambda path:value if path.relative_to(root).as_posix()==relative else original(path))
-    for value in digests:
+    for value in current:
         use(value)
         assert tasks._engine_revision()==expected
     historical=next(group[0] for group in groups if not set(group)&set(current))

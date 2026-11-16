@@ -220,7 +220,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 future.result()  # Surface preparation failure before ordered tool waits.
                         waiting=[i for i in range(cursor,len(jobs)) if i not in input_submitted]
                         raw_ready=[i for i in waiting if ready(jobs[i])]
-                        protect_input=bool(waiting and waiting[0] not in raw_ready and (ordered or ordered_followup))
+                        # With bypass disabled, ready successors cannot run to
+                        # free this window: the delayed head needs a place too.
+                        protect_input=bool(waiting and waiting[0] not in raw_ready and (not ready_bypass or ordered or ordered_followup))
                         room_units=2*input_workers-len(inputs)-int(protect_input)
                         room_threads=input_workers-sum(not f.done() for f,_ in inputs.values())-int(protect_input)
                         for index in raw_ready:
