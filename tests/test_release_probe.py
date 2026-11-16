@@ -208,6 +208,51 @@ def test_synthetic_summary_accepts_isolated_final_data_and_keeps_wire_guards(sta
         with pytest.raises(AssertionError):synthetic_summary_message(dict(payload,**{field:value}))
 
 
+@pytest.mark.parametrize('synthesis',[False,True])
+@pytest.mark.parametrize('stage',['final_summary','final_review'])
+def test_synthetic_version_summary_only_reads_complete_saved_operation_pages(stage,synthesis):
+    from release_probe_service import synthetic_summary_message
+    from perfsage.vnext.summary_agent import _operation_summary_pages
+    existing=dict(summary='SYNTHETIC_DIRECT_SUMMARY prior validated answer',summary_evidence_refs=['frame'],
+        highlights=[],issues=[],other_issues='',limitations='saved')
+    row=dict(operation_id='op',status='succeeded',synthesis=existing if synthesis else {},
+        frame_results=[dict(status='succeeded',answer_markdown='"\\中\n'*12000,
+                            target_frame=dict(observation_id='frame'))])
+    pages=_operation_summary_pages(row,lambda:None)
+    assert len(pages)>1
+    delivered=[dict(tool='read_operation_summary',arguments=dict(operation_id='op',part=index),
+        result=dict(summary=page,next_part=index+1 if index+1<len(pages) else None)) for index,page in enumerate(pages)]
+    initial=dict(inventory=dict(scope='saved_operation_results_only'),operation_summary_status=[dict(operation_id='op')])
+    snapshot=dict(stage=stage,initial=initial,delivered_data=delivered)
+    def payload(data):return dict(tool_choice='none',response_format={'type':'json_object'},messages=[
+        dict(role='system',content='JSON'),dict(role='user',content=json.dumps(data))])
+    message,phase=synthetic_summary_message(payload(snapshot))
+    answer=json.loads(message['content'])
+    assert phase==('review' if stage=='final_review' else 'answer')
+    assert answer['summary_evidence_refs']==['frame'] and answer['issues']==[]
+    if synthesis:assert answer==existing
+    incomplete=dict(snapshot,delivered_data=delivered[:-1])
+    with pytest.raises(AssertionError):synthetic_summary_message(payload(incomplete))
+    native=dict(snapshot,delivered_data=[*delivered,dict(tool='query_facts',arguments={},result={})])
+    with pytest.raises(AssertionError):synthetic_summary_message(payload(native))
+
+
+@pytest.mark.parametrize('damage',['checksum','index','string_gap'])
+def test_synthetic_saved_operation_fragments_reject_corruption(damage):
+    from copy import deepcopy
+    from release_probe_service import _restore_summary_pages
+    from perfsage.vnext.summary_agent import _operation_summary_pages
+    row=dict(operation_id='op',answer='"\\中\n'*10000)
+    pages=_operation_summary_pages(row,lambda:None)
+    assert _restore_summary_pages(pages)==dict(record_kind='operation_summary',**row)
+    broken=deepcopy(pages)
+    fragments=[fragment for page in broken for fragment in page]
+    if damage=='checksum':fragments[0]['value']='changed'
+    elif damage=='index':fragments[0]['fragment_index']=99
+    else:next(part for part in fragments if part.get('string_span'))['string_span']['start_char']=1
+    with pytest.raises(AssertionError):_restore_summary_pages(broken)
+
+
 @pytest.mark.parametrize('payload',[
     dict(model='wrong-model',stream=False,messages=[]),
     dict(model='synthetic-summary',stream='false',messages=[]),

@@ -200,6 +200,40 @@ def window_trace(kind):
     return ''.join(line for _,line in sorted(events)).encode()
 
 
+def _restore_summary_pages(pages):
+    """Reassemble the existing typed fragment contract for synthetic assertions."""
+    from perfsage.vnext.summary_llm import _json
+    fragments=[fragment for page in pages for fragment in page]
+    if len(fragments)==1 and fragments[0].get('record_kind')!='saved_fact_fragment':return fragments[0]
+    assert fragments and all(part.get('record_kind')=='saved_fact_fragment' for part in fragments)
+    assert [part['fragment_index'] for part in fragments]==list(range(len(fragments)))
+    checksum=fragments[0]['record_sha256'];result={};strings={}
+    def assign(path,value):
+        node=result
+        for index,key in enumerate(path):
+            if isinstance(node,list):
+                while len(node)<=key:node.append(None)
+            if index==len(path)-1:node[key]=value;return
+            if isinstance(node,list):
+                if node[key] is None:node[key]=[] if isinstance(path[index+1],int) else {}
+            else:node.setdefault(key,[] if isinstance(path[index+1],int) else {})
+            node=node[key]
+    for part in fragments:
+        assert part['record_sha256']==checksum
+        path=part['path'];span=part.get('string_span')
+        if span:
+            if tuple(path) not in strings:assign(path,'')
+            previous=strings.setdefault(tuple(path),['',span['total_chars']])
+            assert len(previous[0])==span['start_char'] and previous[1]==span['total_chars']
+            assert span['end_char']-span['start_char']==len(part['value'])
+            previous[0]+=part['value']
+        else:assign(path,part['value'])
+    for path,(value,total) in strings.items():
+        assert len(value)==total;assign(path,value)
+    assert hashlib.sha256(_json(result).encode('utf8')).hexdigest()==checksum
+    return result
+
+
 def synthetic_summary_message(message):
     """Reply to the real saved-evidence tool protocol, without a model."""
     messages=message['messages']
@@ -238,6 +272,10 @@ def synthetic_summary_message(message):
     summary_requests=[json.loads(call['function']['arguments']) for row in messages
         for call in row.get('tool_calls',[]) if call['function']['name']=='read_operation_summary']
     if isolated:summary_requests=[row['arguments'] for row in delivered if row['tool']=='read_operation_summary']
+    operation_only=initial['inventory'].get('scope')=='saved_operation_results_only'
+    if operation_only:
+        assert {row['function']['name'] for row in message.get('tools',[])}<= {'list_operations','read_operation_summary'}
+        assert all(name in ('list_operations','read_operation_summary') for name,value in replies)
     if replies and replies[-1][0]=='read_operation_summary' and replies[-1][1].get('next_part') is not None:
         return tool('read_operation_summary',dict(operation_id=summary_requests[-1]['operation_id'],
             part=replies[-1][1]['next_part']),'operation-read-'+str(replies[-1][1]['next_part']))
@@ -246,6 +284,31 @@ def synthetic_summary_message(message):
     if unread:
         return tool('read_operation_summary',dict(operation_id=unread['operation_id']),
             'operation-read-'+str(len(summary_requests)))
+    if operation_only:
+        responses=[value for name,value in replies if name=='read_operation_summary']
+        assert len(responses)==len(summary_requests)
+        restored=[]
+        for operation in summaries:
+            entries=[(request,value) for request,value in zip(summary_requests,responses)
+                if request['operation_id']==operation['operation_id']]
+            assert entries and entries[-1][1]['next_part'] is None, 'operation summary not fully delivered'
+            assert [request.get('part',0) for request,value in entries]==list(range(len(entries)))
+            assert all(value['next_part']==index+1 for index,(request,value) in enumerate(entries[:-1]))
+            restored.append(_restore_summary_pages([value['summary'] for request,value in entries]))
+        assert restored, 'version operation results missing'
+        originals=[row['synthesis'] for row in restored if row.get('synthesis')]
+        for row in restored:
+            for frame in row.get('frame_results') or []:
+                if frame.get('status')=='succeeded':assert frame.get('answer_markdown','').strip(), 'successful frame answer missing'
+        if originals:answer=originals[0]
+        else:
+            frames=[frame for row in restored for frame in row.get('frame_results') or [] if frame.get('status')=='succeeded']
+            assert frames, 'saved successful Codrax results missing'
+            refs=list(dict.fromkeys(frame['target_frame']['observation_id'] for frame in frames))
+            text='SYNTHETIC_DIRECT_SUMMARY '+frames[0]['answer_markdown'][:400]
+            answer=dict(summary=text,summary_evidence_refs=refs,highlights=[],issues=[],other_issues='',
+                limitations='Synthetic saved Codrax results only; no additional native evidence read.')
+        return dict(role='assistant',content=json.dumps(answer)), 'review' if final_review else 'answer'
     if not any(name=='query_facts' for name,value in replies):
         return tool('query_facts',dict(side='target'),'query')
     if replies[-1][0]=='query_facts':
@@ -282,7 +345,9 @@ def version_provider(raw):
                     assert type(message.get('stream',False)) is bool, 'stream must be boolean'
                     if not message.get('stream',False):
                         reply,phase=synthetic_summary_message(message)
-                        calls.append(dict(action='summary_model',protocol='agent',phase=phase))
+                        calls.append(dict(action='summary_model',protocol='agent',phase=phase,
+                            operation_reads=[json.loads(call['function']['arguments'])['operation_id']
+                                for call in reply.get('tool_calls',[]) if call['function']['name']=='read_operation_summary']))
                         data=json.dumps(dict(id='probe-summary',object='chat.completion',created=0,
                             model=message['model'],choices=[dict(index=0,message=reply,
                                 finish_reason='tool_calls' if reply.get('tool_calls') else 'stop')],
@@ -465,6 +530,7 @@ class ServiceProbe:
             summary_phases=[row.get('phase') for row in model_entries],
             summary_investigations=sum(row.get('phase')=='review' for row in model_entries),
             summary_tool_calls=sum(row.get('phase') in ('query','read') for row in model_entries),
+            summary_operation_ids=list(dict.fromkeys(operation for row in model_entries for operation in row.get('operation_reads',[]))),
             native_window_units=len(set(observed)),frame_fact_window_ms=window_ms if observed else None,
             native_formats=sorted(native_formats),
             report=artifact['path'],result=str(payload))
@@ -555,13 +621,34 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
                 from perfsage.vnext.summary_agent import SCHEMA as SUMMARY_AGENT_SCHEMA
-                assert summary['transport']==SUMMARY_AGENT_SCHEMA
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
                 operations=[row['agent_analysis'] for row in operation_rows if row.get('agent_analysis')]
                 frames=[frame for operation in operations for frame in operation.get('frame_comparisons',[])]
                 assert all(frame['status']=='succeeded' for frame in frames),frames
-                assert evidence['summary_investigations']==1,evidence
-                assert evidence['summary_tool_calls']==2*(1+len(operations)),evidence
+                assert evidence['summary_tool_calls']==2*len(operations),evidence
+                if operations:
+                    assert summary['transport']==SUMMARY_AGENT_SCHEMA
+                    assert evidence['summary_investigations']==1,evidence
+                    from perfsage.vnext.summary_agent import OPERATION_ROLLUP_POLICY
+                    from perfsage.vnext.contracts import stable_id
+                    assert summary['operation_rollup_policy']==OPERATION_ROLLUP_POLICY
+                    assert set(evidence['summary_operation_ids'])=={stable_id('operation',(
+                        row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+                        for row in operation_rows if row.get('agent_analysis')},evidence
+                else:
+                    counts=analysis['overview']['version_comparison']
+                    assert paired and (counts['target_frame_count'],counts['baseline_frame_count'],counts['frame_count_delta'])==(2,2,0)
+                    assert len(operation_rows)==2 and all(row['frame_count_delta']==0 for row in operation_rows)
+                    assert summary['transport']=='saved-operation-statistics/1'
+                    assert summary['generation_mode']=='no_operation_investigations'
+                    assert summary['input_coverage']=='saved_operation_statistics_only'
+                    assert summary['investigated_operation_count']==0 and summary['operation_count']==2
+                    assert '本轮没有已保存的操作调查结果' in summary['html']
+                    assert '未生成逐帧根因汇总，不能据此判断没有性能问题' in summary['html']
+                    assert evidence['summary_model_calls']==0 and evidence['summary_investigations']==0,evidence
+                    assert evidence['summary_operation_ids']==[] and evidence['summary_phases']==[],evidence
+                    assert evidence['agent_modes']==[] and evidence['agent_request_kinds']==[],evidence
+                    assert not frames and 'SYNTHETIC_' not in summary['html']
                 assert evidence['agent_modes']==['frame_standard']*len(frames),evidence
                 assert evidence['agent_request_kinds']==['single_frame_analysis']*len(frames),evidence
                 assert sum(str(phase).startswith('matching-') for phase in evidence['summary_phases'])==len(operations)

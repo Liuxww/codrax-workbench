@@ -77,6 +77,7 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
         payload=json.loads(request.content);requests.append(payload)
         if pending:
             assert payload.get('tools'), 'material must finish before finalization'
+            assert {item['function']['name'] for item in payload['tools']}=={'list_operations','read_operation_summary'}
             op,part=pending.pop(0)
             if op=='large':
                 assert not evidence.known, 'partial summary pages cannot admit citations'
@@ -109,6 +110,7 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
     final=[p for p in requests if not p.get('tools')]
     assert final
     for payload in final:
+        assert '正文以 frame_results 中 Codrax 的 answer_markdown 为主要调查结论' in payload['messages'][0]['content']
         assert payload['response_format']=={'type':'json_object'} and payload['tool_choice']=='none'
         assert [m['role'] for m in payload['messages']]==['system','user']
         assert not any('tool_calls' in m or 'tool_call_id' in m for m in payload['messages'])

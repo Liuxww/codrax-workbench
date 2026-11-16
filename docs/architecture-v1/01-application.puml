@@ -23,7 +23,7 @@ class AnalysisApplication <<service>> {
   +release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback
   +update deployment: declared dependencies resolved in fresh updater-Python venv; freeze candidate; pre-stop config/unit validation and drift checks; service-owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity
   +frame marker learning storage: writable workspace default; explicit environment preserved; legacy SQLite snapshot keeps counts/batches without overwrite; metadata backup/restore; acceptance history isolated in scratch
-  +regenerate-version-summary: completed failed/partial synthesis proof; CAS/outbox queues a new attempt with projection.resume_stage=version_summary_only; worker/tasks/engine optional resume_stage defaults None; frozen request unchanged
+  +regenerate-version-summary: completed failed/partial or superseded-policy synthesis proof; CAS/outbox queues a new attempt with projection.resume_stage=version_summary_only; worker/tasks/engine optional resume_stage defaults None; frozen request unchanged
 }
 class ActorContext <<value>> {
   +user_id: UserId

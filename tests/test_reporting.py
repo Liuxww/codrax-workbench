@@ -20,7 +20,16 @@ class ReportingTest(unittest.TestCase):
                 overview=html.split('id="page-overview"',1)[1].split('id="page-',1)[0]
                 self.assertIn('结论生成中' if status=='pending' else '版本总结生成失败',overview)
                 self.assertNotIn('PRIVATE-OLD-FAILURE',html)
-                if status=='pending':self.assertIn('LangChain 汇总',overview)
+                self.assertNotIn('LangChain',overview)
+
+    def test_version_summary_title_hides_implementation_framework(self):
+        data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf8'))
+        data['report_layout']=dict(report_kind='trace',has_baseline=True)
+        data['overview']['agent_version_summary']=dict(status='succeeded',
+            input_coverage='saved_operation_statistics_and_codrax_results',html='<p>已保存的逐帧调查结论</p>')
+        html=ReportRenderer(project_root=ROOT).render(data)
+        self.assertNotIn('LangChain',html)
+        self.assertIn('已保存的逐帧调查结论',html)
 
     def test_no_version_generation_plan_does_not_show_pending(self):
         data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf8'))

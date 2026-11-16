@@ -63,6 +63,39 @@ def test_version_retry_skips_incomplete_new_receipt_and_ignores_only_execution_l
     assert version_summary_retry_input(run) is None
 
 
+@pytest.mark.parametrize('policy',[None,'previous-policy','current'])
+def test_explicit_version_retry_allows_superseded_rollup_policy_only(tmp_path,policy):
+    from perfsage.vnext.summary_agent import OPERATION_ROLLUP_POLICY
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    from perfsage.vnext.result_store import write_result
+    run,saved,_=_version_retry_fixture(tmp_path)
+    saved['overview']['agent_version_summary']=dict(status='succeeded',
+        input_coverage='saved_operation_statistics_and_codrax_results',
+        operation_rollup_policy=OPERATION_ROLLUP_POLICY if policy=='current' else policy)
+    write_result(run/'analysis.json',saved)
+    assert bool(version_summary_retry_input(run)) is (policy!='current')
+
+
+@pytest.mark.parametrize('has_baseline',[True,False])
+def test_version_without_operation_answers_reports_scope_without_model_or_fake_codrax(tmp_path,monkeypatch,has_baseline):
+    from perfsage.vnext import version_summary,summary_agent
+    run,saved=_saved_summary_fixture(tmp_path)
+    saved['report_layout']['has_baseline']=has_baseline
+    manifest=json.loads((run/'import.json').read_text('utf8'))
+    facts=tmp_path/'version-input.jsonl';facts.write_text('{}\n',encoding='utf8')
+    def forbidden(*a,**k):raise AssertionError('no operation answers must not dispatch a model or Codrax')
+    monkeypatch.setattr(summary_agent,'invoke_summary',forbidden)
+    result=version_summary._add_investigation(SimpleNamespace(manifest=manifest),saved,(facts,1),{})
+    summary=result['overview']['agent_version_summary']
+    assert summary['status']=='succeeded' and summary['generation_mode']=='no_operation_investigations'
+    assert summary['investigated_operation_count']==0
+    assert '本轮没有已保存的操作调查结果' in summary['html']
+    assert '目标丢帧 2' in summary['html'] and ('基线丢帧 1' in summary['html']) is has_baseline
+    assert '不能据此判断没有性能问题' in summary['html']
+    assert 'agent_version_summary' not in saved['overview']
+    assert facts.read_text('utf8')=='{}\n'
+
+
 def test_cancel_after_reprojection_pending_snapshot_still_has_valid_version_retry_proof(tmp_path,monkeypatch):
     from contextlib import nullcontext
     from perfsage.vnext import summary_publication,summary_framewise,run_publication,version_summary

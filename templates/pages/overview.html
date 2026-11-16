@@ -19,7 +19,7 @@
   {% set summary_title = summary_title ~ ' · ' ~ target_name ~ (' vs ' ~ baseline_name if layout.has_baseline | default(true) else '') %}
   {% endif %}
   <section class="panel version-summary-panel" aria-label="{{ summary_title }}">
-    <div class="panel-header"><div><h2>{{ summary_title }} · {{ 'LangChain 汇总' if agent_summary.status | default('') == 'pending' or agent_summary.input_coverage | default('') == 'saved_operation_statistics_and_codrax_results' else ('操作对应情况' if agent_summary.generation_mode | default('') == 'deterministic_no_correspondence' else ('codrax agent' if agent_summary.codrax_investigations | default([]) else ('分析详情' if agent_summary.transport | default('') == 'evidence-summary-agent/1' else 'codrax agent'))) }}</h2>
+    <div class="panel-header"><div><h2>{{ summary_title }}</h2>
       <p>{% if agent_summary.generation_mode | default('') == 'deterministic_no_correspondence' %}按已保存的执行与操作对应关系生成，未调用 LLM；{% elif agent_summary.codrax_investigations | default([]) %}结合 Trace 自主调查与已保存事实生成；{% else %}基于已保存分析结果生成；{% endif %}逐帧根因与统计保持原有口径。</p></div></div>
     {% if agent_summary.status == 'succeeded' %}
     {% if agent_summary.synthesis_status | default('complete') != 'complete' %}<p role="status">{{ '调查部分完成，已保留可核验结果。' if agent_summary.synthesis_status == 'partial' else '尚未形成可靠归纳，请查看分析范围与失败说明。' }}</p>{% endif %}

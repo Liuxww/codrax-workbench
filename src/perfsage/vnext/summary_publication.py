@@ -53,7 +53,7 @@ def summary_run_pending(run,*,capture_case_receipt=False):
 
 
 def version_summary_retryable(manifest,result):
-    """A terminal report may explicitly retry only its failed version synthesis."""
+    """Explicit retry of failed synthesis or a superseded operation-rollup policy."""
     from .frame_card_records import SCHEMA
     from .version_summary import _eligible
     if (not _summary_requested(manifest,False) or result.get('status')!='succeeded'
@@ -61,7 +61,11 @@ def version_summary_retryable(manifest,result):
     overview=result.get('overview') or {};version=overview.get('agent_version_summary') or {}
     retry_pending=(version.get('status')=='pending' and version.get('generation_in_progress') is True
         and version.get('generation_mode')=='version_summary_retry')
-    if not retry_pending and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
+    from .summary_agent import OPERATION_ROLLUP_POLICY
+    superseded=(version.get('status')=='succeeded'
+        and version.get('input_coverage')=='saved_operation_statistics_and_codrax_results'
+        and version.get('operation_rollup_policy')!=OPERATION_ROLLUP_POLICY)
+    if not retry_pending and not superseded and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
     analyses=[row.get('agent_analysis') for row in (overview.get('operation_comparison') or {}).get('rows') or []
         if row.get('agent_analysis')]
     return bool(analyses) and all(analysis.get('status')=='succeeded' and

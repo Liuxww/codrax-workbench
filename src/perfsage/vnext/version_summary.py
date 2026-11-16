@@ -79,6 +79,19 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                 codrax_investigations=(row.get('agent_analysis') or {}).get('codrax_investigations') or []) for row in operation_rows if row.get('agent_analysis')]
     summary_only=(context.manifest.get('config',{}).get('summary_architecture')=='langchain-framewise-codrax/1' or
         any((row.get('agent_analysis') or {}).get('summary_architecture')=='langchain-framewise-codrax/1' for row in operation_rows))
+    if summary_only and not summaries:
+        from html import escape
+        counts=overview.get('version_comparison') or {}
+        labels=[('目标丢帧','target_frame_count')]
+        if (result.get('report_layout') or {}).get('has_baseline') is not False:
+            labels.extend([('基线丢帧','baseline_frame_count'),('原始差值','frame_count_delta')])
+        text='；'.join(label+' '+str(counts.get(key,'未提供')) for label,key in labels)
+        summary=dict(status='succeeded',schema=SCHEMA,transport='saved-operation-statistics/1',
+            generation_mode='no_operation_investigations',input_coverage='saved_operation_statistics_only',
+            operation_count=len(operation_rows),investigated_operation_count=0,
+            html='<section><h3>调查范围说明</h3><p>本轮没有已保存的操作调查结果，仅展示预分析统计：'+escape(text)+
+                '。</p><p>未生成逐帧根因汇总，不能据此判断没有性能问题。</p></section>')
+        return dict(result,overview=dict(overview,agent_version_summary=summary))
     comparison={key:value for key,value in (overview.get('operation_comparison') or {}).items() if key!='rows'}
     global_overview=dict(version_comparison=overview.get('version_comparison'),operation_comparison=comparison)
     has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
@@ -120,6 +133,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
             input_coverage='saved_operation_statistics_and_codrax_results' if summary_only else 'all_saved_frame_records',operation_count=len(operation_rows),
             investigated_operation_count=len(summaries),
             codrax_investigations=report.get('codrax_investigations') or [])
+        if summary_only:summary['operation_rollup_policy']=summary_agent.OPERATION_ROLLUP_POLICY
         if report.get('synthesis_status','complete')!='complete':
             summary['synthesis_status']=report['synthesis_status']
         if report.get('synthesis_status')=='unavailable':
