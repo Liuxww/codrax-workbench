@@ -7,6 +7,12 @@
 符合既有 `_eligible` 条件且非派生 case receipt 的运行生效；缺少对应 run_id 的
 `terminal_published=True` 收据即待补总结。旧架构、低强度及不适用任务不改变完成语义。
 该判定是保存元数据的状态解释，不新增 Trace 查询或根因规则。
+总结专用恢复只在保存结果为 succeeded、源快照无错误、分析指纹与当前冻结输入一致、
+`completed_kernel_matches` 通过且帧卡 schema 精确匹配时生效。`ResultReader` 先读元数据，
+再按原顺序逐条完整读取 findings，使用现有 `JsonRows` 在第一次渐进发布前完成临时磁盘
+快照。随后复用 `AnalysisContext/publish_trace` 补总结，不进入 `run_trace` 或原生 unit
+continuation；原根因、计数、匹配、半开窗口和历史元数据保持。验证不通过及普通完成任务
+沿原路径；取消和所有权仍逐行检查，临时行流始终释放。
 同模块 `summary_run_pending(run, *, capture_case_receipt=False)` 负责受控运行目录的
 元数据读取；服务层 `incomplete_summary(store, job)` 委托此边界，不复制判断规则。
 

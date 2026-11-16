@@ -26,13 +26,18 @@ def begin_attempt(db,job_id,expected_attempt,*,authorized,workers,parse_admissio
             or (row['scheduled_at'] is not None and row['scheduled_at']>timestamp)):
         return None
     projection=json.loads(row['projection'] or '{}')
-    for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total'):
+    # Failure context belongs to its attempt. Keep frozen inputs, allocations,
+    # saved statistics and artifact registrations when a new owner starts.
+    for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total',
+                'analysis_error_code','analysis_coverage','resource_limit_kind',
+                'resource_limit_value','resource_observed_value','memory_metric',
+                'memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds'):
         projection.pop(key,None)
     projection['phase']='launch'
     if workers is not None:projection['allocated_workers']=workers
     projection['parse_admission']=parse_admission
     attempt=row['attempt']+1
-    db.execute('UPDATE jobs SET projection=?,status=?,attempt=?,updated=? WHERE id=? AND attempt=?',
+    db.execute('UPDATE jobs SET projection=?,status=?,attempt=?,updated=?,error_code=NULL WHERE id=? AND attempt=?',
         (encode(projection),'preparing' if row['kind']=='prepare' else 'running',attempt,timestamp,job_id,expected_attempt))
     db.execute('INSERT INTO attempts(id,job_id,number,status,started,phase) VALUES(?,?,?,?,?,?)',
         (identity('attempt'),job_id,attempt,'running',timestamp,'launch'))

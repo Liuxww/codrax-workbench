@@ -144,17 +144,19 @@ def test_repeated_cancelled_resumes_keep_required_summary_unfinished(tmp_path,mo
     monkeypatch.setattr('perfsage.vnext.tasks.task_execution_directory',lambda *a:run)
     calls=[]
     def resume(*a,**k):
-        calls.append('checkpoint resume')
-        raise native_unit.NativeUnitCancelled('cancel during native checkpoint replay')
-    monkeypatch.setattr(native_execution,'run_trace',resume)
+        calls.append('saved summary resume')
+        raise native_unit.NativeUnitCancelled('cancel during saved summary resume')
+    def forbidden(*a,**k):raise AssertionError('summary resume restarted native continuation')
+    monkeypatch.setattr(engine,'publish_trace',resume)
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
     for _ in range(2):
-        with pytest.raises(engine.AnalysisCancelled,match='checkpoint replay'):
+        with pytest.raises(engine.AnalysisCancelled,match='saved summary resume'):
             engine._analyze_run(run,resume=True)
         marker=json.loads(path.read_text('utf8'))
         assert marker['run_id']=='run' and marker['terminal_published'] is False
         assert marker['stage']=='native_resume' and marker['summary_unbounded'] is False
         assert task_progress(tmp_path,'run').get('summary_unbounded') is not True
-    assert calls==['checkpoint resume','checkpoint resume']
+    assert calls==['saved summary resume','saved summary resume']
     assert json.loads((run/'analysis.json').read_text('utf8'))==saved
 
 
@@ -250,6 +252,108 @@ def test_saved_summary_adapter_skips_analysis_for_tasks_without_agent_summary(tm
         original(self,path)
     monkeypatch.setattr(ResultReader,'__init__',opened)
     assert summary_run_pending(tmp_path,capture_case_receipt=capture) is False
+
+
+def _saved_summary_fixture(tmp_path):
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.result_store import write_result
+    run=tmp_path/'run';run.mkdir()
+    manifest=dict(run_id='run',sources=[dict(source_id='target',side='target',path='original.ftrace')],
+        config=dict(analysis_intensity='medium',summary_architecture='langchain-framewise-codrax/1'))
+    scope=dict(application='app',test_case_name='case',test_case_execution_id='execution',operation_name='op',
+        operation_start_us=10,operation_end_us=30)
+    baseline=dict(observation_id='base',source_id='baseline',thread_id=8,start_ns=11000,end_ns=21000,
+        vsync_id=41,frame_duration_ms=35,analysis_results=[dict(root_cause='saved baseline cause',impact_duration_ns=2000)])
+    card=dict(app_name='app',test_scene_name='case',atom_scene_operation='op',baseline=baseline,
+        baseline_match=dict(matched=True,reference_only=False),target=dict(vsync_id=42,frame_duration_ms=40,
+            analysis_results=[dict(root_cause='saved target cause',impact_duration_ns=3000)]),
+        difference_results=[dict(root_cause='saved difference',contribution_delta_ns=1000)])
+    rows=[dict(observation_id='target-'+str(i),source_id='target',side='target',thread_id=7,
+        start_ns=10000+i*1000,end_ns=20000+i*1000,metric_kind='jank',count=1,scope=scope,frame_card=card) for i in range(2)]
+    saved=dict(run_id='run',status='succeeded',analysis_fingerprint='frozen',frame_card_schema=SCHEMA,
+        elapsed_ms=1234.5,coverage=dict(analyzed=2),sources=manifest['sources'],report_layout=dict(has_baseline=True),
+        extra_metadata=dict(unrecognized='preserve',counter=7),
+        history_reviews=dict(persistence_receipts=[dict(request_id='saved-history')]),
+        overview=dict(version_comparison=dict(target_frame_count=2,baseline_frame_count=1,frame_count_delta=1),
+            operation_comparison=dict(status='available',rows=[])),findings=rows)
+    (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
+    write_result(run/'analysis.json',saved)
+    (run/'report.html').write_text('saved native report',encoding='utf8')
+    return run,saved
+
+
+def test_saved_summary_resume_survives_report_replacement_without_native_continuation(tmp_path,monkeypatch):
+    from perfsage.vnext import engine,native_checkpoints,native_execution,run_publication,operation_agent_summary
+    from perfsage.vnext.result_store import write_result,read_result
+    run,saved=_saved_summary_fixture(tmp_path);publications=[]
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    def forbidden(*a,**k):raise AssertionError('saved summary restarted native analysis')
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
+    monkeypatch.setattr(native_unit,'execute',forbidden)
+    monkeypatch.setattr(native_unit,'execute_owned',forbidden)
+    def persist(context,validated,**kwargs):
+        snapshot=dict(validated.result,findings=list(kwargs['finding_reader']()))
+        assert snapshot['findings']==saved['findings']
+        for key in ('coverage','sources','elapsed_ms','history_reviews','analysis_fingerprint','report_layout','extra_metadata'):
+            assert snapshot[key]==saved[key]
+        publications.append(kwargs.get('terminal',True))
+        write_result(run/'analysis.json',snapshot)
+        return snapshot
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    def summarize(context,result,*,on_progress,**kwargs):
+        assert list(result['findings'])==saved['findings']
+        updated=dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='succeeded')))
+        on_progress(updated,finished=1,total=1)
+        # Both previous publications replaced the reader's original file. The
+        # owned disk rows still contain the exact numeric/causal/matching facts.
+        assert list(result['findings'])==saved['findings']
+        return updated
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
+    result=engine._analyze_run(run,resume=True)
+    assert publications==[False,False,True]
+    assert read_result(run/'analysis.json')['findings']==saved['findings']
+    assert result['overview']['agent_version_summary']['status']=='succeeded'
+    assert json.loads((run/'summary-progress.json').read_text('utf8'))['terminal_published'] is True
+
+
+@pytest.mark.parametrize('mismatch',['fingerprint','kernel','source','status','schema'])
+def test_saved_summary_resume_keeps_native_path_when_saved_analysis_cannot_be_reused(tmp_path,monkeypatch,mismatch):
+    from perfsage.vnext import engine,native_checkpoints,native_execution
+    from perfsage.vnext.result_store import write_result
+    run,saved=_saved_summary_fixture(tmp_path)
+    if mismatch=='status':saved['status']='failed'
+    if mismatch=='schema':saved['frame_card_schema']='different schema'
+    write_result(run/'analysis.json',saved)
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'different' if mismatch=='fingerprint' else 'frozen')
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:'source changed' if mismatch=='source' else None)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:mismatch!='kernel')
+    def forbidden(*a,**k):raise AssertionError('unverified saved result entered summary-only path')
+    monkeypatch.setattr(engine,'publish_trace',forbidden)
+    calls=[]
+    monkeypatch.setattr(native_execution,'run_trace',lambda *a,**k:calls.append('native') or dict(status='native path'))
+    assert engine._analyze_run(run,resume=True)['status']=='native path'
+    assert calls==['native']
+
+
+def test_cancellation_while_spooling_saved_summary_closes_owned_rows(tmp_path,monkeypatch):
+    from perfsage.vnext import engine,native_checkpoints,native_execution,external_rows
+    run,_=_saved_summary_fixture(tmp_path);before=(run/'analysis.json').read_bytes();cancelled=[False];owned=[]
+    original=external_rows.JsonRows
+    class TrackedRows(original):
+        def __init__(self,*a,**k):super().__init__(*a,**k);owned.append(self)
+        def append_row(self,row):super().append_row(row);cancelled[0]=True
+    monkeypatch.setattr(external_rows,'JsonRows',TrackedRows)
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    def forbidden(*a,**k):raise AssertionError('cancelled spool continued analysis')
+    monkeypatch.setattr(engine,'publish_trace',forbidden)
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
+    with pytest.raises(engine.AnalysisCancelled):engine._analyze_run(run,resume=True,cancelled=lambda:cancelled[0])
+    assert len(owned)==1 and owned[0]._file.closed
+    assert (run/'analysis.json').read_bytes()==before
 
 
 @pytest.mark.parametrize('has_baseline,intensity,count,expected',[

@@ -102,6 +102,34 @@ def test_begin_attempt_is_fenced_and_registers_once(store):
     with store.db() as db:assert db.execute("SELECT COUNT(*) FROM attempts WHERE job_id='task'").fetchone()[0]==1
 
 
+def test_new_attempt_clears_previous_diagnostics_but_preserves_frozen_results(store,tmp_path):
+    previous=dict(analysis_error_code='analysis_budget_exhausted',analysis_coverage=dict(failed=1),
+        resource_limit_kind='process_count',resource_limit_value=10,resource_observed_value=12,
+        memory_metric='uss',memory_budget_bytes=100,memory_observed_bytes=101,
+        time_budget_seconds=60,time_observed_seconds=61)
+    retained=dict(runtime_storage=dict(control='saved'),input_limits=dict(max_files=100),
+        delivery_policy=dict(deadline=123),frozen_entries=24,input_error_count=1,
+        input_errors=[dict(code='unsupported_trace')],resources=dict(cpu_seconds=5),
+        stage_resources=dict(analysis=dict(cpu_seconds=5)))
+    job(store,'task',status='failed',attempt=1,error_code='analysis_budget_exhausted',
+        projection=json.dumps(dict(previous,**retained)))
+    facts=tmp_path/'analysis.json';payload='{"coverage":{"analyzed":12},"findings":[{"count":37}]}'
+    facts.write_text(payload,'utf8')
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access) VALUES(?,?,?,?,?,?,?)',
+            ('facts','task','p1','analysis.json',str(facts),'application/json','internal'))
+        assert request_resume(db,'task',1,'failed','u1')
+        assert begin_attempt(db,'task',1,authorized=authorized,workers=2,parse_admission=dict(slots=2))==2
+        row=db.execute("SELECT * FROM jobs WHERE id='task'").fetchone()
+        projection=json.loads(row['projection'])
+        assert row['error_code'] is None
+        assert not set(previous)&set(projection)
+        assert {key:projection[key] for key in retained}==retained
+        assert projection['allocated_workers']==2 and projection['parse_admission']==dict(slots=2)
+        assert db.execute("SELECT path FROM artifacts WHERE id='facts'").fetchone()[0]==str(facts)
+    assert facts.read_text('utf8')==payload
+
+
 def test_cancel_during_launch_prevents_process_gate_binding(store):
     running(store)
     with store.db(write=True) as db:

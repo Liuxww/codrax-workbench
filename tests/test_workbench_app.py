@@ -830,6 +830,30 @@ def test_engine_changed_job_requires_new_task(service):
     assert result.status_code==202 and result.json()['id']!=job_id
 
 
+def test_resumed_attempt_drops_old_failure_and_reports_its_own_new_resource_failure(service):
+    from test_workbench_artifacts import registered
+    from perfsage.workbench.job_authority import begin_attempt,record_worker_outcome
+    from perfsage.workbench.worker import authorized
+    _,client,headers,_,_=service
+    store,_=registered(service)
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='failed',error_code='analysis_budget_exhausted',projection=? WHERE id='job'",
+            (json.dumps(dict(resource_limit_kind='process_count',resource_limit_value=10,resource_observed_value=12,
+                analysis_error_code='analysis_budget_exhausted',analysis_coverage=dict(failed=1))),))
+    route='/api/workbench/v1/jobs/job'
+    assert client.get(route).json()['analysis_diagnostic']['resource_limit_kind']=='process_count'
+    assert client.post(route+'/resume',headers=headers).status_code==202
+    with store.db(write=True) as db:
+        assert begin_attempt(db,'job',1,authorized=authorized,workers=1,parse_admission={})==2
+    detail=client.get(route).json()
+    assert detail['status']=='running' and detail['error_code'] is None and detail['analysis_diagnostic']=={}
+    current=dict(resource_limit_kind='cpu_time',resource_limit_value=5,resource_observed_value=9)
+    with store.db(write=True) as db:
+        assert record_worker_outcome(db,'job',2,'failed',current,authorized=authorized,error_code='resource_limit')
+    detail=client.get(route).json()
+    assert detail['error_code']=='resource_limit' and detail['analysis_diagnostic']==current
+
+
 def saved_completed_summary(service,marker='missing'):
     from perfsage.workbench.worker import execution_run
     from test_workbench_artifacts import registered

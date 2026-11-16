@@ -63,10 +63,14 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             progress.update(finished=position)
     snapshot_errors={key:value for key,value in snapshot_errors.items() if value}
     existing_path=run/'analysis.json'
+    summary_resume=None
     if resume and existing_path.is_file():
-        existing=read_json(existing_path)
+        from .result_store import ResultReader
+        saved_reader=ResultReader(existing_path)
+        existing=saved_reader.read_metadata()
         from .summary_publication import summary_publication_pending
-        if summary_publication_pending(manifest,existing,summary,capture_case_receipt=capture_case_receipt):
+        pending=summary_publication_pending(manifest,existing,summary,capture_case_receipt=capture_case_receipt)
+        if pending:
             unfinished_summary=True
             if summary is None:
                 with publication_guard():
@@ -75,15 +79,19 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     write_json(summary_path,dict(run_id=manifest['run_id'],stage='native_resume',
                         summary_unbounded=False,terminal_published=False))
         from .native_checkpoints import completed_kernel_matches
-        if (not unfinished_summary and not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
+        reusable=(not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
                 and completed_kernel_matches(run)
                 and existing.get('status')=='succeeded' and (not capture_case_receipt
-                    or _has_single_case_receipt(run,analysis_fingerprint))):
+                    or _has_single_case_receipt(run,analysis_fingerprint)))
+        from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
+        if reusable and pending and existing.get('frame_card_schema')==FRAME_CARD_SCHEMA:
+            summary_resume=(existing,saved_reader)
+        elif reusable and not unfinished_summary:
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
             append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
             if not report_path(run).is_file():
                 render_run(run,publication_guard=publication_guard,cancelled=cancelled or (lambda:False))
-            return existing
+            return read_json(existing_path)
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
     started=perf_counter()
     context = AnalysisContext(
@@ -106,6 +114,19 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     from .native_execution import run_trace
     from perfsage.native_unit import NativeUnitCancelled
     try:
+        if summary_resume is not None:
+            from .external_rows import JsonRows
+            existing,reader=summary_resume
+            # Publication replaces analysis.json after each result. Own a
+            # bounded disk stream of its saved cards before the first refresh.
+            with JsonRows(directory=run) as rows:
+                for row in reader.iter_findings():
+                    _raise_if_cancelled(run,'summary_resume')
+                    if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
+                    rows.append_row(row)
+                LOG.warning('run_id=%s stage=resume status=reused reason=saved_native_summary_pending',manifest['run_id'])
+                append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='saved_native_summary_pending')
+                return publish_trace(context,dict(existing,findings=rows),[],cancelled=cancelled or (lambda:False))
         return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,cancelled=cancelled,
             load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
                 context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
