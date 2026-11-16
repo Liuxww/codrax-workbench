@@ -54,6 +54,9 @@ def _plan(store,db,job,archives):
     def add(path,root):
         if store.root in Path(root).parents:_safe_target(root,store.root)
         targets.append(dict(path=str(_safe_target(path,root)),root=str(root)))
+    summary_root=project/'summary-reports'
+    summary_revisions=summary_root/job['id']
+    if summary_revisions.exists():add(summary_revisions,summary_root)
     run=job['engine_run_id']
     if run:
         if not re.fullmatch(r'[A-Za-z0-9_-]+',run):raise WorkbenchError('unsafe_deletion_path',409)
@@ -120,7 +123,8 @@ def _clear_engine(store,job,run):
 
 def _validate_plan(store,job,archives,plan):
     """A restored retry plan may not delete paths in the old workspace."""
-    roots={store.project_dir(job['project_id']),execution_workspace(store,job),store.root/'logs'}
+    project=store.project_dir(job['project_id'])
+    roots={project,project/'summary-reports',execution_workspace(store,job),store.root/'logs'}
     if job['engine_run_id']:
         from .worker import execution_run
         from ..runtime_storage import artifact_directory

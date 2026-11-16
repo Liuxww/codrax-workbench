@@ -74,7 +74,7 @@ def creation_choices(db, request, kind, dataset_id=None, profile_name=None, sche
             label,field,key=applicable
             threshold=request.get(field,jank.get(key))
             add(label,str(threshold)+' ms' if threshold is not None else '未记录')
-    add('分析强度',{'low':'低（推荐）','medium':'中','high':'高'}.get(request.get('analysis_intensity'),'未记录'))
+    add('分析强度',{'low':'低','medium':'中（推荐）','high':'高'}.get(request.get('analysis_intensity'),'未记录'))
     add('分析配置','默认分析' if profile_name=='基础规则（无模型）' else profile_name or '创建时名称未记录')
     history=request.get('history_ids') or []
     add('参考历史分析',('%d 个任务：'%len(history)+'、'.join(identity[-8:] for identity in history[:10])+(' 等' if len(history)>10 else '')) if history else '未选择')

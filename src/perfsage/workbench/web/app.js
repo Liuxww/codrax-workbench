@@ -254,6 +254,7 @@ const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',re
 Object.assign(labels,{succeeded:'已完成',started:'已开始',loading:'加载中',loaded:'已加载',skipped:'已跳过',unsupported:'不支持',budget_exhausted:'预算已耗尽'});
 const stageLabels = {prepare:'校验输入',download:'下载输入',submit:'引擎交接',launch:'启动进程',analysis:'分析执行',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',deep_representatives:'代表帧深度分析',deep_query:'深度取证',shallow_observations:'识别帧与初步筛查',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告',report_render:'生成报告',publication:'校验并发布报告',scope_catalog:'获取用例和操作',operation_sequence:'生成操作序列',inode_registration:'登记 inode 文件',inode_mapping:'生成 inode 映射',auxiliary_ready:'辅助数据准备完成',case_batch:'按用例分批分析',scan:'扫描输入',import:'接入数据',cleanup:'清理过程数据',verification:'校验分析结果',validation:'校验分析结果',matching:'匹配目标与基线帧',codrax:'深入分析'};
 Object.assign(stageLabels,{target_jank_detection:'目标接入与丢帧检测',target_admission:'筛选问题操作与基线',baseline_admission:'按需接入基线'});
+Object.assign(stageLabels,{summarizing:'总结中',summary_finalization:'总结中 · 正在发布最终报告'});
 Object.assign(stageLabels,{input_discovery:'扫描输入',input_identity:'校验文件身份',input_available:'检查输入可读',input_hash:'正在哈希'});
 Object.assign(labels,{not_analyzed:'未分析'});
 function stageLabel(stage,empty='等待执行') {
@@ -779,6 +780,7 @@ function jobActions(job, only) {
 function jobStatus(job) {
   if(job.scheduled_at && ['queued','accepted','ready'].includes(job.status) && !job.cancel_requested) return `预约执行：${new Date(job.scheduled_at*1000).toLocaleString()}${job.scheduled_at*1000<=Date.now() ? '（已到时间，等待资源）' : ''}`;
   const storage=job.result_storage?.state;
+  if(!job.cancel_requested&&job.status==='running'&&['summarizing','summary_finalization'].includes(job.progress?.execution_progress?.stage))return '总结中';
   if(storage && storage!=='local') return `${labels[job.status] || '状态待确认'} · ${{archived:'结果已归档',archiving:'正在归档',restoring:'正在加载',archive_failed:'归档失败',restore_failed:'加载失败'}[storage] || '存储状态待确认'}`;
   return job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status)
     ? '正在停止（尚未确认退出）' : labels[job.status] || '状态待确认';
@@ -819,6 +821,10 @@ function progressNode(job) {
   const steps=Number.isInteger(execution.step_index) && Number.isInteger(execution.step_total) && execution.step_total>0 ? execution : null;
   const box=node('div',undefined,'task-progress');
   const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
+  if(!terminal&&['summarizing','summary_finalization'].includes(stage)) {
+    box.append(node('span',job.report_artifact_id?'报告已可下载，结论持续更新':'正在准备阶段报告，结论将持续更新','summary-report-notice'));
+    if(execution.refresh_error)box.append(node('span','本次报告刷新暂未成功，分析继续；可下载上一份已发布报告。','muted'));
+  }
   if(steps) box.append(node('span',`步骤 ${steps.step_index}/${steps.step_total}${steps.step_label ? ' · '+steps.step_label : ''}`,'task-step'));
   const scanText=stage==='input_discovery' ? ` · 已找到操作文件 ${execution.found_operations ?? 0} 个、inode 文件 ${execution.found_inode ?? 0} 个、.sys 文件 ${execution.found_sys ?? 0} 个` : '';
   const stageText=`${stageLabel(stage)}${scanText}${stage!=='input_discovery' && Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
@@ -859,7 +865,9 @@ async function showJob(id,{refresh=false}={}) {
   const [detail,artifacts] = await Promise.all([request(`/jobs/${encodeURIComponent(id)}`),request(`/jobs/${encodeURIComponent(id)}/artifacts`)]);
   if (generation !== state.generation || state.detailJob !== id || revision !== state.detailRevision || !state.user || $('workspace').hidden || state.activeTab!=='jobs' || $('tab-jobs').hidden) return;
   $('job-detail').hidden = false; $('job-detail-backdrop').hidden = false; $('job-detail-content').replaceChildren();
-  const job = detail.job || detail; $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
+  const savedJob = detail.job || detail;
+  const job = {...savedJob,report_artifact_id:rows(artifacts,'artifacts').find(item=>item.media_type==='text/html')?.id || savedJob.report_artifact_id};
+  $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
   if((detail.creation_choices || []).length) {
     const card=node('section',null,'job-creation-choices');card.append(node('h4','创建时的选择'));
     const list=node('dl');
@@ -1321,7 +1329,7 @@ function assistantAnalysisSummary(draft) {
   const lines=['将按以下设置分析，点击“确认提交分析”后提交：'];
   if(draft.application_name) lines.push(`指定应用：${draft.application_name}；未发现对应问题时保留默认结果并注明`);
   if(draft.test_case_names?.length || draft.test_case_name)lines.push(`测试用例：${(draft.test_case_names || [draft.test_case_name]).join('、')}（全部执行）`);
-  lines.push(`分析强度：${{low:'低（推荐）',medium:'中',high:'高'}[draft.analysis_intensity || 'low']}；强度越高，分析速度可能越慢`);
+  lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
   if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
   for(const [index,id] of draft.dataset_ids.entries()) {
     const data=state.datasets.find(item=>item.id===id);
@@ -1337,7 +1345,7 @@ function assistantAnalysisSummary(draft) {
   const profile=state.profiles.find(item=>item.id===draft.profile_id);
   if(profile?.name) lines.push(`分析配置：${profileDisplayName(profile)}`);
   if(draft.history_ids.length) lines.push(`历史结果：对照 ${draft.history_ids.length} 份已选择的结果`);
-  lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'low']}`);
+  lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'medium']}`);
   if(draft.mode==='frame_duration' && draft.duration_threshold_ms)lines.push(`帧耗时阈值：${draft.duration_threshold_ms} ms`);
   if(draft.kind==='trace' && draft.mode==='jank_event_sync') {
     const profile=state.profiles.find(item=>item.id===draft.profile_id);
@@ -1392,7 +1400,7 @@ async function fillAssistantAnalysis(parameters) {
     const selected=[...$('dataset-selection').querySelectorAll('input:checked')].map(x=>x.value).sort();
     if(!parameters.dataset_ids || JSON.stringify(selected)===JSON.stringify([...parameters.dataset_ids].sort())) return;
   }
-  $('analysis-intensity').value=parameters.analysis_intensity || 'low';
+  $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
   setDurationThreshold(33.3);
   $('radar-frames-threshold-number').value='';
   for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
@@ -2299,7 +2307,7 @@ function analysisDraft() {
     if(!names.every(name=>available.has(name)))throw new Error('所选用例已不属于当前数据，请重新选择。');
     payload.test_case_names=names.sort();
   }
-  payload.analysis_intensity=$('analysis-intensity').value || 'low';
+  payload.analysis_intensity=$('analysis-intensity').value || 'medium';
   if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');
   if($('analysis-scheduled-at').value) {
     const date=new Date($('analysis-scheduled-at').value);

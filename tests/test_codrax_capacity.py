@@ -4,6 +4,94 @@ import subprocess
 import sys
 import pytest
 from perfsage.codrax_capacity import endpoint_slot
+
+
+def test_summary_pool_uses_all_executables_three_each_beyond_five(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier,Event,Lock
+    from perfsage.codrax_capacity import endpoint_pool_slot
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    endpoints=[dict(id=str(i),path=str(tmp_path/('program-'+str(i)))) for i in range(3)]
+    gate=Barrier(10);release=Event();lock=Lock();active={};peak={}
+    def work():
+        with endpoint_pool_slot(endpoints) as endpoint:
+            with lock:
+                key=endpoint['id'];active[key]=active.get(key,0)+1
+                peak[key]=max(peak.get(key,0),active[key])
+            try:
+                gate.wait(timeout=10);release.wait(10)
+            finally:
+                with lock:active[key]-=1
+    attempted=Event()
+    def extra():
+        def check():attempted.set();return False
+        with endpoint_pool_slot(endpoints,cancel_check=check):return True
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        tasks=[pool.submit(work) for _ in range(9)]
+        try:
+            gate.wait(timeout=10)
+            assert active=={'0':3,'1':3,'2':3}
+            pending=pool.submit(extra)
+            assert attempted.wait(2) and not pending.done()
+        except Exception:
+            gate.abort();release.set()
+            errors=[repr(task.exception(timeout=3)) for task in tasks]
+            raise AssertionError('endpoint pool workers: '+str(errors))
+        finally:release.set()
+        assert all(task.result() is None for task in tasks)
+        assert pending.result(timeout=5)
+    assert peak=={'0':3,'1':3,'2':3}
+
+
+def test_pool_capacity_wait_is_cancelled_without_new_slots(tmp_path,monkeypatch):
+    from perfsage.codrax_capacity import endpoint_pool_slot
+    from perfsage.vnext.codrax_runner import CodraxCancelled
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    endpoint=dict(path='busy')
+    with endpoint_slot(endpoint,1):
+        with pytest.raises(CodraxCancelled):
+            with endpoint_pool_slot([endpoint],capacity=1,cancel_check=lambda:True):
+                raise AssertionError('cancelled task acquired a slot')
+
+
+def test_five_whole_operations_allow_six_internal_deep_calls(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier,Event,Lock
+    from perfsage.codrax_capacity import endpoint_pool_slot
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    endpoints=[dict(id=str(i),path=str(tmp_path/str(i))) for i in range(2)]
+    operations=Barrier(6);full=Event();release=Event();lock=Lock()
+    state=dict(operations=0,deep=0,peak_operations=0,peak_deep=0)
+    per_endpoint={}
+    def deep():
+        with endpoint_pool_slot(endpoints) as endpoint:
+            with lock:
+                state['deep']+=1;state['peak_deep']=max(state['peak_deep'],state['deep'])
+                key=endpoint['id'];per_endpoint[key]=per_endpoint.get(key,0)+1
+                assert per_endpoint[key]<=3
+                if state['deep']==6:full.set()
+            try:assert release.wait(10)
+            finally:
+                with lock:state['deep']-=1;per_endpoint[key]-=1
+    def operation():
+        with lock:
+            state['operations']+=1;state['peak_operations']=max(state['peak_operations'],state['operations'])
+        try:
+            operations.wait(timeout=10)
+            with ThreadPoolExecutor(max_workers=2) as internal:
+                tasks=[internal.submit(deep) for _ in range(2)]
+                for task in tasks:task.result()
+        finally:
+            with lock:state['operations']-=1
+    with ThreadPoolExecutor(max_workers=5) as outer:
+        tasks=[outer.submit(operation) for _ in range(5)]
+        try:
+            operations.wait(timeout=10)
+            assert full.wait(10)
+            assert state['operations']==5 and state['deep']==6
+        finally:release.set()
+        for task in tasks:task.result()
+    assert state['peak_operations']==5 and state['peak_deep']==6
 from perfsage.vnext.codrax_runner import CodraxCancelled
 
 
@@ -50,10 +138,10 @@ def test_additive_directory_api_preserves_existing_analysis_identity(monkeypatch
     from perfsage.vnext import window_tasks
     policy=json.loads(Path(window_tasks.__file__).with_name('resume_compatibility.json').read_text())
     original_hash=policy['sources']['codrax_capacity.py'][0][0]
-    before=window_tasks._engine_revisions()
+    before=window_tasks._engine_revisions(canonical_only=True)
     digest=window_tasks.digest
     monkeypatch.setattr(window_tasks,'digest',lambda path:original_hash if path.name=='codrax_capacity.py' else digest(path))
-    assert before==window_tasks._engine_revisions()
+    assert before==window_tasks._engine_revisions(canonical_only=True)
 
 
 @pytest.mark.parametrize('explicit_directory', [False, True])

@@ -12,7 +12,7 @@ from .execution_control import check_cancelled
 from .importer import digest
 
 LOG=logging.getLogger(__name__)
-REPORT_TIMEOUT_SECONDS=1800
+REPORT_TIMEOUT_SECONDS=None
 
 
 def _verified_fact_packet(packet,cancelled):
@@ -41,7 +41,7 @@ def _verified_fact_packet(packet,cancelled):
         saved_supported_lines=supported_lines)
 
 
-def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name):
+def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,endpoint_concurrency=None,endpoint_admitted=False):
     from perfsage.workbench.processes import ProcessTree
     from perfsage.codrax_capacity import endpoint_slot
     from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running
@@ -66,13 +66,19 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
         fields=dict(identity,status=status,pid=tree.pid if tree is not None else None,
             elapsed_s=round(time.monotonic()-started,3),**details)
         LOG.warning('stage=codrax_report %s',' '.join('%s=%r'%(key,value) for key,value in fields.items()))
-    with endpoint_slot(endpoint,ENDPOINT_CONCURRENCY,check):
+    def waiting_check():
+        check()
+        if timeout is not None and time.monotonic()-started>=timeout:
+            raise TimeoutError('%s agent capacity wait exceeded %.1f seconds'%(task_name,timeout))
+        return False
+    from contextlib import nullcontext
+    with (nullcontext() if endpoint_admitted else endpoint_slot(endpoint,endpoint_concurrency or ENDPOINT_CONCURRENCY,waiting_check)):
         try:
             tree=ProcessTree([endpoint['path']]+args,log_path=directory/'agent.log',cwd=directory)
             log('started')
             tree.process.stdin.close()
             with running(directory,endpoint,tree.pid):
-                deadline=time.monotonic()+timeout
+                deadline=float('inf') if timeout is None else started+timeout
                 while True:
                     check();remaining=deadline-time.monotonic()
                     if remaining<=0:raise TimeoutError('%s agent exceeded %.1f seconds'%(task_name,timeout))
@@ -84,13 +90,15 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                     detail=stream.read().decode('utf-8','replace')
                 raise RuntimeError('%s agent exited with code %s: %s'%(task_name,tree.process.returncode,detail))
             for path,project in ((html_path,without_request_html),(md_path,without_request_markdown)):
-                if not path.is_file() or not 0<path.stat().st_size<=32*1024*1024:
+                if preserve_original and path==md_path and not path.is_file():continue
+                if not path.is_file() or not 0<path.stat().st_size or (not preserve_original and path.stat().st_size>32*1024*1024):
                     raise ValueError('%s agent report missing, empty or oversized: %s'%(task_name,path))
+                if preserve_original:continue
                 text=path.read_text(encoding='utf-8-sig');cleaned=project(text)
                 if cleaned!=text:atomic_text(path,cleaned)
             check()
-            report=dict(html_path=str(html_path),markdown_path=str(md_path),
-                html_sha256=digest(html_path),markdown_sha256=digest(md_path),endpoint_id=endpoint['id'])
+            report=dict(html_path=str(html_path),markdown_path=str(md_path) if md_path.is_file() else None,
+                html_sha256=digest(html_path),markdown_sha256=digest(md_path) if md_path.is_file() else None,endpoint_id=endpoint['id'])
             log('report_ready',exit_code=tree.process.returncode)
             return report
         except BaseException as exc:

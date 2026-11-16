@@ -8,6 +8,7 @@ import json
 import sqlite3
 import tempfile
 from pathlib import Path
+from perfsage.stage_cache_vnext import _native_path
 
 from .summary_llm import _fragments, _json
 from .summary_statistics import SavedStatistics, evidence_scope
@@ -32,7 +33,7 @@ class SummaryEvidence:
         self.missing_scope_identity=False
         self.header = {}
         self._temporary = tempfile.TemporaryDirectory(prefix='summary-index-', dir=self.path.parent)
-        self.db = sqlite3.connect(str(Path(self._temporary.name) / 'index.sqlite'))
+        self.db = sqlite3.connect(_native_path(Path(self._temporary.name) / 'index.sqlite'))
         try:
             self.db.executescript('''
                 CREATE TABLE facts(id TEXT PRIMARY KEY, position INTEGER, size INTEGER,
@@ -182,6 +183,7 @@ class SummaryEvidence:
             frame=self.db.execute('SELECT side,operation FROM facts WHERE id=?',(identity,)).fetchone()
             roots=self.db.execute('SELECT root FROM roots WHERE fact=?',(identity,)).fetchall()
             rows.append(dict(observation_id=identity,side=frame[0],operation_identity=frame[1],
+                **(dict(fact_view=self.known[identity]['fact_view']) if 'fact_view' in self.known[identity] else {}),
                 roots=[dict(ref=ref,name=self.statistics.roots[ref]['name'],
                     group_ref=self.statistics.roots[ref]['group_ref'],
                     function=self.statistics.roots[ref]['function']) for ref, in roots]))
@@ -310,3 +312,32 @@ class SummaryEvidence:
         return dict(fact=selected, part=part, total_parts=total,
             next_part=part + 1 if part + 1 < total else None, fully_read=complete,
             context_boundary='Marker starts in the saved same-thread half-open window only. Input capture coverage is unknown unless explicitly established. No marker does not prove idle.')
+
+    def read_core(self, observation_id, part=0):
+        """Explicit compact saved-field view, never the complete event inventory."""
+        self.check()
+        if part!=0:raise ValueError('core saved facts have one page; full evidence uses the original read API')
+        location=self.db.execute('SELECT position,size FROM facts WHERE id=?',(observation_id,)).fetchone()
+        if not location:raise ValueError('summary observation unavailable')
+        with self.path.open('rb') as stream:
+            stream.seek(location[0]);row=json.loads(stream.read(location[1]))
+        keys=('observation_id','source_id','side','thread_id','start_ns','end_ns','count','metric_kind',
+            'application','test_case','trace_name','operation','operation_id','scope','comparison')
+        core={key:row[key] for key in keys if key in row}
+        metrics=row.get('frame_metrics') or {}
+        core['frame_metrics']={key:metrics[key] for key in ('vsync_id','frame_duration_ms','scheduler_states',
+            'scheduler_accounting','scheduler_threads','function_name') if key in metrics}
+        cause_keys=('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns',
+            'scheduler_state','impact_admission','primary_function','thread_id','thread_role',
+            'root_cause_thread_id','root_cause_scope','function','root_cause_ref','root_group_ref')
+        core['conclusions']=[{key:value for key,value in cause.items() if key in cause_keys and
+            (not isinstance(value,str) or len(value)<=2000)} for cause in row.get('conclusions',[])]
+        baseline=row.get('baseline') or {}
+        core['baseline']={key:baseline[key] for key in keys+('vsync_id','frame_status','frame_duration_ms',
+            'scheduler_states','scheduler_accounting','function_name') if key in baseline}
+        core['input_coverage']=(row.get('summary_context') or {}).get('input_coverage','unknown')
+        self.known[observation_id]=dict(evidence_scope(row),**{key:row[key] for key in
+            ('source_id','start_ns','end_ns') if key in row},fact_view='saved_core_fields')
+        return dict(fact=core,next_part=None,fully_read=True,fact_view='saved_core_fields',
+            omitted='Detailed events, raw Trace, large evidence text and difference payloads were not delivered. '
+                    'Only the displayed saved fields may support interpretation. Missing fields are not zero or absent events.')

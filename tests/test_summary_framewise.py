@@ -1,0 +1,297 @@
+import asyncio
+import json
+from pathlib import Path
+from time import monotonic
+
+import pytest
+from perfsage.vnext import summary_framewise as module
+
+
+def plan(tmp_path,*,baseline=False):
+    from test_summary_investigation import facts
+    rows,packet=facts(tmp_path)
+    packet['operation'].update(operation_id='op',has_baseline=baseline)
+    trace=tmp_path/'input.ftrace';trace.write_text('saved trace',encoding='utf8')
+    exe=tmp_path/'codrax.exe';exe.write_bytes(b'offline')
+    manifest=dict(config={},sources=[dict(source_id='s',side='target',test_case_execution_id='exec',path=str(trace),format='ftrace')])
+    owner=module.FramewisePlan(tmp_path,manifest,packet['operation'],packet['evidence_path'],[dict(id='local',path=str(exe),runtime_args=[])])
+    return rows,packet,owner
+
+
+def fake_export(source,path,*args,**kwargs):Path(path).write_text('bounded clip',encoding='utf8')
+
+
+def test_matching_review_cannot_invent_candidates_or_drop_frames(tmp_path):
+    rows,packet,owner=plan(tmp_path,baseline=True)
+    owner.inventory()
+    with pytest.raises(ValueError,match='borrow'):
+        owner.review([dict(target_observation_id='f0',decision='retain',candidate_observation_id='invented',reason='guess')])
+    with pytest.raises(ValueError,match='finish'):
+        owner.run(monotonic()+10,lambda:False)
+    owner.review([dict(target_observation_id=r['observation_id'],decision='insufficient',candidate_observation_id='',reason='no saved baseline') for r in rows])
+    assert owner.ready and len(owner.reviews)==3
+
+
+@pytest.mark.parametrize('decision',['insufficient','no_correspondence'])
+def test_review_cannot_remove_an_existing_baseline(tmp_path,decision):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',side='baseline')
+    owner.candidates['f0']='b0';owner.inventory()
+    owner.review([dict(target_observation_id='f0',decision=decision,candidate_observation_id='',reason='not confirmed')])
+    review=owner.reviews['f0']
+    assert review['decision']=='reference_only' and review['candidate_observation_id']=='b0'
+    assert review['original_decision']==decision
+    assert owner.record('f0','pending')['baseline_frames'][0]['observation_id']=='b0'
+    owner.reviews.clear();owner.finish_unconfirmed('model failed')
+    assert owner.reviews['f0']['decision']=='reference_only'
+    assert owner.reviews['f0']['candidate_observation_id']=='b0'
+    assert owner.reviews['f1']['decision']=='insufficient' and not owner.reviews['f1']['candidate_observation_id']
+
+
+def test_missing_codrax_answer_retries_once_and_preserves_other_frames(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path);calls={};commands=[]
+    monkeypatch.setattr(module,'export_frame_window',fake_export)
+    def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
+        identity=packet['frame'];calls[identity]=calls.get(identity,0)+1
+        commands.append(argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json'))
+        if identity=='f1' or identity=='f0' and calls[identity]==1:raise RuntimeError('no report')
+        md=directory/'report.md';html=directory/'report.html'
+        md.write_text('# 回答\n\nOriginal '+identity,encoding='utf8');html.write_text('<p>Original '+identity+'</p>',encoding='utf8')
+        return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    results=owner.run(monotonic()+30,lambda:False)
+    assert [r['status'] for r in results]==['succeeded','failed','succeeded']
+    assert calls=={'f0':2,'f1':2,'f2':1}
+    assert results[0]['answer_markdown']=='Original f0'
+    assert all('--request' in args and '--htrace' in args and not any('frame-comparison' in arg for arg in args) for args in commands)
+    assert results[1]['error'].startswith('分析失败')
+
+
+def test_deadline_never_starts_a_process(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path)
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',lambda *a,**k:pytest.fail('expired job started'))
+    results=owner.run(monotonic()-1,lambda:False)
+    assert all(r['status']=='timed_out' for r in results)
+
+
+def test_paired_scope_excludes_unpaired_targets(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.reviews={i:dict(target_observation_id=i,decision='no_correspondence',candidate_observation_id='',reason='none') for i in owner.targets}
+    owner.reviews['f0'].update(decision='reference_only',candidate_observation_id='b0')
+    owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',side='baseline')
+    owner.investigation_scope='paired'
+    calls=[]
+    def invoke(identity,*args):calls.append(identity);return owner.record(identity,'failed',error='分析失败')
+    monkeypatch.setattr(owner,'investigate_frame',invoke)
+    result=owner.run(monotonic()+10,lambda:False)
+    assert calls==['f0'] and len(result)==1
+
+
+def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monkeypatch):
+    import langchain_openai
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from test_summary_investigation import answer
+    from perfsage.vnext.summary_agent import invoke_summary
+    rows,packet,owner=plan(tmp_path,baseline=True)
+    packet['summary_architecture']=module.ARCHITECTURE
+    observed=[]
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self,tools,**kwargs):
+            observed.extend(t.name for t in tools);return self
+    responses=[AIMessage(content='',tool_calls=[dict(name='read_evidence',args=dict(observation_id='f'+str(i%3)),id=str(i))]) for i in range(4)]
+    responses.append(AIMessage(content=json.dumps(dict(frame_reviews=[dict(target_observation_id=r['observation_id'],
+        decision='insufficient',candidate_observation_id='',reason='no baseline') for r in rows]))))
+    responses.extend([AIMessage(content=json.dumps(answer(rows),ensure_ascii=False)),AIMessage(content='{"amendments":[]}')])
+    monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model(responses=responses))
+    monkeypatch.setattr(module,'export_frame_window',fake_export)
+    def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
+        assert owner.ready
+        md=directory/'report.md';html=directory/'report.html'
+        md.write_text('# 回答\n\n逐帧原文 '+packet['frame'],encoding='utf8');html.write_text('<p>原文</p>',encoding='utf8')
+        return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    settings=dict(endpoints=[dict(id='fake',url='https://example.invalid/v1/chat/completions',api_key='test',model='fake')])
+    result=invoke_summary(settings,tmp_path,packet,60,lambda:False,task_name='framewise test',investigations=owner)
+    assert len(result['frame_comparisons'])==3 and result['frame_matching_review_complete']
+    assert result['synthesis_status']=='complete'
+    assert 'investigate_operation' not in observed and 'review_frame_matches' in observed
+    assert '逐帧原文 f0' in Path(result['markdown_path']).read_text('utf8')
+    assert Path(result['markdown_path']).read_text('utf8').startswith('# 辅助统计与快速分析')
+    assert Path(result['markdown_path']).read_text('utf8').index('逐帧原文 f0')<Path(result['markdown_path']).read_text('utf8').index('逐帧原文 f1')
+
+
+def test_quick_analysis_failure_still_runs_unconfirmed_targets_and_assembles(tmp_path,monkeypatch):
+    _,packet,owner=plan(tmp_path,baseline=True)
+    monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',lambda *a,**k:(_ for _ in ()).throw(RuntimeError('provider unavailable')))
+    def run(deadline,cancelled):
+        assert owner.ready and all(r['decision']=='insufficient' for r in owner.reviews.values())
+        result=owner.record('f0','failed',error='分析失败')
+        return [result]
+    monkeypatch.setattr(owner,'run',run)
+    result=module.invoke_framewise_summary({},tmp_path,packet,10,lambda:False,task_name='failed quick',scans=None,plan=owner)
+    assert not result['frame_matching_review_complete'] and result['synthesis_status']=='partial'
+    assert '分析失败' in Path(result['html_path']).read_text('utf8')
+
+
+def test_original_answers_use_vsync_labels_and_exact_navigation(tmp_path):
+    _,_,owner=plan(tmp_path)
+    owner.finish_unconfirmed('saved scope')
+    frame=owner.record('f0','succeeded')
+    frame['answer_markdown']='unchanged original'
+    frame['target_frame']['vsync_id']=907
+    frame['baseline_frames']=[dict(vsync_id=906)]
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'<body>auxiliary</body>','auxiliary')
+    html=Path(result['html_path']).read_text('utf8')
+    assert '目标 VSync 907 · 基线 VSync 906' in html and '帧 1' not in html
+    assert 'data-codrax-frame="'+frame['comparison_id']+'"' in html and '查看帧分析' in html
+    assert 'codrax-focus-frame' in html and 'unchanged original' in html
+    assert '<details class="codrax-frame-result"><summary>' in html
+    assert '<details open>' not in html
+
+
+def test_saved_codrax_html_is_reused_with_native_styles(tmp_path):
+    _,_,owner=plan(tmp_path)
+    owner.finish_unconfirmed('saved scope')
+    source=tmp_path/'codrax.html'
+    source.write_text('<style>:root{--fg:#202124;--bg:#fff;}@media(prefers-color-scheme:dark){:root{--bg:#000;}}table{border-collapse:collapse}</style><body><h1>回答</h1><h2>原生标题</h2><table><tr><td>原生表格</td></tr></table><script>unsafe()</script></body>',encoding='utf8')
+    frame=owner.record('f0','succeeded',report=dict(html_path=str(source),html_sha256=module.digest(source)))
+    frame['answer_markdown']='## Markdown should not become literal display'
+    owner.sources[frame['target_frame']['source_id']]['sha256']='a'*64
+    frame['baseline_frames']=[dict(frame['target_frame'])]
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'auxiliary','auxiliary')
+    native=result['frame_comparisons'][0]['answer_html']
+    assert '<h2>原生标题</h2>' in native and '<table>' in native and '<style>' in native
+    assert '<script>' not in native
+    assert 'data-codrax-light-theme' in native and 'color-scheme:light;' in native
+    assert native.rfind('--bg:#fff')>native.rfind('--bg:#000')
+    html=Path(result['html_path']).read_text('utf8')
+    assert 'sandbox="" srcdoc=' in html and 'Markdown should not become literal display' not in html
+    assert frame.get('answer_html') is None
+    assert '不构成独立版本样本' in result['frame_comparisons'][0]['source_identity_note']
+
+
+def test_missing_execution_is_test_coverage_not_regression(tmp_path):
+    _,_,owner=plan(tmp_path,baseline=True)
+    summary,html,markdown=module.comparison_coverage(owner)
+    assert summary['target_executions']==1 and summary['missing_baseline_target_frames']==3
+    assert '测试任务执行/覆盖差异' in html and '版本性能劣化' in html
+    assert summary['missing_baseline_executions'][0]['execution_id']=='exec'
+    owner.sources['baseline']=dict(side='baseline',test_case_execution_id='exec')
+    summary,html,markdown=module.comparison_coverage(owner)
+    assert not summary['missing_baseline_executions']
+    assert len(summary['saved_execution_without_candidates'])==1
+    assert '不能据此断言操作缺失' in markdown
+
+
+def test_adjusted_delta_reuses_native_counts_and_original_display_identity(tmp_path):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.sources['s'].update(test_case_name='Case',execution_display_name='100版本／3、LOG_ftrace_20261019_11.29.58')
+    owner.operation.update(target_count=3,baseline_count=2,frame_count_delta=1)
+    owner.sources['bs']=dict(source_id='bs',side='baseline',test_case_name='Case',test_case_execution_id='baseline-only')
+    for index in range(2):
+        owner.rows['b'+str(index)]=dict(owner.rows['f'+str(index)],observation_id='b'+str(index),side='baseline',source_id='bs')
+    value,html,_=module.comparison_coverage(owner)
+    assert value['raw_frame_count_delta']==1 and value['comparable_frame_count_delta']==0
+    assert value['excluded_test_execution_frames']==5
+    assert value['target_only_frames']==3 and value['baseline_only_frames']==2
+    assert '100版本／3、LOG_ftrace_20261019_11.29.58' in html and '>exec<' not in html
+    owner.finish_unconfirmed('scope')
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'<body>原始内容末尾</body>','original')
+    text=Path(result['html_path']).read_text('utf8')
+    assert text.index('operation-statistics-totals">')<text.index('测试任务执行与对照覆盖')<text.index('根因统计</h3>')
+    assert '<details class="execution-coverage"><summary>' in text
+    assert '<details class="root-statistics-section"><summary>' in text
+    assert '原始内容末尾' not in text and 'original' not in Path(result['markdown_path']).read_text('utf8')
+    assert '<h2>辅助统计与快速分析</h2>' in text
+    assert text.index('<h2>辅助统计与快速分析</h2>')<text.index('<h2>Codrax 逐帧对比结论</h2>')
+    assert '预分析根因统计</h3>' in text
+    assert result['answer']=={} and result['display_answer']=={}
+    assert result['retained_statistics']
+    assert '目标 3 帧' in text and '基线 2 帧' in text
+    assert '差值 +0（排除测试用例执行差异 5 帧）' in text and '原始差值 +1' in text
+    assert '<table class="root-statistics"><colgroup>' in text
+    assert 'table-layout:fixed' in text and '<col style="width:34%">' in text
+    assert '<td>布局高负载</td><td>2</td><td>60 ms</td><td>2</td><td>60 ms</td><td>0</td>' in text
+    assert '<td>GC执行</td><td>1</td><td>30 ms</td><td>0</td><td>未量化</td><td>1</td>' in text
+    assert text.index('<td>GC执行</td>')<text.index('<td>布局高负载</td>')
+
+
+
+
+def test_coverage_includes_common_execution_and_saved_operation_ms(tmp_path):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.operation.update(atom_scene_operation='滚动',target_count=3,baseline_count=2)
+    owner.sources['s'].update(test_case_name='Case',execution_display_name='原始采集一')
+    owner.sources['bs']=dict(source_id='bs',side='baseline',test_case_name='Case',test_case_execution_id='exec',execution_display_name='原始采集一')
+    for index in range(2):
+        owner.rows['b'+str(index)]=dict(owner.rows['f'+str(index)],observation_id='b'+str(index),side='baseline',source_id='bs')
+        owner.candidates['f'+str(index)]='b'+str(index)
+    owner.operation_scopes=[dict(side=side,test_case_name='Case',test_case_execution_id='exec',operation_name='滚动',start_us=1000,end_us=end) for side,end in [('target',126000),('baseline',151000)]]
+    owner.operation_scopes.append(dict(owner.operation_scopes[0]))
+    value,html,_=module.comparison_coverage(owner)
+    assert value['common_executions']==1 and not value['missing_baseline_executions']
+    row=value['executions'][0]
+    assert (row['target_frames'],row['baseline_frames'],row['comparable_frame_delta'])==(3,2,1)
+    assert row['target_operation_ms']==125 and row['baseline_operation_ms']==150
+    assert '<td>原始采集一</td><td>3</td><td>2</td><td>1</td><td>125.000</td><td>150.000</td>' in html
+    owner.operation_scopes.append(dict(owner.operation_scopes[0],start_us=200000,end_us=300000))
+    assert module._saved_operation_duration_ms(owner,'exec','target') is None
+
+
+def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.sources['s']['test_case_name']='Case'
+    owner.sources['bs']=dict(owner.sources['s'],source_id='bs',side='baseline')
+    owner.sources['missing']=dict(owner.sources['s'],source_id='missing',test_case_execution_id='uncovered')
+    owner.rows['f2']['source_id']='missing'
+    owner.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in owner.sources.values()}
+    owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',source_id='bs',side='baseline')
+    owner.candidates['f0']='b0'
+    owner.rows['f0']['difference_results']=[dict(root_cause='saved native difference',status='supported')]
+    owner.rows['f1'].update(baseline=dict(observation_id='old-baseline'),comparison=dict(matched=True),
+        difference_results=[dict(root_cause='cancelled pair')],agent_investigation=dict(answer_markdown='historical model prose'))
+    owner.finish_unconfirmed('no pair')
+    owner.reviews['f0'].update(decision='reference_only',candidate_observation_id='b0')
+    calls=[]
+    monkeypatch.setattr(module,'export_frame_window',fake_export)
+    def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
+        calls.append(packet)
+        facts=[json.loads(line) for line in Path(packet['preanalysis']['path']).read_text('utf8').splitlines()]
+        assert packet['preanalysis']['sha256']==module.digest(packet['preanalysis']['path'])
+        assert all('agent_investigation' not in row for row in facts)
+        assert facts[0]['conclusions']==owner.rows[packet['frame']]['conclusions']
+        assert '必须先读取预分析附件' in packet['question']
+        if packet['request_mode']=='frame_difference':
+            assert len(facts)==2 and 'difference_results' not in facts[0]
+            assert [row['side'] for row in facts]==['target','baseline']
+        else:
+            assert len(facts)==1 and not any(key in facts[0] for key in ('baseline','comparison','difference_results'))
+        arguments=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
+        assert '--request' in arguments and not any('frame-comparison' in arg for arg in arguments)
+        assert ('--htrace' in arguments)==(packet['request_mode']=='single_frame')
+        md=directory/'report.md';html=directory/'report.html'
+        md.write_text('# 回答\n\nSaved '+packet['frame'],encoding='utf8');html.write_text('<p>Saved answer</p>',encoding='utf8')
+        return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    results=owner.run(monotonic()+30,lambda:False)
+    assert [r['target_observation_id'] for r in results]==['f0','f1']
+    by_frame={packet['frame']:packet for packet in calls}
+    assert by_frame['f0']['analysis_task']=='frame_difference_analysis'
+    assert '多出或减少的耗时' in by_frame['f0']['question'] and 'reference_only' in by_frame['f0']['question']
+    assert by_frame['f1']['analysis_task']=='single_frame_analysis'
+    assert '本任务没有可用对照帧' in by_frame['f1']['question']
+    original_paths=[r['report']['html_path'] for r in results]
+    owner.run(monotonic()+30,lambda:False)
+    assert len(calls)==2
+    monkeypatch.setattr(module,'FRAME_PROMPT_VERSION','next-test-version')
+    next_results=owner.run(monotonic()+30,lambda:False)
+    assert len(calls)==4 and [r['report']['html_path'] for r in next_results]!=original_paths
+    assert all(Path(path).read_text('utf8')=='<p>Saved answer</p>' for path in original_paths)
+    owner.operation.update(atom_scene_operation='滚动')
+    owner.operation_scopes=[dict(side='baseline',test_case_name='Case',test_case_execution_id='exec',operation_name='其他操作')]
+    owner.scope_operations={('Case','exec','baseline'):{'其他操作'}}
+    assert owner.execution_difference('f1')=='missing_baseline_operation'
+    assert owner.execution_difference('f0') is None
+    owner.operation['has_baseline']=False
+    assert owner.dispatch_targets==['f0','f1','f2']

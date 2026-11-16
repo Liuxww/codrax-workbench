@@ -11,6 +11,12 @@ def task_progress(workspace,run_id):
     root=Path(workspace).resolve()
     primary=task_execution_directory(root,run_id) if (root/'catalog.sqlite').is_file() else root/'e'/run_id
     for run in (primary,root/'e'/run_id,root/run_id):
+        try:
+            with (run/'summary-progress.json').open('rb') as stream:summary=json.loads(stream.read(16384))
+            if isinstance(summary,dict) and summary.get('run_id')==run_id and summary.get('stage') in ('summarizing','summary_finalization'):
+                return {key:summary[key] for key in ('stage','finished','total','unit','report_available','revision',
+                    'summary_unbounded','summary_complete','refresh_error') if key in summary}
+        except (OSError,ValueError,TypeError):pass
         path=run/'events.jsonl'
         try:
             with path.open('rb') as stream:

@@ -36,7 +36,7 @@ def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp
         login=client.post('/api/workbench/v1/login',json=dict(username='tester',password='synthetic-password-1234'),headers={'Origin':'http://testserver'}).json()
         headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
         payload=dict(request_key='one',profile_id=selected['id'],dataset_ids=['data'],kind='trace',analysis_intensity=level)
-        if level is None:payload.pop('analysis_intensity');level='low'
+        if level is None:payload.pop('analysis_intensity');level='medium'
         endpoint='/api/workbench/v1/projects/'+project['id']+'/jobs'
         response=client.post(endpoint,json=payload,headers=headers)
         assert response.status_code==202,response.text
@@ -44,9 +44,9 @@ def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp
         with store.db() as db:old=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
         assert json.loads(old['request'])['configuration']['workers']==32
         frozen=json.loads(old['request'])
-        assert frozen['configuration']['codrax']['enabled']==(level in ('medium','high'))
+        assert frozen['configuration']['codrax']['enabled'] is False
         assert frozen['configuration']['analysis_intensity']==level
-        assert (frozen['execution_policy']=='frame-codrax-agent/1')==(level=='high')
+        assert frozen['execution_policy']=={'low':'deterministic-native/1','medium':'selected-operations-codrax/1','high':'all-regressed-operations-codrax/1'}[level]
         reused=client.post(endpoint,json=dict(payload,request_key='two'),headers=headers)
         assert reused.status_code==202,reused.text
         assert reused.json()['id']==job_id and reused.json()['reused']

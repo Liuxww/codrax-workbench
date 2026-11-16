@@ -24,6 +24,8 @@ def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,ga
 
 def _render_projected(data,result,transform,scratch_dir=None,gap_collection_status=None):
     from perfsage.reporting import ReportRenderer
+    from .summary_frame_review import project_reviewed_frames
+    data=project_reviewed_frames(data)
     layout=dict(data.get('report_layout') or {})
     layout['pages']=[page for page in layout.get('pages',['overview','frame'])
                      if page in ('overview','frame')]

@@ -23,11 +23,20 @@ from .history_snapshots import freeze_history
 LOG=logging.getLogger('perfsage.vnext')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None):
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
     if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
+    # An intermediate successful native snapshot is not a completed summary.
+    # Keep its recovery boundary before removing the prior attempt's time policy.
+    unfinished_summary=False
+    try:
+        summary=read_json(run/'summary-progress.json')
+        unfinished_summary=(isinstance(summary,dict) and summary.get('run_id')==manifest['run_id'] and not summary.get('terminal_published'))
+    except (OSError,ValueError):pass
+    # A resumed compute phase must not inherit the prior summary's time policy.
+    (run/'summary-progress.json').unlink(missing_ok=True)
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
     if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
     if any(row.get('acquisition_ref') for row in manifest['sources']):
@@ -51,7 +60,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     if resume and existing_path.is_file():
         existing=read_json(existing_path)
         from .native_checkpoints import completed_kernel_matches
-        if (not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
+        if (not unfinished_summary and not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
                 and completed_kernel_matches(run)
                 and existing.get('status')=='succeeded' and (not capture_case_receipt
                     or _has_single_case_receipt(run,analysis_fingerprint))):
@@ -74,6 +83,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         publication_guard=publication_guard,
         source_lifecycle=source_lifecycle,
         summary_model=summary_model,
+        summary_observer=summary_observer,
     )
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
@@ -104,7 +114,7 @@ def _has_single_case_receipt(run,fingerprint):
     return False
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
@@ -112,7 +122,7 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
         result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
-            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model)
+            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model,summary_observer=summary_observer)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:

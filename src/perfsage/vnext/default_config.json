@@ -2,6 +2,7 @@
   "schema": "perfsage-vnext-config/1",
   "engine": "vnext-r5/1",
   "backend": "numpy",
+  "analysis_intensity": "medium",
   "workers": 8,
   "trace_streamer": {
     "enabled": false,

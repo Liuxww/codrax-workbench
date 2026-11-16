@@ -26,7 +26,7 @@ TRACE_STEPS=(
         'target_admission','baseline_admission','deep_representatives','deep_evidence',
         'deep_query','deep_population_validation_round_','io_conversion','investigate',
         'cross_frame_discovery','codrax_single_frame')),
-    ('汇总分析',('analyze','reconcile','continue_investigation','version_agent_summary')),
+    ('汇总分析',('analyze','reconcile','continue_investigation','version_agent_summary','summarizing','summary_finalization')),
     ('生成报告',('render',)),
     ('校验并发布报告',('publication',)),
 )

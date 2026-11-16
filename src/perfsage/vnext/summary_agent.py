@@ -1,12 +1,13 @@
 """Bounded LangChain investigation of saved operation/version evidence.
 
-Only read tools are assembled here. The agent cannot schedule work, run code,
-query raw Traces or change native decisions. Framework middleware owns the loop.
+Read-only facts plus a task-scoped codrax agent investigation capability.
+The summary model cannot execute code or change native decisions.
 """
 import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from itertools import islice
@@ -19,6 +20,8 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .summary_evidence import SummaryEvidence,MAX_SCAN_WINDOWS
 from .summary_llm import _fragments, _json, _validate, model_identity, render_saved_summary
+from .summary_llm import (retry_model_call,transient_model_error,OPERATION_MODEL_RETRIES,
+    MODEL_REQUEST_SECONDS,FINAL_REVIEW_SECONDS)
 from .summary_statistics import evidence_label
 
 SCHEMA = 'evidence-summary-agent/1'
@@ -187,26 +190,26 @@ def _merge_issues(value,statistics):
     return dict(value,issues=issues)
 
 
-def partial_answer(candidate,previous,evidence,*,version=False):
+def partial_answer(candidate,previous,evidence,*,version=False,themes=False):
     """Keep validated content; an empty boundary makes no unverified claims."""
     if previous is not None:
         value=json.loads(_json(previous))
         value['limitations']+=' 最终修订未通过校验，保留此前已通过引用校验的归纳，未完成最终复核。'
-        return validate_answer(value,evidence,version=version),'partial'
+        return validate_answer(value,evidence,version=version,themes=themes),'partial'
     value=_boundary_answer()
     if isinstance(candidate,dict) and isinstance(candidate.get('issues'),list) and evidence.known:
         for issue in candidate['issues']:
             if not isinstance(issue,dict):continue
             trial=dict(value,summary_evidence_refs=list(evidence.known)[:1],issues=[*value['issues'],issue])
-            try:value=validate_answer(trial,evidence,version=version)
+            try:value=validate_answer(trial,evidence,version=version,themes=themes)
             except (ValueError,TypeError,KeyError):continue
     if value['issues']:
         value['summary']='本次仅展示已通过引用校验的问题；其余归纳未通过校验，不能据此判断完整问题覆盖。'
-        return validate_answer(value,evidence,version=version),'partial'
+        return validate_answer(value,evidence,version=version,themes=themes),'partial'
     return _boundary_answer(),'unavailable'
 
 
-def validate_answer(value, evidence, *, version=False):
+def validate_answer(value, evidence, *, version=False,themes=False):
     """Check actual read receipts and root membership, not just known IDs."""
     from jsonschema import Draft202012Validator
     value=_schema_fields(value,answer_schema(version=version))
@@ -237,7 +240,7 @@ def validate_answer(value, evidence, *, version=False):
         for pattern in issue['patterns']:
             refs(pattern['evidence_refs'])
             refs(pattern['counterevidence_refs'],required=False)
-    if not version:
+    if not version and not themes:
         split=_merge_issues(_split_issues(value,evidence.statistics),evidence.statistics)
         if len(split['issues'])!=len(value['issues']):
             split['limitations']+=' 问题已按保存根因组归并或拆分；各组详情仅保留可独立归属的场景，优化建议需另行验证。'
@@ -253,7 +256,7 @@ def validate_answer(value, evidence, *, version=False):
     # carry evidence receipts; presentation still accepts a list of strings.
     try:
         _validate(dict(value, issues=supported_issues,highlights=[item['text'] for item in highlights]), known, 5 if version else 10,
-            None if version else evidence.statistics)
+            None if version or themes else evidence.statistics)
     except ValueError as error:
         if 'root cause does not belong' in str(error):
             bindings=[]
@@ -290,6 +293,8 @@ def validate_answer(value, evidence, *, version=False):
         roots = issue.get('root_cause_refs')
         if not isinstance(roots, list) or not roots or any(not isinstance(root,str) or root not in stats.roots for root in roots):
             raise ValueError('summary issue cites unknown roots')
+        if themes and not version and not any(member['side']=='target' for root in roots for member in stats.roots[root]['members'].values()):
+            raise ValueError('operation theme has no target root facts; retain baseline-only facts in other_issues')
         for root in roots:
             if not any(stats.observations.get(ref) in stats.roots[root]['members'] for ref in supported_issues[index]['evidence_refs']):
                 allowed=list(islice((ref for ref in known
@@ -297,7 +302,7 @@ def validate_answer(value, evidence, *, version=False):
                 raise ValueError('summary root does not belong to its cited frames: '+_json(dict(
                     issue_index=index,root_cause_ref=root,cited_support=supported_issues[index]['evidence_refs'],
                     fully_read_support_candidates=allowed)))
-        if not version:
+        if not version and not themes:
             group = stats.roots[roots[0]]['group_ref']
             if group in issue_groups:
                 raise ValueError('same saved root group must use one issue with multiple patterns')
@@ -320,7 +325,7 @@ def validate_answer(value, evidence, *, version=False):
     return value
 
 
-async def run_agent(settings, evidence, packet, check, deadline, directory):
+async def run_agent(settings, evidence, packet, check, deadline, directory, investigations=None):
     import httpx
     from langchain.agents import create_agent
     from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolCallLimitMiddleware, hook_config
@@ -330,6 +335,11 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     from langsmith import tracing_context
 
     version = packet['analysis_task'] == 'version_investigation_summary'
+    cooperative = packet.get('summary_architecture') == 'langchain-codrax-cooperation/1'
+    framewise = cooperative and getattr(investigations,'framewise',False)
+    screening = None
+    if framewise and investigations.ready:
+        screening=dict(needs_deep=True,reason='单版本无需基线匹配复核，宿主逐帧调查。',evidence_refs=[])
     calls = []
     tool_count = 0
     delivered_bytes = 0
@@ -338,20 +348,60 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     repair_reads = False
     synthesis_status = 'complete'
     reviewing = False
+    review_completed = False
+    saved_final_review=packet.get('saved_final_review')
+    if saved_final_review:
+        if not cooperative or (saved_final_review['screening']['needs_deep'] and not saved_final_review.get('investigations')):
+            raise ValueError('saved final review requires screening and any required returned deep investigation')
+        screening=saved_final_review['screening']
+        reviewing=True
     usage = []
     model_calls = []
+    retry_budget = [OPERATION_MODEL_RETRIES]
+    request_phase='investigation'
+    validation_feedback=''
+    agent_results = {}
+    preflight = packet.get('codrax_preflight')
+    agent_attempted = preflight is not None or bool(packet.get('codrax_preflight_failures'))
+    agent_failures = list(packet.get('codrax_preflight_failures') or [])
+    if preflight is not None:
+        agent_results[preflight['investigation_id']] = preflight
+        page = investigations.page(preflight, 0)
+        delivered_bytes += len(_json(page).encode('utf-8'))
+        tool_count += 1
+        calls.append(dict(tool='read_codrax_analysis',arguments=dict(investigation_id=preflight['investigation_id'],part=0),
+            result=page,preloaded=True,elapsed_seconds=0))
+    for operation_summary in packet.get('operation_summaries', []):
+        for result in operation_summary.get('codrax_investigations') or []:
+            agent_results[result['investigation_id']] = result
+    if saved_final_review:
+        for result in saved_final_review.get('investigations',[]):
+            if (packet.get('operation') or {}).get('operation_id') not in result['operation_ids']:
+                raise ValueError('saved deep result belongs to another operation')
+            agent_results[result['investigation_id']]=result
+        if agent_results:agent_attempted=True
 
     def tool(name, description, function, schema,*,memory_only=False):
         async def invoke(**arguments):
             nonlocal tool_count, delivered_bytes
             check()
+            if cooperative and (tool_count>=TOOL_CALLS or
+                    tool_count>=TOOL_CALLS-2 and name not in ('screen_operation','investigate_operation','review_frame_matches')):
+                return _json(dict(status='budget_exhausted',reason='saved-fact read allowance exhausted; reserve the existing remaining calls for screening/deep dispatch and finish with explicit unknowns',
+                    citable_evidence=list(evidence.known)))
             tool_count += 1
             started = monotonic()
             prior_known = dict(evidence.known)
             prior_parts = {key:set(value) for key,value in evidence.read_parts.items()}
             prior_scans=dict(evidence.scan_observations)
             try:
-                result = function(**arguments)
+                if cooperative:
+                    from jsonschema import Draft202012Validator
+                    invalid=list(Draft202012Validator(schema).iter_errors(arguments))
+                    if invalid:
+                        raise ValueError('invalid tool arguments: '+invalid[0].message+'; allowed fields: '+','.join(schema.get('properties',{})))
+                result = (await asyncio.to_thread(function,**arguments)
+                    if cooperative and name=='investigate_operation' else function(**arguments))
             except ValueError as error:
                 result = dict(error=str(error))
             check()
@@ -385,9 +435,93 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
         tool('query_facts', '按问题、操作、侧别或关键词查找保存帧，返回定位引用；用read_evidence核实完整事实。', evidence.query,
             {'type':'object','properties':{key:{'type':'string','default':''} for key in
                 ('text','group_ref','side','operation_id','after')},'additionalProperties':False}),
-        tool('read_evidence', '分页读取指定帧全部保存事实、事件上下文、配对与差异根因；必须读完next_part。', evidence.read,
+        tool('read_evidence', ('读取指定帧保存的核心字段、原生首因、调度分桶和匹配依据；不含完整事件/差异事实，缺失不等于不存在。' if cooperative else
+             '分页读取指定帧全部保存事实、事件上下文、配对与差异根因；必须读完next_part。'), evidence.read_core if cooperative else evidence.read,
             {'type':'object','properties':{'observation_id':{'type':'string'},'part':{'type':'integer','default':0}},
                 'required':['observation_id'],'additionalProperties':False})]
+    if investigations is not None:
+        def screen_operation(needs_deep, reason, evidence_refs):
+            nonlocal screening
+            if not evidence_refs or any(ref not in evidence.known for ref in evidence_refs):
+                raise ValueError('screening evidence_refs must use only these observation IDs: '+_json(list(evidence.known))+
+                    '; root_cause_ref/group_ref are inventory identifiers, not evidence references')
+            screening=dict(needs_deep=needs_deep,reason=reason,evidence_refs=evidence_refs)
+            atomic_json(directory/'operation-screening.json',screening,ensure_ascii=False)
+            return screening
+        if cooperative and not framewise:
+            tools.append(tool('screen_operation','基于已完整读取的保存事实决定是否深查；未知机制不能冒称已解释。',screen_operation,
+                dict(type='object',additionalProperties=False,required=['needs_deep','reason','evidence_refs'],properties=dict(
+                    needs_deep=dict(type='boolean'),reason=dict(type='string',minLength=1,maxLength=1000),
+                    evidence_refs=dict(type='array',minItems=1,maxItems=16,items=dict(type='string'))))))
+        if framewise:
+            def review_frame_matches(frame_reviews):
+                nonlocal screening
+                result=investigations.review(frame_reviews)
+                if result['complete']:
+                    screening=dict(needs_deep=True,reason='帧匹配复核完成，宿主按全部目标帧执行标准Codrax请求。',
+                        evidence_refs=list(evidence.known))
+                return result
+            tools.extend([
+                tool('list_frame_matches','分页读取当前操作全部目标帧及已有基线候选，不发明候选。',investigations.inventory,
+                    dict(type='object',properties=dict(after=dict(type='integer',minimum=0,default=0)),additionalProperties=False)),
+                tool('read_frame_match_context','分页读取匹配复核需要的已保存操作、事件上下文；不查询Trace。',investigations.context,
+                    dict(type='object',properties=dict(target_observation_id=dict(type='string'),part=dict(type='integer',minimum=0,default=0)),
+                        required=['target_observation_id'],additionalProperties=False)),
+                tool('review_frame_matches','逐帧复核保存匹配；保留、降为参考、无对应或证据不足，不扩大统计。可分批提交，完成前禁止深查。',review_frame_matches,
+                    dict(type='object',properties=dict(frame_reviews=dict(type='array',minItems=1,maxItems=32,items=dict(
+                        type='object',additionalProperties=False,required=['target_observation_id','decision','candidate_observation_id','reason'],properties=dict(
+                            target_observation_id=dict(type='string'),candidate_observation_id=dict(type='string'),
+                            decision=dict(enum=['retain','reference_only','no_correspondence','insufficient','target_only']),
+                            reason=dict(type='string',minLength=1,maxLength=1000))))),required=['frame_reviews'],additionalProperties=False))])
+        def investigate_operation(operation_id='', question='', part=0, followup=False, observation_ids=None):
+            nonlocal agent_attempted
+            if cooperative and screening is None:
+                raise ValueError('call screen_operation with fully read facts before selecting deep investigation')
+            operation_id = operation_id or (packet.get('operation') or {}).get('operation_id')
+            if not version and operation_id != (packet.get('operation') or {}).get('operation_id'):
+                raise ValueError('operation summary cannot investigate another operation')
+            if not cooperative:
+                agent_attempted = True
+            try:
+                remaining = deadline-monotonic()
+                result = investigations.investigate(operation_id, question, check,
+                    max(.001,remaining-min(FINAL_REVIEW_SECONDS if cooperative else 60,remaining/2)),followup=followup,
+                    **(dict(observation_ids=observation_ids) if cooperative else {}))
+            except native_unit.NativeUnitCancelled:
+                raise
+            except Exception as error:
+                check()
+                if cooperative:
+                    agent_attempted = investigations.attempts > 0
+                failure=dict(status='failed',step='codrax_trace_investigation',error_type=type(error).__name__,error=str(error),
+                    scope='Only saved facts remain available; disclose that autonomous Trace investigation failed.')
+                agent_failures.append(failure)
+                return failure
+            agent_attempted = True
+            agent_results[result['investigation_id']] = result
+            return investigations.page(result, part)
+        investigation_properties={
+                'operation_id':{'type':'string','default':''},'question':{'type':'string','default':''},
+                'part':{'type':'integer','minimum':0,'default':0},'followup':{'type':'boolean','default':False}}
+        if cooperative:
+            investigation_properties['observation_ids']=dict(type='array',minItems=1,
+                maxItems=2 if packet.get('operation',{}).get('has_baseline',True) else 1,uniqueItems=True,
+                items=dict(type='string'),description='Single version: exactly one saved target observation. Comparison: target first, optional baseline second. Never pass two target frames as a pair.')
+        tools.append(tool('investigate_operation',
+            ('选择保存帧交给codrax调查具体缺口，仅导出帧前后二百毫秒裁片；所选ID必须来自当前操作。' if cooperative else
+            '交给 codrax agent 自主调查操作的两侧完整Trace及操作文本窗口，核查冷热状态、帧内点位及帧间时序差异。')+
+            '同一采集组的应用视图共享调查，不重复启动；next_part需继续读取。版本只针对具体缺口使用。',
+            investigate_operation, {'type':'object','properties':investigation_properties,'additionalProperties':False}))
+        def read_agent_analysis(investigation_id, part=0):
+            if investigation_id not in agent_results:
+                raise ValueError('unknown task-owned codrax investigation')
+            return investigations.page(agent_results[investigation_id], part)
+        tools.append(tool('read_codrax_analysis', '分页读取已完成操作的codrax agent原始调查；版本复用优先，不重新启动调查。',
+            read_agent_analysis, {'type':'object','properties':{
+                'investigation_id':{'type':'string'},'part':{'type':'integer','minimum':0,'default':0}},
+                'required':['investigation_id'],'additionalProperties':False}))
+        if framewise:
+            tools=[item for item in tools if item.name not in ('investigate_operation','read_codrax_analysis')]
     if evidence.scans is not None:
         tools.append(tool('scan_operation_frames',
             '按完整已读帧定位同源同线程操作窗口，轻查原生帧序列、正常/丢帧分布。至多30秒，结果分页且仅内存复用，不重新分析根因。',
@@ -419,7 +553,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     class EvidenceCheck(AgentMiddleware):
         @hook_config(can_jump_to=['model','end'])
         async def aafter_model(self, state, runtime):
-            nonlocal correction, reviewing, answer, repair_reads, synthesis_status
+            nonlocal correction, reviewing, answer, repair_reads, synthesis_status,review_completed,validation_feedback
             check()
             message = next((m for m in reversed(state['messages']) if isinstance(m, AIMessage)), None)
             if message is None:
@@ -428,28 +562,56 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
             finish_reason=message.response_metadata.get('finish_reason')
             candidate=None
             try:
+                if cooperative and request_phase in ('screening','deep_selection'):
+                    if message.tool_calls:
+                        raise ValueError('this stage requires one JSON object, not calls to prior tools')
+                    candidate=json.loads(message.text)
+                    name=('review_frame_matches' if framewise else 'screen_operation') if request_phase=='screening' else 'investigate_operation'
+                    stage=next(t for t in tools if t.name==name)
+                    stage_result=json.loads(await stage.ainvoke(candidate))
+                    if stage_result.get('error'):raise ValueError(stage_result['error'])
+                    return dict(jump_to='model',messages=[HumanMessage(content='阶段已保存。'+
+                        ('复核结果已保存；全部完成后只输出保存事实的操作总结，逐帧Codrax调查由宿主随后执行。' if framewise else
+                         '需深入调查，下一阶段选择保存帧和具体调查问题。' if screening and screening['needs_deep'] and not agent_attempted else
+                         '现在基于已读事实与已回收调查输出最终总结JSON，保留未知，不再扩展事实读取。')+
+                        _json(stage_result))])
                 if finish_reason in ('length','content_filter'):
                     raise ValueError('summary model response incomplete: finish_reason='+finish_reason+
                         '; requested_max_output_tokens='+str(OUTPUT_TOKENS))
                 if message.tool_calls:
                     return None
-                candidate=json.loads(message.text)
+                if cooperative and reviewing:
+                    from .summary_collaboration_review import apply_operation_review
+                    candidate=apply_operation_review(answer,json.loads(message.text))
+                else:
+                    candidate=json.loads(message.text)
+                if framewise and not investigations.ready:
+                    raise ValueError('finish matching review for every saved target frame before operation summary')
+                if cooperative and not framewise and not agent_attempted and (screening is None or screening['needs_deep']):
+                    raise ValueError('must screen_operation with read evidence and investigate an unresolved important gap before answering')
+                if investigations is not None and not version and not agent_attempted and not cooperative:
+                    raise ValueError('must investigate_operation with codrax agent before synthesizing operation answer')
                 if not tool_count:
                     raise ValueError('summary must investigate saved evidence before answering')
-                answer = validate_answer(candidate, evidence, version=version)
+                answer = validate_answer(candidate, evidence, version=version,themes=investigations is not None)
+                if not evidence.scan_used:
+                    atomic_json(directory/'validated-answer.json',dict(answer=answer,
+                        codrax_investigations=list(agent_results.values()),operation_screening=screening,
+                        model_calls=len(usage)),ensure_ascii=False)
                 repair_reads=False
                 if answer==_boundary_answer():
                     synthesis_status='unavailable'
                     return None
             except (ValueError, TypeError, KeyError) as error:
+                validation_feedback=str(error)
                 atomic_json(directory / 'rejected-answer.json', dict(error=str(error),
                     model_calls=state.get('run_model_call_count',0),finish_reason=finish_reason,
                     requested_max_output_tokens=OUTPUT_TOKENS,
                     answer='omitted: content-filtered response' if finish_reason=='content_filter' else
                         message.text if not evidence.scan_used else 'omitted: scan-derived candidate remains memory-only',
                     fully_read_evidence=list(evidence.known)), ensure_ascii=False)
-                if finish_reason=='content_filter' or correction >= CORRECTION_ROUNDS or state.get('run_model_call_count', 0) >= MODEL_CALLS:
-                    answer,synthesis_status=partial_answer(candidate,answer,evidence,version=version)
+                if finish_reason=='content_filter' or correction >= CORRECTION_ROUNDS or (len(usage) if cooperative else state.get('run_model_call_count', 0)) >= MODEL_CALLS:
+                    answer,synthesis_status=partial_answer(candidate,answer,evidence,version=version,themes=investigations is not None)
                     return dict(jump_to='end')
                 correction += 1
                 repair_reads=(finish_reason=='length' and not evidence.known) or any(
@@ -462,36 +624,90 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
                      '。只纠正最终JSON，不再调用工具。')+
                     '可引用完整已读事实：' + _json(list(evidence.known)))])
             if not reviewing:
-                if state.get('run_model_call_count',0)>=MODEL_CALLS:
-                    answer,synthesis_status=partial_answer(None,answer,evidence,version=version)
+                if (len(usage) if cooperative else state.get('run_model_call_count',0))>=MODEL_CALLS:
+                    answer,synthesis_status=partial_answer(None,answer,evidence,version=version,themes=investigations is not None)
                     return None
                 reviewing=True
                 memberships=evidence.read_memberships()
                 if not evidence.scan_used:
                     atomic_json(directory/'review-candidate.json',dict(answer=answer,read_memberships=memberships),ensure_ascii=False)
+                review_prompt = REVIEW_PROMPT
+                if investigations is not None:
+                    review_prompt = '\n'.join(line for line in REVIEW_PROMPT.splitlines() if not line.startswith('8.')) + '\n8. 操作问题允许有证据的跨根因主题；逐条保留各根因的独立支持与原生统计，不强制拆回根因目录。\n'
                 return dict(jump_to='model',messages=[HumanMessage(content=
-                    REVIEW_PROMPT+_json(dict(read_memberships=memberships,scope_overview=evidence.scope_overview(),
+                    review_prompt+_json(dict(read_memberships=memberships,scope_overview=evidence.scope_overview(),
                         scan_observations=list(evidence.scan_observations.values()))))])
+            review_completed=True
             return None
 
     class Budget(AgentMiddleware):
         async def awrap_model_call(self, request, handler):
+            nonlocal request_phase
             check()
-            if ((correction or reviewing) and not repair_reads) or tool_count >= TOOL_CALLS or delivered_bytes >= TOOL_BYTES or request.state.get('run_model_call_count', 0) >= MODEL_CALLS - (1 if repair_reads else 3):
+            request_phase='review' if reviewing else 'investigation'
+            stage_tool = (('review_frame_matches' if framewise else 'screen_operation') if cooperative and screening is None else
+                          'investigate_operation' if cooperative and not framewise and screening['needs_deep'] and not agent_attempted else None)
+            run_calls=len(model_calls) if cooperative else request.state.get('run_model_call_count',0)
+            if cooperative and reviewing:
+                from .summary_collaboration_review import operation_review_schema
+                request=request.override(tools=[],tool_choice='none',
+                    model_settings={**request.model_settings,'response_format':dict(type='json_object')},
+                    system_message=SystemMessage(content='独立逐项复核操作总结，检查保存事实的源、线程、区间、口径、原生数量和首因边界。'
+                        '只修正或收窄已有正文，缺乏机制证据保留未知；不得把统计、工作量或相关性冒称完整因果。'
+                        '所有根因和证据引用由宿主保持不变。只输出符合schema的JSON：amendments数组。'
+                        '原保存统计与补充查询口径冲突时保留两者原值。CPU Running与包含调用墙钟、原准入影响量不能混算。'
+                        'TGID缺失不能推断同进程；无marker不等于线程空闲。查询投影不是全部Trace事实。'
+                        '不跨来源相减绝对时间，不从Trace文件名猜版本；正文使用可读线程/点位/窗口，不写内部fact标识或材料文件名。'
+                        '每条仅path和value，最多十六条；无须修订则为空数组，不重新输出整份报告，不输出type字段。'),
+                    messages=[HumanMessage(content=_json(dict(stage='independent_final_review',candidate=answer,
+                        has_baseline=initial['has_baseline'],saved_core_views=[entry['result'] for entry in calls
+                            if entry['tool']=='read_evidence' and isinstance(entry.get('result'),dict) and 'fact' in entry['result']],
+                        deep_results=[entry['result'] for entry in calls if entry['tool'] in ('investigate_operation','read_codrax_analysis')],
+                        native_inventory=initial['inventory'],validation_feedback=validation_feedback,
+                        schema=operation_review_schema(answer))))])
+            elif stage_tool and run_calls>=4:
+                request_phase='screening' if stage_tool in ('screen_operation','review_frame_matches') else 'deep_selection'
+                choice='none'
+                frame_views=[entry['result'] for entry in calls if entry['tool']=='read_evidence' and
+                    isinstance(entry.get('result'),dict) and 'fact' in entry['result']]
+                inventories=[entry['result'] for entry in calls if entry['tool'] in ('read_operation','list_problem_groups','list_frame_matches','review_frame_matches')]
+                stage_schema=json.loads(_json(next(t.args_schema for t in tools if t.name==stage_tool)))
+                if stage_tool=='screen_operation':
+                    stage_schema['properties']['evidence_refs']['items']=dict(type='string',enum=list(evidence.known))
+                request=request.override(tools=[],tool_choice=choice,
+                    model_settings={**{k:v for k,v in request.model_settings.items() if k!='tool_choice'},
+                        'response_format':dict(type='json_object')},
+                    system_message=SystemMessage(content='你是操作总结的快速分流层。当前读取阶段已结束，只提交'+stage_tool+
+                        '，不要调用以前的工具，也不输出最终报告。依据已交付保存事实判断是否需要深入调查；'
+                        '已有事实不足以解释主要问题时明确具体缺口，不把统计构成冒称业务因果。'
+                        '只引用给出的citable_evidence，保留各自source/线程/区间和指标口径。'
+                        '需要深查时选择保存的目标帧在前、可选基线帧在后，并提出竞争解释、所需证据和停止条件。'
+                        '只输出符合给出schema的参数JSON对象，不发工具调用。顶层仅允许这些参数名：'+
+                        ','.join(stage_schema['properties'])+'。不要输出type、schema、arguments或response_format字段。'
+                        'evidence_refs只能引用citable_evidence中的observation标识，不能填根因或分组标识。'),
+                    messages=[HumanMessage(content=_json(dict(stage=stage_tool,operation=packet.get('operation'),
+                        screening=screening,citable_evidence=list(evidence.known),saved_core_views=frame_views,
+                        native_inventory=initial['inventory'],read_inventory_pages=inventories,
+                        has_baseline=initial['has_baseline'],coverage=initial.get('bootstrap_scope'),schema=stage_schema,
+                        validation_feedback=validation_feedback)))])
+            elif (framewise and screening is not None and run_calls>=4) or (cooperative and screening is not None and (not screening['needs_deep'] or agent_attempted)) or ((correction or reviewing) and not repair_reads) or tool_count >= TOOL_CALLS or delivered_bytes >= TOOL_BYTES or run_calls >= MODEL_CALLS - (1 if repair_reads else 3):
                 request = request.override(tools=[], tool_choice='none',
-                    model_settings={**request.model_settings, 'tool_choice':'none'},
+                    model_settings={**request.model_settings, 'tool_choice':'none',
+                        **(dict(response_format=dict(type='json_object')) if cooperative else {})},
                     system_message=SystemMessage(content=request.system_message.text + '\n本轮为收尾，仅用完整已读证据输出最终JSON；未查部分列入limitations。'))
             elif repair_reads:
                 request=request.override(tools=[item for item in tools if item.name in
-                    ('query_facts','read_evidence','read_operation_summary')])
+                    ('query_facts','read_evidence','read_operation_summary','investigate_operation','read_codrax_analysis')])
             call=dict(call=len(model_calls)+1,status='running',endpoint_id=settings['endpoints'][0]['id'],
                 phase='review' if reviewing else 'correction' if correction else 'investigation')
+            if cooperative:
+                call.update(offered_tools=[t.name for t in request.tools],tool_choice=request.tool_choice)
             model_calls.append(call)
             started=monotonic()
             LOG.info('stage=summary_model_call status=running call=%d phase=%s endpoint=%s',
                 call['call'],call['phase'],call['endpoint_id'])
             try:
-                response=await handler(request)
+                response=await retry_model_call(lambda:handler(request),check,deadline,call,retry_budget)
                 call['status']='succeeded'
                 return response
             except BaseException as error:
@@ -511,8 +727,8 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
     suffix = '/chat/completions'
     if not endpoint['url'].rstrip('/').endswith(suffix):
         raise ValueError('summary agent requires a chat/completions endpoint')
-    key = endpoint.get('api_key') or os.environ.get(endpoint.get('api_key_env', ''), '')
-    if not key:
+    endpoint_api_key = endpoint.get('api_key') or os.environ.get(endpoint.get('api_key_env', ''), '')
+    if not endpoint_api_key:
         raise ValueError('summary agent model credentials unavailable')
     header = dict(evidence.header)
     # The version header can contain arbitrarily many operations. It is paged
@@ -531,42 +747,184 @@ async def run_agent(settings, evidence, packet, check, deadline, directory):
         scope_overview=evidence.scope_overview(),
         version_overview=packet.get('version_overview'),
         operation_summary_status=[dict(operation_id=item['operation_id'],status=item['status']) for item in packet.get('operation_summaries',[])],
-        coverage='Complete saved fact inventory is queryable; first inventory page is not the complete investigation.')
-    async with httpx.AsyncClient(trust_env=False) as client:
+        coverage='Complete saved fact inventory is queryable; first inventory page is not the complete investigation.',
+        autonomous_trace_investigation=investigations is not None,
+        codrax_preflight=(calls[0]['result'] if preflight is not None else None),
+        codrax_preflight_failures=agent_failures)
+    if cooperative:
+        # A bounded bootstrap avoids spending discovery calls just to obtain a
+        # citable fact. These are locators' first records, not chosen causes or
+        # representative samples; the model can choose other frames itself.
+        samples=[]
+        for side in ('target','baseline') if initial['has_baseline'] else ('target',):
+            located=evidence.query(side=side)
+            if not located['facts']:continue
+            identity=located['facts'][0]['observation_id']
+            page=evidence.read_core(identity)
+            size=len(_json(page).encode('utf8'))
+            if delivered_bytes+size>TOOL_BYTES:raise ValueError('bootstrap saved core facts exceed tool delivery budget')
+            delivered_bytes+=size;tool_count+=1
+            samples.append(page)
+            calls.append(dict(tool='read_evidence',arguments=dict(observation_id=identity),result=page,
+                preloaded=True,elapsed_seconds=0))
+        initial['bootstrap_saved_core_facts']=samples
+        initial['bootstrap_scope']='First saved locator per data side, not representative selection or a causal conclusion. Only displayed core fields are delivered.'
+        if framewise:
+            inventory=investigations.inventory()
+            delivered_bytes+=len(_json(inventory).encode('utf8'));tool_count+=1
+            if delivered_bytes>TOOL_BYTES:raise ValueError('frame matching inventory exceeds summary tool budget')
+            calls.append(dict(tool='list_frame_matches',arguments={},result=inventory,preloaded=True,elapsed_seconds=0))
+            initial['frame_matching_inventory']=inventory
+        if saved_final_review:
+            pending=[saved_final_review['answer']];references=set()
+            while pending:
+                item=pending.pop()
+                if isinstance(item,dict):
+                    for field_name,value in item.items():
+                        if field_name in ('evidence_refs','counterevidence_refs','summary_evidence_refs'):
+                            references.update(value)
+                        else:pending.append(value)
+                elif isinstance(item,list):pending.extend(item)
+            for identity in sorted(references):
+                if identity in evidence.known:continue
+                page=evidence.read_core(identity);size=len(_json(page).encode('utf8'))
+                if delivered_bytes+size>TOOL_BYTES or tool_count>=TOOL_CALLS:
+                    raise ValueError('saved final review evidence exceeds original delivery budget')
+                delivered_bytes+=size;tool_count+=1;samples.append(page)
+                calls.append(dict(tool='read_evidence',arguments=dict(observation_id=identity),result=page,
+                    preloaded=True,elapsed_seconds=0))
+            answer=validate_answer(saved_final_review['answer'],evidence,version=version,themes=True)
+            atomic_json(directory/'validated-answer.json',dict(answer=answer,
+                codrax_investigations=list(agent_results.values()),operation_screening=screening,
+                model_calls=0),ensure_ascii=False)
+            initial['saved_final_review_candidate']=answer
+            initial['review_instruction']=REVIEW_PROMPT+'\n只复核已有候选与已交付核心字段。未知机制保留未知，不做新调查。仍输出相同最终总结JSON。'
+            for result in agent_results.values():
+                part=0
+                while True:
+                    page=investigations.page(result,part);size=len(_json(page).encode('utf8'))
+                    if delivered_bytes+size>TOOL_BYTES or tool_count>=TOOL_CALLS:
+                        raise ValueError('saved deep review pages exceed original delivery budget')
+                    delivered_bytes+=size;tool_count+=1
+                    calls.append(dict(tool='read_codrax_analysis',arguments=dict(investigation_id=result['investigation_id'],part=part),
+                        result=page,preloaded=True,elapsed_seconds=0))
+                    if page.get('next_part') is None:break
+                    part=page['next_part']
+    autonomous_prompt = '' if investigations is None else '''\n本流程的深入调查由codrax agent承担，你负责调查交接、已保存事实核验及结构化投影。
+操作阶段宿主已先让codrax agent自主调查，首段原始报告在initial.codrax_preflight；先阅读该发现，再读取所需保存事实核验引用，不重复一套旧事实调查。
+原报告有next_part时用read_codrax_analysis继续读取；investigate_operation仅对原调查确实存在的具体证据缺口补查，不要为满足调用形式重复调查。
+此自主调查模式下，操作issues可围绕具体差异主题关联多个原始根因，优先于前述按组拆分限制；每个根因仍须独立证据支持，宿主分别展示原生统计，不生成主题相加数量。标题保持调查问题而非改回根因名称。
+优先继承实际冷热启动状态、帧内点位、帧间操作时序三个维度；按证据选择，不强行凑齐。
+原始调查是待核验解释，不是宿主已计量新根因。核验通过的差异写summary/detail/patterns，保留原始根因引用作统计依据；
+不得把原始报告的样例数字扩成全量，不将问题覆盖差冒称新增丢帧归因量；原始报告在最终页面另有直接查看入口。
+同一case/operation的多个应用视图共享原始调查，只选取适用于当前应用/线程的发现，不搬用其他应用证据。
+版本优先复用操作总结；已有操作调查足够时不再调用investigate_operation，仅在具体矛盾或证据缺口时补查。
+先读read_codrax_analysis复用原始报告；原共享调查确实缺少具体证据时，investigate_operation可传followup=true及明确问题补查，不能用不同措辞重复已完成调查。
+调查失败或只完成部分时，明确区分已保存事实归纳与未完成的Trace调查；不能声称完成自主取证。
+'''
+    if cooperative:
+        from .summary_collaboration import GUIDE
+        operation_guide='\n\n'.join('## '+section for section in GUIDE.read_text('utf8').split('\n## ')[1:]
+            if section.startswith('操作级跨帧'))
+        autonomous_prompt = ('\n你主导操作级总结。先用保存事实工具查看全操作、原生数量与根因构成，并读取支持与反例。'
+            '先调用screen_operation说明哪些已知、哪些缺口会影响解释，再决定是否深查。'
+            '需要深查时调用investigate_operation：observation_ids必须来自当前操作保存记录，目标帧在前，基线帧在后；'
+            '仅选择有代表性的帧并提出具体问题、竞争解释、需补的证据及停止条件；宿主最多接纳两次，每次最多四十五分钟且受操作总预算约束。独立问题可同时提交，不重复同一调查。'
+            '匹配关系需复核保存的依据与限制，不能把人工参考升级成严格匹配；没有对应基线帧可调查目标帧，不能外推版本因果。'
+            'Codrax只收到所选帧及前后二百毫秒小裁片，返回结果只解释这些样本，不能外推所有额外丢帧。'
+            'read_codrax_analysis分页读取深查原文，再用保存事实和源、线程、区间、口径逐项核验，撤回冲突与无证推断。'
+            '你负责最后汇总；不重新计算原生计数，不改首因和排名。缺证据直接保留未知；不为形成完整答案重复调查。'
+            '允许事实充分时不调用Codrax，但必须提交有完整事实引用的screen_operation。'
+            '\n本入口最终仍输出主提示规定的总结JSON，不使用帧级submit_result/task_cards协议。\n'+operation_guide)
+        if framewise:
+            autonomous_prompt=('\n你负责操作已有事实的快速总结和全部目标帧的匹配复核。'
+                '使用list_frame_matches/read_frame_match_context检查保存候选及事件/操作依据，按批提交review_frame_matches。'
+                'retain只保留已有严格匹配；已有基线必须保留，证据不充分只能降为reference_only，不能撤掉基线变成无匹配。'
+                '原本没有基线才用no_correspondence/insufficient，不发明新基线。'
+                '单版本不复核基线。全部目标帧复核完后输出操作总结JSON。'
+                '不要选择少数代表帧深查，不做深查分流。宿主随后逐帧裁切Trace，通过标准--request调查，'
+                '所有原始回答由宿主拼接并绑定到帧页面，不由你重新改写或宣布已完成深查。\n'+operation_guide)
+    if packet.get('summary_from_operations_only'):
+        autonomous_prompt+='\n\n'+(Path(__file__).with_name('guides')/'version-operation-summary.md').read_text('utf8')
+        allowed={'read_summary_metadata','list_operations','read_operation','list_problem_groups','query_facts','read_evidence','read_operation_summary','submit_result'}
+        tools=[tool for tool in tools if tool.name in allowed]
+    wire_calls=[]
+    async def record_wire(request):
+        payload=json.loads(request.content)
+        wire_calls.append(dict(tools=[t['function']['name'] for t in payload.get('tools',[])],
+            tool_choice=payload.get('tool_choice'),model=payload.get('model')))
+        atomic_json(directory/'model-wire.json',wire_calls,ensure_ascii=False)
+    async with httpx.AsyncClient(trust_env=False,timeout=httpx.Timeout(None,connect=20),**(dict(event_hooks=dict(request=[record_wire])) if cooperative else {})) as client:
         # assistant_model.timeout_seconds is the interactive chat boundary.
         # Reports retain their existing shared report deadline, including tools.
         request_timeout=deadline-monotonic()
         model = ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
-            api_key=key, timeout=max(.001,request_timeout), max_retries=0,
+            # Budget middleware owns bounded retries; disable nested SDK retries.
+            api_key=endpoint_api_key, timeout=None if math.isinf(deadline) else max(.001,min(MODEL_REQUEST_SECONDS,request_timeout)), max_retries=0,
             http_async_client=client, max_tokens=OUTPUT_TOKENS,
-            **({'extra_body':{'thinking':{'type':endpoint['thinking']}}} if endpoint.get('thinking') else {}))
-        agent = create_agent(model, tools, system_prompt=PROMPT+(VERSION_PROMPT if version else ''),
-            middleware=[EvidenceCheck(), ModelCallLimitMiddleware(run_limit=MODEL_CALLS, exit_behavior='error'),
+            **({'extra_body':dict(max_tokens=OUTPUT_TOKENS,thinking=dict(type='disabled'))}
+               if cooperative and endpoint['model'].startswith('deepseek-') else
+               {'extra_body':{'thinking':{'type':endpoint['thinking']}}} if endpoint.get('thinking') else {}))
+        agent = create_agent(model, tools, system_prompt=PROMPT+(VERSION_PROMPT if version else '')+autonomous_prompt,
+            middleware=[EvidenceCheck(), ModelCallLimitMiddleware(run_limit=2 if saved_final_review else MODEL_CALLS, exit_behavior='error'),
                 ToolCallLimitMiddleware(run_limit=TOOL_CALLS, exit_behavior='continue'), Budget()])
         with tracing_context(enabled=False):
             await agent.ainvoke({'messages':[HumanMessage(content=_json(initial))]},
                 config={'recursion_limit':100,'callbacks':[]})
     if answer is None:
         raise ValueError('summary agent returned no validated answer')
+    if agent_failures or any(result.get('status')!='succeeded' for result in agent_results.values()):
+        synthesis_status = 'partial' if answer.get('issues') else 'unavailable'
+        answer['limitations'] += ' codrax agent 深入调查未全部完成；现有内容包含保存事实归纳，不能视为完整Trace调查。'
     return answer, dict(model_calls=len(usage), model_timings=model_calls, tools=calls, usage=usage,
-        final_evidence_review=reviewing and synthesis_status=='complete',correction_rounds=correction,synthesis_status=synthesis_status)
+        codrax_investigations=list(agent_results.values()), codrax_investigation_attempted=agent_attempted,
+        codrax_investigation_failures=agent_failures,
+        final_evidence_review=review_completed if cooperative else reviewing and synthesis_status=='complete',operation_screening=screening,
+        **(dict(query_facts_delivery='bounded_registered_projection/1') if cooperative and any(
+            isinstance(call.get('result'),dict) and call['result'].get('query_facts_delivery')=='bounded_registered_projection/1' for call in calls) else {}),
+        correction_rounds=correction,synthesis_status=synthesis_status)
 
 
-def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name,scans=None):
+def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name,scans=None,investigations=None):
+    from .summary_framewise import ARCHITECTURE,invoke_framewise_summary,FramewisePlan
+    if packet.get('summary_architecture')==ARCHITECTURE:
+        if not isinstance(investigations,FramewisePlan):raise ValueError('framewise summary requires the saved-frame plan adapter')
+        return invoke_framewise_summary(settings,directory,packet,timeout,cancelled,task_name=task_name,scans=scans,plan=investigations)
+    cooperative = packet.get('summary_architecture') == 'langchain-codrax-cooperation/1'
+    if cooperative and (investigations is None or not getattr(investigations,'cooperative',False)):
+        raise ValueError('cooperative summary requires the explicit bounded operation adapter')
+    if investigations is not None and not cooperative:
+        from .summary_original import invoke_summary as invoke_original
+        return invoke_original(directory, packet, timeout, cancelled, investigations)
     started = monotonic()
-    deadline = started + timeout
+    deadline = float('inf') if timeout is None else started + timeout
     directory = Path(directory)
+    finishing = False
     def check():
         check_cancelled(cancelled)
-        if monotonic() >= deadline:
+        if not finishing and monotonic() >= deadline:
             raise TimeoutError('summary investigation exceeded report deadline')
         return False
     check()
     evidence = SummaryEvidence(packet['evidence_path'], packet, check,scans=scans)
     try:
+        if investigations is not None and packet['analysis_task']!='version_investigation_summary' and not cooperative:
+            packet = dict(packet)
+            remaining = deadline-monotonic()
+            question = ('解释目标相对基线的具体差异及数量支撑，区分执行覆盖变化与性能变化。'
+                        if packet.get('operation',{}).get('has_baseline',True) else '识别当前操作主要丢帧问题及实际覆盖，不讨论基线或增量。')
+            question += '自主核查真实冷热状态、帧内点位和帧间操作时序，选择支持与反例，明确未查范围。'
+            try:
+                packet['codrax_preflight'] = investigations.investigate(packet['operation']['operation_id'],question,check,
+                    None if timeout is None else max(.001,remaining-min(60,timeout/5)))
+            except native_unit.NativeUnitCancelled: raise
+            except Exception as error:
+                check()
+                packet['codrax_preflight_failures'] = [dict(status='failed',step='codrax_trace_preflight',
+                    error_type=type(error).__name__,error=str(error))]
         atomic_json(directory / 'request.json', dict(packet, transport=SCHEMA), ensure_ascii=False)
         async def investigate():
-            task = asyncio.create_task(run_agent(settings, evidence, packet, check, deadline, directory))
+            task = asyncio.create_task(run_agent(settings, evidence, packet, check, deadline, directory, investigations))
             try:
                 while not task.done():
                     check()
@@ -578,41 +936,71 @@ def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         from perfsage.codrax_capacity import endpoint_slot
-        with endpoint_slot(dict(capacity_key='llm:'+settings['endpoints'][0]['url']+'|'+settings['endpoints'][0]['model']), 2, check):
-            answer, receipt = asyncio.run(investigate())
+        try:
+            with endpoint_slot(dict(capacity_key='llm:'+settings['endpoints'][0]['url']+'|'+settings['endpoints'][0]['model']), 5, check):
+                answer, receipt = asyncio.run(investigate())
+        except Exception as error:
+            if not isinstance(error,TimeoutError) and not transient_model_error(error):
+                raise
+            saved = directory/'validated-answer.json'
+            if not saved.is_file():
+                raise
+            # Only reproject a validated candidate; never extend investigation.
+            # Cancellation still takes precedence throughout final publication.
+            finishing = True
+            check()
+            previous = json.loads(saved.read_text('utf-8'))
+            answer = validate_answer(previous['answer'], evidence, version=packet['analysis_task']=='version_investigation_summary',themes=investigations is not None)
+            answer['limitations'] += ' 调查超时或模型临时故障重试耗尽，保留已校验草稿，最终复核未完成。'
+            timings=json.loads((directory/'model-calls.json').read_text('utf8'))['calls'] if (directory/'model-calls.json').is_file() else []
+            receipt = dict(model_calls=len(timings) if timings else previous['model_calls'],model_timings=timings,tools=[],usage=[],
+                final_evidence_review=False,correction_rounds=0,synthesis_status='partial',
+                codrax_investigations=previous.get('codrax_investigations') or [],
+                operation_screening=previous.get('operation_screening') or (
+                    json.loads((directory/'operation-screening.json').read_text('utf8'))
+                    if (directory/'operation-screening.json').is_file() else None),
+                failure=dict(error_type=type(error).__name__,status_code=getattr(error,'status_code',None)))
         check()
         if digest(packet['evidence_path']) != packet['input_sha256']:
             raise ValueError('summary facts changed during investigation')
         version = packet['analysis_task'] == 'version_investigation_summary'
-        validate_answer(answer, evidence, version=version)
-        display = project_answer(answer, evidence, packet, version=version)
+        validate_answer(answer, evidence, version=version,themes=investigations is not None)
+        display = project_answer(answer, evidence, packet, version=version,themes=investigations is not None)
         report = render_saved_summary(directory, display, evidence.known, operation=True)
+        if investigations is not None:
+            from .summary_codrax import append_original_reports
+            append_original_reports(report, receipt.get('codrax_investigations', []))
         atomic_json(directory / 'response.json', dict(answer=answer, display_answer=display,
             model_identity=model_identity(settings), policy_identity=policy_identity(version=version), **receipt), ensure_ascii=False)
         LOG.info('stage=summary_investigation task=%s status=succeeded synthesis_status=%s elapsed_seconds=%.3f model_calls=%d',
             task_name, receipt.get('synthesis_status','complete'),monotonic()-started, receipt['model_calls'])
         return dict(report, answer=answer, display_answer=display, transport=SCHEMA,
+            codrax_investigations=receipt.get('codrax_investigations', []),
             synthesis_status=receipt.get('synthesis_status','complete'),
             endpoint_id=settings['endpoints'][0]['id'], model=settings['endpoints'][0]['model'])
     finally:
         evidence.close()
 
 
-def project_answer(answer, evidence, packet, *, version=False):
+def project_answer(answer, evidence, packet, *, version=False,themes=False):
     """Preserve model synthesis; native projections own numerical issue tables."""
     display = json.loads(_json(answer))
     display['highlights'] = [item['text'] for item in display['highlights']]
     display['has_baseline'] = packet.get('has_baseline', packet.get('operation', {}).get('has_baseline', True))
     display['presentation']='compact/1'
+    display['hide_priorities']=bool(packet.get('summary_from_operations_only'))
+    display['investigation_themes']=themes
     startup=(packet.get('operation') or {}).get('startup_state_comparison')
     if startup and display['has_baseline']:display['startup_state_comparison']=startup
     source=((packet.get('version_overview') or {}).get('version_comparison') or {}) if version else (packet.get('operation') or {})
     display['totals']=dict(target_frames=source.get('target_frame_count' if version else 'target_count'),
         baseline_frames=source.get('baseline_frame_count' if version else 'baseline_count'),frame_delta=source.get('frame_count_delta'))
+    if version and (packet.get('version_overview') or {}).get('execution_coverage_comparison'):
+        display['execution_coverage_comparison']=packet['version_overview']['execution_coverage_comparison']
     for issue in display['issues']:
         roots = issue['root_cause_refs']
         issue['root_names'] = list(dict.fromkeys(evidence.statistics.roots[ref]['name'] for ref in roots))
-        if not version:
+        if not version and not themes:
             issue['title'] = evidence.statistics.group_title(roots)
             issue['statistics'] = evidence.statistics.display_group(roots)
         else:

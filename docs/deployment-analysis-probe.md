@@ -1,5 +1,27 @@
 # 部署分析验收探针
 
+## 2026-11-17 当前逐帧总结协议
+
+以下旧条目的固定“每份总结四次 HTTP”计数仅适用于当时协议。新 Trace 任务按实际
+`summary_phases`、`agent_request_kinds` 核验：低强度不调用 Agent；中/高先经过
+LangChain 保存事实读取和原候选复核，再对每个符合范围的帧提交标准 `--request`，
+最后 LangChain 通过 `read_operation_summary` 读取已保存辅助统计及 Codrax 原始结果，
+进行版本汇总与最终事实复核。不能继续用旧固定调用次数代替阶段门禁。
+
+合成 Codrax CLI 校验单/双帧任务问题、裁片数、预分析 JSONL 附件和标准参数，
+拒绝私人 root-causes/frame-comparison 输出协议；保持真实 HTTP/worker、原生帧数量、
+90/60ms 帧、30ms 差值、首因及 owned/cancel 场景校验。原本有基线不得因复核变成无匹配，
+不充分时保留原基线作参考；版本汇总不再触发第二轮深查。模型服务始终只在回环地址。
+
+版本预分析的输入可能已经按 unit 释放。总结复用获取 owner 在当前裁切时重新借入
+至多两个输入，原始 text/SYS 不复制整 Trace，不创建整 Trace 事实，裁片完成即释放。
+下载数须区分预分析与总结借入；合成单侧两个帧场景为原生两次下载加总结两次获取，
+不以旧“只下载两次”断言掩盖成本，也不据此宣称真实规模提速。
+
+部署前仍须核对当前源码配对的真实 native build receipt；不能篡改 receipt、跳过
+原生门禁或用 Python 回退替代。测试期间冻结源码，避免在 submit/execute 之间修改
+分析模块触发历史身份兼容查找。本机 Windows 回环通过不等于 Linux/systemd 现场验收。
+
 ## 2026-11-11 总结协议兼容修复
 
 旧探针的模型回环服务只接受 stream=true 的直接总结，操作/版本总结升级为 LangChain

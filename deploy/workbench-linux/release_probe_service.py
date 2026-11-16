@@ -26,12 +26,20 @@ def synthetic_agent(scratch):
     script.write_text(r'''import argparse,json
 from pathlib import Path
 p=argparse.ArgumentParser()
-p.add_argument('--request');p.add_argument('--request-json',required=True)
+p.add_argument('--request');p.add_argument('--request-json')
 p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-causes-out')
-p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log');p.add_argument('--mode');p.add_argument('--calls',required=True)
-a=p.parse_args();packet=json.loads(Path(a.request_json).read_text('utf-8'))
+p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log',action='append',default=[]);p.add_argument('--mode');p.add_argument('--calls',required=True);p.add_argument('--cache-dir')
+a=p.parse_args();packet=json.loads(Path(a.request_json or 'request.json').read_text('utf-8'))
 kind=packet.get('analysis_task');mode='frame'
-if kind=='application_startup':
+if kind in ('frame_difference_analysis','single_frame_analysis'):
+ mode='frame_standard'
+ assert not a.root_causes_out and len(a.htrace)<=1 and a.request==packet['question']
+ assert (len(packet['clips'])==2)==(kind=='frame_difference_analysis')
+ facts=Path(packet['preanalysis']['path']);assert str(facts) in a.log and facts.is_file()
+ assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
+ records=[json.loads(line) for line in facts.read_text('utf-8').splitlines()]
+ assert len(records)==len(packet['clips']) and records[0]['side']=='target'
+elif kind=='application_startup':
  mode='startup'
  assert len(a.htrace)<=1
  assert packet['startup_analysis_owner']=='codrax_agent'
@@ -44,7 +52,7 @@ elif kind in ('version_jank_summary','fence_window_summary'):
  mode='summary'
  assert not a.htrace and not a.root_causes_out and a.mode=='code'
  path=Path(packet['evidence_path']);assert str(path) in a.request
- assert a.log==str(path) and packet['input_delivery']=='attached_log_catalog'
+ assert a.log==[str(path)] and packet['input_delivery']=='attached_log_catalog'
  assert packet['input_integrity']['status']=='verified'
  assert path.stat().st_size==packet['input_bytes']
  with path.open(encoding='utf-8') as stream:
@@ -55,7 +63,7 @@ elif kind=='operation_degradation_comparison':
  mode='operation'
  assert a.mode=='code' and not a.htrace and not a.root_causes_out
  path=Path(packet['evidence_path']);assert str(path) in a.request
- assert a.log==str(path) and packet['input_integrity']['status']=='verified'
+ assert a.log==[str(path)] and packet['input_integrity']['status']=='verified'
  records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
  assert len(records)==packet['input_record_count'] and path.stat().st_size==packet['input_bytes']
  assert records[0]['operation']==packet['operation']
@@ -72,7 +80,7 @@ if mode!='frame':
  Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1><p>'+text+' saved evidence comparison.</p></body></html>',encoding='utf-8')
  Path(a.report_md).write_text('# '+text,encoding='utf-8')
 with Path(a.calls).open('a',encoding='utf-8') as stream:
- stream.write(json.dumps(dict(mode=mode,request=a.request_json))+chr(10))
+ stream.write(json.dumps(dict(mode=mode,request=a.request_json or 'request.json',request_kind=kind))+chr(10))
 ''',encoding='utf-8')
     return dict(enabled=False,semantic_version='deployment-acceptance-agent/1',timeout_seconds=30,
         executables=[dict(id='acceptance',path=sys.executable,args=[str(script),'--request','{request_prompt}',
@@ -206,7 +214,30 @@ def synthetic_summary_message(message):
         assert name in advertised, 'summary tool not advertised: '+name
         return dict(role='assistant',content=None,tool_calls=[dict(id='probe-'+phase,type='function',
             function=dict(name=name,arguments=json.dumps(arguments)))]),phase
-    if not replies:return tool('query_facts',dict(side='target'),'query')
+    matching=initial.get('frame_matching_inventory')
+    reviewed=[value for name,value in replies if name=='review_frame_matches']
+    if matching and not (reviewed and reviewed[-1]['complete']):
+        inventory=reviewed[-1].get('next_inventory') if reviewed else matching
+        assert inventory and inventory['frames'], 'matching review inventory missing'
+        reviews=[dict(target_observation_id=row['target']['observation_id'],
+            candidate_observation_id=(row.get('baseline') or {}).get('observation_id',''),
+            decision='reference_only' if row.get('baseline') else 'insufficient',
+            reason='Synthetic saved-candidate protocol check; no inferred correspondence.')
+            for row in inventory['frames']]
+        return tool('review_frame_matches',dict(frame_reviews=reviews),'matching-'+str(len(reviewed)))
+    summaries=initial.get('operation_summary_status',[])
+    summary_requests=[json.loads(call['function']['arguments']) for row in messages
+        for call in row.get('tool_calls',[]) if call['function']['name']=='read_operation_summary']
+    if replies and replies[-1][0]=='read_operation_summary' and replies[-1][1].get('next_part') is not None:
+        return tool('read_operation_summary',dict(operation_id=summary_requests[-1]['operation_id'],
+            part=replies[-1][1]['next_part']),'operation-read-'+str(replies[-1][1]['next_part']))
+    unread=next((row for row in summaries if row['operation_id'] not in
+        {request['operation_id'] for request in summary_requests}),None)
+    if unread:
+        return tool('read_operation_summary',dict(operation_id=unread['operation_id']),
+            'operation-read-'+str(len(summary_requests)))
+    if not any(name=='query_facts' for name,value in replies):
+        return tool('query_facts',dict(side='target'),'query')
     if replies[-1][0]=='query_facts':
         facts=replies[-1][1]['facts']
         assert facts and facts[0]['side']=='target', 'summary target locator missing'
@@ -406,7 +437,8 @@ class ServiceProbe:
             artifact=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(ack['id'],)).fetchone())
         response=artifact_response(self.store,artifact,'online')
         assert response.status_code==200 and b'<html' in response.body.lower()
-        agent_modes=[row['mode'] for row in read_agent_calls(self.agent_calls)[before:]]
+        agent_entries=read_agent_calls(self.agent_calls)[before:]
+        agent_modes=[row['mode'] for row in agent_entries]
         model_entries=[row for row in self.summary_calls[model_before:] if row.get('action')=='summary_model']
         model_calls=len(model_entries)
         if model_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
@@ -419,6 +451,8 @@ class ServiceProbe:
         from perfsage.vnext.result_store import read_result
         return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
             agent_modes=agent_modes,summary_model_calls=model_calls,
+            agent_request_kinds=[row.get('request_kind') for row in agent_entries],
+            summary_phases=[row.get('phase') for row in model_entries],
             summary_investigations=sum(row.get('phase')=='review' for row in model_entries),
             summary_tool_calls=sum(row.get('phase') in ('query','read') for row in model_entries),
             native_window_units=len(set(observed)),frame_fact_window_ms=window_ms if observed else None,
@@ -513,15 +547,23 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 from perfsage.vnext.summary_agent import SCHEMA as SUMMARY_AGENT_SCHEMA
                 assert summary['transport']==SUMMARY_AGENT_SCHEMA
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
-                investigations=1+sum(row.get('agent_analysis',{}).get('status')=='succeeded' for row in operation_rows)
-                assert evidence['summary_investigations']==investigations,evidence
-                assert evidence['summary_tool_calls']==2*investigations,evidence
-                assert evidence['summary_model_calls']==4*investigations,evidence
-                assert not evidence['agent_modes']
+                operations=[row['agent_analysis'] for row in operation_rows if row.get('agent_analysis')]
+                frames=[frame for operation in operations for frame in operation.get('frame_comparisons',[])]
+                assert all(frame['status']=='succeeded' for frame in frames),frames
+                assert evidence['summary_investigations']==1,evidence
+                assert evidence['summary_tool_calls']==2*(1+len(operations)),evidence
+                assert evidence['agent_modes']==['frame_standard']*len(frames),evidence
+                assert evidence['agent_request_kinds']==['single_frame_analysis']*len(frames),evidence
+                assert sum(str(phase).startswith('matching-') for phase in evidence['summary_phases'])==len(operations)
+                assert sum(str(phase).startswith('operation-read-') for phase in evidence['summary_phases'])>=len(operations)
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
-                assert sum(row['action']=='download' for row in calls)-before==count
-                return dict(evidence,analyzed=count,cases=['music','scroll'],sides=sorted(set(roles.values())))
+                # Native case leases have been released before summary. Each
+                # bounded exporter reacquires only its own target/baseline.
+                summary_downloads=sum(1+len(frame.get('baseline_frames') or []) for frame in frames)
+                assert sum(row['action']=='download' for row in calls)-before==count+summary_downloads
+                return dict(evidence,analyzed=count,summary_source_downloads=summary_downloads,
+                    cases=['music','scroll'],sides=sorted(set(roles.values())))
             run('version_target',lambda:version_case(False))
             run('version_comparison',lambda:version_case(True))
             def sys_case():
@@ -542,12 +584,19 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
             def intensity_case(level):
                 data=service.upload('agent-'+level+'.ftrace',raw.replace(b'sched_switch:',b'unused_event:'))
                 result,evidence=service.analyze('agent-'+level,[data],analysis_intensity=level)
-                assert evidence['agent_modes']==([] if level=='low' else ['frame'])
-                assert 'agent_version_summary' not in result['overview']
                 assert result['findings']
                 agent=result['findings'][0]['frame_card']['target'].get('agent_investigation')
-                if level=='low':assert agent is None
-                else:assert agent['status']=='succeeded' and agent['result_status']=='unknown'
+                assert agent is None, 'native preanalysis must not dispatch the frame Agent'
+                if level=='low':
+                    assert not evidence['agent_modes'] and evidence['summary_model_calls']==0
+                    assert 'agent_version_summary' not in result['overview']
+                else:
+                    assert evidence['agent_modes']==['frame_standard'],evidence
+                    summary=result['overview']['agent_version_summary']
+                    assert summary['status']=='succeeded',summary
+                    rows=result['overview']['operation_comparison']['rows']
+                    frames=[frame for row in rows for frame in row.get('agent_analysis',{}).get('frame_comparisons',[])]
+                    assert len(frames)==1 and frames[0]['status']=='succeeded',frames
                 return dict(evidence,analysis_intensity=level)
             for level in ('low','medium','high'):
                 run('agent_'+level,lambda level=level:intensity_case(level))

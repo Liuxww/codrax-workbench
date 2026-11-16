@@ -359,7 +359,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
              'For every non-chat action omit reply entirely. Never add an acknowledgement or claim it executed. '
              'For dialogue replies use restrained Markdown: emphasize the main takeaway with **bold**, '
              'use short paragraphs and lists only when helpful; use headings only for longer answers. '
-             'Optional analysis_intensity accepts low/medium/high for explicitly requested analysis strength; low is recommended and the UI default. Tell users only that higher intensity may take longer; never disclose delegation percentages. '
+             'Optional analysis_intensity accepts low/medium/high; medium is recommended and the UI default. Low publishes deterministic statistics without agents; medium investigates selected operations; high investigates all regressed operations. Higher intensity may take longer; never disclose delegation percentages. '
              'For current form submission do not set any default parameters or clear selections. '
              'Only use resources explicitly named by the user, or selected_job_id when the user explicitly references the open task. '
              'Missing or ambiguous targets use help. Dataset IDs must be explicitly written or present in context.attachments, which are user-selected uploads. History IDs must be explicit. '

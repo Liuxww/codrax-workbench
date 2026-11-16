@@ -31,6 +31,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     [fra,frc,fro,frr,frm,frb].filter(Boolean).forEach(input=>{input.value='';});
     if(frr)delete frr.overviewFirstConclusionRoot;
     if(frEvidence)frEvidence.checked=false;
+    if(frCodrax)frCodrax.checked=false;
     cascadeFrame();
     frs.value=key;
     showPage('frame');
@@ -78,33 +79,62 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const title=document.getElementById('operationAnalysisTitle');
     const close=document.getElementById('operationAnalysisClose');
     if(dialog&&answer&&title&&close){
+      let activeAnalysis=null;
+      globalThis.addEventListener('message',event=>{
+        if(!dialog.open||event.source!==answer.contentWindow||event.data?.type!=='codrax-focus-frame')return;
+        const result=activeAnalysis?.agent_analysis?.frame_comparisons?.find(value=>value.comparison_id===event.data.comparison_id);
+        if(!result)return;
+        const target=result.target_frame;
+        const keys=target.report_frame_keys||[target.observation_id];
+        const card=(REPORT_DATA.frame?.items||[]).find(value=>keys.includes(value.frame_key)&&
+          value.app_name===activeAnalysis.app_name&&value.test_scene_name===activeAnalysis.test_scene_name&&
+          value.atom_scene_operation===activeAnalysis.atom_scene_operation);
+        if(!card)return;
+        dialog.close();
+        focusReportFrame(card.frame_key);
+      });
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');
         if(!button)return;
         const row=rows[Number(button.dataset.operationAnalysis)];
         if(row?.agent_analysis?.status!=='succeeded')return;
+        activeAnalysis=row;
         title.textContent=`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`;
         answer.srcdoc=row.agent_analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(row.agent_analysis.conclusion)}</p>`;
         dialog.showModal();
       });
+      document.addEventListener('click',event=>{
+        const button=event.target.closest('[data-related-operation-analysis]');
+        if(!button)return;
+        const row=(comparison.rows||[])[Number(button.dataset.relatedOperationAnalysis)];
+        if(row?.agent_analysis?.status!=='succeeded')return;
+        activeAnalysis=row;
+        title.textContent=`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation} · 关联操作调查`;
+        answer.srcdoc=row.agent_analysis.html;
+        dialog.showModal();
+      });
       close.addEventListener('click',()=>dialog.close());
-      dialog.addEventListener('close',()=>answer.removeAttribute('srcdoc'));
+      dialog.addEventListener('close',()=>{activeAnalysis=null;answer.removeAttribute('srcdoc');});
       dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
     }
     function render(){
       body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map((row,index)=>{
-        const delta=row.frame_count_delta;
-        const label=delta==null?'—':delta>0?'+'+delta:String(delta);
-        const color=delta==null||delta===0?'diff-neutral':delta>0?'diff-positive':'';
-        const style=delta!=null&&delta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
+        const coverage=row.agent_analysis?.comparison_coverage;
+        const adjusted=hasBaseline&&Number.isInteger(coverage?.comparable_frame_count_delta)&&Number.isInteger(coverage?.excluded_test_execution_frames)&&coverage.excluded_test_execution_frames>0;
+        const delta=adjusted?coverage.comparable_frame_count_delta:row.frame_count_delta;
+        const label=adjusted?`${delta>=0?'+':''}${delta}（排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧）`:delta==null?'—':delta>0?'+'+delta:String(delta);
+        const rawDelta=row.frame_count_delta;
+        const color=rawDelta==null||rawDelta===0?'diff-neutral':rawDelta>0?'diff-positive':'';
+        const style=rawDelta!=null&&rawDelta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=row.agent_analysis;
         const missingAnalysis=!hasBaseline?((page-1)*pageSize+index>=5?'未纳入 TOP5':row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysis=agent?.status==='succeeded'
-          ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`
+          ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${agent.generation_mode==='deterministic_no_correspondence'?'查看对应情况':'查看分析'}${agent.synthesis_status==='partial'?'（部分完成）':agent.synthesis_status==='unavailable'?'（未形成可靠归纳）':''}</button>`
           : `<span class="muted">${agent?'分析未生成':missingAnalysis}</span>`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(label)}</td><td>${analysis}</td></tr>`;
+        const rawTitle=adjusted?` title="原始丢帧差值：${esc(row.frame_count_delta>0?'+'+row.frame_count_delta:row.frame_count_delta)}；排除不对应执行后仅比较共有执行的数量变化"`:'';
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
@@ -113,7 +143,95 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     render();
   }
 
+  function relatedOperationAnalysis(frame){
+    const rows=ov.operation_comparison?.rows||[];
+    const index=rows.findIndex(row=>row.app_name===frame.app_name&&row.test_scene_name===frame.test_scene_name&&
+      row.atom_scene_operation===frame.atom_scene_operation&&row.agent_analysis?.status==='succeeded'&&
+      row.agent_analysis?.codrax_investigations?.length);
+    return index<0?'':`<p class="muted">此入口展示关联操作的调查，是否适用于本帧以原始证据为准。</p><button type="button" class="pager-btn" data-related-operation-analysis="${index}">查看关联操作补充分析及 codrax agent 原始结论</button>`;
+  }
+
   initOperationComparison();
+  const frameComparisonIndex=new Map();
+  const frameComparisonKey=(frame,row=frame)=>JSON.stringify([frame.frame_key||frame.observation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
+  for(const row of ov.operation_comparison?.rows||[]){
+    for(const result of row.agent_analysis?.frame_comparisons||[]){
+      if(!result.target_frame)continue;
+      for(const frame of [result.target_frame,...(result.baseline_frames||[])]){
+        for(const identity of frame.report_frame_keys||[frame.observation_id]){
+          const key=frameComparisonKey({observation_id:identity},row);
+          if(!frameComparisonIndex.has(key))frameComparisonIndex.set(key,[]);
+          const records=frameComparisonIndex.get(key);
+          if(!records.includes(result))records.push(result);
+        }
+      }
+    }
+  }
+  function frameComparisonButton(frame){
+    const key=frameComparisonKey(frame);
+    const results=frameComparisonIndex.get(key);
+    const label=results?.some(result=>result.method==='standard_request')?'Codrax 分析':'分析详情';
+    return results?.length?`<button type="button" class="pager-btn" aria-haspopup="dialog" aria-controls="frameComparisonDialog" data-frame-comparison="${esc(key)}">${label}</button>`:'';
+  }
+  function frameHasCodraxAnalysis(frame){
+    return (frameComparisonIndex.get(frameComparisonKey(frame))||[]).some(result=>
+      Boolean(String(result.answer_html||result.answer_markdown||'').trim()));
+  }
+  function initFrameComparison(){
+    const dialog=document.getElementById('frameComparisonDialog');
+    const body=document.getElementById('frameComparisonBody');
+    const close=document.getElementById('frameComparisonClose');
+    if(!dialog||!body||!close)return;
+    document.addEventListener('click',event=>{
+      const button=event.target.closest('[data-frame-comparison]');
+      if(!button)return;
+      const results=frameComparisonIndex.get(button.dataset.frameComparison);
+      if(!results?.length)return;
+      body.replaceChildren();
+      for(const result of results){
+        const section=document.createElement('section');
+        section.className='frame-comparison-result';
+        const heading=document.createElement('h3');
+        const duration=frame=>`${((frame.end_ns-frame.start_ns)/1e6).toFixed(2)} ms`;
+        const frameLabel=frame=>`VSync ${frame.vsync_id??'未记录'} · ${duration(frame)}`;
+        heading.textContent=`目标 ${frameLabel(result.target_frame)}${result.baseline_frames?.length?' · 基线 '+result.baseline_frames.map(frameLabel).join(' / '):' · 单帧调查'}`;
+        section.appendChild(heading);
+        const status=document.createElement('p');
+        status.className='muted';
+        status.textContent=({compared:'已完成对比',succeeded:'分析完成',partial:'部分完成',inconclusive:'证据不足',failed:'分析失败',timed_out:'分析失败（超时）',not_started:'分析未完成',pending:'尚未完成'})[result.status]||'状态未确认';
+        section.appendChild(status);
+        if(result.source_identity_note){
+          const note=document.createElement('p');
+          note.textContent=result.source_identity_note;
+          section.appendChild(note);
+        }
+        if(result.matching_review){
+          const matching=document.createElement('p');
+          const decision=({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本，不适用基线匹配'})[result.matching_review.decision]||'匹配未确认';
+          matching.textContent=`匹配复核：${decision}。${result.matching_review.reason||''}`;
+          section.appendChild(matching);
+        }
+        // Render stored original prose; never execute agent markup in the report.
+        if(result.answer_html){
+          const iframe=document.createElement('iframe');
+          iframe.setAttribute('sandbox','');
+          iframe.title='帧对比分析结论';
+          iframe.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{font:14px/1.75 system-ui;color:#172033;background:#fff;margin:20px;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid #dce2eb;padding:6px}</style>'+result.answer_html;
+          section.appendChild(iframe);
+        }else{
+          const answer=document.createElement('pre');
+          answer.textContent=result.answer_markdown||result.error||'未取得有效分析结论。';
+          section.appendChild(answer);
+        }
+        body.appendChild(section);
+      }
+      dialog.showModal();
+    });
+    close.addEventListener('click',()=>dialog.close());
+    dialog.addEventListener('close',()=>body.replaceChildren());
+    dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+  }
+  initFrameComparison();
 
   function initPageDistribution(){
     const body=document.getElementById('pageDistributionRows');
@@ -142,6 +260,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         frsort=document.getElementById("frameSort"),frlist=document.getElementById("frameList"),
         frcount=document.getElementById("frameResultCount");
   const frEvidence=document.getElementById('frTraceEvidenceOnly');
+  const frCodrax=document.getElementById('frCodraxAnalysisOnly');
+  const codraxCount=document.getElementById('frCodraxAnalysisCount');
+  if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
   let framePage=1;
   const FRAME_PAGE_SIZE=20;
   if(frEvidence)frEvidence.checked=Boolean(frame.evidence_preview_only);
@@ -169,6 +290,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       ?'展示已保存的基线丢帧自身根因及 Trace 证据，包含未与目标帧配对的记录。'
       :'目标版本展示丢帧及匹配到的基线同义帧；未匹配时保留目标帧分析。';
     if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
+    if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
     cascadeFrame();
   }
 
@@ -589,9 +711,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
           </div>
         </div>
+        ${frameComparisonButton(i)}
       </div>
 
       <div class="frame-body">
+        ${i.matching_review?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${['reference_only','no_correspondence','insufficient'].includes(i.matching_review.decision)?'；原匹配的双帧差异结论不再作为本帧结论展示，保留单帧原生事实。':''}</p>`:''}
         <div class="compare-grid">
           ${versionPanel("target",i.target||{},side==='baseline'?"基线版本":"目标版本",!matched)}
           ${singleDataset?"":matched && i.baseline
@@ -617,6 +741,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                       ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下分别展示两帧自身的分析结论。'
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'+pairedFrameAnalysis(i))
           : targetFrameAnalysis(i.target,side==='baseline'?"基线帧根因":i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
+          ${relatedOperationAnalysis(i)}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'已完成调查，但未提交结构化根因':agent.reason_code?'已完成调查，结构化结果不可用':agent.result_status==='unknown'?'已完成调查，未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
@@ -636,7 +761,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const q=(frs.value||"").trim().toLowerCase();
       const rows=items.filter(i=>{
         if(frEvidence?.checked&&!i.trace_evidence)return false;
-      if(q && !getFrameSearchText(i).includes(q)) return false;
+        if(frCodrax?.checked&&!frameHasCodraxAnalysis(i))return false;
+      if(q && !getFrameSearchText(i,document.getElementById('frFirstCauseOnly')?.checked).includes(q)) return false;
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
@@ -668,8 +794,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frm)frm.addEventListener("change",renderFrames);
   if(frb)frb.addEventListener("change",renderFrames);
   if(frs)frs.addEventListener("input",renderFrames);
+  document.getElementById('frFirstCauseOnly')?.addEventListener('change',renderFrames);
   if(frsort)frsort.addEventListener("change",renderFrames);
   if(frEvidence)frEvidence.addEventListener('change',renderFrames);
+  if(frCodrax)frCodrax.addEventListener('change',renderFrames);
   if(frSide)frSide.addEventListener('change',()=>{switchFrameSide(frSide.value);renderFrames();});
   cascadeFrame();frameUiReady=true;if(initial==='frame')renderFrames();
 
@@ -925,6 +1053,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
         if(frr)delete frr.overviewFirstConclusionRoot;
         if(frEvidence)frEvidence.checked=false;
+        if(frCodrax)frCodrax.checked=false;
         cascadeFrame();
         const frameTab=document.querySelector('[data-page-target="frame"]');
         if(frameTab)frameTab.click();
@@ -948,7 +1077,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
 
-  function getFrameSearchText(item){
+  function getFrameSearchText(item,firstCauseOnly=false){
+    if(firstCauseOnly){
+      const target=item?.target||{};
+      const first=item?.baseline_match?.matched&&item?.conclusion_mode==='difference'&&item?.difference_results?.length
+        ? item.difference_results[0]
+        : target.frame_local_observation?.domain==='frame_local_absolute'
+          ? target.frame_local_observation : target.analysis_results?.[0];
+      return [getFrameFirstConclusion(item),first?.evidence].filter(Boolean).join(' ').toLowerCase();
+    }
     const results=item?.baseline_match?.matched
       ? (item?.difference_results||[])
       : (item?.target?.analysis_results||[]);

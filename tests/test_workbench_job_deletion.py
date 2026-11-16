@@ -46,6 +46,10 @@ def test_delete_clears_owned_data_and_run_catalog_but_not_other_runs(service):
     logs=store.root/'logs';logs.mkdir();log=logs/(job['id']+'-1.log');log.write_text('log')
     metadata=store.project_dir(project['id'])/'metadata'/('a'*32)
     metadata.mkdir(parents=True);(metadata/'inode.json').write_text('{}')
+    revisions=store.project_dir(project['id'])/'summary-reports'/job['id']
+    for name in ('r-previous','r-current'):
+        snapshot=revisions/name;snapshot.mkdir(parents=True);(snapshot/'report.html').write_text(name)
+    other_revision=revisions.parent/'other-task';other_revision.mkdir();(other_revision/'report.html').write_text('keep')
     with store.db(write=True) as db:
         manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()[0])
         manifest['prepared_metadata']=dict(directories=[str(metadata)])
@@ -59,6 +63,7 @@ def test_delete_clears_owned_data_and_run_catalog_but_not_other_runs(service):
     assert response.status_code==200,response.text
     assert response.json()['deleted']
     assert not directory.exists() and not asset.exists() and not log.exists() and not metadata.exists()
+    assert not revisions.exists() and (other_revision/'report.html').read_text()=='keep'
     assert client.get(route).status_code==404
     with store.db() as db:
         assert not db.execute('SELECT 1 FROM artifacts WHERE job_id=?',(job['id'],)).fetchone()

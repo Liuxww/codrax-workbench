@@ -423,6 +423,30 @@ def test_explicit_timeout_override_can_disable_delivery_limit(store,monkeypatch,
     else:assert row['status']=='running'
 
 
+@pytest.mark.parametrize('stage',['summarizing','summary_finalization'])
+def test_summary_and_final_publication_keep_running_past_native_time_budget(store,monkeypatch,stage):
+    job(store,'summary',status='running',attempt=1,engine_run_id='r')
+    class Process:
+        def poll(self):return None
+    class Tree:
+        process=Process()
+        def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=100000)
+        def terminate(self):pytest.fail('summary must not be killed by the native wall budget')
+    scheduler=Scheduler(store,dict(max_tree_rss_bytes=1000,task_timeout_seconds=60))
+    scheduler.active['summary']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=2,attempt=1)
+    from perfsage.workbench.job_progress import ProgressWriter
+    ProgressWriter(store.root,'summary',1)('summarizing',execution_progress=dict(stage=stage,summary_unbounded=True))
+    monkeypatch.setattr(tasks,'task_progress',lambda *a:dict(stage=stage,summary_unbounded=True))
+    monkeypatch.setattr(tasks,'cancel_task',lambda *a:pytest.fail('unexpected cancellation'))
+    scheduler._poll()
+    assert not get_job(store,'summary')['cancel_requested']
+    # The exemption survives the worker's final artifact registration phase.
+    ProgressWriter(store.root,'summary',1)('publication')
+    scheduler._poll()
+    assert not get_job(store,'summary')['cancel_requested']
+    scheduler.output_sampler.close()
+
+
 def test_unconfirmed_written_report_is_not_published_on_recovery(store,monkeypatch):
     job(store,'a',status='running')
     monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(run_id='r',status='running',lease_active=False,cancel_requested=False,

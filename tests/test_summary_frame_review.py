@@ -1,0 +1,123 @@
+"""Review projection invalidates pair displays, not saved native decisions."""
+import copy
+import json
+from pathlib import Path
+import re
+
+import pytest
+
+from perfsage.vnext.summary_frame_review import project_reviewed_frames
+
+
+def sample(decision='no_correspondence'):
+    card=dict(frame_key='target-alias',app_name='app',test_scene_name='case',atom_scene_operation='open',
+        target=dict(analysis_results=[dict(root_cause='native target')]),
+        baseline=dict(observation_id='baseline-alias',analysis_results=[dict(root_cause='native baseline')]),
+        baseline_match=dict(matched=True,score=.99),conclusion_mode='difference',
+        difference_results=[dict(root_cause='OLD PAIR')],difference_investigation=dict(status='supported'),
+        key_evidence=[dict(root_cause='native target',functions=[1],comparison_tables=[dict(title='old pair')])],
+        work_measurement_comparison=dict(old=True),
+        trace_evidence=dict(target=dict(tracks=[]),baseline=dict(tracks=[])))
+    target=dict(observation_id='target',report_frame_keys=['target','target-alias'])
+    baseline=dict(observation_id='baseline',report_frame_keys=['baseline','baseline-alias'])
+    review=dict(target_observation_id='target',decision=decision,reason='saved review',
+        candidate_observation_id='baseline' if decision in ('retain','reference_only') else '')
+    result=dict(method='standard_request',target_frame=target,matching_review=review,
+        baseline_frames=[baseline] if decision in ('retain','reference_only') else [])
+    operation=dict(app_name='app',test_scene_name='case',atom_scene_operation='open',
+        frame_count_delta=10,agent_analysis=dict(frame_comparisons=[result]))
+    return dict(overview=dict(operation_comparison=dict(rows=[operation])),frame=dict(items=[card]))
+
+
+@pytest.mark.parametrize('decision',['no_correspondence','insufficient','reference_only'])
+def test_review_withdraws_old_pair_results_without_mutating_native_data(decision):
+    data=sample(decision);original=copy.deepcopy(data)
+    projected=project_reviewed_frames(data)
+    card=projected['frame']['items'][0]
+    assert data==original
+    assert projected['overview']==data['overview']
+    assert card['target']==data['frame']['items'][0]['target']
+    assert not card['baseline_match']['matched']
+    assert card['difference_results']==[]
+    assert card['difference_investigation']['status']=='matching_review_withdrawn'
+    assert card['conclusion_mode']=='target'
+    assert 'work_measurement_comparison' not in card
+    assert card['key_evidence']==[dict(root_cause='native target',functions=[1])]
+    assert card['baseline']['observation_id']=='baseline-alias'
+    assert card['baseline']['correspondence_use']=='reference_only'
+    assert card['baseline_match']['reference_only']
+    assert card['matching_review']['decision']=='reference_only'
+    assert card['trace_evidence']['baseline']==data['frame']['items'][0]['trace_evidence']['baseline']
+    # Streaming renderer encoding must use the reviewed row, not the list facade.
+    from perfsage.vnext.external_rows import encode_rows
+    encoded=''.join(encode_rows(projected,json.JSONEncoder(ensure_ascii=False)))
+    assert json.loads(encoded)['frame']['items'][0]==card
+
+
+def test_review_never_replaces_native_baseline_or_borrows_another_operation():
+    data=sample('reference_only')
+    result=data['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons'][0]
+    result['baseline_frames'][0]['report_frame_keys']=['new-baseline']
+    assert project_reviewed_frames(data)['frame']['items'][0]==data['frame']['items'][0]
+    data=sample()
+    data['frame']['items'][0]['atom_scene_operation']='different operation'
+    assert project_reviewed_frames(data)['frame']['items'][0]==data['frame']['items'][0]
+
+
+def test_retained_match_keeps_original_pair_and_conflicting_reviews_do_not_choose():
+    data=sample('retain')
+    card=project_reviewed_frames(data)['frame']['items'][0]
+    assert card['difference_results']==[dict(root_cause='OLD PAIR')]
+    assert card['baseline_match']['matched']
+    data=sample()
+    results=data['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons']
+    second=copy.deepcopy(results[0]);second['matching_review']['decision']='insufficient';results.append(second)
+    assert project_reviewed_frames(data)['frame']['items'][0]==data['frame']['items'][0]
+
+
+def test_common_report_adapter_applies_review_and_keeps_input_immutable(monkeypatch):
+    from perfsage.reporting import ReportRenderer
+    from perfsage.vnext.report import _render_projected
+    data=sample();original=copy.deepcopy(data)
+    def chunks(self, report, **kwargs):
+        assert report['frame']['items'][0]['baseline']['observation_id']=='baseline-alias'
+        assert report['frame']['items'][0]['difference_results']==[]
+        assert report['overview']==original['overview']
+        yield 'reviewed report'
+    monkeypatch.setattr(ReportRenderer,'chunks',chunks)
+    assert ''.join(_render_projected(data,{},None))=='reviewed report'
+    assert data==original
+
+
+def test_real_report_payload_uses_reviewed_card(tmp_path):
+    from perfsage.vnext.report import _render_projected
+    data=json.loads((Path(__file__).resolve().parents[1]/'sample_report_data.json').read_text('utf8'))
+    card=data['frame']['items'][0]
+    card.update(conclusion_mode='difference',difference_results=[dict(root_cause='OLD_PAIR_SENTINEL')])
+    target=dict(observation_id=card['frame_key'])
+    result=dict(method='standard_request',target_frame=target,baseline_frames=[],
+        matching_review=dict(target_observation_id=card['frame_key'],decision='insufficient',
+            candidate_observation_id='',reason='复核未确认'))
+    operation={k:card.get(k) for k in ('app_name','test_scene_name','atom_scene_operation')}
+    operation.update(target_count=1,baseline_count=1,frame_count_delta=0,
+        agent_analysis=dict(status='succeeded',frame_comparisons=[result]))
+    data['overview']['operation_comparison']=dict(rows=[operation])
+    original=copy.deepcopy(data)
+    html=''.join(_render_projected(data,{},None,scratch_dir=tmp_path))
+    payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
+    shown=payload['frame']['items'][0]
+    assert shown['difference_results']==[]
+    expected_baseline=dict(card['baseline'],correspondence_use='reference_only') if card.get('baseline') else None
+    assert shown['baseline']==expected_baseline
+    assert shown['matching_review']['decision']==('reference_only' if card.get('baseline') else 'insufficient')
+    assert 'OLD_PAIR_SENTINEL' not in html
+    assert '预分析匹配基线' in html
+    assert data==original
+
+
+def test_only_originally_unmatched_frame_stays_single():
+    data=sample('insufficient');data['frame']['items'][0]['baseline']=None
+    card=project_reviewed_frames(data)['frame']['items'][0]
+    assert card['baseline'] is None
+    assert not card['baseline_match']['reference_only']
+    assert card['difference_results']==[]

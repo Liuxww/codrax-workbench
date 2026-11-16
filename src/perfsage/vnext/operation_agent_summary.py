@@ -1,9 +1,10 @@
 """Bounded operation investigations followed by reuse-first version synthesis."""
 from concurrent.futures import ThreadPoolExecutor,as_completed
+from collections import OrderedDict
 from contextlib import ExitStack
 from html.parser import HTMLParser
 from pathlib import Path
-from threading import Event
+from threading import Event,RLock
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ import tempfile
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from . import version_summary
-from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,REPORT_TIMEOUT_SECONDS,model_settings,model_identity
+from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,OPERATION_TIMEOUT_SECONDS as REPORT_TIMEOUT_SECONDS,model_settings,model_identity
 from .summary_agent import invoke_summary,policy_identity
 from .artifact_io import write_text_chunks
 from .contracts import stable_id
@@ -21,17 +22,17 @@ from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
 
-SCHEMA='operation-agent-summary/17-startup-state-comparison'
+SCHEMA='operation-agent-summary/21-strict-correspondence'
 LOG=logging.getLogger(__name__)
 
 
-def select(overview,*,has_baseline=True):
+def select(overview,*,has_baseline=True,intensity='medium'):
     comparison=overview.get('operation_comparison') or {}
     if comparison.get('status')!='available':return []
     metric='frame_count_delta' if has_baseline else 'target_count'
     rows=[row for row in comparison.get('rows',[]) if (row.get(metric) or 0)>0]
     rows.sort(key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
-    limit=min(5,len(rows))
+    limit=len(rows) if intensity=='high' else min(5,len(rows))
     version_delta=(overview.get('version_comparison') or {}).get('frame_count_delta')
     if has_baseline and version_delta is not None and version_delta>0:
         cumulative=sum(row[metric] for row in rows[:limit])
@@ -65,7 +66,7 @@ def _attach(result,selected,analyses):
     for row in comparison['rows']:
         key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
         clean={k:v for k,v in row.items() if k!='agent_analysis'}
-        if key in ranks:clean['agent_analysis']=dict(analyses.get(key) or dict(status='failed'),rank=ranks[key])
+        if key in ranks:clean['agent_analysis']=dict(analyses.get(key) or dict(status='pending'),rank=ranks[key])
         rows.append(clean)
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows,agent_analysis_enabled=True)))
 
@@ -76,7 +77,21 @@ def _prepare(context,result,selected,check,*,include_version=False):
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
-        streams={row['operation_id']:stack.enter_context(tempfile.TemporaryFile(mode='w+t',encoding='utf-8',newline='\n',dir=root)) for row in selected}
+        scratch=Path(stack.enter_context(tempfile.TemporaryDirectory(dir=root)))
+        streams={row['operation_id']:scratch/(row['operation_id']+'.jsonl') for row in selected}
+        opened=OrderedDict()
+        def close_streams():
+            while opened:opened.popitem(last=False)[1].close()
+        stack.callback(close_streams)
+        def stream_for(key):
+            # High intensity can select every operation. Bound descriptors while
+            # preserving one pass over saved facts and their original order.
+            stream=opened.pop(key,None)
+            if stream is None:
+                if len(opened)>=32:opened.popitem(last=False)[1].close()
+                stream=streams[key].open('a',encoding='utf-8',newline='\n')
+            opened[key]=stream
+            return stream
         version=stack.enter_context(tempfile.TemporaryFile(mode='w+t',encoding='utf-8',newline='\n',dir=root)) if include_version else None
         version_count=1
         if version:
@@ -88,7 +103,7 @@ def _prepare(context,result,selected,check,*,include_version=False):
         counts={key:1 for key in streams}
         for row in selected:
             operation={key:value for key,value in row.items() if key!='rank'}
-            streams[row['operation_id']].write(json.dumps(dict(record_kind='header',schema=SCHEMA,
+            stream_for(row['operation_id']).write(json.dumps(dict(record_kind='header',schema=SCHEMA,
                 operation=operation,analysis_status=result.get('status'),coverage=result.get('coverage'),
                 analysis_fingerprint=result['analysis_fingerprint']),ensure_ascii=False)+'\n')
         for row in summary() if summary else records:
@@ -104,11 +119,14 @@ def _prepare(context,result,selected,check,*,include_version=False):
             if version:
                 version.write(line);version_count+=1
             if key in streams:
-                streams[key].write(line);counts[key]+=1
+                stream_for(key).write(line);counts[key]+=1
         paths={}
-        for key,stream in streams.items():
-            check();stream.seek(0);path=root/('input-'+key+'.jsonl')
-            write_text_chunks(path,lambda stream=stream:iter(stream));paths[key]=(path,counts[key])
+        close_streams()
+        for key,temporary in streams.items():
+            check();path=root/('input-'+key+'.jsonl')
+            with temporary.open(encoding='utf-8') as stream:
+                write_text_chunks(path,lambda:iter(stream))
+            paths[key]=(path,counts[key])
         if version:
             check();version.seek(0);version_path=root/'version-input.jsonl'
             write_text_chunks(version_path,lambda:iter(version))
@@ -134,6 +152,13 @@ class _Paragraphs(HTMLParser):
 
 
 def _analysis(report,directory):
+    if report.get('transport') == 'codrax-original-summary/1':
+        return dict(status='succeeded', title='操作对应情况' if report.get('generation_mode')=='deterministic_no_correspondence' else '操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',
+            conclusion='原始根因统计与 agent 分析', html=Path(report['html_path']).read_bytes().decode('utf-8'),
+            issues=(report.get('display_answer') or {}).get('issues') or [], agent_status=report.get('agent_status'),
+            generation_mode=report.get('generation_mode'),comparison_scope=report.get('comparison_scope'),
+            frame_comparisons=report.get('frame_comparisons') or [],
+            frame_comparison_diagnostics=report.get('frame_comparison_diagnostics') or [])
     from perfsage.startup_report_projection import without_request_html
     html=without_request_html(Path(report['html_path']).read_text(encoding='utf-8-sig'))
     parser=_Paragraphs();parser.feed(html);parser.close()
@@ -145,14 +170,30 @@ def _analysis(report,directory):
     # Reproject it without another model request; legacy HTML keeps its conclusion.
     response=directory/'response.json'
     if answer is None and response.is_file():answer=json.loads(response.read_text('utf-8'))['answer']
-    return dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
+    value=dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
+    if report.get('summary_architecture')=='langchain-framewise-codrax/1':
+        value.update(summary_architecture=report['summary_architecture'],frame_comparisons=report.get('frame_comparisons') or [])
+        value['comparison_coverage']=report.get('comparison_coverage') or {}
+        value['retained_statistics']=report.get('retained_statistics') or []
+        frames=value['frame_comparisons']
+        ready=sum(bool(row.get('answer_markdown')) for row in frames)
+        failed=sum(row.get('status') in ('failed','timed_out') for row in frames)
+        value['auxiliary_conclusion']=text
+        value['conclusion']='Codrax 逐帧调查：已回收 %d/%d 份原始结论，%d 帧分析失败；逐帧原文为主要分析内容，快速分析与原生统计仅作辅助。'%(ready,len(frames),failed)
+    return value
 
 
-def _run(context,operation,path,count,config,stopped,scans=None):
+def _run(context,operation,path,count,config,stopped,scans=None,investigations=None,on_progress=None):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
-    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config),policy=policy_identity()))
+    from .summary_framewise import ARCHITECTURE,FRAME_PROMPT_VERSION
+    framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
+    strategy=dict(architecture=ARCHITECTURE,prompt_version=FRAME_PROMPT_VERSION,
+        guides=[digest(Path(__file__).with_name('guides')/name) for name in ('frame-difference-request.md','single-frame-request.md')]) if framewise else None
+    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config) if config else None,policy=policy_identity(),
+        **(dict(strategy=strategy) if strategy else {}),
+        investigation=investigations.identity() if investigations is not None else None))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')
@@ -178,12 +219,28 @@ def _run(context,operation,path,count,config,stopped,scans=None):
         input_bytes=frozen.stat().st_size,input_record_count=count,input_sha256=checksum)
     report=None;error=None
     try:
+        if framewise:
+            from .summary_framewise import FramewisePlan
+            from .codrax_runner import validate_config
+            endpoints=validate_config(dict(context.manifest['config'].get('codrax') or {},enabled=True))['executables']
+            investigations=FramewisePlan(directory,context.manifest,operation,frozen,endpoints)
+            investigations.source_inputs=getattr(scans,'source_inputs',None)
+            packet['summary_architecture']=ARCHITECTURE
+            if on_progress is not None:
+                def observe(report):
+                    partial=dict(_analysis(report,Path(report['html_path']).parent),transport=report['transport'],
+                        synthesis={},synthesis_status='partial',codrax_investigations=report['codrax_investigations'])
+                    on_progress(partial)
+                investigations.report_observer=observe
         from .phase_progress import PhaseProgress
-        with PhaseProgress('operation_agent_summary',heartbeat_seconds=None,operation_id=operation['operation_id'],endpoint=config['endpoints'][0]['id']):
-            report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison' if has_baseline else 'operation summary',scans=scans)
+        with PhaseProgress('operation_agent_summary',heartbeat_seconds=None,operation_id=operation['operation_id'],endpoint=config['endpoints'][0]['id'] if config else 'codrax'):
+            report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison' if has_baseline else 'operation summary',scans=scans,
+                **({'investigations':investigations} if investigations is not None else {}))
         if digest(frozen)!=checksum:raise ValueError('operation input changed during agent execution')
         analysis=dict(_analysis(report,directory),transport=report.get('transport','evidence-summary-agent/1'),
-            synthesis=report.get('answer') or {},summary=(report.get('display_answer') or {}).get('summary'))
+            synthesis=report.get('answer') or {},summary=(report.get('display_answer') or {}).get('summary'),
+            codrax_investigations=report.get('codrax_investigations') or [],
+            saved_input_path=str(frozen),saved_input_sha256=checksum)
         if report.get('synthesis_status','complete')!='complete':
             analysis['synthesis_status']=report['synthesis_status']
     except native_unit.NativeUnitCancelled:raise
@@ -195,13 +252,15 @@ def _run(context,operation,path,count,config,stopped,scans=None):
     return analysis
 
 
-def add_summaries(context,result,*,cancelled=lambda:False):
+def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
     """Optional narratives cannot prevent publication of the native report."""
     from .run_control import cancellation_requested
     def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
     try:
         check()
-        return _add_summaries(context,result,cancelled=cancelled)
+        if context.manifest.get('config',{}).get('analysis_intensity')=='low':
+            return _statistics_only(context,result,check)
+        return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check()
@@ -211,15 +270,35 @@ def add_summaries(context,result,*,cancelled=lambda:False):
             error_type=type(error).__name__,error=str(error))))
 
 
-def _add_summaries(context,result,*,cancelled=lambda:False):
+def _statistics_only(context,result,check):
+    from .summary_framewise import FramewisePlan,assemble_framewise
+    base=dict(result,overview=_clean(result['overview']))
+    selected=select(base['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,intensity='high')
+    paths=_prepare(context,base,selected,check)
+    analyses={}
+    for operation in selected:
+        check();path,_=paths[operation['operation_id']]
+        directory=path.parent/('statistics-'+operation['operation_id']);directory.mkdir(exist_ok=True)
+        plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
+        report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
+        analyses[operation['operation_id']]=dict(_analysis(report,directory),generation_mode='deterministic_statistics',
+            conclusion='预分析统计（未调用 Agent）',synthesis={},synthesis_status='complete',codrax_investigations=[])
+    return _attach(base,selected,analyses)
+
+
+def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
-    selected=select(result['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False)
+    selected=select(result['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
+        intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
     base=dict(result,overview=_clean(result['overview']))
+    # Missing model configuration must not discard deterministic statistics or
+    # completed Codrax results; downstream failures remain explicit receipts.
     try:config=model_settings(context)
-    except Exception:
-        return dict(base,overview=dict(_attach(base,selected,{})['overview'],
-            agent_version_summary=dict(status='failed',error='summary_model_unavailable')))
+    except Exception:config=None
+    if config is None and not selected:
+        return dict(base,overview=dict(base['overview'],agent_version_summary=dict(status='failed',
+            error='summary_model_unavailable',synthesis_status='unavailable')))
     stop=Event()
     from .run_control import cancellation_requested
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
@@ -228,24 +307,51 @@ def _add_summaries(context,result,*,cancelled=lambda:False):
     analyses={}
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
+    from .summary_sources import SummarySourceInputs
+    scans.source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+    from .summary_codrax import CodraxSummaryInvestigations
+    from .summary_framewise import ARCHITECTURE
+    framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
+    investigations=None if framewise else CodraxSummaryInvestigations(context.run,context.manifest,version_facts[0],selected,
+        result.get('sources') or [],stopped,has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False)
+    publication_lock=RLock();completed_operations=set()
+    def publish_progress():
+        if on_progress is None:return
+        try:on_progress(_attach(base,selected,dict(analyses)),finished=len(completed_operations),total=len(selected))
+        except native_unit.NativeUnitCancelled:raise
+        except Exception:
+            check();LOG.exception('stage=summary_refresh status=deferred; investigation continues')
+    def observe_operation(operation,analysis):
+        with publication_lock:
+            analyses[operation['operation_id']]=analysis
+            publish_progress()
     pool=ThreadPoolExecutor(max_workers=5,thread_name_prefix='report-summary')
     futures={}
     try:
         for operation in selected:
             path,count=paths[operation['operation_id']]
-            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans)]=operation
+            kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
+            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=operation
         for future in as_completed(futures):
             operation=futures[future]
             try:
-                analyses[operation['operation_id']]=future.result()
+                analysis=future.result()
             except native_unit.NativeUnitCancelled:
                 stop.set();raise
             except Exception as exc:
-                LOG.warning('operation summary unavailable: %s',exc);analyses[operation['operation_id']]=dict(status='failed')
+                LOG.warning('operation summary unavailable: %s',exc);analysis=dict(status='failed')
+            with publication_lock:
+                analyses[operation['operation_id']]=analysis
+                completed_operations.add(operation['operation_id'])
+                publish_progress()
         check()
-        return version_summary.add_investigation(context,_attach(base,selected,analyses),version_facts,config,cancelled=stopped,scans=scans)
+        if framewise:
+            combined=_attach(base,selected,analyses)
+            return version_summary.add_investigation(context,combined,version_facts,config,cancelled=stopped,scans=None,investigations=None)
+        return version_summary.add_investigation(context,_attach(base,selected,analyses),version_facts,config,cancelled=stopped,scans=scans,investigations=investigations)
     finally:
         stop.set()
         for future in futures:future.cancel()
         pool.shutdown(wait=True)
         scans.close()
+        if investigations is not None:investigations.close()

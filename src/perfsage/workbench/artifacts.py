@@ -84,16 +84,22 @@ def _scope_index(value,paths,*,descriptors=False):
     return {path:list(scopes.values()) for path,scopes in indexed.items()}
 
 
-def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome_progress=None):
+def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome_progress=None,progressive=False):
     """Publication is atomic with cancellation/permission revalidation."""
     if not isinstance(job_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',job_id):
         raise WorkbenchError('invalid_job')
     with ExitStack() as cleanup:
         return _publish_job(store,job_id,engine_status,attempt=attempt,
-                            outcome_status=outcome_status,outcome_progress=outcome_progress,cleanup=cleanup)
+                            outcome_status=outcome_status,outcome_progress=outcome_progress,cleanup=cleanup,progressive=progressive)
 
 
-def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress,cleanup):
+def uses_summary_publication(request):
+    config=request.get('configuration') or {}
+    return (config.get('summary_architecture')=='langchain-framewise-codrax/1'
+            and config.get('analysis_intensity')!='low')
+
+
+def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress,cleanup,progressive=False):
     from .worker import authorized
     if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
     with store.db() as db:
@@ -109,6 +115,23 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 row=db.execute('SELECT manifest FROM datasets WHERE id=? AND project_id=?',(dataset,job['project_id'])).fetchone()
                 if row and row['manifest']:entries.extend(json.loads(row['manifest']).get('entries',[]))
     # File reads, hashing and result traversal must never hold the catalog writer.
+    if progressive:
+        # Published revisions are immutable: a concurrent download keeps its
+        # original file while the same artifact id is atomically advanced later.
+        import shutil
+        # Keep the revision component short for Windows report/index sidecars.
+        revisions=store.project_dir(job['project_id'])/'summary-reports'/job_id
+        revisions.mkdir(parents=True,exist_ok=True)
+        revision=Path(tempfile.mkdtemp(prefix='r-',dir=revisions))
+        sealed=[False]
+        cleanup.callback(lambda:None if sealed[0] else shutil.rmtree(revision,ignore_errors=True))
+        paths={}
+        for name,path in engine_status.get('artifacts',{}).items():
+            if name in ('report.html','analysis.json','result.json'):
+                source=_controlled(store,job['project_id'],path)
+                destination=revision/source.name;shutil.copy2(source,destination);paths[name]=str(destination)
+            else:paths[name]=path
+        engine_status=dict(engine_status,artifacts=paths)
     prepared=[]
     replacements={}
     from .trace_links import report_projection
@@ -121,7 +144,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if name.endswith('.html') and (prefix or request.get('kind')=='startup'):
             with store.db() as db:
                 existing=db.execute('SELECT sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()
-            if existing is None:
+            if existing is None or progressive:
                 sources=engine_status.get('artifacts',{})
                 source=next((sources[key] for key in ('analysis.json','result.json') if key in sources),None)
                 if source is None:raise WorkbenchError('report_projection_unavailable',409)
@@ -197,7 +220,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         for name,(temporary,target) in replacements.items():
             existing=db.execute('SELECT sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()
             digest=next(row[3] for row in prepared if row[0]==name)
-            if existing is not None:
+            if existing is not None and not progressive:
                 if existing['sha256']!=digest:raise WorkbenchError('artifact_changed',409)
             else:
                 os.replace(temporary,target)
@@ -206,7 +229,10 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if index_identities is not None:
             os.replace(index_candidate,index_path)
             index_identities[INDEX_NAME]=file_identity(index_path)
-        db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
+        if progressive:
+            db.executemany('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(job_id,name) DO UPDATE SET path=excluded.path,media_type=excluded.media_type,access=excluded.access,sha256=excluded.sha256,state=\'published\'',artifact_rows)
+        else:
+            db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
         if index_identities is not None:
             index_row=db.execute('SELECT id,sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,INDEX_NAME)).fetchone()
             if index_row['sha256']!=index_digest:raise WorkbenchError('artifact_changed',409)
@@ -223,6 +249,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if outcome_status in ('completed','partial'):
             from .evolution_collection import enqueue_publication
             enqueue_publication(db,current,prepared)
+    if progressive:sealed[0]=True
     return True
 
 

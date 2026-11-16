@@ -17,19 +17,49 @@ from .summary_statistics import cause_ref,root_group_ref
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 
-def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None):
+
+def saved_operation_rollup(result,error):
+    """Publish saved operation conclusions when cross-operation synthesis fails.
+
+    This is an explicitly partial index, never a substitute causal investigation.
+    Native counts and the existing per-operation report remain untouched.
+    """
+    from html import escape
+    rows=(result['overview'].get('operation_comparison') or {}).get('rows') or []
+    sections=[];coverage=[]
+    for row in rows:
+        analysis=row.get('agent_analysis') or {}
+        if not analysis:continue
+        label=' / '.join(str(row.get(key) or '') for key in ('app_name','test_scene_name','atom_scene_operation'))
+        text=(analysis.get('synthesis') or {}).get('summary') or analysis.get('summary') or analysis.get('conclusion')
+        if analysis.get('summary_architecture')=='langchain-framewise-codrax/1':text=analysis.get('conclusion')
+        usable=analysis.get('status')=='succeeded' and analysis.get('synthesis_status')!='unavailable' and bool(text)
+        coverage.append(dict(operation=label,status='available' if usable else 'unavailable',
+            synthesis_status=analysis.get('synthesis_status','complete') if usable else 'unavailable'))
+        sections.append('<li><strong>'+escape(label)+'</strong><p>'+escape(str(text) if usable else
+            '本操作总结未完成；请查看原生统计，原因尚未形成结论。')+'</p></li>')
+    available=sum(item['status']=='available' for item in coverage)
+    if not available:
+        return dict(status='failed',schema=SCHEMA,error='version_summary_investigation_failed',
+            synthesis_status='unavailable',operation_coverage=coverage,error_type=type(error).__name__)
+    notice='跨操作综合未完成。以下仅汇集已保存的操作结论，未形成新的版本级根因判断；缺失项已标明。'
+    return dict(status='succeeded',schema=SCHEMA,synthesis_status='partial',
+        generation_mode='saved_operation_rollup',input_coverage='available_saved_operation_summaries',
+        operation_coverage=coverage,available_operations=available,unavailable_operations=len(coverage)-available,
+        error_type=type(error).__name__,html='<section><h3>版本总结（部分结果）</h3><p>'+notice+'</p><ul>'+''.join(sections)+'</ul></section>')
+
+def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None):
     """Keep completed operation summaries when version preparation/publication fails."""
     try:
-        return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans)
+        return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check_cancelled(cancelled)
         LOG.exception('stage=version_investigation status=failed phase=prepare_or_publish')
-        return dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='failed',
-            error_type=type(error).__name__,error=str(error))))
+        return dict(result,overview=dict(result['overview'],agent_version_summary=saved_operation_rollup(result,error)))
 
 
-def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None):
+def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None):
     """Synthesize across all saved operations, not only displayed TOP3 issues."""
     from . import summary_agent
     check_cancelled(cancelled)
@@ -41,13 +71,29 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         operation={key:row.get(key) for key in
         ('app_name','test_scene_name','atom_scene_operation','target_count','baseline_count','frame_count_delta')},
         status=(row.get('agent_analysis') or {}).get('status','not_selected'),
-        synthesis=(row.get('agent_analysis') or {}).get('synthesis')) for row in operation_rows if row.get('agent_analysis')]
+                synthesis=(row.get('agent_analysis') or {}).get('synthesis'),
+                auxiliary_statistics=(row.get('agent_analysis') or {}).get('retained_statistics') or [],
+                execution_coverage=(row.get('agent_analysis') or {}).get('comparison_coverage') or {},
+                frame_results=[{key:frame.get(key) for key in ('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')}
+                    for frame in (row.get('agent_analysis') or {}).get('frame_comparisons') or []],
+                codrax_investigations=(row.get('agent_analysis') or {}).get('codrax_investigations') or []) for row in operation_rows if row.get('agent_analysis')]
+    summary_only=(context.manifest.get('config',{}).get('summary_architecture')=='langchain-framewise-codrax/1' or
+        any((row.get('agent_analysis') or {}).get('summary_architecture')=='langchain-framewise-codrax/1' for row in operation_rows))
     comparison={key:value for key,value in (overview.get('operation_comparison') or {}).items() if key!='rows'}
     global_overview=dict(version_comparison=overview.get('version_comparison'),operation_comparison=comparison)
     has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+    if investigations is not None and has_baseline:
+        counts=investigations.execution_coverage()
+        counts={k:v for k,v in counts.items() if k!='executions'}
+        expected=global_overview.get('version_comparison') or {}
+        counts['report_totals_match']=(counts['totals']['target_frames']==expected.get('target_frame_count') and
+            counts['totals']['baseline_frames']==expected.get('baseline_frame_count'))
+        global_overview['execution_coverage_comparison']=counts
     identity=stable_id('version-investigation',dict(schema=summary_agent.SCHEMA,input_sha256=checksum,
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
-        model=model_identity(settings),policy=summary_agent.policy_identity(version=True)))
+        model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
+        **(dict(rollup_guide_sha256=digest(Path(__file__).with_name('guides')/'version-operation-summary.md')) if summary_only else {}),
+        investigation=investigations.identity() if investigations is not None else None))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('version frozen summary facts changed')
@@ -63,20 +109,26 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     packet=dict(schema=summary_agent.SCHEMA,analysis_task='version_investigation_summary',run_id=context.manifest['run_id'],
         evidence_path=str(frozen),input_sha256=checksum,input_bytes=frozen.stat().st_size,input_record_count=count,
         has_baseline=has_baseline,
-        version_overview=global_overview,operation_summaries=summaries)
+        version_overview=global_overview,operation_summaries=summaries,summary_from_operations_only=summary_only)
     report=None;error=None
     try:
-        report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,task_name='version investigation',scans=scans)
+        report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,task_name='version investigation',scans=scans,
+            **({'investigations':investigations} if investigations is not None else {}))
         summary=dict(status='succeeded',schema=summary_agent.SCHEMA,transport=report['transport'],
-            html=Path(report['html_path']).read_text('utf-8'),synthesis=report['answer'],
-            input_coverage='all_saved_frame_records',operation_count=len(operation_rows))
+            html=Path(report['html_path']).read_bytes().decode('utf-8'),synthesis=report['answer'],agent_status=report.get('agent_status'),
+            generation_mode=report.get('generation_mode'),comparison_scope=report.get('comparison_scope'),
+            input_coverage='saved_operation_statistics_and_codrax_results' if summary_only else 'all_saved_frame_records',operation_count=len(operation_rows),
+            investigated_operation_count=len(summaries),
+            codrax_investigations=report.get('codrax_investigations') or [])
         if report.get('synthesis_status','complete')!='complete':
             summary['synthesis_status']=report['synthesis_status']
+        if report.get('synthesis_status')=='unavailable':
+            summary=saved_operation_rollup(result,RuntimeError('version investigation unavailable'))
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         check_cancelled(cancelled);error=dict(type=type(exc).__name__,message=str(exc))
         LOG.warning('version investigation failed: %s',exc)
-        summary=dict(status='failed',schema=summary_agent.SCHEMA,error='version_summary_investigation_failed')
+        summary=saved_operation_rollup(result,exc)
     with context.publication_guard():
         check_cancelled(cancelled)
         atomic_json(marker,dict(identity=identity,summary=summary,report=report,error=error),ensure_ascii=False)
@@ -129,6 +181,9 @@ def _frame(row):
     value['scope']={key:value for key,value in (row.get('scope') or {}).items() if key in (
         'test_case_execution_id','operation_index','operation_type','operation_start_us','operation_end_us',
         'page_name','platform','frame_type','frame_types')}
+    for key in ('operation_alignment','baseline_operation_alignment'):
+        if key in page:value[key]=page[key]
+        elif key in row:value[key]=row[key]
     value['summary_context']=frame.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
     # Reuse saved paired causes, never observational delta summaries, without
     # transporting large investigation/Trace trees.
@@ -153,6 +208,7 @@ def _eligible(manifest,result):
     if result.get('kind')=='fence-gap':return True
     if not result.get('frame_card_schema'):return False
     config=manifest.get('config',{})
+    if config.get('summary_architecture')=='langchain-framewise-codrax/1' and (result.get('overview',{}).get('operation_comparison') or {}).get('status')=='available':return True
     return (config.get('report_summary_scope')=='version' or
         (config.get('prepared_local_tools') or {}).get('source_kind')=='version' or any(
         source.get('acquisition_ref') or source.get('acquired_ref') for source in manifest.get('sources',[])))
@@ -171,6 +227,7 @@ def _window(row):
 def add_summary(context,result,*,cancelled=lambda:False):
     """Preserve numerical/native results even if optional narrative generation fails."""
     manifest=context.manifest
+    if manifest.get('config',{}).get('analysis_intensity')=='low':return result
     if not _eligible(manifest,result):return result
     if result.get('kind')!='fence-gap':
         from .operation_agent_summary import add_summaries

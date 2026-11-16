@@ -1,0 +1,62 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const script=fs.readFileSync(require('node:path').join(__dirname,'../static/report.js'),'utf8');
+const start=script.indexOf('  const frameComparisonIndex=');
+const end=script.indexOf('  initFrameComparison();',start)+'  initFrameComparison();'.length;
+class Node{
+  constructor(){this.children=[];this.listeners={};this.attributes={};this.open=false;}
+  replaceChildren(){this.children=[];}
+  appendChild(node){this.children.push(node);}
+  setAttribute(k,v){this.attributes[k]=v;}
+  addEventListener(k,v){this.listeners[k]=v;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.listeners.close?.();}
+}
+const dialog=new Node(),body=new Node(),close=new Node();
+const nodes={frameComparisonDialog:dialog,frameComparisonBody:body,frameComparisonClose:close};
+const doc={getElementById:id=>nodes[id],createElement:()=>new Node(),listeners:{},addEventListener(k,v){this.listeners[k]=v;}};
+const row={app_name:'app',test_scene_name:'case',atom_scene_operation:'open',agent_analysis:{frame_comparisons:[{
+  status:'partial',answer_markdown:'原文 <script>unsafe()</script>\r\n',target_frame:{observation_id:'t'},baseline_frames:[{observation_id:'b'}]
+}]}};
+const context=vm.createContext({document:doc,ov:{operation_comparison:{rows:[row]}},esc:s=>String(s).replaceAll('&','&amp;').replaceAll('"','&quot;')});
+vm.runInContext(script.slice(start,end),context);
+const frame={frame_key:'t',app_name:'app',test_scene_name:'case',atom_scene_operation:'open'};
+context.frame=frame;
+assert.match(vm.runInContext('frameComparisonButton(frame)',context),/>分析详情<\/button>/);
+context.frame={...frame,frame_key:'other'};
+assert.equal(vm.runInContext('frameComparisonButton(frame)',context),'');
+context.frame={...frame,atom_scene_operation:'close'};
+assert.equal(vm.runInContext('frameComparisonButton(frame)',context),'');
+context.frame={...frame,frame_key:'b'};
+assert.match(vm.runInContext('frameComparisonButton(frame)',context),/>分析详情<\/button>/);
+doc.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['t','app','case','open'])}})}});
+assert(dialog.open);
+assert.equal(body.children[0].children[2].textContent,row.agent_analysis.frame_comparisons[0].answer_markdown);
+assert.equal(body.children[0].children[1].textContent,'部分完成');
+close.listeners.click();assert(!dialog.open);assert.equal(body.children.length,0);
+row.agent_analysis.frame_comparisons[0].answer_html='<p>原文</p><script>unsafe()</script>';
+doc.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['t','app','case','open'])}})}});
+const iframe=body.children[0].children[2];
+assert.equal(iframe.attributes.sandbox,'');
+assert.match(iframe.srcdoc,/default-src 'none'/);
+assert(iframe.srcdoc.endsWith(row.agent_analysis.frame_comparisons[0].answer_html));
+dialog.close();assert.equal(body.children.length,0);
+const single={method:'standard_request',status:'failed',error:'分析失败：重试后仍无结果',answer_markdown:'',
+  target_frame:{observation_id:'single',vsync_id:0,start_ns:1000000000,end_ns:1050000000},baseline_frames:[],
+  matching_review:{decision:'insufficient',reason:'匹配未确认 <script>unsafe()</script>'}};
+vm.runInContext('frameComparisonIndex.set(JSON.stringify(["single","app","case","open"]),[])',context);
+context.single=single;
+vm.runInContext('frameComparisonIndex.get(JSON.stringify(["single","app","case","open"])).push(single)',context);
+context.frame={...frame,frame_key:'single'};
+assert.match(vm.runInContext('frameComparisonButton(frame)',context),/>Codrax 分析<\/button>/);
+doc.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['single','app','case','open'])}})}});
+assert(dialog.open);
+assert.match(body.children[0].children[0].textContent,/单帧调查/);
+assert.match(body.children[0].children[0].textContent,/目标 VSync 0/);
+assert.equal(body.children[0].children[1].textContent,'分析失败');
+assert.equal(body.children[0].children[2].textContent,'匹配复核：匹配未确认。匹配未确认 <script>unsafe()</script>');
+assert.equal(body.children[0].children[3].textContent,single.error);
+close.listeners.click();assert.equal(body.children.length,0);
+assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',context),false,'failed investigation without an answer is excluded');
+single.answer_html='<table><tr><td>Codrax original answer</td></tr></table>';
+assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',context),true,'saved native HTML counts as a Codrax answer');
+console.log('Frame comparison exact binding, stored original display and close passed');

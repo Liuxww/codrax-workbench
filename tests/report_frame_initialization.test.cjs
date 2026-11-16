@@ -10,8 +10,8 @@ class Element {
 const assets=['frame_trace_evidence.js','resource_tables.js','report.js','local_trace.js'];
 for(const initial of ['#frame','#overview'])for(const matched of [false,true])for(const sandboxed of [false,true])for(const readyState of ['loading','complete']){
   const nodes=new Map(['frFilterApplication','frFilterTestCase','frFilterAtomicOperation','frFilterRootCause',
-    'frFilterMatchStatus','frFilterBaselineStatus','frSearch','frameSort','frameList',
-    'frameResultCount','frTraceEvidenceOnly','frTraceEvidenceCount','framePager',
+    'frFilterMatchStatus','frFilterBaselineStatus','frSearch','frFirstCauseOnly','frameSort','frameList',
+    'frameResultCount','frTraceEvidenceOnly','frTraceEvidenceCount','frCodraxAnalysisOnly','frCodraxAnalysisCount','framePager',
     'issueSearch','issueList','frViewSide','frameViewCount','frameViewCountLabel','frameObservedCount',
     'frameViewDescription'].map(id=>[id,new Element()]));
   const tab=new Element();tab.dataset.pageTarget='frame';
@@ -34,7 +34,9 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
       {app_name:'抖音',test_scene_name:'case2',atom_scene_operation:'抖音启动',affected_frames:4}
     ]},
     {root_cause:'IO wait',app_name:'other',representative_frame_keys:[]}
-  ]},frame:{items:[item],baseline_items_available:true,baseline_items:Array.from({length:25},(_,i)=>({
+  ],operation_comparison:{rows:[{app_name:'app',agent_analysis:{frame_comparisons:[{
+    status:'succeeded',answer_markdown:'Saved Codrax answer',target_frame:{observation_id:'saved-frame'},baseline_frames:[]
+  }]}}]}},frame:{items:[item],baseline_items_available:true,baseline_items:Array.from({length:25},(_,i)=>({
     frame_key:'unpaired-'+i,app_name:'baseline-app',frame_count:i===0?3:1,
     target:{function_name:'baselineFrame '+i,frame_duration_ms:100-i,
       analysis_results:[{root_cause:'Baseline CPU',status:'supported',evidence:'BASELINE_SAVED'}]},
@@ -49,6 +51,13 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   domReady.forEach(handler=>handler());
   if(initial==='#overview')tab.listeners.click();
   assert.equal(nodes.get('frameResultCount').textContent,1);
+  assert.equal(nodes.get('frCodraxAnalysisCount').textContent,1);
+  nodes.get('frCodraxAnalysisOnly').checked=true;nodes.get('frCodraxAnalysisOnly').listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,1);
+  nodes.get('frTraceEvidenceOnly').checked=true;nodes.get('frTraceEvidenceOnly').listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,0,'Codrax and Trace evidence filters intersect');
+  nodes.get('frCodraxAnalysisOnly').checked=false;nodes.get('frCodraxAnalysisOnly').listeners.change();
+  nodes.get('frTraceEvidenceOnly').checked=false;nodes.get('frTraceEvidenceOnly').listeners.change();
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,1);
   assert.match(nodes.get('frameList').innerHTML,/40/);
   assert.match(nodes.get('frameList').innerHTML,/已完成调查，但未提交结构化根因/);
@@ -88,6 +97,34 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(nodes.get('frameResultCount').textContent,1);
   search('frSearch','');
   assert.equal(nodes.get('frameResultCount').textContent,1);
+  // First-cause search excludes supplementary conclusions and unrelated metadata.
+  const firstOnly=nodes.get('frFirstCauseOnly');
+  const originalTarget=item.target,originalMode=item.conclusion_mode,originalDifference=item.difference_results;
+  const savedCauses=[{root_cause:'Primary CPU',evidence:'Primary evidence'},
+    {root_cause:'Secondary IO',evidence:'Secondary evidence'}];
+  item.target={...item.target,analysis_results:savedCauses,problem_causes:[{label:'Other problem'}]};
+  item.conclusion_mode='difference';item.difference_results=savedCauses;
+  search('frSearch','Secondary');assert.equal(nodes.get('frameResultCount').textContent,1);
+  firstOnly.checked=true;firstOnly.listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,0);
+  for(const query of ['PRIMARY CPU','primary evidence']){
+    search('frSearch',query);assert.equal(nodes.get('frameResultCount').textContent,1);
+  }
+  for(const query of ['Secondary evidence','Other problem','1234']){
+    search('frSearch',query);assert.equal(nodes.get('frameResultCount').textContent,0);
+  }
+  search('frSearch','');assert.equal(nodes.get('frameResultCount').textContent,1);
+  assert.equal(item.target.analysis_results.length,2,'saved conclusions remain intact');
+  // A paired frame without difference conclusions searches its own first cause.
+  item.conclusion_mode='single';item.difference_results=[];
+  search('frSearch','primary evidence');assert.equal(nodes.get('frameResultCount').textContent,1);
+  item.target.frame_local_observation={domain:'frame_local_absolute',root_cause:'Local observation',evidence:'Local evidence'};
+  search('frSearch','primary');assert.equal(nodes.get('frameResultCount').textContent,0);
+  search('frSearch','local evidence');assert.equal(nodes.get('frameResultCount').textContent,1);
+  firstOnly.checked=false;firstOnly.listeners.change();
+  search('frSearch','Secondary');assert.equal(nodes.get('frameResultCount').textContent,matched?0:1);
+  item.target=originalTarget;item.conclusion_mode=originalMode;item.difference_results=originalDifference;
+  search('frSearch','');
   search('issueSearch','CPU');
   assert.match(nodes.get('issueList').innerHTML,/CPU busy/);
   const issueMarkup=nodes.get('issueList').innerHTML;
@@ -114,6 +151,9 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   nodes.get('frTraceEvidenceOnly').checked=true;nodes.get('frTraceEvidenceOnly').listeners.change();
   assert.equal(nodes.get('frameResultCount').textContent,3,'baseline evidence-only count uses baseline weight');
   nodes.get('frTraceEvidenceOnly').checked=false;nodes.get('frTraceEvidenceOnly').listeners.change();
+  nodes.get('frCodraxAnalysisOnly').checked=true;nodes.get('frCodraxAnalysisOnly').listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,0,'no saved Codrax answer does not pass the filter');
+  nodes.get('frCodraxAnalysisOnly').checked=false;nodes.get('frCodraxAnalysisOnly').listeners.change();
   search('frSearch','baselineFrame 24');assert.equal(nodes.get('frameResultCount').textContent,1);
   search('frSearch','1234');assert.equal(nodes.get('frameResultCount').textContent,0);
   side.value='target';side.listeners.change();

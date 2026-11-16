@@ -478,6 +478,16 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
     recover_stopped_writers(store,job['project_id'])
     from .job_progress import ProgressWriter
     progress=ProgressWriter(store.root,job_id,attempt)
+    summary_revisions=[-1]
+    def summary_observer(state):
+        progress('summarizing',execution_progress=state)
+        progress.flush()
+        if state.get('report_available') and state.get('revision',0)>summary_revisions[0]:
+            from .artifacts import publish_job
+            status=tasks.task_status(execution_workspace(store,job),state['run_id'])
+            snapshot=dict(status,status='partial')
+            if publish_job(store,job_id,snapshot,attempt=attempt,progressive=True):
+                summary_revisions[0]=state['revision']
     def complete(status,error_code=None):
         progress.flush()
         finish(store,job_id,attempt,status,error_code)
@@ -570,6 +580,7 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
             progress('analysis')
             options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
             if summary_model is not None:options['summary_model']=summary_model
+            options['summary_observer']=summary_observer
             result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
             if result['status'] in ('completed','partial','failed'):
                 # The facade may return a minimal ack. Read its authoritative
@@ -587,7 +598,7 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,result['run_id']);status='cancelled'
             elif status in ('completed','partial') or (status=='failed' and result.get('artifacts',{}).get('report.html')):
-                from .artifacts import publish_job
+                from .artifacts import publish_job,uses_summary_publication
                 print('报告发布：正在校验并登记分析报告',flush=True)
                 progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
                 summary=optional_input_summary(store,request)
@@ -601,8 +612,11 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
                 # 100% while validation/indexing is still running or may fail.
                 done=dict(stage='publication',finished=1,total=1,unit='reports')
                 outcome=dict(read_progress(store.root,job_id,attempt),execution_progress=done)
+                # A resumed, already-finalized engine run may not invoke this
+                # attempt's observer, but must still advance its stable report id.
+                summary_flow=uses_summary_publication(request)
                 published=publish_job(store,job_id,result,attempt=attempt,outcome_status=status,
-                    outcome_progress=outcome)
+                    outcome_progress=outcome,**(dict(progressive=True) if summary_revisions[0]>=0 or summary_flow else {}))
                 if not published:raise WorkbenchError('publication_rejected')
                 progress('publication',execution_progress=done)
                 print('stage=report_publication status=completed analysis_status=%s' % status,flush=True)

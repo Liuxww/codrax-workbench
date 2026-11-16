@@ -51,10 +51,77 @@ def evidence_label(scope):
 
 
 def _project(rows,groups):
+    if not rows:return [0]*(groups*3)
     if not groups:return []
     result=project_counts(rows,groups,2)
     if result is None:raise RuntimeError('summary statistics native integer projection unavailable')
     return result
+
+
+def frame_totals(rows, check):
+    """Native totals for saved primary records, including unavailable sources."""
+    statistics=SavedStatistics(check)
+    for row in rows:check();statistics.add(row)
+    frames={frame['index']:frame for frame in statistics.frames.values()}
+    encoded=[]
+    for row in rows:
+        check();index=statistics.observations.get(row.get('observation_id'))
+        if index is None:continue
+        frame=frames[index];target=frame['side']=='target';count=frame['count']
+        encoded.append((0,index,count if target else 0,0 if target else count,count if target else -count))
+    values=_project(encoded,1)
+    return dict(target_frames=int(values[0]),baseline_frames=int(values[1]),frame_delta=int(values[2]))
+
+
+def execution_coverage(rows, sources, check):
+    """Project saved counts by declared execution; never infer causal matching.
+
+    SavedStatistics owns physical identities and count validation. The existing
+    native projector performs all deduplication and integer aggregation.
+    """
+    sources={source['source_id']:source for source in sources}
+    statistics=SavedStatistics(check)
+    for row in rows:
+        check();statistics.add(row)
+    frames={frame['index']:frame for frame in statistics.frames.values()}
+    groups={};presence={};unknown=[]
+    def key(source):
+        case,execution=source.get('test_case_name'),source.get('test_case_execution_id')
+        if not case or not execution:
+            unknown.append(source['source_id'])
+            return ('unknown',source['side'],source['source_id'])
+        return (case,execution)
+    identities={}
+    for source in sources.values():
+        check();identity=key(source);identities[source['source_id']]=identity
+        groups.setdefault(identity,len(groups));presence.setdefault(identity,set()).add(source['side'])
+    projected=[];unmapped=False
+    for row in rows:
+        check();index=statistics.observations.get(row.get('observation_id'))
+        if index is None:continue
+        identity=identities.get(row.get('source_id'))
+        if identity is None:unmapped=True;continue
+        frame=frames[index];target=frame['side']=='target';count=frame['count']
+        projected.append((groups[identity],index,count if target else 0,0 if target else count,count if target else -count))
+    values=_project(projected,len(groups))
+    categories={'common':0,'target_only':1,'baseline_only':2};combined=[];executions=[]
+    for identity,index in groups.items():
+        sides=presence[identity]
+        category='common' if sides=={'target','baseline'} else 'target_only' if sides=={'target'} else 'baseline_only'
+        a,b,c=map(int,values[index*3:index*3+3]);combined.append((categories[category],index,a,b,c))
+        executions.append(dict(test_case=identity[0],execution_id=identity[-1],category=category,
+            target_execution_present='target' in sides,baseline_execution_present='baseline' in sides,
+            target_frames=a,baseline_frames=b,frame_delta=c))
+    totals=_project(combined,3)
+    overall=_project([(0,index,a,b,c) for _,index,a,b,c in combined],1)
+    summary={name:dict(executions=len([row for row in executions if row['category']==name]),
+        target_frames=int(totals[index*3]),baseline_frames=int(totals[index*3+1]),frame_delta=int(totals[index*3+2]))
+        for name,index in categories.items()}
+    complete=not unknown and not unmapped
+    return dict(schema='saved-execution-count-projection/1',summary=summary,executions=executions,
+        totals=dict(target_frames=int(overall[0]),baseline_frames=int(overall[1]),frame_delta=int(overall[2])),
+        declared_execution_identity_complete=complete,
+        scope='Saved jank counts grouped by declared case/execution identity. Missing execution is not a normal baseline. Count equality does not prove equal frame cost or code behavior.')
 
 
 class SavedStatistics:

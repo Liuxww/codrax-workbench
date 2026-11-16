@@ -42,6 +42,10 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const summaryJob="({status:'running',report_artifact_id:'stable-report',progress:{execution_progress:{stage:'summarizing',finished:1,total:5}}})";
+  assert.equal(run(`jobStatus(${summaryJob})`),'总结中');
+  assert.match(text(run(`progressNode(${summaryJob})`)),/报告已可下载，结论持续更新/);
+  assert.equal(run("jobStatus({status:'completed',progress:{execution_progress:{stage:'summary_finalization'}}})"),'已完成');
   const originalEnter=run('enter'), originalRoute=route;
   route=async path=>path==='/login'?{body:{user:{username:'guest'},csrf:'default-csrf'}}:originalRoute(path);
   run('enter=async session=>{globalThis.defaultSession=session;}');
@@ -312,7 +316,7 @@ async function main() {
   assert.equal(get('duration-threshold-field').hidden,true);
   get('fence-gap-threshold-number').value='45';
   assert.equal(run('analysisDraft().fence_gap_threshold_ms'),45);
-  assert.equal(run('analysisDraft().analysis_intensity'),'low');
+  assert.equal(run('analysisDraft().analysis_intensity'),'medium');
   get('analysis-intensity').value='high';assert.equal(run('analysisDraft().analysis_intensity'),'high');
   assert.match(run('assistantAnalysisSummary(analysisDraft())'),/分析强度：高/);
   assert.doesNotMatch(run('assistantAnalysisSummary(analysisDraft())'),/10%|30%|参与度/);

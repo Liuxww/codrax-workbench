@@ -6,6 +6,22 @@ from pathlib import Path
 import time
 
 
+SUMMARY_ENDPOINT_CONCURRENCY=3
+
+
+@contextmanager
+def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None):
+    """Choose any available configured program using the existing process locks."""
+    if not endpoints:raise ValueError('Codrax endpoint pool is empty')
+    while True:
+        for endpoint in endpoints:
+            with endpoint_slot(endpoint,capacity,cancel_check,blocking=False) as acquired:
+                if acquired:
+                    yield endpoint
+                    return
+        time.sleep(.1)
+
+
 def _try_lock(stream):
     try:
         if os.name=='nt':
@@ -36,8 +52,12 @@ def endpoint_slot(endpoint,capacity=2,cancel_check=None,*,directory=None,blockin
                 raise CodraxCancelled('cancelled while waiting for Codrax capacity')
             for index in range(capacity):
                 stream=(directory/(key+'-'+str(index)+'.lock')).open('a+b')
-                if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
-                if _try_lock(stream):held=stream;break
+                if _try_lock(stream):
+                    held=stream
+                    # Windows permits locking past EOF. Initialize only after
+                    # admission so a concurrent creator cannot write our byte.
+                    if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
+                    break
                 stream.close()
             if held is None:
                 if not blocking:

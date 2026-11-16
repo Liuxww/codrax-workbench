@@ -2026,6 +2026,7 @@
       "implementation": "native/unit_finding_rows.h",
       "members": [
         "size(): ordered finding count",
+        "concurrent_reads(): false by default; immutable array readers opt in for source lanes",
         "read(ordinal): synchronous immutable current row",
         "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing",
@@ -2038,11 +2039,13 @@
       "implementation": "native/unit_reduction_inputs.cpp; registered Trace stream reduction",
       "members": [
         "size(): ordered finding count",
+        "concurrent_reads(): false by default; immutable array readers opt in for source lanes",
         "read(ordinal): synchronous immutable current row",
         "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "read_fields: verified byte spans plus projected sparse updates; no full-tree cache",
         "iterate: release current decoded row before advancing",
         "transform(edit): serial row mutation; no population materialization",
+        "transform_sources(control, edit): default serial; arrays use min(8, leased workers) source lanes with stable row positions and future drain",
         "append before edits: canonical full-content hash/equality; preserve initial duplicates and first-seen order",
         "private immutable full rows plus sparse set/erase updates; reuse ReductionRowMap; close after writer or on failure",
         "global memory retains ordinals and computed grouping/history features; complete findings and Candidate records stay on disk"
@@ -2053,6 +2056,7 @@
       "implementation": "native/unit_finding_rows.h; C++ summary/reference consumers",
       "members": [
         "size(): ordered finding count",
+        "concurrent_reads(): false by default; immutable array readers opt in for source lanes",
         "read(ordinal): synchronous immutable current row",
         "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing",
@@ -2065,6 +2069,8 @@
       "implementation": "native/unit_finding_rows.h; explicit materialized and embedded callers",
       "members": [
         "size(): ordered finding count",
+        "concurrent_reads(): false by default; immutable array readers opt in for source lanes",
+        "concurrent_reads() override: true; immutable borrowed array readers admit source lanes",
         "read(ordinal): synchronous immutable current row",
         "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing"
@@ -2075,10 +2081,13 @@
       "implementation": "native/unit_finding_rows.h; same producers as disk-backed rows",
       "members": [
         "size(): ordered finding count",
+        "concurrent_reads(): false by default; immutable array readers opt in for source lanes",
+        "concurrent_reads() override: true; source-lane mutation still obeys serial caller boundaries",
         "read(ordinal): synchronous immutable current row",
         "read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics",
         "iterate: release current decoded row before advancing",
-        "transform(edit): serial row mutation; no population materialization"
+        "transform(edit): serial row mutation; no population materialization",
+        "transform_sources(control, edit): default serial; arrays use min(8, leased workers) source lanes with stable row positions and future drain"
       ]
     },
     "ReductionInputStore": {
@@ -2627,6 +2636,55 @@
         "freeze layout in task payload and existing import/mode metadata; legacy tasks retain original locations",
         "same-filesystem staging and rename, no cross-device fallback copy",
         "read, publish, output sampling, deletion and archive restoration use owned namespaces; topology change requires explicit migration"
+      ]
+    },
+    "FramewisePlan": {
+      "kind": "adapter",
+      "members": [
+        "new Trace default: langchain-framewise-codrax/1; saved identities and original candidate review",
+        "LangChain review -> exclude confirmed execution differences -> every eligible target jank frame",
+        "existing baseline always retained: uncertain review becomes reference_only; only originally unpaired frames use single requests",
+        "existing native bounded exporter -> cropped Trace + preanalysis facts + standard --request; split difference/single guides",
+        "configured executable pool: three per program; independent from five operation workflows",
+        "no summary wall deadline; user cancellation and ownership checks propagate; no-answer retry once, then visible isolated failure",
+        "native Codrax HTML primary; saved native statistics auxiliary; progressive downloadable report during summarizing"
+      ]
+    },
+    "CurrentOperationSummary": {
+      "kind": "service",
+      "members": [
+        "medium default; low: deterministic auxiliary statistics, no Agent and no version summary",
+        "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
+        "five complete operation workflows; native first roots, counts and raw-delta overview order/colors unchanged",
+        "reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction",
+        "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds"
+      ]
+    },
+    "SummarySourceInputs": {
+      "kind": "adapter",
+      "members": [
+        "borrow(source_ids, check): at most one target and one baseline from frozen manifest",
+        "reuse acquisition owner and existing source preparation; raw text/SYS directly exported without per-frame full copies",
+        "temporary borrowing only for bounded clip export; release on success, failure and cancellation",
+        "no new scanner, whole-Trace facts or restored full historical cross-frame pipeline"
+      ]
+    },
+    "SummaryFrameReview": {
+      "kind": "adapter",
+      "members": [
+        "exact target aliases bind verified review to common report adapter; original findings remain immutable",
+        "original baseline never removed; reference projection clears old pair differences/tables but keeps independent facts and baseline",
+        "preanalysis matching counts explicitly labeled; reviewed cards and filters agree",
+        "new baseline candidate replacement and required bounded native pair recomputation remain unsupported"
+      ]
+    },
+    "VersionOperationSummary": {
+      "kind": "service",
+      "members": [
+        "LangChain reads saved operation auxiliary statistics and original Codrax frame answers only; low intensity skips",
+        "no new Trace extraction or deep investigation; explain problem, measured impact and evidence limits",
+        "descending impact; distinguish regression, common issues, execution differences and unknowns",
+        "no summary wall deadline; cancellation and bounded model/tool-call limits remain"
       ]
     }
   },
@@ -4751,6 +4809,43 @@
           "ResourceScheduler",
           "dependency",
           "existing lease; native phase handoff not implemented"
+        ]
+      ]
+    },
+    {
+      "id": "operation-framewise-standard-20261116",
+      "title": "当前总结流程：复核原匹配、逐帧标准请求与只读版本汇总",
+      "nodes": [
+        "CurrentOperationSummary",
+        "FramewisePlan",
+        "SummarySourceInputs",
+        "SummaryFrameReview",
+        "VersionOperationSummary"
+      ],
+      "edges": [
+        [
+          "CurrentOperationSummary",
+          "FramewisePlan",
+          "dependency",
+          "selected operations, five workflows"
+        ],
+        [
+          "FramewisePlan",
+          "SummarySourceInputs",
+          "dependency",
+          "borrow only while bounded clip export"
+        ],
+        [
+          "CurrentOperationSummary",
+          "SummaryFrameReview",
+          "dependency",
+          "common report projection preserves original baseline"
+        ],
+        [
+          "CurrentOperationSummary",
+          "VersionOperationSummary",
+          "dependency",
+          "saved statistics and original frame answers only"
         ]
       ]
     }

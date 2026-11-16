@@ -61,7 +61,7 @@ class Records:
                 frame_card=dict(target=dict(analysis_results=[dict(root_cause='原因未明确',status='insufficient',evidence='saved evidence')])))
 
 
-def sample(tmp_path,count=4,level='low'):
+def sample(tmp_path,count=4,level='medium'):
     config=dict(analysis_intensity=level,report_summary_scope='version',codrax=dict(enabled=False,semantic_version='summary-fixture',
         executables=[dict(id='fixture',path=sys.executable,args=['--request','{request_prompt}','--htrace','{trace_path}',
             '--root-causes-out','{output_json}'])],timeout_seconds=1))
@@ -150,7 +150,7 @@ def test_fence_summary_runs_once_on_actual_native_window_path(tmp_path,monkeypat
         html.write_text('<h1>FENCE_SUMMARY_RESULT</h1>',encoding='utf-8');md.write_text('fence summary',encoding='utf-8')
         return dict(html_path=str(html),markdown_path=str(md),html_sha256=digest(html),markdown_sha256=digest(md),endpoint_id='fixture')
     monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',invoke)
-    config=explicit_configuration();config['analysis_intensity']='low'
+    config=explicit_configuration();config['analysis_intensity']='medium'
     config['codrax']=dict(enabled=False,semantic_version='fence-summary-fixture',executables=[dict(id='fixture',path=sys.executable,args=['--root-causes-out','{output_json}'])])
     trace=joint_trace(tmp_path/'window.ftrace');workspace=tmp_path/'engine'
     task=tasks.submit_window_task(workspace,'fence-summary',[dict(row=2,trace=str(trace),
@@ -172,7 +172,7 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped(tr
         totals=ReportTotals(1,1,1,0),frames=[],group_cases=GroupCases([],{}),roots=FrameCauseSummary([],[]),accounting=ReportAccounting([]))
     data['overview']['agent_version_summary']=dict(status='succeeded',transport=transport,html='<h1>SUMMARY</h1><script>untrusted()</script>')
     html=ReportRenderer().render(data)
-    assert '版本丢帧总结 · codrax agent' in html
+    assert '版本丢帧总结' in html and 'codrax agent' in html
     assert 'sandbox="allow-scripts"' in html and '&lt;h1&gt;SUMMARY&lt;/h1&gt;' in html
 
     private_error=r'version summary agent report missing: /srv/private/report.html C:\private\report.html'
@@ -182,7 +182,7 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped(tr
             error_type='RuntimeError',html=private_error)
         failed_html=ReportRenderer().render(data)
         assert '<p role="status">总结未生成</p>' in failed_html
-        assert '丢帧总结 · codrax agent' in failed_html
+        assert '丢帧总结' in failed_html and 'codrax agent' in failed_html
         assert 'version summary agent report missing' not in failed_html
         assert '/srv/private' not in failed_html and 'private' not in failed_html
         assert data['overview']['agent_version_summary']['error']==private_error
@@ -202,3 +202,32 @@ def test_case_receipt_child_does_not_generate_parent_version_summary(tmp_path,mo
     result=tasks.execute_task(workspace,task['run_id'],capture_case_receipt=True)
     assert 'agent_version_summary' not in read_result(result['artifacts']['analysis.json'])['overview']
     assert list(workspace.rglob('case-receipts.json'))
+
+
+def test_langchain_rollup_reads_saved_codrax_results_without_trace_or_deep_tools(tmp_path,monkeypatch):
+    import langchain_openai
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from test_summary_investigation import facts,answer
+    from perfsage.vnext import summary_agent
+    rows,packet=facts(tmp_path)
+    packet.update(analysis_task='version_investigation_summary',has_baseline=False,summary_from_operations_only=True,
+        operation_summaries=[dict(operation_id='op',status='succeeded',auxiliary_statistics=[dict(native_count=3)],
+            frame_results=[dict(answer_markdown='CODRAX_SAVED_ROOT_FINDING',status='succeeded')])])
+    observed=[]
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self,tools,**kwargs):
+            observed.extend(tool.name for tool in tools);return self
+    responses=[AIMessage(content='',tool_calls=[dict(name='read_operation_summary',args=dict(operation_id='op'),id='saved')])]
+    responses += [AIMessage(content='',tool_calls=[dict(name='read_evidence',args=dict(observation_id='f'+str(i)),id=str(i))]) for i in range(3)]
+    responses += [AIMessage(content=json.dumps(answer(rows),ensure_ascii=False)) for _ in range(2)]
+    monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kw:Model(responses=responses))
+    settings=dict(endpoints=[dict(id='fake',url='https://model.invalid/v1/chat/completions',model='fake',api_key='test')])
+    report=summary_agent.invoke_summary(settings,tmp_path,packet,None,lambda:False,task_name='saved version rollup')
+    assert report['synthesis_status']=='complete'
+    assert 'read_operation_summary' in observed
+    assert not set(observed)&{'scan_operation_frames','investigate_operation','read_codrax_analysis','list_frame_matches'}
+    receipt=json.loads((tmp_path/'response.json').read_text('utf8'))
+    saved=next(tool for tool in receipt['tools'] if tool['tool']=='read_operation_summary')
+    assert 'CODRAX_SAVED_ROOT_FINDING' in json.dumps(saved,ensure_ascii=False)
+    assert report['display_answer']['hide_priorities'] is True

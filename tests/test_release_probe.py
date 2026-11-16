@@ -154,12 +154,20 @@ def test_synthetic_loopback_probe_ignores_shell_proxy_and_restores_environment(m
 
 
 @pytest.mark.parametrize('has_baseline',[False,True])
-def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_path,has_baseline):
+def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_path,has_baseline,monkeypatch):
     from release_probe import ACCEPTANCE_TRACE
     from release_probe_service import version_provider
     from test_operation_agent_summary import setup
     from perfsage.vnext import operation_agent_summary as ops
     from perfsage.vnext.operation_count_projection import operation_comparison
+    from perfsage.vnext.summary_agent import invoke_summary
+    # This small fixture has saved facts but no Trace. Exercise the actual
+    # LangChain HTTP/evidence protocol here; full probe owns Codrax/native flow.
+    def saved_summary(*args,**kwargs):
+        kwargs.pop('investigations',None)
+        return invoke_summary(*args,**kwargs)
+    monkeypatch.setattr(ops,'invoke_summary',saved_summary)
+    monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',saved_summary)
     context,result=setup(tmp_path,[2])
     result['report_layout']=dict(has_baseline=has_baseline)
     if not has_baseline:
@@ -173,13 +181,13 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
     analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
     assert analysis['status']=='succeeded'
     assert len(analysis['issues'])==1
-    assert 'SYNTHETIC_DIRECT_SUMMARY' in analysis['issues'][0]['detail']
+    assert 'SYNTHETIC_DIRECT_SUMMARY' in analysis['synthesis']['issues'][0]['detail']
     summary=output['overview']['agent_version_summary']
     from perfsage.vnext.summary_agent import SCHEMA
     assert summary['transport']==SCHEMA
     assert 'SYNTHETIC_DIRECT_SUMMARY' in summary['html']
     assert [row['phase'] for row in calls if row.get('action')=='summary_model']==[
-        'query','read','answer','review']*2
+        'query','read','answer','review','operation-read-0','query','read','answer','review']
 
 
 @pytest.mark.parametrize('payload',[
@@ -240,9 +248,9 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert window_scenarios
     assert all(row['evidence']['frame_fact_window_ms']==200 for row in window_scenarios)
     scenarios={row['name']:row for row in report['scenarios']}
-    for name,modes in (('agent_low',[]),('agent_medium',['frame']),('agent_high',['frame']),
+    for name,modes in (('agent_low',[]),('agent_medium',['frame_standard']),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
-                       ('fence_window',[]),('version_target',[]),('version_comparison',[])):
+                       ('fence_window',[]),('version_target',['frame_standard','frame_standard']),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
     # Paired equal counts select no operation, but version investigation still runs.

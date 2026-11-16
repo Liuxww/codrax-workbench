@@ -87,17 +87,19 @@ class Scheduler:
             elif status and status['status'] in ('completed','partial') and not job['cancel_requested']:
                 with self.store.db() as db:permitted=authorized(db,job)
                 if permitted:
-                    from .artifacts import publish_job
+                    from .artifacts import publish_job,uses_summary_publication
                     # Recovery of a confirmed result is a dispatcher action,
                     # fenced by the existing attempt and cancellation intent.
                     with self.store.db(write=True) as db:
                         if not prepare_recovery_publication(db,job['id'],job['attempt'],authorized=authorized):continue
-                    summary=optional_input_summary(self.store,validate_request(job))
+                    request=validate_request(job)
+                    summary=optional_input_summary(self.store,request)
                     save_projection(self.store,job['id'],job['attempt'],'analysis',**summary)
                     state='partial' if summary.get('input_error_count') else status['status']
                     from .job_progress import read_progress
                     if publish_job(self.store,job['id'],status,attempt=job['attempt'],outcome_status=state,
-                        outcome_progress=read_progress(self.store.root,job['id'],job['attempt'])):
+                        outcome_progress=read_progress(self.store.root,job['id'],job['attempt']),
+                        **(dict(progressive=True) if uses_summary_publication(request) else {})):
                         continue
                     with self.store.db() as db:
                         current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
@@ -154,8 +156,9 @@ class Scheduler:
         """Evaluate the owned tree before any catalog or telemetry operation."""
         delivery=item.get('delivery_policy') or {}
         time_used=(max(0,time.time()-delivery['accepted_at']) if delivery else sample['elapsed_seconds'])
-        timed_out=(time.time()>=delivery['deadline'] if delivery else
-            self.limits['task_timeout_seconds'] is not None and time_used>self.limits['task_timeout_seconds'])
+        timed_out=(not item.get('summary_unbounded') and not sample.get('_defer_wall_timeout') and
+            (time.time()>=delivery['deadline'] if delivery else
+            self.limits['task_timeout_seconds'] is not None and time_used>self.limits['task_timeout_seconds']))
         # Memory budgets gate admission; observed USS must not cancel work that
         # is already running. Keep samples for telemetry and queue headroom.
         if self.process_limit>0 and sample['process_count']>self.process_limit:
@@ -184,6 +187,18 @@ class Scheduler:
         # Arm every over-budget owner first. Failure/slow IO for one job must
         # not leave the other owned workers without their OS stop deadline.
         for job_id,item in list(self.active.items()):
+            diagnostic=self._resource_diagnostic(item,dict(samples[job_id],_defer_wall_timeout=True),total_uss)
+            if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
+        for job_id,item in list(self.active.items()):
+            # The worker publishes this attempt-scoped transition before agent
+            # work starts. Read it before arming a wall stop, without catalog IO.
+            if not item.get('summary_unbounded') and item.get('attempt') is not None:
+                from .job_progress import read_progress
+                telemetry=read_progress(self.store.root,job_id,item['attempt'])
+                summary=telemetry.get('execution_progress') or {}
+                if not isinstance(summary,dict):summary={}
+                if telemetry.get('phase')=='summarizing' or summary.get('summary_unbounded'):
+                    item['summary_unbounded']=True
             diagnostic=self._resource_diagnostic(item,samples[job_id],total_uss)
             if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
         if samples:
@@ -213,10 +228,10 @@ class Scheduler:
                 workspace=execution_workspace(self.store,job)
                 run=job['engine_run_id']
                 from .worker import execution_run
-                roots=[workspace/run,execution_run(self.store,job)] if run else []
+                roots=[workspace/run,execution_run(self.store,job),self.store.project_dir(job['project_id'])/'summary-reports'/job_id] if run else []
                 if run:
                     from ..runtime_storage import artifact_directory
-                    execution=roots[-1]
+                    execution=roots[1]
                     for name in ('completed-frames','native-unit-checkpoints','native-planning-results'):
                         path=artifact_directory(execution,name)
                         if not any(root==path or root in path.parents for root in roots):roots.append(path)
@@ -230,7 +245,7 @@ class Scheduler:
             telemetry=item.setdefault('progress_writer',ProgressWriter(self.store.root,job_id,job['attempt'],'monitor'))
             projection=json.loads(job['projection'] or '{}');phase=projection.get('phase',job['kind'])
             item['delivery_policy']=projection.get('delivery_policy')
-            diagnostic=item.get('resource_diagnostic') or self._resource_diagnostic(item,sample,total_uss)
+            diagnostic=item.get('resource_diagnostic') or self._resource_diagnostic(item,dict(sample,_defer_wall_timeout=True),total_uss)
             if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
             progress_values={}
             if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL and phase!='publication':
@@ -244,6 +259,11 @@ class Scheduler:
                         item['progress_warning_at']=time.monotonic()
                 if progress:
                     progress_values['execution_progress']=progress
+                    if progress.get('summary_unbounded'):item['summary_unbounded']=True
+            if phase=='summarizing':item['summary_unbounded']=True
+            if not diagnostic:
+                diagnostic=self._resource_diagnostic(item,sample,total_uss)
+                if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
             stages=item.setdefault('stage_resources',projection.get('stage_resources',{}))
             stage=stages.setdefault(phase,dict(peak_rss_bytes=0,sampled_seconds=0,cpu_seconds=0))
             stage['peak_rss_bytes']=max(stage['peak_rss_bytes'],sample['rss_bytes'])

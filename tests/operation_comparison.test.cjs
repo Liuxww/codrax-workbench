@@ -6,12 +6,14 @@ const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',
 function fixture(rows,available=true,hasBaseline=true){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
- const answer={srcdoc:'',removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
+ const answer={srcdoc:'',contentWindow:{},removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
  const pager={innerHTML:'',querySelector(selector){return {addEventListener(event,fn){buttons[selector]=fn;}}}};
- const context={REPORT_DATA:{report_layout:{has_baseline:hasBaseline}},ov:{operation_comparison:{rows,count_comparison_available:available}},
-   document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close}[id]||null;}}};
+ const documentEvents={};
+ const messages={},focused=[];
+ const context={addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key){focused.push(key);},REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id})))}},ov:{operation_comparison:{rows,count_comparison_available:available}},
+   document:{addEventListener(event,fn){documentEvents[event]=fn;},getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+functionCode+'initOperationComparison();',context);
- return {body,pager,dialog,answer,title,close,open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
+ return {body,pager,dialog,answer,title,close,focused,message(data,source=answer.contentWindow){messages.message({data,source});},related(index){documentEvents.click({target:{closest(){return {dataset:{relatedOperationAnalysis:String(index)}};}}});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
 const f=fixture(rows);
@@ -86,3 +88,26 @@ assert(singleAnalyzed.body.innerHTML.includes('查看分析'));
 singleAnalyzed.open(0);assert(singleAnalyzed.dialog.open&&singleAnalyzed.answer.srcdoc.includes('当前操作根因'));
 singleAnalyzed.close.click();assert(!singleAnalyzed.dialog.open&&!singleAnalyzed.answer.srcdoc);
 assert(single.body.innerHTML.includes('未纳入 TOP5'));
+
+const linked=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<p>原文</p>',frame_comparisons:[{comparison_id:'selected',target_frame:{observation_id:'exact-target'}}]}}]);
+linked.open(0);
+linked.message({type:'codrax-focus-frame',comparison_id:'selected'},{});
+linked.message({type:'codrax-focus-frame',comparison_id:'other'});
+assert(linked.dialog.open&&linked.focused.length===0);
+linked.message({type:'codrax-focus-frame',comparison_id:'selected'});
+assert(!linked.dialog.open);assert.deepEqual(linked.focused,['exact-target']);
+linked.message({type:'codrax-focus-frame',comparison_id:'selected'});
+assert.equal(linked.focused.length,1);
+
+const adjusted=fixture([{...rows[0],target_count:29,baseline_count:5,frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}}]);
+assert(adjusted.body.innerHTML.includes('+0（排除测试用例执行差异 24 帧）'));
+assert(adjusted.body.innerHTML.includes('原始丢帧差值：+24'));
+assert(adjusted.body.innerHTML.includes('class="diff-positive"'));
+const rawOrder=fixture([
+ {...rows[0],atom_scene_operation:'raw-first',frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}},
+ {...rows[1],atom_scene_operation:'raw-second',frame_count_delta:10,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:9,excluded_test_execution_frames:1}}}
+]);
+assert(rawOrder.body.innerHTML.indexOf('raw-first')<rawOrder.body.innerHTML.indexOf('raw-second'));
+const rawNegative=fixture([{...rows[0],frame_count_delta:-4,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:1,excluded_test_execution_frames:5}}}]);
+assert(rawNegative.body.innerHTML.includes('+1（排除测试用例执行差异 5 帧）'));
+assert(rawNegative.body.innerHTML.includes('var(--success-text,#15803d)'));

@@ -42,6 +42,7 @@ class AnalysisContext:
     publication_guard: Callable = nullcontext
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
     summary_model: Optional[Dict[str, Any]] = field(default=None,repr=False,compare=False)
+    summary_observer: Optional[Callable] = field(default=None,repr=False,compare=False)
 
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""

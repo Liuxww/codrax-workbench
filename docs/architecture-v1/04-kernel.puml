@@ -633,19 +633,23 @@ class ReductionRowMap <<C++>> {
 }
 interface FindingRowReader <<interface>> {
   +size(): ordered finding count
+  +concurrent_reads(): false by default; immutable array readers opt in for source lanes
   +read(ordinal): synchronous immutable current row
   +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
 }
 interface FindingRowEditor <<interface>> {
   +size(): ordered finding count
+  +concurrent_reads(): false by default; immutable array readers opt in for source lanes
   +read(ordinal): synchronous immutable current row
   +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
   +transform(edit): serial row mutation; no population materialization
+  +transform_sources(control, edit): default serial; arrays use min(8, leased workers) source lanes with stable row positions and future drain
 }
 class ProjectedFindingReader <<adapter>> {
   +size(): ordered finding count
+  +concurrent_reads(): false by default; immutable array readers opt in for source lanes
   +read(ordinal): synchronous immutable current row
   +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
@@ -654,30 +658,38 @@ class ProjectedFindingReader <<adapter>> {
 }
 class ReductionFindings <<C++>> {
   +size(): ordered finding count
+  +concurrent_reads(): false by default; immutable array readers opt in for source lanes
   +read(ordinal): synchronous immutable current row
   +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +read_fields: verified byte spans plus projected sparse updates; no full-tree cache
   +iterate: release current decoded row before advancing
   +transform(edit): serial row mutation; no population materialization
+  +transform_sources(control, edit): default serial; arrays use min(8, leased workers) source lanes with stable row positions and future drain
   +append before edits: canonical full-content hash/equality; preserve initial duplicates and first-seen order
   +private immutable full rows plus sparse set/erase updates; reuse ReductionRowMap; close after writer or on failure
   +global memory retains ordinals and computed grouping/history features; complete findings and Candidate records stay on disk
 }
 class ArrayFindingReader <<adapter>> {
   +size(): ordered finding count
+  +concurrent_reads(): false by default; immutable array readers opt in for source lanes
+  +concurrent_reads() override: true; immutable borrowed array readers admit source lanes
   +read(ordinal): synchronous immutable current row
   +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
 }
 class ArrayFindingEditor <<adapter>> {
   +size(): ordered finding count
+  +concurrent_reads(): false by default; immutable array readers opt in for source lanes
+  +concurrent_reads() override: true; source-lane mutation still obeys serial caller boundaries
   +read(ordinal): synchronous immutable current row
   +read_fields(ordinal, paths): owned narrow fields; same missing/null/container/cancellation semantics
   +iterate: release current decoded row before advancing
   +transform(edit): serial row mutation; no population materialization
+  +transform_sources(control, edit): default serial; arrays use min(8, leased workers) source lanes with stable row positions and future drain
 }
 class NativeOwnedOutcome <<adapter>> {
   +explicit call-owned native Value; no global registry or fact cache
+  +finalize_frames execution_slots: shared-budget reacquisition after ordered tools; capped source lanes; release temporary permits before persistence
   +plan_tools/apply_tools: same native tools rules and selected preanalysis
   +write_checkpoint: bounded stream consumes owner; close on success/cancel/error
   +Python retains validation header, not the complete result
@@ -688,6 +700,7 @@ class SourceSet <<C++>> {
   +entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate
   +explicit SYS window experiment releases catalogue Stores before strict window hydration; FrameDirectory/FrameMatchPlan keep value identities; outside-window queries unavailable without expansion
   +acquire(index): SourceLease through borrowed fact consumption
+  +scope measurement and initial root investigation: source-local lanes within min(8, leased workers), sequential per-source scopes, isolated query ledgers/cache locks, original scope-order merge after future drain; no new persistence
   +loaded(): ordered source lease range
   +windowed source loading: catalogue-only or selected fact ranges do not charge original file bytes to the legacy 1GiB parallel window; at most four leased lanes and independent read/write paths; full parsing keeps legacy byte gate
   +load_source_lanes: standard future continuous refill, max four parser lanes; return bytes at parse completion, retain read/write paths through input-order publication; drain on cancellation/error and report earliest input failure
@@ -715,6 +728,7 @@ class OhFrameExecutionExplanations <<C++>> {
 }
 class AnalysisWorkflow <<service>> {
   +run(task, manifest): ResultSetRef
+  +completed-frame reacquisition: optional completed_frame_workers=2..8, default 8; prepared_batches completion_slot_limit bounds only reacquired compute, within original grant; no new pool/lock/IO; source order and finalization evidence unchanged
   +on_cancel(reason): void
   +resume(checkpoint): void
   +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
@@ -732,6 +746,9 @@ class AnalysisWorkflow <<service>> {
   +Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes
   +native admission minimum min(workers,4,ceil(source_count/4)); wait for compute slots before admission; spare granted in levels 2/3/4 within source/task budget; restore input order; no running-unit or tail resize
   +native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence
+  +prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary.
+  +ordinary Trace windows: all detector modes; registered raw hints normalized once at source preparation and early admission; configured 200/500ms only, preserve null/startup/explicit Fence/planning boundaries
+  +serial frame-card projection reacquires maximum=1 outside disk writer; completed frame/checkpoint writes own zero compute slots; result residency and ordered callbacks remain bounded until durable consume
 }
 class CompletedFrameResults <<python>> {
   +save: encode/hash outside publication gate; commit at most 500 rows or 4 MiB per SQLite NORMAL/WAL transaction; oversized single row alone; completion header last; user accepts power-loss rollback and rerun

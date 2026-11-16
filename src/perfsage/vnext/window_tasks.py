@@ -294,7 +294,7 @@ def _submit(workspace,request_id,request,storage=None):
     if storage:
         from ..runtime_storage import validate_storage
         request=dict(request,runtime_storage=validate_storage(storage,internal=True))
-    level=request['configuration'].get('analysis_intensity','low')
+    level=request['configuration'].get('analysis_intensity','medium')
     request=dict(request,configuration=deterministic_configuration(request['configuration'],kind=kind),
                  execution_policy=execution_policy(kind,level))
     encoded=json.dumps(request,sort_keys=True,ensure_ascii=False,allow_nan=False)
@@ -333,6 +333,8 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
     except (OSError,ValueError):pass
     return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,input_notice=notice,
         cancel_requested=cancelled,lease_active=status=='running' and lease>time(),artifacts=artifacts)
+
+
 
 
 def task_execution_directory(workspace,run_id):
@@ -374,16 +376,16 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None,summary_observer=None):
     """Execute a fenced task with lease renewal independent of analysis's GIL."""
     from .task_heartbeat import TaskHeartbeat
     with TaskHeartbeat() as heartbeat:
         return _execute_window_task(workspace,run_id,resume=resume,defer_retention=defer_retention,
             source_lifecycle=source_lifecycle,execution_workers=execution_workers,
-            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model)
+            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model,summary_observer=summary_observer)
 
 
-def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None):
+def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None,summary_observer=None):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Complete native units commit ordered durable receipts. The cancellation
@@ -503,6 +505,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 if execution_workers is not None:options['workers']=execution_workers
                 if capture_case_receipt:options['capture_case_receipt']=True
                 if summary_model is not None:options['summary_model']=summary_model
+                if summary_observer is not None:options['summary_observer']=summary_observer
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs

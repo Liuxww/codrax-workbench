@@ -29,7 +29,8 @@ def test_completion_failure_rolls_back_registered_artifacts(service,monkeypatch)
         assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==0
 
 
-def test_cancellation_during_hashing_prevents_both_publications(service,monkeypatch):
+@pytest.mark.parametrize('progressive',[False,True])
+def test_cancellation_during_hashing_prevents_both_publications(service,monkeypatch,progressive):
     store,result=registered(service)
     from perfsage.workbench import artifacts
     original=artifacts._digest
@@ -39,7 +40,7 @@ def test_cancellation_during_hashing_prevents_both_publications(service,monkeypa
             request_cancel(db,'job')
         return original(path)
     monkeypatch.setattr(artifacts,'_digest',digest)
-    assert not publish_job(store,'job',result,attempt=1,outcome_status='completed')
+    assert not publish_job(store,'job',result,attempt=1,outcome_status='completed',progressive=progressive)
     with store.db() as db:
         assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='running'
         assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==0
@@ -52,9 +53,45 @@ def test_success_without_report_is_not_committed(service):
     with pytest.raises(WorkbenchError) as error:
         publish_job(store,'job',result,attempt=1,outcome_status='completed')
     assert error.value.code=='publication_incomplete'
+
+
+def test_progressive_report_advances_stable_id_and_preserves_download_revision(service):
+    from pathlib import Path
+    store,result=registered(service)
+    assert publish_job(store,'job',result,attempt=1,progressive=True)
     with store.db() as db:
+        first=dict(db.execute("SELECT * FROM artifacts WHERE job_id='job' AND name='report.html'").fetchone())
         assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='running'
-        assert db.execute("SELECT COUNT(*) FROM artifacts WHERE job_id='job'").fetchone()[0]==0
+    original=Path(first['path']).read_bytes()
+    engine=Path(result['artifacts']['report.html'])
+    engine.write_text(engine.read_text('utf8')+'<p>new saved conclusion</p>',encoding='utf8')
+    assert publish_job(store,'job',result,attempt=1,progressive=True)
+    with store.db() as db:
+        second=dict(db.execute("SELECT * FROM artifacts WHERE job_id='job' AND name='report.html'").fetchone())
+        assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='running'
+    assert second['id']==first['id'] and second['path']!=first['path']
+    assert Path(first['path']).read_bytes()==original
+    assert 'new saved conclusion' in Path(second['path']).read_text('utf8')
+
+
+def test_failed_final_registration_keeps_previous_summary_revision(service,monkeypatch):
+    from pathlib import Path
+    from perfsage.workbench import job_authority
+    store,result=registered(service)
+    assert publish_job(store,'job',result,attempt=1,progressive=True)
+    with store.db() as db:
+        previous=dict(db.execute("SELECT * FROM artifacts WHERE job_id='job' AND name='report.html'").fetchone())
+    engine=Path(result['artifacts']['report.html'])
+    engine.write_text('<p>final answer</p>',encoding='utf8')
+    def fail(*a,**k):raise RuntimeError('final registry failure')
+    monkeypatch.setattr(job_authority,'record_worker_outcome',fail)
+    with pytest.raises(RuntimeError,match='final registry failure'):
+        publish_job(store,'job',result,attempt=1,progressive=True,outcome_status='completed')
+    with store.db() as db:
+        assert dict(db.execute("SELECT * FROM artifacts WHERE job_id='job' AND name='report.html'").fetchone())==previous
+        assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='running'
+    assert Path(previous['path']).is_file()
+    assert len(list((store.project_dir(previous['project_id'])/'summary-reports'/'job').iterdir()))==1
 
 
 @pytest.mark.parametrize('code',['analysis_startup_empty',None])

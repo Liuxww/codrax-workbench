@@ -169,6 +169,7 @@ def _questions(row, findings):
 
 def supplement(result,manifest,run,cancelled,guard,resume,workers):
     """Investigate saved unresolved startup evidence once per launch."""
+    if manifest.get('config',{}).get('analysis_intensity')=='low':return result
     from perfsage.startup_native_report import _scope_key
     from .case_working_set import release_batch
     from .source_preparation import prepare_sources
@@ -281,7 +282,7 @@ def analyze_inputs(inputs,workspace,*,baselines=(),configuration,workers,cancell
     from .run_publication import publish_mode_result
     from .task_publication import PublicationGate
     run=Path(workspace).resolve();run.mkdir(parents=True,exist_ok=True)
-    agent_owned=legacy or configuration.get('analysis_intensity')=='high'
+    agent_owned=configuration.get('analysis_intensity')!='low' and (legacy or configuration.get('analysis_intensity')=='high')
     with PublicationGate(run.parent,run.name,filename='native-execution.lock').hold(timeout_seconds=0):
         import_kind='startup-agent-import' if agent_owned else 'native-startup-import'
         other_kind='native-startup-import' if agent_owned else 'startup-agent-import'

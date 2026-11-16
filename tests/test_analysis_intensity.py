@@ -15,10 +15,10 @@ def test_task_policy_is_owned_and_keeps_profile_unchanged(level,ratio):
 
 
 def test_default_and_unconfigured_service():
-    assert validate_intensity()=='low'
-    assert apply_intensity({})['analysis_intensity']=='low'
+    assert validate_intensity()=='medium'
+    assert apply_intensity({})['analysis_intensity']=='medium'
     from perfsage.analysis_execution_policy import deterministic_configuration
-    assert deterministic_configuration({})['analysis_intensity']=='low'
+    assert deterministic_configuration({})['analysis_intensity']=='medium'
     assert not runner.validate_config(apply_intensity({})['codrax'])['enabled']
 
 
@@ -28,11 +28,11 @@ def test_admission_enables_agent_for_high_frames_and_all_startups(kind,level):
     from perfsage.analysis_execution_policy import deterministic_configuration,execution_policy
     profile=dict(codrax=dict(enabled=False),llm=dict(enabled=True),window_llm=dict(enabled=True))
     frozen=deterministic_configuration(profile,kind=kind,analysis_intensity=level)
-    assert frozen['codrax']['enabled']==(kind=='startup' or (kind=='trace' and level in ('medium','high')))
+    assert frozen['codrax']['enabled']==(kind=='startup' and level in ('medium','high'))
     assert frozen['analysis_intensity']==level
     assert not frozen['llm']['enabled'] and not frozen['window_llm']['enabled']
     assert profile['codrax']['enabled'] is False
-    assert (execution_policy(kind,level)=='frame-codrax-agent/1')==(kind=='trace' and level=='high')
+    assert (execution_policy(kind,level)=='all-regressed-operations-codrax/1')==(kind=='trace' and level=='high')
 
 
 @pytest.mark.parametrize('value',['urgent',None,1,True])
@@ -71,7 +71,7 @@ def test_frozen_task_override_reaches_worker(monkeypatch,tmp_path,level,ratio):
     profile={'workers':2,'codrax':{'enabled':True}}
     request=dict(dataset_ids=[],configuration=profile,kind='trace')
     if level is not None:request['analysis_intensity']=level
-    config=worker.submit_analysis(store,{'id':'job-test','attempt':1,'engine_request_id':'test','projection':'{}'},request)
+    config=worker.submit_analysis(store,{'id':'job-test','project_id':'p','attempt':1,'engine_request_id':'test','projection':'{}'},request)
     assert config['codrax']['max_delegation_ratio']==ratio
     assert profile=={'workers':2,'codrax':{'enabled':True}}
 

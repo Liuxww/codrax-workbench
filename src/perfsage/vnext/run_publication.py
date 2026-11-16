@@ -36,7 +36,7 @@ def prepared_publication(run):
         yield staging,publish
 
 
-def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None,cancelled=lambda:False) -> Dict[str, Any]:
+def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None,cancelled=lambda:False,terminal=True) -> Dict[str, Any]:
     """Persist terminal artifacts and report; reconciliation is an explicit export."""
     catalog = context.catalog
     groups = validated.groups
@@ -73,7 +73,7 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
             publish()
             catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
             catalog.stage(manifest['run_id'],'render','succeeded',str(run/report.name),elapsed_ms=round((perf_counter()-started)*1000,3))
-            catalog.stage(manifest['run_id'],'complete',result['status'],str(run/report.name))
+            if terminal:catalog.stage(manifest['run_id'],'complete',result['status'],str(run/report.name))
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
         append_event(run,run_id=manifest['run_id'],stage='render',status='succeeded',artifact=str(run/report.name))
     if finding_reader is not None:
@@ -125,7 +125,16 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         try:
             if summarize_version:
                 from .operation_agent_summary import add_summaries
-                result=add_summaries(context,result,cancelled=cancelled)
+                from .version_summary import _eligible
+                if _eligible(context.manifest,result) and context.manifest.get('config',{}).get('analysis_intensity')!='low':
+                    from .summary_publication import SummaryPublication
+                    with SummaryPublication(context,result,rows,cancelled) as summaries:
+                        summaries.refresh(result,finished=0)
+                        result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.refresh)
+                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+                        summaries.published()
+                        return result
+                else:result=add_summaries(context,result,cancelled=cancelled)
             return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
         finally:rows.close()
     reviews=result.get('history_reviews')
