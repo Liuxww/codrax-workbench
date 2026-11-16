@@ -39,8 +39,9 @@ class Scheduler:
         self.last_analysis_lane=None
         from .output_sampler import OutputSizeSampler
         self.output_sampler=OutputSizeSampler(self.limits['workers'],lambda roots:_output_size(roots))
-        self.process_limit=self.limits.get('max_task_processes',
-            self.limits['workers']+self.limits['max_parse_workers']+6)
+        # Parser workers do not bound Agent/tool subprocesses. Only an explicit
+        # operator limit restricts the owned tree; zero retains lifecycle ownership.
+        self.process_limit=self.limits.get('max_task_processes',0)
         from .result_cleanup import ResultCleanup
         self.result_cleanup=ResultCleanup(store)
         from .job_intents import ControlIntentDelivery
@@ -456,8 +457,7 @@ class Scheduler:
         try:
             tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
                              log_path=log/(job['id']+'-'+str(attempt)+'.log'),memory_bytes=self.limits['max_tree_rss_bytes'],
-                             process_limit=self.limits.get('max_task_processes',
-                                 self.limits['workers']+self.limits['max_parse_workers']+6))
+                             process_limit=self.process_limit)
             with self.store.db(write=True) as db:
                 if not bind_process(db,job['id'],attempt,tree.pid,tree.identity,authorized=authorized):
                     raise RuntimeError('worker launch cancelled or superseded before gate')

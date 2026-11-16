@@ -124,11 +124,14 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         rows=result['findings']
         try:
             if summarize_version:
-                from .operation_agent_summary import add_summaries
+                from .operation_agent_summary import add_summaries,select
                 from .version_summary import _eligible
                 if _eligible(context.manifest,result) and context.manifest.get('config',{}).get('analysis_intensity')!='low':
                     from .summary_publication import SummaryPublication
-                    with SummaryPublication(context,result,rows,cancelled) as summaries:
+                    total=len(select(result.get('overview') or {},
+                        has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
+                        intensity=context.manifest.get('config',{}).get('analysis_intensity','medium')))
+                    with SummaryPublication(context,result,rows,cancelled,total=total) as summaries:
                         summaries.refresh(result,finished=0)
                         result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.refresh)
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)

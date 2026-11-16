@@ -118,3 +118,32 @@ def test_resume_only_reuses_summary_after_final_publication(tmp_path,monkeypatch
     assert calls==([] if sealed else ['resume'])
     assert result.get('resumed',False) is (not sealed)
     assert not (run/'summary-progress.json').exists()
+
+
+@pytest.mark.parametrize('has_baseline,intensity,count,expected',[
+    (True,'medium',2,2),(True,'medium',7,5),(True,'high',7,7),(False,'medium',2,2),
+])
+def test_initial_summary_progress_has_total_before_first_agent_result(tmp_path,monkeypatch,has_baseline,intensity,count,expected):
+    from perfsage.vnext import run_publication,version_summary,operation_agent_summary
+    from perfsage.vnext.frame_card_records import SCHEMA
+    class Rows(list):
+        def close(self):pass
+    run=tmp_path/'run';run.mkdir();events=[]
+    context=SimpleNamespace(run=run,manifest=dict(run_id='run',config=dict(analysis_intensity=intensity)),
+        summary_observer=events.append)
+    rows=[dict(app_name='app',test_scene_name='case',atom_scene_operation='op-'+str(i),
+        target_count=2,baseline_count=1,frame_count_delta=1) for i in range(count)]
+    result=dict(status='succeeded',frame_card_schema=SCHEMA,findings=Rows(),report_layout=dict(has_baseline=has_baseline),
+        overview=dict(operation_comparison=dict(status='available',rows=rows)))
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**k:validated.result)
+    monkeypatch.setattr(version_summary,'_eligible',lambda *a:True)
+    def investigate(context,result,**kwargs):
+        # No agent result has been emitted yet; both the initial transition and
+        # downloadable native snapshot already expose the actual selection.
+        assert [state['total'] for state in events]==[expected,expected]
+        assert all(state['finished']==0 for state in events)
+        progress=task_progress(tmp_path,'run')
+        assert progress['total']==expected and progress['report_available']
+        return result
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',investigate)
+    run_publication.publish_trace(context,result,[])

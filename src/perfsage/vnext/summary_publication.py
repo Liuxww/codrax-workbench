@@ -14,11 +14,11 @@ NAME='summary-progress.json'
 
 
 class SummaryPublication:
-    def __init__(self,context,result,rows,cancelled):
+    def __init__(self,context,result,rows,cancelled,*,total=0):
         self.context,self.result,self.rows,self.cancelled=context,result,rows,cancelled
         self.lock=RLock()
         self.state=dict(stage='summarizing',run_id=context.manifest['run_id'],summary_unbounded=True,started_at=time(),finished=0,
-            total=0,unit='operations',report_available=False,revision=0)
+            total=total,unit='operations',report_available=False,revision=0)
 
     def _notify(self):
         path=Path(self.context.run)/NAME
