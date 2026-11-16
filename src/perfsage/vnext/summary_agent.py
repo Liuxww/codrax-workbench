@@ -735,6 +735,13 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
             elif repair_reads:
                 request=request.override(tools=[item for item in tools if item.name in
                     ('query_facts','read_evidence','read_operation_summary','investigate_operation','read_codrax_analysis')])
+            if (version and packet.get('summary_from_operations_only') and summary_pages
+                    and all(item['operation_id'] in summary_pages and
+                        len(summary_parts.get(item['operation_id'],set()))==len(summary_pages[item['operation_id']])
+                        for item in packet.get('operation_summaries',[]))):
+                # The first draft also needs the exact saved root memberships;
+                # do not make it guess references and wait for a correction.
+                request=request.override(tools=[],tool_choice='none')
             if version and not request.tools:
                 # A tool transcript is provider control history, not a final-answer
                 # prompt. Keep only actually delivered data and validated citations.

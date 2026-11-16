@@ -75,6 +75,7 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
     def handler(request):
         nonlocal sent_control
         payload=json.loads(request.content);requests.append(payload)
+        if not pending:assert not payload.get('tools'), 'all delivered operation results must enter cited finalization immediately'
         if pending:
             assert payload.get('tools'), 'material must finish before finalization'
             assert {item['function']['name'] for item in payload['tools']}=={'list_operations','read_operation_summary'}
