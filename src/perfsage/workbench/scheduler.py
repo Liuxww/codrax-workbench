@@ -396,7 +396,10 @@ class Scheduler:
         workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
         queue_projection={};download_workers=0
         storage=self.store.runtime_storage()
-        queue_projection['runtime_storage']=dict(storage,control=str(self.store.root))
+        frozen_storage=json.loads(job['projection'] or '{}').get('runtime_storage')
+        queue_projection['runtime_storage']=(frozen_storage if job['attempt'] and frozen_storage is not None else
+            dict(storage,control=str(self.store.root),
+                 unit_prepare_workers=min(workers,self.limits.get('unit_prepare_workers',16))))
         if job['kind']=='analysis':
             from .version_source_lifecycle import owns_versions
             if owns_versions(self.store,validate_request(job)):

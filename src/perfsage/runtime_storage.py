@@ -15,7 +15,7 @@ def analysis_manifest(manifest):
 def validate_storage(value, *, internal=False):
     if not isinstance(value,dict):raise ValueError('storage must be an object')
     allowed=set(ROOTS)|{'writers_per_disk','queue_units','queue_bytes'}
-    if internal:allowed.add('control')
+    if internal:allowed.update(('control','unit_prepare_workers'))
     if set(value)-allowed:raise ValueError('unknown storage option')
     result=dict(value)
     for key in ROOTS+(('control',) if internal else ()):
@@ -27,6 +27,9 @@ def validate_storage(value, *, internal=False):
     for key in ('writers_per_disk','queue_units','queue_bytes'):
         if key in result and (type(result[key]) is not int or result[key]<1):
             raise ValueError('storage '+key+' must be a positive integer')
+    if 'unit_prepare_workers' in result and (type(result['unit_prepare_workers']) is not int or
+                                           not 1<=result['unit_prepare_workers']<=64):
+        raise ValueError('unit_prepare_workers must be between 1 and 64')
     return result
 
 

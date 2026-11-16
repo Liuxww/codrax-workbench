@@ -2,9 +2,21 @@
 from pathlib import Path
 from uuid import uuid4
 import hashlib
+import logging
+from contextlib import contextmanager
+from time import perf_counter
 from perfsage import native_unit
 from .execution_control import check_cancelled as _check
 from .source_snapshot import _source_snapshot_error
+
+LOG=logging.getLogger('perfsage.vnext')
+
+
+@contextmanager
+def _step(timings,name):
+    started=perf_counter();timings['step']=name
+    try:yield
+    finally:timings[name]=timings.get(name,0.)+perf_counter()-started
 
 
 def read_text_container(path, source_format, limit, event_names):
@@ -24,6 +36,23 @@ def read_text_container(path, source_format, limit, event_names):
 
 
 def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None, staged_sources=None):
+    timings={};started=perf_counter();status='failed'
+    try:
+        result=_prepare_sources(run,unit_id,sources,max_trace_bytes=max_trace_bytes,event_names=event_names,
+            trace_conversion=trace_conversion,trace_streamer=trace_streamer,cancelled=cancelled,
+            lifecycle=lifecycle,staged_sources=staged_sources,timings=timings)
+        status='completed';return result
+    except native_unit.NativeUnitCancelled:
+        status='cancelled';raise
+    finally:
+        LOG.warning('stage=source_prepare_steps unit=%s status=%s step=%s elapsed_s=%.6f '
+            'acquire_s=%.6f staging_s=%.6f validation_s=%.6f container_s=%.6f materialize_s=%.6f '
+            'conversion_s=%.6f official_export_s=%.6f',unit_id,status,timings.get('step','start'),
+            perf_counter()-started,*(timings.get(key,0.) for key in ('acquire_s','staging_s','validation_s',
+                'container_s','materialize_s','conversion_s','official_export_s')))
+
+
+def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle, staged_sources, timings):
     from .case_working_set import stage_sources
     _check(cancelled)
     planned=[source if source.get('acquisition_ref') else dict(source) for source in sources]
@@ -32,12 +61,16 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
             raise ValueError('source acquisition owner is required to restore this native unit')
         # The existing owner admits downloads within its frozen worker lease.
         # Passing singletons here defeated its bounded pool inside one case.
-        acquired=lifecycle.acquire(planned, lambda: _check(cancelled))
+        with _step(timings,'acquire_s'):
+            acquired=lifecycle.acquire(planned, lambda: _check(cancelled))
     else:
         acquired=planned
     _check(cancelled)
-    staged=(stage_sources(run, unit_id, acquired, _source_snapshot_error, lambda: _check(cancelled))
-            if staged_sources is None else staged_sources)
+    def validate(source):
+        with _step(timings,'validation_s'):return _source_snapshot_error(source)
+    with _step(timings,'staging_s'):
+        staged=(stage_sources(run, unit_id, acquired, validate, lambda: _check(cancelled))
+                if staged_sources is None else staged_sources)
     assets=[]
     for row in staged:
         asset={key: row[key] for key in ('source_id', 'path', 'format', 'sha256', 'status', 'error',
@@ -47,16 +80,18 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
         if row.get('status') in ('observed','discovered') and row.get('format') in (
                 'zip_text_ftrace','zip_html_systrace','html_systrace','gzip_text_ftrace'):
             try:
-                payload,container_format,member=read_text_container(
-                    row['path'],row['format'],int(max_trace_bytes),event_names)
+                with _step(timings,'container_s'):
+                    payload,container_format,member=read_text_container(
+                        row['path'],row['format'],int(max_trace_bytes),event_names)
                 _check(cancelled)
                 directory=run/'extracted-traces'/row['source_id'];directory.mkdir(parents=True,exist_ok=True)
                 target=directory/'payload.ftrace'
                 temporary=directory/(uuid4().hex+'.tmp')
                 try:
-                    temporary.write_bytes(payload)
-                    _check(cancelled)
-                    temporary.replace(target)
+                    with _step(timings,'materialize_s'):
+                        temporary.write_bytes(payload)
+                        _check(cancelled)
+                        temporary.replace(target)
                 finally:temporary.unlink(missing_ok=True)
                 asset.update(path=str(target),format='text_ftrace',archive_member=member,
                     adapter_caveats=['evidence_line_numbers_reference_extracted_trace_payload'],
@@ -73,8 +108,9 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
         if row.get('status') in ('observed', 'discovered') and row.get('format')=='external_binary':
             from .trace_converter import convert
             try:
-                converted=convert(row['path'], row['sha256'], trace_conversion,
-                                  run/'converted-traces', int(max_trace_bytes))
+                with _step(timings,'conversion_s'):
+                    converted=convert(row['path'], row['sha256'], trace_conversion,
+                                      run/'converted-traces', int(max_trace_bytes))
                 converted=dict(converted,adapter='trace-converter/1')
                 asset.update(path=converted['path'], format=converted['output_format'], conversion=converted)
             except native_unit.NativeUnitCancelled:raise
@@ -86,8 +122,9 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
             official=trace_streamer
             if executable(official) is not None:
                 try:
-                    database=prepare(row['path'],row['sha256'],run/'official-traces',official,
-                                     int(max_trace_bytes))
+                    with _step(timings,'official_export_s'):
+                        database=prepare(row['path'],row['sha256'],run/'official-traces',official,
+                                         int(max_trace_bytes))
                     asset.update(path=str(database),format='openharmony_sys_export',
                                  trace_streamer_identity=identity(official),
                                  source_supplement={key:row[key] for key in

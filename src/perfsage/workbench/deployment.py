@@ -60,6 +60,8 @@ def load_deployment(path,port):
     if any((type(number) is not int or number<=0) for key,number in limits.items()
            if not (key=='task_timeout_seconds' and number is None)):
         raise WorkbenchError('invalid_deployment_limits')
+    if limits.get('unit_prepare_workers',16)>64:
+        raise WorkbenchError('invalid_deployment_limits')
     settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
     if 'storage' in value:
         from ..runtime_storage import validate_storage

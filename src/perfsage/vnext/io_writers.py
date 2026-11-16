@@ -62,7 +62,9 @@ class CompletionWriters:
     def __init__(self,run,cancelled):
         self.run=run;self.cancelled=cancelled;self.guard=Condition()
         settings=run_storage(run);workers=settings.get('writers_per_disk',2)
-        self.units=settings.get('queue_units',2*workers)
+        # Queue ownership and disk throughput are different budgets. New
+        # workbench runs can buffer a preparation wave without adding writers.
+        self.units=settings.get('queue_units',max(2*workers,settings.get('unit_prepare_workers',1)))
         self.capacity=settings.get('queue_bytes',256*1024*1024)
         self.count=0;self.bytes=0;self.closed=False
         self.pool=ThreadPoolExecutor(max_workers=workers,thread_name_prefix='result-writer')

@@ -152,8 +152,14 @@ class Store:
             prior=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
             # Layout changes require an explicit migration; do not strand live
             # downloads or silently relocate existing receipts on restart.
-            if prior and json.loads(prior[0])!=value:
+            # Queue tuning applies only to subsequently frozen jobs. Paths and
+            # process-shared writer permits still require explicit migration.
+            def layout(settings):
+                return {key:item for key,item in settings.items() if key not in ('queue_units','queue_bytes')}
+            if prior and layout(json.loads(prior[0]))!=layout(value):
                 raise ValueError('storage layout changed; migrate the workspace explicitly')
+            if prior and json.loads(prior[0])!=value:
+                db.execute("UPDATE settings SET value=? WHERE key='runtime-storage'",(encode(value),))
             if not prior and value:
                 db.execute("INSERT INTO settings(key,value) VALUES('runtime-storage',?)",(encode(value),))
 

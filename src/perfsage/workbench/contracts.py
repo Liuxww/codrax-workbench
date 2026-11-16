@@ -47,7 +47,7 @@ def public_profile(row):
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
             max_files=100000,max_http_bytes=1024*1024,max_tasks=1,workers=None,prepare_workers=8,stop_grace_seconds=15,
             max_tree_rss_bytes=None,max_parse_workers=None,task_timeout_seconds=None,max_output_bytes=None,
-            download_workers=None)
+            download_workers=None,unit_prepare_workers=16)
 
 
 def runtime_limits(overrides=None):
@@ -59,6 +59,8 @@ def runtime_limits(overrides=None):
         raise ValueError('workers must be positive')
     if type(result['prepare_workers']) is not int or result['prepare_workers']<1:
         raise ValueError('prepare_workers must be positive')
+    if type(result['unit_prepare_workers']) is not int or not 1<=result['unit_prepare_workers']<=64:
+        raise ValueError('unit_prepare_workers must be between 1 and 64')
     if result['download_workers'] is None:result['download_workers']=max(8,result['workers'])
     if type(result['download_workers']) is not int or result['download_workers']<1:
         raise ValueError('download_workers must be positive')

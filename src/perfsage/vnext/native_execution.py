@@ -54,6 +54,10 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
                   parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None):
     from .case_scheduler import prepared_batches
+    from ..runtime_storage import run_storage
+    # Operator-owned IO concurrency, independent of CPU/download leases.
+    # Old frozen runs without this field retain their original preparation cap.
+    input_workers=run_storage(run).get('unit_prepare_workers',min(workers,8)) if parallel else 1
     completion_limit=config.get('completed_frame_workers',8)
     if type(completion_limit) is not int or not 2<=completion_limit<=8:
         raise ValueError('completed_frame_workers must be an integer in 2..8')
@@ -385,7 +389,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
-            input_prepare=prepare_input,input_workers=min(workers,8) if parallel else 1,
+            input_prepare=prepare_input,input_workers=input_workers,
             ready_slots=parallel,
             # Computing ready successors does not reorder tool budget grants.
             # Reserve the missing head's permits, prepare thread and raw bytes.

@@ -24,10 +24,20 @@ systemd负责后台进程、异常重启、开机启动；关闭终端和SSH不�
 | `storage.checkpoints` | `/data_ext/codrax/checkpoints` | native unit checkpoint、planning results |
 | `storage.results` | `/data_ext2/codrax/results` | completed-frames、最终 JSON/报告、执行目录及 stage catalog/events |
 
-示例每文件系统设备限制 1 个结果 writer，内存队列最多 4 个 unit、256 MiB 对象估算，
+示例每文件系统设备限制 1 个结果 writer，内存队列最多 32 个 unit、2 GiB 对象估算，
 不新增 spool。代理 spool 由代理单独配置，`storage` 不改变 `--workspace` 或自动迁移旧数据。
 启用前停止派发并等待现有 worker 退出，更新代码和配置后按现有方式重启。
-路径及 writer/队列额度首次保存后被冻结，后续变更须停机显式迁移；备份须同时覆盖控制目录和各数据根。
+路径及 writer 配额首次保存后被冻结，后续变更须停机显式迁移；备份须同时覆盖控制目录和各数据根。
+`queue_units`/`queue_bytes` 可调整，仅影响之后冻结的新任务，不改正在运行或恢复中的任务。
+
+`limits.unit_prepare_workers` 独立控制 unit 输入准备，默认 16，可设 8/16 做整批对照，范围 1～64。
+它不同于任务准备的 `prepare_workers`、source 下载的 `download_workers` 和计算的 `workers`。
+服务派发时按任务获配宽度封顶，避免多任务时准备线程脱离任务额度无限叠加；准备线程不占计算槽。
+仅合并示例中的新字段，保留现有计算、下载及 writer 配额。准备不占计算槽，但仍受原始输入字节预算约束。
+完成队列未显式设置 unit 数时，默认覆盖一波输入准备；字节上限默认仍为 256 MiB，示例的 2 GiB 须按可用内存显式启用。
+队列满时仍背压；不提前删除原始输入或归还尚在使用的字节额度，不新增 spool。
+`source_prepare_steps` 每个 unit 输出一次分步耗时：获取、staging、校验、容器解码、写出、转换及官方导出。
+`validation_s` 包含在 `staging_s` 内，不能重复相加；这些是墙钟耗时，不是 CPU 占比。
 
 ## 首次新部署
 
