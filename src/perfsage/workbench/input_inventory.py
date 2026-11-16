@@ -34,13 +34,13 @@ def input_kind(path):
 
 
 def shared_directory_kind(path):
-    """Raw shared intake: hitrace/.sys, named operation TXT anywhere, inode."""
+    """Raw shared intake: hitrace/.sys or .ftrace, named operation TXT, inode."""
     path=PurePosixPath(str(path).replace('\\','/'))
     if operation_case_name(path) is not None:
         return 'operations'
     # Other StepInfo-derived formats remain explicit/legacy inputs only.
     if auxiliary_kind(path)=='io_map':return 'io_map'
-    return 'trace' if path.parent.name.lower()=='hitrace' and path.suffix.lower()=='.sys' else None
+    return 'trace' if path.parent.name.lower()=='hitrace' and path.suffix.lower() in ('.sys','.ftrace') else None
 
 
 def auxiliary_directory(path):

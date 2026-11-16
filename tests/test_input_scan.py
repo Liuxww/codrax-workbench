@@ -22,6 +22,22 @@ def test_workbench_scan_flag_combinations_keep_master_semantics(tmp_path,filtere
     assert [path for path,_ in rows]==sorted([tmp_path/name for name in names],key=lambda path:path.parts)
 
 
+@pytest.mark.parametrize('trace_names', [None, {'upper.FTRACE'}])
+def test_shared_scan_collects_direct_ftrace_with_selection_and_auxiliaries(tmp_path,trace_names):
+    traces={'case/hitrace/one.sys','case/hitrace/two.ftrace','other/HITRACE/upper.FTRACE'}
+    auxiliary={'case/inode/map.txt','case/case_stepinfo.txt'}
+    excluded={'case/other.ftrace','case/hitrace/nested/deep.ftrace',
+              'case/hitrace/other.trace','report/hitrace/noise.ftrace'}
+    for name in traces|auxiliary|excluded:
+        path=tmp_path/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(b'fixture')
+    rows=input_scan.scan_input(tmp_path,2,lambda:False,lambda *args:None,
+        filter_trace_entries=True,shared_trace_directory=True,trace_names=trace_names)
+    expected=auxiliary|{name for name in traces if trace_names is None or Path(name).name in trace_names}
+    assert {path.relative_to(tmp_path).as_posix() for path,_ in rows}==expected
+
+
 def test_directory_scan_overlaps_io_and_preserves_order_and_counts(tmp_path,monkeypatch):
     for name in ('a','b'):
         directory=tmp_path/name

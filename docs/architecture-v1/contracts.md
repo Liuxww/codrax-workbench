@@ -1,5 +1,15 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-16：共享 ftrace 文件名时钟兼容
+
+共享目录接收 `hitrace` 直属 `.sys` 和 `.ftrace`（大小写不敏感），辅助文件和剪枝规则不变。
+C++ `unit_clock` 与 Python `trace_clock` 同步兼容 `.ftrace` 的
+`xxx_YYYYmmddHHMMSS_xxx.ftrace`：唯一、有效、两侧下划线分隔的14位日期为北京时间。
+带 `@` 的名称继续只解析 `@` 前日期，不借用后缀或目录名；多日期、无效日期不产生锚点。
+显式 Trace 时钟同步仍优先；否则沿用首个原始事件锚定及半开操作区间，不改写事件时间。
+准备阶段冻结的 `capture_name` 优先于本地下载路径，兼容哈希文件名。
+时钟语义身份为 `filename-first-event/3`，防止复用旧版缺少锚点的分析结果。
+
 ## 2026-11-16：共享Trace窗口准入、挂载交错与阶段许可
 
 普通kind=trace且非planning_mode的请求，在既有frame_fact_window_ms=200/500配置下，

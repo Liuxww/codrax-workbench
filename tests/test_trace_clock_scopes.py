@@ -23,6 +23,33 @@ def test_invalid_or_ambiguous_dates_have_no_anchor(path):
     assert filename_capture_time(path) is None
 
 
+@pytest.mark.parametrize('path',[
+    'xxx_20260920205235_xxx.ftrace',
+    r'\\host\share\case\hitrace\xxx_20260920205235_xxx.FTRACE',
+])
+def test_ftrace_underscore_capture_time(path):
+    from datetime import datetime,timezone
+    expected=int(datetime(2026,9,20,12,52,35,tzinfo=timezone.utc).timestamp())*1000000
+    capture=filename_capture_time(path)
+    assert capture['capture_start_unix_us']==expected
+    assert capture['origin']=='filename_underscore'
+    alignment=source_clock_alignment(path,dict(first_ns=123000000000))
+    assert alignment['status']=='aligned'
+    assert alignment['offset_ns']==expected*1000-123000000000
+
+
+@pytest.mark.parametrize('path',[
+    'xxx_20260920205235_xxx.sys','xxx_20260920205235_xxx.trace',
+    'xxx_20260230205235_xxx.ftrace','xxx_20260920245235_xxx.ftrace',
+    'xxx_20260920205235_20260920205236_xxx.ftrace',
+    'xxx_120260920205235_xxx.ftrace','xxx_20260920205235.ftrace',
+    '20260920205235_xxx.ftrace','xxx20260920205235xxx.ftrace',
+    'xxx@20260920205235_xxx.ftrace',
+])
+def test_ftrace_invalid_or_ambiguous_filename_has_no_anchor(path):
+    assert filename_capture_time(path) is None
+
+
 def source(alignment):
     return dict(source_id='one',path=PATH,side='target',clock_alignment=alignment)
 

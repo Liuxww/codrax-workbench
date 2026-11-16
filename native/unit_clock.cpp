@@ -1,5 +1,6 @@
 #include "unit_clock.h"
 #include <algorithm>
+#include <cctype>
 #include <limits>
 #include <optional>
 #include <string>
@@ -29,13 +30,21 @@ I civil_days(int year,unsigned month,unsigned day){
 }
 V capture_time(std::string path){
     const auto slash=path.find_last_of("/\\");if(slash!=std::string::npos)path.erase(0,slash+1);
-    const auto at=path.find('@');if(at==std::string::npos)return {};
-    path.resize(at);std::string date;
+    const auto at=path.find('@');const bool underscore=at==std::string::npos;
+    if(underscore){
+        const auto dot=path.find_last_of('.');if(dot==std::string::npos)return {};
+        auto extension=path.substr(dot);
+        std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
+        if(extension!=".ftrace")return {};
+        path.resize(dot);
+    }else path.resize(at);
+    std::string date;
     for(std::size_t i=0;i<path.size();){
         if(!digit(path[i])){++i;continue;}const auto begin=i;while(i<path.size()&&digit(path[i]))++i;
         if(i-begin==14){if(!date.empty())return {};date=path.substr(begin,14);}
     }
     if(date.empty())return {};
+    if(underscore&&path.find("_"+date+"_")==std::string::npos)return {};
     auto n=[&](std::size_t at,std::size_t count){int value=0;for(std::size_t i=at;i<at+count;++i)value=value*10+date[i]-'0';return value;};
     const int year=n(0,4),month=n(4,2),day=n(6,2),hour=n(8,2),minute=n(10,2),second=n(12,2);
     if(year<1||month<1||month>12||hour>23||minute>59||second>59)return {};
@@ -44,7 +53,7 @@ V capture_time(std::string path){
     if(day<1||day>lengths[month-1]+(month==2&&leap?1:0))return {};
     const I seconds=civil_days(year,static_cast<unsigned>(month),static_cast<unsigned>(day))*86400+hour*3600+minute*60+second-8*3600;
     return O{{"capture_start_unix_us",seconds*1000000},{"timezone","Asia/Shanghai"},
-        {"precision_us",1000000},{"origin","filename_before_at"}};
+        {"precision_us",1000000},{"origin",underscore?"filename_underscore":"filename_before_at"}};
 }
 }
 
@@ -78,7 +87,7 @@ V source_clock_alignment(const V& descriptor,const facts::Store& store){
             if(start&&*start>=0)return O{{"status","aligned"},{"origin","filename_and_capture_start"},
                 {"offset_ns",offset},{"uncertainty_ns",999999999},{"capture_start_ns",*start},{"capture",capture}};
             return O{{"status","aligned"},{"origin","filename_and_first_observed_event"},{"offset_ns",offset},
-                {"uncertainty_ns",0},{"contract","filename-first-event/2"},{"capture",capture},{"first_observed_ns",first}};
+                {"uncertainty_ns",0},{"contract","filename-first-event/3"},{"capture",capture},{"first_observed_ns",first}};
         }
     }
     return unavailable(capture.null()?"wall_clock_anchor_missing":"capture_start_clock_missing");

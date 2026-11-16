@@ -10,14 +10,23 @@ _REALTIME = re.compile(r'\brealtime_ts\s*=\s*(\d+)(?=\s|$)')
 _MARKER_EVENTS = ('print', 'trace_marker', 'tracing_mark_write',
                   'tracing_mark_write_xacct', 'xacct_tracing_mark_write')
 UNIX_MIN_US = 946684800000000
-CLOCK_ALIGNMENT_VERSION = 'filename-first-event/2'
+CLOCK_ALIGNMENT_VERSION = 'filename-first-event/3'
 
 
 def filename_capture_time(path):
-    """The pre-@ date is Beijing capture start; the suffix has no clock meaning."""
-    prefix, separator, _ = Path(path).name.partition('@')
-    matches = _CAPTURE.findall(prefix) if separator else []
+    """Beijing capture second: legacy pre-@ date or .ftrace _YYYYmmddHHMMSS_."""
+    name = str(path).replace('\\', '/').rsplit('/', 1)[-1]
+    prefix, separator, _ = name.partition('@')
+    origin = 'filename_before_at'
+    if not separator:
+        if Path(name).suffix.lower() != '.ftrace':
+            return None
+        prefix = Path(name).stem
+        origin = 'filename_underscore'
+    matches = _CAPTURE.findall(prefix)
     if len(matches) != 1:
+        return None
+    if not separator and '_'+matches[0]+'_' not in prefix:
         return None
     try:
         value = datetime.strptime(matches[0], '%Y%m%d%H%M%S').replace(tzinfo=_BEIJING)
@@ -25,7 +34,7 @@ def filename_capture_time(path):
         return None
     delta = value - _EPOCH
     return dict(capture_start_unix_us=(delta.days * 86400 + delta.seconds) * 1000000,
-                timezone='Asia/Shanghai', precision_us=1000000, origin='filename_before_at')
+                timezone='Asia/Shanghai', precision_us=1000000, origin=origin)
 
 
 def realtime_sync_point(timestamp_ns, body):

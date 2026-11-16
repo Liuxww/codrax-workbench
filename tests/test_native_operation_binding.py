@@ -95,6 +95,49 @@ def test_unix_operation_allows_frame_to_finish_after_operation(tmp_path,side):
     assert finding['scope']['operation_name']=='点击播放'
 
 
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('original_name',[False,True])
+def test_ftrace_underscore_filename_binds_unix_operations(tmp_path,windowed,original_name):
+    from pathlib import Path
+    desc,_=source(tmp_path,'underscore',clock=False)
+    name='record_20260920205235_device.ftrace'
+    if original_name:
+        # The prepared local path may be opaque; the original name is frozen.
+        desc['capture_name']=name
+    else:
+        path=Path(desc['path']);renamed=path.with_name(name);path.rename(renamed)
+        desc['path']=str(renamed)
+    stamp=int(datetime(2026,9,20,20,52,35,tzinfo=timezone(timedelta(hours=8))).timestamp())*1000000
+    finding=execute(tmp_path,[desc],[operation(desc,stamp)],windowed=windowed)['analysis']['findings'][0]
+    assert finding['operation_alignment']['status']=='matched'
+    assert finding['scope']['operation_name']=='点击播放'
+
+
+@pytest.mark.parametrize('name',[
+    'record_20260920205235_device.FTRACE',
+    'record_20261016090000@20260920205235.ftrace',
+    'record_20260920205235_device.sys',
+    'record_20260230205235_device.ftrace',
+    'record_20260920245235_device.ftrace',
+    'record_20260920205235_20260920205236_device.ftrace',
+    'record_120260920205235_device.ftrace',
+    'record_20260920205235.ftrace',
+    '20260920205235_device.ftrace',
+    'record@20260920205235_device.ftrace',
+])
+def test_native_filename_clock_agrees_with_python_and_rejects_ambiguity(tmp_path,name):
+    from perfsage.trace_clock import filename_capture_time
+    desc,stamp=source(tmp_path,'clock-parity',clock=False)
+    desc['capture_name']=name
+    analysis=execute(tmp_path,[desc],[operation(desc,stamp)])['analysis']
+    clock=analysis['fragment_inventory']['sources'][0]['identity']['clock_alignment']
+    capture=filename_capture_time(name)
+    assert clock['capture']==capture
+    assert clock['status']==('aligned' if capture else 'wall_clock_anchor_missing')
+    if capture is None:
+        assert analysis['findings'][0]['operation_alignment']['reason']=='clock_anchor_unavailable'
+
+
 def test_operation_tie_uses_latest_start_like_python_and_deduplicates_records(tmp_path):
     desc,stamp=source(tmp_path,'a')
     old=operation(desc,stamp,source_id='a')
