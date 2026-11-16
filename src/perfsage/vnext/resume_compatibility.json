@@ -50,6 +50,10 @@
     ],
     "vnext/window_tasks.py": [
       [
+        "b2dd0b163c9b6d81bb6a80a41cc8726d860a9ea54b7c2c90edeb9dd24d7df25b",
+        "7346a2045ace68a447231992419a37947695866de0b3d6719706794a61e5a604"
+      ],
+      [
         "aad1ef0da37e179f2b70893068eb138cff57dd8d0c4055e22ee87b67b0e9fc4a",
         "02cace84475263a6ee94088445834b79d20653ccae0d22395f3ea2d68d46bc87"
       ],
@@ -170,6 +174,10 @@
     ],
     "codrax_capacity.py": [
       [
+        "75a51f1d8b64ce87630a80654fc8d3e5b49465b38e5ef2d35fd32917bc048d76",
+        "d83fc4927a4b8b6c1d8af5ac5cd0ab2b4b9bd4ea106bb49e15e5fe131dc75bb1"
+      ],
+      [
         "9722a241631ddd822339dd20172e91a55508ba50f8360d37ef457eef994b867d",
         "f5e23af07c99a58a7dc7523366c64851af44b646d64a57d61889625a20280d3f",
         "d7efd37ab9467a70ea4d68f597495e35f0ac5fc44980bbcec9e161e98c436138",
@@ -187,6 +195,10 @@
       ]
     ],
     "vnext/case_scheduler.py": [
+      [
+        "fd5235b43841900e8c2cd35087476687c6ae2eb0a7da032ed969749630dd3ba2",
+        "12f299c4e8c5b5abc629a04387081999126f749356f93c5121a53b12ffe82fcc"
+      ],
       [
         "7a23f33984484358d342adebcfea98a240a5a0aeef14a6c643d81bdcef2c7133",
         "5bbc386e2c8c99f4dd0311cb69b7855867b9ce48ebf476002bbcd4df2669e625",
