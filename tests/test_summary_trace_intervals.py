@@ -334,6 +334,18 @@ def test_prompt_and_preanalysis_keep_all_frames_as_reference_not_absolute_identi
     assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
 
 
+def test_difference_question_leads_with_target_scene_and_demotes_baseline_frames(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    plan.run(None,lambda:False)
+    packet,=calls;question=packet['question']
+    assert question.startswith('目标 Trace：')
+    assert question.index('现场：操作 scroll') < question.index('基线 Trace：')
+    assert question.index('请对比基线 Trace') < question.index('基线参考匹配帧：')
+    assert '基线待分析帧' not in question
+    assert '不限定为这些帧之间的直接比较' in question
+    assert '保存的帧配对' not in Path(packet['preanalysis']['path']).read_text('utf-8')
+
+
 def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     for identity in plan.targets:

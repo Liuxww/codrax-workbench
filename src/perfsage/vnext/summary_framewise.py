@@ -17,7 +17,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/1'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/2'
 
 
 def _native_preanalysis_markdown(rows,sources,operation):
@@ -92,8 +92,7 @@ def _matching_reference_markdown(plan,group):
         label='目标 VSync %s，TID %s'%(display(target.get('vsync_id')),display(target.get('thread_id')))
         if candidate:
             baseline=plan.frame(candidate)
-            retained=plan.reviews[identity].get('decision')=='retain' and match.get('matched') and not match.get('reference_only')
-            label+='；'+('保存的帧配对' if retained else '仅供参考的基线候选')+' VSync %s，TID %s'%(display(baseline.get('vsync_id')),display(baseline.get('thread_id')))
+            label+='；基线参考匹配帧 VSync %s，TID %s'%(display(baseline.get('vsync_id')),display(baseline.get('thread_id')))
             if match.get('score') is not None:label+='；原生相似分数 %s'%match['score']
         else:label+='；未建立逐帧对应，'+('本次只有两个 Trace 窗口对照，' if len(group['windows'])>1 else '')+'不能把区间对照写成已确认的帧对'
         lines.append('- '+label+'。')
@@ -102,7 +101,7 @@ def _matching_reference_markdown(plan,group):
 
 def _interval_question(plan,group,clips,prompt,readable):
     def seconds(value):return '%d.%09d'%(value//1_000_000_000,value%1_000_000_000)
-    lines=[]
+    lines=[];baseline_references=[]
     for clip in clips:
         side=clip['side'];label='目标' if side=='target' else '基线'
         source=plan.sources[clip['source_id']]
@@ -111,22 +110,26 @@ def _interval_question(plan,group,clips,prompt,readable):
             item.get('thread_id'),seconds(item['start_ns']),seconds(item['end_ns'])) for item in members[:12])
         if len(members)>12:frames+='；另有 %d 个关联帧，完整自然语言清单见 preanalysis.md'%(len(members)-12)
         trace=members[0].get('trace_name') if members else Path(source.get('path') or clip['source_id']).name
-        if members:
+        if members and side=='target':
             focus=members[0]
             lines.append('%s Trace：%s；帧 Vsync：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。'%(label,trace,
                 focus.get('vsync_id') if focus.get('vsync_id') is not None else '未提供',focus.get('thread_id'),
                 seconds(focus['start_ns']),seconds(focus['end_ns'])))
+        elif members:lines.append('%s Trace：%s。'%(label,trace))
         else:lines.append('%s Trace：%s；未建立逐帧对应。'%(label,trace))
+        if side=='target':lines.append('现场：操作 %s；目标帧及时间位置如下。'%(plan.operation.get('atom_scene_operation') or '未提供'))
         lines+=['%s原始执行标识：%s。'%(label,_execution_display_label(source)),
-            label+'待分析帧：'+(frames or '未建立可用逐帧对照，按本次 Trace 范围提供材料。'),
+            *([label+'待分析帧：'+frames] if side=='target' and frames else
+              [label+'现场：未建立可用逐帧对照，按本次 Trace 范围提供材料。'] if not frames else []),
             '%s调查区间：[%s, %s) 秒；前后各留 200ms 后，实际裁片范围：[%s, %s) 秒。'%(label,
                 seconds(clip['start_ns']),seconds(clip['end_ns']),seconds(clip['export_start_ns']),seconds(clip['export_end_ns'])),
             label+'裁片：'+clip['path']+'。']
         if not clip['interval_complete']:lines.append('本份原始 Trace 未覆盖完整调查区间；已截在文件边界，缺失区间未提供，不能视为没有活动。')
+        if side=='baseline' and frames:baseline_references.append('基线参考匹配帧：'+frames+'。')
     basis={'paired_key_events':'双方已对齐的关键事件之间的区间。',
         'same_execution_operation':'缺少可信的双向事件区间，使用已保存的同执行、同操作窗口兜底。',
         'original_traces':'未提供可信的事件区间或完整操作范围，最后使用所选原始 Trace 的实际覆盖范围；不宣称这些范围已对齐、属于相同操作或已有逐帧对应。'}[group['basis']]
-    lines+=['',prompt,'', '裁切依据：'+basis,
+    lines+=['',prompt,'',*baseline_references,'', '裁切依据：'+basis,
         '每侧仅提供包含本次待分析帧的一个原始 Trace 所对应的裁片，不拼接不同来源的时间线。',
         '预分析材料：'+str(readable.resolve())+'。原生帧匹配、根因和测量仅供参考，'+('请解释目标相对基线的问题与原因' if len(clips)>1 else '请解释当前目标的主要问题及原因')+'；裁片外信息未提供不代表不存在。']
     return '\n'.join(lines)
