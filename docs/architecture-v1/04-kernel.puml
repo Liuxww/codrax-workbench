@@ -376,7 +376,7 @@ class NativeFactStore <<C++>> {
   +filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets
   +per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct
   +block_requests: observed issue/completion, direction, errors; legacy missing family remains unavailable
-  +SYS text export ABI 1: file paths + multiple Trace-ns half-open windows -> streaming union text; shared metadata/Reader; explicit budgets, cancellation and unknown-event counts
+  +SYS text export ABI 1: file paths + multiple Trace-ns half-open windows -> streaming union text; shared metadata/Reader; max_output=0 unlimited for startup; explicit budgets, cancellation and unknown-event counts
 }
 class DependencySource <<C++>> {
   +register(Store): immutable per-Trace wait indexes; borrow generation state/Running handles when supplied

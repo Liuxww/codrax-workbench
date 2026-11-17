@@ -16,6 +16,7 @@ def export_frame_window(source, output, start_ns, end_ns, *, cancelled=lambda: F
 
 
 def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_output_bytes=512*1024*1024):
+    """Stream a window; max_output_bytes=None disables the output byte budget."""
     path=Path(source['path']);target=Path(output)
     if path.resolve()==target.resolve():raise ValueError('Trace export cannot overwrite its source')
     if not 0<=start_ns<end_ns<=2**63-1:raise ValueError('invalid Trace export window')
@@ -45,7 +46,7 @@ def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_out
     try:
         check();thread.start();stats=(ctypes.c_uint64*6)();window=(ctypes.c_int64*2)(start_ns,end_ns)
         code=call(_native_path(path).encode(),name.encode(),window,1,max(1,before.st_size),
-                  20_000_000,1024*1024,max_output_bytes,ctypes.byref(flag),stats)
+                  20_000_000,1024*1024,0 if max_output_bytes is None else max_output_bytes,ctypes.byref(flag),stats)
         if errors:raise errors[0]
         if code==5:raise NativeUnitCancelled('startup Trace export cancelled')
         if code:raise RuntimeError('startup Trace export failed (code %d): %s'%(code,(error() or b'').decode('utf-8','replace')))

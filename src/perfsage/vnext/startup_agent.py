@@ -130,7 +130,7 @@ def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy):
             check_cancelled(cancelled)
             row=dict(raw);start=row['context_start_ns'];end=row['context_end_ns']
             path=Path(temporary)/('%04d.ftrace'%ordinal)
-            exported=export_window(by_id[row['source_id']],path,start,end,cancelled=cancelled)
+            exported=export_window(by_id[row['source_id']],path,start,end,cancelled=cancelled,max_output_bytes=None)
             row.update(startup_id=stable_id('startup-range',[row['source_id'],row['thread_id'],row['start_ns'],row['end_ns']]),
                 duration_ns=row['end_ns']-row['start_ns'],context=exported,
                 trace_text_path=str(path),trace_text_sha256=digest(path))
@@ -239,7 +239,7 @@ def supplement(result,manifest,run,cancelled,guard,resume,workers):
                             raise ValueError(asset.get('error') or 'startup follow-up Trace unavailable')
                         with tempfile.TemporaryDirectory(prefix='trace-',dir=directory) as temporary:
                             path=Path(temporary)/'startup.ftrace'
-                            context=export_window(asset,path,start,end,cancelled=cancelled)
+                            context=export_window(asset,path,start,end,cancelled=cancelled,max_output_bytes=None)
                             packet=dict(schema='startup-followup/1',unit_id=unit,run_id=run.name,
                                 analysis_task='application_startup_followup',analysis_intensity='medium',
                                 clock_domain='trace_monotonic_ns',startups=[dict(startup,context=context,

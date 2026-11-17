@@ -17,7 +17,12 @@ FIXTURES=Path(__file__).parent/'fixtures/native_parallel/1'
 
 
 @pytest.fixture
-def agent_config(tmp_path):
+def agent_config(tmp_path,monkeypatch):
+    from perfsage.vnext import startup_agent
+    def startup_export(*args,**kwargs):
+        assert 'max_output_bytes' in kwargs and kwargs['max_output_bytes'] is None
+        return export_window(*args,**kwargs)
+    monkeypatch.setattr(startup_agent,'export_window',startup_export)
     script=tmp_path/'agent.py';counter=tmp_path/'calls'
     script.write_text('''import argparse,json,html,time,subprocess,sys,os
 from pathlib import Path
@@ -250,6 +255,28 @@ def test_failed_export_never_publishes_output(tmp_path):
     with pytest.raises(native_unit.NativeUnitCancelled):
         export_window(dict(path=str(path),format='text_ftrace'),output,0,2_000_000_000,cancelled=lambda:True)
     assert not output.exists()
+
+
+@pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
+def test_unlimited_export_preserves_content_and_cleanup(tmp_path,format):
+    if format=='openharmony_sys':
+        from test_sys_native_facts import capture
+        path=capture(tmp_path/'source.sys',[(10,'print',1,dict(buf='B|1|work'))])
+    else:
+        path=tmp_path/'source.ftrace'
+        path.write_text('app-1 (1) [000] .... 1.000000010: print: B|1|work\n')
+    source=dict(path=str(path),format=format)
+    bounded=tmp_path/'bounded.ftrace';unlimited=tmp_path/'unlimited.ftrace'
+    expected=export_window(source,bounded,0,2_000_000_000)
+    actual=export_window(source,unlimited,0,2_000_000_000,max_output_bytes=None)
+    assert actual==expected and unlimited.read_bytes()==bounded.read_bytes()
+    assert actual['bytes']==unlimited.stat().st_size
+    with pytest.raises(RuntimeError,match='budget'):
+        export_window(source,unlimited,0,2_000_000_000,max_output_bytes=1)
+    assert unlimited.read_bytes()==bounded.read_bytes()
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        export_window(source,unlimited,0,2_000_000_000,max_output_bytes=None,cancelled=lambda:True)
+    assert unlimited.read_bytes()==bounded.read_bytes() and not list(tmp_path.glob('*.part'))
 
 
 def test_missing_agent_report_does_not_reuse_stale_output(tmp_path,agent_config):

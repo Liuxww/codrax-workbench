@@ -1094,7 +1094,7 @@ EXPORT int perfsage_ftrace_export_text(const char* source,const char* destinatio
         const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
     ftrace_export_error.clear();
     try {
-        if(!source||!destination||!windows||!count||!stats||!max_input||!max_events||!max_line||!max_output)
+        if(!source||!destination||!windows||!count||!stats||!max_input||!max_events||!max_line)
             throw std::invalid_argument("invalid ftrace text export request");
         std::fill(stats,stats+6,0);
         std::vector<std::pair<std::int64_t,std::int64_t>> ranges;
@@ -1116,7 +1116,7 @@ EXPORT int perfsage_ftrace_export_text(const char* source,const char* destinatio
             // unpadded raw event lines alone are not a recognized file type.
             if(stats[0]==0&&line.rfind("# tracer",0)!=0) {
                 constexpr char marker[]="# tracer: nop\n";
-                if(sizeof(marker)-1>max_output){ftrace_export_error="output byte budget exceeded";return 3;}
+                if(max_output&&sizeof(marker)-1>max_output){ftrace_export_error="output byte budget exceeded";return 3;}
                 output.write(marker,sizeof(marker)-1);stats[4]+=sizeof(marker)-1;
                 if(!output){ftrace_export_error="ftrace output write failed";return 6;}
             }
@@ -1132,7 +1132,7 @@ EXPORT int perfsage_ftrace_export_text(const char* source,const char* destinatio
                 if(selected){++stats[1];if(stats[1]>max_events){ftrace_export_error="selected event budget exceeded";return 3;}}
             } else if(left<right&&!metadata)++stats[3];
             if(!selected)continue;
-            if(line.size()+1>max_output-stats[4]){ftrace_export_error="output byte budget exceeded";return 3;}
+            if(max_output&&line.size()+1>max_output-stats[4]){ftrace_export_error="output byte budget exceeded";return 3;}
             output.write(line.data(),static_cast<std::streamsize>(line.size()));output.put('\n');
             if(!output){ftrace_export_error="ftrace output write failed";return 6;}
             stats[4]+=line.size()+1;if(event)++stats[2];

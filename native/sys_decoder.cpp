@@ -401,7 +401,7 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
     sys_export_error.clear();if(stats)std::fill(stats,stats+6,0);
     try {
         if(!source||!destination||!windows||!count||count>100000||!stats||
-                !max_input||!max_events||!max_line||!max_output)
+                !max_input||!max_events||!max_line)
             throw std::invalid_argument("invalid SYS text export arguments");
         const auto check=[&](){if(cancelled&&*cancelled)throw ExportCancelled("SYS text export cancelled");};
         check();
@@ -440,7 +440,8 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
         std::ofstream output(output_path,std::ios::binary|std::ios::trunc);
         if(!output)throw ExportIO("SYS text export: cannot open output scratch file");
         const auto write=[&](const std::string& text) {
-            if(text.size()>max_output-stats[4])throw FactsBudgetExceeded("SYS text export output byte budget exceeded");
+            // A zero output budget explicitly requests an unlimited stream.
+            if(max_output&&text.size()>max_output-stats[4])throw FactsBudgetExceeded("SYS text export output byte budget exceeded");
             output.write(text.data(),std::streamsize(text.size()));
             if(!output)throw ExportIO("SYS text export: output write failed");stats[4]+=text.size();
         };

@@ -659,7 +659,7 @@
 <text xml:space="preserve" text-anchor="start" x="26115.12" y="-1787" font-family="Consolas" font-size="12.00">+filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets</text>
 <text xml:space="preserve" text-anchor="start" x="26115.12" y="-1756.6" font-family="Consolas" font-size="12.00">+per&#45;family coverage; source&#45;line / SQLite&#45;row / SYS&#45;byte&#45;offset references stay distinct</text>
 <text xml:space="preserve" text-anchor="start" x="26115.12" y="-1726.2" font-family="Consolas" font-size="12.00">+block_requests: observed issue/completion, direction, errors; legacy missing family remains unavailable</text>
-<text xml:space="preserve" text-anchor="start" x="26115.12" y="-1695.8" font-family="Consolas" font-size="12.00">+SYS text export ABI 1: file paths + multiple Trace&#45;ns half&#45;open windows &#45;&gt; streaming union text; shared metadata/Reader; explicit budgets, cancellation and unknown&#45;event counts</text>
+<text xml:space="preserve" text-anchor="start" x="26115.12" y="-1695.8" font-family="Consolas" font-size="12.00">+SYS text export ABI 1: file paths + multiple Trace&#45;ns half&#45;open windows &#45;&gt; streaming union text; shared metadata/Reader; max_output=0 unlimited for startup; explicit budgets, cancellation and unknown&#45;event counts</text>
 </g>
 <!-- KernelSession&#45;&gt;NativeFactStore -->
 <g id="edge30" class="edge">

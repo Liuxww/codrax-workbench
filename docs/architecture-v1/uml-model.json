@@ -1538,7 +1538,7 @@
         "filemap: shared numeric decoder; uint64 ino_text / nullable signed ino; original byte offsets",
         "per-family coverage; source-line / SQLite-row / SYS-byte-offset references stay distinct",
         "block_requests: observed issue/completion, direction, errors; legacy missing family remains unavailable",
-        "SYS text export ABI 1: file paths + multiple Trace-ns half-open windows -> streaming union text; shared metadata/Reader; explicit budgets, cancellation and unknown-event counts"
+        "SYS text export ABI 1: file paths + multiple Trace-ns half-open windows -> streaming union text; shared metadata/Reader; max_output=0 unlimited for startup; explicit budgets, cancellation and unknown-event counts"
       ],
       "implementation": "RS2-4 unit_sources operational native-recovery-identity-envelope/1 opaque canonical JSON; strict generic scalar/external asset identity unchanged; candidate41c295 author18 and independent disk-restore checks accepted (not default deployed)"
     },
