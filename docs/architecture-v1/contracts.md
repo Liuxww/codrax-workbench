@@ -9782,7 +9782,7 @@ position_cost（缺失为 null）、ranking_score。它们解释择优，不表�
 事件适用范围由当前逻辑线程的进程身份限定：只合入同进程应用主线程的生命周期，
 不能用应用 bind/resume 给另一进程的 SystemUI 启动窗口标定首帧。InputDispatcher
 仍按明确应用 channel 提供跨进程输入事件，但只用于属于该应用的帧。
-窗口阶段从 enrich 已累计的 VRI marker map 得到 first_layout/redraw；窗口唯一且
+窗口阶段从 enrich 已累计的 VRI marker map 得到 first_layout/relayout/redraw；窗口唯一且
 阶段明确冲突时增加 scene_conflict，缺失或多窗口不构成负证据。所有候选继续参与
 最大匹配数优先的原有有序全局分配，不新增硬门禁或跨线程借帧。
 
@@ -9795,6 +9795,17 @@ local scope 可标注 operation_window_basis=capture_envelope：其起止只限�
 不因为捕获端点不可信而恢复按 source 拆序列。
 候选排序与整组分配共用同一优先向量；配对增加固定大小的窗口阶段、参考位置等价带
 及微秒残差诊断，不保留额外候选数组、不增加扫描或事实查询。
+
+再次布局必须有 relayoutWindow 且显式 first=false；first=true 仍为首次布局，
+不能把再次布局归入普通 draw。复用原有场景冲突软代价，不删除或锁定候选；
+全局匹配数仍先于阶段一致性，阶段缺失或多窗口继续视为未知。参考路径对同窗口、
+同已知阶段记录 window_phase_support=1，未知为0且不记冲突；阶段支持在时间择优
+之前比较，不让未知候选与已有同阶段证据无条件等价，不因此升级为已校准配对。
+候选阶段支持用内部紧凑字段承载，仅最终 selection_evidence 输出标量；不增加
+similarity_components 或候选审计字段，保持既有引用的共享审计预算。
+加载/解码/动画沿用
+已有行为特征，不要求基线具有目标的异常或相同耗时，不增加应用或帧号特例。
+参考候选在同类窗口事务阶段内仍按已有双向事件位置/进度择优，不改变时间兜底。
 
 Codrax 差异问题以目标 Trace、目标帧/线程和现场开头，随后提供基线 Trace 与
 “对比基线解释目标劣化原因”的主任务；基线匹配帧列在主任务之后，仅作参考，

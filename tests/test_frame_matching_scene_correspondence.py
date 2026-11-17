@@ -1,4 +1,5 @@
 """Scene correspondence survives new work and radar evidence-window overlap."""
+import pytest
 from test_native_frame_matching_m02 import actual_m02_candidate, isolated_marker_history
 from test_native_cleanup_matching_sync import execute, frame, match_for
 
@@ -117,3 +118,55 @@ def test_explicit_app_dispatcher_channel_keeps_cross_process_input_anchor(tmp_pa
     _, row, reference = match_for(result, 41)
     assert reference['frame_identity'] == 901
     assert row['selection_tier'] == 'key_event_first_frame'
+
+
+@pytest.mark.parametrize('window',['DocumentWindow','PlayerWindow'])
+@pytest.mark.parametrize('extra',[(),('inflate','ImageDecoder#decodeDrawable','GC: Wait For Completion Alloc')])
+@pytest.mark.parametrize('near_phase_known',[True,False])
+def test_reference_prefers_relayout_scene_over_nearer_ordinary_draw(tmp_path,window,extra,near_phase_known):
+    relayout=(f'VRI[{window}]-relayoutWindow#first=false/params=true',f'draw-VRI[{window}]')
+    result=execute(tmp_path,
+        [frame(39,1.,.001,('ActivityResume',)),frame(40,1.01,.001),frame(41,2.8,.08,relayout+extra)],
+        [frame(899,1.,.001,('ActivityResume',)),frame(900,1.01,.001),
+         frame(901,2.5,.005,relayout),frame(902,2.81,.005,(f'draw-VRI[{window}]',) if near_phase_known else ('AnimationOnly',))],
+        operation_window_basis='capture_envelope')
+    matching,row,reference=match_for(result,41)
+    assert matching['counts']['unmatched']==0 and reference['frame_identity']==901
+    scope=reference['scope']
+    assert scope['do_frame_end_ns']-scope['do_frame_start_ns']==5_000_000
+    assert row['selection_evidence']['target_window_phase']=='relayout'
+    assert row['selection_evidence']['baseline_window_phase']=='relayout'
+    assert row['selection_evidence']['window_phase_support']==1
+    assert row['correspondence_use']=='reference_only'
+
+
+@pytest.mark.parametrize('markers',[('draw-VRI[Document]',),('AnimationOnly',)])
+def test_relayout_phase_is_preference_not_candidate_gate(tmp_path,markers):
+    result=execute(tmp_path,
+        [frame(41,2.8,.08,('VRI[Document]-relayoutWindow#first=false','draw-VRI[Document]'))],
+        [frame(901,2.81,.005,markers)])
+    matching,row,reference=match_for(result,41)
+    assert matching['counts']['unmatched']==0 and reference['frame_identity']==901
+    assert (row['selection_evidence']['scene_conflict']>0)==(markers==('draw-VRI[Document]',))
+
+
+def test_global_count_precedes_relayout_stage_agreement(tmp_path):
+    relayout=('VRI[Document]-relayoutWindow#first=false','draw-VRI[Document]')
+    redraw=('draw-VRI[Document]',)
+    result=execute(tmp_path,[frame(41,2.8,.08,relayout),frame(42,3.1,.08,redraw)],
+        [frame(901,2.81,.005,redraw),frame(902,3.,.005,relayout)])
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    assert matching['counts']['unmatched']==0 and len(matching['baseline_references'])==2
+    assert match_for(result,41)[2]['frame_identity']==901
+    assert match_for(result,42)[2]['frame_identity']==902
+
+
+def test_same_relayout_phase_keeps_event_time_ahead_of_distant_content(tmp_path):
+    relayout=('VRI[Document]-relayoutWindow#first=false','draw-VRI[Document]')
+    result=execute(tmp_path,
+        [frame(39,1.,.001,('ActivityResume',)),frame(40,1.01,.001),
+         frame(41,2.8,.08,relayout+('DistinctiveWork',))],
+        [frame(899,1.,.001,('ActivityResume',)),frame(900,1.01,.001),
+         frame(901,2.81,.005,relayout),frame(902,3.8,.02,relayout+('DistinctiveWork',))],
+        operation_window_basis='capture_envelope')
+    assert match_for(result,41)[2]['frame_identity']==901

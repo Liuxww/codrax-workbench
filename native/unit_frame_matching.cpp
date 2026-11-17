@@ -108,7 +108,7 @@ struct Prepared {
 };
 V normalized_trace_context(V,bool);
 struct Similarity {
-    bool valid=false;Components components;double score=0.;A reasons;
+    bool valid=false,window_phase_supported=false;Components components;double score=0.;A reasons;
     double key_event_weight=0.,key_event_similarity=0.;
 };
 struct Boundary {std::string name,basis,kind;V identity;bool semantic=false;double target=0.,baseline=0.;int explicit_weight=0;std::string meaning;};
@@ -572,9 +572,9 @@ static double candidate_ranking_score(const Similarity& fact,bool event_priority
     const double similarity=position!=fact.components.end()?1.-position->second:fact.key_event_similarity;
     return (1.-weight)*fact.score+weight*similarity;
 }
-using AssignmentScore=std::array<double,11>;
+using AssignmentScore=std::array<double,12>;
 static AssignmentScore frame_assignment_gain(const Similarity&,I,bool,bool,bool,bool,double,bool);
-static std::array<double,12> frame_candidate_rank(const Similarity& fact,I duration,bool radar,
+static std::array<double,13> frame_candidate_rank(const Similarity& fact,I duration,bool radar,
     bool radar_priority,bool longest,bool event_priority,double distance,std::size_t index,bool time_fallback=false) {
     // Only an observed corresponding first frame has discrete precedence.
     // The old one-second/250-ms proximity tier remains routing evidence only.
@@ -582,9 +582,9 @@ static std::array<double,12> frame_candidate_rank(const Similarity& fact,I durat
     const I score=I(std::llround(candidate_ranking_score(fact,event_priority)*1e8));
     if(event_priority) {
         const auto gain=frame_assignment_gain(fact,duration,radar,radar_priority,longest,true,distance,time_fallback);
-        std::array<double,12> rank{};
+        std::array<double,13> rank{};
         for(std::size_t i=0;i<gain.size();++i)rank[i]=-gain[i];
-        rank[11]=double(index);
+        rank[12]=double(index);
         return rank;
     }
     auto time=fact.components.find("event_position_cost");
@@ -594,7 +594,7 @@ static std::array<double,12> frame_candidate_rank(const Similarity& fact,I durat
     // supported evidence ahead of fallback before comparing score or ns.
     return {double(-tier),double(-I(timed)),timed?time->second:0.,double(I(longest)),
         double(longest?-duration:-score),double(-I(radar_priority&&radar)),
-        double(longest?-score:-duration),distance,double(index),0.,0.,0.};
+        double(longest?-score:-duration),distance,double(index),0.,0.,0.,0.};
 }
 
 static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,bool radar,
@@ -609,10 +609,10 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,b
         const double score=candidate_ranking_score(fact,true);
         if(feature("reference_route")>0.) {
             const bool positioned=fact.components.count("reference_position_band");
-            return {1.,-conflict,tier,0.,double(positioned),-feature("reference_position_band"),
+            return {1.,-conflict,tier,0.,double(fact.window_phase_supported),double(positioned),-feature("reference_position_band"),
                 score,double(radar_priority&&radar),double(duration),-feature("reference_position_residual_us"),-distance};
         }
-        return {1.,-conflict,tier,score,-cost,double(radar_priority&&radar),
+        return {1.,-conflict,tier,score,0.,-cost,double(radar_priority&&radar),
             double(duration),-distance,0.,0.,0.};
     }
     const auto rank=frame_candidate_rank(fact,duration,radar,radar_priority,longest,event_priority,distance,0,timed);
@@ -621,7 +621,7 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,b
     // rows use different preference modes. Cardinality dominates all evidence.
     return {1.,-double(std::get<0>(rank)),-double(std::get<1>(rank)),-std::get<2>(rank),
         -double(longest),longest?0.:score,double(radar_priority&&radar),
-        longest?double(duration):0.,longest?score:0.,longest?0.:double(duration),-distance};
+        longest?double(duration):0.,longest?score:0.,longest?0.:double(duration),-distance,0.};
 }
 static std::vector<std::pair<std::size_t,std::size_t>> select_frame_pairs(
     std::vector<std::vector<Similarity>>& facts,const std::vector<I>& durations,
@@ -641,7 +641,7 @@ static std::vector<std::pair<std::size_t,std::size_t>> select_frame_pairs(
             !reference&&(prefer_longer||fallback[i]),event_priority,
             reference&&distance!=fact.components.end()?distance->second:0.,fallback[i]||prefer_longer||reference);
     };
-    auto pairs=perfsage::ordered_pairs<11>(n,m,gain,[&]{check_cancelled(control);});
+    auto pairs=perfsage::ordered_pairs<12>(n,m,gain,[&]{check_cancelled(control);});
     for(const auto& pair:pairs) {
         const auto score=*gain(pair.first,pair.second);
         for(std::size_t k=0;k<total.size();++k)total[k]+=score[k];
@@ -727,8 +727,10 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const auto* right=get(b[j].frame,"_operation_event_position");
             double conflicts=0.;
             const auto target_phase=str(a[i].frame,"_window_phase"),baseline_phase=str(b[j].frame,"_window_phase");
-            if(!target_phase.empty()&&!baseline_phase.empty()&&target_phase!=baseline_phase&&
-               str(a[i].frame,"_window_identity")==str(b[j].frame,"_window_identity"))conflicts+=1.;
+            const bool known_phase=!target_phase.empty()&&!baseline_phase.empty()&&
+                str(a[i].frame,"_window_identity")==str(b[j].frame,"_window_identity");
+            row[j].window_phase_supported=known_phase&&target_phase==baseline_phase;
+            if(known_phase&&target_phase!=baseline_phase)conflicts+=1.;
             if(left&&right)for(const auto* side:{"before_id","after_id"}) {
                 const auto x=int_at(*left,side),y=int_at(*right,side);
                 const auto meaning=std::string(side)=="before_id"?"before_meaning":"after_meaning";
@@ -804,6 +806,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             if(tier==3&&v.components.at("scene_conflict")==0.)match["quality"]="high";
             match["selection_evidence"]["target_window_phase"]=copy(get(a[i].frame,"_window_phase"));
             match["selection_evidence"]["baseline_window_phase"]=copy(get(b[j].frame,"_window_phase"));
+            match["selection_evidence"]["window_phase_support"]=v.window_phase_supported?1.:0.;
             match["selection_evidence"]["reference_position_band"]=v.components.count("reference_position_band")?V(v.components.at("reference_position_band")):V();
             match["selection_evidence"]["reference_position_residual_us"]=v.components.count("reference_position_residual_us")?V(v.components.at("reference_position_residual_us")):V();
         }
@@ -1183,14 +1186,15 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index) {
     const auto lower=[&](std::int64_t stamp){return std::size_t(std::lower_bound(index.rows.begin(),index.rows.end(),stamp,[](const auto* r,auto t){return r->start<t;})-index.rows.begin());};
     for(std::size_t frame=0;frame<frames.size();++frame){auto& f=*frames[frame];const auto left=int_at(f,"_vnext_start_ns").value_or(0),right=int_at(f,"_vnext_end_ns").value_or(0);const auto id=int_at(f,"_vnext_row_id").value_or(-1);const auto lo=lower(left),hi=lower(right);std::map<std::string,std::vector<std::pair<std::int64_t,std::int64_t>>> spans;for(auto i=lo;i<hi;++i){const auto* row=index.rows[i];if(row->end<=row->start||index.identities[i]==id)continue;spans[index.names[i]].emplace_back(row->start,std::min(right,row->end));}O behavior;for(const auto& p:spans){std::int64_t end=-1,total=0;for(const auto& interval:p.second){total+=std::max<std::int64_t>(0,interval.second-std::max(interval.first,end));end=std::max(end,interval.second);}behavior[p.first]=O{{"count",std::int64_t(p.second.size())},{"duration_ms",double(total)/1000000.}};}
         // Reuse the already accumulated marker map; no additional fact query.
-        std::set<std::string> windows;bool first_layout=false,draw_window=false;
+        std::set<std::string> windows;bool first_layout=false,relayout=false,draw_window=false;
         for(const auto& marker:spans) {const auto begin=marker.first.find("VRI[");if(begin==std::string::npos)continue;
             const auto end=marker.first.find(']',begin+4);if(end==std::string::npos)continue;
             windows.insert(marker.first.substr(begin+4,end-begin-4));
             first_layout=first_layout||marker.first.find("first=true",end)!=std::string::npos;
-            draw_window=draw_window||marker.first.find("draw",0)!=std::string::npos||marker.first.find("first=false",end)!=std::string::npos;
+            relayout=relayout||(marker.first.find("relayoutWindow",end)!=std::string::npos&&marker.first.find("first=false",end)!=std::string::npos);
+            draw_window=draw_window||marker.first.find("draw",0)!=std::string::npos;
         }
-        if(windows.size()==1&&(first_layout||draw_window)){f["_window_identity"]=*windows.begin();f["_window_phase"]=first_layout?"first_layout":"redraw";}
+        if(windows.size()==1&&(first_layout||relayout||draw_window)){f["_window_identity"]=*windows.begin();f["_window_phase"]=first_layout?"first_layout":relayout?"relayout":"redraw";}
         f["_behavior_profile"]=std::move(behavior);
         const auto nearby=frame>=3?starts[frame-3]:left-200000000;const auto begin=lower(std::max(left-200000000,nearby));std::map<std::string,std::pair<double,const Function*>> nearest;std::vector<std::string> insertion;for(auto i=begin;i<hi;++i){const auto* row=index.rows[i];const auto& name=index.names[i];if(name.empty()||index.identities[i]==id)continue;const double distance=double(left-row->start)/1000.;if(!nearest.count(name)){nearest[name]={distance,row};insertion.push_back(name);}else if(std::abs(distance)<std::abs(nearest[name].first))nearest[name]={distance,row};}A anchors,proof;for(const auto& name:insertion){const auto& p=nearest.at(name);anchors.emplace_back(A{V(name),V(p.first)});proof.emplace_back(O{{"name",name},{"start_ns",p.second->start},{"end_ns",p.second->end},{"relation",p.second->start>=left?"in_frame":"preceding"}});}f["_behavior_anchors"]=std::move(anchors);f["_behavior_anchor_evidence"]=std::move(proof);A events;for(auto i=lower(left-200000000);i<lo;++i)if(index.rows[i]->parent<0&&index.roots.at(index.names[i])==1)events.emplace_back(A{V(index.names[i]),V(double(left-index.rows[i]->start)/1000.)});f["_event_anchors"]=std::move(events);f["_operation_offset_us"]=value(f,"kernel_time")-origin;
     }
@@ -1550,7 +1554,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(cleanup_policy) {
             output.document["algorithm"]="exact_operation_frame_correspondence/7-logical-thread-event-time";
             output.document["routing_policy"]="logical-events-strict-or-exclusive-reference/2";
-            output.document["matching_priority_policy"]="scene_then_strict_evidence_or_reference_position_then_auxiliary_priors/6";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
+            output.document["matching_priority_policy"]="scene_then_strict_evidence_or_reference_position_then_auxiliary_priors/7";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
             output.document["frame_duration_policy"]="trace_jank_or_actual_duration/2";
             output.document["thread_policy"]="target_tid_baseline_exact_name_and_type/1";
         }
