@@ -414,15 +414,16 @@ def test_far_repeated_marker_is_not_an_admitted_near_candidate(tmp_path):
     assert row['equivalent_baseline_frame_keys'] == []
 
 
-def test_uncalibrated_multi_source_rows_share_one_reference(tmp_path):
+def test_uncalibrated_multi_source_rows_cannot_share_one_reference(tmp_path):
     _, _, document = run_raw(tmp_path, [
         ('target-a', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         ('target-b', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         ('baseline', 'baseline', [(901, 1., .01, ('BusinessPaint',))])], operations=True)
-    assert document['counts'] == dict(baseline_jank=0, baseline_normal=2, unmatched=0)
+    assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
     assert len(document['baseline_references']) == 1
-    assert all(row['matching_route'] == 'fallback' for row in document['rows'])
-    assert document['matching_audit']['unmatched_evidence'] == []
+    matched=[row for row in document['rows'] if row['status']!='unmatched']
+    assert len(matched)==1 and matched[0]['matching_route']=='fallback'
+    assert len(document['matching_audit']['unmatched_evidence'])==1
 
 
 def test_numeric_suffixes_do_not_fabricate_distinct_anchor_templates(tmp_path):

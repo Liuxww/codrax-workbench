@@ -29,14 +29,15 @@ def test_calibrated_first_frame_is_strict(tmp_path):
     assert row['selection_tier'] == 'key_event_first_frame'
 
 
-def test_reference_reuse_does_not_duplicate_baseline(tmp_path):
+def test_reference_capacity_exhaustion_does_not_reuse_baseline(tmp_path):
     result = execute(tmp_path,
         [frame(41, 1.5, .08), frame(42, 1.8, .08)], [frame(901, 1.5, .01)])
     matching = result['analysis']['comparison_contract']['frame_matching']
     assert len(matching['rows']) == 2
-    assert sum(row['status'] != 'unmatched' for row in matching['rows']) == 2
-    assert all(row['matching_route'] == 'fallback' for row in matching['rows'])
-    assert len({row['baseline_observation_id'] for row in matching['rows']}) == 1
+    matched=[row for row in matching['rows'] if row['status']!='unmatched']
+    assert len(matched)==1 and matching['counts']['unmatched']==1
+    assert all(row['matching_route'] == 'fallback' for row in matched)
+    assert len({row['baseline_observation_id'] for row in matched}) == 1
     assert len(matching['baseline_references']) == 1
 
 
@@ -45,7 +46,7 @@ def test_batch_reference_queries_one_unique_baseline(tmp_path):
         [frame(41 + i, 1. + i * .11, .08) for i in range(24)],
         [frame(901, 1., .01)])
     matching = result['analysis']['comparison_contract']['frame_matching']
-    assert matching['route_counts'] == dict(strict=0, fallback=24, unmatched=0)
+    assert matching['route_counts'] == dict(strict=0, fallback=1, unmatched=23)
     assert len(matching['baseline_references']) == 1
     references = [finding for finding in result['analysis']['findings']
                   if finding.get('metric_kind') == 'jank_reference']
@@ -146,7 +147,7 @@ def cross_execution(tmp_path, *, admit_baseline):
 
 
 @pytest.mark.parametrize('admit_baseline', [False, True])
-def test_cross_execution_uses_only_preexisting_demand(tmp_path, admit_baseline):
+def test_cross_execution_never_borrows_a_frame_even_if_already_admitted(tmp_path, admit_baseline):
     result = cross_execution(tmp_path, admit_baseline=admit_baseline)
     matching = result['analysis']['comparison_contract']['frame_matching']
     targets = {f['observation_id']: f for f in result['analysis']['findings']}
@@ -154,13 +155,12 @@ def test_cross_execution_uses_only_preexisting_demand(tmp_path, admit_baseline):
                if targets[row['target_observation_id']]['source_id'] == 'target-A')
     demand = matching['matching_audit']['population']['matching_feature_scope']
     assert demand['candidate_frames'] == (3 if admit_baseline else 1)
+    assert row['status'] == 'unmatched'
+    assert not row.get('baseline_observation_id')
     if admit_baseline:
-        assert row['matching_route'] == 'fallback'
-        assert row['correspondence_use'] == 'reference_only'
-        assert row['reference_scope'] == 'cross_execution'
+        # B may use its own baseline; A must not consume or reuse it.
         assert len(matching['baseline_references']) == 1
-    else:
-        assert row['status'] == 'unmatched'
+    else:assert matching['baseline_references']==[]
 
 
 def test_report_does_not_count_reference_as_match(tmp_path):

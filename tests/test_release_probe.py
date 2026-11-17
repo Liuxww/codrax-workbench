@@ -316,10 +316,11 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
                        ('fence_window',[]),('version_target',['frame_standard','frame_standard']),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
-    # Paired equal counts select no operation, but version investigation still runs.
+    # Equal counts select no operation. Saved-only version rollup has no
+    # operation answers to synthesize and publishes the statistical overview.
     assert scenarios['version_target']['evidence']['summary_model_calls']>0
-    assert scenarios['version_comparison']['evidence']['summary_model_calls']==4
-    assert scenarios['version_comparison']['evidence']['summary_investigations']==1
+    assert scenarios['version_comparison']['evidence']['summary_model_calls']==0
+    assert scenarios['version_comparison']['evidence']['summary_investigations']==0
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store

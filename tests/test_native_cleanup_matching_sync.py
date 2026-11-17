@@ -85,7 +85,7 @@ def test_resume_first_frame_beats_longer_baseline_on_production_path(tmp_path,wi
     matching,row,reference=match_for(result,41)
     assert reference['frame_identity']==901
     assert row['selection_tier']=='key_event_first_frame'
-    assert matching['algorithm']=='exact_operation_frame_correspondence/6-thread-event-duration'
+    assert matching['algorithm']=='exact_operation_frame_correspondence/7-logical-thread-event-time'
     assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
 
@@ -285,11 +285,11 @@ def test_same_name_threads_remain_matchable_without_process_names(tmp_path):
     assert row['baseline_thread_identity']['process_name'] is None
 
 
-def test_uncalibrated_batch_reuses_reference_without_duplicate_observation(tmp_path):
+def test_uncalibrated_batch_obeys_unique_reference_capacity(tmp_path):
     result=execute(tmp_path,[frame(41,1.3,.15),frame(42,1.6,.15)], [frame(901,1.5,.2)])
     matching=result['analysis']['comparison_contract']['frame_matching']
     matched=[row for row in matching['rows'] if row['status']!='unmatched']
-    assert len(matching['rows'])==2 and len(matched)==2
+    assert len(matching['rows'])==2 and len(matched)==1
     assert all(row['matching_route']=='fallback' for row in matched)
     assert len(matching['baseline_references'])==1
     assert len({row['baseline_observation_id'] for row in matched})==1

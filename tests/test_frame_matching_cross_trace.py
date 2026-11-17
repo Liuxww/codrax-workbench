@@ -1,0 +1,169 @@
+"""Reuse admitted light frames across capture boundaries; no new fact queries."""
+from pathlib import Path
+import hashlib
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext.native_execution import _request
+from perfsage.vnext.native_result_projection import trace_result
+from test_native_frame_matching_parity import _trace
+from test_native_parallel_1_sources_scopes import _config, _source
+from test_native_frame_matching_m02 import actual_m02_candidate, isolated_marker_history
+
+
+def split_case(tmp_path, *, missing_target=True, missing_baseline=False, late=False, reverse=False, shifted_clocks=False):
+    """One logical execution; target splits 2+3 events, baseline splits 4+1."""
+    sources=[];scopes=[]
+    delta=5.0 if late else .1
+    target=[('t-prefix',[1,2]),('t-suffix',[3,4,5])]
+    baseline=[('b-prefix',[1,2,3,4]),('b-suffix',[5])]
+    for side,parts in (('target',target),('baseline',baseline)):
+        for sid,actions in parts:
+            if (side=='target' and missing_target and sid=='t-prefix' or
+                    side=='baseline' and missing_baseline and sid=='b-prefix'):
+                continue
+            frames=[]
+            for action in actions:
+                start=1.+(action-1)*10
+                if late and side=='baseline' and action==4:start-=1
+                frames.append((action,start,.001,('ACTION_DOWN','ACTION_MOVE','ACTION_UP')))
+                cost=.08 if side=='target' and action==4 else .01
+                marker=('TargetOnly',) if side=='target' else ('BaselineOnly',)
+                frames.append((100+action,start+delta,cost,marker))
+                if late and action==4:
+                    frames.append((200+action,start+2,.02,('BaselineOnly',)))
+                    if side=='baseline':frames.append((300+action,start+6,.01,('BaselineOnly',)))
+            shift=(100 if side=='target' else 200) if shifted_clocks and sid.endswith('suffix') else 0
+            frames=[(identity,start+shift,cost,markers) for identity,start,cost,markers in frames]
+            path=tmp_path/(sid+'.ftrace');_trace(path,frames)
+            sources.append(_source(sid,path,side=side,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+            scopes.append(dict(source_id=sid,side=side,application_name='com.example.app',test_case_name='case',
+                test_case_execution_id='A',operation_index=1,operation_name='swipe-five',
+                start_us=900000+shift*1000000,end_us=60000000+shift*1000000,time_domain='trace'))
+    if reverse:sources.reverse();scopes.reverse()
+    config=_config('frame_duration');config['frame_platform']='aosp'
+    manifest=dict(run_id='split',config=config,sources=sources,metrics=[],local_scopes=scopes,comparison_context={})
+    request=_request(manifest,'split-unit','split-fingerprint',native_unit.implementation_identity())
+    request['input_assets']=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id'])) for s in sources]
+    return manifest,request
+
+
+def execute_split(tmp_path,**options):
+    manifest,request=split_case(tmp_path,**options)
+    outcome=native_unit.execute(request)
+    analysis=trace_result(outcome['analysis'],manifest)
+    return outcome,analysis,analysis['comparison_contract']['frame_matching']
+
+
+@pytest.mark.parametrize('missing_target',[False,True])
+@pytest.mark.parametrize('reverse',[False,True])
+def test_event_four_survives_different_capture_boundaries(tmp_path,missing_target,reverse):
+    _,_,matching=execute_split(tmp_path,missing_target=missing_target,reverse=reverse)
+    row,=matching['rows']
+    assert row['baseline_frame_ref']['source_id']=='b-prefix'
+    assert row['baseline_frame_ref']['start_ns']==31_100_000_000
+    assert matching['counts']['unmatched']==0
+
+
+def test_event_relative_five_second_fallback(tmp_path):
+    _,_,matching=execute_split(tmp_path,late=True)
+    row,=matching['rows']
+    assert row['baseline_frame_ref']['start_ns']==35_000_000_000
+    assert row['similarity_components'].get('event_relative_distance_us',1e99)<1000
+
+
+def test_existing_operation_time_mapping_handles_capture_clock_offsets(tmp_path):
+    _,_,matching=execute_split(tmp_path,shifted_clocks=True)
+    row,=matching['rows']
+    assert row['baseline_frame_ref']['source_id']=='b-prefix'
+    assert row['baseline_frame_ref']['start_ns']==31_100_000_000
+    detail=matching['matching_audit']['groups'][0]['algorithm_detail']
+    assert detail['target_sequence_count']==1 and detail['baseline_sequence_count']==1
+
+
+def test_missing_baseline_segment_retains_reference_with_provenance(tmp_path):
+    _,_,matching=execute_split(tmp_path,missing_baseline=True)
+    row,=matching['rows']
+    assert row['correspondence_use']=='reference_only'
+    assert row['baseline_frame_ref']['source_id']=='b-suffix'
+    assert matching['counts']['unmatched']==0
+
+
+def test_reference_fallback_cannot_reuse_baseline_frame(tmp_path):
+    from test_native_frame_matching_m02 import one_pair
+    _,_,matching=one_pair(tmp_path,operations=True,
+        target=[(41,1.,.08,('TargetOnly',)),(42,1.2,.08,('TargetOnly',)),(43,1.4,.08,('TargetOnly',))],
+        baseline=[(901,1.,.01,('BaselineOnly',))])
+    matched=[row for row in matching['rows'] if row.get('baseline_observation_id')]
+    assert len(matched)==1
+    assert matching['counts']['unmatched']==2
+    assert len({row['baseline_observation_id'] for row in matched})==len(matched)
+
+
+@pytest.mark.parametrize('late,expected',[(False,16),(True,19)])
+def test_light_candidate_population_is_not_expanded(tmp_path,late,expected):
+    outcome,_,matching=execute_split(tmp_path,missing_target=False,late=late)
+    population=matching['matching_audit']['population']
+    assert population['matching_feature_scope']['candidate_frames']==expected
+    # The provided normal prefix remains in the directory, but its fact
+    # demand is not expanded just to recover event history.
+    assert population['matching_feature_scope']['directory_frames']==expected+4
+    assert outcome['diagnostics']['additional_scope_request_counts']['baseline_frame_reference']==1
+
+
+def scale_case(tmp_path,count=300):
+    """Two target fragments and three baseline fragments of one light thread."""
+    sources=[];scopes=[]
+    for side,parts in (('target',2),('baseline',3)):
+        for part in range(parts):
+            frames=[]
+            for i in range(count*part//parts,count*(part+1)//parts):
+                start=1.+i*.15
+                if i%50==0:frames.append((1000+i,start-.01,.001,('ACTION_DOWN','ACTION_MOVE','ACTION_UP')))
+                frames.append((i,start,.05 if side=='target' and i%50==1 else .01,('Work'+str(i%7),)))
+            sid=side+str(part);path=tmp_path/(sid+'.ftrace');_trace(path,frames)
+            sources.append(_source(sid,path,side=side,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+            scopes.append(dict(source_id=sid,side=side,application_name='com.example.app',test_case_name='case',
+                test_case_execution_id='A',operation_index=1,operation_name='scroll',start_us=900000,end_us=60000000,time_domain='trace'))
+    config=_config('frame_duration');config['frame_platform']='aosp'
+    manifest=dict(run_id='scale',config=config,sources=sources,metrics=[],local_scopes=scopes,comparison_context={})
+    request=_request(manifest,'scale-unit','scale-fingerprint',native_unit.implementation_identity())
+    request['input_assets']=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id'])) for s in sources]
+    return manifest,request
+
+
+def test_global_uniqueness_across_capture_parts(tmp_path):
+    manifest,request=scale_case(tmp_path)
+    outcome=native_unit.execute(request);matching=trace_result(outcome['analysis'],manifest)['comparison_contract']['frame_matching']
+    matched=[r['baseline_observation_id'] for r in matching['rows'] if r.get('baseline_observation_id')]
+    assert len(matched)==6 and len(set(matched))==6
+    assert matching['matching_audit']['population']['matching_feature_scope']['candidate_frames']==612
+
+
+@pytest.mark.parametrize('query,expected,near_edge',[(1.1,1.1,True),(6.,11.,False),(10.9,20.9,True)])
+def test_bidirectional_u_shaped_time_and_progress(query,expected,near_edge,tmp_path):
+    sources=[];scopes=[]
+    gesture=('ACTION_DOWN','ACTION_MOVE','ACTION_UP')
+    for side in ('target','baseline'):
+        stop=11. if side=='target' else 21.
+        times=[1.1,6.,10.9] if side=='target' else [1.1,1.2,6.,11.,20.8,20.9]
+        frames=[(1,1.,.001,gesture),(2,stop,.001,gesture)]
+        frames += [(100+i,t,.08 if side=='target' and t==query else .01,
+                    ('TargetOnly',) if side=='target' else ('BaselineOnly',)) for i,t in enumerate(times)]
+        path=tmp_path/(side+'.ftrace');_trace(path,frames)
+        sources.append(_source(side,path,side=side,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+        scopes.append(dict(source_id=side,side=side,application_name='com.example.app',test_case_name='case',
+            test_case_execution_id='A',operation_index=1,operation_name='phase',
+            start_us=900000,end_us=int((stop+1)*1000000),time_domain='trace'))
+    config=_config('frame_duration');config['frame_platform']='aosp'
+    manifest=dict(run_id='bidirectional',config=config,sources=sources,metrics=[],local_scopes=scopes,comparison_context={})
+    request=_request(manifest,'bidirectional','bidirectional',native_unit.implementation_identity())
+    request['input_assets']=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id'])) for s in sources]
+    result=native_unit.execute(request)
+    matching=trace_result(result['analysis'],manifest)['comparison_contract']['frame_matching']
+    row,=matching['rows']
+    assert row['baseline_frame_ref']['start_ns']==round(expected*1e9)
+    weight=row['similarity_components']['event_time_weight']
+    assert weight>.5 if near_edge else weight<.1
+    if query==10.9:assert row['similarity_components']['next_event_distance_us']<1

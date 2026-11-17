@@ -297,16 +297,17 @@ def test_dispatcher_gesture_and_application_swipe_share_only_the_same_ordinal(tm
     assert any(row.get('matching_route') == 'fallback' for row in rows(analysis, 'baseline_normal'))
 
 
-def test_input_ordinal_mismatch_uses_reference_without_inventing_identity(tmp_path):
-    """Capture ordinal mismatch cannot calibrate a frame, but permits reference."""
+def test_input_local_ordinal_mismatch_aligns_the_shared_event_time(tmp_path):
+    """The extra .90 event must not hide the shared .95 event."""
     target_extra = click_at(.90) + click_at(.95)
     baseline_extra = click_at(.95)
     analysis = analyze(tmp_path, [(41, 1.0, JANK, ('PaintA',))],
                        [(901, 1.0, NORMAL, ('PaintA',))],
                        target_extra=target_extra, baseline_extra=baseline_extra)
     row, = rows(analysis, 'baseline_normal')
-    assert row['matching_route'] == 'fallback'
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['matching_route'] == 'strict'
+    assert row['correspondence_use'] == 'matched'
+    assert row['similarity_components']['event_relative_distance_us']==0
     assert rows(analysis, 'unmatched') == []
     assert 'input_event_id' not in json.dumps(matching(analysis))
 
@@ -335,11 +336,11 @@ def test_two_inputs_before_one_frame_keep_only_the_last(tmp_path):
                       target_extra=click_at(.90) + click_at(.95),
                       baseline_extra=click_at(.95), run_id='doubled')
     assert rows(single, 'baseline_normal')
-    # The extra gesture prevents strict calibration. Reference does not
-    # fabricate another captured input or a confirmed correspondence.
+    # The latest shared event is .95 on both sides. Local ordinal 2 versus 1
+    # must not fabricate a mismatch, nor invent a second frame/input count.
     doubled_row, = rows(doubled, 'baseline_normal')
-    assert doubled_row['matching_route'] == 'fallback'
-    assert doubled_row['correspondence_use'] == 'reference_only'
+    assert doubled_row['matching_route'] == 'strict'
+    assert doubled_row['correspondence_use'] == 'matched'
     for row in matching(doubled).get('rows') or []:
         assert 'input_count' not in row and 'inputs' not in row
 
