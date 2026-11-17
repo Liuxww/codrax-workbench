@@ -542,9 +542,11 @@ static auto frame_candidate_rank(const Similarity& fact,I duration,bool radar,
     // Near a calibrated key event, bidirectional time is the position signal.
     // A high score elsewhere in the row must not disable this calibration.
     const bool timed=(time_fallback||(tier>=2&&fact.components.count("event_position_cost")))&&time!=fact.components.end();
-    return std::make_tuple(-tier,-I(timed),timed?time->second:0.,-I(radar_priority&&radar),
-        longest||radar_priority?-duration:-score,
-        longest||radar_priority?-score:-duration,distance,index);
+    // Alternative source sequences may use different preference modes. Keep
+    // supported evidence ahead of fallback before comparing score or ns.
+    return std::make_tuple(-tier,-I(timed),timed?time->second:0.,I(longest),
+        longest?-duration:-score,-I(radar_priority&&radar),
+        longest?-score:-duration,distance,index);
 }
 
 static std::vector<std::pair<std::size_t,std::size_t>> select_frame_pairs(
@@ -725,7 +727,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         }
         if(radar_priority) {
             auto& reasons=std::get<A>(match["reasons"].data);
-            const std::string preference="同操作兼容候选优先关键事件对应，其次有效雷达标记、较长帧窗口、行为与位置";
+            const std::string preference="同操作兼容候选按关键事件、位置与行为分数择优；同等证据下参考雷达标记和帧长";
             for(auto& reason:reasons)if(string(&reason)=="逐目标按相似度择优，同分选择最长基线帧；不优化跨帧总分")reason=preference;
             if(!strict[i])reasons.emplace_back(preference);
         }
@@ -744,7 +746,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             for(const auto* field:{"candidate_count","omitted_candidates","truncated","ambiguous"})unmatched.back()[field]=copy(get(candidates[k],field));}
     V result=O{{"matches",std::move(matches)},{"candidates",std::move(candidates)},{"unmatched_evidence",std::move(unmatched)},{"target_frame_count",std::int64_t(a.size())},{"baseline_frame_count",std::int64_t(b.size())},{"algorithm",O{{"name",prefer_longer?"dual_route_frame_correspondence/5-longer-no-gate":"dual_route_frame_correspondence/5-no-gate"},{"time_sigma_us",sigma},{"time_decay_us",tau},{"minimum_similarity",0.},{"duration_fallback_below",duration_fallback_below},{"assignment_policy","maximum_cardinality_then_target_preference"},{"population_model",model.diagnostics}}}};
     if(prefer_longer)result["algorithm"]["baseline_frame_preference"]="longer";
-    if(radar_priority)result["algorithm"]["candidate_preference"]="key_event_then_radar_marker_then_duration_then_behavior";
+    if(radar_priority)result["algorithm"]["candidate_preference"]="key_event_then_position_then_score_then_radar_duration";
     return result;
 }
 V match_frame_population(const V& target,const V& baseline,const V& selected,const V& history,const ControlView& control) {
@@ -918,9 +920,10 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
             if(wanted.count(key(frame)))requested.emplace_back(key(frame));
         }
         if(requested.empty())continue;
-        using Rank=std::tuple<int,int,int,int,double,int,I,I,I,double,I,I>;
+        using CandidateRank=decltype(frame_candidate_rank(Similarity{},I{},false,false,false,false,0.,std::size_t{}));
+        using Rank=std::tuple<int,int,CandidateRank,I,double,I,I>;
         const auto intrinsic=[](const Rank& r){return std::make_tuple(std::get<0>(r),std::get<1>(r),std::get<2>(r),
-            std::get<3>(r),std::get<4>(r),std::get<5>(r),std::get<6>(r),std::get<7>(r),std::get<8>(r),std::get<9>(r));};
+            std::get<3>(r),std::get<4>(r));};
         std::map<std::string,V> chosen,details,failures;
         std::map<std::string,Rank> ranks;std::set<std::string> strict;
         std::map<std::string,std::size_t> equivalents;
@@ -979,15 +982,18 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
                 const auto process=str(t,"process_name"),other=str(b,"process_name");
                 const int process_rank=process.empty()||other.empty()?1:process==other?2:0;
                 const auto role=str(t,"thread_role");const int role_rank=role!="unknown"&&role==str(b,"thread_role")?1:0;
-                const auto tier=str(match,"selection_tier");const int event_rank=tier=="key_event_first_frame"?3:tier=="near_key_event_1s"?2:0;
                 const bool radar_frame=radar&&str(b,"_frame_platform")=="aosp";
                 const I duration=str(b,"_frame_window_basis")=="unavailable"?-1:int_at(b,"_matching_duration_ns").value_or(0);
                 const auto* components=get(match,"similarity_components");
-                auto distance=components?num_at(*components,"event_position_cost"):std::optional<double>();if(!distance&&components)distance=num_at(*components,"event_relative_distance_us");
-                const bool timed=distance&&(str(match,"matching_route")!="strict"||longer||str(match,"match_basis")=="longest_baseline_fallback"||str(match,"match_basis")=="event_relative_time_fallback");
-                const Rank rank{-process_rank,-role_rank,-event_rank,-int(timed),timed?*distance:0.,-int(radar_frame&&int_at(b,"_matching_jank_frames").has_value()),
-                    radar_frame||longer||str(match,"match_basis")=="longest_baseline_fallback"?-duration:0,
-                    -I(std::llround(value(match,"_sequence_score",value(match,"score"))*1e8)),-I(baseline_sequence.second.size()),
+                Similarity fact;fact.score=value(match,"_sequence_score",value(match,"score"));
+                if(const auto* values=object(components))for(const auto& item:*values)
+                    if(const auto n=number(&item.second))fact.components[item.first]=*n;
+                const bool reference=str(match,"matching_route")!="strict";
+                const bool fallback=components&&value(*components,"duration_fallback")>0;
+                const auto preference=frame_candidate_rank(fact,reference&&!radar_frame?0:duration,
+                    int_at(b,"_matching_jank_frames").has_value(),radar_frame,!reference&&(longer||fallback),
+                    events&&!reference,0.,0,reference||longer||fallback);
+                const Rank rank{-process_rank,-role_rank,preference,-I(baseline_sequence.second.size()),
                     std::abs(value(t,"_operation_offset_us")-value(b,"_operation_offset_us")),
                     std::get<0>(baseline_sequence.first),std::get<2>(baseline_sequence.first)};
                 const bool equal=ranks.count(name)&&intrinsic(rank)==intrinsic(ranks.at(name));
@@ -1322,7 +1328,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(cleanup_policy) {
             output.document["algorithm"]="exact_operation_frame_correspondence/7-logical-thread-event-time";
             output.document["routing_policy"]="logical-events-strict-or-exclusive-reference/2";
-            output.document["matching_priority_policy"]="key_event_then_bidirectional_position_fallback/3";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
+            output.document["matching_priority_policy"]="key_event_then_position_then_score_then_auxiliary_priors/4";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
             output.document["frame_duration_policy"]="trace_jank_or_actual_duration/2";
             output.document["thread_policy"]="target_tid_baseline_exact_name_and_type/1";
         }

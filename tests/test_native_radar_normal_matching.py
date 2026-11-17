@@ -10,7 +10,9 @@ def test_radar_only_classifies_counts_above_six_as_jank(tmp_path, windowed, coun
     markers = ('BusinessPaint',) + (() if count is None else (f'jank_event_sync: jank_frames={count}',))
     result = execute(tmp_path,
         [frame(41, 1.5, .01, ('BusinessPaint', 'jank_event_sync: jank_frames=8'))],
-        [frame(900, 1., .005), frame(901, 1.5, .2, markers)],
+        # Isolate classification from candidate-ranking policy. Otherwise an
+        # invalid marker can change behavior similarity and select frame 900.
+        [frame(901, 1.5, .2, markers)],
         mode='jank_event_sync', windowed=windowed)
     _, row, reference = match_for(result, 41)
     assert row['status'] == ('baseline_jank' if count == 7 else 'baseline_normal')
@@ -20,21 +22,24 @@ def test_radar_only_classifies_counts_above_six_as_jank(tmp_path, windowed, coun
 
 @pytest.mark.parametrize('windowed', [False, True])
 @pytest.mark.parametrize('count', [0, 2, 6, 7])
-def test_radar_candidate_precedes_longer_unmarked_candidate(tmp_path, windowed, count):
+def test_stronger_behavior_precedes_radar_candidate(tmp_path, windowed, count):
     result = execute(tmp_path,
         [frame(41, 1.5, .01, ('BusinessPaint', 'jank_event_sync: jank_frames=8'))],
         [frame(900, 1., .005), frame(901, 1.5, .2),
          frame(902, 1.8, .005, ('OtherPaint', f'jank_event_sync: jank_frames={count}'))],
         mode='jank_event_sync', windowed=windowed)
     matching, row, reference = match_for(result, 41)
-    assert reference['frame_identity'] == 902
-    assert row['status'] == ('baseline_jank' if count == 7 else 'baseline_normal')
+    assert reference['frame_identity'] == 901
+    assert row['status'] == 'baseline_normal'
+    population=next(source for source in matching['matching_audit']['population']['sources']
+                    if source['side']=='baseline')
+    assert population['anomaly_frames']==int(count==7)
     candidates = matching['matching_audit']['groups'][0]['algorithm_detail']
-    assert candidates['candidate_preference'] == 'key_event_then_radar_marker_then_duration_then_behavior'
+    assert candidates['candidate_preference'] == 'key_event_then_position_then_score_then_radar_duration'
 
 
 @pytest.mark.parametrize('windowed', [False, True])
-def test_unmarked_radar_references_prefer_longer_existing_window(tmp_path, windowed):
+def test_unmarked_references_prefer_behavior_and_operation_position(tmp_path, windowed):
     result = execute(tmp_path,
         [frame(41, 1.5, .01, ('BusinessPaint', 'jank_event_sync: jank_frames=8'))],
         [frame(900, 1., .005), frame(901, 1.5, .005),
@@ -42,7 +47,7 @@ def test_unmarked_radar_references_prefer_longer_existing_window(tmp_path, windo
         mode='jank_event_sync', windowed=windowed)
     _, row, reference = match_for(result, 41)
     assert row['status'] == 'baseline_normal'
-    assert reference['frame_identity'] == 902
+    assert reference['frame_identity'] == 901
 
 
 def test_key_event_correspondence_precedes_radar_preference(tmp_path):

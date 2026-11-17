@@ -228,7 +228,7 @@ class MatchingEngine <<C++>> {
   +global baseline allocation: strict/reference/time fallback share ordered one-to-one maximum cardinality; occupied baseline keys apply across all operation/thread groups; bidirectional U-shaped time/progress position cost precedes duration fallback; secondary assignment remains target preference
   +independent operation origins: each source uses its own bound operation start for offsets, never another capture's minimum origin
   +MatchBatch thread identities: source_id, process_id/name nullable, thread_id/name, main/worker/unknown role; never replace real process name with business app or comm
-  +radar routing /8: same operation/thread/type and calibrated event tiers first; then valid radar marker (including 0..6), existing window duration, behavior and position; shared audit/assignment rank; uncalibrated references remain reference_only
+  +radar routing /9: key-event calibration and bidirectional position first; reliable behavior score before auxiliary radar/duration ties; preserve weak longest fallback and explicit longer; one rank shared by audit, assignment and cross-source alternatives; detection unchanged
   +qualify_operation_catalog(side, directory, case, execution): source candidates (one-to-many)
   +assign_jank_frames(catalogue, source clocks, half-open frame bounds): shared operation bindings and ambiguity diagnostics; normal/unknown frames skipped
   +bind_jank_operations(comparison-frame-bindings/4): comparison binds all frame intervals for same-operation normal controls and baseline candidates; single-version binds detection_state>0 only; no extra detail query, operation page or full inventory
