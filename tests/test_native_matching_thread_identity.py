@@ -230,7 +230,21 @@ def test_independent_trace_sequences_use_their_own_operation_origin(tmp_path):
     matching = result['analysis']['comparison_contract']['frame_matching']
     assert matching['counts'] == dict(baseline_normal=2, baseline_jank=0, unmatched=0)
     references = {r['observation_id']:r for r in matching['baseline_references']}
-    assert {references[r['baseline_observation_id']]['frame_identity'] for r in matching['rows']} == {901}
+    # Independent origins do not grant separate capacity for the same physical
+    # baseline frame. The combined request must retain both ordered references.
+    assert {references[r['baseline_observation_id']]['frame_identity'] for r in matching['rows']} == {901, 902}
+    assert len({r['baseline_observation_id'] for r in matching['rows']}) == 2
+    # With no competitor, each capture's own operation origin selects 901.
+    for selected_source in ('target', 'target-shifted'):
+        single = copy.deepcopy(request)
+        single['manifest']['sources'] = [s for s in single['manifest']['sources']
+                                         if s['side'] == 'baseline' or s['source_id'] == selected_source]
+        single['manifest']['local_scopes'] = [s for s in single['manifest']['local_scopes']
+                                             if s['side'] == 'baseline' or s['source_id'] == selected_source]
+        single['input_assets'] = [s for s in single['input_assets']
+                                  if s['side'] == 'baseline' or s['source_id'] == selected_source]
+        own = native_unit.execute(single)['analysis']['comparison_contract']['frame_matching']
+        assert [r['frame_identity'] for r in own['baseline_references']] == [901]
 
 
 def test_large_thread_population_keeps_business_identity_when_audit_is_clipped(tmp_path):
