@@ -144,6 +144,16 @@ def test_text_export_is_half_open_and_always_scoped_even_for_small_inputs(tmp_pa
     with pytest.raises(ValueError,match='overwrite'):export_window(dict(path=str(path),format='text_ftrace'),path,0,1)
 
 
+def test_headerless_text_export_adds_format_marker_without_changing_events(tmp_path):
+    path=tmp_path/'source.ftrace'
+    events=b'app-10 (10) [000] .... 1.000000000: print: B|10|Work\napp-10 (10) [000] .... 1.001000000: print: E\n'
+    path.write_bytes(events);output=tmp_path/'window.ftrace'
+    result=export_window(dict(path=str(path),format='text_ftrace'),output,1_000_000_000,1_002_000_000)
+    assert output.read_bytes().startswith(b'# tracer: nop\n')
+    assert b''.join(line for line in output.read_bytes().splitlines(keepends=True) if not line.startswith(b'#'))==events
+    assert result['event_count']==2 and path.read_bytes()==events
+
+
 @pytest.mark.parametrize('platform',['aosp','harmony'])
 def test_startup_entry_returns_agent_report_and_reuses_completed_report(tmp_path,agent_config,monkeypatch,platform):
     config,counter=agent_config
@@ -286,6 +296,7 @@ def test_startup_sys_text_export_uses_actual_native_decoder(tmp_path):
     result=export_window(dict(path=str(source),format='openharmony_sys'),output,1_000_000_001,1_000_000_020)
     assert result['event_count']==2 and result['unknown_events']==0
     text=output.read_text('utf-8')
+    assert text.startswith('# tracer: nop\n')
     assert 'B|1|draw-1' in text and 'B|1|draw-10' in text and 'B|1|draw-20' not in text
     assert source.read_bytes()==before
     with pytest.raises(RuntimeError,match='budget'):

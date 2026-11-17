@@ -1112,6 +1112,14 @@ EXPORT int perfsage_ftrace_export_text(const char* source,const char* destinatio
         while(std::getline(input,line)) {
             if(cancelled&&*cancelled){ftrace_export_error="ftrace export cancelled";return 5;}
             if(line.size()>max_line){ftrace_export_error="ftrace line budget exceeded";return 3;}
+            // Perfetto's format sniffing requires a standard ftrace marker;
+            // unpadded raw event lines alone are not a recognized file type.
+            if(stats[0]==0&&line.rfind("# tracer",0)!=0) {
+                constexpr char marker[]="# tracer: nop\n";
+                if(sizeof(marker)-1>max_output){ftrace_export_error="output byte budget exceeded";return 3;}
+                output.write(marker,sizeof(marker)-1);stats[4]+=sizeof(marker)-1;
+                if(!output){ftrace_export_error="ftrace output write failed";return 6;}
+            }
             ++stats[0];PerfSageTraceLine row{};
             const bool event=parse_header(line.data(),0,line.size(),row,false);
             std::size_t left=0,right=line.size();trim(line.data(),left,right);

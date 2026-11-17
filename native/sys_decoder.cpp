@@ -444,6 +444,7 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
             output.write(text.data(),std::streamsize(text.size()));
             if(!output)throw ExportIO("SYS text export: output write failed");stats[4]+=text.size();
         };
+        write("# tracer: nop\n");
         write("# codrax native SYS text export; strict event-time windows [start_ns,end_ns)\n");
         for(const auto& range:merged)write("# window_ns "+std::to_string(range.first)+" "+std::to_string(range.second)+"\n");
         // Keep original textual clock/header annotations as comments, without
