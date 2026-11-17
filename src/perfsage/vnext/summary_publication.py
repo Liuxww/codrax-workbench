@@ -68,9 +68,7 @@ def version_summary_retryable(manifest,result):
     if not retry_pending and not superseded and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
     analyses=[row.get('agent_analysis') for row in (overview.get('operation_comparison') or {}).get('rows') or []
         if row.get('agent_analysis')]
-    return bool(analyses) and all(analysis.get('status')=='succeeded' and
-        all(frame.get('status')=='succeeded' and frame.get('answer_markdown')
-            for frame in analysis.get('frame_comparisons') or []) for analysis in analyses)
+    return bool(analyses)
 
 
 def _coverage_facts(value):

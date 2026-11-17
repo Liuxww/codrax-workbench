@@ -410,8 +410,24 @@ def _saved_operation_duration_ms(plan,execution,side):
     cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in plan.targets}
     sources=[source for source in plan.sources.values() if source.get('test_case_execution_id')==execution and source.get('side')==side and source.get('test_case_name') in cases]
     windows=set()
+    # Native findings retain the canonical, clock-aligned operation bounds even
+    # when the report manifest no longer carries the input scope catalogue.
+    source_ids={source['source_id'] for source in sources if source.get('source_id')}
+    for row in plan.rows.values():
+        if row.get('source_id') not in source_ids or row.get('side')!=side:continue
+        scope=row.get('scope') or {}
+        if scope.get('test_case_execution_id') not in (None,execution):continue
+        start,end=scope.get('operation_start_us'),scope.get('operation_end_us')
+        if type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and end>start:
+            windows.add((start,end))
+    if windows:
+        if len(windows)==1:
+            start,end=next(iter(windows))
+            return (end-start)/1000
+        return None
     for source in sources:
         for scope in plan.operation_scopes:
+            if scope.get('source_id') and scope['source_id']!=source.get('source_id'):continue
             if (scope.get('side')!=side or scope.get('test_case_execution_id')!=execution or
                     scope.get('test_case_name')!=source.get('test_case_name') or
                     scope.get('operation_name')!=plan.operation.get('atom_scene_operation')):continue
@@ -428,7 +444,7 @@ def _saved_operation_duration_ms(plan,execution,side):
 
 def comparison_coverage(plan):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
-    if not plan.operation.get('has_baseline',True):return {},'', ''
+    has_baseline=plan.operation.get('has_baseline',True)
     baseline_executions={s.get('test_case_execution_id') for s in plan.sources.values() if s.get('side')=='baseline'}-{None,''}
     groups={}
     for identity in plan.targets:
@@ -437,25 +453,28 @@ def comparison_coverage(plan):
         row=groups.setdefault(key,dict(execution_id=execution,execution_label=frame['execution_label'],target_frames=0,saved_candidate_frames=0))
         row['target_frames']+=1
         row['saved_candidate_frames']+=bool(plan.candidates.get(identity))
-    missing=[row for row in groups.values() if row['execution_id'] and row['execution_id'] not in baseline_executions]
+    missing=[row for row in groups.values() if has_baseline and row['execution_id'] and row['execution_id'] not in baseline_executions]
     incomplete=[row for row in groups.values() if row['execution_id'] in baseline_executions and not row['saved_candidate_frames']]
     value=dict(target_executions=len(groups),missing_baseline_executions=missing,
         missing_baseline_target_frames=sum(row['target_frames'] for row in missing),saved_execution_without_candidates=incomplete)
     # Reuse the native saved-count projector, including both target-only and
     # baseline-only executions. Publish an adjusted delta only with full counts.
     counts=None
-    if all(type(plan.operation.get(key)) is int for key in ('target_count','baseline_count')):
+    if type(plan.operation.get('target_count')) is int and (not has_baseline or type(plan.operation.get('baseline_count')) is int):
         from .summary_statistics import execution_coverage
         cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in plan.targets}
-        sources=[source for source in plan.sources.values() if source.get('test_case_name') in cases]
+        sources=[source for source in plan.sources.values() if source.get('test_case_name') in cases and (has_baseline or source.get('side')=='target')]
         counts=execution_coverage(list(plan.rows.values()),sources,lambda:None)
         totals=counts['totals'];common=counts['summary']['common']
-        if counts['declared_execution_identity_complete'] and not incomplete and totals['target_frames']==plan.operation['target_count'] and totals['baseline_frames']==plan.operation['baseline_count']:
+        if has_baseline and counts['declared_execution_identity_complete'] and not incomplete and totals['target_frames']==plan.operation['target_count'] and totals['baseline_frames']==plan.operation['baseline_count']:
             value.update(raw_frame_count_delta=totals['frame_delta'],comparable_frame_count_delta=common['frame_delta'],
                 excluded_test_execution_frames=counts['summary']['target_only']['target_frames']+counts['summary']['baseline_only']['baseline_frames'],
                 target_only_frames=counts['summary']['target_only']['target_frames'],baseline_only_frames=counts['summary']['baseline_only']['baseline_frames'])
     message='基线缺少对应操作或执行 ID 的部分属于测试任务执行/覆盖差异，不是已确认的版本性能劣化。原始数量差保留用于统计，不能直接解释为版本新增丢帧。'
     summary='目标丢帧观察涉及 %d 次执行；基线缺少同执行 ID 的 %d 次执行，涉及 %d 条目标丢帧观察。'%(len(groups),len(missing),value['missing_baseline_target_frames'])
+    if not has_baseline:
+        message='单版本分析：展示目标侧保存的执行与操作范围；基线对照不适用。'
+        summary='目标丢帧观察涉及 %d 次执行。'%len(groups)
     if 'comparable_frame_count_delta' in value:
         summary+='原始丢帧差值 %+d；排除测试用例执行差异 %d 帧后，可对照执行的丢帧差值 %+d。'%(value['raw_frame_count_delta'],value['excluded_test_execution_frames'],value['comparable_frame_count_delta'])
     display_labels={}
@@ -479,12 +498,13 @@ def comparison_coverage(plan):
                 baseline_operation_ms=_saved_operation_duration_ms(plan,row['execution_id'],'baseline'),comparable_frame_delta=None))
     value['executions']=executions
     value['common_executions']=len([row for row in executions if row['category']=='common'])
-    summary+='另有 %d 次执行在两侧均有来源，详见下表；执行来源对应不等于严格帧配对。'%value['common_executions']
+    if has_baseline:summary+='另有 %d 次执行在两侧均有来源，详见下表；执行来源对应不等于严格帧配对。'%value['common_executions']
     rows=[];lines=[]
     def duration(value):return '%.3f'%value if value is not None else '未提供'
     for row in executions:
         common=row['category']=='common';target_present=row['category']!='baseline_only';baseline_present=row['category']!='target_only'
         state='有同执行基线；帧配对以复核为准' if common else '测试执行覆盖差异：'+('基线无对应执行' if target_present else '目标无对应执行')
+        if not has_baseline:state='单版本；基线不适用'
         if common and row['execution_id'] in {r['execution_id'] for r in incomplete}:state='同执行基线存在；本操作/帧对照证据未保存'
         cells=[row['execution_label'],str(row['target_frames']) if target_present else '不适用',
             str(row['baseline_frames']) if baseline_present and row.get('baseline_frames') is not None else '未提供' if baseline_present else '不适用',

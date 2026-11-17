@@ -63,6 +63,20 @@ def test_version_retry_skips_incomplete_new_receipt_and_ignores_only_execution_l
     assert version_summary_retry_input(run) is None
 
 
+@pytest.mark.parametrize('status',['failed','cancelled','succeeded'])
+def test_version_retry_never_requires_frame_success(tmp_path,status):
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    from perfsage.vnext.result_store import write_result
+    run,saved,directory=_version_retry_fixture(tmp_path)
+    frame=saved['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons'][0]
+    frame.update(status=status,answer_markdown='',error='saved failure or missing answer')
+    request=json.loads((directory/'request.json').read_text('utf8'))
+    request['operation_summaries'][0]['frame_results'][0].update(status=status,answer_markdown='',error=frame['error'])
+    (directory/'request.json').write_text(json.dumps(request),encoding='utf8')
+    write_result(run/'analysis.json',saved)
+    assert version_summary_retry_input(run)
+
+
 @pytest.mark.parametrize('policy',[None,'previous-policy','current'])
 def test_explicit_version_retry_allows_superseded_rollup_policy_only(tmp_path,policy):
     from perfsage.vnext.summary_agent import OPERATION_ROLLUP_POLICY

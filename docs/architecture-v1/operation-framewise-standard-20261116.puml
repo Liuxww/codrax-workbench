@@ -11,6 +11,9 @@ class CurrentOperationSummary <<service>> {
   +five complete operation workflows; native first roots, counts and raw-delta overview order/colors unchanged
   +reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction
   +publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds
+  +explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls
+  +version rollup: saved operation results only; Codrax frame answers primary; complete paging and retained guide in final/review; superseded policy requires explicit retry
+  +version-only retry: saved partial answers allowed; large Codrax text reuses lossless bounded map/reduce (two batches); no Trace or frame rerun; coverage retains single-version executions and canonical operation duration
 }
 class FramewisePlan <<adapter>> {
   +new Trace default: langchain-framewise-codrax/1; saved identities and original candidate review

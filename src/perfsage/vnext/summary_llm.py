@@ -394,8 +394,12 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     check_cancelled(cancelled);started=monotonic();deadline=float('inf') if timeout is None else started+timeout
     issue_limit=10 if packet.get('analysis_task') in ('operation_degradation_comparison','operation_jank_summary') else 3
-    has_baseline=(packet.get('operation') or {}).get('has_baseline',True)
+    has_baseline=packet.get('has_baseline',(packet.get('operation') or {}).get('has_baseline',True))
     prompt=operation_prompt(has_baseline=has_baseline) if issue_limit==10 else PROMPT
+    rollup=packet.get('summary_from_operations_only') is True
+    if rollup:
+        prompt+='\n'+(Path(__file__).with_name('guides')/'version-operation-summary.md').read_text('utf8')
+        prompt+='\n本次沿用上方JSON结构：highlights为字符串数组，issues最多3项；按影响排序，其余发现写入other_issues。仅依据已保存Codrax原文汇总，不调用任何调查工具。保留失败帧覆盖、降级稿及未通过结构化校验的说明。'
     def check():
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
@@ -420,6 +424,8 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         for ref,scope in statistics.known.items():known.setdefault(ref,{}).update(scope)
     atomic_json(directory/'request.json',dict(packet,input_delivery='inline_jsonl',transport=SCHEMA),ensure_ascii=False)
     endpoint=settings['endpoints'][0];header={};usages=[];calls=[0]
+    from threading import Lock
+    receipt_lock=Lock()
     if statistics is not None:
         header['operation_matching']=statistics.matching()
         header['baseline_root_coverage']=statistics.baseline_coverage()
@@ -465,11 +471,22 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             LOG.warning('stage=direct_summary task=%s endpoint=%s phase=%s error_type=%s elapsed_s=%.3f',
                 task_name,endpoint['id'],level,type(exc).__name__,monotonic()-started,exc_info=True)
             raise RuntimeError('summary model request failed after bounded retries: '+type(exc).__name__) from exc
-        value=validate(value,'model');calls[0]+=1;usages.append(usage)
+        value=validate(value,'model')
+        with receipt_lock:calls[0]+=1;usages.append(usage)
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
             answer_sha256=hashlib.sha256(_json(value).encode('utf-8')).hexdigest()),ensure_ascii=False)
         return value
-    parts=[call(batch,'facts') for batch in _batches(_records(path,known,header),header,check,prompt=prompt)]
+    batches=_batches(_records(path,known,header),header,check,prompt=prompt)
+    if rollup:
+        from concurrent.futures import ThreadPoolExecutor
+        from itertools import islice
+        parts=[]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            while True:
+                group=list(islice(batches,2))
+                if not group:break
+                parts.extend(pool.map(lambda batch:call(batch,'facts'),group))
+    else:parts=[call(batch,'facts') for batch in batches]
     if not parts:parts=[call([],'facts')]
     while len(parts)>1:
         reduced=[call(batch,'merge') for batch in _batches((dict(record_kind='partial_summary',answer=x) for x in parts),header,check,prompt=prompt)]

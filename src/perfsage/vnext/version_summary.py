@@ -18,6 +18,63 @@ SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 
 
+def _large_saved_rollup(context,directory,packet,settings,cancelled):
+    """Reuse the existing bounded map/reduce writer for large saved answers."""
+    from . import summary_llm
+    from .summary_llm import _json,render_saved_summary
+    from .summary_statistics import evidence_label
+    path=directory/'saved-codrax-results.jsonl';labels={};evidence={};count=0
+    sources={item['source_id']:item for item in context.manifest.get('sources') or []}
+    with path.open('w',encoding='utf8') as stream:
+        header=dict(record_kind='header',input_coverage='saved_codrax_answers_and_auxiliary_statistics',
+            has_baseline=packet['has_baseline'],overview=packet.get('version_overview'),
+            operation_coverage=[dict(operation_id=op['operation_id'],operation=op.get('operation'),
+                status=op.get('status'),statistics=op.get('auxiliary_statistics'),
+                execution_coverage=op.get('execution_coverage'),
+                successful_frames=sum(f.get('status')=='succeeded' for f in op.get('frame_results') or []),
+                unavailable_frames=sum(f.get('status')!='succeeded' for f in op.get('frame_results') or []))
+                for op in packet['operation_summaries']])
+        stream.write(_json(header)+'\n');count+=1
+        for operation in packet['operation_summaries']:
+            for frame in operation.get('frame_results') or []:
+                check_cancelled(cancelled)
+                target=frame.get('target_frame') or {};identity=target.get('observation_id')
+                text=frame.get('answer_markdown')
+                available=frame.get('status')=='succeeded' and isinstance(text,str) and bool(text.strip())
+                row=dict(record_kind='saved_codrax_answer' if available else 'unavailable_frame_analysis',
+                    operation=operation.get('operation'),comparison_id=frame.get('comparison_id'),
+                    target_frame=target,baseline_frames=frame.get('baseline_frames'),
+                    matching_review=frame.get('matching_review'),status=frame.get('status'),
+                    answer_markdown=text if available else '',error=frame.get('error'))
+                if available:
+                    row.update({key:target[key] for key in ('observation_id','source_id','side','thread_id','start_ns','end_ns')})
+                    source=sources.get(target['source_id']) or {}
+                    scope=dict(target,frame_metrics=dict(vsync_id=target.get('vsync_id')),
+                        trace_name=Path(source.get('path') or target['source_id']).name)
+                    evidence[identity]=scope
+                    labels[identity]=' / '.join(str((operation.get('operation') or {}).get(k) or '') for k in
+                        ('app_name','test_scene_name','atom_scene_operation'))+' · '+evidence_label(scope)
+                stream.write(_json(row)+'\n');count+=1
+    derived=dict(analysis_task='version_investigation_summary',summary_from_operations_only=True,
+        run_id=packet['run_id'],has_baseline=packet['has_baseline'],evidence_path=str(path),
+        input_sha256=digest(path),input_bytes=path.stat().st_size,input_record_count=count)
+    report=summary_llm.invoke_summary(settings,directory/'reduction',derived,REPORT_TIMEOUT_SECONDS,cancelled,
+        task_name='saved Codrax version rollup')
+    display=dict(report['display_answer'],presentation='compact/1',hide_priorities=True,
+        has_baseline=packet['has_baseline'])
+    import re
+    pattern=re.compile('|'.join(re.escape(ref) for ref in sorted(labels,key=len,reverse=True))) if labels else None
+    def human(text):return pattern.sub(lambda match:labels[match[0]],text) if pattern else text
+    for key in ('summary','other_issues','limitations'):display[key]=human(display[key])
+    display['highlights']=[human(text) for text in display['highlights']]
+    for issue in display['issues']:
+        issue['evidence_labels']=[labels[ref] for ref in issue['evidence_refs']]
+        for key in ('title','detail','recommendation'):issue[key]=human(issue[key])
+    projected=render_saved_summary(directory/'reduction',display,evidence,operation=False)
+    return dict(report,**projected,display_answer=display,synthesis_status='complete',
+        generation_mode='bounded_saved_codrax_rollup')
+
+
 def saved_operation_rollup(result,error):
     """Publish saved operation conclusions when cross-operation synthesis fails.
 
@@ -125,8 +182,13 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         version_overview=global_overview,operation_summaries=summaries,summary_from_operations_only=summary_only)
     report=None;error=None
     try:
-        report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,task_name='version investigation',scans=scans,
-            **({'investigations':investigations} if investigations is not None else {}))
+        if summary_only and len(summary_agent._json(summaries).encode('utf8'))>summary_agent.TOOL_BYTES:
+            (directory/'reduction').mkdir(exist_ok=True)
+            atomic_json(directory/'request.json',packet,ensure_ascii=False)
+            report=_large_saved_rollup(context,directory,packet,settings,cancelled)
+        else:
+            report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,task_name='version investigation',scans=scans,
+                **({'investigations':investigations} if investigations is not None else {}))
         summary=dict(status='succeeded',schema=summary_agent.SCHEMA,transport=report['transport'],
             html=Path(report['html_path']).read_bytes().decode('utf-8'),synthesis=report['answer'],agent_status=report.get('agent_status'),
             generation_mode=report.get('generation_mode'),comparison_scope=report.get('comparison_scope'),
