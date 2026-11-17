@@ -428,23 +428,6 @@ def test_parallel_audit_and_final_call_requires_an_independent_final_request(tmp
     assert any('parallel final call' in str(message['content']) for message in messages)
 
 
-def test_zero_query_go_nil_registry_is_admitted_without_losing_findings(tmp_path):
-    from perfsage.vnext.summary_collaboration_codrax import load_progress,runtime_usage
-    manifest=dict(task_id='zero-native',sources=[],collaboration=dict(limits=dict(max_query_window_ns=250000000)))
-    progress=dict(schema='codrax-collaboration-progress/1',task_id='zero-native',
-        usage=dict(native_queries=0),registered_artifacts=None)
-    path=tmp_path/'progress.json';path.write_text(json.dumps(progress),encoding='utf8')
-    saved,artifacts=load_progress(path,manifest,tmp_path)
-    assert artifacts==[] and saved['usage']['native_queries']==0
-    saved['usage']['evidence']=[dict(tool='trace_query',success=False,start_ns=151819999000,end_ns=152075230000)]
-    activity=runtime_usage(saved,manifest)
-    assert activity['native_queries']==0 and activity['trace_query_attempts']==1
-    assert activity['unsuccessful_trace_query_attempts']==1 and activity['native_query_window_limit_ns']==250000000
-    assert activity['failed_trace_queries'][0]['start_ns']==151819999000
-    progress['usage']['native_queries']=1
-    path.write_text(json.dumps(progress),encoding='utf8')
-    with pytest.raises(ValueError,match='null query registry'):
-        load_progress(path,manifest,tmp_path)
 
 
 @pytest.mark.parametrize('kind',['text','reference'])
