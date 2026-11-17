@@ -1,4 +1,4 @@
-"""Review saved pairings, run ordinary Codrax requests per frame, retain prose."""
+"""Review saved pairings, run ordinary Codrax requests per aligned interval, retain prose."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import nullcontext
 from html import escape
@@ -9,7 +9,7 @@ import re
 
 from perfsage import native_unit
 from perfsage.codrax_capacity import endpoint_pool_slot, SUMMARY_ENDPOINT_CONCURRENCY
-from perfsage.native_trace_text import export_frame_window
+from perfsage.native_trace_text import export_window
 from perfsage.report_recovery import atomic_json, atomic_text
 from .contracts import stable_id
 from .execution_control import check_cancelled
@@ -17,7 +17,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='frame-standard-request/5'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/1'
 
 
 def _native_preanalysis_markdown(rows,sources,operation):
@@ -37,7 +37,7 @@ def _native_preanalysis_markdown(rows,sources,operation):
         source=sources.get(row.get('source_id'),{});scope=row.get('scope') or {}
         metrics={key:row[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','scheduler_accounting','scheduler_threads','function_name') if key in row}
         metrics.update(row.get('frame_metrics') or {})
-        lines+=['## '+('目标帧' if index==0 else '基线帧'), '',
+        lines+=['## '+('目标帧' if row.get('side','target' if index==0 else 'baseline')=='target' else '基线帧'), '',
             'Trace：'+text(row.get('trace_name') or Path(source.get('path') or '').name)+'；Vsync：'+text(metrics.get('vsync_id',row.get('vsync_id')))+'；线程 ID：'+text(row.get('thread_id'))+'。',
             '帧范围：['+text(row.get('start_ns'))+', '+text(row.get('end_ns'))+') ns；帧时长：'+measured(metrics.get('frame_duration_ms'),'ms')+'；保存的丢帧计数：'+text(row.get('count'))+'。',
             '操作范围：['+text(scope.get('operation_start_us'))+', '+text(scope.get('operation_end_us'))+') us；原始执行标识：'+_execution_display_label(source)+'。']
@@ -78,6 +78,58 @@ def _native_preanalysis_markdown(rows,sources,operation):
         lines.extend(prose(row.get('difference_investigation')))
         lines.append('')
     return '\n'.join(lines)+'\n'
+
+
+def _matching_reference_markdown(plan,group):
+    """Describe saved correspondences as evidence leads, never review verdicts."""
+    def display(value):return str(value) if value is not None else '未提供'
+    lines=['', '# 帧匹配预分析参考', '',
+        '以下是内核保存的帧对应线索，用于定位区间内的调查重点，不是已证实的差异根因；相似分数不是准确率。全部列出已有相关帧，不把质量标记高当成绝对确认。',
+        '帧列表只是保存的预分析和定位记录，未列出的帧不等于不存在。调查对象是整个裁片区间，不限于列出的帧；即使只有一帧，也不代表唯一对应或绝对确认。', '']
+    for identity in group['target_ids']:
+        target=plan.frame(identity);candidate=plan.candidates.get(identity)
+        match=plan.rows[identity].get('comparison') or {}
+        label='目标 VSync %s，TID %s'%(display(target.get('vsync_id')),display(target.get('thread_id')))
+        if candidate:
+            baseline=plan.frame(candidate)
+            retained=plan.reviews[identity].get('decision')=='retain' and match.get('matched') and not match.get('reference_only')
+            label+='；'+('保存的帧配对' if retained else '仅供参考的基线候选')+' VSync %s，TID %s'%(display(baseline.get('vsync_id')),display(baseline.get('thread_id')))
+            if match.get('score') is not None:label+='；原生相似分数 %s'%match['score']
+        else:label+='；未建立逐帧对应，'+('本次只有两个 Trace 窗口对照，' if len(group['windows'])>1 else '')+'不能把区间对照写成已确认的帧对'
+        lines.append('- '+label+'。')
+    return '\n'.join(lines)+'\n'
+
+
+def _interval_question(plan,group,clips,prompt,readable):
+    def seconds(value):return '%d.%09d'%(value//1_000_000_000,value%1_000_000_000)
+    lines=[]
+    for clip in clips:
+        side=clip['side'];label='目标' if side=='target' else '基线'
+        source=plan.sources[clip['source_id']]
+        members=[plan.frame(identity) for identity in group['frame_ids'] if plan.rows[identity].get('source_id')==clip['source_id']]
+        frames='；'.join('VSync %s，线程 ID %s，帧窗口 [%s, %s) 秒'%(item.get('vsync_id') if item.get('vsync_id') is not None else '未提供',
+            item.get('thread_id'),seconds(item['start_ns']),seconds(item['end_ns'])) for item in members[:12])
+        if len(members)>12:frames+='；另有 %d 个关联帧，完整自然语言清单见 preanalysis.md'%(len(members)-12)
+        trace=members[0].get('trace_name') if members else Path(source.get('path') or clip['source_id']).name
+        if members:
+            focus=members[0]
+            lines.append('%s Trace：%s；帧 Vsync：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。'%(label,trace,
+                focus.get('vsync_id') if focus.get('vsync_id') is not None else '未提供',focus.get('thread_id'),
+                seconds(focus['start_ns']),seconds(focus['end_ns'])))
+        else:lines.append('%s Trace：%s；未建立逐帧对应。'%(label,trace))
+        lines+=['%s原始执行标识：%s。'%(label,_execution_display_label(source)),
+            label+'待分析帧：'+(frames or '未建立可用逐帧对照，按本次 Trace 范围提供材料。'),
+            '%s调查区间：[%s, %s) 秒；前后各留 200ms 后，实际裁片范围：[%s, %s) 秒。'%(label,
+                seconds(clip['start_ns']),seconds(clip['end_ns']),seconds(clip['export_start_ns']),seconds(clip['export_end_ns'])),
+            label+'裁片：'+clip['path']+'。']
+        if not clip['interval_complete']:lines.append('本份原始 Trace 未覆盖完整调查区间；已截在文件边界，缺失区间未提供，不能视为没有活动。')
+    basis={'paired_key_events':'双方已对齐的关键事件之间的区间。',
+        'same_execution_operation':'缺少可信的双向事件区间，使用已保存的同执行、同操作窗口兜底。',
+        'original_traces':'未提供可信的事件区间或完整操作范围，最后使用所选原始 Trace 的实际覆盖范围；不宣称这些范围已对齐、属于相同操作或已有逐帧对应。'}[group['basis']]
+    lines+=['',prompt,'', '裁切依据：'+basis,
+        '每侧仅提供包含本次待分析帧的一个原始 Trace 所对应的裁片，不拼接不同来源的时间线。',
+        '预分析材料：'+str(readable.resolve())+'。原生帧匹配、根因和测量仅供参考，'+('请解释目标相对基线的问题与原因' if len(clips)>1 else '请解释当前目标的主要问题及原因')+'；裁片外信息未提供不代表不存在。']
+    return '\n'.join(lines)
 
 
 def _execution_display_label(source):
@@ -182,6 +234,7 @@ class FramewisePlan:
         row=self.rows[identity]
         value={key:row.get(key) for key in ('observation_id','source_id','side','thread_id','start_ns','end_ns')}
         source=self.sources.get(row.get('source_id'),{})
+        value['trace_name']=row.get('trace_name') or Path(source.get('path') or row.get('source_id') or '').name
         value['execution_id']=source.get('test_case_execution_id')
         value['execution_label']=_execution_display_label(source)
         value['operation_id']=self.operation['operation_id']
@@ -261,85 +314,96 @@ class FramewisePlan:
     def record(self,identity,status,**extra):
         review=self.reviews.get(identity)
         base=(review or {}).get('candidate_observation_id')
-        return dict(comparison_id=stable_id('frame-request',(self.operation['operation_id'],identity,review)),
+        value=dict(comparison_id=stable_id('frame-request',(self.operation['operation_id'],identity,review)),
             operation_id=self.operation['operation_id'],target_observation_id=identity,
             target_frame=self.frame(identity),baseline_frames=[self.frame(base)] if base else [],
-            matching_review=review,status=status,method='standard_request',answer_markdown='',**extra)
+            matching_review=review,status=status,method='standard_request',answer_markdown='')
+        value.update(extra);return value
+
+    def _interval_record(self,group,status,**extra):
+        return dict(investigation_id=group['id'],investigation_target_ids=group['target_ids'],
+            status=status,context_basis=group['basis'],windows=group['windows'],answer_markdown='',**extra)
+
+    def _frame_interval_result(self,identity,result):
+        # A shared investigation is associated with each saved frame without
+        # changing its original matching review or introducing a new frame pair.
+        fields={key:value for key,value in result.items() if key not in
+            ('status','comparison_id','target_observation_id','target_frame','baseline_frames','matching_review','method','cache_identity')}
+        return self.record(identity,result['status'],**fields)
+
+    def _interval_inputs(self):
+        from .summary_trace_intervals import IntervalInputs
+        return IntervalInputs(self.rows,self.sources,self.reviews,self.operation,self.operation_scopes)
 
     def investigate_frame(self,identity,deadline,cancelled):
+        """Compatibility entry for a caller explicitly investigating one frame."""
+        from .summary_trace_intervals import plan_interval_groups
+        groups,errors=plan_interval_groups(self._interval_inputs(),[identity])
+        if identity in errors:return self.record(identity,'failed',**errors[identity])
+        return self._frame_interval_result(identity,self.investigate_group(groups[0],deadline,cancelled))
+
+    def investigate_group(self,group,deadline,cancelled):
         from .agent_report import invoke_report
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
             check_cancelled(cancelled)
-            if monotonic()>=local_deadline:raise TimeoutError('frame investigation deadline exhausted, including queue/preparation')
+            if monotonic()>=local_deadline:raise TimeoutError('interval investigation deadline exhausted, including queue/preparation')
             return False
-        review=self.reviews[identity];ids=[identity]+([review['candidate_observation_id']] if review['candidate_observation_id'] else [])
-        request_mode='frame_difference' if len(ids)>1 else 'single_frame'
-        guide=Path(__file__).with_name('guides')/('frame-difference-request.md' if len(ids)>1 else 'single-frame-request.md')
+        ids=group['frame_ids'];targets=group['target_ids'];windows=group['windows']
+        request_mode='trace_difference' if len(windows)>1 else 'single_trace_interval'
+        guide=Path(__file__).with_name('guides')/('trace-difference-request.md' if len(windows)>1 else 'single-trace-interval-request.md')
         prompt=guide.read_text('utf8');prompt_sha256=digest(guide)
-        directory=self.directory/'frames'/stable_id('frame-request',(identity,FRAME_PROMPT_VERSION,request_mode,prompt_sha256));directory.mkdir(parents=True,exist_ok=True)
+        directory=self.directory/'intervals'/stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256));directory.mkdir(parents=True,exist_ok=True)
         marker=directory/'completed.json'
-        cache_identity=dict(facts=self.input_sha256,review=review,prompt_version=FRAME_PROMPT_VERSION,
-            request_mode=request_mode,prompt_sha256=prompt_sha256,
-            sources=[{k:self.sources[self.rows[i]['source_id']].get(k) for k in
-                ('source_id','path','sha256','file_identity','size_bytes','plan_identity','acquisition_identity')} for i in ids],
+        source_ids=[window['source_id'] for window in windows]
+        cache_identity=dict(facts=self.input_sha256,reviews=[self.reviews[i] for i in targets],
+            group=group,prompt_version=FRAME_PROMPT_VERSION,request_mode=request_mode,prompt_sha256=prompt_sha256,
+            sources=[{k:self.sources[i].get(k) for k in
+                ('source_id','path','sha256','file_identity','size_bytes','plan_identity','acquisition_identity')} for i in source_ids],
             executables=self.executable_identity)
         if marker.is_file():
             old=json.loads(marker.read_text('utf8'))
             if old.get('cache_identity')==cache_identity and old.get('status')=='succeeded':
                 report=old['report']
                 if not all(digest(report[k+'_path'])==report[k+'_sha256'] for k in ('html','markdown')):
-                    raise ValueError('cached frame report content changed')
+                    raise ValueError('cached interval report content changed')
                 return old
         try:
             check()
             with endpoint_pool_slot(self.endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check) as endpoint:
                 clips=[]
-                source_ids=list(dict.fromkeys(self.rows[item]['source_id'] for item in ids))
                 borrowed=self.source_inputs.borrow(source_ids,check) if self.source_inputs is not None else nullcontext(self.sources)
                 with borrowed as actual_sources:
-                    for index,item in enumerate(ids):
-                        check();row=self.rows[item];source=dict(actual_sources[row['source_id']])
+                    for window in windows:
+                        check();source=dict(actual_sources[window['source_id']])
                         if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
-                        path=directory/('target.ftrace' if index==0 else 'baseline.ftrace')
-                        export_frame_window(source,path,row['start_ns'],row['end_ns'],cancelled=cancelled)
-                        clips.append(dict(side='目标' if index==0 else '基线',path=str(path.resolve()),
-                            thread_id=row.get('thread_id'),start_ns=row['start_ns'],end_ns=row['end_ns']))
-                selected=directory/'selected-facts.jsonl'
-                preanalysis_rows=[]
+                        path=directory/(window['side']+'.ftrace')
+                        exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],cancelled=cancelled)
+                        original=self.sources[window['source_id']]
+                        clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
+                            trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
+                selected=directory/'selected-facts.jsonl';preanalysis_rows=[]
                 for item in ids:
                     value=dict(self.rows[item])
-                    # Keep native results; historical model prose is not native preanalysis.
-                    for field in ('agent_investigation','agent_candidates'):value.pop(field,None)
-                    value.pop('baseline',None)  # Baseline is its own exact observation below.
-                    for field in ('comparison','matching_review','baseline_operation_alignment'):value.pop(field,None)
-                    if len(ids)==1 or review['decision']!='retain':
-                        for field in ('comparison','difference_results','difference_investigation','baseline_operation_alignment'):
-                            value.pop(field,None)
+                    for field in ('agent_investigation','agent_candidates','baseline','comparison','matching_review','baseline_operation_alignment'):
+                        value.pop(field,None)
+                    # Pair deltas remain reference material only for a retained
+                    # saved pair; the interval request does not invent new pairs.
+                    if item in self.reviews and self.reviews[item]['decision']!='retain':
+                        for field in ('difference_results','difference_investigation'):value.pop(field,None)
                     preanalysis_rows.append(value)
                 atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
                 readable=directory/'preanalysis.md'
-                atomic_text(readable,_native_preanalysis_markdown(preanalysis_rows,self.sources,self.operation))
-                preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),
-                    source_facts_sha256=self.input_sha256,observation_ids=ids,
-                    content='saved native frame measurements, root results and applicable original-pair results')
-                def seconds(v):return '%d.%09d'%(v//1_000_000_000,v%1_000_000_000)
-                question=''
-                for item,clip in zip(ids,clips):
-                    row=self.rows[item];source=self.sources[row['source_id']]
-                    vsync=(row.get('frame_metrics') or {}).get('vsync_id',row.get('vsync_id'))
-                    trace=row.get('trace_name') or source.get('path') or '未提供'
-                    question+='%s Trace：%s；帧 Vsync：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。\n'%(clip['side'],trace,vsync if vsync is not None else '未提供',clip['thread_id'] if clip['thread_id'] is not None else '未提供',seconds(clip['start_ns']),seconds(clip['end_ns']))
-                    question+='对应裁片：'+clip['path']+'\n'
-                question+='\n'+prompt+'\n\n'
-                question+='所附裁片保留帧前后上下文；允许按标准工具自主调查，但裁片之外的信息未提供，不能视为不存在。\n'
-                question+='预分析材料：'+str(readable.resolve())+'。已保存测量与根因供调查参考；请围绕本次帧问题给出原因解释。'
-                packet=dict(analysis_task='frame_difference_analysis' if len(ids)>1 else 'single_frame_analysis',
+                atomic_text(readable,_native_preanalysis_markdown(preanalysis_rows,self.sources,self.operation)+
+                    _matching_reference_markdown(self,group))
+                preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
+                    observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
+                question=_interval_question(self,group,clips,prompt,readable)
+                packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
                     request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
-                    operation=self.operation,frame=identity,matching_review=review,clips=clips,preanalysis=preanalysis,question=question)
+                    operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
+                    clips=clips,preanalysis=preanalysis,question=question)
                 def arguments(endpoint,packet,html,md,request):
-                    # Ordinary main CLI: multiple materials are named and logged,
-                    # never a repeated --htrace or a private comparison protocol.
                     args=list(endpoint.get('runtime_args') or [])+['--request',question,'--log',str(readable.resolve())]
                     for clip in clips:args+=['--log',clip['path']]
                     if len(clips)==1:args+=['--htrace',clips[0]['path']]
@@ -350,65 +414,66 @@ class FramewisePlan:
                 from .summary_answer import answer_markdown
                 attempts=[];result=None
                 for number in (1,2):
-                    check()
-                    attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
+                    check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
                     started=monotonic();failure=None
                     try:
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
-                            argument_builder=arguments,task_name='per-frame standard request attempt %d'%number,preserve_original=True,
+                            argument_builder=arguments,task_name='Trace interval standard request attempt %d'%number,preserve_original=True,
                             endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True)
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:
-                        failure=dict(error_type=type(error).__name__,error=str(error))
-                        report=None
+                        failure=dict(error_type=type(error).__name__,error=str(error));report=None
                         md=attempt/'report.md';html=attempt/'report.html'
                         if md.is_file() and html.is_file() and md.stat().st_size and html.stat().st_size:
                             report=dict(markdown_path=str(md),html_path=str(html),markdown_sha256=digest(md),html_sha256=digest(html))
                     raw=Path(report['markdown_path']).read_text('utf-8-sig') if report else ''
                     answer=answer_markdown(raw).strip() if raw else ''
                     if '# 问题' in raw and '# 回答' not in raw:answer=''
-                    attempts.append(dict(attempt=number,elapsed_seconds=monotonic()-started,
-                        output_available=bool(answer),failure=failure))
+                    attempts.append(dict(attempt=number,elapsed_seconds=monotonic()-started,output_available=bool(answer),failure=failure))
                     atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                     if answer:
-                        result=self.record(identity,'partial' if failure else 'succeeded',report=report,attempts=attempts)
-                        result['answer_markdown']=answer
-                        break
+                        result=self._interval_record(group,'partial' if failure else 'succeeded',report=report,attempts=attempts,clips=clips)
+                        result['answer_markdown']=answer;break
                 if result is None:
-                    result=self.record(identity,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts)
+                    result=self._interval_record(group,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts,clips=clips)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
-            result=self.record(identity,'timed_out' if isinstance(error,TimeoutError) else 'failed',
-                error_type=type(error).__name__,error=str(error))
-        result.update(cache_identity=cache_identity,elapsed_seconds=monotonic()-tick,
-            request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
-        atomic_json(marker,result,ensure_ascii=False)
-        return result
+            result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',error_type=type(error).__name__,error=str(error))
+        result.update(cache_identity=cache_identity,elapsed_seconds=monotonic()-tick,request_mode=request_mode,
+            prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
+        atomic_json(marker,result,ensure_ascii=False);return result
 
     def run(self,deadline,cancelled):
+        from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
         if not self.endpoints:raise ValueError('no configured Codrax executables')
-        results={};targets=list(self.dispatch_targets)
+        targets=list(self.dispatch_targets);groups,errors=plan_interval_groups(self._interval_inputs(),targets)
+        results={identity:self.record(identity,'failed',**error) for identity,error in errors.items()}
+        def publish():
+            progress=dict(completed=len(results),total=len(targets),frames=[results[i] for i in targets if i in results],
+                investigation_count=len(groups),scope='aligned_trace_intervals')
+            try:
+                atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
+                if self.frame_observer is not None:self.frame_observer(progress['frames'])
+            except native_unit.NativeUnitCancelled:raise
+            except Exception:
+                check_cancelled(cancelled)
+                import logging
+                logging.getLogger(__name__).exception('stage=interval_summary_refresh status=deferred; investigations continue')
+        if results:publish()
         with ThreadPoolExecutor(max_workers=len(self.endpoints)*SUMMARY_ENDPOINT_CONCURRENCY) as pool:
-            pending={pool.submit(self.investigate_frame,i,deadline,cancelled):i for i in targets}
+            pending={pool.submit(self.investigate_group,group,deadline,cancelled):group for group in groups}
             while pending:
                 check_cancelled(cancelled)
                 done,_=wait(pending,timeout=.25,return_when=FIRST_COMPLETED)
                 if not done:continue
                 for future in done:
-                    identity=pending.pop(future)
-                    try:results[identity]=future.result()
+                    group=pending.pop(future)
+                    try:shared=future.result()
                     except native_unit.NativeUnitCancelled:raise
-                    except Exception as error:results[identity]=self.record(identity,'failed',error_type=type(error).__name__,error=str(error))
-                progress=dict(completed=len(results),total=len(targets),frames=[results[i] for i in targets if i in results])
-                try:
-                    atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
-                    if self.frame_observer is not None:self.frame_observer(progress['frames'])
-                except native_unit.NativeUnitCancelled:raise
-                except Exception:
-                    check_cancelled(cancelled)
-                    import logging
-                    logging.getLogger(__name__).exception('stage=frame_summary_refresh status=deferred; investigations continue')
+                    except Exception as error:shared=self._interval_record(group,'failed',error_type=type(error).__name__,error=str(error))
+                    for identity in group['target_ids']:results[identity]=self._frame_interval_result(identity,shared)
+                publish()
         return [results[i] for i in targets]
 
 
@@ -685,7 +750,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (34,12,15,12,15,12))+'</colgroup>'
     statistics_html='<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary><p>'+statistics_note+'</p><table class="root-statistics">'+columns+'<thead><tr>'+''.join('<th>'+value+'</th>' for value in headers)+'</tr></thead><tbody>'+''.join(statistic_rows)+'</tbody></table></details>'
     statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(statistic_lines)+'\n\n'
-    blocks=[];frame_markdown=[];projected=[]
+    blocks=[];frame_markdown=[];projected=[];shared_blocks={};linked_frames={}
     for frame in frames:
         frame=dict(frame)
         # Reproject saved native HTML; no model call or Markdown conversion.
@@ -720,14 +785,25 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         text=frame['answer_markdown'] or ('结论生成中。' if generation['in_progress'] else frame.get('error') or '未取得有效分析结论。')
         state=generation['label']
         button='<button type="button" data-codrax-frame="'+escape(frame['comparison_id'],quote=True)+'">查看帧分析</button>'
+        shared=frame.get('investigation_id')
+        if shared and shared in shared_blocks:
+            linked_frames[shared].append(escape(label)+' · '+button)
+            frame_markdown.append('## '+label+'\n\n状态：'+state+'\n\n本帧共享区间调查 '+shared+' 的结论，原文见该区间首条结果。')
+            continue
+        if shared:
+            shared_blocks[shared]=len(blocks);linked_frames[shared]=[escape(label)+' · '+button]
         body='<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+escape(text)+'</pre>'
         if frame.get('answer_html'):
             document='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><main>'+frame['answer_html']+'</main>'
             body='<iframe title="'+escape(label,quote=True)+' · Codrax 原始回答" sandbox="" srcdoc="'+escape(document,quote=True)+'" style="width:100%;height:720px;border:0"></iframe>'
         failure=('<p>'+escape(frame['error'])+'</p>' if frame.get('error') and not generation['in_progress'] and (frame.get('answer_html') or frame['answer_markdown']) else '')
-        blocks.append('<details class="codrax-frame-result"><summary>'+escape(label)+' · '+escape(state)+'</summary><p>'+escape(state)+' · '+button+'</p>'+('<p>'+escape(source_note)+'</p>' if source_note else '')+body+failure+'</details>')
-        frame_markdown.append('## '+label+'\n\n状态：'+state+'\n\n'+(source_note+'\n\n' if source_note else '')+text)
-    scope_note='本轮调查 %d 个目标帧。'%len(frames)
+        links='<!--interval-links:'+shared+'-->' if shared else '<p>'+escape(state)+' · '+button+'</p>'
+        blocks.append('<details class="codrax-frame-result"><summary>'+escape(label)+' · '+escape(state)+'</summary>'+links+('<p>'+escape(source_note)+'</p>' if source_note else '')+body+failure+'</details>')
+        frame_markdown.append('## '+label+('\n\n区间调查：'+shared if shared else '')+'\n\n状态：'+state+'\n\n'+(source_note+'\n\n' if source_note else '')+text)
+    for identity,index in shared_blocks.items():
+        links='<p>本区间关联帧：</p><ul>'+''.join('<li>'+value+'</li>' for value in linked_frames[identity])+'</ul>'
+        blocks[index]=blocks[index].replace('<!--interval-links:'+identity+'-->',links)
+    scope_note=('本轮按 %d 个区间调查，关联 %d 个目标帧。'%(len(shared_blocks),len(frames)) if shared_blocks else '本轮调查 %d 个目标帧。'%len(frames))
     generation_in_progress=any(generation_state(f['status'],False,f.get('in_progress'))['in_progress'] for f in frames)
     if generation_in_progress:scope_note+='结论生成中，已生成的逐帧结论持续更新。'
     if plan.investigation_scope=='paired':
@@ -736,7 +812,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         excluded=[i for i in plan.targets if plan.execution_difference(i) is not None]
         scope_note+='已排除 %d 个测试执行覆盖不同的目标帧；其余目标帧全部调查，有可用对照时分析差异，没有对照时调查单帧。'%len(excluded)
     navigation="<script>document.addEventListener('click',function(event){var button=event.target.closest('[data-codrax-frame]');if(button)parent.postMessage({type:'codrax-focus-frame',comparison_id:button.dataset.codraxFrame},'*');});</script>"
-    addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>Codrax 逐帧对比结论</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'+navigation
+    section_title='Codrax 区间对比结论' if shared_blocks else 'Codrax 逐帧对比结论'
+    addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'+navigation
     coverage,coverage_html,coverage_markdown=comparison_coverage(plan)
     def count_label(value):return str(value) if type(value) is int else '未提供'
     target_total=plan.operation.get('target_count');baseline_total=plan.operation.get('baseline_count')
@@ -754,17 +831,22 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     auxiliary='<section><h2>辅助统计与快速分析</h2>'+totals_html+coverage_html+statistics_html+'</section>'
     html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.root-statistics{table-layout:fixed}.root-statistics th,.root-statistics td{overflow-wrap:anywhere}.root-statistics td:nth-child(n+2){font-variant-numeric:tabular-nums}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+'</body></html>'
     markdown='# 辅助统计与快速分析\n\n'+' · '.join(totals)+'\n\n'+coverage_markdown+statistics_markdown
-    if plan.investigation_scope!='statistics_only':markdown+='\n\n# Codrax 逐帧对比结论\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
+    if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
     paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
     atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)
     paths.update(html_sha256=digest(paths['html_path']),markdown_sha256=digest(paths['markdown_path']))
     complete=matching_complete and all(f['status']=='succeeded' for f in frames)
     frames=projected
+    investigations={}
+    for frame in frames:
+        if frame.get('report'):
+            identity=frame.get('investigation_id') or frame['comparison_id']
+            investigations.setdefault(identity,dict(investigation_id=identity,operation_ids=[plan.operation['operation_id']],
+                status=frame['status'],report=frame['report'],target_observation_ids=frame.get('investigation_target_ids') or [frame['target_observation_id']]))
     response=dict(receipt,transport='framewise-standard-request/1',summary_architecture=ARCHITECTURE,frame_comparisons=frames,
         frame_matching_review_complete=matching_complete,final_review_scope='matching_review_only',
         frame_investigation_scope=plan.investigation_scope,investigation_target_count=len(frames),
-        codrax_investigations=[dict(investigation_id=f['comparison_id'],operation_ids=[plan.operation['operation_id']],
-            status=f['status'],report=f['report']) for f in frames if f.get('report')],
+        codrax_investigations=list(investigations.values()),
         retained_statistics=statistics,comparison_coverage=coverage,generation_in_progress=generation_in_progress,
         synthesis_status='complete' if complete else 'partial',preanalysis_error=error)
     response.update(answer={},display_answer={})

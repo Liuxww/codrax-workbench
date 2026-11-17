@@ -1,4 +1,5 @@
 #include "unit_frame_matching.h"
+#include "unit_trace_context.h"
 #include "ordered_pairs.h"
 #include "unit_jank_features.h"
 #include "unit_frame_explanations.h"
@@ -105,6 +106,7 @@ struct Prepared {
     V frame;std::map<std::string,Vector> vectors;std::vector<Token> sequence,event_sequence;
     std::vector<std::string> prior_frames;bool truncated=false;double coverage=0.;
 };
+V normalized_trace_context(V,bool);
 struct Similarity {
     bool valid=false;Components components;double score=0.;A reasons;
     double key_event_weight=0.,key_event_similarity=0.;
@@ -783,8 +785,19 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         if(audit_budget.admit(event_cost,4)){match["segment_basis"]=audit_boundary(partition,partition.target[i]);
             match["sequence_coverage"]=O{{"target",audit_sequence(a[i])},{"baseline",audit_sequence(b[j])}};}
         if(reference_routing)match["_sequence_score"]=v.score;
+        {auto context=normalized_trace_context(aligned_trace_context(a[i].frame,&b[j].frame),str(match,"correspondence_use")=="matched");if(!context.null())match["codrax_context"]=std::move(context);}
         matches.push_back(std::move(match));}
     for(std::size_t k=0;k<selected_indices.size();++k){const auto i=selected_indices[k];if(used.count(i))continue;const auto* ranked=array(get(candidates[k],"candidates"));bool admitted=false;for(std::size_t j=0;j<b.size();++j)if(facts[k][j].valid)admitted=true;unmatched.emplace_back(O{{"target_frame_key",key(a[i].frame)},{"reason",b.empty()?"baseline_population_empty":!ranked||ranked->empty()?"no_compatible_candidates":admitted?"order_or_candidate_ambiguity":"insufficient_identity_or_position_evidence"},{"candidates",ranked?V(*ranked):V::array()}});
+        if(reference_routing) {
+            const V* material=nullptr;double best=std::numeric_limits<double>::infinity();
+            for(const auto& baseline:b) {
+                const auto position=event_position_cost(a[i].frame,baseline.frame,sigma,tau);
+                const auto cost=position?position->cost:std::abs(value(a[i].frame,"_operation_offset_us")-value(baseline.frame,"_operation_offset_us"));
+                if(cost<best){best=cost;material=&baseline.frame;}
+            }
+            auto context=normalized_trace_context(aligned_trace_context(a[i].frame,material),false);
+            if(!context.null())unmatched.back()["codrax_context"]=std::move(context);
+        }
         if(audit_budget.admit(audit_object_cost({"candidate_count","omitted_candidates","truncated","ambiguous"}),4))
             for(const auto* field:{"candidate_count","omitted_candidates","truncated","ambiguous"})unmatched.back()[field]=copy(get(candidates[k],field));}
     V result=O{{"matches",std::move(matches)},{"candidates",std::move(candidates)},{"unmatched_evidence",std::move(unmatched)},{"target_frame_count",std::int64_t(a.size())},{"baseline_frame_count",std::int64_t(b.size())},{"algorithm",O{{"name",prefer_longer?"dual_route_frame_correspondence/5-longer-no-gate":"dual_route_frame_correspondence/5-no-gate"},{"time_sigma_us",sigma},{"time_decay_us",tau},{"minimum_similarity",0.},{"duration_fallback_below",duration_fallback_below},{"assignment_policy","maximum_cardinality_then_group_priority_score"},{"population_model",model.diagnostics}}}};
@@ -1061,7 +1074,7 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
         }
         for(const auto& failure:*array(get(best,"unmatched_evidence")))rejected.emplace_back(O{
             {"target_frame_key",copy(get(failure,"target_frame_key"))},{"reason",copy(get(failure,"reason"))},
-            {"candidates",A{}},{"truncated",true},{"candidate_count",copy(get(failure,"candidate_count"))}});
+            {"candidates",A{}},{"truncated",true},{"candidate_count",copy(get(failure,"candidate_count"))},{"codrax_context",copy(get(failure,"codrax_context"))}});
     }
     algorithm["sequence_policy"]="logical-operation-process-thread/3-fixed-baseline";
     algorithm["target_sequence_count"]=I(targets.size());algorithm["baseline_sequence_count"]=I(baselines.size());
@@ -1157,11 +1170,55 @@ bool maybe_render_draw(std::string_view name) {
             return c>=128||c==expected||(c>='A'&&c<='Z'&&c+('a'-'A')==expected);
         })!=name.end();
 }
+
+void attach_context_source(V& row,const SourceLease& source) {
+    row["_vnext_source_id"]=first_string(source.descriptor,{"source_id","id"});
+    if(source.store&&source.store->first>=0&&source.store->last>=source.store->first) {
+        row["_matching_trace_start_ns"]=source.store->first;
+        row["_matching_trace_end_ns"]=source.store->last<std::numeric_limits<I>::max()?source.store->last+1:source.store->last;
+    }
+    for(const auto* name:{"test_case_execution_id","execution_id"})if(const auto* execution=get(source.descriptor,name)) {
+        if(!scalar_key(execution).empty()){row["_matching_execution_id"]=*execution;break;}
+    }
+}
+void attach_context_operation(V& row,const OperationRecord& operation) {
+    row["_matching_operation_key"]=operation.identity;
+    if(operation.start_ns)row["_matching_operation_start_ns"]=*operation.start_ns;
+    if(operation.end_ns)row["_matching_operation_end_ns"]=*operation.end_ns;
+    for(const auto* name:{"test_case_execution_id","execution_id"})if(const auto* execution=get(operation.scope,name)) {
+        if(!scalar_key(execution).empty()){row["_matching_execution_id"]=*execution;break;}
+    }
+}
+V context_scope_seed(const SourceSet& sources,const ScopeDescriptor& scope,const FrameDirectory* frames,
+        const OperationBindings& operations,std::optional<std::size_t> frame_index={}) {
+    const auto source=sources.acquire(scope.source_index);
+    V row=O{{"thread_id",scope.tid},{"_vnext_start_ns",scope.start_ns},{"_vnext_end_ns",scope.end_ns}};
+    if(frames&&frame_index) {
+        const auto& frame=frames->rows.at(*frame_index);
+        row["_vnext_start_ns"]=frame.start_ns;row["_vnext_end_ns"]=frame.end_ns;
+        const auto found=operations.frame_operation_keys.find(*frame_index);
+        if(found!=operations.frame_operation_keys.end())attach_context_operation(row,operations.operations.at(found->second));
+    }
+    attach_context_source(row,source);return row;
+}
+V context_source_seed(const SourceSet& sources,std::size_t source_index,const OperationRecord* operation=nullptr) {
+    V row=O{{"_matching_context_only_source",true}};
+    const auto source=sources.acquire(source_index);attach_context_source(row,source);
+    if(operation)attach_context_operation(row,*operation);
+    return row;
+}
+V normalized_trace_context(V context,bool confirmed) {
+    if(!context.null()) {
+        if(!has(context,"baseline"))context["baseline"]=V();
+        context["baseline_frame_confirmed"]=confirmed&&!context.at("baseline").null();
+    }
+    return context;
+}
 std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,const ControlView& control,
     const std::vector<std::uint8_t>* detail_mask=nullptr) {
     std::vector<V> result;if(!plan.frames)return result;result.reserve(plan.frames->rows.size());std::map<std::pair<std::size_t,std::int64_t>,std::vector<V*>> threads;
     std::map<std::pair<std::size_t,std::string>,std::size_t> names;
-    for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start==frame.start_ns&&call.end==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});}
+    for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start==frame.start_ns&&call.end==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});attach_context_source(result.back(),source);}
     for(std::size_t i=0;i<result.size();++i)if(plan.frames->rows[i].frame_platform==1) {
         auto& frame=result[i];const auto window=plan.frames->aosp_windows.find(i);
         frame["_frame_window_basis"]="unavailable";
@@ -1396,7 +1453,29 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         return output;
     }
     const bool has_baseline=std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source){return first_string(source.descriptor,{"side","role"})=="baseline";});
-    if(!has_baseline){for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target")continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason","trusted_execution_pair_unavailable"}};rows.push_back(row);output.by_target_scope[s]=row;}counts["unmatched"]=std::int64_t(rows.size());output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},{"rows",std::move(rows)},{"counts",std::move(counts)},{"target_jank_frames",std::int64_t(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",0},{"baseline_references",A{}}};finish_audit();return output;}
+    if(!has_baseline) {
+        using Location=std::tuple<std::size_t,I,I,I>;std::map<Location,std::size_t> directory;
+        if(plan.frames)for(std::size_t i=0;i<plan.frames->rows.size();++i) {
+            if((i&4095u)==0)check_cancelled(control);const auto& f=plan.frames->rows[i];
+            directory[{f.source_index,f.tid,f.start_ns,f.end_ns}]=i;
+        }
+        for(std::size_t index=0;index<plan.scopes.size();++index) {
+            const auto& scope=plan.scopes[index];
+            if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target")continue;
+            std::optional<std::size_t> frame;
+            for(const auto& link:scope.frame_links)if(link.tid==scope.tid) {
+                const auto found=directory.find({scope.source_index,link.tid,link.start_ns,link.end_ns});
+                if(found!=directory.end()){frame=found->second;break;}
+            }
+            if(!frame){const auto found=directory.find({scope.source_index,scope.tid,scope.start_ns,scope.end_ns});if(found!=directory.end())frame=found->second;}
+            auto seed=context_scope_seed(sources,scope,plan.frames.get(),operations,frame);
+            auto context=normalized_trace_context(aligned_trace_context(seed),false);
+            V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason","trusted_execution_pair_unavailable"}};
+            if(!context.null())row["codrax_context"]=std::move(context);
+            rows.push_back(row);output.by_target_scope[index]=std::move(row);
+        }
+        counts["unmatched"]=I(rows.size());output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},{"rows",std::move(rows)},{"counts",std::move(counts)},{"target_jank_frames",I(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",0},{"baseline_references",A{}}};finish_audit();return output;
+    }
     bool baseline_observed=false,baseline_frames_observed=false;
     const auto* source_counts=array(get(plan.frame_inventory,"source_counts"));
     for(std::size_t source=0;source<sources.entries.size();++source){
@@ -1485,7 +1564,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto* name=source.store?source.store->thread_name(frame.tid):nullptr;
         return name&&!name->empty()&&*name!="<...>"?*name+"\x1f"+std::to_string(frame.frame_platform):"unavailable:"+std::to_string(frame.source_index)+":"+std::to_string(frame.tid);
     };
-    for(std::size_t i=0;i<prepared.size();++i){const auto& frame=plan.frames->rows[i];identities[i]=operations.operation_key(i);if(identities[i].empty()||(cleanup_policy&&!demand.candidates[i]))continue;const auto app=application_for(i);if(app.empty())continue;auto& group=groups[{app,identities[i],thread_for(i)}];group.operation=true;const auto side=first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"});if(side=="target")group.targets.insert(i);else if(side=="baseline")group.baselines.insert(i);}
+    for(std::size_t i=0;i<prepared.size();++i){const auto& frame=plan.frames->rows[i];identities[i]=operations.operation_key(i);if(const auto binding=operations.frame_operation_keys.find(i);binding!=operations.frame_operation_keys.end())attach_context_operation(prepared[i],operations.operations.at(binding->second));if(identities[i].empty()||(cleanup_policy&&!demand.candidates[i]))continue;const auto app=application_for(i);if(app.empty())continue;auto& group=groups[{app,identities[i],thread_for(i)}];group.operation=true;const auto side=first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"});if(side=="target")group.targets.insert(i);else if(side=="baseline")group.baselines.insert(i);}
     std::vector<std::size_t> target_sources,baseline_sources;for(std::size_t i=0;i<sources.entries.size();++i){const auto side=first_string(sources.entries.at(i).descriptor,{"side","role"});if(side=="target")target_sources.push_back(i);if(side=="baseline")baseline_sources.push_back(i);}
     // The legacy explicit two-source fallback is a run-level contract. One
     // business-scoped metric/catalog row forbids inventing an unscoped pair
@@ -1519,8 +1598,9 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     // Missing execution IDs never borrow another execution, including references.
     std::stable_partition(group_order.begin(),group_order.end(),[&](const auto& group){return !groups.at(group).reference;});
     std::map<std::size_t,std::pair<std::string,std::string>> routes_by_scope;
+    std::map<std::size_t,V> contexts_by_scope;
     std::set<std::size_t> completed;std::size_t aligned=0;for(const auto& ordered_key:group_order){auto& entry=*groups.find(ordered_key);auto& members=entry.second;if(members.scopes.empty()||members.targets.empty()||members.baselines.empty())continue;A a,b;std::map<std::string,std::size_t> by_key;const auto populate=[&](const auto& indices,A& population){std::map<std::size_t,double> origins,operation_spans;bool aligned_clocks=true;double wall_origin=std::numeric_limits<double>::infinity();for(const auto i:indices){const auto& frame=plan.frames->rows[i];if(!members.operation)continue;const auto found=records.find({frame.source_index,operations.operation_key(i)});if(found==records.end()||!found->second->start_ns)continue;origins[frame.source_index]=double(*found->second->start_ns)/1000.;if(found->second->end_ns&&*found->second->end_ns>*found->second->start_ns)operation_spans[frame.source_index]=double(*found->second->end_ns-*found->second->start_ns)/1000.;const auto& clock=sources.entries.at(frame.source_index).descriptor.at("clock_alignment");aligned_clocks=aligned_clocks&&str(clock,"status")=="aligned"&&int_at(clock,"uncertainty_ns").value_or(-1)==0;wall_origin=std::min(wall_origin,origins[frame.source_index]+value(clock,"offset_ns")/1000.);}if(members.operation&&!aligned_clocks){wall_origin=std::numeric_limits<double>::infinity();for(const auto& o:origins)wall_origin=std::min(wall_origin,o.second);}if(!cleanup_policy)for(auto& o:origins)o.second=wall_origin-(aligned_clocks?value(sources.entries.at(o.first).descriptor.at("clock_alignment"),"offset_ns")/1000.:0.);
-        for(const auto i:indices){auto row=prepared[i];if(event_priority)row["_event_priority_matching"]=true;const auto& frame=plan.frames->rows[i];row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto origin=origins.find(frame.source_index);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(frame.source_index);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
+        for(const auto i:indices){auto row=prepared[i];if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1)row["_matching_explicit_source_pair"]=true;if(event_priority)row["_event_priority_matching"]=true;const auto& frame=plan.frames->rows[i];row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto origin=origins.find(frame.source_index);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(frame.source_index);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
         std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::pair<std::size_t,I>,A> per_source;for(const auto& row:population)per_source[{plan.frames->rows[by_key.at(key(row))].source_index,*int_at(row,"thread_id")}].push_back(row);population.clear();for(auto& group:per_source){std::set<std::int64_t> tids;for(const auto& row:group.second)tids.insert(int_at(row,"thread_id").value_or(0));const auto store_lease=sources.acquire(group.first.first);const auto* store=store_lease.store;if(store&&!members.reference){const AnimationCacheKey animation_key{group.first.first,std::get<0>(entry.first),std::vector<std::int64_t>(tids.begin(),tids.end())};auto animation=animation_cache.find(animation_key);if(animation==animation_cache.end()){A full_frames;for(std::size_t f=0;f<prepared.size();++f)if(plan.frames->rows[f].source_index==group.first.first&&tids.count(plan.frames->rows[f].tid))full_frames.push_back(prepared[f]);attach_animation(full_frames,*store,std::get<0>(entry.first));std::map<std::string,V> contexts;for(const auto& f:full_frames)if(has(f,"_animation_context"))contexts[key(f)]=copy(get(f,"_animation_context"));animation=animation_cache.emplace(animation_key,std::move(contexts)).first;}for(auto& f:group.second){const auto context=animation->second.find(key(f));if(context!=animation->second.end())f["_animation_context"]=context->second;}const auto sid=first_string(sources.entries.at(group.first.first).descriptor,{"source_id","id"});const auto operation=records.find({group.first.first,std::get<1>(entry.first)});const V business=operation!=records.end()?operation->second->scope:copy(observation_scope(plan.scopes[members.scopes.front()].observation));const auto events=provider_for(input,sid,first_string(sources.entries.at(group.first.first).descriptor,{"side","role"}),business);annotate_events(group.second,events,*store,std::get<0>(entry.first),tids,members.operation?origins[group.first.first]:value(group.second.front(),"kernel_time")-value(group.second.front(),"_operation_offset_us"),members.operation);}for(auto& row:group.second)population.push_back(std::move(row));}std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
         const auto profile_begin=marker_profiles.size();
         for(const auto* population:{&a,&b})for(const auto* role:{"main","render"}){
@@ -1532,6 +1612,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto contract=cleanup_policy?
             match_thread_populations(std::move(a),std::move(b),selected,history,control,audit_budget,prefer_longer,event_priority,radar_priority,occupied_baseline):
             match_frame_population_impl(a,b,selected,history,control,audit_budget,prefer_longer,event_priority,false,false,&occupied_baseline);
+        if(const auto* failures=array(get(contract,"unmatched_evidence")))for(const auto& failure:*failures) {
+            const auto found=scopes_by_key.find(str(failure,"target_frame_key"));
+            if(found!=scopes_by_key.end())if(const auto* context=get(failure,"codrax_context");context&&!context->null())contexts_by_scope[found->second]=*context;
+        }
         if(cleanup_policy)if(const auto* candidates=array(get(contract,"candidates")))for(const auto& candidate:*candidates) {
             const auto scope=scopes_by_key.find(str(candidate,"target_frame_key"));
             if(scope!=scopes_by_key.end())routes_by_scope[scope->second]={str(candidate,"matching_route"),str(candidate,"route_reason")};
@@ -1556,12 +1640,12 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }else ++omitted_groups;
         if(const auto* rejected=array(get(contract,"unmatched_evidence")))for(const auto& item:*rejected){
             const auto scope=scopes_by_key.find(str(item,"target_frame_key"));if(scope==scopes_by_key.end())continue;
-            auto cost=audit_value_cost(item);cost.add(audit_object_cost({"target_observation_id","group_id"}));
+            V audit_item=O{};for(const auto& field:*object(&item))if(field.first!="codrax_context")audit_item[field.first]=field.second;auto cost=audit_value_cost(audit_item);cost.add(audit_object_cost({"target_observation_id","group_id"}));
             if(const auto* identity=get(plan.scopes[scope->second].observation,"observation_id"))cost.add(audit_value_cost(*identity));
             else cost.add(audit_string_cost("0000000000000000000000000000000000000000000000000000000000000000"));
             cost.add(audit_string_cost(audit_group_id));
             if(rejected_audits.size()>=audit_records_limit||!audit_budget.admit(cost,6)){++omitted_rejections;continue;}
-            auto detail=item;detail["target_observation_id"]=observation_id(plan.scopes[scope->second].observation);detail["group_id"]=audit_group_id.empty()?V():V(audit_group_id);
+            auto detail=std::move(audit_item);detail["target_observation_id"]=observation_id(plan.scopes[scope->second].observation);detail["group_id"]=audit_group_id.empty()?V():V(audit_group_id);
             nested_audit_truncated|=truthy(get(detail,"truncated"));
             rejected_indices[rejected_index_count++]={scope->second,rejected_audits.size()};rejected_audits.push_back(std::move(detail));
         }
@@ -1573,7 +1657,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         history=effective_frame_marker_history(std::move(history),prior_batches,new_profiles);
         ++aligned;if(const auto* matches=array(get(contract,"matches")))for(const auto& match:*matches){const auto target=scopes_by_key.find(str(match,"target_frame_key"));const auto base=by_key.find(str(match,"baseline_frame_key"));if(target==scopes_by_key.end()||base==by_key.end())continue;const auto& frame=plan.frames->rows[base->second];const auto detection_state=int_at(prepared[base->second],"_detection_state").value_or(frame.detection_state);const auto& source=sources.acquire(frame.source_index);if(detection_state<0)continue;
             auto capture_extension=std::filesystem::u8path(str(source.descriptor,"path")).extension().u8string();std::transform(capture_extension.begin(),capture_extension.end(),capture_extension.begin(),[](unsigned char c){return char(std::tolower(c));});if(!members.operation&&(capture_extension==".ftrace"||capture_extension==".systrace"||capture_extension==".trace")){const auto target_index=target_frames.at(target->second);const auto& tf=plan.frames->rows[target_index];const auto ts_lease=sources.acquire(tf.source_index);const auto* ts=ts_lease.store;const auto* bs=source.store;bool capture_missing=false;if(ts&&bs&&bs->last>0)for(const auto* marker:{"ActivityResume","ActivityStart","bindApplication"}){std::optional<std::int64_t> ta,ba;for(const auto& call:ts->function_rows(tf.tid))if(call.name==marker&&call.start<=tf.start_ns)ta=std::max(ta.value_or(call.start),call.start);for(const auto& call:bs->function_rows(frame.tid))if(call.name==marker&&call.start<=bs->last)ba=std::max(ba.value_or(call.start),call.start);if(ta&&ba){capture_missing=tf.start_ns-*ta>bs->last-*ba+100000000;break;}}if(capture_missing&&!event_priority){V missing=O{{"target_observation_id",observation_id(plan.scopes[target->second].observation)},{"status","unmatched"},{"reason","baseline_capture_not_covered"}};rows.push_back(missing);output.by_target_scope[target->second]=missing;completed.insert(target->second);counts["unmatched"]=counts.at("unmatched").integer()+1;continue;}}
-            const auto sid=first_string(source.descriptor,{"source_id","id"});const auto reference_id=stable_integer_identity("baseline-frame-reference",A{sid,frame.tid,frame.source_call,frame.start_ns,frame.end_ns});const auto status=detection_state==1?"baseline_jank":"baseline_normal";V row=O{};for(const auto* field:{"score","quality","reasons","reason_summary","pair_difference","match_basis"})row[field]=copy(get(match,field));
+            const auto sid=first_string(source.descriptor,{"source_id","id"});const auto reference_id=stable_integer_identity("baseline-frame-reference",A{sid,frame.tid,frame.source_call,frame.start_ns,frame.end_ns});const auto status=detection_state==1?"baseline_jank":"baseline_normal";V row=O{};for(const auto* field:{"score","quality","reasons","reason_summary","pair_difference","match_basis","codrax_context"})row[field]=copy(get(match,field));
             if(has(match,"matching_route"))for(const auto* field:{"matching_route","route_reason","correspondence_use"})row[field]=match.at(field);
             if(cleanup_policy) {
                 row["target_thread_identity"]=matching_thread_identity(prepared[target_frames.at(target->second)]);
@@ -1650,6 +1734,25 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             const auto route=routes_by_scope.find(s);
             row["matching_route"]=route==routes_by_scope.end()?"blocked":route->second.first;
             row["route_reason"]=route==routes_by_scope.end()?"same_operation_candidates_unavailable":route->second.second;
+        }
+        if(const auto context_entry=contexts_by_scope.find(s);context_entry!=contexts_by_scope.end())row["codrax_context"]=context_entry->second;
+        else {
+            const auto found=target_frames.find(s);
+            auto seed=found==target_frames.end()?context_scope_seed(sources,scope,plan.frames.get(),operations):prepared.at(found->second);
+            V baseline_seed;const V* material=nullptr;
+            const auto operation=str(seed,"_matching_operation_key");
+            const OperationRecord* candidate=nullptr;bool multiple=false;
+            if(!operation.empty())for(const auto& record:operations.operations)if(record.side=="baseline"&&record.identity==operation) {
+                if(candidate&&candidate->source_index!=record.source_index)multiple=true;
+                candidate=&record;
+            }
+            if(candidate&&!multiple){baseline_seed=context_source_seed(sources,candidate->source_index,candidate);material=&baseline_seed;}
+            else if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1) {
+                seed["_matching_explicit_source_pair"]=true;
+                baseline_seed=context_source_seed(sources,baseline_sources.front());baseline_seed["_matching_explicit_source_pair"]=true;material=&baseline_seed;
+            }
+            auto context=normalized_trace_context(aligned_trace_context(seed,material),false);
+            if(!context.null())row["codrax_context"]=std::move(context);
         }
         rows.push_back(row);output.by_target_scope[s]=matching_business_row(row);counts["unmatched"]=counts.at("unmatched").integer()+1;}
     // Preserve existing frame keys, references and evidence before spending

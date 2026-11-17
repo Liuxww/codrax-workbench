@@ -72,6 +72,7 @@ def project_frame_review(card, reviews):
     page = dict(card, matching_review=review,
         baseline_match=dict(matched=False, reference_only=reference,
             reason=review.get('reason') or '匹配复核未确认原对应关系',
+            **({'codrax_context':card['baseline_match']['codrax_context']} if 'codrax_context' in (card.get('baseline_match') or {}) else {}),
             **({'not_applicable':True} if decision == 'target_only' else {})),
         conclusion_mode='target', difference_results=[],
         difference_investigation=dict(status='matching_review_withdrawn'),

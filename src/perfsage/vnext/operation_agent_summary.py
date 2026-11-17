@@ -194,7 +194,11 @@ def _analysis(report,directory):
         ready=sum(bool(row.get('answer_markdown')) for row in frames)
         failed=sum(row.get('status') in ('failed','timed_out') for row in frames)
         value['auxiliary_conclusion']=text
-        value['conclusion']='Codrax 逐帧调查：已回收 %d/%d 份原始结论，%d 帧分析失败；逐帧原文为主要分析内容，快速分析与原生统计仅作辅助。'%(ready,len(frames),failed)
+        intervals={frame['investigation_id']:frame for frame in frames if frame.get('investigation_id')}
+        if intervals:
+            ready_intervals=sum(bool(frame.get('answer_markdown')) for frame in intervals.values())
+            value['conclusion']='Codrax 区间调查：已回收 %d/%d 份区间结论，覆盖 %d/%d 个目标帧，%d 帧调查失败；区间原文为主要分析内容，快速分析与原生统计仅作辅助。'%(ready_intervals,len(intervals),ready,len(frames),failed)
+        else:value['conclusion']='Codrax 逐帧调查：已回收 %d/%d 份原始结论，%d 帧分析失败；逐帧原文为主要分析内容，快速分析与原生统计仅作辅助。'%(ready,len(frames),failed)
     return value
 
 
@@ -205,7 +209,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     from .summary_framewise import ARCHITECTURE,FRAME_PROMPT_VERSION
     framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
     strategy=dict(architecture=ARCHITECTURE,prompt_version=FRAME_PROMPT_VERSION,
-        guides=[digest(Path(__file__).with_name('guides')/name) for name in ('frame-difference-request.md','single-frame-request.md')]) if framewise else None
+        guides=[digest(Path(__file__).with_name('guides')/name) for name in ('trace-difference-request.md','single-trace-interval-request.md')]) if framewise else None
     identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config) if config else None,policy=policy_identity(),
         **(dict(strategy=strategy) if strategy else {}),
         investigation=investigations.identity() if investigations is not None else None))

@@ -244,6 +244,7 @@ class MatchingEngine <<C++>> {
   +complete_frame_comparisons(measured references): CoverageCheckedDeltas
   +metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings
   +identity scoring /1: shared group-applicable model weight denominator; observed similarity times feature coverage; missing channels stay absent; reference uses group-applicable role equal weights; no admission or extraction change
+  +TraceContextPlanner consumes only existing compact annotations; formal codrax_context survives optional audit trimming; frame assignment, scans and query budgets unchanged
 }
 class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet
@@ -815,6 +816,12 @@ class OhObjectBindings <<C++>> {
   +shared exclusive numeric pass; no new root, ranking, statistics or Trace query
   +bounded calls/ancestors/labels; no Store pin; explicit limit and cancellation
 }
+class TraceContextPlanner <<C++>> {
+  +aligned_trace_context(compact frame/source/operation/event annotations): aligned-trace-context/1
+  +paired_key_events > same_execution_operation > original_traces; no scans or fact queries
+  +original absolute half-open ns; source bounds from existing Store.first/last; source-only baseline never fabricates a frame
+  +known execution/operation mismatch cannot cross; unknown identities require explicit original source pair
+}
 TraceSourceMetadata ..> NativeFactStore : captured policy provenance and trace integrity; common native gate
 SourceQueryGeneration *-- CpuFrequencyDomains : one immutable domain index; bounded common frequency evidence
 LocalKernelClient ..|> KernelClientPort : implements
@@ -927,4 +934,5 @@ KernelSession *-- OhObjectBindings : transient ScopeEvidence ownership, no seria
 NativeExplanationProjection ..> OhObjectBindings : bounded selected-function text; exact fragments; primary unchanged
 FrameCardProjection ..> NativeExplanationProjection : saved conclusion assembly
 AnalysisWorkflow ..> StatisticsProjector : native marker learning batches
+MatchingEngine ..> TraceContextPlanner : existing compact annotations only
 @enduml

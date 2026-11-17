@@ -13,12 +13,22 @@ def plan(tmp_path,*,baseline=False):
     packet['operation'].update(operation_id='op',has_baseline=baseline)
     trace=tmp_path/'input.ftrace';trace.write_text('saved trace',encoding='utf8')
     exe=tmp_path/'codrax.exe';exe.write_bytes(b'offline')
-    manifest=dict(config={},sources=[dict(source_id='s',side='target',test_case_execution_id='exec',path=str(trace),format='ftrace')])
+    for row in rows:
+        row['comparison']=dict(codrax_context=dict(schema='aligned-trace-context/1',basis='same_execution_operation',
+            target=dict(source_id='s',thread_id=row['thread_id'],start_ns=row['start_ns'],end_ns=row['end_ns'],
+                trace_start_ns=0,trace_end_ns=10_000_000_000),baseline=None))
+    facts_path=Path(packet['evidence_path'])
+    facts_path.write_text(''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in [dict(record_kind='header'),*rows]),'utf8')
+    packet.update(input_bytes=facts_path.stat().st_size,input_record_count=len(rows)+1,input_sha256=module.digest(facts_path))
+    manifest=dict(config={},sources=[dict(source_id='s',side='target',test_case_execution_id='exec',path=str(trace),format='text_ftrace',
+        trace_start_ns=0,trace_end_ns=10_000_000_000)])
     owner=module.FramewisePlan(tmp_path,manifest,packet['operation'],packet['evidence_path'],[dict(id='local',path=str(exe),runtime_args=[])])
     return rows,packet,owner
 
 
-def fake_export(source,path,*args,**kwargs):Path(path).write_text('bounded clip',encoding='utf8')
+def fake_export(source,path,start_ns,end_ns,**kwargs):
+    Path(path).write_text('bounded clip',encoding='utf8')
+    return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
 
 
 def test_matching_review_cannot_invent_candidates_or_drop_frames(tmp_path):
@@ -50,7 +60,7 @@ def test_review_cannot_remove_an_existing_baseline(tmp_path,decision):
 
 def test_missing_codrax_answer_retries_once_and_preserves_other_frames(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path);calls={};commands=[]
-    monkeypatch.setattr(module,'export_frame_window',fake_export)
+    monkeypatch.setattr(module,'export_window',fake_export)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         identity=packet['frame'];calls[identity]=calls.get(identity,0)+1
         commands.append(argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json'))
@@ -78,11 +88,15 @@ def test_paired_scope_excludes_unpaired_targets(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.reviews={i:dict(target_observation_id=i,decision='no_correspondence',candidate_observation_id='',reason='none') for i in owner.targets}
     owner.reviews['f0'].update(decision='reference_only',candidate_observation_id='b0')
-    owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',side='baseline')
+    owner.sources['bs']=dict(owner.sources['s'],source_id='bs',side='baseline')
+    owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',source_id='bs',side='baseline')
+    saved=owner.rows['f0']['comparison']['codrax_context']
+    saved['baseline']=dict(saved['target'],source_id='bs')
     owner.investigation_scope='paired'
     calls=[]
-    def invoke(identity,*args):calls.append(identity);return owner.record(identity,'failed',error='分析失败')
-    monkeypatch.setattr(owner,'investigate_frame',invoke)
+    def invoke(group,*args):
+        identity=group['target_ids'][0];calls.append(identity);return owner.record(identity,'failed',error='分析失败')
+    monkeypatch.setattr(owner,'investigate_group',invoke)
     result=owner.run(monotonic()+10,lambda:False)
     assert calls==['f0'] and len(result)==1
 
@@ -104,7 +118,7 @@ def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monke
         decision='insufficient',candidate_observation_id='',reason='no baseline') for r in rows]))))
     responses.extend([AIMessage(content=json.dumps(answer(rows),ensure_ascii=False)),AIMessage(content='{"amendments":[]}')])
     monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model(responses=responses))
-    monkeypatch.setattr(module,'export_frame_window',fake_export)
+    monkeypatch.setattr(module,'export_window',fake_export)
     def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
         assert owner.ready
         md=directory/'report.md';html=directory/'report.html'
@@ -259,7 +273,7 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     def forbidden(*a,**k):raise AssertionError('host reprojection must not analyze or review frames')
     monkeypatch.setattr(module.FramewisePlan,'run',forbidden)
     monkeypatch.setattr(module.FramewisePlan,'review',forbidden)
-    monkeypatch.setattr(module,'export_frame_window',forbidden)
+    monkeypatch.setattr(module,'export_window',forbidden)
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',forbidden)
     monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',forbidden)
     output=module.reproject_saved_operation(tmp_path/'reprojected',manifest,analysis)
@@ -403,12 +417,15 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     owner.rows['f1'].update(trace_name='single-original.ftrace',frame_metrics=dict(vsync_id=802))
     owner.candidates['f0']='b0'
     owner.rows['f0']['difference_results']=[dict(root_cause='saved native difference',status='supported')]
-    owner.rows['f1'].update(baseline=dict(observation_id='old-baseline'),comparison=dict(matched=True),
+    owner.rows['f1'].update(baseline=dict(observation_id='old-baseline'),
+        comparison=dict(matched=True,codrax_context=owner.rows['f1']['comparison']['codrax_context']),
         difference_results=[dict(root_cause='cancelled pair')],agent_investigation=dict(answer_markdown='historical model prose'))
     owner.finish_unconfirmed('no pair')
     owner.reviews['f0'].update(decision='reference_only',candidate_observation_id='b0')
     calls=[]
-    monkeypatch.setattr(module,'export_frame_window',fake_export)
+    saved=owner.rows['f0']['comparison']['codrax_context']
+    saved['baseline']=dict(saved['target'],source_id='bs')
+    monkeypatch.setattr(module,'export_window',fake_export)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         calls.append(packet)
         material=Path(packet['preanalysis']['path']);text=material.read_text('utf8')
@@ -422,8 +439,8 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert 'selected-facts.jsonl' not in packet['question']
         row=owner.rows[packet['frame']]
         assert packet['question'].startswith('目标 Trace：'+row['trace_name']+'；帧 Vsync：'+str(row['frame_metrics']['vsync_id'])+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
-        if packet['request_mode']=='frame_difference':
-            assert packet['question'].index('基线 Trace：baseline-original.ftrace；帧 Vsync：898；线程 ID：')<packet['question'].index('# 双帧差异调查')
+        if packet['request_mode']=='trace_difference':
+            assert '基线 Trace：baseline-original.ftrace' in packet['question']
             assert len(facts)==2 and 'difference_results' not in facts[0]
             assert [row['side'] for row in facts]==['target','baseline']
             assert '## 目标帧' in text and '## 基线帧' in text
@@ -432,7 +449,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
             assert len(facts)==1 and not any(key in facts[0] for key in ('baseline','comparison','difference_results'))
         arguments=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
         assert '--request' in arguments and not any('frame-comparison' in arg for arg in arguments)
-        assert ('--htrace' in arguments)==(packet['request_mode']=='single_frame')
+        assert ('--htrace' in arguments)==(packet['request_mode']=='single_trace_interval')
         assert str(material.resolve()) in arguments
         assert not any(arg.endswith('.jsonl') for arg in arguments)
         md=directory/'report.md';html=directory/'report.html'
@@ -442,11 +459,10 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     results=owner.run(monotonic()+30,lambda:False)
     assert [r['target_observation_id'] for r in results]==['f0','f1']
     by_frame={packet['frame']:packet for packet in calls}
-    assert by_frame['f0']['analysis_task']=='frame_difference_analysis'
-    assert '相对基线帧因为什么原因导致丢帧' in by_frame['f0']['question']
-    assert by_frame['f0']['matching_review']['decision']=='reference_only'
-    assert by_frame['f1']['analysis_task']=='single_frame_analysis'
-    assert '本任务没有可用对照帧' in by_frame['f1']['question']
+    assert by_frame['f0']['analysis_task']=='trace_difference_analysis'
+    assert '相对基线' in by_frame['f0']['question'] and '丢帧' in by_frame['f0']['question']
+    assert by_frame['f1']['analysis_task']=='single_trace_interval_analysis'
+    assert '单侧' in by_frame['f1']['question']
     original_paths=[r['report']['html_path'] for r in results]
     owner.run(monotonic()+30,lambda:False)
     assert len(calls)==2

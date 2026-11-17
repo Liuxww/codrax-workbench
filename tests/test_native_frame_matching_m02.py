@@ -156,7 +156,9 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     business = finding['comparison']['frame_match']
     old_fields = {'score', 'quality', 'reasons', 'reason_summary', 'pair_difference', 'match_basis',
                   'equivalent_baseline_frame_keys', 'target_observation_id', 'baseline_observation_id', 'status'}
-    assert business == {key: row[key] for key in old_fields}
+    assert {key:value for key,value in business.items() if key!='codrax_context'} == {key: row[key] for key in old_fields}
+    assert business['codrax_context'] == row['codrax_context']
+    assert business['codrax_context']['schema'] == 'aligned-trace-context/1'
     assert 'anchor_evidence' not in business and 'target_frame_ref' not in business
     assert finding['comparison']['causal_claim'] is False
     assert 'analysis' not in outcome['receipt']['payload']  # no invented alternate receipt schema

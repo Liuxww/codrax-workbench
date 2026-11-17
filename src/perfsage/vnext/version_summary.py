@@ -65,12 +65,16 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
                 target=frame.get('target_frame') or {};identity=target.get('observation_id')
                 text=frame.get('answer_markdown')
                 available=frame.get('status')=='succeeded' and isinstance(text,str) and bool(text.strip())
-                row=dict(record_kind='saved_codrax_answer' if available else 'unavailable_frame_analysis',
+                shared=frame.get('status')=='succeeded' and bool(frame.get('shared_answer_from'))
+                row=dict(record_kind='saved_codrax_answer' if available else 'saved_codrax_answer_reference' if shared else 'unavailable_frame_analysis',
                     operation=operation.get('operation'),comparison_id=frame.get('comparison_id'),
                     target_frame=target,baseline_frames=frame.get('baseline_frames'),
                     matching_review=frame.get('matching_review'),status=frame.get('status'),
                     answer_markdown=text if available else '',error=frame.get('error'))
-                if available:
+                if frame.get('investigation_id'):
+                    row.update(investigation_id=frame['investigation_id'],shared_answer_from=frame.get('shared_answer_from'),
+                        investigation_target_ids=frame.get('investigation_target_ids') or [])
+                if available or shared:
                     row.update({key:target[key] for key in ('observation_id','source_id','side','thread_id','start_ns','end_ns')})
                     source=sources.get(target['source_id']) or {}
                     scope=dict(target,frame_metrics=dict(vsync_id=target.get('vsync_id')),
@@ -142,6 +146,7 @@ def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sca
 
 
 def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None):
+    from .summary_trace_intervals import version_frame_results
     """Synthesize across all saved operations, not only displayed TOP3 issues."""
     from . import summary_agent
     check_cancelled(cancelled)
@@ -156,8 +161,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                 synthesis=(row.get('agent_analysis') or {}).get('synthesis'),
                 auxiliary_statistics=(row.get('agent_analysis') or {}).get('retained_statistics') or [],
                 execution_coverage=(row.get('agent_analysis') or {}).get('comparison_coverage') or {},
-                frame_results=[{key:frame.get(key) for key in ('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')}
-                    for frame in (row.get('agent_analysis') or {}).get('frame_comparisons') or []],
+                frame_results=version_frame_results((row.get('agent_analysis') or {}).get('frame_comparisons') or []),
                 codrax_investigations=(row.get('agent_analysis') or {}).get('codrax_investigations') or []) for row in operation_rows if row.get('agent_analysis')]
     summary_only=(context.manifest.get('config',{}).get('summary_architecture')=='langchain-framewise-codrax/1' or
         any((row.get('agent_analysis') or {}).get('summary_architecture')=='langchain-framewise-codrax/1' for row in operation_rows))
@@ -297,6 +301,7 @@ def _frame(row):
             'function_name','scheduler_states','scheduler_accounting','scheduler_threads',
             'observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline}
         value['baseline']['summary_context']=baseline.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
+        if baseline.get('scope'):value['baseline']['scope']=baseline['scope']
         value['baseline']['analysis_results']=_summary_causes(baseline.get('analysis_results') or [])
     value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
         for c in page.get('difference_results') or []]

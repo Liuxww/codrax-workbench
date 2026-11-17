@@ -105,8 +105,8 @@ def version_summary_retry_input(run,result=None):
                 valid=True
                 for item in saved:
                     analysis=operations[item['operation_id']]
-                    fields=('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')
-                    frames=[{key:frame.get(key) for key in fields} for frame in analysis.get('frame_comparisons') or []]
+                    from .summary_trace_intervals import version_frame_results
+                    frames=version_frame_results(analysis.get('frame_comparisons') or [])
                     if (item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
                             or _coverage_facts(item.get('execution_coverage') or {})!=_coverage_facts(analysis.get('comparison_coverage') or {})):valid=False;break
                 if not valid:continue

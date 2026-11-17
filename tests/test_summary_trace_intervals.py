@@ -1,0 +1,428 @@
+"""Aligned Trace intervals are the investigation unit; frames remain navigable."""
+from pathlib import Path
+import json
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext import summary_framewise as module
+
+
+SECOND=1_000_000_000
+
+
+def context(target='s',baseline='b',*,basis='paired_key_events'):
+    def window(source,thread,start,end):
+        return dict(source_id=source,thread_id=thread,start_ns=start*SECOND,end_ns=end*SECOND,
+                    trace_start_ns=0,trace_end_ns=10*SECOND)
+    return dict(schema='aligned-trace-context/1',basis=basis,
+        target=window(target,10,1,2),baseline=window(baseline,20,3,4) if baseline else None)
+
+
+def owner(tmp_path,*,paired=True,count=2):
+    sources=[]
+    for side,sid in [('target','s')]+([('baseline','b')] if paired else []):
+        trace=tmp_path/(sid+'.ftrace');trace.write_text('saved Trace',encoding='utf-8')
+        sources.append(dict(source_id=sid,side=side,path=str(trace),format='text_ftrace',
+            test_case_name='Case',test_case_execution_id='execution-A',display_execution_id='real-A',
+            trace_start_ns=0,trace_end_ns=10*SECOND))
+    exe=tmp_path/'codrax.exe';exe.write_bytes(b'offline fixture')
+    rows=[]
+    for index in range(count):
+        start=1_100_000_000+index*200_000_000
+        row=dict(observation_id='f'+str(index),source_id='s',side='target',thread_id=10,
+            operation_id='op',start_ns=start,end_ns=start+20_000_000,count=1,
+            frame_metrics=dict(vsync_id=800+index),conclusions=[],
+            scope=dict(test_case_name='Case',test_case_execution_id='execution-A',
+                operation_name='scroll',operation_start_us=500_000,operation_end_us=5_000_000),
+            comparison=dict(matched=paired,reference_only=False,codrax_context=context(baseline='b' if paired else None)))
+        if paired:
+            row['baseline']=dict(observation_id='b'+str(index),source_id='b',side='baseline',
+                thread_id=20,start_ns=start+2*SECOND,end_ns=start+2*SECOND+20_000_000,
+                frame_metrics=dict(vsync_id=700+index),conclusions=[],
+                scope=dict(test_case_name='Case',test_case_execution_id='execution-A',
+                    operation_name='scroll',operation_start_us=2_500_000,operation_end_us=6_000_000))
+        rows.append(row)
+    facts=tmp_path/'facts.jsonl'
+    facts.write_text(''.join(json.dumps(row)+'\n' for row in rows),encoding='utf-8')
+    result=module.FramewisePlan(tmp_path,dict(sources=sources),
+        dict(operation_id='op',atom_scene_operation='scroll',has_baseline=paired,target_count=count),
+        facts,[dict(id='fixture',path=str(exe),runtime_args=[])])
+    result.finish_unconfirmed('saved review')
+    return result
+
+
+def groups(plan):
+    from perfsage.vnext.summary_trace_intervals import plan_interval_groups
+    # Consumer contract tests exercise the requested frames directly. Runtime
+    # tests below independently cover the existing execution-coverage filter.
+    return plan_interval_groups(plan,plan.targets)
+
+
+def test_aligned_interval_precedes_larger_operation_fallback_and_merges_frames(tmp_path):
+    plan=owner(tmp_path)
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==1
+    group,=selected
+    assert group['target_ids']==['f0','f1']
+    assert set(group['frame_ids'])=={'f0','f1','b0','b1'}
+    assert group['basis']=='paired_key_events'
+    assert [(w['side'],w['start_ns'],w['end_ns']) for w in group['windows']]==[
+        ('target',SECOND,2*SECOND),('baseline',3*SECOND,4*SECOND)]
+    assert [(w['export_start_ns'],w['export_end_ns']) for w in group['windows']]==[
+        (800_000_000,2_200_000_000),(2_800_000_000,4_200_000_000)]
+
+
+def test_padding_is_clamped_independently_to_each_original_trace(tmp_path):
+    plan=owner(tmp_path)
+    for row in plan.rows.values():
+        if row['side']!='target':continue
+        value=row['comparison']['codrax_context']
+        value['target'].update(trace_start_ns=950_000_000,trace_end_ns=2_050_000_000)
+        value['baseline'].update(trace_start_ns=2_900_000_000,trace_end_ns=4_100_000_000)
+    selected,errors=groups(plan)
+    assert not errors
+    assert [(w['export_start_ns'],w['export_end_ns']) for w in selected[0]['windows']]==[
+        (950_000_000,2_050_000_000),(2_900_000_000,4_100_000_000)]
+
+
+def test_different_source_pairs_split_calls_instead_of_attaching_multiple_traces(tmp_path):
+    plan=owner(tmp_path)
+    other=tmp_path/'s2.ftrace';other.write_text('other saved Trace',encoding='utf-8')
+    plan.sources['s2']=dict(plan.sources['s'],source_id='s2',path=str(other))
+    plan.rows['f1']['source_id']='s2'
+    plan.rows['f1']['comparison']['codrax_context']['target']['source_id']='s2'
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==2
+    assert {tuple(g['target_ids']) for g in selected}=={('f0',),('f1',)}
+    for group in selected:
+        assert len(group['windows'])==2
+        assert [w['side'] for w in group['windows']]==['target','baseline']
+        identity=group['target_ids'][0]
+        assert group['windows'][0]['source_id']==plan.rows[identity]['source_id']
+
+
+@pytest.mark.parametrize('basis',['paired_key_events','same_execution_operation','original_traces'])
+def test_cross_execution_pair_is_rejected_before_any_export(tmp_path,basis):
+    plan=owner(tmp_path)
+    for identity in plan.targets:plan.rows[identity]['comparison']['codrax_context']['basis']=basis
+    plan.sources['b']['test_case_execution_id']='execution-B'
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+def test_context_cannot_borrow_another_trace_as_the_frame_source(tmp_path):
+    plan=owner(tmp_path)
+    plan.sources['foreign']=dict(plan.sources['s'],source_id='foreign')
+    plan.rows['f0']['comparison']['codrax_context']['target']['source_id']='foreign'
+    selected,errors=groups(plan)
+    assert 'f0' in errors
+    assert all('f0' not in group['target_ids'] for group in selected)
+
+
+def test_whole_trace_is_last_resort_when_no_interval_or_operation_is_available(tmp_path):
+    plan=owner(tmp_path,paired=False)
+    for row in plan.rows.values():
+        row.pop('comparison',None);row['scope'].pop('operation_start_us');row['scope'].pop('operation_end_us')
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==1
+    assert selected[0]['basis']=='original_traces'
+    window,=selected[0]['windows']
+    assert (window['start_ns'],window['end_ns'])==(0,10*SECOND)
+    assert (window['export_start_ns'],window['export_end_ns'])==(0,10*SECOND)
+
+
+def test_unknown_execution_allows_only_explicit_original_trace_pair(tmp_path):
+    plan=owner(tmp_path)
+    for source in plan.sources.values():source.pop('test_case_execution_id')
+    for identity in plan.targets:
+        value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
+        for side in ('target','baseline'):value[side].update(start_ns=0,end_ns=10*SECOND)
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==1
+    assert selected[0]['basis']=='original_traces' and len(selected[0]['windows'])==2
+
+
+def test_original_trace_basis_cannot_claim_full_capture_for_partial_materials(tmp_path):
+    plan=owner(tmp_path)
+    for identity in plan.targets:plan.rows[identity]['comparison']['codrax_context']['basis']='original_traces'
+    selected,errors=groups(plan)
+    if errors:
+        assert not selected and set(errors)=={'f0','f1'}
+    else:
+        assert len(selected)==1
+        assert all((w['start_ns'],w['end_ns'])==(w['trace_start_ns'],w['trace_end_ns']) for w in selected[0]['windows'])
+
+
+@pytest.mark.parametrize('basis',['paired_key_events','same_execution_operation'])
+def test_unknown_execution_cannot_claim_an_aligned_or_same_operation_pair(tmp_path,basis):
+    plan=owner(tmp_path)
+    for source in plan.sources.values():source.pop('test_case_execution_id')
+    for identity in plan.targets:plan.rows[identity]['comparison']['codrax_context']['basis']=basis
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+@pytest.mark.parametrize('basis',['paired_key_events','same_execution_operation'])
+def test_native_verified_identity_is_usable_when_source_descriptors_lack_execution(tmp_path,basis):
+    plan=owner(tmp_path)
+    for source in plan.sources.values():source.pop('test_case_execution_id')
+    for identity in plan.targets:
+        plan.rows[identity]['comparison']['codrax_context'].update(
+            basis=basis,execution_id='native-verified-execution',operation_key='native-operation-key')
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==1 and selected[0]['basis']==basis
+
+
+@pytest.mark.parametrize('side',['s','b'])
+def test_native_verified_identity_cannot_override_a_conflicting_source_execution(tmp_path,side):
+    plan=owner(tmp_path)
+    for source in plan.sources.values():source['test_case_execution_id']='native-verified-execution'
+    plan.sources[side]['test_case_execution_id']='foreign-execution'
+    for identity in plan.targets:
+        plan.rows[identity]['comparison']['codrax_context'].update(
+            execution_id='native-verified-execution',operation_key='native-operation-key')
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+@pytest.mark.parametrize('field',['execution_id','operation_key'])
+def test_different_verified_native_identity_does_not_merge_same_source_windows(tmp_path,field):
+    plan=owner(tmp_path)
+    for source in plan.sources.values():source.pop('test_case_execution_id')
+    for identity in plan.targets:
+        plan.rows[identity]['comparison']['codrax_context'].update(
+            execution_id='native-verified-execution',operation_key='native-operation-key')
+    plan.rows['f1']['comparison']['codrax_context'][field]='different-native-identity'
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==2
+    assert {tuple(group['target_ids']) for group in selected}=={('f0',),('f1',)}
+
+
+@pytest.mark.parametrize('invalid',[{},[],False,'invalid context'])
+def test_malformed_canonical_context_is_not_hidden_by_legacy_fallback(tmp_path,invalid):
+    plan=owner(tmp_path)
+    for identity in plan.targets:
+        plan.rows[identity]['codrax_context']=plan.rows[identity]['comparison']['codrax_context']
+        plan.rows[identity]['comparison']['codrax_context']=invalid
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+def test_saved_operation_bounds_are_last_resort_when_event_context_is_absent(tmp_path):
+    plan=owner(tmp_path)
+    for identity in plan.targets:plan.rows[identity]['comparison'].pop('codrax_context')
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==1
+    group,=selected
+    assert group['basis']=='same_execution_operation'
+    assert [(w['side'],w['start_ns'],w['end_ns']) for w in group['windows']]==[
+        ('target',500_000_000,5_000_000_000),('baseline',2_500_000_000,6_000_000_000)]
+
+
+def test_missing_original_trace_bounds_rejects_legacy_operation_fallback(tmp_path):
+    plan=owner(tmp_path)
+    for identity in plan.targets:plan.rows[identity]['comparison'].pop('codrax_context')
+    for source in plan.sources.values():source.pop('trace_start_ns');source.pop('trace_end_ns')
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+@pytest.mark.parametrize('field,value',[
+    ('test_case_execution_id','another-execution'),('test_case_name','Other Case'),('operation_name','other-operation'),
+])
+def test_legacy_operation_fallback_cannot_borrow_other_execution_or_operation(tmp_path,field,value):
+    plan=owner(tmp_path)
+    for identity in plan.targets:
+        plan.rows[identity]['comparison'].pop('codrax_context')
+        plan.rows[identity]['scope'][field]=value
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+def test_same_trace_interval_can_include_distinct_frame_threads_without_extra_calls(tmp_path):
+    plan=owner(tmp_path)
+    plan.rows['f1']['thread_id']=11;plan.rows['b1']['thread_id']=21
+    value=plan.rows['f1']['comparison']['codrax_context']
+    value['target']['thread_id']=11;value['baseline']['thread_id']=21
+    selected,errors=groups(plan)
+    assert not errors and len(selected)==1
+    assert selected[0]['target_ids']==['f0','f1']
+
+
+def test_interval_for_another_frame_is_rejected_instead_of_exported(tmp_path):
+    plan=owner(tmp_path)
+    for identity in plan.targets:
+        plan.rows[identity]['comparison']['codrax_context']['target'].update(start_ns=5*SECOND,end_ns=6*SECOND)
+    selected,errors=groups(plan)
+    assert not selected and set(errors)=={'f0','f1'}
+
+
+def test_padding_cannot_make_a_foreign_event_interval_own_the_frame(tmp_path):
+    plan=owner(tmp_path)
+    plan.rows['f0']['comparison']['codrax_context']['target']['start_ns']=1_250_000_000
+    selected,errors=groups(plan)
+    assert 'f0' in errors
+    assert all('f0' not in group['target_ids'] for group in selected)
+
+
+def stub_codrax(monkeypatch,*,missing=0,fail_export=False):
+    exports=[];calls=[];commands=[]
+    def export(source,path,start_ns,end_ns,**options):
+        exports.append((source['source_id'],start_ns,end_ns))
+        if fail_export:raise RuntimeError('native export rejected the requested source window')
+        Path(path).write_text('bounded interval',encoding='utf-8')
+        return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
+    def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**options):
+        calls.append(packet)
+        assert timeout is None
+        commands.append(argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json'))
+        assert options['endpoint_admitted'] is True
+        if len(calls)<=missing:raise RuntimeError('no answer')
+        md=directory/'report.md';html=directory/'report.html'
+        md.write_text('# 回答\n\nUnique shared interval explanation',encoding='utf-8')
+        html.write_text('<body><h1>回答</h1><p>Unique shared interval explanation</p></body>',encoding='utf-8')
+        return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
+    monkeypatch.setattr(module,'export_window',export)
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    return exports,calls,commands
+
+
+def test_shared_interval_calls_once_and_preserves_each_frame_mapping(tmp_path,monkeypatch):
+    plan=owner(tmp_path);exports,calls,commands=stub_codrax(monkeypatch)
+    progress=[];plan.frame_observer=lambda rows:progress.append([r['target_observation_id'] for r in rows])
+    result=plan.run(None,lambda:False)
+    assert len(calls)==1 and len(exports)==2
+    assert [r['target_observation_id'] for r in result]==['f0','f1']
+    assert {r['status'] for r in result}=={'succeeded'}
+    assert len({r['comparison_id'] for r in result})==2
+    assert len({r['investigation_id'] for r in result})==1
+    assert len({r['report']['html_path'] for r in result})==1
+    assert [r['matching_review']['target_observation_id'] for r in result]==['f0','f1']
+    assert [r['baseline_frames'][0]['observation_id'] for r in result]==['b0','b1']
+    assert progress[-1]==['f0','f1']
+    args,=commands
+    assert '--request' in args and '--htrace' not in args
+    assert not any('frame-comparison' in arg for arg in args)
+    assert all(source['path'] not in args for source in plan.sources.values())
+    assert {clip['source_id'] for clip in calls[0]['clips']}=={'s','b'}
+
+
+def test_shared_interval_report_is_embedded_once_with_each_frame_navigable(tmp_path,monkeypatch):
+    plan=owner(tmp_path);stub_codrax(monkeypatch)
+    frames=plan.run(None,lambda:False)
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},frames,plan,True,None,'','')
+    html=Path(result['html_path']).read_text('utf-8')
+    assert html.count('sandbox="" srcdoc=')==1
+    for frame in frames:
+        assert frame['comparison_id'] in html
+    assert len(result['frame_comparisons'])==2
+
+
+def test_prompt_and_preanalysis_keep_all_frames_as_reference_not_absolute_identity(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    for identity in plan.targets:plan.rows[identity]['comparison']['quality']='high'
+    result=plan.run(None,lambda:False)
+    packet,=calls
+    assert packet['frames']==['f0','f1'] and len(result)==2
+    text=Path(packet['preanalysis']['path']).read_text('utf-8')
+    for vsync in (800,801,700,701):assert 'Vsync：'+str(vsync) in text
+    assert text.count('## 目标帧')==2 and text.count('## 基线帧')==2
+    assert '帧匹配预分析参考' in text and '不是准确率' in text
+    assert '未列出的帧不等于不存在' in packet['question']
+    assert '只列一帧也不代表唯一或绝对确认' in packet['question']
+    assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
+
+
+def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    for identity in plan.targets:
+        value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
+        for side in ('target','baseline'):value[side].update(start_ns=0,end_ns=10*SECOND)
+    plan.run(None,lambda:False)
+    packet,=calls
+    assert packet['request_mode']=='trace_difference'
+    assert '不代表两侧已经对齐' in packet['question']
+    assert '在这两个已对齐区间内' not in packet['question']
+
+
+def test_original_trace_prompt_without_baseline_observation_never_claims_alignment(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    plan.candidates.clear()
+    for identity in plan.targets:
+        plan.reviews[identity].update(decision='insufficient',candidate_observation_id='')
+        value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
+        for side in ('target','baseline'):value[side].update(start_ns=0,end_ns=10*SECOND)
+    result=plan.run(None,lambda:False)
+    packet,=calls
+    assert len(packet['clips'])==2 and not any(row['baseline_frames'] for row in result)
+    assert '基线 Trace：b.ftrace；未建立逐帧对应。' in packet['question']
+    assert '按本次 Trace 范围提供材料' in packet['question']
+    assert '按已对齐区间提供材料' not in packet['question']
+
+
+def test_version_projection_keeps_frame_members_and_writes_shared_answer_once(tmp_path,monkeypatch):
+    from perfsage.vnext.summary_trace_intervals import version_frame_results
+    plan=owner(tmp_path);stub_codrax(monkeypatch)
+    frames=plan.run(None,lambda:False);before=json.dumps(frames,sort_keys=True)
+    result=version_frame_results(frames)
+    assert len(result)==2
+    assert [row['target_frame']['observation_id'] for row in result]==['f0','f1']
+    assert [row['baseline_frames'][0]['observation_id'] for row in result]==['b0','b1']
+    assert [row['status'] for row in result]==['succeeded','succeeded']
+    assert sum(bool(row['answer_markdown']) for row in result)==1
+    assert result[0]['answer_markdown']=='Unique shared interval explanation'
+    assert result[1]['answer_markdown']=='' and result[1]['shared_answer_from']=='f0'
+    assert result[0]['investigation_id']==result[1]['investigation_id']
+    assert json.dumps(frames,sort_keys=True)==before
+
+
+def test_interval_cache_reuses_shared_answer_but_boundary_change_invalidates_it(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    first=plan.run(None,lambda:False)
+    again=plan.run(None,lambda:False)
+    assert len(calls)==1
+    assert {r['report']['html_path'] for r in again}=={r['report']['html_path'] for r in first}
+    for identity in plan.targets:
+        value=plan.rows[identity]['comparison']['codrax_context']
+        value['target']['end_ns']+=50_000_000
+    changed=plan.run(None,lambda:False)
+    assert len(calls)==2
+    assert {r['report']['html_path'] for r in changed}!={r['report']['html_path'] for r in first}
+
+
+def test_no_answer_retry_is_once_per_interval_then_maps_failure_to_all_frames(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch,missing=99)
+    result=plan.run(None,lambda:False)
+    assert len(calls)==2 and len(result)==2
+    assert {r['status'] for r in result}=={'failed'}
+    assert len({r['investigation_id'] for r in result})==1
+
+
+def test_export_failure_never_calls_codrax_with_raw_trace(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch,fail_export=True)
+    result=plan.run(None,lambda:False)
+    assert not calls and len(result)==2 and {r['status'] for r in result}=={'failed'}
+
+
+def test_invalid_frame_context_does_not_block_valid_interval_conclusion(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    plan.rows['f1']['comparison']['codrax_context']['target']['source_id']='unavailable-source'
+    result=plan.run(None,lambda:False)
+    assert len(calls)==1
+    assert [r['target_observation_id'] for r in result]==['f0','f1']
+    assert [r['status'] for r in result]==['succeeded','failed']
+
+
+def test_refresh_error_does_not_discard_shared_interval_result(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    def refresh(rows):raise OSError('report writer unavailable')
+    plan.frame_observer=refresh
+    result=plan.run(None,lambda:False)
+    assert len(calls)==1 and {r['status'] for r in result}=={'succeeded'}
+
+
+def test_cancelled_interval_does_not_become_failed_or_start_codrax(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    with pytest.raises(native_unit.NativeUnitCancelled):plan.run(None,lambda:True)
+    assert not calls

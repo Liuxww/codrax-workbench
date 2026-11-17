@@ -388,10 +388,25 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     calls=[]
     original='<p>保留自主归纳正文 & <b>帧内点位、冷热构成、操作时序</b></p>'
     def frame_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
-        calls.append(packet['analysis_task'])
+        calls.append(packet)
         assert timeout is None
+        assert packet['analysis_task']==('trace_difference_analysis' if has_baseline else 'single_trace_interval_analysis')
+        clips=packet['clips']
+        assert 1<=len(clips)<=2 and len({clip['side'] for clip in clips})==len(clips)
+        for clip in clips:
+            assert clip['export_start_ns']==max(clip['trace_start_ns'],clip['start_ns']-200_000_000)
+            assert clip['export_end_ns']==min(clip['trace_end_ns'],clip['end_ns']+200_000_000)
+            receipt=clip['export_receipt']
+            assert receipt['complete']
+            assert (receipt['start_ns'],receipt['end_ns'])==(clip['export_start_ns'],clip['export_end_ns'])
+            assert Path(clip['path']).is_file() and Path(clip['path']).stat().st_size>0
+            assert Path(clip['path']).resolve() not in (target.resolve(),baseline.resolve())
         args=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
         assert '--request' in args and '--log' in args
+        assert ('--htrace' in args)==(len(clips)==1)
+        assert args.count('--log')==len(clips)+1
+        assert not any('frame-comparison' in value for value in args)
+        assert str(target) not in args and str(baseline) not in args
         html=directory/'report.html';md=directory/'report.md'
         html.write_text('<h1>回答</h1>'+original,encoding='utf8');md.write_text('# 回答\n\nCodrax 原始逐帧结论',encoding='utf8')
         from perfsage.vnext.importer import digest
@@ -419,7 +434,16 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     summary=result['overview']['agent_version_summary']
     assert summary['transport']==summary_agent.SCHEMA and summary['operation_count']==1
     analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
-    assert analysis['status']=='succeeded' and len(analysis['frame_comparisons'])==len(calls)>0
+    frames=analysis['frame_comparisons']
+    assert analysis['status']=='succeeded' and len(frames)==3
+    assert len({frame['investigation_id'] for frame in frames})==len(calls)>0
+    assert len({packet['investigation_id'] for packet in calls})==len(calls)
+    submitted=[identity for packet in calls for identity in packet['frames']]
+    assert len(submitted)==len(set(submitted))==3
+    assert set(submitted)=={frame['target_observation_id'] for frame in frames}
+    assert all(frame['status']=='succeeded' and frame['report']['html_path'] for frame in frames)
+    for investigation in {frame['investigation_id'] for frame in frames}:
+        assert len({frame['report']['html_path'] for frame in frames if frame['investigation_id']==investigation})==1
     assert original in unescape(analysis['html']) and '版本综合摘要' in summary['html']
     assert analysis['retained_statistics'] and not analysis['issues']
     published=Path(completed['artifacts']['report.html']).read_text('utf-8')

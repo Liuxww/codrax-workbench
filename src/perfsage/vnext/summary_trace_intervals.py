@@ -1,0 +1,208 @@
+"""Plan Codrax materials from saved native ranges, without reading Trace facts."""
+from collections.abc import Mapping,Sequence
+from dataclasses import dataclass
+
+from .contracts import stable_id
+
+SCHEMA='aligned-trace-context/1'
+PADDING_NS=200_000_000
+
+
+@dataclass(frozen=True)
+class IntervalInputs:
+    """Borrow saved data only; the planner receives no runtime capabilities."""
+    rows: Mapping
+    sources: Mapping
+    reviews: Mapping
+    operation: Mapping
+    operation_scopes: Sequence
+
+
+def _bounds(start,end,label):
+    if type(start) is not int or type(end) is not int or not 0<=start<end<=2**63-1:
+        raise ValueError(label+' has no valid saved half-open time range')
+    return start,end
+
+
+def _source_bounds(source):
+    if 'trace_start_ns' in source or 'trace_end_ns' in source:
+        return _bounds(source.get('trace_start_ns'),source.get('trace_end_ns'),'original Trace')
+    if type(source.get('first_ns')) is int and type(source.get('last_ns')) is int:
+        return _bounds(source['first_ns'],source['last_ns']+1,'original Trace')
+    coverage=source.get('fact_family_coverage')
+    diagnostic=source.get('source_diagnostics') or {}
+    if isinstance(diagnostic,dict):
+        coverage=coverage or diagnostic.get('fact_family_coverage') or (diagnostic.get('diagnostics') or {}).get('fact_family_coverage')
+    families=(coverage or {}).get('families') or {}
+    ranges={(row.get('coverage_start_ns'),row.get('coverage_end_ns')) for row in families.values()
+        if type(row.get('coverage_start_ns')) is int and type(row.get('coverage_end_ns')) is int}
+    if len(ranges)==1:return _bounds(*next(iter(ranges)),'original Trace coverage')
+    raise ValueError('original Trace bounds are unavailable; no scan or frame-only fallback is allowed')
+
+
+def _operation_bounds(plan,row,source):
+    scope=row.get('scope') or {}
+    for key in ('test_case_execution_id','test_case_name'):
+        if scope.get(key) is not None and source.get(key) is not None and scope[key]!=source[key]:
+            raise ValueError('saved operation range belongs to another '+key)
+    if scope.get('operation_name') and plan.operation.get('atom_scene_operation') and scope['operation_name']!=plan.operation['atom_scene_operation']:
+        raise ValueError('saved operation range belongs to another operation')
+    start,end=scope.get('operation_start_us'),scope.get('operation_end_us')
+    if type(start) in (int,float) and type(end) in (int,float):
+        return _bounds(round(start*1000),round(end*1000),'saved operation')
+    windows=set()
+    for scope in plan.operation_scopes:
+        if scope.get('source_id') and scope['source_id']!=source['source_id']:continue
+        if scope.get('side')!=source.get('side'):continue
+        if scope.get('test_case_name')!=source.get('test_case_name'):continue
+        if scope.get('test_case_execution_id')!=source.get('test_case_execution_id'):continue
+        if scope.get('operation_name')!=plan.operation.get('atom_scene_operation'):continue
+        if scope.get('time_domain') not in ('trace','absolute'):continue
+        start,end=scope.get('start_us'),scope.get('end_us')
+        if type(start) in (int,float) and type(end) in (int,float):windows.add((round(start*1000),round(end*1000)))
+    if len(windows)==1:return _bounds(*next(iter(windows)),'saved operation')
+    return None
+
+
+def _fallback_window(plan,row):
+    source=plan.sources[row['source_id']]
+    operation=_operation_bounds(plan,row,source);first,last=_source_bounds(source)
+    start,end=operation or (first,last)
+    return dict(source_id=row['source_id'],thread_id=row.get('thread_id'),start_ns=start,end_ns=end,
+        trace_start_ns=first,trace_end_ns=last),operation is not None
+
+
+def _original_baseline(plan,target):
+    """A unique saved source can supply context without inventing a frame pair."""
+    if not plan.operation.get('has_baseline',True):return None
+    baseline=[source for source in plan.sources.values() if source.get('side')=='baseline']
+    explicit_pair=len(baseline)==1 and sum(source.get('side')=='target' for source in plan.sources.values())==1
+    if target.get('test_case_execution_id'):
+        baseline=[source for source in baseline if (source.get('test_case_execution_id')==target['test_case_execution_id']
+            or explicit_pair and not source.get('test_case_execution_id')) and
+            not (source.get('test_case_name') and target.get('test_case_name') and source['test_case_name']!=target['test_case_name'])]
+    elif sum(source.get('side')=='target' for source in plan.sources.values())!=1:
+        return None
+    if len(baseline)!=1:return None
+    source=baseline[0];start,end=_source_bounds(source)
+    return dict(source_id=source['source_id'],thread_id=None,start_ns=start,end_ns=end,
+        trace_start_ns=start,trace_end_ns=end)
+
+
+def _window(plan,value,side,row=None):
+    if not isinstance(value,dict):raise ValueError(side+' aligned Trace context is unavailable')
+    source_id=value.get('source_id');source=plan.sources.get(source_id)
+    if not source or source.get('side')!=side:raise ValueError(side+' context does not name a saved source on that side')
+    if row is not None and source_id!=row.get('source_id'):raise ValueError(side+' context selects a Trace that does not contain its frame')
+    start,end=_bounds(value.get('start_ns'),value.get('end_ns'),side+' interval')
+    first,last=_bounds(value.get('trace_start_ns'),value.get('trace_end_ns'),side+' original Trace')
+    lo=max(first,start-PADDING_NS);hi=min(last,end+PADDING_NS)
+    _bounds(lo,hi,side+' clipped interval')
+    if row is not None:
+        if end<=row['start_ns'] or start>=row['end_ns']:
+            raise ValueError(side+' aligned interval does not overlap its saved frame')
+        if not first<=row['start_ns']<last or not first<row['end_ns']<=last:
+            raise ValueError(side+' saved frame is outside its original Trace bounds')
+        if hi<=row['start_ns'] or lo>=row['end_ns']:
+            raise ValueError(side+' clipped interval does not overlap its saved frame')
+        if value.get('thread_id') not in (None,row.get('thread_id')):
+            raise ValueError(side+' context changes the saved frame thread')
+    return dict(side=side,source_id=source_id,thread_id=value.get('thread_id'),start_ns=start,end_ns=end,
+        trace_start_ns=first,trace_end_ns=last,export_start_ns=lo,export_end_ns=hi,
+        interval_complete=first<=start and end<=last)
+
+
+def plan_interval_groups(plan:IntervalInputs,targets):
+    """Use native aligned ranges first; source/operation identities bound groups."""
+    grouped={};errors={}
+    for identity in targets:
+        try:
+            row=plan.rows[identity];review=plan.reviews[identity]
+            candidate=review.get('candidate_observation_id')
+            base=plan.rows.get(candidate) if candidate else None
+            comparison=row.get('comparison') or {}
+            if not isinstance(comparison,dict):raise ValueError('saved frame comparison must be an object')
+            context=comparison['codrax_context'] if 'codrax_context' in comparison else row.get('codrax_context')
+            if context is not None:
+                if not isinstance(context,dict) or context.get('schema')!=SCHEMA:
+                    raise ValueError('unsupported saved native Trace context schema')
+                basis=context.get('basis')
+                if basis not in ('paired_key_events','same_execution_operation','original_traces'):
+                    raise ValueError('unsupported saved native Trace context basis')
+                if basis=='original_traces':
+                    for value in (context.get('target'),context.get('baseline')):
+                        if isinstance(value,dict) and (value.get('start_ns')!=value.get('trace_start_ns') or value.get('end_ns')!=value.get('trace_end_ns')):
+                            raise ValueError('original Trace fallback must use the saved full source range')
+                target=_window(plan,context.get('target'),'target',row)
+                baseline=context.get('baseline')
+                if base is not None and baseline is None:
+                    raise ValueError('saved baseline frame has no native aligned Trace range')
+                baseline=_window(plan,baseline,'baseline',base) if baseline is not None else None
+            else:
+                raw_target,target_operation=_fallback_window(plan,row)
+                raw_baseline,baseline_operation=_fallback_window(plan,base) if base is not None else (None,True)
+                if raw_baseline is None and plan.operation.get('has_baseline',True):
+                    raw_baseline=_original_baseline(plan,plan.sources[row['source_id']]);baseline_operation=raw_baseline is None
+                basis='same_execution_operation' if target_operation and baseline_operation else 'original_traces'
+                if basis=='original_traces':
+                    for window in (raw_target,raw_baseline):
+                        if window is not None:
+                            window['start_ns']=window['trace_start_ns'];window['end_ns']=window['trace_end_ns']
+                target=_window(plan,raw_target,'target',row)
+                baseline=_window(plan,raw_baseline,'baseline',base) if raw_baseline is not None else None
+            windows=[target]+([baseline] if baseline is not None else [])
+            a=plan.sources[target['source_id']]
+            native_execution=(context or {}).get('execution_id') or None
+            if native_execution is not None and a.get('test_case_execution_id') and native_execution!=a['test_case_execution_id']:
+                raise ValueError('native aligned interval belongs to another execution ID')
+            if baseline is not None:
+                b=plan.sources[baseline['source_id']]
+                x,y=a.get('test_case_execution_id'),b.get('test_case_execution_id')
+                if native_execution is not None and y and native_execution!=y:
+                    raise ValueError('native baseline interval belongs to another execution ID')
+                if context is None and (not x or not y) and sum(source.get('side')=='target' for source in plan.sources.values())==1 and sum(source.get('side')=='baseline' for source in plan.sources.values())==1:
+                    basis='original_traces'
+                    for window in windows:
+                        window.update(start_ns=window['trace_start_ns'],end_ns=window['trace_end_ns'],
+                            export_start_ns=window['trace_start_ns'],export_end_ns=window['trace_end_ns'],interval_complete=True)
+                if x and y and x!=y:
+                    raise ValueError('Trace comparison requires the same saved execution ID')
+                native_identity=bool(native_execution and (context or {}).get('operation_key') and basis in ('paired_key_events','same_execution_operation'))
+                if (not x or not y) and not (native_identity or basis=='original_traces' and (
+                        (context or {}).get('source_pair_basis')=='explicit_source_pair' or
+                        sum(source.get('side')=='target' for source in plan.sources.values())==1 and
+                        sum(source.get('side')=='baseline' for source in plan.sources.values())==1)):
+                    raise ValueError('unknown execution identity requires explicit original Trace inputs')
+                if a.get('test_case_name') is not None and b.get('test_case_name') is not None and a['test_case_name']!=b['test_case_name']:
+                    raise ValueError('Trace comparison cannot cross test cases')
+            material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]
+            key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
+                execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),
+                case=a.get('test_case_name'),windows=material_windows))
+            group=grouped.setdefault(key,dict(target_ids=[],frame_ids=[],windows=windows,basis=basis))
+            group['target_ids'].append(identity)
+            for item in (identity,candidate):
+                if item and item not in group['frame_ids']:group['frame_ids'].append(item)
+        except (KeyError,ValueError,TypeError,OverflowError) as error:
+            errors[identity]=dict(error_type=type(error).__name__,error=str(error))
+    groups=[]
+    for key,group in grouped.items():
+        group['id']=stable_id('trace-interval-request',dict(materials=key,members=group['target_ids'],frames=group['frame_ids']))
+        groups.append(group)
+    return groups,errors
+
+
+def version_frame_results(frames):
+    """Keep every frame's identity while providing each interval answer once."""
+    fields=('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')
+    result=[];seen={}
+    for frame in frames:
+        row={key:frame.get(key) for key in fields}
+        identity=frame.get('investigation_id')
+        if identity:
+            row.update(investigation_id=identity,investigation_target_ids=frame.get('investigation_target_ids') or [])
+            if identity in seen:
+                row['answer_markdown']='';row['shared_answer_from']=seen[identity]
+            else:seen[identity]=(frame.get('target_frame') or {}).get('observation_id') or frame['comparison_id']
+        result.append(row)
+    return result

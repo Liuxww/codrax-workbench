@@ -1227,6 +1227,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if trace_evidence and baseline and baseline_data:
             trace_evidence['baseline']=project_supply_bands(trace_evidence.get('baseline'),baseline,
                 baseline_data.get('analysis_results',[]))
+        codrax_context=comparison['codrax_context'] if 'codrax_context' in comparison else (comparison.get('frame_match') or {}).get('codrax_context')
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline) and comparison.get('frame_correspondence_use')!='reference_only',
@@ -1236,9 +1237,11 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                  if unmatched_frame_reasons.get(finding['observation_id']) == 'baseline_capture_not_covered'
                                                  else '无可信逐样本配对'),
                                                 score=comparison.get('frame_match_score'),
+                                                **({'codrax_context':codrax_context} if codrax_context is not None else {}),
                                                 **{key:value for key,value in (comparison.get('frame_match') or {}).items()
                                                    if key in ('target_thread_identity','baseline_thread_identity')})
-                                           if profile['has_baseline'] else dict(not_applicable=True)),
+                                           if profile['has_baseline'] else dict(not_applicable=True,
+                                               **({'codrax_context':codrax_context} if codrax_context is not None else {}))),
                            difference_results=differences if mode == 'difference' else [],
                            difference_investigation=(comparison.get('investigation') or {}),
                            conclusion_mode=mode,

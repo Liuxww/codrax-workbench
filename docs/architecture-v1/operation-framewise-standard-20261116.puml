@@ -1,5 +1,5 @@
 @startuml
-title 当前总结流程：复核原匹配、逐帧标准请求与只读版本汇总
+title Current operation summary: aligned Trace intervals and shared frame results
 hide empty members
 skinparam shadowing false
 skinparam classAttributeIconSize 0
@@ -16,13 +16,13 @@ class CurrentOperationSummary <<service>> {
   +version-only retry: saved partial answers allowed; large Codrax text reuses lossless bounded map/reduce (two batches); no Trace or frame rerun; coverage retains single-version executions and canonical operation duration
 }
 class FramewisePlan <<adapter>> {
-  +new Trace default: langchain-framewise-codrax/1; saved identities and original candidate review
-  +LangChain review -> exclude confirmed execution differences -> every eligible target jank frame
-  +existing baseline always retained: uncertain review becomes reference_only; only originally unpaired frames use single requests
-  +existing native bounded exporter -> cropped Trace + preanalysis facts + standard --request; split difference/single guides
-  +configured executable pool: least occupied live OS slots first; three per program; independent from five operation workflows
-  +no summary wall deadline; user cancellation and ownership checks propagate; no-answer retry once, then visible isolated failure
-  +native Codrax HTML primary; saved native statistics auxiliary; progressive downloadable report during summarizing
+  +new Trace default route remains langchain-framewise-codrax/1; saved identities and original candidate review
+  +review and execution-coverage exclusion -> aligned source-pair intervals; all eligible frame records retained
+  +existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match
+  +borrowed IntervalInputs -> TraceIntervalPlan; native export_window -> natural-language preanalysis and standard Trace-vs-Trace/single-Trace request
+  +least occupied live OS slots first; three per program independent of five operation workflows
+  +no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report
+  +one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once
 }
 class SummarySourceInputs <<adapter>> {
   +borrow(source_ids, check): at most one target and one baseline from frozen manifest
@@ -42,8 +42,28 @@ class VersionOperationSummary <<service>> {
   +descending impact; distinguish regression, common issues, execution differences and unknowns
   +no summary wall deadline; cancellation and bounded model/tool-call limits remain
 }
+class TraceIntervalInputs <<dataclass>> {
+  +frozen borrowed rows, sources, reviews, operation and operation_scopes only
+  +no fact copies or runtime scheduling/process/publication capabilities
+}
+class TraceIntervalPlan <<module>> {
+  +plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors
+  +source pair + operation/execution + native interval key; one Trace per side; +/-200ms intersect original source bounds
+  +saved source fallback only; invalid/missing bounds fail closed without new scans
+  +version_frame_results: each shared answer once, exact per-frame identity and readable shared references retained
+}
+class TraceContextPlanner <<C++>> {
+  +aligned_trace_context(compact frame/source/operation/event annotations): aligned-trace-context/1
+  +paired_key_events > same_execution_operation > original_traces; no scans or fact queries
+  +original absolute half-open ns; source bounds from existing Store.first/last; source-only baseline never fabricates a frame
+  +known execution/operation mismatch cannot cross; unknown identities require explicit original source pair
+}
 CurrentOperationSummary ..> FramewisePlan : selected operations, five workflows
 FramewisePlan ..> SummarySourceInputs : borrow only while bounded clip export
 CurrentOperationSummary ..> SummaryFrameReview : common report projection preserves original baseline
 CurrentOperationSummary ..> VersionOperationSummary : saved statistics and original frame answers only
+FramewisePlan ..> TraceIntervalInputs : borrow data only
+TraceIntervalPlan ..> TraceIntervalInputs : narrow immutable inputs
+FramewisePlan ..> TraceIntervalPlan : group and bound materials
+FramewisePlan ..> TraceContextPlanner : consume saved native ranges
 @enduml
