@@ -37,8 +37,12 @@ if kind in ('frame_difference_analysis','single_frame_analysis'):
  assert (len(packet['clips'])==2)==(kind=='frame_difference_analysis')
  facts=Path(packet['preanalysis']['path']);assert str(facts) in a.log and facts.is_file()
  assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
- records=[json.loads(line) for line in facts.read_text('utf-8').splitlines()]
- assert len(records)==len(packet['clips']) and records[0]['side']=='target'
+ text=facts.read_text('utf-8')
+ assert facts.name=='preanalysis.md' and '## 目标帧' in text
+ assert ('## 基线帧' in text)==(kind=='frame_difference_analysis')
+ assert not any(path.endswith('.jsonl') for path in a.log)
+ assert a.request.startswith('目标 Trace：') and '；帧 Vsync：' in a.request and '；线程 ID：' in a.request
+ assert '匹配复核' not in a.request and 'reference_only' not in a.request
 elif kind=='application_startup':
  mode='startup'
  assert len(a.htrace)<=1

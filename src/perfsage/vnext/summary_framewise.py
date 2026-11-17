@@ -17,7 +17,67 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='frame-standard-request/4'
+FRAME_PROMPT_VERSION='frame-standard-request/5'
+
+
+def _native_preanalysis_markdown(rows,sources,operation):
+    """Present saved native facts as readable text, without deciding causes."""
+    from perfsage.analysis.result_formatting import impact_text
+    def text(value):return str(value) if value is not None and value!='' else '未提供'
+    def measured(value,unit):return text(value)+(' '+unit if value is not None else '')
+    def prose(value):
+        if isinstance(value,str):return [value] if value.strip() else []
+        if isinstance(value,list):return [line for item in value for line in prose(item)]
+        if isinstance(value,dict):return [line for key,item in value.items() if key in
+            ('evidence','reason','description','detail','details','text','limitations','unknown_reason') for line in prose(item)]
+        return []
+    lines=['# 已保存的帧预分析', '', '操作：'+text(operation.get('atom_scene_operation'))+'。', '',
+        '以下转述已保存的原生测量和根因。时间范围为半开区间 [起点, 终点)。不同线程、包含耗时及重叠影响不能直接相加；未知或未提供不等于零。', '']
+    for index,row in enumerate(rows):
+        source=sources.get(row.get('source_id'),{});scope=row.get('scope') or {}
+        metrics={key:row[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','scheduler_accounting','scheduler_threads','function_name') if key in row}
+        metrics.update(row.get('frame_metrics') or {})
+        lines+=['## '+('目标帧' if index==0 else '基线帧'), '',
+            'Trace：'+text(row.get('trace_name') or Path(source.get('path') or '').name)+'；Vsync：'+text(metrics.get('vsync_id',row.get('vsync_id')))+'；线程 ID：'+text(row.get('thread_id'))+'。',
+            '帧范围：['+text(row.get('start_ns'))+', '+text(row.get('end_ns'))+') ns；帧时长：'+measured(metrics.get('frame_duration_ms'),'ms')+'；保存的丢帧计数：'+text(row.get('count'))+'。',
+            '操作范围：['+text(scope.get('operation_start_us'))+', '+text(scope.get('operation_end_us'))+') us；原始执行标识：'+_execution_display_label(source)+'。']
+        accounting={'main_thread_time':'主线程状态时间','frame_wall_time':'帧墙钟时间'}.get(metrics.get('scheduler_accounting'),metrics.get('scheduler_accounting'))
+        lines.append('调度测量口径：'+text(accounting)+'。')
+        threads=metrics.get('scheduler_threads') or []
+        if threads:
+            for thread in threads:
+                states=thread.get('metrics') or []
+                detail='；'.join(text(item.get('name'))+' '+measured(item.get('value'),str(item.get('unit') or '').strip()) for item in states)
+                lines.append('线程 '+text(thread.get('thread_id'))+'（'+text(thread.get('role'))+'）：'+(detail or '状态测量未提供')+'。')
+        else:
+            states=metrics.get('scheduler_states') or []
+            lines.append('线程状态：'+('；'.join(text(item.get('name'))+' '+measured(item.get('duration_ms'),'ms') for item in states) or '未提供')+'。')
+        if metrics.get('function_name'):lines.append('帧函数：'+text(metrics['function_name'])+'。')
+        causes=row.get('conclusions') or row.get('analysis_results') or []
+        lines+=['', '### 预分析根因']
+        if not causes:lines.append('未提供。')
+        for cause in causes:
+            lines.append('- '+text(cause.get('root_cause'))+'；已保存影响量：'+impact_text(cause)+'。')
+            if cause.get('thread_id') is not None:
+                lines.append('  根因涉及线程：'+text(cause['thread_id'])+'（'+text(cause.get('thread_role'))+'）。')
+            for sentence in prose(cause):lines.append('  '+sentence)
+            original=['%s=%s'%(key,measured(cause[key],key.rsplit('_',1)[-1])) for key in
+                ('impact_duration_ns','impact_duration_ms','target_contribution_ns','baseline_contribution_ns','contribution_delta_ns') if key in cause]
+            if original:lines.append('  原始量化值：'+'；'.join(original)+'。')
+            basis=[text(cause[key]) for key in ('measurement_basis','impact_kind','scheduler_state') if key in cause]
+            if cause.get('impact_is_additive') is False:basis.append('不可直接累加')
+            if basis:lines.append('  保存口径：'+'；'.join(basis)+'。')
+        differences=row.get('difference_results') or []
+        if differences:
+            lines+=['', '### 已保存的差异预分析']
+            for cause in differences:
+                lines.append('- '+text(cause.get('root_cause'))+'。')
+                lines.extend(prose(cause))
+                for key in ('target_contribution_ns','baseline_contribution_ns','contribution_delta_ns'):
+                    if key in cause:lines.append(key+'：'+measured(cause[key],'ns')+'。')
+        lines.extend(prose(row.get('difference_investigation')))
+        lines.append('')
+    return '\n'.join(lines)+'\n'
 
 
 def _execution_display_label(source):
@@ -252,28 +312,35 @@ class FramewisePlan:
                     # Keep native results; historical model prose is not native preanalysis.
                     for field in ('agent_investigation','agent_candidates'):value.pop(field,None)
                     value.pop('baseline',None)  # Baseline is its own exact observation below.
+                    for field in ('comparison','matching_review','baseline_operation_alignment'):value.pop(field,None)
                     if len(ids)==1 or review['decision']!='retain':
                         for field in ('comparison','difference_results','difference_investigation','baseline_operation_alignment'):
                             value.pop(field,None)
                     preanalysis_rows.append(value)
                 atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
-                preanalysis=dict(path=str(selected.resolve()),sha256=digest(selected),
+                readable=directory/'preanalysis.md'
+                atomic_text(readable,_native_preanalysis_markdown(preanalysis_rows,self.sources,self.operation))
+                preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),
                     source_facts_sha256=self.input_sha256,observation_ids=ids,
                     content='saved native frame measurements, root results and applicable original-pair results')
                 def seconds(v):return '%d.%09d'%(v//1_000_000_000,v%1_000_000_000)
-                question=prompt+'\n\n'
-                question+='匹配复核：'+json.dumps(review,ensure_ascii=False)+'\n'
-                for clip in clips:
-                    question+='%s Trace: %s；线程=%s；帧窗口=%s..%s秒。\n'%(clip['side'],clip['path'],clip['thread_id'],seconds(clip['start_ns']),seconds(clip['end_ns']))
+                question=''
+                for item,clip in zip(ids,clips):
+                    row=self.rows[item];source=self.sources[row['source_id']]
+                    vsync=(row.get('frame_metrics') or {}).get('vsync_id',row.get('vsync_id'))
+                    trace=row.get('trace_name') or source.get('path') or '未提供'
+                    question+='%s Trace：%s；帧 Vsync：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。\n'%(clip['side'],trace,vsync if vsync is not None else '未提供',clip['thread_id'] if clip['thread_id'] is not None else '未提供',seconds(clip['start_ns']),seconds(clip['end_ns']))
+                    question+='对应裁片：'+clip['path']+'\n'
+                question+='\n'+prompt+'\n\n'
                 question+='所附裁片保留帧前后上下文；允许按标准工具自主调查，但裁片之外的信息未提供，不能视为不存在。\n'
-                question+='必须先读取预分析附件：'+str(selected.resolve())+'。其中保存测量与根因是核验起点，不是必须接受的判断；样本结论不能外推操作净增丢帧总量。'
+                question+='预分析材料：'+str(readable.resolve())+'。已保存测量与根因供调查参考；请围绕本次帧问题给出原因解释。'
                 packet=dict(analysis_task='frame_difference_analysis' if len(ids)>1 else 'single_frame_analysis',
                     request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                     operation=self.operation,frame=identity,matching_review=review,clips=clips,preanalysis=preanalysis,question=question)
                 def arguments(endpoint,packet,html,md,request):
                     # Ordinary main CLI: multiple materials are named and logged,
                     # never a repeated --htrace or a private comparison protocol.
-                    args=list(endpoint.get('runtime_args') or [])+['--request',question,'--log',str(selected.resolve())]
+                    args=list(endpoint.get('runtime_args') or [])+['--request',question,'--log',str(readable.resolve())]
                     for clip in clips:args+=['--log',clip['path']]
                     if len(clips)==1:args+=['--htrace',clips[0]['path']]
                     if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):

@@ -371,6 +371,25 @@ def test_single_version_retains_execution_coverage_and_duration(tmp_path):
     assert '测试任务执行与对照覆盖' in markdown
 
 
+def test_readable_preanalysis_preserves_measurements_without_control_metadata():
+    target=dict(observation_id='private-observation',source_id='s',thread_id=42,start_ns=10,end_ns=110,count=1,
+        scope=dict(operation_start_us=1,operation_end_us=9,internal_path='private-scope-path'),
+        frame_metrics=dict(vsync_id=899,frame_duration_ms=0.0001,scheduler_accounting='main_thread_time',
+            scheduler_threads=[dict(role='main',thread_id=42,metrics=[dict(name='Unknown',value=0.00001,unit=' ms')])]),
+        conclusions=[dict(root_cause='锁等待',evidence='实测阻塞并集，唤醒者未知。',impact_duration_ns=17,
+            measurement_basis='observed_blocking_union',impact_is_additive=False,root_cause_ref='private-root')],
+        matching_review=dict(decision='reference_only'))
+    baseline=dict(source_id='b',thread_id=43,start_ns=20,end_ns=80,count=0,vsync_id=898,frame_duration_ms=0.00006,
+        scheduler_states=[dict(name='running',duration_ms=0.00004)])
+    text=module._native_preanalysis_markdown([target,baseline],{},dict(atom_scene_operation='启动'))
+    assert 'Vsync：899' in text and 'Vsync：898' in text
+    assert '[10, 110) ns' in text and '[1, 9) us' in text
+    assert 'Unknown 1e-05 ms' in text and 'running 4e-05 ms' in text
+    assert 'impact_duration_ns=17 ns' in text and 'observed_blocking_union；不可直接累加' in text
+    assert '实测阻塞并集，唤醒者未知。' in text and '预分析根因\n未提供。' in text
+    assert not any(value in text for value in ('private-observation','private-root','private-scope-path','reference_only'))
+
+
 def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s']['test_case_name']='Case'
@@ -379,6 +398,9 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     owner.rows['f2']['source_id']='missing'
     owner.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in owner.sources.values()}
     owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',source_id='bs',side='baseline')
+    owner.rows['f0'].update(trace_name='target-original.ftrace',frame_metrics=dict(vsync_id=899))
+    owner.rows['b0'].update(trace_name='baseline-original.ftrace',frame_metrics=dict(vsync_id=898))
+    owner.rows['f1'].update(trace_name='single-original.ftrace',frame_metrics=dict(vsync_id=802))
     owner.candidates['f0']='b0'
     owner.rows['f0']['difference_results']=[dict(root_cause='saved native difference',status='supported')]
     owner.rows['f1'].update(baseline=dict(observation_id='old-baseline'),comparison=dict(matched=True),
@@ -389,19 +411,30 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     monkeypatch.setattr(module,'export_frame_window',fake_export)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         calls.append(packet)
-        facts=[json.loads(line) for line in Path(packet['preanalysis']['path']).read_text('utf8').splitlines()]
+        material=Path(packet['preanalysis']['path']);text=material.read_text('utf8')
+        facts=[json.loads(line) for line in (material.parent/'selected-facts.jsonl').read_text('utf8').splitlines()]
         assert packet['preanalysis']['sha256']==module.digest(packet['preanalysis']['path'])
         assert all('agent_investigation' not in row for row in facts)
         assert facts[0]['conclusions']==owner.rows[packet['frame']]['conclusions']
-        assert '必须先读取预分析附件' in packet['question']
+        assert material.name=='preanalysis.md' and '布局高负载' in text
+        assert 'historical model prose' not in text and 'cancelled pair' not in text
+        assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
+        assert 'selected-facts.jsonl' not in packet['question']
+        row=owner.rows[packet['frame']]
+        assert packet['question'].startswith('目标 Trace：'+row['trace_name']+'；帧 Vsync：'+str(row['frame_metrics']['vsync_id'])+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
         if packet['request_mode']=='frame_difference':
+            assert packet['question'].index('基线 Trace：baseline-original.ftrace；帧 Vsync：898；线程 ID：')<packet['question'].index('# 双帧差异调查')
             assert len(facts)==2 and 'difference_results' not in facts[0]
             assert [row['side'] for row in facts]==['target','baseline']
+            assert '## 目标帧' in text and '## 基线帧' in text
+            assert 'saved native difference' not in text
         else:
             assert len(facts)==1 and not any(key in facts[0] for key in ('baseline','comparison','difference_results'))
         arguments=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
         assert '--request' in arguments and not any('frame-comparison' in arg for arg in arguments)
         assert ('--htrace' in arguments)==(packet['request_mode']=='single_frame')
+        assert str(material.resolve()) in arguments
+        assert not any(arg.endswith('.jsonl') for arg in arguments)
         md=directory/'report.md';html=directory/'report.html'
         md.write_text('# 回答\n\nSaved '+packet['frame'],encoding='utf8');html.write_text('<p>Saved answer</p>',encoding='utf8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
@@ -410,7 +443,8 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     assert [r['target_observation_id'] for r in results]==['f0','f1']
     by_frame={packet['frame']:packet for packet in calls}
     assert by_frame['f0']['analysis_task']=='frame_difference_analysis'
-    assert '多出或减少的耗时' in by_frame['f0']['question'] and 'reference_only' in by_frame['f0']['question']
+    assert '相对基线帧因为什么原因导致丢帧' in by_frame['f0']['question']
+    assert by_frame['f0']['matching_review']['decision']=='reference_only'
     assert by_frame['f1']['analysis_task']=='single_frame_analysis'
     assert '本任务没有可用对照帧' in by_frame['f1']['question']
     original_paths=[r['report']['html_path'] for r in results]
