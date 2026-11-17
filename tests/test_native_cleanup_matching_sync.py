@@ -264,7 +264,7 @@ def test_near_event_beats_longest_outside_one_second(tmp_path):
          frame(901,1.4,.01,('NearOnly',)),frame(902,2.4,.2,('FarOnly',))])
     _,row,reference=match_for(result,41)
     assert reference['frame_identity']==901
-    assert row['selection_tier']=='near_key_event_1s'
+    assert row['selection_tier']=='key_event_proximity'
 
 
 @pytest.mark.parametrize('baseline',[
