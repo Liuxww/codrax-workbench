@@ -243,6 +243,7 @@ class MatchingEngine <<C++>> {
   +longest fallback is reference_only; no confirmed-equivalence work deltas
   +complete_frame_comparisons(measured references): CoverageCheckedDeltas
   +metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings
+  +identity scoring /1: shared group-applicable model weight denominator; observed similarity times feature coverage; missing channels stay absent; reference uses group-applicable role equal weights; no admission or extraction change
 }
 class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet

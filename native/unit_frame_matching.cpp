@@ -111,7 +111,21 @@ std::optional<double> cosine(const Vector& a,const Vector& b) {
     double aa=0.,bb=0.,ab=0.;for(const auto& p:a){aa+=p.second*p.second;const auto it=b.find(p.first);if(it!=b.end())ab+=p.second*it->second;}for(const auto& p:b)bb+=p.second*p.second;
     if(!aa||!bb)return {};return ab/std::sqrt(aa*bb);
 }
-double aggregate(const Components& features,const Components& coefficients) {double numerator=0.,denominator=0.;for(const auto& p:features){const auto found=coefficients.find(p.first);if(found==coefficients.end())continue;numerator+=p.second*found->second;denominator+=found->second;}return denominator?numerator/denominator:0.;}
+struct FeatureScore {double observed=0.,coverage=0.,score=0.;};
+FeatureScore feature_score(const Components& features,const Components& coefficients) {
+    double numerator=0.,observed=0.,total=0.;
+    for(const auto& coefficient:coefficients) {
+        if(coefficient.second<=0.)continue;
+        total+=coefficient.second;
+        const auto found=features.find(coefficient.first);
+        if(found==features.end())continue;
+        observed+=coefficient.second;numerator+=found->second*coefficient.second;
+    }
+    // Missing evidence is not a measured zero similarity. Keep its coverage
+    // separate, and never reward a candidate by shrinking its denominator.
+    return {observed?numerator/observed:0.,total?observed/total:0.,total?numerator/total:0.};
+}
+double aggregate(const Components& features,const Components& coefficients) {return feature_score(features,coefficients).score;}
 std::optional<double> sequence_similarity(const std::vector<Token>& a,const std::vector<Token>& b,const Weights& weights) {
     double total=0.;for(const auto& n:a)total+=weights.at(n);for(const auto& n:b)total+=weights.at(n);if(!total)return {};
     std::map<Token,std::int64_t> ids;for(const auto& n:a)ids.emplace(n,0);for(const auto& n:b)ids.emplace(n,0);
@@ -213,15 +227,36 @@ void event_sequences(std::vector<Prepared>& rows,const std::vector<std::size_t>&
     std::size_t start=0;for(std::size_t i=0;i<rows.size();++i){if(!i||segments[i]!=segments[i-1])start=i;const auto lo=std::max(start,i>32?i-32:0);std::vector<Token> tokens;for(auto j=lo;j<i;++j){std::vector<Token> actual;for(const auto& token:rows[j].sequence)if(rows[j].vectors.at(token.first).count(token.second))actual.push_back(token);std::vector<std::size_t> order(actual.size());std::iota(order.begin(),order.end(),0);std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return weights.at(actual[x])>weights.at(actual[y]);});if(order.size()>4)order.resize(4);std::sort(order.begin(),order.end());for(const auto n:order)tokens.push_back(actual[n]);rows[i].prior_frames.push_back(str(rows[j].frame,"function_name"));}rows[i].truncated=lo>start||tokens.size()>64;rows[i].coverage=(i>start?double(i-lo)/(i-start):0.)*std::min(1.,64./std::max<std::size_t>(1,tokens.size()));if(tokens.size()>64)tokens.erase(tokens.begin(),tokens.end()-64);rows[i].event_sequence=std::move(tokens);}
 }
 struct Model {Components coefficients=priors;double minimum=.45;V diagnostics=V::object();};
+Components applicable_features(const std::vector<Prepared>& a,const std::vector<Prepared>& b) {
+    std::set<std::string> active;
+    for(const auto* rows:{&a,&b})for(const auto& row:*rows) {
+        for(const auto* role:{"main","render","main_context","render_context"})
+            if(!row.vectors.at(role).empty())active.insert(role);
+        if(!row.sequence.empty())active.insert("sequence");
+        if(!row.event_sequence.empty())active.insert("event_sequence");
+        if(!row.vectors.at("main_context").empty())active.insert("position");
+        if(truthy(get(row.frame,"_interaction_v2")))active.insert("interaction");
+        if(truthy(get(row.frame,"_lifecycle_anchor")))active.insert("lifecycle");
+        if(truthy(get(row.frame,"_animation_context")))active.insert("animation_context");
+    }
+    Components result;for(const auto& feature:priors)
+        if(active.count(feature.first))result.insert(feature);
+    return result;
+}
 Model fit(const std::vector<Prepared>& a,const std::vector<Prepared>& b,const Weights& weights,double sigma) {
     std::vector<Components> positive,background;for(const auto* rows:{&a,&b}){const auto stride=std::max<std::size_t>(1,rows->size()/64);std::vector<double> times;for(const auto& r:*rows)times.push_back(value(r.frame,"_operation_offset_us"));for(std::size_t i=0;i<rows->size()&&i/stride<64;i+=stride){auto masked=(*rows)[i];for(auto& role:masked.vectors){std::size_t k=0;for(auto it=role.second.begin();it!=role.second.end();)if(k++%7==0)it=role.second.erase(it);else ++it;}const auto mask=[](auto& v){std::size_t n=0;v.erase(std::remove_if(v.begin(),v.end(),[&](const auto&){return n++%7==0;}),v.end());};mask(masked.sequence);mask(masked.event_sequence);auto result=similarity((*rows)[i],masked,weights,sigma);if(result.valid)positive.push_back(result.components);for(const auto delta:{-2*sigma,-sigma,sigma,2*sigma}){const auto j=std::size_t(std::lower_bound(times.begin(),times.end(),times[i]+delta)-times.begin());if(j>=rows->size()||j==i)continue;result=similarity((*rows)[i],(*rows)[j],weights,sigma);if(result.valid)background.push_back(result.components);}}}
-    Model result;result.coefficients["time"]=0.;result.coefficients["event_sequence"]=0.;result.coefficients["animation_context"]=0.;O features;
-    for(const auto& feature:priors){if(feature.first=="time"||feature.first=="event_sequence"||feature.first=="animation_context")continue;std::vector<double> p,b;for(const auto& r:positive)if(r.count(feature.first))p.push_back(r.at(feature.first));for(const auto& r:background)if(r.count(feature.first))b.push_back(r.at(feature.first));if(p.size()<16||b.size()<32)continue;const auto pm=std::accumulate(p.begin(),p.end(),0.)/p.size(),bm=std::accumulate(b.begin(),b.end(),0.)/b.size();double variance=0.;for(const auto v:p)variance+=(v-pm)*(v-pm)/p.size()/2;for(const auto v:b)variance+=(v-bm)*(v-bm)/b.size()/2;const auto effect=std::max(0.,(pm-bm)/std::sqrt(variance+1e-6));result.coefficients[feature.first]=feature.second*(.1+.9*effect/(1+effect));features[feature.first]=O{{"augmentation_count",std::int64_t(p.size())},{"background_count",std::int64_t(b.size())},{"augmentation_mean",pm},{"background_mean",bm},{"effect_size",effect},{"background_p50",quantile(b,.5)},{"background_p95",quantile(b,.95)}};}
+    Model result;result.coefficients=applicable_features(a,b);result.coefficients["time"]=0.;result.coefficients["event_sequence"]=0.;result.coefficients["animation_context"]=0.;O features;
+    for(const auto& feature:priors){if(!result.coefficients.count(feature.first)||feature.first=="time"||feature.first=="event_sequence"||feature.first=="animation_context")continue;std::vector<double> p,b;for(const auto& r:positive)if(r.count(feature.first))p.push_back(r.at(feature.first));for(const auto& r:background)if(r.count(feature.first))b.push_back(r.at(feature.first));if(p.size()<16||b.size()<32)continue;const auto pm=std::accumulate(p.begin(),p.end(),0.)/p.size(),bm=std::accumulate(b.begin(),b.end(),0.)/b.size();double variance=0.;for(const auto v:p)variance+=(v-pm)*(v-pm)/p.size()/2;for(const auto v:b)variance+=(v-bm)*(v-bm)/b.size()/2;const auto effect=std::max(0.,(pm-bm)/std::sqrt(variance+1e-6));result.coefficients[feature.first]=feature.second*(.1+.9*effect/(1+effect));features[feature.first]=O{{"augmentation_count",std::int64_t(p.size())},{"background_count",std::int64_t(b.size())},{"augmentation_mean",pm},{"background_mean",bm},{"effect_size",effect},{"background_p50",quantile(b,.5)},{"background_p95",quantile(b,.95)}};}
     std::vector<double> ps,bs;for(const auto& r:positive)ps.push_back(aggregate(r,result.coefficients));for(const auto& r:background)bs.push_back(aggregate(r,result.coefficients));const bool separable=!ps.empty()&&!bs.empty()&&quantile(ps,.1)>quantile(bs,.95);if(background.size()>=64&&separable)result.minimum=std::max(.45,quantile(bs,.95));result.diagnostics=O{{"training_basis","within_trace_masking_and_unlabelled_background"},{"supervised_pair_count",0},{"augmentation_count",std::int64_t(positive.size())},{"background_count",std::int64_t(background.size())},{"features",std::move(features)},{"separable",separable},{"threshold_basis",background.size()>=64&&separable?"separated_proxy_background_p95":"uncalibrated_prior"}};return result;
 }
 struct Proposal {std::size_t baseline=0;V evidence=V::object();};
 std::map<std::size_t,Proposal> positions(const std::vector<Prepared>& a,const std::vector<Prepared>& b,const Segments& segments,const std::set<std::size_t>& selected,const Components& coefficients,double sigma,double cadence) {
-    const auto context=[&](const Prepared& x,const Prepared& y)->std::optional<double>{if(!semantic_compatible(x.frame,y.frame)||!phase_compatible(x.frame,y.frame)||std::abs(value(x.frame,"_matching_offset_us",value(x.frame,"_operation_offset_us"))-value(y.frame,"_matching_offset_us",value(y.frame,"_operation_offset_us")))>std::max(300000.,3*sigma))return {};Components features;for(const auto* role:{"main","render","main_context","render_context"})if(const auto n=cosine(x.vectors.at(role),y.vectors.at(role)))features[role]=*n;return features.empty()?std::optional<double>():aggregate(features,coefficients);};
+    Components context_coefficients;
+    for(const auto* role:{"main","render","main_context","render_context"}) {
+        const auto found=coefficients.find(role);
+        if(found!=coefficients.end())context_coefficients.insert(*found);
+    }
+    const auto context=[&](const Prepared& x,const Prepared& y)->std::optional<double>{if(!semantic_compatible(x.frame,y.frame)||!phase_compatible(x.frame,y.frame)||std::abs(value(x.frame,"_matching_offset_us",value(x.frame,"_operation_offset_us"))-value(y.frame,"_matching_offset_us",value(y.frame,"_operation_offset_us")))>std::max(300000.,3*sigma))return {};Components features;for(const auto* role:{"main","render","main_context","render_context"})if(const auto n=cosine(x.vectors.at(role),y.vectors.at(role)))features[role]=*n;return features.empty()?std::optional<double>():aggregate(features,context_coefficients);};
     std::map<std::size_t,std::optional<std::size_t>> cache;
     const auto anchor=[&](std::size_t index)->std::optional<std::size_t>{if(cache.count(index))return cache.at(index);std::vector<std::pair<double,std::size_t>> ranked;for(std::size_t j=0;j<b.size();++j)if(segments.target[index]==segments.baseline[j])if(const auto s=context(a[index],b[j]))ranked.emplace_back(*s,j);std::sort(ranked.rbegin(),ranked.rend());std::optional<std::size_t> found;if(!ranked.empty()&&ranked[0].first>=.8&&(ranked.size()==1||ranked[0].first-ranked[1].first>=.08))found=ranked[0].second;if(found)for(std::size_t k=0;k<a.size();++k)if(k!=index&&segments.target[k]==segments.baseline[*found])if(const auto s=context(a[k],b[*found]);s&&*s>ranked[0].first-.08){found.reset();break;}cache[index]=found;return found;};
     std::map<std::size_t,Proposal> out;
@@ -254,15 +289,14 @@ bool calibrated_frame(std::size_t i,const std::vector<Prepared>& a,
         key_event_priority(a[i].frame,candidate.frame)>=2)return true;
     return false;
 }
-Similarity reference_similarity(const Prepared& a,const Prepared& b) {
+Similarity reference_similarity(const Prepared& a,const Prepared& b,const Components& coefficients) {
     Similarity out;out.valid=int_at(b.frame,"_detection_state").value_or(0)>=0;
-    double total=0.;std::size_t count=0;
     for(const auto* role:{"main","render","main_context","render_context"}) {
         const auto x=a.vectors.find(role),y=b.vectors.find(role);
         if(x==a.vectors.end()||y==b.vectors.end())continue;
-        if(const auto score=cosine(x->second,y->second)){out.components[role]=*score;total+=*score;++count;}
+        if(const auto score=cosine(x->second,y->second))out.components[role]=*score;
     }
-    out.score=count?total/count:0.;out.components["identity_score"]=out.score;
+    out.score=aggregate(out.components,coefficients);out.components["identity_score"]=out.score;
     out.components["selection_tier"]=0.;out.components["duration_fallback"]=0.;
     return out;
 }
@@ -587,6 +621,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
     std::vector<bool> strict(a.size(),true);
     if(reference_routing&&operation)for(const auto i:indices)strict[i]=!truthy(get(a[i].frame,"_reference_only_population"))&&calibrated_frame(i,a,b,partition);
     std::vector<std::vector<Similarity>> facts;
+    Components reference_coefficients;for(const auto* role:{"main","render","main_context","render_context"})if(model.coefficients.count(role))reference_coefficients[role]=1.;
     A candidates;
     for(const auto i:indices){check_cancelled(control);std::vector<Similarity> row(b.size());std::vector<bool> compatible(b.size()),admitted(b.size());if(strict[i]){for(std::size_t j=0;j<b.size();++j){const auto* interaction=get(a[i].frame,"_interaction_v2");
         const bool executed=!interaction||baseline_interactions.empty()||baseline_interactions.count(interaction_key(*interaction));
@@ -604,7 +639,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         }
         }
         if(!strict[i])for(std::size_t j=0;j<b.size();++j) {
-            row[j]=reference_similarity(a[i],b[j]);row[j].components["reference_route"]=1.;
+            row[j]=reference_similarity(a[i],b[j],reference_coefficients);row[j].components["reference_route"]=1.;
             row[j].components["operation_relative_distance_us"]=std::abs(value(a[i].frame,"_operation_offset_us")-value(b[j].frame,"_operation_offset_us"));
             if(assigned_strict&&assigned_strict->count(key(b[j].frame)))row[j].valid=false;
         }
@@ -647,7 +682,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
     auto ordered=select_frame_pairs(facts,durations,radar,radar_priority,prefer_longer,event_priority,duration_fallback_below,control);
     std::sort(ordered.begin(),ordered.end());
     std::vector<std::size_t> selected_indices(indices.begin(),indices.end());A matches,unmatched;std::set<std::size_t> used;
-    for(const auto& pair:ordered){const auto k=pair.first,j=pair.second,i=selected_indices[k];const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;if(const auto temporal=event_position_cost(a[i].frame,b[j].frame,sigma,tau)){components["event_time_weight"]=temporal->time_weight;if(temporal->progress)components["event_progress_deviation"]=*temporal->progress;if(temporal->right)components["next_event_distance_us"]=*temporal->right;}const bool position=v.components.count("position_correspondence");const bool timed=(v.components.count("event_position_cost")||v.components.count("event_relative_distance_us"))&&(v.components.at("duration_fallback")>0||prefer_longer||v.components.count("reference_route"));const auto basis=timed?"event_relative_time_fallback":v.components.at("duration_fallback")>0?"longest_baseline_fallback":position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(prefer_longer||v.components.at("duration_fallback")>0)reasons.emplace_back("同操作候选按最长基线帧兜底；不设置信度准入门槛，保持一对一顺序和可达覆盖");else reasons.emplace_back("逐目标按相似度择优，同分选择最长基线帧；不优化跨帧总分");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",v.components.at("duration_fallback")>0||(value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable")))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
+    for(const auto& pair:ordered){const auto k=pair.first,j=pair.second,i=selected_indices[k];const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;const auto identity_features=feature_score(v.components,v.components.count("reference_route")?reference_coefficients:model.coefficients);components["observed_similarity"]=identity_features.observed;components["feature_coverage"]=identity_features.coverage;if(const auto temporal=event_position_cost(a[i].frame,b[j].frame,sigma,tau)){components["event_time_weight"]=temporal->time_weight;if(temporal->progress)components["event_progress_deviation"]=*temporal->progress;if(temporal->right)components["next_event_distance_us"]=*temporal->right;}const bool position=v.components.count("position_correspondence");const bool timed=(v.components.count("event_position_cost")||v.components.count("event_relative_distance_us"))&&(v.components.at("duration_fallback")>0||prefer_longer||v.components.count("reference_route"));const auto basis=timed?"event_relative_time_fallback":v.components.at("duration_fallback")>0?"longest_baseline_fallback":position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(prefer_longer||v.components.at("duration_fallback")>0)reasons.emplace_back("同操作候选按最长基线帧兜底；不设置信度准入门槛，保持一对一顺序和可达覆盖");else reasons.emplace_back("逐目标按相似度择优，同分选择最长基线帧；不优化跨帧总分");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",v.components.at("duration_fallback")>0||(value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable")))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
             const auto tier=int(v.components.at("selection_tier"));
             match["selection_tier"]=timed&&tier<2?"event_time_fallback":tier==3?"key_event_first_frame":tier==2?"near_key_event_1s":tier==1?"score_preferred":"longest_fallback";
             if(tier>=2)match["quality"]="high";
@@ -1287,7 +1322,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(cleanup_policy) {
             output.document["algorithm"]="exact_operation_frame_correspondence/7-logical-thread-event-time";
             output.document["routing_policy"]="logical-events-strict-or-exclusive-reference/2";
-            output.document["matching_priority_policy"]="key_event_then_bidirectional_position_fallback/3";
+            output.document["matching_priority_policy"]="key_event_then_bidirectional_position_fallback/3";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
             output.document["frame_duration_policy"]="trace_jank_or_actual_duration/2";
             output.document["thread_policy"]="target_tid_baseline_exact_name_and_type/1";
         }
