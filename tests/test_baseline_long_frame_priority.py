@@ -27,7 +27,7 @@ def test_better_scoring_normal_is_not_displaced_by_anomaly_bonus(tmp_path, opera
         operations=operations)
     assert row['score'] > 0 and normal['rows'][0]['score'] > 0
     assert 0 <= row['score'] <= 1
-    assert any('不优化跨帧总分' in reason for reason in row['reasons'])
+    assert matching['matching_audit']['groups'][0]['algorithm_detail']['assignment_policy']=='maximum_cardinality_then_group_priority_score'
     logs = capfd.readouterr().err
     for phase in ('load_sources', 'plan_comparisons', 'comparison_evidence',
                   'comparison_measurements', 'investigate_scopes'):
@@ -53,5 +53,6 @@ def test_monotone_alignment_does_not_reuse_long_baseline(tmp_path):
     matched = [row for row in matching['rows'] if row['status'] != 'unmatched']
     assert len(matched) == 2
     assert sum(row['status'] == 'baseline_jank' for row in matched) == 1
-    refs = [row['baseline_frame_ref']['start_ns'] for row in matched]
+    references={row['observation_id']:row for row in matching['baseline_references']}
+    refs = [references[row['baseline_observation_id']]['start_ns'] for row in matched]
     assert refs == sorted(set(refs))

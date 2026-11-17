@@ -225,7 +225,7 @@ class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
   +matching /10: existing admitted light frames only; same execution/operation clock + PID/TID/name form logical sequences across nonoverlapping captures; overlapping or unbound clocks stay separate; source remains immutable provenance
   +align_operation_events(existing frame annotations): ordered maximum event count then operation-time error; explicit gaps and bounded 16384-cell workspace; no source scan or fact query
-  +global baseline allocation: strict/reference/time fallback share ordered one-to-one maximum cardinality; occupied baseline keys apply across all operation/thread groups; bidirectional U-shaped time/progress position cost precedes duration fallback; secondary assignment remains target preference
+  +global baseline allocation: each target logical thread fixes one baseline thread; ordered weighted-LCS maximizes count then summed event/position/score quality; strict/reference/time fallback share global occupied keys; borrowed calibration prepass only for alternative threads; no Trace scans or fact queries
   +independent operation origins: each source uses its own bound operation start for offsets, never another capture's minimum origin
   +MatchBatch thread identities: source_id, process_id/name nullable, thread_id/name, main/worker/unknown role; never replace real process name with business app or comm
   +radar routing /9: key-event calibration and bidirectional position first; reliable behavior score before auxiliary radar/duration ties; preserve weak longest fallback and explicit longer; one rank shared by audit, assignment and cross-source alternatives; detection unchanged

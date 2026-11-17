@@ -18,7 +18,7 @@ def test_zero_identity_matches_longest_baseline_without_confidence_gate(tmp_path
     assert row['match_basis'] == 'longest_baseline_fallback'
     method = document['matching_audit']['groups'][0]['algorithm_detail']
     assert method['minimum_similarity'] == 0
-    assert method['assignment_policy'] == 'maximum_cardinality_then_target_preference'
+    assert method['assignment_policy'] == 'maximum_cardinality_then_group_priority_score'
     assert not document['matching_audit']['unmatched_evidence']
 
 
