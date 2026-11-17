@@ -13,7 +13,7 @@ import time
 
 import anyio
 
-from ..codrax_capacity import endpoint_slot
+from ..codrax_capacity import endpoint_pool_slot
 from ..codrax_runtime import ENDPOINT_CONCURRENCY
 from .contracts import WorkbenchError
 
@@ -94,27 +94,31 @@ class CodraxDispatch:
                 candidate = self._waiting[user][0]
                 endpoints = candidate.endpoints
                 available, failure = False, None
+                eligible = []
                 for offset in range(len(endpoints)):
                     index = (self._cursor + offset) % len(endpoints)
                     endpoint = endpoints[index]
                     try:
                         if not Path(endpoint['path']).is_file():
                             continue
-                        slot = endpoint_slot(endpoint, ENDPOINT_CONCURRENCY,
-                                             directory=self.directory, blocking=False)
-                        acquired = slot.__enter__()
-                        available = True
+                        eligible.append((index,endpoint))
                     except (OSError, ValueError, AttributeError) as error:
                         failure = error
                         continue
-                    if not acquired:
-                        slot.__exit__(None, None, None)
-                        continue
-                    candidate.slot, candidate.endpoint = slot, endpoint
-                    self._active[user] = candidate
-                    self._dequeue(user)
-                    self._cursor = index + 1
-                    break
+                if eligible:
+                    try:
+                        slot = endpoint_pool_slot([endpoint for _,endpoint in eligible],ENDPOINT_CONCURRENCY,
+                                                  directory=self.directory,blocking=False)
+                        endpoint = slot.__enter__()
+                        available = True
+                        if endpoint is None:slot.__exit__(None,None,None)
+                        else:
+                            candidate.slot, candidate.endpoint = slot, endpoint
+                            self._active[user] = candidate
+                            self._dequeue(user)
+                            self._cursor = next(index for index,value in eligible if value is endpoint) + 1
+                    except (OSError,ValueError,AttributeError) as error:
+                        failure = error
                 if endpoints and not available:
                     candidate.error = WorkbenchError('codrax_unavailable', 503,
                         message='调查执行资源在启动前不可用；未启动调查或重跑原任务。')

@@ -1,8 +1,10 @@
 """Crash-safe cross-process endpoint slots for a workbench service."""
 from contextlib import contextmanager
 import hashlib
+import logging
 import os
 from pathlib import Path
+import tempfile
 import time
 
 
@@ -10,16 +12,107 @@ SUMMARY_ENDPOINT_CONCURRENCY=3
 
 
 @contextmanager
-def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None):
-    """Choose any available configured program using the existing process locks."""
+def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None,*,directory=None,blocking=True):
+    """Reserve the least occupied program using live cross-process slot locks."""
+    endpoints=tuple(endpoints)
     if not endpoints:raise ValueError('Codrax endpoint pool is empty')
-    while True:
-        for endpoint in endpoints:
-            with endpoint_slot(endpoint,capacity,cancel_check,blocking=False) as acquired:
-                if acquired:
-                    yield endpoint
+    if type(capacity) is not int or capacity<1:raise ValueError('Codrax capacity must be a positive integer')
+    _check_cancel(cancel_check)
+    root=directory or os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
+    if not root:
+        root=Path(tempfile.gettempdir())/('perfsage-codrax-pool-'+str(getattr(os,'getuid',lambda:0)()))
+    root=Path(root);root.mkdir(parents=True,exist_ok=True)
+    entries=[];seen=set();invalid=None
+    for endpoint in endpoints:
+        try:key=_endpoint_key(endpoint)
+        except (OSError,ValueError,AttributeError) as error:
+            if invalid is None:invalid=error
+            continue
+        if key not in seen:entries.append((key,endpoint));seen.add(key)
+    if not entries:
+        if invalid is not None:raise invalid
+        raise ValueError('Codrax endpoint pool has no usable programs')
+    held=None;chosen=None
+    try:
+        while held is None:
+            _check_cancel(cancel_check)
+            # Only admission probes serialize. Never hold this guard while a
+            # program prepares materials or runs. Direct endpoint_slot users
+            # remain visible through the same slot files.
+            with endpoint_slot(dict(capacity_key='codrax-pool-selection'),1,cancel_check,
+                               directory=root/'selection',blocking=blocking) as admitted:
+                if not blocking and not admitted:
+                    yield None
                     return
-        time.sleep(.1)
+                loads=[];failure=invalid
+                for key,endpoint in entries:
+                    _check_cancel(cancel_check)
+                    try:
+                        free=0;occupied=0
+                        # Foreground keeps its two-slot limit, but must also
+                        # observe the third slot used by frame investigations.
+                        for index in range(max(capacity,SUMMARY_ENDPOINT_CONCURRENCY)):
+                            probe=_open_slot(root,key,index)
+                            if probe is not None:
+                                if index<capacity:free+=1
+                                _release_slot(probe)
+                            else:occupied+=1
+                        loads.append((occupied,free,key,endpoint))
+                    except (OSError,ValueError,AttributeError) as error:
+                        if failure is None:failure=error
+                if not loads and failure is not None:raise failure
+                # Stable ties retain the caller's order; foreground dispatch
+                # supplies its existing rotation without overriding load.
+                for occupied,free,key,endpoint in sorted(loads,key=lambda item:item[0]):
+                    if not free:continue
+                    _check_cancel(cancel_check)
+                    for index in range(capacity):
+                        held=_open_slot(root,key,index)
+                        if held is not None:chosen=endpoint;break
+                    if held is not None:break
+            if held is None:
+                if not blocking:
+                    yield None
+                    return
+                time.sleep(.1)
+        _check_cancel(cancel_check)
+        logging.getLogger(__name__).info('stage=codrax_pool_admission endpoint=%s observed_occupied=%d capacity=%d',
+            chosen.get('id') or _endpoint_key(chosen)[:12],occupied,capacity)
+        yield chosen
+    finally:
+        if held is not None:_release_slot(held)
+
+
+def _check_cancel(cancel_check):
+    if cancel_check and cancel_check():
+        from .vnext.codrax_runner import CodraxCancelled
+        raise CodraxCancelled('cancelled while waiting for Codrax capacity')
+
+
+def _endpoint_key(endpoint):
+    identity=endpoint.get('capacity_key')
+    if identity is None:identity=os.path.normcase(os.path.abspath(endpoint['path']))
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def _open_slot(directory,key,index):
+    stream=(directory/(key+'-'+str(index)+'.lock')).open('a+b')
+    try:
+        if not _try_lock(stream):stream.close();return None
+        # Initialize only after locking; never write another owner's byte.
+        if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
+def _release_slot(stream):
+    try:
+        if os.name=='nt':
+            import msvcrt
+            stream.seek(0);msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
+    finally:stream.close()
 
 
 def _try_lock(stream):
@@ -41,24 +134,14 @@ def endpoint_slot(endpoint,capacity=2,cancel_check=None,*,directory=None,blockin
         yield None if blocking else True
         return
     directory=Path(root);directory.mkdir(parents=True,exist_ok=True)
-    identity=endpoint.get('capacity_key')
-    if identity is None:identity=os.path.normcase(os.path.abspath(endpoint['path']))
-    key=hashlib.sha256(identity.encode()).hexdigest()
+    key=_endpoint_key(endpoint)
     held=None
     try:
         while held is None:
-            if cancel_check and cancel_check():
-                from .vnext.codrax_runner import CodraxCancelled
-                raise CodraxCancelled('cancelled while waiting for Codrax capacity')
+            _check_cancel(cancel_check)
             for index in range(capacity):
-                stream=(directory/(key+'-'+str(index)+'.lock')).open('a+b')
-                if _try_lock(stream):
-                    held=stream
-                    # Windows permits locking past EOF. Initialize only after
-                    # admission so a concurrent creator cannot write our byte.
-                    if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
-                    break
-                stream.close()
+                held=_open_slot(directory,key,index)
+                if held is not None:break
             if held is None:
                 if not blocking:
                     yield False
@@ -66,8 +149,4 @@ def endpoint_slot(endpoint,capacity=2,cancel_check=None,*,directory=None,blockin
                 time.sleep(.1)
         yield None if blocking else True
     finally:
-        if held is not None:
-            if os.name=='nt':
-                import msvcrt
-                held.seek(0);msvcrt.locking(held.fileno(),msvcrt.LK_UNLCK,1)
-            held.close()
+        if held is not None:_release_slot(held)

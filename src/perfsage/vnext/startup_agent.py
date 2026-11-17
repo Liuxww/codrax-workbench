@@ -68,8 +68,20 @@ def _arguments(endpoint,packet,html_path,md_path,request_path):
 
 def _invoke(endpoint,directory,packet,timeout,cancelled):
     from .agent_report import invoke_report
-    return invoke_report(endpoint,directory,packet,timeout,cancelled,
-        argument_builder=_arguments,task_name="startup")
+    from perfsage.codrax_capacity import endpoint_pool_slot
+    from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY
+    import time
+    started=time.monotonic()
+    def waiting_check():
+        check_cancelled(cancelled)
+        if timeout is not None and time.monotonic()-started>=timeout:
+            raise TimeoutError('startup agent capacity wait exceeded %.1f seconds'%timeout)
+        return False
+    endpoints=[endpoint] if isinstance(endpoint,dict) else endpoint
+    with endpoint_pool_slot(endpoints,ENDPOINT_CONCURRENCY,waiting_check) as selected:
+        remaining=None if timeout is None else max(0,timeout-(time.monotonic()-started))
+        return invoke_report(selected,directory,packet,remaining,cancelled,
+            argument_builder=_arguments,task_name="startup",endpoint_admitted=True)
 
 
 def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy):
@@ -123,7 +135,8 @@ def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy):
                 duration_ns=row['end_ns']-row['start_ns'],context=exported,
                 trace_text_path=str(path),trace_text_sha256=digest(path))
             packet['startups'].append(row)
-        endpoint=config['executables'][index%len(config['executables'])]
+        endpoints=config['executables'];offset=index%len(endpoints)
+        endpoint=endpoints[offset:]+endpoints[:offset]
         from .phase_progress import PhaseProgress
         with PhaseProgress('startup_agent_analysis',heartbeat_seconds=None,run_id=run.name):
             report=_invoke(endpoint,directory,packet,config['timeout_seconds'],cancelled)
@@ -207,7 +220,8 @@ def supplement(result,manifest,run,cancelled,guard,resume,workers):
                 directory=run/'startup-followup'/unit
                 directory.mkdir(parents=True,exist_ok=True)
                 marker=directory/'completed.json'
-                endpoint=config['executables'][index % len(config['executables'])]
+                endpoints=config['executables'];offset=index%len(endpoints)
+                endpoint=endpoints[offset:]+endpoints[:offset]
                 try:
                     if resume and marker.is_file():
                         report=json.loads(marker.read_text(encoding='utf-8'))

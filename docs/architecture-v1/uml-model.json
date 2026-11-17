@@ -2516,7 +2516,7 @@
         "high: native milestone phases -> existing agent-owned HTML answer",
         "prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics",
         "single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments",
-        "reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports",
+        "reuse least-loaded endpoint_pool_slot + ProcessTree + PublicationGate; two slots per program; timeout includes admission; validate and resume reports",
         "startup-agent-report/1: agent HTML/Markdown; no local root reduce"
       ],
       "implementation": "src/perfsage/vnext/startup_agent.py"
@@ -2527,7 +2527,7 @@
       "members": [
         "app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user",
         "optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active",
-        "compatible configured endpoints: nonblocking shared OS slot probes, endpoint rotation, same capacity_key shares existing quota",
+        "compatible configured endpoints: least occupied live OS slots first; rotation breaks ties; nonblocking admission; same capacity_key shares existing quota",
         "queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption",
         "per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint",
         "two existing preparation readers only; queued preparations consume no executor thread or Trace bytes"
@@ -2649,7 +2649,7 @@
         "LangChain review -> exclude confirmed execution differences -> every eligible target jank frame",
         "existing baseline always retained: uncertain review becomes reference_only; only originally unpaired frames use single requests",
         "existing native bounded exporter -> cropped Trace + preanalysis facts + standard --request; split difference/single guides",
-        "configured executable pool: three per program; independent from five operation workflows",
+        "configured executable pool: least occupied live OS slots first; three per program; independent from five operation workflows",
         "no summary wall deadline; user cancellation and ownership checks propagate; no-answer retry once, then visible isolated failure",
         "native Codrax HTML primary; saved native statistics auxiliary; progressive downloadable report during summarizing"
       ]

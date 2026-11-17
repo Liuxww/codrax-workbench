@@ -694,22 +694,22 @@
 <!-- CodraxDispatch -->
 <g id="node32" class="node">
 <title>CodraxDispatch</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="3760.83,-881.4 3760.83,-881.4 4669.51,-881.4 4669.51,-881.4 3760.83,-881.4"/>
-<polygon fill="none" stroke="#9ca3af" points="3760.83,-698 3760.83,-923.4 4669.51,-923.4 4669.51,-698 3760.83,-698"/>
-<polygon fill="#f3f4f6" stroke="none" points="3761.83,-881.4 3761.83,-922.4 4668.51,-922.4 4668.51,-881.4 3761.83,-881.4"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="3698.15,-881.4 3698.15,-881.4 4732.19,-881.4 4732.19,-881.4 3698.15,-881.4"/>
+<polygon fill="none" stroke="#9ca3af" points="3698.15,-698 3698.15,-923.4 4732.19,-923.4 4732.19,-698 3698.15,-698"/>
+<polygon fill="#f3f4f6" stroke="none" points="3699.15,-881.4 3699.15,-922.4 4731.19,-922.4 4731.19,-881.4 3699.15,-881.4"/>
 <text xml:space="preserve" text-anchor="start" x="4186.26" y="-905.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;module&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="4166.16" y="-891.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">CodraxDispatch</text>
-<text xml:space="preserve" text-anchor="start" x="3769.83" y="-861.4" font-family="Consolas" font-size="12.00">+app&#45;owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user</text>
-<text xml:space="preserve" text-anchor="start" x="3769.83" y="-831" font-family="Consolas" font-size="12.00">+optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active</text>
-<text xml:space="preserve" text-anchor="start" x="3769.83" y="-800.6" font-family="Consolas" font-size="12.00">+compatible configured endpoints: nonblocking shared OS slot probes, endpoint rotation, same capacity_key shares existing quota</text>
-<text xml:space="preserve" text-anchor="start" x="3769.83" y="-770.2" font-family="Consolas" font-size="12.00">+queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption</text>
-<text xml:space="preserve" text-anchor="start" x="3769.83" y="-739.8" font-family="Consolas" font-size="12.00">+per&#45;turn verified Trace scope/history remains session&#45;owned; started failures do not retry another endpoint</text>
-<text xml:space="preserve" text-anchor="start" x="3769.83" y="-709.4" font-family="Consolas" font-size="12.00">+two existing preparation readers only; queued preparations consume no executor thread or Trace bytes</text>
+<text xml:space="preserve" text-anchor="start" x="3707.15" y="-861.4" font-family="Consolas" font-size="12.00">+app&#45;owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user</text>
+<text xml:space="preserve" text-anchor="start" x="3707.15" y="-831" font-family="Consolas" font-size="12.00">+optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active</text>
+<text xml:space="preserve" text-anchor="start" x="3707.15" y="-800.6" font-family="Consolas" font-size="12.00">+compatible configured endpoints: least occupied live OS slots first; rotation breaks ties; nonblocking admission; same capacity_key shares existing quota</text>
+<text xml:space="preserve" text-anchor="start" x="3707.15" y="-770.2" font-family="Consolas" font-size="12.00">+queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption</text>
+<text xml:space="preserve" text-anchor="start" x="3707.15" y="-739.8" font-family="Consolas" font-size="12.00">+per&#45;turn verified Trace scope/history remains session&#45;owned; started failures do not retry another endpoint</text>
+<text xml:space="preserve" text-anchor="start" x="3707.15" y="-709.4" font-family="Consolas" font-size="12.00">+two existing preparation readers only; queued preparations consume no executor thread or Trace bytes</text>
 </g>
 <!-- ConsoleChatGateway&#45;&gt;CodraxDispatch -->
 <g id="edge50" class="edge">
 <title>ConsoleChatGateway&#45;&gt;CodraxDispatch</title>
-<path fill="none" stroke="#6b7280" d="M1149.82,-957.15C1862.09,-942.95 2978,-920.7 2978,-920.7 2978,-920.7 3408.09,-882.43 3760.89,-851.04"/>
+<path fill="none" stroke="#6b7280" d="M1149.82,-957.15C1862.09,-942.95 2978,-920.7 2978,-920.7 2978,-920.7 3359.35,-886.77 3698.43,-856.59"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="1149.87,-957.15 1145.13,-960.45 1140.27,-957.34 1145.01,-954.05 1149.87,-957.15"/>
 <text xml:space="preserve" text-anchor="middle" x="2289.45" y="-951.19" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">one foreground allocator per HTTP app</text>
 </g>
@@ -855,8 +855,8 @@
 <!-- CodraxInquiry&#45;&gt;CodraxDispatch -->
 <g id="edge51" class="edge">
 <title>CodraxInquiry&#45;&gt;CodraxDispatch</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2977.82,-749.65C3234.63,-762.33 3519.92,-776.42 3751.68,-787.86"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3751.3,-790.65 3759.43,-788.24 3751.58,-785.05 3751.3,-790.65"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2977.82,-749.65C3211.91,-761.2 3469.66,-773.93 3688.97,-784.76"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3688.76,-787.56 3696.89,-785.15 3689.03,-781.96 3688.76,-787.56"/>
 <text xml:space="preserve" text-anchor="middle" x="3186.33" y="-770.77" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">authenticated user fairness and any available shared slot</text>
 </g>
 <!-- CodraxInquiry&#45;&gt;AgentQueryTools -->

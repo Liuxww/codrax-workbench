@@ -248,7 +248,7 @@ class ReportExcerptProjection <<module>> {
 class CodraxDispatch <<module>> {
   +app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user
   +optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active
-  +compatible configured endpoints: nonblocking shared OS slot probes, endpoint rotation, same capacity_key shares existing quota
+  +compatible configured endpoints: least occupied live OS slots first; rotation breaks ties; nonblocking admission; same capacity_key shares existing quota
   +queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption
   +per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint
   +two existing preparation readers only; queued preparations consume no executor thread or Trace bytes

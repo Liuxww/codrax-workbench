@@ -38,7 +38,7 @@
 <text xml:space="preserve" text-anchor="start" x="1785.98" y="-556.8" font-family="Consolas" font-size="12.00">+LangChain review &#45;&gt; exclude confirmed execution differences &#45;&gt; every eligible target jank frame</text>
 <text xml:space="preserve" text-anchor="start" x="1785.98" y="-526.4" font-family="Consolas" font-size="12.00">+existing baseline always retained: uncertain review becomes reference_only; only originally unpaired frames use single requests</text>
 <text xml:space="preserve" text-anchor="start" x="1785.98" y="-496" font-family="Consolas" font-size="12.00">+existing native bounded exporter &#45;&gt; cropped Trace + preanalysis facts + standard &#45;&#45;request; split difference/single guides</text>
-<text xml:space="preserve" text-anchor="start" x="1785.98" y="-465.6" font-family="Consolas" font-size="12.00">+configured executable pool: three per program; independent from five operation workflows</text>
+<text xml:space="preserve" text-anchor="start" x="1785.98" y="-465.6" font-family="Consolas" font-size="12.00">+configured executable pool: least occupied live OS slots first; three per program; independent from five operation workflows</text>
 <text xml:space="preserve" text-anchor="start" x="1785.98" y="-435.2" font-family="Consolas" font-size="12.00">+no summary wall deadline; user cancellation and ownership checks propagate; no&#45;answer retry once, then visible isolated failure</text>
 <text xml:space="preserve" text-anchor="start" x="1785.98" y="-404.8" font-family="Consolas" font-size="12.00">+native Codrax HTML primary; saved native statistics auxiliary; progressive downloadable report during summarizing</text>
 </g>

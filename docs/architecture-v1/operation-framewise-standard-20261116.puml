@@ -20,7 +20,7 @@ class FramewisePlan <<adapter>> {
   +LangChain review -> exclude confirmed execution differences -> every eligible target jank frame
   +existing baseline always retained: uncertain review becomes reference_only; only originally unpaired frames use single requests
   +existing native bounded exporter -> cropped Trace + preanalysis facts + standard --request; split difference/single guides
-  +configured executable pool: three per program; independent from five operation workflows
+  +configured executable pool: least occupied live OS slots first; three per program; independent from five operation workflows
   +no summary wall deadline; user cancellation and ownership checks propagate; no-answer retry once, then visible isolated failure
   +native Codrax HTML primary; saved native statistics auxiliary; progressive downloadable report during summarizing
 }

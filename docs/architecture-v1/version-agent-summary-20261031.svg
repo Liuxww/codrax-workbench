@@ -181,25 +181,25 @@
 <!-- StartupAgentHandoff -->
 <g id="node10" class="node">
 <title>StartupAgentHandoff</title>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1016.04,-612.6 1016.04,-612.6 1832.36,-612.6 1832.36,-612.6 1016.04,-612.6"/>
-<polygon fill="none" stroke="#9ca3af" points="1016.04,-368.4 1016.04,-654.6 1832.36,-654.6 1832.36,-368.4 1016.04,-368.4"/>
-<polygon fill="#f3f4f6" stroke="none" points="1017.04,-612.6 1017.04,-653.6 1831.36,-653.6 1831.36,-612.6 1017.04,-612.6"/>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="920.37,-612.6 920.37,-612.6 1928.02,-612.6 1928.02,-612.6 920.37,-612.6"/>
+<polygon fill="none" stroke="#9ca3af" points="920.37,-368.4 920.37,-654.6 1928.02,-654.6 1928.02,-368.4 920.37,-368.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="921.37,-612.6 921.37,-653.6 1927.02,-653.6 1927.02,-612.6 921.37,-612.6"/>
 <text xml:space="preserve" text-anchor="start" x="1385.53" y="-636.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;orchestrator&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="1358.47" y="-623" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">StartupAgentHandoff</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-592.6" font-family="Consolas" font-size="12.00">+native startup discovery &#45;&gt; bounded text &#45;&gt; configured codrax agent</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-562.2" font-family="Consolas" font-size="12.00">+low: existing native startup analysis and report</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-531.8" font-family="Consolas" font-size="12.00">+medium: native unresolved questions &#45;&gt; one full launch text &#45;&gt; per&#45;launch report supplement</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-501.4" font-family="Consolas" font-size="12.00">+high: native milestone phases &#45;&gt; existing agent&#45;owned HTML answer</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-471" font-family="Consolas" font-size="12.00">+prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-440.6" font-family="Consolas" font-size="12.00">+single Trace uses &#45;&#45;htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-410.2" font-family="Consolas" font-size="12.00">+reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports</text>
-<text xml:space="preserve" text-anchor="start" x="1025.04" y="-379.8" font-family="Consolas" font-size="12.00">+startup&#45;agent&#45;report/1: agent HTML/Markdown; no local root reduce</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-592.6" font-family="Consolas" font-size="12.00">+native startup discovery &#45;&gt; bounded text &#45;&gt; configured codrax agent</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-562.2" font-family="Consolas" font-size="12.00">+low: existing native startup analysis and report</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-531.8" font-family="Consolas" font-size="12.00">+medium: native unresolved questions &#45;&gt; one full launch text &#45;&gt; per&#45;launch report supplement</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-501.4" font-family="Consolas" font-size="12.00">+high: native milestone phases &#45;&gt; existing agent&#45;owned HTML answer</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-471" font-family="Consolas" font-size="12.00">+prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-440.6" font-family="Consolas" font-size="12.00">+single Trace uses &#45;&#45;htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-410.2" font-family="Consolas" font-size="12.00">+reuse least&#45;loaded endpoint_pool_slot + ProcessTree + PublicationGate; two slots per program; timeout includes admission; validate and resume reports</text>
+<text xml:space="preserve" text-anchor="start" x="929.37" y="-379.8" font-family="Consolas" font-size="12.00">+startup&#45;agent&#45;report/1: agent HTML/Markdown; no local root reduce</text>
 </g>
 <!-- StartupAgentHandoff&#45;&gt;ConfiguredAgentReportTransport -->
 <g id="edge9" class="edge">
 <title>StartupAgentHandoff&#45;&gt;ConfiguredAgentReportTransport</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1832.34,-511.5C2398.25,-511.5 3434.9,-511.5 4162.28,-511.5"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="4162.11,-514.3 4170.11,-511.5 4162.11,-508.7 4162.11,-514.3"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1927.6,-511.5C2508.84,-511.5 3473.98,-511.5 4162.24,-511.5"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="4162.08,-514.3 4170.08,-511.5 4162.08,-508.7 4162.08,-514.3"/>
 <text xml:space="preserve" text-anchor="middle" x="3034.9" y="-514.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">shared process/report lifecycle</text>
 </g>
 </g>

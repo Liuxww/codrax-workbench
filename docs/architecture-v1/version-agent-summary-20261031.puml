@@ -62,7 +62,7 @@ class StartupAgentHandoff <<orchestrator>> {
   +high: native milestone phases -> existing agent-owned HTML answer
   +prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics
   +single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments
-  +reuse endpoint_slot + ProcessTree + PublicationGate; validate and resume reports
+  +reuse least-loaded endpoint_pool_slot + ProcessTree + PublicationGate; two slots per program; timeout includes admission; validate and resume reports
   +startup-agent-report/1: agent HTML/Markdown; no local root reduce
 }
 DirectReportSummaryTransport ..> SavedStatistics : bind saved roots and frame membership; native integer projection, human Vsync evidence

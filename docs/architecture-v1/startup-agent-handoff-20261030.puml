@@ -1,0 +1,30 @@
+@startuml
+title Startup discovery and codrax agent report
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class StartupAgentHandoff <<orchestrator>> {
+  +native startup discovery -> bounded text -> configured codrax agent
+  +low: existing native startup analysis and report
+  +medium: native unresolved questions -> one full launch text -> per-launch report supplement
+  +high: native milestone phases -> existing agent-owned HTML answer
+  +prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics
+  +single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments
+  +reuse least-loaded endpoint_pool_slot + ProcessTree + PublicationGate; two slots per program; timeout includes admission; validate and resume reports
+  +startup-agent-report/1: agent HTML/Markdown; no local root reduce
+}
+class StartupRangeHandoff <<native-service>> {
+  +startup_range_handoff(request, sources, input, config, control)
+  +startup_ranges: native-startup-ranges/1; observation + PID/TID + Trace-ns bounds
+  +context: [max(0,start-500ms), min(INT64_MAX,end+500ms))
+  +no root query sessions; reuse plan_scopes
+}
+class NativeStartupTextExport <<native-service>> {
+  +SYS/ftrace text export ABI 1: half-open windows, budgets, cancellation, stats[6]
+  +reuse SYS decoder and ftrace parse_header; streaming selected events only
+}
+StartupAgentHandoff ..> StartupRangeHandoff : native discovery only
+StartupAgentHandoff ..> NativeStartupTextExport : startup context +-500ms; no full text export
+@enduml
