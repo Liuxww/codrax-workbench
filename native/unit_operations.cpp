@@ -244,7 +244,7 @@ V operation_scope(const V& row) {
         "test_case_name","test_scene_name","test_case_execution_id","execution_id",
         "test_scene_trial_id","operation_id","operation_index","operation_ordinal",
         "operation_name","atom_scene_operation","operation_type","operation_start_us","operation_end_us","start_us","end_us",
-        "start_time_us","end_time_us","time_domain"})
+        "start_time_us","end_time_us","time_domain","operation_window_basis"})
         if(has(row,key))result[key]=copy(get(row,key));
     return V(std::move(result));
 }
