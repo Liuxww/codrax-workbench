@@ -26,7 +26,7 @@ def test_large_rollup_uses_saved_answers_and_failure_coverage_only(tmp_path,monk
             recommendation='依据原文',evidence_refs=['good'])],other_issues='',limitations='包含失败帧')
         return dict(answer=answer,display_answer=answer,transport='direct_llm')
     monkeypatch.setattr(summary_llm,'invoke_summary',invoke)
-    result=version_summary._large_saved_rollup(SimpleNamespace(manifest=dict(sources=[])),tmp_path,packet,{},lambda:False)
+    result=version_summary._large_saved_rollup(SimpleNamespace(run=tmp_path,manifest=dict(sources=[])),tmp_path,packet,{},lambda:False)
     html=Path(result['html_path']).read_text('utf8')
     assert 'VSync' in html or '802' in html
     assert '包含失败帧' in html and 'class="priority"' not in html.split('</style>')[-1]

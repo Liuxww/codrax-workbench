@@ -215,7 +215,9 @@ async def _request(endpoint,messages,deadline,cancelled):
                     if not line.startswith('data:'):continue
                     raw=line[5:].strip()
                     if raw=='[DONE]':break
-                    item=json.loads(raw)
+                    try:item=json.loads(raw)
+                    except json.JSONDecodeError as error:
+                        raise RetryableSummaryError('summary model returned malformed SSE JSON at character %d'%error.pos) from error
                     if item.get('usage'):usage=item['usage']
                     for choice in item.get('choices',[]):
                         if choice.get('finish_reason'):reason=choice['finish_reason']
@@ -224,7 +226,10 @@ async def _request(endpoint,messages,deadline,cancelled):
                         if size>RESPONSE_BYTES:raise ValueError('summary response exceeds byte limit')
                         parts.append(text)
         if reason!='stop':raise ValueError('summary model response incomplete: finish_reason=%s'%reason)
-        return json.loads(''.join(parts)),usage
+        try:value=json.loads(''.join(parts))
+        except json.JSONDecodeError as error:
+            raise RetryableSummaryError('summary model returned malformed answer JSON at character %d (content_bytes=%d)'%(error.pos,size)) from error
+        return value,usage
     def retry_log(state):
         error=state.outcome.exception()
         LOG.warning('stage=direct_summary endpoint=%s attempt=%d retry=%d/%d reason=%s wait_s=%.1f',
@@ -400,6 +405,7 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     if rollup:
         prompt+='\n'+(Path(__file__).with_name('guides')/'version-operation-summary.md').read_text('utf8')
         prompt+='\n本次沿用上方JSON结构：highlights为字符串数组，issues最多3项；按影响排序，其余发现写入other_issues。仅依据已保存Codrax原文汇总，不调用任何调查工具。保留失败帧覆盖、降级稿及未通过结构化校验的说明。'
+        prompt+='\n本批可引用的帧标识仅为 allowed_evidence_refs；原文内部的其他标识不属于本次引用集合。每项问题的 evidence_refs 必须从该列表选择，保留问题所属帧，不得改绑到其他帧。分片尚无足够原因证据时可返回空 issues，不要编造引用或因果关系。'
     def check():
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
@@ -435,18 +441,29 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline')
         payload=dict(header=header,records=records,stage=level)
+        allowed=known
+        if rollup:
+            refs=set()
+            for row in records:
+                source=row.get('source_record',row)
+                ref=source.get('observation_id') or source.get('window_id')
+                if ref in known:refs.add(ref)
+                for issue in (row.get('answer') or {}).get('issues') or []:
+                    refs.update(ref for ref in issue.get('evidence_refs') or [] if ref in known)
+            allowed={ref:known[ref] for ref in sorted(refs)}
+            payload['allowed_evidence_refs']=list(allowed)
         identity=hashlib.sha256((_json(model_identity(settings))+_json(payload)+prompt).encode('utf-8')).hexdigest()
         # Keep atomic temporary filenames below Win32's path limit. The full
         # identity remains in the receipt and is checked before reuse.
         receipt=directory/('p-'+identity[:16]+'.json')
         def validate(value,source):
-            try:return _validate(value,known,issue_limit,statistics)
+            try:return _validate(value,allowed,issue_limit,statistics)
             except ValueError as error:
                 operation=packet.get('operation') or {}
                 context=dict(run_id=packet.get('run_id'),task=task_name,endpoint=endpoint['id'],
                     model=endpoint['model'],phase=level,call_id=identity,answer_source=source,
                     operation={key:operation[key] for key in ('operation_id','app_name','test_scene_name','atom_scene_operation') if key in operation})
-                try:_log_invalid_answer(value,known,issue_limit,statistics,error,context)
+                try:_log_invalid_answer(value,allowed,issue_limit,statistics,error,context)
                 except Exception:
                     LOG.warning('stage=direct_summary status=diagnostic_failed call_id=%s original_error=%s',
                         identity,error,exc_info=True)
@@ -471,8 +488,19 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             LOG.warning('stage=direct_summary task=%s endpoint=%s phase=%s error_type=%s elapsed_s=%.3f',
                 task_name,endpoint['id'],level,type(exc).__name__,monotonic()-started,exc_info=True)
             raise RuntimeError('summary model request failed after bounded retries: '+type(exc).__name__) from exc
-        value=validate(value,'model')
         with receipt_lock:calls[0]+=1;usages.append(usage)
+        try:value=validate(value,'model')
+        except ValueError as error:
+            if not rollup or str(error)!='summary issue cites an unavailable fact':raise
+            atomic_json(directory/('rejected-'+identity[:16]+'.json'),dict(answer=value,error=str(error),
+                allowed_evidence_refs=list(allowed)),ensure_ascii=False)
+            correction='引用校验失败：'+str(error)+'。仅修正引用交接：evidence_refs 只能使用 allowed_evidence_refs 中与问题确实对应的帧；不要改绑。缺少可引用证据的问题应明确为未知，不作为 issues 中的确认问题。返回完整JSON。'
+            with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,check):
+                value,usage=asyncio.run(_request(endpoint,[dict(role='system',content=prompt),
+                    dict(role='user',content=_json(payload)),dict(role='assistant',content=_json(value)),
+                    dict(role='user',content=correction)],deadline,cancelled))
+            with receipt_lock:calls[0]+=1;usages.append(usage)
+            value=validate(value,'citation_correction')
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
             answer_sha256=hashlib.sha256(_json(value).encode('utf-8')).hexdigest()),ensure_ascii=False)
         return value

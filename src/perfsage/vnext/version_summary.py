@@ -18,6 +18,30 @@ SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 
 
+def _reuse_saved_rollup_parts(run,directory):
+    """Reuse content-addressed receipts; the caller revalidates each binding."""
+    import hashlib
+    import shutil
+    from .summary_llm import _json
+    root=Path(run).resolve()/'operation-summaries'
+    target=Path(directory).resolve()
+    if os.name=='nt':
+        root=Path('\\\\?\\'+str(root));target=Path('\\\\?\\'+str(target))
+    target.mkdir(parents=True,exist_ok=True)
+    for pattern in ('version-investigation-*/reduction/p-*.json','version-retry-*/version-investigation-*/reduction/p-*.json'):
+        for source in root.glob(pattern):
+            destination=target/source.name
+            if source==destination:continue
+            saved=json.loads(source.read_text('utf8'))
+            if (source.name!='p-'+saved['identity'][:16]+'.json' or
+                    saved['answer_sha256']!=hashlib.sha256(_json(saved['answer']).encode('utf8')).hexdigest()):
+                raise ValueError('saved version rollup part changed: '+source.name)
+            if destination.exists():
+                if json.loads(destination.read_text('utf8'))!=saved:
+                    raise ValueError('conflicting saved version rollup part: '+source.name)
+            else:shutil.copyfile(source,destination)
+
+
 def _large_saved_rollup(context,directory,packet,settings,cancelled):
     """Reuse the existing bounded map/reduce writer for large saved answers."""
     from . import summary_llm
@@ -58,6 +82,7 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
     derived=dict(analysis_task='version_investigation_summary',summary_from_operations_only=True,
         run_id=packet['run_id'],has_baseline=packet['has_baseline'],evidence_path=str(path),
         input_sha256=digest(path),input_bytes=path.stat().st_size,input_record_count=count)
+    _reuse_saved_rollup_parts(context.run,directory/'reduction')
     report=summary_llm.invoke_summary(settings,directory/'reduction',derived,REPORT_TIMEOUT_SECONDS,cancelled,
         task_name='saved Codrax version rollup')
     display=dict(report['display_answer'],presentation='compact/1',hide_priorities=True,
