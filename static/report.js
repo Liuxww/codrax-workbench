@@ -161,10 +161,19 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
 
   initOperationComparison();
   const frameComparisonIndex=new Map();
+  const frameInvestigationIndex=new Map();
   const frameComparisonKey=(frame,row=frame)=>JSON.stringify([frame.frame_key||frame.observation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
+  const frameInvestigationKey=(result,row)=>JSON.stringify([result.investigation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
+  const isTraceInterval=result=>result.method==='trace_interval_standard_request'||Boolean(result.investigation_id&&result.context_basis)||
+    ['trace_difference','single_trace_interval'].includes(result.request_mode);
   for(const row of ov.operation_comparison?.rows||[]){
     for(const result of row.agent_analysis?.frame_comparisons||[]){
       if(!result.target_frame)continue;
+      if(result.investigation_id){
+        const investigation=frameInvestigationKey(result,row);
+        if(!frameInvestigationIndex.has(investigation))frameInvestigationIndex.set(investigation,[]);
+        frameInvestigationIndex.get(investigation).push(result);
+      }
       for(const frame of [result.target_frame,...(result.baseline_frames||[])]){
         for(const identity of frame.report_frame_keys||[frame.observation_id]){
           const key=frameComparisonKey({observation_id:identity},row);
@@ -178,7 +187,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   function frameComparisonButton(frame){
     const key=frameComparisonKey(frame);
     const results=frameComparisonIndex.get(key);
-    const label=results?.some(result=>result.method==='standard_request')?'Codrax 分析':'分析详情';
+    const label=results?.some(isTraceInterval)?'Codrax 区间分析':results?.some(result=>result.method==='standard_request')?'Codrax 分析':'分析详情';
     return results?.length?`<button type="button" class="pager-btn" aria-haspopup="dialog" aria-controls="frameComparisonDialog" data-frame-comparison="${esc(key)}">${label}</button>`:'';
   }
   function frameHasCodraxAnalysis(frame){
@@ -196,25 +205,61 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const results=frameComparisonIndex.get(button.dataset.frameComparison);
       if(!results?.length)return;
       body.replaceChildren();
+      const focused=JSON.parse(button.dataset.frameComparison);
+      const scope={app_name:focused[1],test_scene_name:focused[2],atom_scene_operation:focused[3]};
+      const title=document.getElementById('frameComparisonTitle');
+      if(title)title.textContent=results.some(isTraceInterval)?'Codrax 区间分析':'Codrax 帧分析';
+      const shown=new Set();
       for(const result of results){
+        const interval=isTraceInterval(result);
+        const investigation=frameInvestigationKey(result,scope);
+        if(interval&&result.investigation_id){
+          if(shown.has(investigation))continue;
+          shown.add(investigation);
+        }
+        const members=interval&&result.investigation_id?frameInvestigationIndex.get(investigation)||[result]:[result];
+        const related={target:[],baseline:[]};
+        for(const member of members)for(const [side,frames] of [['target',[member.target_frame]],['baseline',member.baseline_frames||[]]]){
+          for(const frame of frames)if(frame&&!related[side].some(value=>value.observation_id===frame.observation_id&&value.source_id===frame.source_id))related[side].push(frame);
+        }
         const section=document.createElement('section');
         section.className='frame-comparison-result';
         const heading=document.createElement('h3');
         const duration=frame=>`${((frame.end_ns-frame.start_ns)/1e6).toFixed(2)} ms`;
         const frameLabel=frame=>`VSync ${frame.vsync_id??'未记录'} · ${duration(frame)}`;
-        heading.textContent=`目标 ${frameLabel(result.target_frame)}${result.baseline_frames?.length?' · 基线 '+result.baseline_frames.map(frameLabel).join(' / '):' · 单帧调查'}`;
+        const focusedFrame=[...related.target,...related.baseline].find(frame=>(frame.report_frame_keys||[frame.observation_id]).includes(focused[0]))||result.target_frame;
+        const intervalWindows=result.clips?.length?result.clips:result.windows||[];
+        const baselineInterval=related.baseline.length||result.request_mode==='trace_difference'||intervalWindows.some(window=>window.side==='baseline');
+        heading.textContent=interval
+          ?`${baselineInterval?'Trace 对 Trace':'单侧 Trace'} 区间分析 · 当前帧 ${frameLabel(focusedFrame)}`
+          :`目标 ${frameLabel(result.target_frame)}${result.baseline_frames?.length?' · 基线 '+result.baseline_frames.map(frameLabel).join(' / '):' · 单帧调查'}`;
         section.appendChild(heading);
         const status=document.createElement('p');
         status.className='muted';
         const generation=hostGeneration(result.status,Boolean(result.answer_html||result.answer_markdown),result.in_progress);
         status.textContent=generation.label;
         section.appendChild(status);
+        if(interval){
+          const context=document.createElement('p');
+          context.textContent=`当前帧属于本次区间调查；结论由该区间内的关联帧共用，帧匹配仅作预分析参考。目标关联 VSync：${related.target.map(frame=>frame.vsync_id??'未记录').join('、')}${baselineInterval?'；基线关联 VSync：'+(related.baseline.length?related.baseline.map(frame=>frame.vsync_id??'未记录').join('、'):'未建立逐帧对照'):''}。`;
+          if(result.context_basis==='original_traces')context.textContent+='未取得可信的对齐事件区间或同执行操作窗口；本次使用各自整份原始 Trace，不能据此声称逐帧对应。';
+          section.appendChild(context);
+          const seconds=value=>Number.isFinite(value)?(value/1e9).toFixed(9):'未提供';
+          for(const window of intervalWindows){
+            const side=window.side==='baseline'?'baseline':'target';
+            const original=window.trace_name||related[side].find(frame=>frame.source_id===window.source_id)?.trace_name||'原 Trace 名称未提供';
+            const detail=document.createElement('p');
+            const basis=({paired_key_events:'对齐事件区间',same_execution_operation:'操作兜底区间',original_traces:'原始 Trace 整体范围'})[result.context_basis]||'调查区间';
+            detail.textContent=`${side==='target'?'目标':'基线'} Trace：${original}；${basis} [${seconds(window.start_ns)}, ${seconds(window.end_ns)}) s；实际裁片 [${seconds(window.export_start_ns)}, ${seconds(window.export_end_ns)}) s（前后各最多 200ms，受原 Trace 边界限制）。`;
+            section.appendChild(detail);
+          }
+        }
         if(result.source_identity_note){
           const note=document.createElement('p');
           note.textContent=result.source_identity_note;
           section.appendChild(note);
         }
-        if(result.matching_review){
+        if(result.matching_review&&!interval){
           const matching=document.createElement('p');
           const decision=({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本，不适用基线匹配'})[result.matching_review.decision]||'匹配未确认';
           matching.textContent=`匹配复核：${decision}。${result.matching_review.reason||''}`;
@@ -224,7 +269,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         if(result.answer_html){
           const iframe=document.createElement('iframe');
           iframe.setAttribute('sandbox','');
-          iframe.title='帧对比分析结论';
+          iframe.title=interval?'Codrax Trace 区间分析结论':'帧对比分析结论';
           iframe.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{font:14px/1.75 system-ui;color:#172033;background:#fff;margin:20px;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid #dce2eb;padding:6px}</style>'+result.answer_html;
           section.appendChild(iframe);
         }else{

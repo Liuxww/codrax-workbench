@@ -46,7 +46,7 @@
   <div class="result-toolbar">
     <div><span id="frameResultCount">0</span> 个异常帧</div>
     <label><input type="checkbox" id="frTraceEvidenceOnly"> 只看 Trace 证据图（<span id="frTraceEvidenceCount">0</span> 帧）</label>
-    <label><input type="checkbox" id="frCodraxAnalysisOnly"> 只看 Codrax 分析（<span id="frCodraxAnalysisCount">0</span> 帧）</label>
+    <label title="包含已有 Codrax 区间结论的关联帧，数量按帧统计"><input type="checkbox" id="frCodraxAnalysisOnly"> 只看 Codrax 分析（<span id="frCodraxAnalysisCount">0</span> 帧）</label>
     <label class="sort-control">
       <span>排序</span>
       <select id="frameSort">
@@ -62,8 +62,8 @@
   <dialog id="frameComparisonDialog" class="operation-analysis-dialog" aria-labelledby="frameComparisonTitle">
     <div class="operation-analysis-window">
       <div class="operation-analysis-header">
-        <h2 id="frameComparisonTitle">Codrax 帧分析</h2>
-        <button id="frameComparisonClose" type="button" class="pager-btn" aria-label="关闭帧分析">关闭</button>
+        <h2 id="frameComparisonTitle">Codrax 区间分析</h2>
+        <button id="frameComparisonClose" type="button" class="pager-btn" aria-label="关闭 Codrax 分析">关闭</button>
       </div>
       <div id="frameComparisonBody" class="frame-comparison-body"></div>
     </div>
