@@ -1369,7 +1369,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         any(source.get('kind')=='windows' for source in dataset_request.get('sources',[])) or
                         db.execute("SELECT 1 FROM assets WHERE dataset_id=? AND kind='windows' LIMIT 1",(dataset,)).fetchone()):
                     raise WorkbenchError('invalid_radar_threshold',message='Excel 时间窗不使用雷达丢帧阈值。')
-                from .case_selection import choices,common_cases
+                from .case_selection import choices,common_cases,requires_case_selection
                 saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_cases=set(choices(dataset_request,json.loads(saved[0] or '{}')))
                 case_groups.append((value.get('dataset_roles',{}).get(dataset,'target'),dataset_cases))
@@ -1380,11 +1380,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if dataset_request.get('version_groups') and not deferred and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():
                     raise WorkbenchError('version_data_not_ready',409)
             available_cases=common_cases(case_groups)
-            if 'baseline' in value.get('dataset_roles',{}).values() and not available_cases:
+            require_cases=requires_case_selection(value['kind'],case_groups)
+            if require_cases and 'baseline' in value.get('dataset_roles',{}).values() and not available_cases:
                 raise WorkbenchError('no_common_test_cases',400,message='目标与基线没有共同用例，请重新选择数据。')
             if cases and not set(cases)<=set(available_cases):
                 raise WorkbenchError('test_case_unavailable',409,message='所选用例不属于当前可分析范围，请重新选择用例。')
-            if available_cases and not cases:
+            if require_cases and available_cases and not cases:
                 raise WorkbenchError('test_case_required',400,message='请至少选择一个测试用例。')
             for prior in value.get('history_ids',[]):
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project_id=? AND status IN ('completed','partial')",(prior,project)).fetchone():raise WorkbenchError('not_found',404)

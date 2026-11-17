@@ -241,6 +241,13 @@ async function main() {
   run("state.datasets.find(data=>data.id==='data-new').test_cases=['music','camera'];state.datasets.find(data=>data.id==='data-old').test_cases=['music'];renderDatasets()");
   assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['camera','music']);
   get('profile-select').value='profile';get('kind-select').value='startup';
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
+  get('analysis-test-case-open').listeners.click();get('case-picker-clear').listeners.click();
+  assert.equal(get('case-picker-confirm').disabled,false);
+  get('case-picker-confirm').listeners.click();
+  assert.equal(get('case-picker-dialog').open,false);
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
+  get('kind-select').value='trace';get('mode-select').value='present_fence';get('kind-select').listeners.change();
   assert.throws(()=>run('analysisDraft()'),/请至少选择一个测试用例/);
   get('analysis-test-case').children.forEach(option=>option.selected=true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
@@ -282,6 +289,14 @@ async function main() {
   run("state.datasets.find(data=>data.id==='data-old').test_cases=['other'];updateTestCases()");
   assert.equal(get('analysis-test-case').children.length,0);assert.equal(get('analysis-test-case').disabled,true);
   assert.throws(()=>run('analysisDraft()'),/目标与基线没有共同用例/);
+  get('kind-select').value='startup';get('kind-select').listeners.change();
+  assert.equal(get('analysis-submit').disabled,false);
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
+  get('kind-select').value='trace';get('kind-select').listeners.change();
+  run("state.datasets.find(data=>data.id==='data-old').test_cases=[];updateTestCases()");
+  assert.equal(get('analysis-submit').disabled,false);
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
+  run("state.datasets.find(data=>data.id==='data-old').test_cases=['music'];updateTestCases()");
   run("chooseDatasetForAnalysis('data-new');state.datasets.find(data=>data.id==='data-new').test_cases=Array.from({length:21},(_,i)=>'case'+i);updateTestCases()");
   assert.throws(()=>run('analysisDraft()'),/请至少选择一个测试用例/);
   get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();
@@ -446,7 +461,7 @@ async function main() {
   const baselineChecked=new Element('input');baselineChecked.checked=true;baselineChecked.value='baseline-dataset';
   get('dataset-selection').children=[checked,baselineChecked];
   run("state.datasetRoles={'dataset':'target','baseline-dataset':'baseline'}");
-  assert.throws(()=>run('analysisDraft()'),/目标与基线没有共同用例/);
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
   run("state.datasets=[{id:'dataset',test_cases:['music']},{id:'baseline-dataset',test_cases:['music']}];updateTestCases()");
   get('analysis-test-case').children[0].selected=true;
   get('platform-select').value='guest_vs_aosp';
@@ -455,7 +470,7 @@ async function main() {
   get('platform-select').value='aosp_vs_guest';
   assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().frame_platform_by_side)')),{target:'aosp',baseline:'guest'});
   get('dataset-selection').children=[checked];get('platform-select').value='harmony';
-  get('analysis-test-case').replaceChildren();
+  run("state.datasets.find(data=>data.id==='dataset').test_cases=[];updateTestCases()");
   route=async()=>({body:{items:[],id:'submitted'}});
   const form=get('analysis-form');const event={preventDefault(){},target:form};await form.listeners.submit(event);
   // The event wrapper doesn't return the guarded promise; drain microtasks.

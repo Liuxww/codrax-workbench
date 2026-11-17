@@ -94,11 +94,6 @@ def test_two_side_datasets_preserve_every_version_page_and_queue_one_job(tmp_pat
                  profile_id=profile,kind='trace',mode='frame_duration',request_key='comparison-analysis',
                  **({'test_case_names':['music']} if has_execution_path else {}))
     response=client.post(base+'/jobs',headers=headers,json=payload)
-    if not has_execution_path:
-        assert response.status_code==400 and response.json()['error_code']=='no_common_test_cases'
-        with app.state.store.db() as db:
-            assert db.execute("SELECT count(*) FROM jobs WHERE kind='analysis'").fetchone()[0]==0
-        return
     assert response.status_code==202,response.text
     assert client.post(base+'/jobs',headers=headers,json=payload).json()['id']==response.json()['id']
     with app.state.store.db() as db:

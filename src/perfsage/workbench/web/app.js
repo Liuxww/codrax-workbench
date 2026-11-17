@@ -501,6 +501,7 @@ function updateAnalysisRanges() {
   const windowed=hasExcel || Boolean(state.analysisTimeRange);
   options($('kind-select'),[{id:'trace',name:windowed ? (hasExcel ? 'Excel 时间窗丢帧分析' : '指定时间窗丢帧分析') : '丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
   const startup=$('kind-select').value==='startup';
+  updateTestCases();
   const duration=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_duration';
   const interval=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='frame_interval';
   const radar=!startup && !hasExcel && !state.analysisTimeRange && $('mode-select').value==='jank_event_sync';
@@ -597,11 +598,20 @@ function renderDatasetManager() {
   }
   const CASE_SELECTION_RISK='已选用例超过 20 个，LLM 超时等风险会显著增加，可能降低分析成功率并延长分析时长。建议分批分析。';
   let casePickerDraft=null,casePickerContext=null,casePickerRiskShown=false;
-  function testCasePickerContext(ids,names){return JSON.stringify([ids.slice().sort(),names]);}
+  function testCasePickerContext(ids,names){return JSON.stringify([ids.slice().sort(),names,$('kind-select').value]);}
+  function requiresTestCaseSelection(ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value)){
+    const sides=new Map();
+    for(const id of ids){
+      const role=state.datasetRoles?.[id] || 'target';
+      sides.set(role,Boolean(sides.get(role) || state.datasets.find(data=>data.id===id)?.test_cases?.length));
+    }
+    return $('kind-select').value!=='startup' && sides.size>0 && [...sides.values()].every(Boolean);
+  }
   function updateTestCaseSummary(){
     const select=$('analysis-test-case'),names=[...select.options].filter(option=>option.selected).map(option=>option.value);
-    $('analysis-test-case-count').textContent=names.length ? `已选 ${names.length} 个用例` : select.options.length ? '请选择用例（必选）' : '无可选用例';
-    $('analysis-test-case-summary').textContent=names.length ? names.slice(0,3).join('、')+(names.length>3 ? ` 等 ${names.length} 个用例` : '') : select.options.length ? `共 ${select.options.length} 个可选用例，请至少选择一个` : '选择数据后可指定分析范围';
+    const required=requiresTestCaseSelection();
+    $('analysis-test-case-count').textContent=names.length ? `已选 ${names.length} 个用例` : select.options.length ? (required?'请选择用例（必选）':'全部用例（可选筛选）') : '无可选用例';
+    $('analysis-test-case-summary').textContent=names.length ? names.slice(0,3).join('、')+(names.length>3 ? ` 等 ${names.length} 个用例` : '') : select.options.length ? `共 ${select.options.length} 个可选用例，${required?'请至少选择一个':'不选择则分析全部输入'}` : '按所选数据分析全部输入';
     $('analysis-test-case-open').disabled=select.disabled;
     $('analysis-test-case-warning').hidden=names.length<=20;
     $('analysis-test-case-warning').textContent=names.length>20 ? CASE_SELECTION_RISK : '';
@@ -612,8 +622,9 @@ function renderDatasetManager() {
   }
   function updateCasePickerStatus(){
     const count=casePickerDraft?.size || 0;
-    $('case-picker-status').textContent=count ? `已选择 ${count} 个用例`+(count>20 ? '。'+CASE_SELECTION_RISK : '') : '请至少选择一个用例';
-    $('case-picker-confirm').disabled=!count;
+    const required=requiresTestCaseSelection();
+    $('case-picker-status').textContent=count ? `已选择 ${count} 个用例`+(count>20 ? '。'+CASE_SELECTION_RISK : '') : required?'请至少选择一个用例':'不选择则分析全部输入';
+    $('case-picker-confirm').disabled=required && !count;
     if(count>20 && !casePickerRiskShown)window.alert(CASE_SELECTION_RISK);
     casePickerRiskShown=count>20;
   }
@@ -648,7 +659,7 @@ function renderDatasetManager() {
   for(const id of ['case-picker-close','case-picker-cancel'])$(id).addEventListener('click',()=>$('case-picker-dialog').close());
   $('case-picker-dialog').addEventListener('close',()=>{casePickerDraft=null;casePickerContext=null;});
   $('case-picker-confirm').addEventListener('click',()=>{
-    if(!casePickerDraft?.size)return;
+    if(!casePickerDraft || (requiresTestCaseSelection() && !casePickerDraft.size))return;
     for(const option of $('analysis-test-case').options)option.selected=casePickerDraft.has(option.value);
     updateTestCaseSummary();$('case-picker-dialog').close();
   });
@@ -669,10 +680,11 @@ function renderDatasetManager() {
     select.replaceChildren();
     for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
     select.disabled=!cases.length;
-    $('analysis-test-case-help').textContent=!ids.length?'选择数据后，如有可选用例，必须至少选择一个。':
-      cases.length?'测试用例为必选；每侧数据先合并用例，对比时只展示两侧共同用例。':
-      ids.some(id=>state.datasetRoles?.[id]==='baseline')?'目标与基线没有共同用例，不能创建对比分析。':'当前数据未提供共同的用例身份，按全部用例分析。';
-    $('analysis-submit').disabled=!capability('analyze') || Boolean(ids.some(id=>state.datasetRoles?.[id]==='baseline') && !cases.length);
+    const required=requiresTestCaseSelection(ids);
+    $('analysis-test-case-help').textContent=!ids.length?'启动分析可不选用例；其他分析在数据提供用例时选择。':
+      !required?($('kind-select').value==='startup'?'启动分析无需选择用例，不选择则分析目标与基线的全部输入。':'数据未提供完整用例信息，无需选择用例，按全部输入分析。'):
+      cases.length?'测试用例为必选；每侧数据先合并用例，对比时只展示两侧共同用例。':'目标与基线没有共同用例，不能创建对比分析。';
+    $('analysis-submit').disabled=!capability('analyze') || Boolean(required && ids.some(id=>state.datasetRoles?.[id]==='baseline') && !cases.length);
     updateTestCaseSummary();
   }
   function datasetName(data) {
@@ -2300,9 +2312,10 @@ function analysisDraft() {
   const application=$('analysis-application').value.trim();
   if(application) payload.application_name=application;
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
-  if(Object.values(payload.dataset_roles).includes('baseline') && !$('analysis-test-case').options.length)throw new Error('目标与基线没有共同用例，请重新选择数据。');
+  const requireCases=requiresTestCaseSelection(dataset_ids);
+  if(requireCases && Object.values(payload.dataset_roles).includes('baseline') && !$('analysis-test-case').options.length)throw new Error('目标与基线没有共同用例，请重新选择数据。');
   const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
-  if($('analysis-test-case').options.length && !names.length)throw new Error('请至少选择一个测试用例。');
+  if(requireCases && $('analysis-test-case').options.length && !names.length)throw new Error('请至少选择一个测试用例。');
   if(names.length){
     const available=new Set(availableTestCases(dataset_ids));
     if(!names.every(name=>available.has(name)))throw new Error('所选用例已不属于当前数据，请重新选择。');

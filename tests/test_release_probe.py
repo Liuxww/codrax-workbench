@@ -57,14 +57,14 @@ def test_comparison_probe_uses_public_intake_case_identity(tmp_path):
         profile_id='probe',kind='trace',test_case_names=['acceptance'],
         dataset_roles={data[0]['id']:'target',data[1]['id']:'baseline'})
     assert probe.post('/jobs',request)['status']=='queued'
-    # Bare uploads still cannot bypass the production common-case requirement.
+    # Bare uploads have no case identities and can compare all inputs.
     bare=[probe.upload('plain-target.ftrace',ACCEPTANCE_TRACE),
           probe.upload('plain-baseline.ftrace',baseline_trace(ACCEPTANCE_TRACE))]
     request.update(request_key='bare-probe',dataset_ids=[row['id'] for row in bare],
         dataset_roles={bare[0]['id']:'target',bare[1]['id']:'baseline'})
     request.pop('test_case_names')
     response=client.post(probe.base+'/jobs',headers=probe.headers,json=request)
-    assert response.status_code==400 and response.json()['error_code']=='no_common_test_cases'
+    assert response.status_code==202,response.text
 
 
 def test_service_probe_failure_keeps_original_worker_error(service,monkeypatch):

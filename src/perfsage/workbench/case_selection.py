@@ -77,6 +77,14 @@ def common_cases(datasets):
     return sorted(target & sides['baseline'] if 'baseline' in sides else target)
 
 
+def requires_case_selection(kind,datasets):
+    """Startup and sides without case identities may analyze all inputs."""
+    sides={}
+    for role,names in datasets:
+        sides.setdefault(role,set()).update(names)
+    return kind!='startup' and bool(sides) and all(sides.values())
+
+
 def select_entries(entries,request,case,*,require_all=True):
     names=selected_cases({'test_case_name':case} if isinstance(case,str) else {'test_case_names':case})
     assets=asset_cases(request)

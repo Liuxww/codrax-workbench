@@ -126,11 +126,6 @@ def test_platform_version_planning_and_acquisition(tmp_path,local_tool,download_
         request_key='platform')
     if explicit:payload['test_case_names']=['music','music_DH']
     response=client.post(base+'/jobs',headers=headers,json=payload)
-    if not explicit:
-        assert response.status_code==400,response.text
-        assert response.json()['error_code']=='test_case_required'
-        payload['test_case_names']=['music','music_DH']
-        response=client.post(base+'/jobs',headers=headers,json=payload)
     assert response.status_code==202,response.text
     with app.state.store.db(write=True) as db:
         db.execute("UPDATE jobs SET attempt=1,status='running',projection=? WHERE id=?",(json.dumps({'allocated_workers':1}),response.json()['id']))
