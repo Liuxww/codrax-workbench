@@ -16,15 +16,18 @@ NAME='summary-progress.json'
 
 def _summary_requested(manifest,capture_case_receipt):
     config=manifest.get('config') or {}
+    from .version_summary import _version_scope
     return (not capture_case_receipt and config.get('summary_architecture')=='langchain-framewise-codrax/1'
-            and config.get('analysis_intensity')!='low')
+            and config.get('analysis_intensity')!='low'
+            and (_version_scope(manifest) or config.get('analysis_intensity','medium')=='high'))
 
 
 def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=False):
     """Whether saved native success still lacks its required summary receipt."""
     if not _summary_requested(manifest,capture_case_receipt):return False
     from .version_summary import _eligible
-    if not _eligible(manifest,result):return False
+    from .trace_frame_analysis import eligible as ordinary_trace
+    if not _eligible(manifest,result) and not ordinary_trace(manifest,result):return False
     run_id=manifest.get('run_id') or result.get('run_id')
     return not (run_id and isinstance(marker,dict) and marker.get('run_id')==run_id
                 and marker.get('terminal_published') is True)
@@ -195,7 +198,7 @@ class SummaryPublication:
             from .run_publication import persist_analysis
             from .run_pipeline import ValidatedAnalysis
             from .operation_agent_summary import pending_summary_snapshot
-            snapshot=pending_summary_snapshot(result,self.context.manifest.get('config') or {})
+            snapshot=result if self.state.get('unit')=='frames' else pending_summary_snapshot(result,self.context.manifest.get('config') or {})
             persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=lambda:iter(self.rows),
                 cancelled=self.cancelled,terminal=False)
             self.state.update(report_available=True,revision=self.state['revision']+1)

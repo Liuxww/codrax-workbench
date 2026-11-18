@@ -59,3 +59,17 @@ assert.match(text(nodes.frameComparisonBody),/整份原始 Trace，不能据此�
 assert.match(text(nodes.frameComparisonBody),/原始 Trace 整体范围/);
 assert.doesNotMatch(text(nodes.frameComparisonBody),/对齐事件区间 \[/);
 console.log('Trace interval dialog: shared report, exact per-frame focus, bounds, sources and frame-count filter passed');
+
+const ordinaryScope={app_name:'app',test_scene_name:'',atom_scene_operation:''};
+const ordinaryRecords=records.map(record=>({...record,report_scope:ordinaryScope}));
+const ordinary=vm.createContext({document,ov:{trace_frame_analysis:{groups:[{...scope,agent_analysis:{frame_comparisons:ordinaryRecords}}]}},
+  esc:value=>String(value).replaceAll('&','&amp;').replaceAll('"','&quot;')});
+vm.runInContext(generation+script.slice(start,end),ordinary);
+ordinary.frame={...ordinaryScope,frame_key:'f1'};
+assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',ordinary),true);
+assert.match(vm.runInContext('frameComparisonButton(frame)',ordinary),/>Codrax 区间分析<\/button>/);
+document.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['f1','app','',''])}})}});
+assert(nodes.frameComparisonDialog.open);
+assert.match(text(nodes.frameComparisonBody),/当前帧 VSync 801/);
+assert.equal(nodes.frameComparisonBody.children[0].children.filter(child=>child.attributes.sandbox==='').length,1);
+console.log('Ordinary Trace: existing Codrax drawer opens the exact frame without operation analysis rows');

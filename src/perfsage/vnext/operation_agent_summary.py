@@ -85,8 +85,9 @@ def pending_summary_snapshot(result,configuration):
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows))) if identities else result
 
 
-def _prepare(context,result,selected,check,*,include_version=False):
-    root=context.run/'operation-summaries';root.mkdir(parents=True,exist_ok=True)
+def _prepare(context,result,selected,check,*,include_version=False,root=None):
+    root=context.run/'operation-summaries' if root is None else Path(root)
+    root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}

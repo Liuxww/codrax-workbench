@@ -11702,3 +11702,28 @@ slice，事件字节和源文件身份相同。35 native smoke 及最终部署�
 - 最终部署门禁及发布／恢复专项 198 passed（含完整 85 项部署门禁）；原生匹配保留和
   帧投影专项 41 passed。证据在 G:/codrax_test/tmp/single-trace-routing-publish-gate.xml
   和 native-review-bypass-projection.xml；未重编原生库。
+
+### 2026-11-18 普通 Trace 独立帧调查发布流程
+
+- 普通 Trace 高强度由预分析进入首份报告发布，再调查全部目标丢帧并刷新报告；
+  按用户最新要求，中、低强度一致，只输出预分析且不生成帧深查待补收据。
+  不再复用操作 TOP 或劣化选择。保留原生上下文
+  分组只用于裁片边界和区间复用，不用于筛选，也不输出操作／版本总结。
+- 复用 FramewisePlan 的 Codrax 标准请求、原文、区间合并、缓存、重试、共享
+  容量和取消，以及 SummaryPublication 的稳定报告入口和最终发布收据。仅新增
+  普通任务编排与 trace_frame_analysis 元数据，不重跑内核或额外提取 Trace 事实。
+- 前端复用原帧抽屉和筛选。真实原生测试发现无用例／操作信息时，统计分组补齐
+  名称与帧卡片空字符串不同；新增每帧 report_scope 原样保留卡片身份，避免按钮
+  索引失配。原生根因、匹配与统计均不覆盖。
+- 部署门禁及专项 257 passed；修正空作用域后的专项 24 passed，另验证无内置
+  总结模型配置的原生普通 Trace 及单／双版本路径 3 passed。Node 同一抽屉处理器
+  验证通过。产物在 G:/codrax_test/tmp/ordinary-trace-gate.xml、
+  ordinary-trace-scope.xml、ordinary-trace-independent.xml。
+- 未调用真实模型、未更新服务。无需重编原生库；部署／回退需一并更新普通
+  帧调查编排、发布、帧索引 JS 与投影源码，不能只替换前端。
+- 最新强度限定补验：相关 172 项通过，服务实跑各场景通过后发现外层测试仍期待普通
+  Trace 中强度调用 Codrax；同步该断言并重跑完整服务门禁通过。中／低无 Agent、
+  无帧调查收据，高强度全帧调查，版本任务中强度保持原有行为。证据在
+  ordinary-trace-high-only.xml 与 ordinary-trace-high-only-probe.xml。
+- 推送前完整重跑 97 passed（含 85 项部署门禁、普通 Trace 高／中／低和版本中强度
+  路径验证），同一帧抽屉 Node 测试通过。证据为 ordinary-trace-push-gate.xml。

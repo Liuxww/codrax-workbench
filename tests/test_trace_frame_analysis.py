@@ -1,0 +1,114 @@
+"""Ordinary Trace publishes first, investigates every jank frame, refreshes cards."""
+import copy
+import pytest
+from perfsage import native_unit
+from perfsage.vnext import trace_frame_analysis as trace
+from perfsage.vnext import run_publication,operation_agent_summary,version_summary,summary_framewise
+from test_operation_agent_summary import setup
+
+
+def ordinary(tmp_path,level='high'):
+    context,result=setup(tmp_path,[8,7,6,5,4,3,2,1,-1,0])
+    context.manifest['config'].pop('report_summary_scope')
+    context.manifest['config'].update(summary_architecture='langchain-framewise-codrax/1',analysis_intensity=level)
+    result['report_layout']=dict(has_baseline=False)
+    result['findings'].close=lambda:None
+    context.summary_observer=lambda state:None
+    return context,result
+
+
+def test_publish_before_all_frames_without_operation_ranking_or_version_rollup(tmp_path,monkeypatch):
+    context,result=ordinary(tmp_path);events=[];seen=[]
+    original=copy.deepcopy(result['overview'])
+    def forbidden(*a,**k):pytest.fail('ordinary Trace entered operation/version selection')
+    monkeypatch.setattr(operation_agent_summary,'select',forbidden)
+    monkeypatch.setattr(version_summary,'add_investigation',forbidden)
+    def persist(context,validated,**kwargs):
+        events.append(('report',kwargs.get('terminal',True)))
+        return validated.result
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    def run(plan,deadline,cancelled):
+        assert events[0]==('report',False)
+        assert deadline is None and plan.ready and plan.investigation_scope=='all'
+        assert not plan.matching_review_enabled
+        frames=[]
+        for identity in plan.targets:
+            seen.append(identity);events.append(('codrax',identity))
+            frames.append(plan.record(identity,'succeeded',answer_html='<p>Codrax answer</p>',answer_markdown='Codrax answer'))
+            plan.frame_observer(list(frames))
+        return frames
+    monkeypatch.setattr(summary_framewise.FramewisePlan,'run',run)
+    output=run_publication.publish_trace(context,result,[])
+    stage=output['overview']['trace_frame_analysis']
+    assert stage['status']=='succeeded' and stage['total']==stage['finished']==10
+    assert len(seen)==len(set(seen))==10
+    assert 'agent_version_summary' not in output['overview']
+    assert output['overview']['operation_comparison']==original['operation_comparison']
+    assert events[-1]==('report',True)
+    assert (tmp_path/'trace-frame-analysis').is_dir()
+    assert not (tmp_path/'operation-summaries').exists()
+    assert not list(tmp_path.rglob('version-input.jsonl'))
+
+
+def test_frame_selection_uses_saved_frames_when_operation_statistics_are_missing(tmp_path):
+    _,result=ordinary(tmp_path)
+    result['overview'].pop('operation_comparison')
+    groups=trace.frame_groups(result)
+    assert sum(len(g['target_ids']) for g in groups)==10
+
+
+def test_missing_operation_statistics_still_requires_frame_completion_receipt(tmp_path):
+    from perfsage.vnext.summary_publication import summary_publication_pending
+    context,result=ordinary(tmp_path)
+    result['overview'].pop('operation_comparison')
+    assert summary_publication_pending(context.manifest,result,None)
+    assert not summary_publication_pending(context.manifest,result,
+        dict(run_id=context.manifest['run_id'],terminal_published=True))
+
+
+def test_missing_executable_marks_each_frame_failed_and_keeps_native_statistics(tmp_path):
+    context,result=ordinary(tmp_path)
+    context.manifest['config']['codrax']['executables']=[]
+    output=trace.analyze(context,result,trace.frame_groups(result))
+    stage=output['overview']['trace_frame_analysis']
+    assert stage['status']=='partial' and stage['finished']==stage['total']==10
+    frames=[f for g in stage['groups'] for f in g['agent_analysis']['frame_comparisons']]
+    assert all(f['status']=='failed' and f['target_frame']['observation_id']==f['target_observation_id'] for f in frames)
+    assert output['overview']['version_comparison']==result['overview']['version_comparison']
+    assert 'agent_version_summary' not in output['overview']
+
+
+def test_refresh_failure_does_not_stop_codrax_or_final_publication(tmp_path,monkeypatch):
+    context,result=ordinary(tmp_path);calls=[]
+    def persist(context,validated,**kwargs):
+        calls.append(kwargs.get('terminal',True))
+        if len(calls)==2:raise OSError('injected report refresh failure')
+        return validated.result
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    monkeypatch.setattr(summary_framewise.FramewisePlan,'run',lambda plan,*a:[plan.record(i,'succeeded') for i in plan.targets])
+    output=run_publication.publish_trace(context,result,[])
+    assert output['overview']['trace_frame_analysis']['finished']==10 and calls[-1] is True
+
+
+@pytest.mark.parametrize('level',['low','medium'])
+def test_low_and_medium_keep_preanalysis_without_codrax_or_pending_summary(tmp_path,monkeypatch,level):
+    from perfsage.vnext.summary_publication import summary_publication_pending,summary_run_pending
+    import json
+    context,result=ordinary(tmp_path,level)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**k:validated.result)
+    monkeypatch.setattr(trace,'analyze',lambda *a,**k:pytest.fail('preanalysis called Codrax'))
+    output=run_publication.publish_trace(context,result,[])
+    assert 'trace_frame_analysis' not in output['overview']
+    assert not summary_publication_pending(context.manifest,result,None)
+    (tmp_path/'import.json').write_text(json.dumps(context.manifest),encoding='utf8')
+    assert not summary_run_pending(tmp_path)
+
+
+def test_cancellation_propagates_and_closes_saved_rows(tmp_path,monkeypatch):
+    context,result=ordinary(tmp_path);closed=[]
+    result['findings'].close=lambda:closed.append(True)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**k:validated.result)
+    def cancel(*a):raise native_unit.NativeUnitCancelled('cancel ordinary Trace')
+    monkeypatch.setattr(summary_framewise.FramewisePlan,'run',cancel)
+    with pytest.raises(native_unit.NativeUnitCancelled):run_publication.publish_trace(context,result,[])
+    assert closed==[True]

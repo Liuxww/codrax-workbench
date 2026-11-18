@@ -41,6 +41,16 @@ def test_skipped_model_review_preserves_all_native_pair_fields(decision):
     assert frame==original
 
 
+def test_ordinary_trace_frame_results_use_the_same_identity_projection():
+    data=sample('reference_only')
+    group=data['overview'].pop('operation_comparison')['rows'][0]
+    group['agent_analysis']['frame_comparisons'][0]['matching_review']['review_origin']='native_saved'
+    data['overview']['trace_frame_analysis']=dict(groups=[group])
+    original=copy.deepcopy(data['frame']['items'][0])
+    projected=list(project_reviewed_frames(data)['frame']['items'])[0]
+    assert projected==dict(original,matching_review=group['agent_analysis']['frame_comparisons'][0]['matching_review'])
+
+
 @pytest.mark.parametrize('decision',['no_correspondence','insufficient','reference_only'])
 def test_review_withdraws_old_pair_results_without_mutating_native_data(decision):
     data=sample(decision);original=copy.deepcopy(data)

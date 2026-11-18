@@ -28,16 +28,19 @@ class ReviewedFrames(JsonRows):
 def review_index(overview):
     """Bind host-validated standard requests to exact target aliases only."""
     index = {}
-    for operation in (overview.get('operation_comparison') or {}).get('rows') or []:
+    groups=list((overview.get('operation_comparison') or {}).get('rows') or [])
+    groups.extend((overview.get('trace_frame_analysis') or {}).get('groups') or [])
+    for operation in groups:
         scope = tuple(operation.get(k) for k in ('app_name','test_scene_name','atom_scene_operation'))
         for result in (operation.get('agent_analysis') or {}).get('frame_comparisons') or []:
+            frame_scope=tuple(result['report_scope'].get(k) for k in ('app_name','test_scene_name','atom_scene_operation')) if result.get('report_scope') else scope
             if result.get('method') != 'standard_request':continue
             target = result.get('target_frame') or {}
             review = result.get('matching_review') or {}
             if review.get('target_observation_id') != target.get('observation_id'):continue
             for identity in target.get('report_frame_keys') or [target.get('observation_id')]:
                 if not identity:continue
-                key = (identity,) + scope
+                key = (identity,) + frame_scope
                 # Conflicting saved summaries must not choose a winner by order.
                 value = dict(review=review, baseline_frames=result.get('baseline_frames') or [])
                 if key not in index:index[key]=value

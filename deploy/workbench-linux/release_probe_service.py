@@ -700,15 +700,17 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 assert result['findings']
                 agent=result['findings'][0]['frame_card']['target'].get('agent_investigation')
                 assert agent is None, 'native preanalysis must not dispatch the frame Agent'
-                if level=='low':
+                if level in ('low','medium'):
                     assert not evidence['agent_modes'] and evidence['summary_model_calls']==0
                     assert 'agent_version_summary' not in result['overview']
+                    assert 'trace_frame_analysis' not in result['overview']
                 else:
                     assert evidence['agent_modes']==['frame_standard'],evidence
                     assert evidence['summary_model_calls']==0,evidence
                     assert 'agent_version_summary' not in result['overview'],result['overview']
-                    rows=result['overview']['operation_comparison']['rows']
-                    frames=[frame for row in rows for frame in row.get('agent_analysis',{}).get('frame_comparisons',[])]
+                    stage=result['overview']['trace_frame_analysis']
+                    assert stage['status']=='succeeded' and stage['finished']==stage['total']==1,stage
+                    frames=[frame for row in stage['groups'] for frame in row['agent_analysis']['frame_comparisons']]
                     assert len(frames)==1 and frames[0]['status']=='succeeded',frames
                 return dict(evidence,analysis_intensity=level)
             for level in ('low','medium','high'):

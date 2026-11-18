@@ -311,7 +311,7 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert window_scenarios
     assert all(row['evidence']['frame_fact_window_ms']==200 for row in window_scenarios)
     scenarios={row['name']:row for row in report['scenarios']}
-    for name,modes in (('agent_low',[]),('agent_medium',['frame_standard']),('agent_high',['frame_standard']),
+    for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
                        ('fence_window',[]),('version_target',['frame_standard','frame_standard']),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes

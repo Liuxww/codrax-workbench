@@ -1,9 +1,31 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-18：普通 Trace 先发布、全丢帧深查、刷新帧卡片
+
+非版本任务的普通 Trace 不进入操作 TOP／差值筛选。仅高强度走 trace_frame_analysis，
+纳入全部已保存的目标侧丢帧（metric_kind=jank、count>0）；中、低强度均只发布预分析，
+不调用 Codrax、不创建帧深查待补收据。
+保留原生上下文分组仅用于约束裁片和复用区间请求，不用于挑选操作；没有操作统计
+仍按保存帧身份调查，不丢弃负差值或零差值所在分组的目标丢帧。
+
+publish_trace 先通过既有 SummaryPublication 发布原生报告，再调用 Codrax，按完成
+帧刷新，最终发布完整报告并封存终态收据；unit=frames，total 为实际纳入帧数。
+中间刷新失败不终止调查，用户取消仍传播，保存行流最终释放。不调用内置模型复核、
+操作总结或版本汇总，不重新运行预分析、不另扫 Trace 决定调查名单；调查复用既有
+有界裁片导出，不构建整 Trace 事实。
+
+overview.trace_frame_analysis 保存 schema=trace-frame-analysis/1、status、total、
+finished 与 groups。groups 的作用是保存身份作用域及 frame_comparisons，独立于
+operation_comparison.rows 的统计和总结。复用 FramewisePlan 的标准区间请求、自然
+语言预分析、原始 Codrax HTML、无正文重试、缓存、容量池及取消；每程序仍为三槽。
+相同区间允许多帧共用调查。source/window/facts 导出错误落到关联帧失败项，原生
+统计保留。报告 JS 合并两种来源建立同一帧抽屉索引，按钮、筛选和精确帧定位共用，
+不得将普通 Trace 结果包装成操作／版本结论。版本任务继续使用原有选择和汇总流程。
+
 ## 2026-11-18：普通 Trace 与版本总结入口隔离
 
-`summary_architecture` 选择帧调查实现，不代表任务属于版本分析。普通 Trace 保留中／高
-强度的 Codrax 调查、逐帧展示及渐进发布收据，但不生成版本事实输入、版本汇总或版本
+`summary_architecture` 选择帧调查实现，不代表任务属于版本分析。普通 Trace 的高强度
+保留 Codrax 调查、逐帧展示及渐进发布收据，但不生成版本事实输入、版本汇总或版本
 汇总重试；准备失败只标记调查失败，不能生成伪版本总结。版本总结仍要求
 `report_summary_scope=version`、版本类型的 prepared local tools 或既有版本采集来源；
 单版本批量任务不要求有基线。Fence 的专用总结与启动任务排除规则保持。

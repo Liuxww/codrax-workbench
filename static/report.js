@@ -166,17 +166,18 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   const frameInvestigationKey=(result,row)=>JSON.stringify([result.investigation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
   const isTraceInterval=result=>result.method==='trace_interval_standard_request'||Boolean(result.investigation_id&&result.context_basis)||
     ['trace_difference','single_trace_interval'].includes(result.request_mode);
-  for(const row of ov.operation_comparison?.rows||[]){
+  for(const row of [...(ov.operation_comparison?.rows||[]),...(ov.trace_frame_analysis?.groups||[])]){
     for(const result of row.agent_analysis?.frame_comparisons||[]){
       if(!result.target_frame)continue;
+      const reportScope=result.report_scope||row;
       if(result.investigation_id){
-        const investigation=frameInvestigationKey(result,row);
+        const investigation=frameInvestigationKey(result,reportScope);
         if(!frameInvestigationIndex.has(investigation))frameInvestigationIndex.set(investigation,[]);
         frameInvestigationIndex.get(investigation).push(result);
       }
       for(const frame of [result.target_frame,...(result.baseline_frames||[])]){
         for(const identity of frame.report_frame_keys||[frame.observation_id]){
-          const key=frameComparisonKey({observation_id:identity},row);
+          const key=frameComparisonKey({observation_id:identity},reportScope);
           if(!frameComparisonIndex.has(key))frameComparisonIndex.set(key,[]);
           const records=frameComparisonIndex.get(key);
           if(!records.includes(result))records.push(result);

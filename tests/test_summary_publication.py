@@ -250,7 +250,7 @@ def test_native_snapshot_marks_only_scheduled_operations_without_changing_final_
     result=dict(report_layout=dict(has_baseline=True),overview=dict(operation_comparison=dict(status='available',rows=rows)))
     original=copy.deepcopy(result);snapshots=[]
     context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run',config=dict(
-        summary_architecture='langchain-framewise-codrax/1',analysis_intensity=intensity)),summary_observer=None)
+        report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1',analysis_intensity=intensity)),summary_observer=None)
     def persist(context,validated,**kwargs):snapshots.append(validated.result)
     monkeypatch.setattr('perfsage.vnext.run_publication.persist_analysis',persist)
     SummaryPublication(context,result,[],lambda:False).refresh(result,finished=0)
@@ -358,7 +358,7 @@ def test_repeated_cancelled_resumes_keep_required_summary_unfinished(tmp_path,mo
     from perfsage.vnext.frame_card_records import SCHEMA
     run=tmp_path/'run';run.mkdir()
     manifest=dict(run_id='run',sources=[],config=dict(analysis_intensity='medium',
-        summary_architecture='langchain-framewise-codrax/1'))
+        report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))
     saved=dict(run_id='run',status='succeeded',analysis_fingerprint='frozen',frame_card_schema=SCHEMA,
         overview=dict(operation_comparison=dict(status='available',rows=[])))
     (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
@@ -398,7 +398,7 @@ def test_summary_receipt_does_not_disable_valid_native_fast_resume(tmp_path,monk
     from perfsage.vnext.frame_card_records import SCHEMA
     run=tmp_path/'run';run.mkdir()
     manifest=dict(run_id='run',sources=[],config=dict(analysis_intensity=level,
-        summary_architecture='langchain-framewise-codrax/1'))
+        report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))
     saved=dict(run_id='run',status='succeeded',analysis_fingerprint='frozen',
         overview=dict(operation_comparison=dict(status='available',rows=[])))
     if eligible:saved['frame_card_schema']=SCHEMA
@@ -423,14 +423,14 @@ def test_summary_receipt_does_not_disable_valid_native_fast_resume(tmp_path,monk
 ])
 def test_summary_completion_requires_its_own_explicit_terminal_receipt(marker,pending):
     from perfsage.vnext.summary_publication import summary_publication_pending
-    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    manifest=dict(run_id='run',config=dict(report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))
     result=dict(frame_card_schema='saved cards',overview=dict(operation_comparison=dict(status='available')))
     assert summary_publication_pending(manifest,result,marker) is pending
 
 
 def test_ordinary_trace_preserves_frame_receipt_without_version_retry():
     from perfsage.vnext.summary_publication import summary_publication_pending,version_summary_retryable
-    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    manifest=dict(run_id='run',config=dict(analysis_intensity='high',summary_architecture='langchain-framewise-codrax/1'))
     result=dict(status='succeeded',frame_card_schema='frame-card-checkpoint/1',
         overview=dict(operation_comparison=dict(status='available',rows=[dict(agent_analysis=dict(status='succeeded'))]),
             agent_version_summary=dict(status='failed')))
@@ -445,7 +445,7 @@ def test_saved_summary_adapter_reads_metadata_and_bounds_terminal_marker(tmp_pat
     from perfsage.vnext.summary_publication import summary_run_pending
     from perfsage.vnext.result_store import ResultReader,write_result
     run=tmp_path/'run';run.mkdir()
-    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    manifest=dict(run_id='run',config=dict(report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))
     (run/'import.json').write_text(json.dumps(manifest),encoding='utf8')
     write_result(run/'analysis.json',dict(run_id='run',frame_card_schema='saved cards',
         overview=dict(operation_comparison=dict(status='available')),findings=[dict(private_facts='must not be loaded')]))
@@ -468,7 +468,7 @@ def test_saved_summary_adapter_reads_metadata_and_bounds_terminal_marker(tmp_pat
 def test_saved_summary_adapter_does_not_open_resume_without_analysis_proof(tmp_path,damage):
     from perfsage.vnext.summary_publication import summary_run_pending
     run=tmp_path/('other-directory' if damage=='different_directory' else 'run');run.mkdir()
-    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    manifest=dict(run_id='run',config=dict(report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))
     result=dict(run_id='other' if damage=='different_analysis_run' else 'run',frame_card_schema='saved cards',
         overview=dict(operation_comparison=dict(status='available')))
     if damage!='missing_manifest':(run/'import.json').write_text('{bad' if damage=='broken_manifest' else json.dumps(manifest),encoding='utf8')

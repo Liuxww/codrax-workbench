@@ -2657,6 +2657,16 @@
         "one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once"
       ]
     },
+    "OrdinaryTraceFrameAnalysis": {
+      "kind": "orchestrator",
+      "members": [
+        "publish native report before Codrax; only high admits every saved target jank identity; medium/low publish preanalysis only without pending frame receipts",
+        "saved context groups constrain interval export, never rank operations or select positive deltas; missing operation statistics do not suppress frames",
+        "reuse FramewisePlan standard requests, native matching, source borrowing, interval cache/retry and shared program slots; no extra Trace scan or whole-Trace facts",
+        "overview.trace_frame_analysis groups feed the existing Codrax frame drawer and filter independently of operation summaries; progressive frame counts, isolated failures and final publication receipt"
+      ],
+      "implementation": "src/perfsage/vnext/trace_frame_analysis.py; src/perfsage/vnext/run_publication.py; static/report.js"
+    },
     "CurrentOperationSummary": {
       "kind": "service",
       "members": [
@@ -4863,6 +4873,7 @@
       "title": "Current operation summary: aligned Trace intervals and shared frame results",
       "nodes": [
         "CurrentOperationSummary",
+        "OrdinaryTraceFrameAnalysis",
         "FramewisePlan",
         "SummarySourceInputs",
         "SummaryFrameReview",
@@ -4872,6 +4883,12 @@
         "TraceContextPlanner"
       ],
       "edges": [
+        [
+          "OrdinaryTraceFrameAnalysis",
+          "FramewisePlan",
+          "dependency",
+          "all saved jank frames, no operation ranking or version rollup"
+        ],
         [
           "CurrentOperationSummary",
           "FramewisePlan",

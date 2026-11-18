@@ -410,15 +410,15 @@ def test_missing_model_config_still_composes_visible_operation_failures(tmp_path
     assert summary['status']=='succeeded' and len(calls)==3
 
 
-@pytest.mark.parametrize('has_baseline,version_scope',[(True,True),(False,True),(False,False)])
-def test_native_positive_operation_and_version_use_investigation_transport(tmp_path,monkeypatch,has_baseline,version_scope):
+@pytest.mark.parametrize('has_baseline,version_scope,level',[(True,True,'medium'),(False,True,'medium'),(False,False,'high'),(False,False,'medium')])
+def test_native_positive_operation_and_version_use_investigation_transport(tmp_path,monkeypatch,has_baseline,version_scope,level):
     from perfsage.vnext import tasks,summary_llm
     from perfsage.vnext.result_store import read_result
     from test_high_frame_agent import frames
     from test_workbench_execution import explicit_configuration
     target=tmp_path/'target.ftrace';target.write_text(frames(3),'utf-8')
     baseline=tmp_path/'baseline.ftrace';baseline.write_text(frames(1),'utf-8')
-    config=explicit_configuration();config.update(analysis_intensity='medium',report_summary_scope='version')
+    config=explicit_configuration();config.update(analysis_intensity=level,report_summary_scope='version')
     if not version_scope:config.pop('report_summary_scope')
     # This test mocks the investigation transport; configure its CLI capability
     # explicitly instead of depending on a developer-machine executable.
@@ -467,19 +467,35 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     workspace=tmp_path/'engine'
     task=tasks.submit_trace_task(workspace,'native-compose',[str(target)],baseline=[str(baseline)] if has_baseline else None,configuration=config)
     completed=tasks.execute_task(workspace,task['run_id'],summary_model=dict(enabled=True,endpoints=[dict(
-        id='fixture',url='https://model.invalid/chat/completions',model='fixture')]))
+        id='fixture',url='https://model.invalid/chat/completions',model='fixture')]) if version_scope else None)
     assert completed['status']=='completed',completed
     result=read_result(completed['artifacts']['analysis.json'])
+    if not version_scope and level!='high':
+        assert not calls
+        assert 'trace_frame_analysis' not in result['overview'] and 'agent_version_summary' not in result['overview']
+        assert not list(workspace.rglob('trace-frame-analysis')) and not list(workspace.rglob('operation-summaries'))
+        return
     if not version_scope:
         assert calls and 'agent_version_summary' not in result['overview']
         assert not list(workspace.rglob('version-input.jsonl'))
         assert not list(workspace.rglob('version-investigation-*'))
+        assert not list(workspace.rglob('operation-summaries'))
+        ordinary=result['overview']['trace_frame_analysis']
+        assert ordinary['status']=='succeeded' and ordinary['finished']==ordinary['total']==3
+        assert not any(row.get('agent_analysis') for row in result['overview']['operation_comparison']['rows'])
+        frames=[frame for group in ordinary['groups'] for frame in group['agent_analysis']['frame_comparisons']]
     else:
         summary=result['overview']['agent_version_summary']
         assert summary['transport']==summary_agent.SCHEMA and summary['operation_count']==1
-    analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
-    frames=analysis['frame_comparisons']
-    assert analysis['status']=='succeeded' and len(frames)==3
+        analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
+        frames=analysis['frame_comparisons']
+        assert analysis['status']=='succeeded'
+    assert len(frames)==3
+    if not version_scope:
+        cards={row['observation_id']:row['frame_card'] for row in result['findings'] if row.get('side')=='target'}
+        for frame in frames:
+            card=cards[frame['target_observation_id']]
+            assert frame['report_scope']=={k:card.get(k) for k in ('app_name','test_scene_name','atom_scene_operation')}
     assert len({frame['investigation_id'] for frame in frames})==len(calls)>0
     assert len({packet['investigation_id'] for packet in calls})==len(calls)
     submitted=[identity for packet in calls for identity in packet['frames']]
@@ -488,11 +504,12 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     assert all(frame['status']=='succeeded' and frame['report']['html_path'] for frame in frames)
     for investigation in {frame['investigation_id'] for frame in frames}:
         assert len({frame['report']['html_path'] for frame in frames if frame['investigation_id']==investigation})==1
-    assert original in unescape(analysis['html'])
-    if version_scope:assert '版本综合摘要' in summary['html']
-    assert analysis['retained_statistics'] and not analysis['issues']
+    if version_scope:
+        assert original in unescape(analysis['html']) and '版本综合摘要' in summary['html']
+        assert analysis['retained_statistics'] and not analysis['issues']
     published=Path(completed['artifacts']['report.html']).read_text('utf-8')
-    assert '预分析根因统计' in unescape(published) and 'Codrax 原始逐帧结论' in unescape(published)
+    if version_scope:assert '预分析根因统计' in unescape(published)
+    assert 'Codrax 原始逐帧结论' in unescape(published)
 
 
 @pytest.mark.parametrize('length',[1601,8000])
