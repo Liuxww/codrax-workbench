@@ -31,6 +31,27 @@ def fake_export(source,path,start_ns,end_ns,**kwargs):
     return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
 
 
+def test_native_matching_bypass_preserves_strict_reference_and_unmatched(tmp_path,monkeypatch):
+    _,packet,owner=plan(tmp_path,baseline=True)
+    for target,base,strict in [('f0','b0',True),('f1','b1',False)]:
+        owner.candidates[target]=base
+        owner.rows[base]=dict(owner.rows[target],observation_id=base,side='baseline')
+        owner.rows[target]['comparison'].update(matched=strict,reference_only=not strict)
+    owner.matching_review_enabled=False
+    def forbidden(*a,**k):pytest.fail('matching review model must be skipped')
+    monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',forbidden)
+    def run(deadline,cancelled):
+        assert owner.ready
+        assert [owner.reviews[i]['decision'] for i in owner.targets]==['retain','reference_only','insufficient']
+        assert [owner.reviews[i]['candidate_observation_id'] for i in owner.targets]==['b0','b1','']
+        return [owner.record(i,'succeeded',answer_markdown='saved Codrax result') for i in owner.targets]
+    monkeypatch.setattr(owner,'run',run)
+    result=module.invoke_framewise_summary({},tmp_path,packet,None,lambda:False,task_name='native bypass',scans=None,plan=owner)
+    assert result['matching_review_status']=='skipped_native' and result['synthesis_status']=='complete'
+    assert result['final_review_scope']=='native_matching_only'
+    assert json.loads((tmp_path/'frame-matching-review.json').read_text('utf8'))['review_status']=='skipped_native'
+
+
 def test_matching_review_cannot_invent_candidates_or_drop_frames(tmp_path):
     rows,packet,owner=plan(tmp_path,baseline=True)
     owner.inventory()

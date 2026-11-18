@@ -209,6 +209,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     from .summary_framewise import ARCHITECTURE,FRAME_PROMPT_VERSION
     framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
     strategy=dict(architecture=ARCHITECTURE,prompt_version=FRAME_PROMPT_VERSION,
+        matching_review='skipped_native/1',
         guides=[digest(Path(__file__).with_name('guides')/name) for name in ('trace-difference-request.md','single-trace-interval-request.md')]) if framewise else None
     identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config) if config else None,policy=policy_identity(),
         **(dict(strategy=strategy) if strategy else {}),
@@ -243,6 +244,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             from .codrax_runner import validate_config
             endpoints=validate_config(dict(context.manifest['config'].get('codrax') or {},enabled=True))['executables']
             investigations=FramewisePlan(directory,context.manifest,operation,frozen,endpoints)
+            investigations.matching_review_enabled=False
             investigations.source_inputs=getattr(scans,'source_inputs',None)
             packet['summary_architecture']=ARCHITECTURE
             if on_progress is not None:

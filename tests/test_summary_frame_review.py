@@ -29,6 +29,18 @@ def sample(decision='no_correspondence'):
     return dict(overview=dict(operation_comparison=dict(rows=[operation])),frame=dict(items=[card]))
 
 
+@pytest.mark.parametrize('decision',['retain','reference_only','insufficient','target_only'])
+def test_skipped_model_review_preserves_all_native_pair_fields(decision):
+    data=sample(decision)
+    frame=data['frame']['items'][0]
+    original=copy.deepcopy(frame)
+    saved=data['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons'][0]
+    saved['matching_review']['review_origin']='native_saved'
+    projected=list(project_reviewed_frames(data)['frame']['items'])[0]
+    assert projected==dict(original,matching_review=saved['matching_review'])
+    assert frame==original
+
+
 @pytest.mark.parametrize('decision',['no_correspondence','insufficient','reference_only'])
 def test_review_withdraws_old_pair_results_without_mutating_native_data(decision):
     data=sample(decision);original=copy.deepcopy(data)

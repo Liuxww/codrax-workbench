@@ -176,6 +176,7 @@ class FramewisePlan:
             if scope.get('operation_name'):
                 self.scope_operations.setdefault((scope.get('test_case_name'),scope.get('test_case_execution_id'),scope.get('side')),set()).add(scope['operation_name'])
         self.report_observer=None
+        self.matching_review_enabled=True
         self.frame_observer=None
         self.source_inputs=None
         self.endpoints=[dict(e,runtime_args=e['runtime_args'] if 'runtime_args' in e else standard_runtime_arguments(e)) for e in endpoints]
@@ -253,6 +254,18 @@ class FramewisePlan:
                 self.reviews[identity]=dict(target_observation_id=identity,decision='reference_only' if candidate else 'insufficient',
                     candidate_observation_id=candidate,reason=reason,
                     review_origin='fallback_saved_reference' if candidate else 'fallback_target_only')
+
+    def use_native_matching(self):
+        """Bypass model review without changing saved pairs or their strictness."""
+        for identity in self.targets:
+            candidate=self.candidates.get(identity) or ''
+            match=self.rows[identity].get('comparison') or {}
+            decision=('retain' if match.get('matched') and not match.get('reference_only') else 'reference_only') if candidate else (
+                'insufficient' if self.operation.get('has_baseline',True) else 'target_only')
+            self.reviews[identity]=dict(target_observation_id=identity,decision=decision,
+                candidate_observation_id=candidate,reason='跳过模型匹配复核，沿用内核原始匹配。',review_origin='native_saved')
+        atomic_json(self.directory/'frame-matching-review.json',dict(input_sha256=self.input_sha256,
+            complete=self.ready,review_status='skipped_native',reviews=[self.reviews[i] for i in self.targets]),ensure_ascii=False)
 
     def inventory(self,after=0):
         if type(after) is not int or not 0<=after<=len(self.targets):raise ValueError('invalid frame cursor')
@@ -490,7 +503,10 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     error=None;report=None;receipt={}
     try:
         reused=getattr(plan,'reuse_operation',None)
-        if reused:
+        if not plan.matching_review_enabled:
+            plan.use_native_matching()
+            receipt=dict(matching_review_status='skipped_native',model_calls=0)
+        elif reused:
             original=Path(reused)
             saved_request=json.loads((original/'request.json').read_text('utf8'))
             matching=json.loads((original/'frame-matching-review.json').read_text('utf8'))
@@ -531,7 +547,7 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
         frames=[plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
     if report is None:
         display=dict(presentation='compact/1',has_baseline=plan.operation.get('has_baseline',True),
-            summary='操作级快速总结未完成；逐帧调查状态见下文。',highlights=[],issues=[],other_issues='',
+            summary='已跳过模型匹配复核，沿用内核匹配；逐帧调查状态见下文。' if not plan.matching_review_enabled else '操作级快速总结未完成；逐帧调查状态见下文。',highlights=[],issues=[],other_issues='',
             limitations='未完成的匹配复核、调查或总结不构成原因结论。')
         report=render_saved_summary(directory,display,{},operation=True)
         report.update(answer={},display_answer=display)
@@ -684,6 +700,7 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
     if review is not None and review.get('input_sha256')!=checksum:
         raise ValueError('saved matching review is not bound to the operation facts')
     plan=FramewisePlan(directory,manifest,operation,facts,[])
+    plan.matching_review_enabled=(review or {}).get('review_status')!='skipped_native'
     reviews=(review or {}).get('reviews') or []
     plan.reviews={row['target_observation_id']:row for row in reviews}
     if len(plan.reviews)!=len(reviews) or not set(plan.reviews)<=set(plan.targets):
@@ -847,7 +864,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
             investigations.setdefault(identity,dict(investigation_id=identity,operation_ids=[plan.operation['operation_id']],
                 status=frame['status'],report=frame['report'],target_observation_ids=frame.get('investigation_target_ids') or [frame['target_observation_id']]))
     response=dict(receipt,transport='framewise-standard-request/1',summary_architecture=ARCHITECTURE,frame_comparisons=frames,
-        frame_matching_review_complete=matching_complete,final_review_scope='matching_review_only',
+        frame_matching_review_complete=matching_complete,final_review_scope='matching_review_only' if plan.matching_review_enabled else 'native_matching_only',
+        matching_review_status='enabled' if plan.matching_review_enabled else 'skipped_native',
         frame_investigation_scope=plan.investigation_scope,investigation_target_count=len(frames),
         codrax_investigations=list(investigations.values()),
         retained_statistics=statistics,comparison_coverage=coverage,generation_in_progress=generation_in_progress,

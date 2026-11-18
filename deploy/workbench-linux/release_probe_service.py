@@ -640,7 +640,7 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 operations=[row['agent_analysis'] for row in operation_rows if row.get('agent_analysis')]
                 frames=[frame for operation in operations for frame in operation.get('frame_comparisons',[])]
                 assert all(frame['status']=='succeeded' for frame in frames),frames
-                assert evidence['summary_tool_calls']==2*len(operations),evidence
+                assert evidence['summary_tool_calls']==0,evidence  # Native matching bypasses model fact review.
                 if operations:
                     assert summary['transport']==SUMMARY_AGENT_SCHEMA
                     assert evidence['summary_investigations']==1,evidence
@@ -667,7 +667,7 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 intervals={frame.get('investigation_id') or frame['comparison_id']:frame for frame in frames}
                 assert evidence['agent_modes']==['frame_standard']*len(intervals),evidence
                 assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*len(intervals),evidence
-                assert sum(str(phase).startswith('matching-') for phase in evidence['summary_phases'])==len(operations)
+                assert not any(str(phase).startswith('matching-') for phase in evidence['summary_phases'])
                 assert sum(str(phase).startswith('operation-read-') for phase in evidence['summary_phases'])>=len(operations)
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
@@ -705,8 +705,8 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert 'agent_version_summary' not in result['overview']
                 else:
                     assert evidence['agent_modes']==['frame_standard'],evidence
-                    summary=result['overview']['agent_version_summary']
-                    assert summary['status']=='succeeded',summary
+                    assert evidence['summary_model_calls']==0,evidence
+                    assert 'agent_version_summary' not in result['overview'],result['overview']
                     rows=result['overview']['operation_comparison']['rows']
                     frames=[frame for row in rows for frame in row.get('agent_analysis',{}).get('frame_comparisons',[])]
                     assert len(frames)==1 and frames[0]['status']=='succeeded',frames

@@ -2502,7 +2502,7 @@
     "VersionAgentSummary": {
       "kind": "orchestrator",
       "members": [
-        "add_summaries/add_investigation: operation /16 evidence investigation then version evidence-summary-agent/1 cross-operation synthesis over all saved frames; Fence direct path unchanged; ordinary comparison/single Trace/startup excluded",
+        "add_summaries/add_investigation: operation /16 evidence investigation then version evidence-summary-agent/1 cross-operation synthesis over all saved frames; Fence direct path unchanged; explicit version scope required for cross-operation synthesis/retry; ordinary comparison/single Trace retain framewise Codrax investigation and progressive receipts without version facts/summary; startup excluded",
         "single-version positive target count TOP5; comparison positive delta at least TOP5, extend until cumulative positive increments exceed total regression or candidates exhaust; root-group issue tables retain native counts and names while multiple evidence-backed situations remain patterns; version can inspect nonselected operations, complete baseline causes and saved difference roots; single-version omits baseline/delta claims",
         "operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun",
         "operations and version use existing assistant_model and endpoint capacity 2; retry failed or partial/unavailable synthesis on next explicit invocation, reuse complete successes with integrity gates; bounded partial output is explicitly disclosed, never unvalidated model prose; C++ saved-summary-context/1 keeps bounded same-source/thread event starts with unknown input coverage",
@@ -2664,6 +2664,7 @@
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
         "complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged",
         "reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction",
+        "current admission bypasses model matching review; preserve saved native pairs, strict/reference status and pair evidence; retain review implementation; skipped policy participates in operation cache identity",
         "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds",
         "explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls",
         "version rollup: saved operation results only; Codrax frame answers primary; complete paging and retained guide in final/review; superseded policy requires explicit retry",

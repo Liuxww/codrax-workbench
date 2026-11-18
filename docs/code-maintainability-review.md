@@ -11672,3 +11672,33 @@ slice，事件字节和源文件身份相同。35 native smoke 及最终部署�
   G:/codrax_test/validation/summary-pool-capacity-20261118/completed.xml。
 - 部署时仅更新项目 Python 源码，无新增配置；回退本次调度与容量辅助函数即可恢复
   五并发。既有 Codrax 可执行文件及其每程序并发上限保持。
+
+### 2026-11-18 普通单 Trace 误入版本总结
+
+- 新任务共用的 summary_architecture 被错误当作版本范围，普通单 Trace 的逐帧调查
+  结束后仍执行版本汇总。版本范围改用既有显式版本标记、版本本地工具或版本采集来源；
+  普通 Trace 保留 Codrax 帧调查、操作承载的帧结果和渐进发布收据，仅跳过版本事实输入、
+  版本汇总及版本重试。单版本批量任务仍可总结，不要求存在基线。
+- 部署门禁发现最初入口拦截同时取消了普通 Trace 的 Codrax 调查，因此没有发布该方案。
+  修正后仍要求中／高强度真实调用标准请求并发布逐帧结果，且不得出现版本总结。
+  准备失败只在相应操作调查中记录失败，不伪造版本总结失败项。
+- 原生单 Trace、单版本批量、双版本汇总及恢复专项验证；前一轮 134 passed、4 failed，
+  四项已有失败均在 HEAD 实现复现。本次未改原生代码、事实提取或扫描量，未调用真实模型。
+- 证据在 G:/codrax_test/tmp/single-trace-routing-before.log、
+  single-trace-routing-after.xml 与 single-trace-routing-baseline.log。
+  未修改既有任务／报告，未切换服务；部署更新 Python 源码即可，回退须成组恢复
+  version_summary.py、operation_agent_summary.py 和 summary_publication.py。
+
+### 2026-11-18 暂时跳过模型帧匹配复核
+
+- 保留原复核实现，当前操作总结入口将 matching_review_enabled 设为 False。沿用原生
+  候选帧及严格／参考状态，无候选继续单侧调查；不调用匹配复核模型或其事实读取工具。
+  保存 review_status=skipped_native 和 review_origin=native_saved，不能冒充模型确认。
+- 逐帧调查、区间裁切、重试、Codrax 原文与最终版本汇总不因跳过复核而停用；调查材料
+  仍携带原生预分析。操作缓存策略加入 skipped_native/1，避免复用旧复核后的总结。
+- 增加跳过时模型零调用、严格／参考／无匹配均保留的验证；原复核行为测试继续验证
+  保留实现。部署门禁同步要求无 matching 阶段调用，同时保留实际 Codrax 调用及最终
+  版本汇总验证。本机服务未更新；部署／回退需要成组更新本轮 Python 调度与投影源码。
+- 最终部署门禁及发布／恢复专项 198 passed（含完整 85 项部署门禁）；原生匹配保留和
+  帧投影专项 41 passed。证据在 G:/codrax_test/tmp/single-trace-routing-publish-gate.xml
+  和 native-review-bypass-projection.xml；未重编原生库。

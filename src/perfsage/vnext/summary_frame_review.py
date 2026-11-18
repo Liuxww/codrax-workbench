@@ -52,6 +52,8 @@ def project_frame_review(card, reviews):
     if not saved:return card
     review = saved['review'];decision = review.get('decision')
     if decision not in ('retain','reference_only','no_correspondence','insufficient','target_only'):return card
+    if review.get('review_origin')=='native_saved':
+        return dict(card,matching_review=review)
     if decision == 'retain':
         # A retained match has no changed pair-dependent analysis.
         return dict(card, matching_review=review)
