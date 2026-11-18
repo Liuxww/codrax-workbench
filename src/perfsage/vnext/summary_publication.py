@@ -55,7 +55,8 @@ def summary_run_pending(run,*,capture_case_receipt=False):
 def version_summary_retryable(manifest,result):
     """Explicit retry of failed synthesis or a superseded operation-rollup policy."""
     from .frame_card_records import SCHEMA
-    from .version_summary import _eligible
+    from .version_summary import _eligible,_version_scope
+    if not _version_scope(manifest):return False
     if (not _summary_requested(manifest,False) or result.get('status')!='succeeded'
             or result.get('frame_card_schema')!=SCHEMA or not _eligible(manifest,result)):return False
     overview=result.get('overview') or {};version=overview.get('agent_version_summary') or {}

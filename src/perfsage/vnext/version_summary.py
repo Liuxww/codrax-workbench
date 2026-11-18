@@ -136,6 +136,7 @@ def saved_operation_rollup(result,error):
 
 def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None):
     """Keep completed operation summaries when version preparation/publication fails."""
+    if not _version_scope(context.manifest):return result
     try:
         return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations)
     except native_unit.NativeUnitCancelled:raise
@@ -309,15 +310,21 @@ def _frame(row):
     return value
 
 
+def _version_scope(manifest):
+    """Version synthesis requires business scope, not an implementation choice."""
+    config=manifest.get('config',{})
+    return (config.get('report_summary_scope')=='version' or
+        (config.get('prepared_local_tools') or {}).get('source_kind')=='version' or any(
+        source.get('acquisition_ref') or source.get('acquired_ref') for source in manifest.get('sources',[])))
+
+
 def _eligible(manifest,result):
     if result.get('kind')=='startup':return False
     if result.get('kind')=='fence-gap':return True
     if not result.get('frame_card_schema'):return False
     config=manifest.get('config',{})
     if config.get('summary_architecture')=='langchain-framewise-codrax/1' and (result.get('overview',{}).get('operation_comparison') or {}).get('status')=='available':return True
-    return (config.get('report_summary_scope')=='version' or
-        (config.get('prepared_local_tools') or {}).get('source_kind')=='version' or any(
-        source.get('acquisition_ref') or source.get('acquired_ref') for source in manifest.get('sources',[])))
+    return _version_scope(manifest)
 
 
 def _window(row):
@@ -335,6 +342,7 @@ def add_summary(context,result,*,cancelled=lambda:False):
     manifest=context.manifest
     if manifest.get('config',{}).get('analysis_intensity')=='low':return result
     if not _eligible(manifest,result):return result
+    if result.get('kind')!='fence-gap' and not _version_scope(manifest):return result
     if result.get('kind')!='fence-gap':
         from .operation_agent_summary import add_summaries
         return add_summaries(context,result,cancelled=cancelled)

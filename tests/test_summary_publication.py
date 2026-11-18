@@ -428,6 +428,16 @@ def test_summary_completion_requires_its_own_explicit_terminal_receipt(marker,pe
     assert summary_publication_pending(manifest,result,marker) is pending
 
 
+def test_ordinary_trace_preserves_frame_receipt_without_version_retry():
+    from perfsage.vnext.summary_publication import summary_publication_pending,version_summary_retryable
+    manifest=dict(run_id='run',config=dict(summary_architecture='langchain-framewise-codrax/1'))
+    result=dict(status='succeeded',frame_card_schema='frame-card-checkpoint/1',
+        overview=dict(operation_comparison=dict(status='available',rows=[dict(agent_analysis=dict(status='succeeded'))]),
+            agent_version_summary=dict(status='failed')))
+    assert summary_publication_pending(manifest,result,None) is True
+    assert version_summary_retryable(manifest,result) is False
+
+
 @pytest.mark.parametrize('marker,pending',[
     ('missing',True),('broken',True),('oversized',True),('other_run',True),('published',False),
 ])
@@ -488,7 +498,7 @@ def _saved_summary_fixture(tmp_path):
     from perfsage.vnext.result_store import write_result
     run=tmp_path/'run';run.mkdir()
     manifest=dict(run_id='run',sources=[dict(source_id='target',side='target',path='original.ftrace')],
-        config=dict(analysis_intensity='medium',summary_architecture='langchain-framewise-codrax/1'))
+        config=dict(analysis_intensity='medium',report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))
     scope=dict(application='app',test_case_name='case',test_case_execution_id='execution',operation_name='op',
         operation_start_us=10,operation_end_us=30)
     baseline=dict(observation_id='base',source_id='baseline',thread_id=8,start_ns=11000,end_ns=21000,

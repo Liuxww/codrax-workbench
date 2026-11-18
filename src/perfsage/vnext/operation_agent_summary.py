@@ -285,6 +285,11 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         check()
         LOG.exception('stage=report_summary status=failed phase=prepare_or_publish')
         overview=_clean(result['overview'])
+        if result.get('kind')!='fence-gap' and not version_summary._version_scope(context.manifest):
+            selected=select(overview,has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
+                intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
+            return _attach(dict(result,overview=overview),selected,
+                {row['operation_id']:dict(status='failed',error_type=type(error).__name__,error=str(error)) for row in selected})
         return dict(result,overview=dict(overview,agent_version_summary=dict(status='failed',
             error_type=type(error).__name__,error=str(error))))
 
@@ -311,18 +316,23 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
     selected=select(result['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
         intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
     base=dict(result,overview=_clean(result['overview']))
+    version_requested=version_summary._version_scope(context.manifest)
     # Missing model configuration must not discard deterministic statistics or
     # completed Codrax results; downstream failures remain explicit receipts.
     try:config=model_settings(context)
     except Exception:config=None
     if config is None and not selected:
+        if not version_requested:return base
         return dict(base,overview=dict(base['overview'],agent_version_summary=dict(status='failed',
             error='summary_model_unavailable',synthesis_status='unavailable')))
     stop=Event()
     from .run_control import cancellation_requested
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
-    paths,version_facts=_prepare(context,base,selected,check,include_version=True)
+    if version_requested:
+        paths,version_facts=_prepare(context,base,selected,check,include_version=True)
+    else:
+        paths=_prepare(context,base,selected,check);version_facts=None
     analyses={}
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
@@ -376,8 +386,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
                 completed_operations.add(operation['operation_id'])
                 publish_progress()
         check()
+        combined=_attach(base,selected,analyses)
+        if not version_requested:return combined
         if framewise:
-            combined=_attach(base,selected,analyses)
             return version_summary.add_investigation(context,combined,version_facts,config,cancelled=stopped,scans=None,investigations=None)
         return version_summary.add_investigation(context,_attach(base,selected,analyses),version_facts,config,cancelled=stopped,scans=scans,investigations=investigations)
     finally:

@@ -126,13 +126,17 @@ def test_summary_cancellation_propagates_and_single_trace_does_not_call_agent(tm
 
 
 @pytest.mark.parametrize('mode',['single_dataset','comparison'])
-def test_unversioned_trace_never_generates_summary(tmp_path,monkeypatch,mode):
+@pytest.mark.parametrize('architecture',[None,'langchain-framewise-codrax/1'])
+def test_unversioned_trace_never_generates_summary(tmp_path,monkeypatch,mode,architecture):
     context,result=sample(tmp_path)
     context.manifest['config'].pop('report_summary_scope')
+    if architecture:context.manifest['config']['summary_architecture']=architecture
     result['analysis_mode']=mode
+    result['overview']['operation_comparison']=dict(status='available',rows=[])
     monkeypatch.setattr('perfsage.vnext.version_summary.invoke_summary',lambda *a,**k:pytest.fail('ordinary trace summary'))
     assert add_summary(context,result) is result
     assert not (tmp_path/'version-summary').exists()
+    assert not (tmp_path/'operation-summaries').exists()
 
 
 def test_fence_summary_runs_once_on_actual_native_window_path(tmp_path,monkeypatch):
