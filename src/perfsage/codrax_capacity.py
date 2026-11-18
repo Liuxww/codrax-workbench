@@ -11,6 +11,12 @@ import time
 SUMMARY_ENDPOINT_CONCURRENCY=3
 
 
+def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
+    """Count configured slots using the same physical identities as admission."""
+    if type(capacity) is not int or capacity<1:raise ValueError('Codrax capacity must be a positive integer')
+    return len({_endpoint_key(endpoint) for endpoint in endpoints})*capacity
+
+
 @contextmanager
 def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None,*,directory=None,blocking=True):
     """Reserve the least occupied program using live cross-process slot locks."""

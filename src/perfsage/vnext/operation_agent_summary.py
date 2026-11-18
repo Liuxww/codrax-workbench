@@ -344,7 +344,19 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         with publication_lock:
             analyses[operation['operation_id']]=analysis
             publish_progress()
-    pool=ThreadPoolExecutor(max_workers=5,thread_name_prefix='report-summary')
+    from perfsage.codrax_capacity import endpoint_pool_capacity
+    from .codrax_runner import validate_config
+    try:
+        endpoints=validate_config(dict(context.manifest['config'].get('codrax') or {},enabled=False))['executables']
+        slots=endpoint_pool_capacity(endpoints)
+    except (ValueError,TypeError,OSError):
+        # Keep configuration failures inside the existing per-operation result
+        # path so saved statistics and the version report can still publish.
+        slots=0
+    concurrency=max(1,min(len(selected),slots))
+    LOG.info('stage=operation_summary_admission operations=%d codrax_slots=%d concurrency=%d',
+        len(selected),slots,concurrency)
+    pool=ThreadPoolExecutor(max_workers=concurrency,thread_name_prefix='report-summary')
     futures={}
     try:
         for operation in selected:

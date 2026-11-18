@@ -6,6 +6,15 @@ import pytest
 from perfsage.codrax_capacity import endpoint_slot
 
 
+def test_pool_capacity_uses_admission_identities(tmp_path):
+    from perfsage.codrax_capacity import endpoint_pool_capacity
+    a=dict(path=str(tmp_path/'a'));b=dict(path=str(tmp_path/'b'))
+    assert endpoint_pool_capacity([])==0
+    assert endpoint_pool_capacity([a,dict(a,id='alias'),b])==6
+    assert endpoint_pool_capacity([dict(a,capacity_key='shared'),dict(b,capacity_key='shared')])==3
+    with pytest.raises(ValueError,match='positive integer'):endpoint_pool_capacity([a],0)
+
+
 def test_summary_pool_uses_all_executables_three_each_beyond_five(tmp_path,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier,Event,Lock

@@ -222,14 +222,40 @@ def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp
     assert count==len(records)
 
 
-def test_single_deployment_api_runs_at_most_five_calls_concurrently(tmp_path,monkeypatch):
-    context,result=setup(tmp_path,list(range(10,0,-1)),3)
-    calls,state=transport(monkeypatch,barrier=Barrier(5))
+@pytest.mark.parametrize('executables',[1,2,3])
+def test_operation_summaries_use_configured_codrax_pool_capacity(tmp_path,monkeypatch,executables):
+    capacity=executables*3;count=capacity*2
+    context,result=setup(tmp_path,list(range(count,0,-1)),executables)
+    calls,state=transport(monkeypatch,barrier=Barrier(capacity))
     ops.add_summaries(context,result)
-    assert len(calls)==11 and state['peak']==5
+    assert len(calls)==count+1 and state['peak']==capacity
     assignment={operation:endpoint for kind,operation,endpoint in calls}
     assert assignment[None]=='fixture'
-    assert [assignment['Op'+str(i)] for i in range(10)]==['fixture']*10
+    assert [assignment['Op'+str(i)] for i in range(count)]==['fixture']*count
+
+
+def test_operation_summary_concurrency_deduplicates_program_aliases(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[1]*6,1)
+    entry=context.manifest['config']['codrax']['executables'][0]
+    context.manifest['config']['codrax']['executables'].append(dict(entry,id='same-program-alias'))
+    calls,state=transport(monkeypatch,barrier=Barrier(3))
+    ops.add_summaries(context,result)
+    assert len(calls)==7 and state['peak']==3
+
+
+def test_operation_summary_concurrency_is_bounded_by_selected_count(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[2,1],3)
+    calls,state=transport(monkeypatch,barrier=Barrier(2))
+    ops.add_summaries(context,result)
+    assert len(calls)==3 and state['peak']==2
+
+
+def test_operation_summary_without_codrax_keeps_serial_report_fallback(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[1]*6,0)
+    calls,state=transport(monkeypatch)
+    output=ops.add_summaries(context,result)
+    assert len(calls)==7 and state['peak']==1
+    assert output['overview']['agent_version_summary']['status']=='succeeded'
 
 
 @pytest.mark.parametrize('failure',['prepare','version_checkpoint','version_cache'])

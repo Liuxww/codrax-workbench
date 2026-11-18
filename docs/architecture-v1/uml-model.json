@@ -2652,7 +2652,7 @@
         "review and execution-coverage exclusion -> aligned source-pair intervals; all eligible frame records retained",
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
         "borrowed IntervalInputs -> TraceIntervalPlan; native export_window -> natural-language preanalysis and standard Trace-vs-Trace/single-Trace request",
-        "least occupied live OS slots first; three per program independent of five operation workflows",
+        "least occupied live OS slots first; three per program with shared cross-process admission",
         "no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report",
         "one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once"
       ]
@@ -2662,7 +2662,7 @@
       "members": [
         "medium default; low: deterministic auxiliary statistics, no Agent and no version summary",
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
-        "five complete operation workflows; native first roots, counts and raw-delta overview order/colors unchanged",
+        "complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged",
         "reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction",
         "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds",
         "explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls",
@@ -4875,7 +4875,7 @@
           "CurrentOperationSummary",
           "FramewisePlan",
           "dependency",
-          "selected operations, five workflows"
+          "selected operations, configured unique program pool capacity"
         ],
         [
           "FramewisePlan",
