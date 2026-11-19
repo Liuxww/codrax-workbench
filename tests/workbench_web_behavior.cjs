@@ -739,6 +739,31 @@ async function main() {
   assert.match(text(get('version-target-1-files')),/1001/);
   const versionDraft=JSON.parse(run('JSON.stringify(versionSelectionDraft())'));
   assert.deepEqual(versionDraft,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'b1',query_id:'files-q'}]);
+  // Retry an unacknowledged import, then recreate the same selection after removal.
+  const versionImports=new Map();let lostAcknowledgement=true;
+  route=async (path,options)=>{
+    if(path.endsWith('/version-import')) {
+      const {request_key:key}=JSON.parse(options.body);
+      if(!versionImports.has(key)) versionImports.set(key,`recreated-${versionImports.size}`);
+      if(lostAcknowledgement) {lostAcknowledgement=false;throw Error('connection lost');}
+      return {body:{id:versionImports.get(key)}};
+    }
+    return {body:{items:[]}};
+  };
+  await assert.rejects(run('submitVersionSelection(versionSelectionDraft())'));
+  const firstImport=await run('submitVersionSelection(versionSelectionDraft())');
+  assert.equal(versionImports.size,1);
+  run(`state.datasets.push({id:'${firstImport.id}',source_type:'version',status:'ready'})`);
+  context.window.confirm=()=>true;
+  await run(`releaseVersion('${firstImport.id}')`);
+  assert.equal(run(`state.datasets.find(item=>item.id==='${firstImport.id}').status`),'cleanup_pending');
+  assert(!run(`datasetCanAnalyze(state.datasets.find(item=>item.id==='${firstImport.id}'))`));
+  const secondImport=await run('submitVersionSelection(versionSelectionDraft())');
+  assert.notEqual(secondImport.id,firstImport.id);
+  context.confirm=()=>true;
+  await run(`deleteDataset({id:'${secondImport.id}',source_type:'version'})`);
+  const thirdImport=await run('submitVersionSelection(versionSelectionDraft())');
+  assert.notEqual(thirdImport.id,secondImport.id);
   // Every registered version dataset is listed with its product/version, and can be released on its own.
   route=async path=>({body:path==='/version-datasets'?{datasets:[
     {dataset_id:'version-a',name:'音乐 / 1.2.3',status:'ready',created:2,cleanup:''},

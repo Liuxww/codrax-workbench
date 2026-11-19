@@ -32,8 +32,15 @@ async function loadVersionDatasets(generation=state.generation) {
 }
 async function releaseVersion(datasetId) {
   if(!window.confirm(`放弃版本数据 ${datasetId} 并删除其下载的原始文件？报告和历史记录会保留；恢复分析需要重新获取数据。`)) return;
+  const generation=state.generation;
   await request(`/datasets/${encodeURIComponent(datasetId)}/release-version`,{method:'POST',body:{}});
-  await loadVersionDatasets();
+  if(generation!==state.generation) return;
+  const dataset=state.datasets.find(item=>item.id===datasetId);
+  if(dataset && datasetCanAnalyze(dataset)) {
+    dataset.status='cleanup_pending';
+    renderDatasets();
+  }
+  await loadVersionDatasets(generation);
 }
 function clearVersionGroup(group, resetProduct=false) {
   group.revision=(group.revision || 0)+1;group.files=null;group.filesLoading=false;group.versionsQuery=null;group.versionsProduct=null;
@@ -136,14 +143,17 @@ $('version-jank-only').addEventListener('change',()=>{
   for(const group of versionGroups) guarded(()=>loadVersionFiles(group));
 });
 async function submitVersionSelection(groups,generation=state.generation,requestKey=null) {
-  const digest=JSON.stringify(groups);
+  let pending;
   if(!requestKey) {
+    const digest=JSON.stringify(groups);
     if(!versionImportPending || versionImportPending.digest!==digest) versionImportPending={digest,key:randomId()};
-    requestKey=versionImportPending.key;
+    pending=versionImportPending;
+    requestKey=pending.key;
   }
   $('version-download').disabled=true;
   try {
     const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:requestKey}});
+    if(pending && versionImportPending===pending) versionImportPending=null;
     if(generation!==state.generation) return;
     if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(result.id);
     $('version-status').textContent=result.job_id?'正在准备操作执行列表，下载登记 inode 文件，不下载原始 Trace。准备完成后可创建分析任务。':'版本已登记。此数据接口不提供辅助文件，原始 Trace 将在分析时获取。';

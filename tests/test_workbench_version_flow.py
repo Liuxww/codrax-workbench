@@ -315,9 +315,38 @@ def test_explicit_release_of_ready_version_data_frees_capacity(tmp_path,internal
     assert client.post(url,json={}).status_code==403
     assert client.post(url,headers=headers,json={}).status_code==202
     assert client.get('/api/workbench/v1/version-capacity').json()['status']=='cleanup_pending'
+    datasets=client.get(base+'/datasets').json()['items']
+    assert next(row for row in datasets if row['id']==ack['id'])['status']=='cleanup_pending'
     cleanup_finished(app.state.store)
     assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id'] is None
     assert client.post(url,headers=headers,json={}).status_code==202
+
+
+@pytest.mark.parametrize('removal', ['release', 'delete'])
+def test_same_version_can_queue_analysis_after_removal(tmp_path,internal_tool,removal):
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    body={'groups':[group(client,headers,base)],'request_key':'original'}
+    original=client.post(base+'/version-import',headers=headers,json=body)
+    assert original.status_code==202,original.text
+    dataset_url='/api/workbench/v1/datasets/'+original.json()['id']
+    if removal=='release':
+        assert client.post(dataset_url+'/release-version',headers=headers,json={}).status_code==202
+    else:
+        assert client.delete(dataset_url,headers=headers).status_code==200
+
+    replacement=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='replacement'))
+    assert replacement.status_code==202,replacement.text
+    replacement_id=replacement.json()['id']
+    assert replacement_id!=original.json()['id']
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('profile-test','test',json.dumps({'workers':1})))
+    analysis=client.post(base+'/jobs',headers=headers,json=dict(request_key='analysis',dataset_ids=[replacement_id],
+        profile_id='profile-test',kind='trace'))
+    assert analysis.status_code==202,analysis.text
+    with app.state.store.db() as db:
+        job=db.execute('SELECT status,request FROM jobs WHERE id=?',(analysis.json()['id'],)).fetchone()
+        assert job['status']=='queued' and json.loads(job['request'])['dataset_ids']==[replacement_id]
+    assert not any(call['action']=='download' for call in state['calls'])
 
 
 def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,internal_tool):

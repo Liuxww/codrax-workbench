@@ -285,7 +285,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if job['dataset_id']==dataset_id or dataset_id in json.loads(job['request']).get('dataset_ids',[]):
                     raise WorkbenchError('version_capacity_busy',409)
             frozen['version_abandoned']=True
-            db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(frozen),dataset_id))
+            db.execute('UPDATE datasets SET status=?,request=? WHERE id=?',('cleanup_pending',encode(frozen),dataset_id))
             audit(db,actor['id'],'version.inputs_release_requested',dataset_id,data['project_id'])
         if scheduler:scheduler.notify_revocation()
         return {'accepted':True}
