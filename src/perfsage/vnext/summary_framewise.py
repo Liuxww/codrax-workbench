@@ -753,25 +753,51 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     directory=Path(directory)
     from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
+    from .legacy_report_adapter import _frame_display_name
     saved_statistics=SavedStatistics()
     saved_statistics.set_baseline_scope(plan.operation)
     for row in plan.rows.values():saved_statistics.add(row)
     statistics=saved_statistics.display_groups(list(saved_statistics.roots))
+    group_keys={id(group):key for key,group in zip(saved_statistics.groups,statistics)}
     def difference_order(group):
         delta=(group['statistics'].get('baseline_comparison') or {}).get('frame_delta')
         return (delta is None,-delta if delta is not None else 0)
     statistics.sort(key=difference_order)
+    # Use the same saved physical-frame memberships as the native counts. Do not
+    # sample IDs or deduplicate by VSync: different traces/threads may reuse it.
+    frame_evidence={};frame_platforms={}
+    for observation,index in saved_statistics.observations.items():
+        frame_evidence.setdefault(index,saved_statistics.known[observation])
+        platform=((plan.rows.get(observation) or {}).get('scope') or {}).get('platform')
+        if platform:frame_platforms.setdefault(index,platform)
+    group_evidence={}
+    for root in saved_statistics.roots.values():
+        members=group_evidence.setdefault(root['group_ref'],{})
+        for index,member in root['members'].items():
+            members.setdefault(index,member['side'])
+    def frame_ids(group,side):
+        labels=[]
+        for index,member_side in group_evidence[group].items():
+            if member_side!=side:continue
+            scope=frame_evidence[index]
+            vsync=scope.get('vsync_id')
+            platform=frame_platforms.get(index)
+            if vsync is not None and platform in ('harmony','openharmony','aosp','android','guest'):
+                labels.append(_frame_display_name(dict(vsync_id=vsync,scope=dict(platform=platform))))
+            else:labels.append(str(vsync) if vsync is not None else '未提供')
+        return '\n'.join(labels) or '无'
     statistic_rows=[];statistic_lines=[]
     for group in statistics:
         values=group['statistics'];base=values.get('baseline_comparison') or {}
         cells=[group['title'],str(values['target_frames']),ms(values['target_ns']),
             str(base.get('target_frames')) if base.get('target_frames') is not None else '未提供',
-            ms(base.get('target_ns')),str(base.get('frame_delta')) if base.get('frame_delta') is not None else '未提供']
-        statistic_rows.append('<tr>'+''.join('<td>'+escape(value)+'</td>' for value in cells)+'</tr>')
-        statistic_lines.append('| '+' | '.join(cells)+' |')
-    headers=['原始根因分类','目标涉及帧','目标影响量','基线涉及帧','基线影响量','原始涉及帧数量差']
+            ms(base.get('target_ns')),str(base.get('frame_delta')) if base.get('frame_delta') is not None else '未提供',
+            frame_ids(group_keys[id(group)],'target'),frame_ids(group_keys[id(group)],'baseline')]
+        statistic_rows.append('<tr>'+''.join('<td>'+escape(value).replace('\n','<br>')+'</td>' for value in cells)+'</tr>')
+        statistic_lines.append('| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in cells)+' |')
+    headers=['原始根因分类','目标涉及帧','目标影响量','基线涉及帧','基线影响量','原始涉及帧数量差','目标 VSync ID','基线 VSync ID']
     statistics_note='复用既有原生计数、去重与影响量投影。同帧可能涉及多类原因，各行不能相加；这些原始统计尚未排除测试执行覆盖差异，不等同于版本劣化。'
-    columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (34,12,15,12,15,12))+'</colgroup>'
+    columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (18,7,9,7,9,10,20,20))+'</colgroup>'
     statistics_html='<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary><p>'+statistics_note+'</p><table class="root-statistics">'+columns+'<thead><tr>'+''.join('<th>'+value+'</th>' for value in headers)+'</tr></thead><tbody>'+''.join(statistic_rows)+'</tbody></table></details>'
     statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(statistic_lines)+'\n\n'
     blocks=[];frame_markdown=[];projected=[];shared_blocks={};linked_frames={}

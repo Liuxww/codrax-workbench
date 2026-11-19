@@ -360,10 +360,61 @@ def test_adjusted_delta_reuses_native_counts_and_original_display_identity(tmp_p
     assert '目标 3 帧' in text and '基线 2 帧' in text
     assert '差值 +0（排除测试用例执行差异 5 帧）' in text and '原始差值 +1' in text
     assert '<table class="root-statistics"><colgroup>' in text
-    assert 'table-layout:fixed' in text and '<col style="width:34%">' in text
+    assert 'table-layout:fixed' in text and '<col style="width:20%">' in text
     assert '<td>布局高负载</td><td>2</td><td>60 ms</td><td>2</td><td>60 ms</td><td>0</td>' in text
     assert '<td>GC执行</td><td>1</td><td>30 ms</td><td>0</td><td>未量化</td><td>1</td>' in text
     assert text.index('<td>GC执行</td>')<text.index('<td>布局高负载</td>')
+
+
+@pytest.mark.parametrize('platform',['OpenHarmony','Android','卓易通-guest'])
+def test_root_statistics_show_all_saved_vsync_ids_by_side_and_trace(tmp_path,platform):
+    import copy
+    _,_,owner=plan(tmp_path,baseline=True)
+    first=owner.rows['f0'];second=owner.rows['f1']
+    saved_platform={'OpenHarmony':'harmony','Android':'aosp','卓易通-guest':'guest'}[platform]
+    for row in owner.rows.values():row.setdefault('scope',{})['platform']=saved_platform
+    prefix='ReceiveVsync ' if saved_platform=='harmony' else 'doFrame '
+    first['frame_metrics']['vsync_id']='9007199254740993'
+    first['trace_name']=platform+'<target>|.ftrace'
+    second['frame_metrics']['vsync_id']=0
+    second['trace_name']=platform+'-other.ftrace'
+    first['conclusions'].append(dict(first['conclusions'][0],impact_caliber='另一口径'))
+    owner.rows['duplicate']=copy.deepcopy(dict(first,observation_id='duplicate'))
+    owner.rows['b0']=copy.deepcopy(dict(first,observation_id='b0',side='baseline',source_id='bs'))
+    owner.rows['b0']['trace_name']=platform+'-baseline.ftrace'
+    owner.rows['f2']['frame_metrics'].pop('vsync_id',None)
+    # Distinct function groups may share their display name.
+    owner.rows['f2']['conclusions'][0]['root_cause']='布局高负载'
+    owner.finish_unconfirmed('scope')
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'','')
+    html=Path(result['html_path']).read_text('utf8')
+    markdown=Path(result['markdown_path']).read_text('utf8')
+    from html import unescape
+    from html.parser import HTMLParser
+    class Rows(HTMLParser):
+        def __init__(self):super().__init__();self.rows=[];self.current=None;self.cell=None
+        def handle_starttag(self,tag,attrs):
+            if tag=='tr':self.current=[]
+            if tag=='td':self.cell=''
+            if tag=='br' and self.cell is not None:self.cell+='\n'
+        def handle_data(self,data):
+            if self.cell is not None:self.cell+=data
+        def handle_endtag(self,tag):
+            if tag=='td':self.current.append(self.cell);self.cell=None
+            if tag=='tr' and self.current:self.rows.append(self.current)
+    parser=Rows();parser.feed(html)
+    layout=next(row for row in parser.rows if len(row)==8 and row[1]=='2')
+    assert layout[0]=='布局高负载' and layout[3]=='1'
+    assert layout[6].count('9007199254740993')==1
+    assert layout[6]==prefix+'9007199254740993\n'+prefix+'0'
+    assert layout[7]==prefix+'9007199254740993'
+    missing=next(row for row in parser.rows if len(row)==8 and row[1]=='1')
+    assert missing[6]=='未提供' and missing[7]=='无'
+    assert platform+'&lt;target&gt;|.ftrace' not in html
+    assert platform+'<target>\\|.ftrace' not in markdown
+    expected=prefix+'9007199254740993<br>'+prefix+'0'
+    assert expected in html and expected in markdown
+    assert '目标 VSync ID' in unescape(html)
 
 
 
