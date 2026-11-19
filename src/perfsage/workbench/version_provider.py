@@ -162,5 +162,7 @@ class VersionCatalog:
                 raise WorkbenchError('capacity_exceeded',507)
             db.execute('INSERT INTO settings(key,value) VALUES(?,?)',('version-query:'+query_id,encode(record)))
         public=dict(result,query_id=query_id)
-        if action=='lookup':public['items']=[{key:value for key,value in item.items() if key not in ('file_path','path_prefix')} for item in result['items']]
+        if action=='lookup':
+            public['items']=[{key:value for key,value in item.items()
+                              if key not in ('file_path','path_prefix','trace_path')} for item in result['items']]
         return public

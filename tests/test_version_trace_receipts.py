@@ -160,11 +160,16 @@ def test_sql_capacity_aggregate_matches_existing_path_deduplication(environment)
             assert actual==expected
 
 
-def test_report_links_include_new_indexed_completion(environment):
+@pytest.mark.parametrize('trace_path,expected_locator',[
+    (None,'capture/link.sys'),
+    ('obs://traces/capture/link trace.sys','obs://traces/capture/link%20trace.sys'),
+])
+def test_report_links_include_new_indexed_completion(environment,trace_path,expected_locator):
     from perfsage.workbench.trace_links import save_download_links,report_projection
-    from perfsage.workbench.version_path_downloads import path_download_url
     store,job,request=selection(environment);sink,context=sink_for(store,job,'link')
-    request['version_groups']=[dict(selection_id='selection',items=[dict(id='link',kind='trace',file_path='capture/link.sys')])]
+    item=dict(id='link',kind='trace',file_path='capture/link.sys')
+    if trace_path:item['trace_path']=trace_path
+    request['version_groups']=[dict(selection_id='selection',items=[item])]
     direct=dict(base_url='https://files.example/root/')
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET request=? WHERE id='version'",(encode(request),))
@@ -175,4 +180,4 @@ def test_report_links_include_new_indexed_completion(environment):
                         [dict(asset_id=accepted['asset_id'],path=str(sink.destination),name=sink.name)])
     _,project=report_projection(store,job['id'])
     projected=project(dict(trace_url=sink.destination.resolve().as_uri()))
-    assert projected['trace_url']=='https://viewer.example/?trace='+path_download_url(direct,'capture/link.sys')
+    assert projected['trace_url']=='https://viewer.example/?trace='+expected_locator

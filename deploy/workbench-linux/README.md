@@ -276,10 +276,10 @@ Trace 查看链接可在 `runtime/config/deployment.json` 配置：
 "trace_open_url_prefix": "https://viewer.example/#!/?url="
 ```
 
-版本来源优先使用 `URL 前缀 + trace_path`，其次file_path；无原始路径时保留下载URL。
+版本 Trace 优先使用 `URL 前缀 + trace_path`。OBS 路径中的空格及参数特殊字符由工作台编码。缺少 `trace_path` 时，普通文件沿用 `file_path`，ZIP 沿用已有归档下载链接。内部工具返回值和现场验收见[版本 Trace 查看链接适配](../../docs/internal-agent-version-trace-viewer-adaptation.md)。
 例如下载地址为 `https://files.example/a.sys`，则打开
 `https://viewer.example/#!/?url=https://files.example/a.sys`。
 包括按版本获取、直链下载和 Excel 窗口中的 HTTP(S) Trace 链接，目标和基线均适用。
-前缀须自行包含需要的 `?url=` 等分隔符；下载 URL 原样追加，不做整体 URL 编码。
+前缀须包含需要的 `?url=` 等分隔符。直链下载 URL 原样追加。
 空字符串或省略配置保留现有行为；此配置不改变实际下载请求。在线与下载 HTML 同步生效。
 旧报告已有映射且冻结目录、当前下载配置仍可匹配时，刷新或重新下载报告即可恢复原始路径，无需重新分析。压缩包成员无独立源路径时保留下载地址。查看器须支持原始路径参数。

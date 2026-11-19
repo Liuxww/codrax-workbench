@@ -155,12 +155,17 @@ def test_online_and_download_html_share_the_link_projection(service,monkeypatch)
 
 
 @pytest.mark.parametrize('direct',[{},dict(base_url='https://download-proxy.example/root/')])
-def test_version_viewer_prefers_original_path_without_using_download_proxy(service,tmp_path,direct):
+@pytest.mark.parametrize('filename,locator,viewer_locator',[
+    ('original.sys',r'\\server\share\case 123\hitrace\original.sys',r'\\server\share\case 123\hitrace\original.sys'),
+    ('original.sys','obs://traces/case 123/a#b%20c&+.sys','obs://traces/case%20123/a%23b%20c%26%2B.sys'),
+    ('original.zip','obs://traces/case 123/original.sys','obs://traces/case%20123/original.sys'),
+])
+def test_version_viewer_prefers_original_path_without_using_download_proxy(service,tmp_path,direct,filename,locator,viewer_locator):
     store,_=registered(service);project=service[3]
     key=encode(['selection','v'])
-    locator=r'\\server\share\case 123\hitrace\original.sys'
+    file_path=f'capture/case/{filename}'
     frozen=dict(version_groups=[dict(selection_id='selection',items=[dict(id='v',kind='trace',
-        file_path='capture/case/original.sys',trace_path=locator)])],version_completed={key:'version'})
+        file_path=file_path,trace_path=locator)])],version_completed={key:'version'})
     with store.db(write=True) as db:
         creator=db.execute("SELECT creator FROM jobs WHERE id='job'").fetchone()[0]
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
@@ -173,13 +178,12 @@ def test_version_viewer_prefers_original_path_without_using_download_proxy(servi
                         [dict(path=str(tmp_path/'planned.sys'),acquisition_ref=encode(['data',key]))])
     result=report_projection(store,'job')[1](dict(trace_url=local.as_uri(),
         baseline_trace_url=str(local),base_trace_url=(tmp_path/'planned.sys').as_uri()))
-    assert set(result.values())=={PREFIX+locator}
-    assert frozen['version_groups'][0]['items'][0]['file_path']=='capture/case/original.sys'
+    assert set(result.values())=={PREFIX+viewer_locator}
 
     if direct:
         with store.db(write=True) as db:
             db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(dataset_ids=['data'])),))
             db.execute("INSERT OR REPLACE INTO settings VALUES('trace-download-links:job',?)",
-                       (encode({local.as_uri():path_download_url(direct,'capture/case/original.sys')}),))
+                       (encode({local.as_uri():path_download_url(direct,file_path)}),))
         # A previously published report upgrades at read time; no transfer or analysis.
-        assert report_projection(store,'job')[1](dict(trace_url=local.as_uri()))['trace_url']==PREFIX+locator
+        assert report_projection(store,'job')[1](dict(trace_url=local.as_uri()))['trace_url']==PREFIX+viewer_locator

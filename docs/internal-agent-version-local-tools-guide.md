@@ -10,6 +10,8 @@
 
 **路径下载模式现已接通，优先使用本节配置。** 配置 version_source.download 后，内部工具只处理 products、versions、lookup；codrax 自己下载，下面旧 download action 示例仅用于未配置 download 的兼容模式。
 
+按版本生成的报告需要打开原始 OBS Trace 时，按[版本 Trace 查看链接适配](internal-agent-version-trace-viewer-adaptation.md)补充 item 级 `trace_path`。
+
 ```json
 {
   "version_source": {

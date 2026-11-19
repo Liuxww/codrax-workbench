@@ -2,10 +2,11 @@
 import hashlib
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .contracts import WorkbenchError
 from .storage import encode
+from .version_path_downloads import path_download_url
 
 
 def validate_prefix(value):
@@ -22,19 +23,20 @@ def _version_links(frozen,direct):
     versions={};archives=set();originals={}
     for group in frozen.get('version_groups',[]):
         for item in group['items']:
-            locator=item.get('trace_path') or item.get('file_path')
+            trace_path=item.get('trace_path')
+            file_path=item.get('file_path')
+            locator=trace_path or file_path
             if not locator or item['kind']!='trace':continue
             key=encode([group['selection_id'],item['id']])
-            archive=(item.get('file_path') or item.get('name','')).lower().endswith('.zip')
+            archive=(file_path or item.get('name','')).lower().endswith('.zip')
             if archive:
-                if not direct or not item.get('file_path'):continue
-                from .version_path_downloads import path_download_url
-                versions[key]=path_download_url(direct,item['file_path']);archives.add(key)
-            else:
-                versions[key]=locator
-                if direct and item.get('file_path'):
-                    from .version_path_downloads import path_download_url
-                    originals[path_download_url(direct,item['file_path'])]=locator
+                if not trace_path and not (direct and file_path):continue
+                archives.add(key)
+            if direct and file_path:
+                download=path_download_url(direct,file_path)
+                if archive and not trace_path:locator=download
+                else:originals[download]=locator
+            versions[key]=locator
     return versions,archives,originals
 
 
@@ -115,7 +117,11 @@ def report_projection(store,job_id):
                 if fence_windows and key=='trace_url' and original.startswith(('http://','https://')):continue
                 download=links.get(original)
                 if download is None and original.startswith(('http://','https://')):download=original
-                if download:result[key]=prefix+originals.get(download,download)
+                if download:
+                    locator=originals.get(download,download)
+                    # Keep the OBS URI readable by the viewer while escaping its parameter delimiters.
+                    if locator.lower().startswith('obs://'):locator=quote(locator,safe=':/%')
+                    result[key]=prefix+locator
         return result
     return prefix,project
 

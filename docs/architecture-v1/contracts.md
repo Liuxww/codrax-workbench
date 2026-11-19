@@ -8735,7 +8735,7 @@ comparisons retain their previous policy. Analysis fingerprint becomes
 
 ## 2026-10-31 Original version Trace viewer locators
 
-Report links prefer frozen trace_path, then file_path, then download URL; no local cache path inference. Target, baseline and planned inputs share this policy. ZIP members without separate locators retain download URLs. Old report mappings recover original paths at read time when the frozen catalog and current download configuration match; no network requests, reanalysis or published artifact mutation. Existing prefix concatenation/encoding behavior remains. Viewer must accept original path parameters. No C++ or analysis policy changes.
+Report links use the frozen item `trace_path` when present, including ZIP downloads with an explicit viewer object. Without that field, regular files use `file_path` and ZIP entries keep the existing archive download link. Target, baseline and planned inputs use the same mapping. The workbench escapes OBS URI parameter delimiters, whitespace and non-ASCII characters at projection time while preserving `:/` and existing percent escapes. Catalog responses to browsers omit the server-side `trace_path`. Online views can recover paths from old proxy mappings when the frozen catalog and current download configuration match. Downloaded HTML uses the materialized publication.
 
 
 ## 2026-10-31 总览操作丢帧数量对比

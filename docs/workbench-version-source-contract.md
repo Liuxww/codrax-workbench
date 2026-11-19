@@ -106,6 +106,8 @@ Python `options_request` / `options_result` 校验列表，`selected_lookup_requ
 
 not_found 和 ambiguous 均返回空 items，不返回 snapshot_id/version_id/cursor，不允许下载。服务错误不是 not_found。每个候选必须有稳定对象 ID、对象 revision、正整数 size 和 64 位小写十六进制 SHA-256；缺少内容身份时拒绝作为可下载候选，工具可以从存储元数据读取或自行计算。name 只是显示名称，不含路径。kind 为 trace、metrics 或 windows；labels 可含 operation、application、device。
 
+Trace item 可附 `trace_path`，用于工作台生成报告中的查看链接。工作台保留它作为服务端快照元数据，浏览器的版本文件查询结果省略此字段。OBS 原始路径、路径下载模式示例及部署验收见[版本 Trace 查看链接适配](internal-agent-version-trace-viewer-adaptation.md)。
+
 ### 下载
 
 ```json

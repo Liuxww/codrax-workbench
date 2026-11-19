@@ -27,6 +27,7 @@ if action in ('products','versions'):
  if action=='versions':r['product_id']=m['product_id']
 elif action=='lookup':
  r=dict(schema=schema,status='found',snapshot_id='files-s',version_id=m['version_id'],items=[dict(id='o1',name='sample.ftrace',revision='r',kind='trace',size=len(PAYLOAD),sha256=HASH,labels={})],next_cursor=None)
+ if 'trace_path' in c:r['items'][0]['trace_path']=c['trace_path']
 else:
  data=PAYLOAD if not c.get('corrupt') else PAYLOAD[:-1]+b'X'
  if c.get('oversize'):data+=b'X'
@@ -51,19 +52,41 @@ def local_tool(tmp_path):
 
 
 def test_unified_catalog_download_prepare_and_capacity(tmp_path,local_tool):
+    from perfsage.workbench.artifacts import _project
+    from perfsage.workbench.storage import encode
+    from perfsage.workbench.trace_links import report_projection,save_download_links
+
+    locator='obs://trace-bucket/music_001/hitrace/sample run.ftrace'
+    prefix='https://viewer.example/#!/?url='
+    local_tool['settings']['trace_path']=locator
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     selection=group(client,headers,base)
+    products=client.post(base+'/version/products',headers=headers,json={}).json()
+    versions=client.post(base+'/version/versions',headers=headers,
+                         json=dict(parent_query_id=products['query_id'],selected_id='p')).json()
+    files=client.post(base+'/version/files',headers=headers,
+                      json=dict(parent_query_id=versions['query_id'],selected_id='b1'))
+    assert files.status_code==200 and 'trace_path' not in files.json()['items'][0]
     response=client.post(base+'/version-import',json={'groups':[selection],'request_key':'local'},headers=headers)
     assert response.status_code==202,response.text
     job=response.json()['id'];run_prepare(app,job)
     with app.state.store.db() as db:
         dataset=db.execute('SELECT * FROM datasets WHERE id=?',(response.json()['id'],)).fetchone()
         asset=db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset['id'],)).fetchone()
+    assert json.loads(dataset['request'])['version_groups'][0]['items'][0]['trace_path']==locator
     assert dataset['status']=='ready'
     assert Path(asset['storage_path']).read_bytes()==TRACE
     assert not list(Path(asset['storage_path']).parent.glob('*.part'))
     assert not list((app.state.store.root/'tmp'/'version-source').iterdir())
     assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id']==dataset['id']
+    store=app.state.store
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(prefix),))
+    local=Path(asset['storage_path'])
+    save_download_links(store,dict(id=job,project_id=dataset['project_id']),dict(dataset_ids=[dataset['id']]),
+                        [dict(asset_id=asset['id'],path=str(local))])
+    _,project=report_projection(store,job)
+    assert _project(project(dict(trace_url=local.as_uri())))['trace_url']==prefix+locator.replace(' ','%20')
 
 
 @pytest.mark.parametrize('changes',({'oversize':True},{'exit':2},{'error':'authentication_failed'}))
