@@ -72,6 +72,23 @@ void source_metadata_line(Store& store,std::string_view raw,I line) {
         const I retained=number(match[1]),written=number(match[2]);
         if(written>retained)note_trace_loss(store,"ftrace_buffer_overwrite",written-retained,line);
     }
+    static const std::regex cluster_order(R"(^\s*#\s*codrax_cpu_cluster_order:\s*ascending_cpu_id\s*$)");
+    if(std::regex_match(text,cluster_order)) {
+        store.metadata["cpu_capacity_cluster_order"]="ascending_cpu_id";
+        return;
+    }
+    static const std::regex capacity(R"(/sys/devices/system/cpu/cpu([0-9]+)/cpu_capacity\s*[:=]\s*([0-9]+)\s*$)");
+    if(std::regex_search(text,match,capacity)) {
+        const I cpu=number(match[1].str()),value=number(match[2].str());
+        if(cpu>=64||value<=0)return; // next_info carries at most 64 bits.
+        auto& topology=store.metadata["cpu_capacity_topology"];
+        if(topology.null())topology=Object{};
+        auto& row=topology[std::to_string(cpu)];
+        if(row.null())row=Object{{"cpu",cpu},{"capacity",value},{"source_reference",line},
+            {"metadata_source","captured_sysfs"}};
+        else if(row.at("capacity").integer()!=value)row["capacity"]=Value();
+        return;
+    }
     static const std::regex sysfs(R"(/sys/devices/system/cpu/(?:cpufreq/policy|cpu)([0-9]+)(?:/cpufreq)?/(related_cpus|cpuinfo_max_freq|scaling_max_freq)\s*[:=]\s*([0-9, \t-]+)\s*$)");
     if(!std::regex_search(text,match,sysfs))return;
     const auto key=match[1].str(),field=match[2].str(),value=match[3].str();

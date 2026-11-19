@@ -539,6 +539,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             EventDecodePlan plan;plan.present=present;plan.payload=(uses&perfsage::facts::analysis_payload)||present;
             plan.text_body=item.second.marker||(uses&perfsage::facts::text_body_payload);
             plan.supplement=(uses&perfsage::facts::export_supplement)||present||perfsage::facts::supplemental_header(name);
+            if(name=="sched_switch")plan.supplement=std::any_of(item.second.fields.begin(),item.second.fields.end(),
+                [](const auto& field){return field.name=="next_info";});
             if(!plan.payload) {
                 std::unordered_map<std::string,const Field*> last;
                 for(const auto& field:item.second.fields)if(field.name.rfind("common_",0)!=0)last[field.name]=&field;
@@ -567,6 +569,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";
         builder.present_continuous=present_continuous!=0;
         builder.catalogue_only=metadata_only==2;builder.selected_windows=metadata_only==3;
+        builder.scheduler_constraints_only=metadata_only==1;
         for(std::size_t i=0;i<range_count;++i)builder.windows.emplace_back(ranges[2*i],ranges[2*i+1]);
         Cursor cursor;
         std::uint64_t payload_attempts=0,header_attempts=0;

@@ -374,7 +374,7 @@ static bool is_ftrace_metadata(std::string_view line) {
     if(first==std::string_view::npos)return true; // Trace header separator.
     line.remove_prefix(first);
     for(const auto* prefix:{"tracer:","entries-in-buffer/entries-written:","CPU:","CPU ",
-                            "LOST ","lost events:","/sys/devices/system/cpu/","TASK-PID"})
+                            "LOST ","lost events:","/sys/devices/system/cpu/","codrax_cpu_cluster_order:","TASK-PID"})
         if(line.rfind(prefix,0)==0)return true;
     // ftrace prints the flag legend as an arrow and the column guide as bars.
     const auto text=line.find_first_not_of(" |/_->=\t");

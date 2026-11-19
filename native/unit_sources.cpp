@@ -349,7 +349,7 @@ bool text_trace(const std::string& format,const std::string& path);
 Value parser_identity(const Value& descriptor,const Value& policy,const Value& input) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",8},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",10},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
@@ -1926,9 +1926,18 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
     auto owner=build_system_store(mapped,descriptor,policy,max_bytes,max_events,max_line,control,true);
     auto& raw=perfsage::facts::mutable_view(owner.get());
     store.decode_statistics=raw.decode_statistics;
-    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","sys_sections","lock_namespace_processes","lock_namespace_threads"})
+    for(const auto* key:{"captured_cpu_policy_files","cpu_frequency_domains","cpu_frequency_metadata_status","cpu_capacity_cluster_order","sys_sections","lock_namespace_processes","lock_namespace_threads"})
         if(!raw.metadata.at(key).null())store.metadata[key]=raw.metadata.at(key);
     // A clean/unknown raw supplement cannot erase loss reported by the export.
+    if(const auto* captured=std::get_if<Object>(&raw.metadata.at("cpu_capacity_topology").data)) {
+        auto& topology=store.metadata["cpu_capacity_topology"];
+        if(topology.null())topology=Object{};
+        for(const auto& item:*captured) {
+            auto& row=topology[item.first];
+            if(row.null())row=item.second;
+            else if(row.at("capacity").integer()!=item.second.at("capacity").integer())row["capacity"]=Value();
+        }
+    }
     if(!perfsage::facts::trace_integrity_complete(raw)) {
         for(const auto& issue:raw.metadata.at("trace_integrity").at("issues").items())
             perfsage::facts::note_trace_loss(store,issue.at("reason").text(),issue.at("count").integer(),issue.at("line").integer());
@@ -1939,6 +1948,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
     const std::pair<const char*,const char*> selected[]={
         {"thread_lifecycles","thread_lifecycles"},{"clock_sync_points","clock_sync_points"},
         {"interrupt_intervals","interrupt_payload"},{"cpu_idle_intervals","cpu_idle_intervals"},
+        {"next_info","next_info"},{"scheduler_idle_intervals","scheduler_idle_intervals"},
         {"async_marker_endpoints","async_raw_endpoints"},{"instant_markers","instant_markers"},
         {"block_requests","block_requests"},{"io_intervals","io_intervals"},{"filemap_events","filemap"},{"present_signals","present_signals"}};
     for(const auto& item:selected) {

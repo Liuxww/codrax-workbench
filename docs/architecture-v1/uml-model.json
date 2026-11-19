@@ -2568,6 +2568,15 @@
         "seed existing Sleep deep analysis on exact grouped intervals; no duplicate root rules or new default budget"
       ]
     },
+    "ConstraintFactsSource": {
+      "kind": "cpp",
+      "implementation": "native/unit_constraint_facts.h/.cpp",
+      "members": [
+        "query(tid, ranges, control): Runnable mask epochs and occupied/idle CPU intervals",
+        "query: same-source exact Running and next_info switch-in matches with captured capacities or source-approved cluster ranks",
+        "native supplementary analysis consumes bounded facts to admit cpu_affinity_capacity_limit"
+      ]
+    },
     "OhFrameExecutionExplanations": {
       "kind": "cpp",
       "members": [

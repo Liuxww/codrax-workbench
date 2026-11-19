@@ -210,6 +210,7 @@ public:
     // Invocation-local acquisition policy. Empty windows keep the full parser
     // contract; selected mode preserves carry-in scheduler state/marker stacks.
     bool catalogue_only=false,selected_windows=false;
+    bool scheduler_constraints_only=false;
     std::vector<std::pair<std::int64_t,std::int64_t>> windows;
     bool retains(std::int64_t start,std::int64_t end)const noexcept;
     Builder();
@@ -232,11 +233,13 @@ private:
     std::map<std::int64_t,std::vector<std::int64_t>> process_candidates;
     std::map<std::string,std::vector<Value>> pending_io,interrupts;
     std::map<std::int64_t,Value> idle;
+    std::map<std::int64_t,std::pair<std::int64_t,std::int64_t>> scheduler_idle;
     std::set<std::int64_t> scheduler_named;
     void issue(std::int64_t,const std::string&);
     void scheduler_damage(std::int64_t,const std::string&,const std::vector<std::int64_t>&,std::int64_t);
     void observe(std::int64_t,std::int64_t,std::int64_t,const std::string& = "first_observed_event");
     void change(std::int64_t,std::int64_t,int,std::int64_t,std::int64_t=-1);
+    void record_switch_constraints(const Event&,std::int64_t,std::int64_t);
     void event(Event&);
 };
 }

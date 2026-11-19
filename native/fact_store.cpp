@@ -409,9 +409,11 @@ void Builder::issue(std::int64_t line,const std::string& reason){
     if(quality.items().size()<20)quality.push(Object{{"line",line},{"reason",reason}});
 }
 void Builder::note_quality(std::int64_t line,const std::string& reason){
+    scheduler_idle.clear();
     issue(line,reason);note_trace_loss(store,"skipped_source_event: "+reason,1,line);
 }
 void Builder::scheduler_damage(std::int64_t line,const std::string& reason,const std::vector<std::int64_t>& tids,std::int64_t cpu){
+    scheduler_idle.erase(cpu);
     issue(line,reason);if(tids.empty())active.clear();else for(auto tid:tids)active.erase(tid);running_cpu.erase(cpu);
 }
 void Builder::observe(std::int64_t tid,std::int64_t stamp,std::int64_t line,const std::string& authority){
@@ -436,6 +438,28 @@ void Builder::change(std::int64_t tid,std::int64_t stamp,int kind,std::int64_t l
 }
 bool source_resource_event(std::string_view kind) noexcept {
     return kind=="cpu_frequency"||kind=="cpu_frequency_limits";
+}
+void Builder::record_switch_constraints(const Event& e,std::int64_t prev,std::int64_t next) {
+    if(prev<0||next<0)throw std::runtime_error("negative sched_switch TID");
+    const auto info=e.fields.find("next_info");
+    auto& snapshots=std::get<Object>(store.metadata["next_info"].data);
+    const auto old=snapshots.find(std::to_string(next));
+    if(next&&(info!=e.fields.end()||(old!=snapshots.end()&&!old->second.items().empty()&&
+        !old->second.items().back().items()[1].text().empty()))) {
+        append(store.metadata,"next_info",next,Array{e.stamp,info==e.fields.end()?std::string():info->second,e.line});
+    }
+    if(e.cpu<0)return;
+    const auto entry=scheduler_idle.find(e.cpu);
+    if(entry!=scheduler_idle.end()) {
+        const auto [start,line]=entry->second;
+        if(prev==0&&next>0&&e.stamp>start) {
+            store.append_event("scheduler_idle_intervals",Object{{"cpu",e.cpu},
+                {"start_ns",start},{"end_ns",e.stamp},{"entry_line",line},{"exit_line",e.line},
+                {"relation_kind","sched_switch_idle_task"}});
+        }
+        scheduler_idle.erase(entry);
+    }
+    if(prev>0&&next==0)scheduler_idle.emplace(e.cpu,std::make_pair(e.stamp,e.line));
 }
 void Builder::consume(Event e){
     if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
@@ -462,7 +486,7 @@ void Builder::consume(Event e){
             [](const auto& range,std::int64_t time){return range.second<=time;});
         if(store.event_count&&previous!=windows.end()&&e.stamp>=previous->second) {
             active.clear();running_cpu.clear();last_cpu.clear();stacks.clear();
-            asynchronous.clear();pending_io.clear();interrupts.clear();idle.clear();
+            asynchronous.clear();pending_io.clear();interrupts.clear();idle.clear();scheduler_idle.clear();
         }
     }
     ++store.event_count;store.line_count=std::uint64_t(e.line);
@@ -542,6 +566,12 @@ void Builder::event(Event& e){
         const auto pp=number(f,hm?"pprio":"prev_prio"),np=number(f,hm?"nprio":"next_prio");
         std::string flag=field(f,"prev_state").text();
         if(hm){const auto n=number(f,"pstate").integer(-1);flag=n==0?"R":n==1?"S":n==2?"D":n==16?"X":n==256?"R+":"?";}
+        const bool known_state=flag=="R"||flag=="R+"||flag=="S"||flag=="D"||flag=="I"||flag=="X"||
+            flag=="Z"||flag=="T"||flag=="t"||flag=="P";
+        if(scheduler_constraints_only) {
+            record_switch_constraints(e,prev,nxt);
+            return;
+        }
         observe(prev,t,l);observe(nxt,t,l);
         for(const auto& entry:{std::pair<std::int64_t,const char*>{prev,"prev_comm"},{nxt,"next_comm"}}) {
             const auto recorded=field(f,entry.second).text();
@@ -560,14 +590,11 @@ void Builder::event(Event& e){
                 throw IntegerRangeError("nonquantitative scheduler-state count exceeds signed 64-bit range");
             count=std::int64_t(current?*current+1:1);
         }
-        const auto info=f.find("next_info");auto& infos=std::get<Object>(store.metadata["next_info"].data);
-        const auto old_info=infos.find(std::to_string(nxt));
-        if(nxt&&(info!=f.end()||(old_info!=infos.end()&&!old_info->second.items().empty()&&!old_info->second.items().back().items()[1].text().empty())))
-            append(store.metadata,"next_info",nxt,Array{t,info==f.end()?std::string():info->second,l});
-        if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D"&&flag!="I"&&flag!="X"&&flag!="Z"&&flag!="T"&&flag!="t"&&flag!="P")throw std::runtime_error("unknown prev_state");
+        if(!known_state)throw std::runtime_error("unknown prev_state");
         if(running_cpu.count(cpu)&&running_cpu[cpu]!=prev)scheduler_damage(l,"CPU_switch_discontinuity",{prev,running_cpu[cpu]},cpu);
         if(nxt&&active.count(nxt)&&active[nxt].state==1&&(!running_cpu.count(cpu)||running_cpu[cpu]!=nxt))
             scheduler_damage(l,"thread_running_on_multiple_CPUs",{nxt},cpu);
+        record_switch_constraints(e,prev,nxt);
         running_cpu[cpu]=nxt;const int state=flag=="R"||flag=="R+"?2:flag=="S"?3:flag=="D"?4:0;
         if(active.count(prev)&&active[prev].state==1)change(prev,t,state,l);else active[prev]={t,l,-1,state};
         if(active.count(nxt)&&(active[nxt].state==3||active[nxt].state==4)){issue(l,"missing_wakeup_before_switch_in");active.erase(nxt);}
@@ -989,6 +1016,8 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
         const auto key=std::string(family)=="binder_events"||std::string(family)=="filemap_events"?"timestamp_ns":"start_ns";
         store.sort_events(family,key);
     }
+    if(store.event_rows("scheduler_idle_intervals").size())
+        store.sort_events("scheduler_idle_intervals","start_ns");
     // Typed Binder endpoint pairing, including non-overlapping transaction reuse.
     // Preserve the public timestamp-stable event order. Pair through a compact
     // pointer permutation instead of copying every map/string twice.
@@ -1089,7 +1118,7 @@ const Value* Store::metadata_family(const std::string& family)const{
     return found==values.end()?nullptr:&found->second;
 }
 bool Store::compact_family(const std::string& family)noexcept{
-    return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="filemap_events"||family=="frame_timeline"||
+    return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="scheduler_idle_intervals"||family=="filemap_events"||family=="frame_timeline"||
         family=="binder_events"||family=="binder_pairs"||family=="block_requests"||family=="io_intervals";
 }
 MetadataRows Store::event_rows(const std::string& family)const{
@@ -1559,7 +1588,7 @@ struct FactWireReader {
                 for(std::size_t i=0;i<n;++i){
                     // Recursive schema definitions can reallocate schemas.
                     auto key=schemas[id][i];
-                    if(depth==0&&store&&(key=="interrupt_intervals"||key=="cpu_idle_intervals"||
+                    if(depth==0&&store&&(key=="interrupt_intervals"||key=="cpu_idle_intervals"||key=="scheduler_idle_intervals"||
                             key=="filemap_events"||key=="frame_timeline")){
                         if(in.peek()==7){get<std::uint8_t>(in);store->compact_metadata_.emplace(key,compact());o.emplace(std::move(key),Array{});continue;}
                     }

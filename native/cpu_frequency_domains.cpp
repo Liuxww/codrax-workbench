@@ -32,6 +32,13 @@ bool synchronized(const std::vector<Point>& a,const std::vector<Point>& b) {
     }
     return changes;
 }
+bool synchronized_limits(const std::vector<Point>& first,const std::vector<Point>& second) {
+    if(first.empty()||first.size()!=second.size())return false;
+    for(std::size_t i=0;i<first.size();++i)
+        if(first[i].a!=second[i].a||first[i].b!=second[i].b||
+           std::abs(first[i].stamp-second[i].stamp)>sync_tolerance_ns)return false;
+    return true;
+}
 std::uint64_t signature(const std::vector<Point>& rows) {
     std::uint64_t h=1469598103934665603ULL;
     for(const auto& p:rows){h^=std::uint64_t(p.a);h*=1099511628211ULL;}
@@ -47,12 +54,15 @@ struct CpuFrequencyDomains::Data {
     struct ComputeCluster {I minimum,maximum;double scale;std::vector<I> cpus;};
     std::vector<ComputeCluster> compute_clusters;
     std::map<I,std::size_t> compute_membership;
+    Value capacity_topology;
     explicit Data(const facts::Store& source):store(source){}
 };
 CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::uint32_t* cancelled)
     :data_(std::make_unique<Data>(store)) {
     poll(cancelled);
     auto& d=*data_;std::set<I> cpus;
+    const bool capacity_order=store.metadata.at("cpu_capacity_cluster_order").text()=="ascending_cpu_id";
+    std::vector<std::pair<std::vector<I>,std::string>> capacity_groups;
     const auto& families=store.point_families();
     std::size_t checked=0;
     for(const char* family:{"cpu_frequencies","cpu_frequency_limits"}) {
@@ -105,6 +115,7 @@ CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::ui
             }
             if(candidate>=0&&!ambiguous)representative=candidate;
         }
+        if(capacity_order)capacity_groups.emplace_back(members,"captured_policy_membership");
         add(std::move(members),representative,"explicit_policy_membership",real(get(row,"reference_frequency")),get(row,"reference_kind").text());
     }
     // Hash only the value sequence. Verify every timestamp and value before
@@ -127,6 +138,16 @@ CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::ui
                 for(I cpu:group){const auto t=store.point_rows("cpu_frequencies",cpu)[i].stamp;low=std::min(low,t);high=std::max(high,t);}
                 if(high-low>sync_tolerance_ns){common_clock=false;break;}
                 if((checked++&4095u)==0)poll(cancelled);
+            }
+            if(capacity_order&&common_clock&&!anchors.empty()) {
+                const auto& frequencies=store.point_rows("cpu_frequencies",leader);
+                const auto& limits=store.point_rows("cpu_frequency_limits",anchors.front());
+                if(frequencies.size()>=3&&std::any_of(std::next(frequencies.begin()),frequencies.end(),
+                    [&](const auto& point){return point.a!=frequencies.front().a;})&&
+                    std::all_of(std::next(anchors.begin()),anchors.end(),[&](I cpu){
+                        return synchronized_limits(limits,store.point_rows("cpu_frequency_limits",cpu));})) {
+                    capacity_groups.emplace_back(group,"synchronized_frequency_and_policy_limits");
+                }
             }
             if(group.size()>1&&anchors.size()==1&&common_clock)add(group,anchors.front(),"synchronized_frequency_and_unique_limit_representative",0,{});
             else for(I cpu:group)add({cpu},cpu,"cpu_local_membership_unknown",0,{});
@@ -165,6 +186,20 @@ CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::ui
         cluster.scale=std::round(std::pow(2./3.,double(d.compute_clusters.size()-1-i))*10000.)/10000.;
         for(I cpu:cluster.cpus)d.compute_membership.emplace(cpu,i);
     }
+    for(auto& group:capacity_groups)std::sort(group.first.begin(),group.first.end());
+    std::sort(capacity_groups.begin(),capacity_groups.end());
+    Object topology;
+    I previous=-1,rank=0;
+    for(const auto& [members,basis]:capacity_groups) {
+        if(members.empty()||members.front()<=previous){topology.clear();break;}
+        previous=members.back();
+        ++rank;
+        Array ids;for(I cpu:members)ids.emplace_back(cpu);
+        for(I cpu:members)if(cpu>=0&&cpu<64)
+            topology.emplace(std::to_string(cpu),Object{{"cpu",cpu},{"capacity_rank",rank},
+                {"cluster_cpus",ids},{"cluster_evidence",basis},{"ordering","source_approved_ascending_cpu_id"}});
+    }
+    if(!topology.empty())d.capacity_topology=std::move(topology);
 }
 CpuFrequencyDomains::~CpuFrequencyDomains()=default;
 Value CpuFrequencyDomains::describe()const {
@@ -297,7 +332,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
             {"observed_min_frequency",cluster.minimum},{"observed_max_frequency",cluster.maximum},
             {"compute_scale",cluster.scale}});
     }
-    return Object{{"schema","cpu-frequency-supply/1"},{"domains",describe()},
+    Object result{{"schema","cpu-frequency-supply/1"},{"domains",describe()},
         {"compute_policy","perf-mcp-trace-cluster-scale/1"},{"compute_scale_basis","heuristic_not_measured"},
         {"compute_clusters",std::move(compute_clusters)},{"compute_saved_ns",rounded(compute_saved)},
         {"cluster_saved_ns",std::max<I>(0,rounded(compute_saved)-total_saved)},
@@ -308,6 +343,8 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
         {"active_limit_intervals",std::move(active_limits)},
         {"model","linear_frequency_scaling"},{"minimum_response_delay_ns",I(1000000)},
         {"attribution","disjoint_running_intervals_sources_included_in_total_not_additive"}};
+    if(!d.capacity_topology.null())result["cpu_capacity_topology"]=d.capacity_topology;
+    return result;
 }
 void normalized_frequency_columns(const Value& supply,std::vector<I>& bounds,std::vector<I>& cpus,std::vector<double>& values) {
     bounds.clear();cpus.clear();values.clear();

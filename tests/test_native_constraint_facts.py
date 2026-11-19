@@ -2,10 +2,20 @@
 
 The scope-query epoch/platform checks live in native_parallel_2_investigation.cpp.
 """
+import sqlite3
+
 import pytest
 
 from test_native_unit_sources_production import execute
 from test_native_io_solution_rs2 import facts_path,read_facts
+from test_native_parallel_1_sources_scopes import _execute,_make_official_export,_source
+from test_sys_native_facts import capture
+
+
+def affinity_metric():
+    return dict(source_id='external',metric_id='snapshot',record_id='snapshot',side='target',
+        metric_kind='jank',metric_definition_id='external',definition_revision='1',count=1,scope={},
+        locations=[dict(trace_id='actual.ftrace',unit='ns',start=1001000000,end=1121000000,thread_id=10)])
 
 
 @pytest.mark.parametrize('platform,info',[
@@ -22,11 +32,169 @@ def test_raw_snapshots_are_preserved_without_inventing_affinity_wait(tmp_path,pl
         'com.demo.app-10 (10) [000] .... 1.130000000: sched_switch: prev_comm=com.demo.app prev_pid=10 prev_prio=120 prev_state=R ==> next_comm=com.demo.app next_pid=10 next_prio=120 next_info='+info,
         'com.demo.app-10 (10) [000] .... 1.150000000: sched_switch: prev_comm=com.demo.app prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120',
     ])+'\n'
-    metric=dict(source_id='external',metric_id='snapshot',record_id='snapshot',side='target',
-        metric_kind='jank',metric_definition_id='external',definition_revision='1',count=1,scope={},
-        locations=[dict(trace_id='actual.ftrace',unit='ns',start=1001000000,end=1121000000,thread_id=10)])
-    result=execute(tmp_path,text=text,metrics=[metric],configure=lambda config:config.update(frame_platform=platform))['analysis']
+    result=execute(tmp_path,text=text,metrics=[affinity_metric()],configure=lambda config:config.update(frame_platform=platform))['analysis']
     finding=next(row for row in result['findings'] if row['metric_id']=='snapshot')
     facts=read_facts(facts_path(tmp_path))
     assert facts['next_info']['10']==[[990000000,info,1],[1130000000,info,4]]
     assert not any(row['root_cause_id']=='cpu_affinity_wait' for row in finding['native_frame_explanations'])
+
+
+@pytest.mark.parametrize('platform,final_info,idle_next,expected',[
+    ('all','1,166,1,0,0,0,3',0,True),
+    ('guest','1,166,1,0,0,0,3',0,True),
+    ('aosp','1,166,1,0,0,0,3',0,False),
+    ('all','3,166,1,0,0,0,3',0,False),
+    ('all','1,166,1,0,0,0,3',31,False),
+    ('all','1,166,1,0,0,0,3,9',0,False),
+])
+def test_affinity_wait_uses_seven_fields_and_closed_scheduler_idle_interval(
+        tmp_path,platform,final_info,idle_next,expected):
+    def switch(time,cpu,prev,next_tid,info=None):
+        suffix=f' next_info={info}' if info else ''
+        return (f'thread-{prev} ({prev}) [{cpu:03}] .... {time}: sched_switch: '
+                f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_pid={next_tid} next_prio=120{suffix}')
+
+    text='\n'.join([
+        switch('0.990000000',0,0,10,'1,100,1,0,0,0,0'),
+        switch('0.995000000',1,0,30),
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
+        switch('1.012000000',1,30,idle_next),
+        switch('1.021000000',0,10,20),
+        switch('1.071000000',1,idle_next,30),
+        switch('1.081000000',0,20,10,final_info),
+        'com.demo.app-10 (10) [000] .... 1.121000000: print: E',
+        switch('1.130000000',0,10,0),
+        switch('1.150000000',1,30,0),
+    ])+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    causes=[row for row in finding['native_frame_explanations'] if row['root_cause_id']=='cpu_affinity_wait']
+    if not expected:
+        assert causes==[]
+        return
+    cause,=causes
+    assert cause['impact_duration_ms']==50
+    epoch,=cause['investigation_detail']['epochs']
+    assert epoch['format']=='harmony_next_info_7'
+    assert epoch['allowed_cpus']==[0]
+    assert epoch['excluded_idle_cpus']==[1]
+    assert epoch['end_snapshot']['raw']==final_info
+    idle,=epoch['excluded_idle_evidence']
+    assert (idle['cpu'],idle['relation_kind'])==(1,'sched_switch_idle_task')
+
+
+def test_export_native_sys_supplement_preserves_scheduler_constraints(tmp_path):
+    database,raw=tmp_path/'export.db',tmp_path/'original.sys'
+    _make_official_export(database)
+    info='1,100,1,0,0,0,0'
+    capture(raw,[
+        (1,'sched_switch',1000,dict(prev_pid=1000,next_pid=0,prev_state='S',next_info='')),
+        (100001,'sched_switch',0,dict(prev_pid=0,next_pid=1000,prev_state='R',next_info=info)),
+    ],names={1000:'com.example.app'},processes={1000:1000})
+    raw.write_bytes(b'# /sys/devices/system/cpu/cpu0/cpu_capacity: 384\n'+raw.read_bytes())
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE metadata(name, str_value)")
+        conn.execute("INSERT INTO metadata VALUES (?, ?)",
+                     ('/sys/devices/system/cpu/cpu1/cpu_capacity','1024'))
+    source=_source('export',database,format='trace_streamer_db',platform='harmony')
+    asset=dict(source,cache_directory=str(tmp_path/'facts'),source_supplement=dict(
+        source_id=source['source_id'],sha256=source['sha256'],path=str(raw),format='openharmony_sys'))
+    result=_execute(tmp_path,[source],input_assets=[asset])
+    assert result['analysis']['sources'][0]['status']=='observed'
+    facts=read_facts(facts_path(tmp_path))
+    snapshot,=facts['next_info']['1000']
+    assert snapshot[:2]==[1000100001,info]
+    idle,=facts['scheduler_idle_intervals']
+    assert (idle['cpu'],idle['start_ns'],idle['end_ns'])==(0,1000000001,1000100001)
+    assert {row['cpu']:row['capacity'] for row in facts['cpu_capacity_topology'].values()}=={0:384,1:1024}
+
+
+def running_capacity_trace(raw):
+    def switch(time,cpu,prev,next_tid,info=None):
+        suffix=f' next_info={info}' if info else ''
+        return (f'thread-{prev} ({prev}) [{cpu:03}] .... {time}: sched_switch: '
+                f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_pid={next_tid} next_prio=120{suffix}')
+    return [
+        switch('0.990000000',0,0,10,raw),
+        switch('0.995000000',1,0,30),
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
+        switch('1.012000000',1,30,0),
+        switch('1.021000000',0,10,20),
+        switch('1.071000000',1,0,30),
+        switch('1.081000000',0,20,10,raw),
+        'com.demo.app-10 (10) [000] .... 1.121000000: print: E',
+        switch('1.130000000',0,10,0),
+        switch('1.150000000',1,30,0),
+    ]
+
+
+@pytest.mark.parametrize('platform,mask,capacities,expected',[
+    ('all','1',[(0,384),(1,1024)],True),
+    ('guest','1',[(0,384),(1,1024)],True),
+    ('aosp','1',[(0,384),(1,1024)],False),
+    ('all','3',[(0,384),(1,1024)],False),
+    ('all','5',[(0,384),(1,1024)],False),
+    ('all','2',[(0,384),(1,1024)],False),
+    ('all','1',[(0,384),(1,384)],False),
+    ('all','1',[(0,384),(1,1024),(1,512)],False),
+    ('all','1',[],False),
+])
+def test_running_capacity_requires_exact_switch_in_mask_and_captured_topology(
+        tmp_path,platform,mask,capacities,expected):
+    topology=[f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {capacity}'
+              for cpu,capacity in capacities]
+    raw=f'{mask},100,1,0,0,0,0'
+    text='\n'.join(topology+running_capacity_trace(raw))+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    causes=[row for row in finding['native_frame_explanations']
+            if row['root_cause_id']=='cpu_affinity_capacity_limit']
+    if not expected:
+        assert causes==[]
+        return
+    cause,=causes
+    assert cause['impact_duration_ms']==60
+    assert cause['scheduler_state']=='running'
+    assert not cause['impact_is_additive']
+    placement,second=cause['investigation_detail']['placements']
+    assert second['switch_in_ns']==1081000000
+    assert placement['cpu']==0
+    assert placement['switch_in_ns']==990000000
+    assert placement['next_info']['raw']==raw
+    assert placement['actual_cpu_capacity']==384
+    assert placement['allowed_max_capacity']==384
+    higher,=placement['excluded_higher_capacity_cpus']
+    assert higher['cpu']==1 and higher['capacity']==1024
+
+
+@pytest.mark.parametrize('cluster_count,approved',[(1,True),(4,True),(5,True),(4,False)])
+def test_running_capacity_orders_observed_clusters_without_fixed_count(tmp_path,cluster_count,approved):
+    rows=[]
+    for group in range(cluster_count):
+        for cpu in (2*group,2*group+1):
+            for timestamp,step in [('0.965000000',0),('0.970000000',1),('0.975000000',0)]:
+                freq=600000+group*100000+step*50000
+                rows.append(f'idle-0 (0) [{cpu:03}] .... {timestamp}: cpu_frequency: state={freq} cpu_id={cpu}')
+            rows.append(f'idle-0 (0) [{cpu:03}] .... 0.980000000: cpu_frequency_limits: min=600000 max=1200000 cpu_id={cpu}')
+    text=('# codrax_cpu_cluster_order: ascending_cpu_id\n' if approved else '')+'\n'.join(
+        sorted(rows,key=lambda line:line.split('.... ',1)[1])+running_capacity_trace('3,100,1,0,0,0,0'))+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform='all'))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    causes=[row for row in finding['native_frame_explanations']
+            if row['root_cause_id']=='cpu_affinity_capacity_limit']
+    if not approved or cluster_count==1:
+        assert causes==[]
+        assert finding['states_ns']['running']==60000000
+        return
+    cause,=causes
+    detail=cause['investigation_detail']
+    assert detail['topology_basis']=='source_approved_cpu_index_order'
+    assert cause['impact_duration_ns']==60000000
+    for group in range(cluster_count):
+        cluster=[2*group,2*group+1]
+        for cpu in cluster:
+            row=detail['cpu_capacity_topology'][str(cpu)]
+            assert row['cluster_cpus']==cluster and row['capacity_rank']==group+1

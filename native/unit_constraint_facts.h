@@ -12,6 +12,6 @@ private:
     struct Running {const facts::State* state;I tid;};
     const facts::Store* store_;
     std::map<I,std::vector<Running>> running_;
-    std::map<I,std::vector<facts::MetadataRow>> idle_;
+    std::map<std::pair<I,int>,std::vector<facts::MetadataRow>> idle_;
 };
 }

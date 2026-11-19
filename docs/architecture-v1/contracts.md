@@ -10005,3 +10005,15 @@ GC 采用帧线程执行、实际等待或既有阻塞线程在贡献区间上�
 
 Python 报告投影透传目标及基线各自的标签。帧卡片头部以 ms 显示时长，可按标签名称搜索。
 标签与根因、问题统计及版本差异分别存放。缺字段的旧卡片按无标签显示。
+
+### Running 的 CPU 亲和与容量取证
+
+采集适配将同源 sysfs 容量记录投影为 `cpu_capacity_topology`，以实际 CPU ID 索引容量和来源引用。
+容量冲突按该 CPU 未知处理。同源采集头声明 `# codrax_cpu_cluster_order: ascending_cpu_id` 时，
+可复用已采集频率策略成员关系，或通过同步变频和一致的限频证据分簇，再按簇内 CPU 编号排序。
+簇数由证据决定，产生的 `capacity_rank` 是相对等级，同源实测容量优先。范围查询在同一 TID、源与切入时刻
+将 Running 区间和该次 `next_info` 关联，生成 `constraint_running_placements`。
+原生归因要求实际运行核在允许集合内、允许集合每个 CPU 的容量已知、源内有容量严格高于允许集合
+上限的 CPU。结论 `cpu_affinity_capacity_limit` 追加到补充解释，按交集后的 Running 区间并集
+计量，应用既有影响门槛，保留原首因。该计量描述切入约束下的实测运行时长。
+使用鸿蒙调度记录的卓易通结果延续该来源边界。显式 Android/AOSP 不应用鸿蒙 `next_info`。

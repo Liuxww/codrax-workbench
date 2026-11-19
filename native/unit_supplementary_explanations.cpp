@@ -1102,6 +1102,81 @@ A frequency_causes(const V &finding, const V &policy) {
   }
   return out;
 }
+A affinity_capacity_causes(const V &finding, const V &policy) {
+  constexpr auto mechanism = "cpu_affinity_capacity_limit";
+  if (excluded(finding, mechanism))
+    return {};
+  const auto &context = f(facts(finding), "resource_context");
+  const auto &placements = rows(f(context, "constraint_running_placements"));
+  const auto &captured_topology = f(context, "cpu_capacity_topology");
+  const bool ranked = captured_topology.null();
+  const auto &topology = ranked ? f(f(context, "frequency_supply"), "cpu_capacity_topology") : captured_topology;
+  const auto *capacity_field = ranked ? "capacity_rank" : "capacity";
+  const auto *cpus = std::get_if<O>(&topology.data);
+  if (placements.empty() || !cpus)
+    return {};
+
+  std::vector<Span> spans;
+  A evidence, marks;
+  std::size_t matched = 0;
+  const I tid = integer(finding, "thread_id");
+  for (const auto &placement : placements) {
+    const auto &allowed = rows(f(f(placement, "next_info"), "allowed_cpus"));
+    const I cpu = integer(placement, "cpu");
+    I allowed_max = 0, running_capacity = 0;
+    bool complete = !allowed.empty();
+    for (const auto &candidate : allowed) {
+      const I id = candidate.integer();
+      const auto key = std::to_string(id);
+      const I capacity = integer(f(topology, key.c_str()), capacity_field);
+      if (capacity <= 0) {
+        complete = false;
+        break;
+      }
+      allowed_max = std::max(allowed_max, capacity);
+      if (id == cpu)
+        running_capacity = capacity;
+    }
+    if (!complete || !running_capacity)
+      continue;
+    A excluded_higher;
+    for (const auto &entry : *cpus)
+      if (integer(entry.second, capacity_field) > allowed_max)
+        excluded_higher.push_back(entry.second);
+    if (excluded_higher.empty())
+      continue;
+
+    const I start = integer(placement, "start_ns"), end = integer(placement, "end_ns");
+    spans.emplace_back(start, end);
+    if (matched++ >= 16)
+      continue;
+    auto witness = placement;
+    witness[ranked ? "actual_cpu_capacity_rank" : "actual_cpu_capacity"] = running_capacity;
+    witness[ranked ? "allowed_max_capacity_rank" : "allowed_max_capacity"] = allowed_max;
+    witness["excluded_higher_capacity_cpus"] = std::move(excluded_higher);
+    evidence.push_back(std::move(witness));
+    marks.emplace_back(O{{"thread_id",tid},{"name","Running"},{"marker_type","state"},
+                         {"start_ns",start},{"end_ns",end}});
+  }
+  spans = unite(std::move(spans));
+  const I observed = duration(spans);
+  if (observed < threshold(finding, policy))
+    return {};
+  return {O{{"root_cause_id",mechanism},{"root_cause","CPU亲和限制下的低容量核运行"},
+            {"source","deterministic_explanation"},{"supplementary",true},{"thread_id",tid},
+            {"start_ns",f(finding,"start_ns")},{"end_ns",f(finding,"end_ns")},
+            {"impact_duration_ns",observed},{"impact_duration_ms",double(observed)/1e6},
+            {"scheduler_state","running"},{"impact_is_additive",false},
+            {"measurement_basis","running_with_capacity_restricted_switch_in"},
+            {"evidence","目标线程切入时的亲和掩码排除了所有已证实容量高于允许核上限的 CPU。"
+                        "关联 Running 时长 "+fixed(double(observed)/1e6)+" ms。"},
+            {"investigation_detail",O{{"placements",std::move(evidence)},{"placements_truncated",matched>16},
+                {"intervals",span_rows(spans)},{"cpu_capacity_topology",topology},
+                {"topology_basis",ranked?"source_approved_cpu_index_order":"captured_cpu_capacity"},
+                {"causal_limit","切入亲和性证明当次可选核受限，实际运行时长不代表更换 CPU 后的收益。"}}},
+            {"trace_markers",std::move(marks)}}};
+}
+
 A affinity_causes(const V &finding, const V &policy) {
   A out;
   const auto &context = f(facts(finding), "resource_context");
@@ -1151,18 +1226,23 @@ A affinity_causes(const V &finding, const V &policy) {
     spans.insert(spans.end(), linked.begin(), linked.end());
     auto copy = epoch;
     A excluded_idle;
+    A idle_evidence;
     for (I cpu : excluded_cpus) {
       bool linked_cpu = false;
       for (const auto &row : idle)
         if (integer(row, "cpu") == cpu &&
             !intersect(linked,
                        {{integer(row, "start_ns"), integer(row, "end_ns")}})
-                 .empty())
+                 .empty()) {
           linked_cpu = true;
+          if (idle_evidence.size() < 16)
+            idle_evidence.push_back(row);
+        }
       if (linked_cpu)
         excluded_idle.emplace_back(cpu);
     }
     copy["excluded_idle_cpus"] = excluded_idle;
+    copy["excluded_idle_evidence"] = std::move(idle_evidence);
     evidence.push_back(std::move(copy));
   }
   spans = unite(std::move(spans));
@@ -3919,6 +3999,8 @@ A investigated_causes(const V &finding, const V &policy,
   out.insert(out.end(), scenarios.begin(), scenarios.end());
   auto affinity = affinity_causes(finding, policy);
   out.insert(out.end(), affinity.begin(), affinity.end());
+  auto capacity_limit = affinity_capacity_causes(finding, policy);
+  out.insert(out.end(), capacity_limit.begin(), capacity_limit.end());
   auto ramp = frequency_causes(finding, policy);
   out.insert(out.end(), ramp.begin(), ramp.end());
   if (depth == 0) {
