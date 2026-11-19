@@ -4,6 +4,7 @@
 const SHOW_FRAME_KEY_EVIDENCE = true;
 const SHOW_OPTIMIZATION_SOLUTIONS = false;
   let frameUiReady=false;
+  let operationSummaryReturn=null;
   const causeTitle=v=>globalThis.PerfSageFrameTraceEvidence.causeTitle(v);
   const displayNumber = v => v == null || v === '' ? '-' :
     Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
@@ -30,7 +31,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(maxLabelLength)el.title=el.value||'';
   };
 
-  function focusReportFrame(key){
+  function focusReportFrame(key,fromOperationSummary=false){
     if(!key||!frs)return;
     switchFrameSide('target');
     // An evidence reference identifies one sample, independent of prior filters.
@@ -40,13 +41,19 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(frCodrax)frCodrax.checked=false;
     cascadeFrame();
     frs.value=key;
-    showPage('frame');
+    showPage('frame',fromOperationSummary);
   }
 
   // Page navigation
   const tabs = document.querySelectorAll("[data-page-target]");
   const pages = document.querySelectorAll(".report-page");
-  function showPage(name) {
+  function showPage(name,fromOperationSummary=false) {
+    if(!fromOperationSummary&&operationSummaryReturn){
+      operationSummaryReturn.discard();
+      operationSummaryReturn=null;
+    }
+    const returnButton=document.getElementById('frameReturnToOperationSummary');
+    if(returnButton)returnButton.hidden=!operationSummaryReturn;
     pages.forEach(p => p.classList.toggle("active", p.id === `page-${name}`));
     tabs.forEach(t => t.classList.toggle("active", t.dataset.pageTarget === name));
     // Online reports run in an opaque-origin sandbox where URL updates may
@@ -84,8 +91,33 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const answer=document.getElementById('operationAnalysisAnswer');
     const title=document.getElementById('operationAnalysisTitle');
     const close=document.getElementById('operationAnalysisClose');
+    const returnButton=document.getElementById('frameReturnToOperationSummary');
     if(dialog&&answer&&title&&close){
       let activeAnalysis=null;
+      let analysisPage='overview';
+      function clearAnalysis(){
+        activeAnalysis=null;
+        answer.removeAttribute('srcdoc');
+      }
+      function openAnalysis(row,label,html,pageName){
+        operationSummaryReturn=null;
+        if(returnButton)returnButton.hidden=true;
+        activeAnalysis=row;
+        analysisPage=pageName;
+        title.textContent=label;
+        // The iframe has an opaque origin. Restore focus inside it by message.
+        const restoreLink=`<script>window.addEventListener('message',function(event){
+          if(event.source!==parent||event.data?.type!=='codrax-restore-frame-link')return;
+          const button=Array.from(document.querySelectorAll('[data-codrax-frame]'))
+            .find(link=>link.dataset.codraxFrame===event.data.comparison_id);
+          if(button){
+            button.scrollIntoView({block:'center'});
+            button.focus({preventScroll:true});
+          }
+        });<\/script>`;
+        answer.srcdoc=html?.includes('data-codrax-frame')?html+restoreLink:html;
+        dialog.showModal();
+      }
       globalThis.addEventListener('message',event=>{
         if(!dialog.open||event.source!==answer.contentWindow||event.data?.type!=='codrax-focus-frame')return;
         const result=activeAnalysis?.agent_analysis?.frame_comparisons?.find(value=>value.comparison_id===event.data.comparison_id);
@@ -96,31 +128,36 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           value.app_name===activeAnalysis.app_name&&value.test_scene_name===activeAnalysis.test_scene_name&&
           value.atom_scene_operation===activeAnalysis.atom_scene_operation);
         if(!card)return;
+        if(returnButton)operationSummaryReturn={comparisonId:result.comparison_id,discard:clearAnalysis};
         dialog.close();
-        focusReportFrame(card.frame_key);
+        focusReportFrame(card.frame_key,Boolean(returnButton));
+      });
+      returnButton?.addEventListener('click',()=>{
+        if(!operationSummaryReturn)return;
+        const {comparisonId}=operationSummaryReturn;
+        operationSummaryReturn=null;
+        showPage(analysisPage);
+        dialog.showModal();
+        answer.contentWindow.postMessage({type:'codrax-restore-frame-link',comparison_id:comparisonId},'*');
       });
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');
         if(!button)return;
         const row=rows[Number(button.dataset.operationAnalysis)];
         if(row?.agent_analysis?.status!=='succeeded')return;
-        activeAnalysis=row;
-        title.textContent=`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`;
-        answer.srcdoc=row.agent_analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(row.agent_analysis.conclusion)}</p>`;
-        dialog.showModal();
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,
+          row.agent_analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(row.agent_analysis.conclusion)}</p>`,'overview');
       });
       document.addEventListener('click',event=>{
         const button=event.target.closest('[data-related-operation-analysis]');
         if(!button)return;
         const row=(comparison.rows||[])[Number(button.dataset.relatedOperationAnalysis)];
         if(row?.agent_analysis?.status!=='succeeded')return;
-        activeAnalysis=row;
-        title.textContent=`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation} · 关联操作调查`;
-        answer.srcdoc=row.agent_analysis.html;
-        dialog.showModal();
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation} · 关联操作调查`,
+          row.agent_analysis.html,'frame');
       });
       close.addEventListener('click',()=>dialog.close());
-      dialog.addEventListener('close',()=>{activeAnalysis=null;answer.removeAttribute('srcdoc');});
+      dialog.addEventListener('close',()=>{if(!dialog.open&&!operationSummaryReturn)clearAnalysis();});
       dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
     }
     function render(){

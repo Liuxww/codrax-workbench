@@ -3,17 +3,22 @@ const code=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  const uniq'));
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
+const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'));
 function fixture(rows,available=true,hasBaseline=true){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
- const answer={srcdoc:'',contentWindow:{},removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
+ const restoreMessages=[];
+ const answer={srcdoc:'',contentWindow:{postMessage(message){restoreMessages.push(message);}},removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
+ const returnButton={hidden:true,addEventListener(event,fn){this.click=fn;}};
  const pager={innerHTML:'',querySelector(selector){return {addEventListener(event,fn){buttons[selector]=fn;}}}};
  const documentEvents={};
  const messages={},focused=[];
- const context={addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key){focused.push(key);},REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id})))}},ov:{operation_comparison:{rows,count_comparison_available:available}},
-   document:{addEventListener(event,fn){documentEvents[event]=fn;},getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close}[id]||null;}}};
- vm.createContext(context);vm.runInContext(helpers+functionCode+'initOperationComparison();',context);
- return {body,pager,dialog,answer,title,close,focused,message(data,source=answer.contentWindow){messages.message({data,source});},related(index){documentEvents.click({target:{closest(){return {dataset:{relatedOperationAnalysis:String(index)}};}}});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
+ const context={operationSummaryReturn:null,pages:[],tabs:[],history:{},frameUiReady:false,
+   addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key,fromSummary){focused.push(key);context.showPage('frame',fromSummary);},
+   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id})))}},ov:{operation_comparison:{rows,count_comparison_available:available}},
+   document:{addEventListener(event,fn){documentEvents[event]=fn;},getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
+ vm.createContext(context);vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
+ return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},related(index){documentEvents.click({target:{closest(){return {dataset:{relatedOperationAnalysis:String(index)}};}}});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
 const f=fixture(rows);
@@ -103,15 +108,29 @@ singleAnalyzed.open(0);assert(singleAnalyzed.dialog.open&&singleAnalyzed.answer.
 singleAnalyzed.close.click();assert(!singleAnalyzed.dialog.open&&!singleAnalyzed.answer.srcdoc);
 assert(single.body.innerHTML.includes('未纳入 TOP5'));
 
-const linked=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<p>原文</p>',frame_comparisons:[{comparison_id:'selected',target_frame:{observation_id:'exact-target'}}]}}]);
+const linked=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<button data-codrax-frame="selected">原文</button>',frame_comparisons:[{comparison_id:'selected',target_frame:{observation_id:'exact-target'}}]}}]);
+linked.showPage('frame');
+assert(linked.returnButton.hidden);
 linked.open(0);
+const suspendedAnswer=linked.answer.srcdoc;
+assert(suspendedAnswer.includes('codrax-restore-frame-link'));
 linked.message({type:'codrax-focus-frame',comparison_id:'selected'},{});
 linked.message({type:'codrax-focus-frame',comparison_id:'other'});
 assert(linked.dialog.open&&linked.focused.length===0);
 linked.message({type:'codrax-focus-frame',comparison_id:'selected'});
 assert(!linked.dialog.open);assert.deepEqual(linked.focused,['exact-target']);
+assert(!linked.returnButton.hidden);
+assert.equal(linked.answer.srcdoc,suspendedAnswer);
 linked.message({type:'codrax-focus-frame',comparison_id:'selected'});
 assert.equal(linked.focused.length,1);
+linked.returnButton.click();
+assert(linked.dialog.open&&linked.returnButton.hidden);
+assert.equal(linked.answer.srcdoc,suspendedAnswer);
+assert.equal(linked.restoreMessages[0].comparison_id,'selected');
+linked.message({type:'codrax-focus-frame',comparison_id:'selected'});
+linked.showPage('frame');
+assert(linked.returnButton.hidden);
+assert.equal(linked.answer.srcdoc,'');
 
 const adjusted=fixture([{...rows[0],target_count:29,baseline_count:5,frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}}]);
 assert(adjusted.body.innerHTML.includes('+0（排除测试用例执行差异 24 帧）'));

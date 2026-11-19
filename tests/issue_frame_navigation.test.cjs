@@ -4,9 +4,9 @@ const key='observation-9daab1d61653109d';
 const context={items:[
   {frame_key:key,app_name:'tieba',target:{function_name:'doFrame 42'}},
   {frame_key:'observation-other',app_name:'other',target:{function_name:'doFrame 42'}}
-],framePage:9,FRAME_PAGE_SIZE:20,frameUiReady:true,
+],framePage:9,FRAME_PAGE_SIZE:20,frameUiReady:true,operationSummaryReturn:null,
 switchFrameSide:side=>assert.equal(side,'target'),
-frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:true},
+frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:true},frCodrax:{checked:true},
 frameCard:item=>item.frame_key,compareReportFrames:()=>0,bindTraceOpenButtons:()=>{},
 cascadeFrame:()=>{},getFrameRootCauses:()=>[],history:{replaceState:(_a,_b,hash)=>context.hash=hash},
 document:{getElementById:()=>null},pages:[],tabs:[]};
@@ -32,6 +32,7 @@ assert.equal(context.frs.value,key);
 assert.equal(context.frcount.textContent,1);
 assert.equal(context.frlist.innerHTML,key);
 assert.equal(context.frEvidence.checked,false);
+assert.equal(context.frCodrax.checked,false);
 for(const name of ['fra','frc','fro','frr','frm','frb'])assert.equal(context[name].value,'');
 assert.equal(context.frr.overviewFirstConclusionRoot,undefined);
 console.log('Issue frame click opens the frame page, resets stale filters and selects the exact frame');
