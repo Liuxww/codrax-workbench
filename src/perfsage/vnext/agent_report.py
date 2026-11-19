@@ -44,7 +44,7 @@ def _verified_fact_packet(packet,cancelled):
 def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,endpoint_concurrency=None,endpoint_admitted=False):
     from perfsage.workbench.processes import ProcessTree
     from perfsage.codrax_capacity import endpoint_slot
-    from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running
+    from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running,invocation_timeout_seconds
     from perfsage.failure_diagnostics import preserve_failure
     request_path=directory/'request.json';html_path=directory/'report.html';md_path=directory/'report.md'
     for path in (html_path,md_path):path.unlink(missing_ok=True)
@@ -74,11 +74,17 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
     from contextlib import nullcontext
     with (nullcontext() if endpoint_admitted else endpoint_slot(endpoint,endpoint_concurrency or ENDPOINT_CONCURRENCY,waiting_check)):
         try:
+            remaining=None if timeout is None else timeout-(time.monotonic()-started)
+            if remaining is not None and remaining<=0:
+                raise TimeoutError('%s agent deadline exhausted before launch'%task_name)
+            timeout=invocation_timeout_seconds(remaining)
+            started=time.monotonic()
+            identity.update(timeout_seconds=timeout,timeout_timezone='UTC+08:00')
             tree=ProcessTree([endpoint['path']]+args,log_path=directory/'agent.log',cwd=directory)
             log('started')
             tree.process.stdin.close()
             with running(directory,endpoint,tree.pid):
-                deadline=float('inf') if timeout is None else started+timeout
+                deadline=started+timeout
                 while True:
                     check();remaining=deadline-time.monotonic()
                     if remaining<=0:raise TimeoutError('%s agent exceeded %.1f seconds'%(task_name,timeout))

@@ -26,7 +26,7 @@ def test_foreground_keeps_waiting_past_profile_timeout(investigation, generic):
     assert not case['app'].state.codrax_dispatch._active
 
 
-def test_active_process_survives_more_than_old_turn_budget(investigation, monkeypatch, tmp_path):
+def test_active_process_exits_after_scheduled_call_budget(investigation, monkeypatch, tmp_path):
     case = investigation
     behavior(case, 'progress', timeout=.05)
     with case['store'].db() as db:
@@ -43,9 +43,11 @@ def test_active_process_survives_more_than_old_turn_budget(investigation, monkey
         if case['record'].exists():
             advanced.append(True)
     monkeypatch.setattr(inquiry, 'time', SimpleNamespace(monotonic=clock))
-    answer = asyncio.run(inquiry._execute(endpoint, None, prepared, '分析性能', [], tmp_path,
-                                        check_session, Event()))
-    assert advanced and '尚不能确认' in answer
+    from perfsage.workbench.contracts import WorkbenchError
+    with pytest.raises(WorkbenchError) as error:
+        asyncio.run(inquiry._execute(endpoint, None, prepared, '分析性能', [], tmp_path,
+                                    check_session, Event()))
+    assert advanced and error.value.code=='codrax_timeout'
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
     assert_exited(call['pid'])
 

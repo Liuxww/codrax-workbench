@@ -105,6 +105,21 @@ def test_deadline_never_starts_a_process(tmp_path,monkeypatch):
     assert all(r['status']=='timed_out' for r in results)
 
 
+def test_call_timeout_does_not_retry_or_stop_other_intervals(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path);calls=[]
+    monkeypatch.setattr(module,'export_window',fake_export)
+    def invoke(endpoint,directory,packet,*args,**kwargs):
+        identity=packet['frame'];calls.append(identity)
+        if identity=='f0':raise TimeoutError('Codrax exceeded scheduled call budget')
+        md=directory/'report.md';html=directory/'report.html'
+        md.write_text('# 回答\n\nOriginal '+identity,encoding='utf8');html.write_text('<p>ok</p>',encoding='utf8')
+        return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    results=owner.run(None,lambda:False)
+    assert [r['status'] for r in results]==['timed_out','succeeded','succeeded']
+    assert sorted(calls)==['f0','f1','f2']
+
+
 def test_paired_scope_excludes_unpaired_targets(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.reviews={i:dict(target_observation_id=i,decision='no_correspondence',candidate_observation_id='',reason='none') for i in owner.targets}

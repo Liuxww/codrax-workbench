@@ -450,6 +450,10 @@ class FramewisePlan:
                     if answer:
                         result=self._interval_record(group,'partial' if failure else 'succeeded',report=report,attempts=attempts,clips=clips)
                         result['answer_markdown']=answer;break
+                    if failure and failure['error_type']=='TimeoutError':
+                        result=self._interval_record(group,'timed_out',error_type='TimeoutError',
+                            error=failure['error'],attempts=attempts,clips=clips)
+                        break
                 if result is None:
                     result=self._interval_record(group,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts,clips=clips)
         except native_unit.NativeUnitCancelled:raise

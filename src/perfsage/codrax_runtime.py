@@ -1,5 +1,6 @@
-"""Best-effort invocation telemetry; never part of analysis or cache decisions."""
+"""Shared CLI time budgets and best-effort invocation telemetry."""
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import hashlib
@@ -10,6 +11,13 @@ from threading import Lock
 
 # Two independent CLI calls per endpoint within one analysis run.
 ENDPOINT_CONCURRENCY = 2
+
+
+def invocation_timeout_seconds(limit=None):
+    """Freeze one CLI budget in Beijing time; retain tighter caller deadlines."""
+    hour = datetime.now(timezone(timedelta(hours=8))).hour
+    seconds = 2700 if 9 <= hour < 22 else 1800
+    return seconds if limit is None else min(seconds, limit)
 
 
 def progress_path(directory, endpoint_id):

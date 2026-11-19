@@ -519,7 +519,7 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled):
 async def _execute(endpoint, timeout, prepared, message, history, directory, check_session, cancelled, *, capacity_root=None, slot_owned=False):
     from .processes import ProcessTree
     from ..codrax_capacity import endpoint_slot
-    from ..codrax_runtime import ENDPOINT_CONCURRENCY
+    from ..codrax_runtime import ENDPOINT_CONCURRENCY, invocation_timeout_seconds
     generic = 'investigation_scope' in prepared
     frame = prepared.get('frame', {})
     output, report = directory / 'result.json', directory / 'answer.md'
@@ -581,7 +581,13 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
         if os.name == 'nt' and len(subprocess.list2cmdline(command).encode('utf-16-le')) // 2 >= 32767:
             raise WorkbenchError('codrax_context_too_large', 413,
                 message='对话上下文超过 codrax 可执行文件的单次输入上限，请新开对话并指定当前帧或问题；未截断历史或启动调查。')
+        remaining = None if deadline is None else deadline-time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise WorkbenchError('codrax_timeout', 504, message='codrax 调用前预算已耗尽；原任务未重跑。')
+        call_timeout = invocation_timeout_seconds(remaining)
+        deadline = time.monotonic() + call_timeout
         tree = ProcessTree(command, log_path=directory / 'process.log', cwd=str(directory), memory_bytes=8 * 1024**3)
+        LOG.info('codrax_inquiry_budget endpoint=%s timeout_s=%s timezone=UTC+08:00', endpoint['id'], call_timeout)
         LOG.info('codrax_inquiry_stage stage=cli_start endpoint=%s observation=%s', endpoint['id'], frame.get('observation_id', 'performance'))
         tree.process.stdin.close()
         while tree.process.poll() is None:
