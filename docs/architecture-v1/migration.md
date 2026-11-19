@@ -5928,3 +5928,12 @@ codex/core-only-cleanup；误建的 cleanup 已按用户要求删除。
 C++ 查询端按 source 建立一次紧凑时段索引，Binder reply 时间排序，帧侧二分查找。
 检测结果沿既有 finding、报告投影、帧卡片检查点进入报告头部。分析身份包含标签版本，
 缓存的原始 Trace facts 可继续复用。AOSP 焦点事件的设备点位及关联覆盖另用实际样本核对。
+
+### 三平台丢帧卡片状态标签
+
+原生范围规划选出丢帧卡片后，按 source 建立窗口及应用生命周期索引。裁窗路线在释放目录事实前绑定状态，
+用观察 ID 和实际帧时长传给调查查询。帧调查复用实际呈现记录、帧参与线程及原有依赖，
+按 source 惰性索引 HiDumper 命中。报告继续透传 `special_frame_tags`。
+有明确 `DropBuffer` 点位的源复用 ContentPathIndex 的提交代次和同步 Binder 生产链；
+在裁窗前绑定到帧，允许丢弃终态发生在帧结束后。
+新增的可见性和 HiDumper 瞬时点写入独立 facts 元数据，原始 facts 的缓存身份同步更新。

@@ -554,6 +554,10 @@ public:
     UnitQueryPort(const SourceSet& sources,const Value& policy,Value& budget,const ControlView& control,
             const std::vector<std::uint8_t>* count_only_sources=nullptr)
         :sources_(&sources),control_(control),explanation_policy_(member(policy,"analysis_policy")) {
+        context_tags_enabled_=frame_context_tags_enabled(policy);
+        background_frames_=member(policy,"_native_background_frames");
+        const auto platform=member(policy,"frame_platform").text();
+        index_android_runtime_=platform!="harmony"&&platform!="openharmony"&&platform!="ohos";
         if(explanation_policy_.null())explanation_policy_=Object{};
         const auto wait_budget=resolved_query_budget(explanation_policy_);
         minimum_lock_wait_ns_=wait_budget.minimum_sleep_ns;
@@ -606,15 +610,34 @@ public:
         return *entry;
     }
     SourceLease source(std::size_t index)const{return sources_->acquire(index);}
-    Value frame_mechanism_tags(std::size_t index,const facts::Store& store,const Value& finding) {
+    Value frame_mechanism_tags(const ScopeDescriptor& scope,const SourceEntry& source,const Value& finding) {
+        const auto platform=mechanism_frame_platform(scope,source.descriptor);
+        const bool android_runtime=android_frame_platform(platform);
+        const bool context_tags=context_tags_enabled_&&context_tag_frame(scope)&&
+            (android_runtime||platform=="harmony"||platform=="openharmony"||platform=="ohos");
+        if(!android_runtime&&!context_tags)return Array{};
+        const auto index=scope.source_index;
+        const auto& store=*source.store;
         const FrameMechanismIndex* mechanisms;
         {
             std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
             auto& cached=frame_mechanisms_.at(index);
-            if(!cached)cached=std::make_unique<FrameMechanismIndex>(store,control_.cancelled);
+            if(!cached)cached=std::make_unique<FrameMechanismIndex>(store,control_.cancelled,
+                android_runtime||index_android_runtime_,context_tags_enabled_);
             mechanisms=cached.get();
         }
-        return mechanisms->tags(store,finding);
+        auto tags=mechanisms->tags(store,scope,finding,android_runtime,context_tags);
+        if(context_tags) {
+            const auto id=member(finding,"observation_id").text();
+            const auto& context=member(background_frames_,id.c_str());
+            const auto& background=member(context,"background");
+            if(!background.null())tags.push(background);
+            if(explicitly_dropped_frame(store,scope,finding))
+                tags.push(Object{{"id","not_presented_frame"},{"evidence","dropped_surface_frame"}});
+            else if(member(finding,"presentation_validation").null()&&!member(context,"drop").null())
+                tags.push(member(context,"drop"));
+        }
+        return tags;
     }
     const BufferDependencyIndex& buffer_dependencies(std::size_t index) {
         if(index>=sources_->entries.size()||!sources_->acquire(index).store)
@@ -678,6 +701,8 @@ private:
     I minimum_lock_wait_ns_=0;
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
     std::vector<std::unique_ptr<FrameMechanismIndex>> frame_mechanisms_;
+    Value background_frames_;
+    bool context_tags_enabled_=true,index_android_runtime_=true;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
     std::vector<std::unique_ptr<std::mutex>> cache_mutexes_;
@@ -2987,12 +3012,8 @@ void refresh_fence_window_contributions(InvestigationResults& investigation,cons
 static void project_frame_mechanism_tags(Value& finding,const SourceEntry& source,
         const ScopeDescriptor& scope,ScopeQueryPort& query) {
     if(member(finding,"metric_kind").text()!="jank")return;
-    auto platform=member(member(finding,"scope"),"platform").text();
-    if(platform.empty()||platform=="all")platform=source.descriptor.at("frame_platform").text();
-    if(platform.empty()||platform=="all")platform=source.descriptor.at("platform").text();
-    if(platform!="aosp"&&platform!="android"&&platform!="guest")return;
     if(auto* native=dynamic_cast<UnitQueryPort*>(&query)) {
-        auto tags=native->frame_mechanism_tags(scope.source_index,*source.store,finding);
+        auto tags=native->frame_mechanism_tags(scope,source,finding);
         if(!tags.items().empty())finding["special_frame_tags"]=std::move(tags);
     }
 }

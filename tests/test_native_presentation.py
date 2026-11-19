@@ -21,6 +21,7 @@ def database(path,app_type='On-time Present',display_type='Late Present',display
         INSERT INTO thread VALUES(10,100,'com.example.app',1),(30,300,'surfaceflinger',2);
         INSERT INTO thread_track VALUES(1,10,NULL),(2,30,NULL);
         INSERT INTO trace_bounds VALUES(990000000,1300000000);
+        INSERT INTO slice VALUES(2,NULL,'Choreographer#doFrame 41',995000000,5000000,1);
         INSERT INTO slice VALUES(1,NULL,'Choreographer#doFrame 42',1000000000,100000000,1);
         INSERT INTO thread_state VALUES(1,1000000000,100000000,10,0,'Running',0);
         INSERT INTO expected_frame_timeline_slice VALUES(50,1000000000,120000000,1,42,99,'target');
@@ -38,9 +39,9 @@ def database(path,app_type='On-time Present',display_type='Late Present',display
     return path
 
 
-def analyze(tmp_path,path):
+def analyze(tmp_path,path,platform='aosp'):
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
-    source=_source('perfetto',path,format='trace_streamer_db',platform='aosp',sha256=digest)
+    source=_source('perfetto',path,format='trace_streamer_db',platform=platform,sha256=digest)
     result=_execute(tmp_path,[source])['analysis']
     assert hashlib.sha256(path.read_bytes()).hexdigest()==digest,'TEMP views must not write the source database'
     return result,source
@@ -81,6 +82,23 @@ def test_unresolved_and_dropped_do_not_become_presented(tmp_path,options,status)
     result,_=analyze(tmp_path,database(tmp_path/'unknown.db',**options))
     assert layer(result)['presentation_status']==status
     assert layer(result)['presentation_claim'] is False
+    ids={tag['id'] for tag in result['findings'][0].get('special_frame_tags',[])}
+    assert ('not_presented_frame' in ids) == (status=='dropped')
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest'])
+def test_explicit_frame_drop_and_conflicting_layer(tmp_path,platform):
+    path=database(tmp_path/'drop.db',app_type='Dropped Frame')
+    result,_=analyze(tmp_path,path,platform)
+    row,=result['findings']
+    assert {'id':'not_presented_frame','evidence':'dropped_surface_frame'} in row.get('special_frame_tags',[])
+    with sqlite3.connect(path) as db:
+        db.execute("""INSERT INTO actual_frame_timeline_slice
+            SELECT 103,ts,dur,upid,surface_frame_token,display_frame_token,'other',
+            'On-time Present',on_time_finish,prediction_type,jank_type
+            FROM actual_frame_timeline_slice WHERE id=100""")
+    result,_=analyze(tmp_path,path,platform)
+    assert all(t['id']!='not_presented_frame' for t in result['findings'][0].get('special_frame_tags',[]))
 
 
 def test_expired_prediction_keeps_actual_presentation_but_not_timeliness(tmp_path):

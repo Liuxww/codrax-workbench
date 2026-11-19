@@ -676,6 +676,16 @@ void Builder::event(Event& e){
                 candidates.push_back(std::move(node));
             }else if(candidates.size()!=1){issue(l,"async_marker_end_without_unique_begin");candidates.clear();}
             else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start,node.end))spans[node.tid].push_back(std::move(node));}
+        }else if(action=='I'&&count==3&&parse_integer(parts[1],pid)&&pid>0) {
+            const auto name=parts[2];
+            constexpr std::string_view dumper="hidumper";
+            if(name.find(" visibilityChanged oldVisibility=")!=name.npos||
+               std::search(name.begin(),name.end(),dumper.begin(),dumper.end(),
+                    [](unsigned char c,char expected){return std::tolower(c)==expected;})!=name.end()) {
+                auto& points=store.metadata["frame_context_points"];
+                if(points.null())points=Value::array();
+                points.push(Object{{"timestamp_ns",t},{"emitter_tid",tid},{"process_id",pid},{"name",std::string(name)}});
+            }
         }else if(action=='C'){
             if(count!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()){
                 issue(l,"invalid instant marker");return;

@@ -358,6 +358,7 @@ Value parser_identity(const Value& descriptor,const Value& policy,const Value& i
     const auto suffix=extension(descriptor.at("path").text());
     if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,""))
         identity["text_header_grammar"]="event-before-metadata/1";
+    identity["raw_frame_context_points"]="atrace-window-visibility-and-dumper/1";
     if(format=="trace_streamer_db"||format=="openharmony_sys_export"||
        prepared_format=="trace_streamer_db"||prepared_format=="openharmony_sys_export"||
        suffix==".db"||suffix==".sqlite") {
@@ -1950,6 +1951,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
         {"interrupt_intervals","interrupt_payload"},{"cpu_idle_intervals","cpu_idle_intervals"},
         {"next_info","next_info"},{"scheduler_idle_intervals","scheduler_idle_intervals"},
         {"async_marker_endpoints","async_raw_endpoints"},{"instant_markers","instant_markers"},
+        {"frame_context_points","frame_context_points"},
         {"block_requests","block_requests"},{"io_intervals","io_intervals"},{"filemap_events","filemap"},{"present_signals","present_signals"}};
     for(const auto& item:selected) {
         auto& value=raw.metadata[item.first];

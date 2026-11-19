@@ -1,5 +1,6 @@
 #include "unit_scope_identity.h"
 #include "analysis_unit_contract.h"
+#include "unit_frame_mechanism_tags.h"
 #include "native_result_transport.h"
 #include "unit_reduction_inputs.h"
 #include "unit_json.h"
@@ -608,6 +609,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     range_input["continuation"]=request.at("continuation");
     range_input["continuation_request"]=request.at("continuation_request");
     ScopePlan plan;
+    Value background_frames=Value::object();
     Value startup_states=Value::array();
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
     Value load_policy=config;
@@ -630,6 +632,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
             subtiming.next("apply_frame_detail_demand");
             operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
+            if(frame_context_tags_enabled(config)) {
+                subtiming.next("background_frame_evidence");
+                background_frames=background_frame_evidence(plan,sources,control);
+            }
         }
         std::vector<ScopeRequest> catalogue_requests;
         if(std::any_of(manifest.at("sources").items().begin(),manifest.at("sources").items().end(),
@@ -732,6 +738,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
     enter("make_scope_queries");
     Value query_configuration=config;
+    if(!windowed&&frame_context_tags_enabled(config))
+        background_frames=background_frame_evidence(plan,sources,control);
+    query_configuration["_native_background_frames"]=std::move(background_frames);
     if(request.at("kind").text()=="startup") {
         const auto& startup=field(config,"startup_analysis");
         const auto& maximum=field(startup,"max_explanation_queries");

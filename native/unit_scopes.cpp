@@ -165,9 +165,13 @@ bool system_application_name(std::string name) {
         "android.fg","android.bg","android.io","android.hft","surfaceflinger","system_server","render_service"};
     return names.count(name)||name.rfind("android.anim.",0)==0;
 }
+bool splashscreen_thread(const Store& store,I tid) {
+    const auto* name=store.thread_name(tid);
+    return name&&(*name=="ll.splashscreen"||*name=="wmshell.splashscreen");
+}
 bool app_thread(const Store& store,I tid) {
     const auto* name=store.thread_name(tid);if(!name)return true;
-    if(*name=="android.anim")return false;
+    if(*name=="android.anim"||splashscreen_thread(store,tid))return false;
     // Keep abbreviated/unknown comms for the existing recovery pass. Only a
     // known non-package worker is excluded from the application frame roster.
     return name->empty()||*name=="<...>"||name->find('.')!=std::string::npos;
@@ -216,6 +220,7 @@ I jank_severity_ns(I,double);
 // whichever callback happens to be nearest the observation window.
 bool requested_application_thread(const Store&,I,const std::string&);
 bool fence_application_thread(const Store& store,I tid,bool harmony,const std::string& requested={}) {
+    if(splashscreen_thread(store,tid))return false;
     const auto* pid=store.process_id(tid);
     const auto* name=store.thread_name(tid);
     if(pid&&*pid>0&&*pid!=tid)return false;
@@ -685,6 +690,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     }
     std::uint64_t visited=0;
     for(const auto& thread:store.function_threads()) {
+        if(splashscreen_thread(store,thread.first))continue;
         const auto pid=store.process_id(thread.first);
         const bool aosp_candidate=app_thread(store,thread.first)||(fence&&fence_application_thread(store,thread.first,false))||(!requested.empty()&&pid&&*pid==thread.first&&
             requested_application_thread(store,thread.first,requested));
@@ -986,6 +992,7 @@ bool parse_finite_number(const std::string& input,long double& output) {
     }catch(const std::exception&){return false;}
 }
 bool excluded_jank_thread(const Store& store,I tid) {
+    if(splashscreen_thread(store,tid))return true;
     const auto* name=store.thread_name(tid);if(!name)return false;
     auto normalized=*name;std::transform(normalized.begin(),normalized.end(),normalized.begin(),
         [](unsigned char c){return char(std::tolower(c));});
@@ -1022,9 +1029,6 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         plan.metric_associations.push(Object{{"metric_index",std::int64_t(metric_index)},
             {"status","invalid_metric_not_an_object"}});return;
     }
-    // An unresolved metric remains an observed input; losing its source or
-    // localization must not turn its count into a measured zero.
-    plan.metrics.push(metric);
     Value resolved_metric=metric;
     const auto metric_source=source_by_identity(sources,metric);
     // Local metric import uses source_id="external" for the metric provider;
@@ -1040,10 +1044,27 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
             singleton.push_back(metric);locations=&singleton;
         }
     }
+    const auto detector=text(metric.at("metric_kind"));
+    const auto splashscreen_location=[&](const Value& location) {
+        I tid=0;
+        if(!get_int_any(location,{"thread_id","tid"},tid))get_int_any(metric,{"thread_id","tid"},tid);
+        if(tid<=0||!object(location))return false;
+        auto identity=location;
+        if(identity.at("side").null())identity["side"]=metric.at("side");
+        const auto located=source_by_identity(sources,identity);
+        const auto source=explicit_source?metric_source:located;
+        if(!source||(metric_source&&located&&*metric_source!=*located))return false;
+        const auto lease=sources.acquire(*source);
+        return lease.store&&splashscreen_thread(*lease.store,tid);
+    };
+    if(detector=="jank"&&locations&&!locations->empty()&&
+       std::all_of(locations->begin(),locations->end(),splashscreen_location))return;
+    // Preserve the observed count for unresolved inputs and aggregate metrics.
+    plan.metrics.push(metric);
     if(!locations||locations->empty()) {
         plan.metric_associations.push(Object{{"metric_index",std::int64_t(metric_index)},{"status","no_locations"}});return;
     }
-    const auto detector=text(metric.at("metric_kind"));const auto purpose=detector.empty()?"metric":detector;
+    const auto purpose=detector.empty()?"metric":detector;
     for(std::size_t location_index=0;location_index<locations->size();++location_index) {
         auto location=(*locations)[location_index];I start=0,end=0,tid=0;
         if(!object(location)) {
@@ -1125,6 +1146,7 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
                 {"location_index",std::int64_t(location_index)},{"status","invalid_or_nonpositive_interval"}});continue;
         }
         if(!get_int_any(location,{"thread_id","tid"},tid))get_int_any(metric,{"thread_id","tid"},tid);
+        if(detector=="jank"&&tid>0&&splashscreen_thread(*sources.acquire(*source).store,tid))continue;
         Value frame_identity=metric.at("scope").at("do_frame_vsync_id");
         if(frame_identity.null())frame_identity=metric.at("scope").at("frame_identity");
         I identity=-1;if(const auto* n=integer(frame_identity))identity=*n;

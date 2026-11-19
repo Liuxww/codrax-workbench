@@ -646,6 +646,7 @@
         "request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation",
         "match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; read-only endpoint_facts (adjacent, serial-continuous, both serials) admits a single wait-return gap only for a proven adjacent pair; explicit gaps",
         "flush_candidates(queue, sequence, start, end, limit, control): exact source-wide flush count plus bounded earliest rows; a submit candidate proof, never a window-local uniqueness or display verdict",
+        "application_buffer_dropped(tid,start,end,control): optional source-wide DropBuffer/FlushBuffer generation join, with exact producer ownership and consumption/conflicting submission checks",
         "commit_facts(start, end, limit, control): lazy start+max-end interval index over collected CommitLayers; batch/vsync/now/size/Names/zorder, scan receipt rows_examined/index_rows; names are candidates, layer_identity_complete stays false; truncation or missing fields never prove a layer unchanged",
         "window_preview_seeds(app, decision, half-open range, limit, control): reuse semantic start/prefix-end rows; same-process renderer and proven boundary identities; temporal observation only",
         "collect_content_preview_seeds(Store, native_paths, source, requested range, 80, seeds, control): source-owned original calls; display only; 8 threads and explicit gaps",
@@ -1873,6 +1874,8 @@
         "UnitQueryPort owns one lazy index per source",
         "query frame participants, process-owned JIT, existing wakeup and blocker evidence",
         "find the preceding accessibility Binder reply using a sorted timestamp axis",
+        "index HiDumper functions and points by source and query existing frame participants and dependency spans",
+        "read background evidence bound during scope planning and validate explicit drop with existing presentation facts",
         "emit special_frame_tags for report card projection"
       ]
     },

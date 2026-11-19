@@ -167,6 +167,8 @@ struct ContentPathIndex::Data {
     // Source-wide flush rows per (queue, sequence), already time ordered. It
     // lets the ledger prove a candidate set across windows without a rescan.
     std::map<std::pair<I,I>,std::vector<const Flush*>> flushes_by_resource;
+    std::map<I,std::vector<const Function*>> dropped_producers;
+    std::map<I,FunctionIndex> drop_process_producers;
     std::vector<Acquired> acquired;
     std::map<std::pair<I,I>,I> queue_first_row; // (pid, queue) -> first observed row
     std::vector<const Function*> fences,waits,vsync_requests;
@@ -475,12 +477,14 @@ struct ContentPathIndex::Data {
     }
 };
 
-ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid)
-    :ContentPathIndex(store,control,application_pid,-1,-1,nullptr) {}
+ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid,bool collect_drops)
+    :ContentPathIndex(store,control,application_pid,-1,-1,nullptr,collect_drops) {}
 
 ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& control,I application_pid,
-        I lower,I upper,const ContentPathIndex* shared_services) {
+        I lower,I upper,const ContentPathIndex* shared_services,bool collect_drops) {
     auto data=std::make_shared<Data>();data->store=&store;data->application_pid=application_pid;std::size_t visited=0;
+    std::vector<Flush> drops;
+    std::map<std::tuple<I,I,I>,std::vector<I>> consumed;
     if(shared_services)data->service_index=shared_services->data_->services(control);
     for(const auto& thread:store.function_threads()) {
         if(application_pid>0) {
@@ -488,6 +492,8 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             if(!pid||*pid!=application_pid)continue;
         }
         I last_queue=-1,last_cycle=-1;const Function* last_acquire=nullptr;
+        const Function* acquire_scope=nullptr;
+        I acquire_queue=-1;
         auto first=thread.second.begin();
         if(lower>=0)first=std::lower_bound(first,thread.second.end(),lower,
             [](const Function& fn,I stamp){return fn.start<stamp;});
@@ -538,6 +544,20 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),
                     seq=capture(f.name,semantic.rfind("DoFlushBuffer",0)==0?R"(seq:\s*([0-9]+))":R"(sequence:\s*([0-9]+))");
                 if(queue>=0&&seq>=0)data->flushes.push_back({&f,queue,seq,surface(f)});
+            }
+            if(collect_drops&&semantic.rfind("DropBuffer name:",0)==0) {
+                const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),seq=capture(f.name,R"(seq:\s*([0-9]+))");
+                if(queue>0&&seq>=0)drops.push_back({&f,queue,seq,surface(f)});
+            }
+            if(collect_drops&&(semantic.rfind("AcquireBuffer name:",0)==0||
+                semantic.rfind("AcquireBuffer with PresentTimestamp name:",0)==0)) {
+                acquire_scope=&f;
+                acquire_queue=capture(semantic,R"(queueId:\s*([0-9]+))");
+            }
+            if(collect_drops&&acquire_scope&&acquire_queue>0&&contains(*acquire_scope,f.start)&&
+                f.end<=acquire_scope->end&&semantic.rfind("acquire buffer sequence:",0)==0) {
+                const I seq=capture(semantic,R"(acquire buffer sequence:\s*([0-9]+))");
+                if(seq>=0)consumed[{data->pid(f.tid),acquire_queue,seq}].push_back(f.start);
             }
             if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name,R"(now:\s*([0-9]+))");last_queue=-1;last_acquire=nullptr;}
             if(semantic.rfind("AcquireBuffer name:",0)==0) {
@@ -628,10 +648,83 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
     data->acquired=std::move(unique_acquired);
     for(const auto& flush:data->flushes)data->flush_ids[{data->pid(flush.call->tid),flush.queue,flush.sequence}].push_back(&flush);
     for(const auto& flush:data->flushes)data->flushes_by_resource[{flush.queue,flush.sequence}].push_back(&flush);
+    for(auto& entry:consumed)std::sort(entry.second.begin(),entry.second.end());
+    std::map<const Function*,std::set<const Function*>> terminal_drops;
+    std::set<const Function*> duplicate_terminal;
+    for(const auto& drop:drops) {
+        check(control);
+        const auto resource=data->flushes_by_resource.find({drop.queue,drop.sequence});
+        if(resource==data->flushes_by_resource.end()||drop.name.empty())continue;
+        const auto& submissions=resource->second;
+        const auto next=std::lower_bound(submissions.begin(),submissions.end(),drop.call->start,
+            [](const auto* flush,I stamp){return flush->call->start<stamp;});
+        if(next==submissions.begin())continue;
+        const auto* submit=*std::prev(next);
+        if(submit->call->end>drop.call->start||submit->name!=drop.name||
+            data->pid(submit->call->tid)<=0||data->pid(submit->call->tid)!=data->pid(drop.call->tid))continue;
+        if(next-1!=submissions.begin()&&(*(next-2))->call->end>submit->call->start)continue;
+        if(next!=submissions.end()&&(*next)->call->start<drop.call->end)continue;
+        const auto previously_consumed=consumed.find({data->pid(drop.call->tid),drop.queue,drop.sequence});
+        if(previously_consumed!=consumed.end()) {
+            const auto& times=previously_consumed->second;
+            const auto acquire=std::lower_bound(times.begin(),times.end(),submit->call->start);
+            if(acquire!=times.end()&&(next==submissions.end()||*acquire<(*next)->call->start))continue;
+        }
+        Array edges;const auto* producer=data->producer(submit->call->tid,submit->call->start,edges,control,nullptr);
+        if(producer&&!terminal_drops[producer].insert(submit->call).second)duplicate_terminal.insert(producer);
+    }
+    if(!terminal_drops.empty()) {
+        std::map<const Function*,std::size_t> submissions;
+        for(const auto& flush:data->flushes) {
+            check(control);
+            Array edges;const auto* producer=data->producer(flush.call->tid,flush.call->start,edges,control,nullptr);
+            if(terminal_drops.count(producer))++submissions[producer];
+        }
+        for(const auto& [producer,terminals]:terminal_drops)
+            if(terminals.size()==submissions[producer]&&!duplicate_terminal.count(producer)) {
+                data->dropped_producers[producer->tid].push_back(producer);
+                data->drop_process_producers.try_emplace(data->pid(producer->tid));
+            }
+        for(const auto& [tid,group]:data->producers) {
+            const auto found=data->drop_process_producers.find(data->pid(tid));
+            if(found!=data->drop_process_producers.end())
+                found->second.rows.insert(found->second.rows.end(),group.rows.begin(),group.rows.end());
+        }
+        for(auto& entry:data->dropped_producers)std::sort(entry.second.begin(),entry.second.end(),order);
+        for(auto& entry:data->drop_process_producers) {
+            auto& group=entry.second;
+            std::sort(group.rows.begin(),group.rows.end(),order);
+            group.finish();
+        }
+    }
     for(const auto& acquired:data->acquired)data->acquisition_cycles[acquired.cycle].push_back(&acquired);
     std::stable_sort(data->vsync_requests.begin(),data->vsync_requests.end(),
         [](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);});
     check(control);data_=std::move(data);
+}
+
+bool ContentPathIndex::application_buffer_dropped(I tid,I start,I end,const ControlView& control) const {
+    const auto& d=*data_;
+    const auto proven=d.dropped_producers.find(tid);
+    const auto candidates=d.drop_process_producers.find(d.pid(tid));
+    if(proven==d.dropped_producers.end()||candidates==d.drop_process_producers.end())return false;
+    const auto& rows=candidates->second.rows;
+    const auto& ends=candidates->second.prefix_end;
+    const auto& drops=proven->second;
+    bool observed=false;
+    auto it=rows.begin()+(std::upper_bound(ends.begin(),ends.end(),start)-ends.begin());
+    for(;it!=rows.end()&&(*it)->start<end;++it) {
+        check(control);
+        const auto* call=*it;
+        if(call->end<=start)continue;
+        if(call->tid!=tid||call->start<start||call->end>end)return false;
+        // Producer APIs can nest. An inner call belongs to the same submission.
+        const auto next=std::upper_bound(drops.begin(),drops.end(),call->start,
+            [](I stamp,const auto* drop){return stamp<drop->start;});
+        if(next==drops.begin()||(*std::prev(next))->start<start||(*std::prev(next))->end<call->end)return false;
+        observed=true;
+    }
+    return observed;
 }
 
 Value ContentPathIndex::request_vsync_paths(I start,I end,const ControlView& control) const {

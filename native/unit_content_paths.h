@@ -18,7 +18,7 @@ class ContentPathIndex {
 public:
     // A positive application_pid collects application submission facts only;
     // RS/Fence indices and downstream batch association are not constructed.
-    explicit ContentPathIndex(const facts::Store&,const ControlView&,I application_pid=-1);
+    explicit ContentPathIndex(const facts::Store&,const ControlView&,I application_pid=-1,bool collect_drops=false);
     // Optional bounded receipt of failed association gates, never an absence
     // or presentation verdict. Missing evidence remains unresolved.
     std::vector<ContentProducer> reverse_fence(I start_ns,I end_ns,I lookback_ns,
@@ -51,6 +51,7 @@ public:
     // look unique; at most `limit` earliest rows are returned. Never display.
     Value flush_candidates(I queue,I sequence,I start_ns,I end_ns,std::size_t limit,
         const ControlView&) const;
+    bool application_buffer_dropped(I tid,I start_ns,I end_ns,const ControlView&) const;
     // Read-only commit layer facts from the already collected CommitLayers
     // markers. Parsed names/size are candidates, never stable layer identity and
     // never proof that a layer did not change; no presentation claim.
@@ -61,7 +62,7 @@ public:
 private:
     struct Data;
     ContentPathIndex(const facts::Store&,const ControlView&,I application_pid,
-        I lower_ns,I upper_ns,const ContentPathIndex* shared_services);
+        I lower_ns,I upper_ns,const ContentPathIndex* shared_services,bool collect_drops=false);
     // Backward chain for one observed PresentFence wait. The Fence-window entry
     // and in-window submission association share it, so both apply the same
     // Binder/queue/sequence/cycle/batch gates.

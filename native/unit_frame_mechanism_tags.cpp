@@ -2,9 +2,13 @@
 #include "hitrace_name.h"
 #include "marker_semantics.h"
 #include "analysis_evidence.h"
+#include "oh_frame_events.h"
+#include "trace_source_metadata.h"
+#include "unit_content_paths.h"
 #include "unit_finding_projection.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 
 namespace perfsage::unit {
 namespace {
@@ -51,6 +55,26 @@ bool compiler_worker(std::string_view name) {
            name=="bisheng_cakend_"||name=="bisheng_backend";
 }
 
+// A bare marker explicitly identifies a first draw on the owning thread.
+// ArkUI also emits the flag on ordinary frames. Require a positive flag and
+// its VSync ID before the marker can be attributed to an application frame.
+bool first_draw_marker(std::string_view raw,I& identity) {
+    if(raw.find("UIVsyncTask[")==raw.npos&&raw.find("FIRST_DRAW_FRAME")==raw.npos)return false;
+    const auto name=hitrace_name(raw);
+    if(name=="FIRST_DRAW_FRAME") {identity=-1;return true;}
+    if(name.substr(0,12)!="UIVsyncTask[")return false;
+    const auto flag=name.find("[firstDrawFrame:");
+    if(flag==name.npos||name.substr(flag,18)!="[firstDrawFrame:1]"||
+       name.find("[firstDrawFrame:",flag+1)!=name.npos)return false;
+    const auto start=name.find("[vsyncID:");
+    if(start==name.npos||name.find("[vsyncID:",start+1)!=name.npos)return false;
+    const auto value=name.substr(start+9);
+    const auto end=value.find(']');
+    if(end==name.npos||end==0)return false;
+    const auto parsed=std::from_chars(value.data(),value.data()+end,identity);
+    return parsed.ec==std::errc{}&&parsed.ptr==value.data()+end&&identity>=0;
+}
+
 Span span_of(const Value& row) {
     return {member(row,"start_ns").integer(-1),member(row,"end_ns").integer(-1)};
 }
@@ -91,11 +115,229 @@ I duration(std::vector<Span> spans) {
     for(const auto& [start,end]:interval_union(std::move(spans)))total+=end-start;
     return total;
 }
+
+using Points = std::map<I,std::vector<I>>;
+bool has_point(const Points& index,I tid,Span window) {
+    const auto found=index.find(tid);
+    if(found==index.end())return false;
+    const auto& points=found->second;
+    const auto point=std::lower_bound(points.begin(),points.end(),window.first);
+    return point!=points.end()&&*point<window.second;
 }
 
-FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::uint32_t* cancelled) {
-    for(const auto& [tid,name]:store.thread_names())
-        if(uses_accessibility(lower(name)))accessibility_processes_.insert(tid);
+const Value& metric_of(const ScopeDescriptor& scope) {
+    const auto& metric=member(scope.observation,"metric");
+    return std::holds_alternative<Object>(metric.data)?metric:scope.observation;
+}
+
+const FrameLink* application_frame(const ScopeDescriptor& scope) {
+    const FrameLink* selected=nullptr;
+    bool ambiguous=false;
+    for(const auto& link:scope.frame_links) {
+        if(link.tid!=scope.tid||link.start_ns>=link.end_ns)continue;
+        if(!selected||(selected->role!="exact_frame_identity"&&link.role=="exact_frame_identity")) {
+            selected=&link;
+            ambiguous=false;
+        } else if((selected->role=="exact_frame_identity")== (link.role=="exact_frame_identity")&&
+                  std::tie(selected->frame_identity,selected->start_ns,selected->end_ns)!=
+                  std::tie(link.frame_identity,link.start_ns,link.end_ns))ambiguous=true;
+    }
+    return ambiguous?nullptr:selected;
+}
+
+using Visibility = std::vector<std::pair<I,bool>>;
+bool hidden_during(const Visibility& states,Span frame,I lifetime_start) {
+    const auto next=std::upper_bound(states.begin(),states.end(),frame.first,
+        [](I stamp,const auto& event){return stamp<event.first;});
+    if(next==states.begin()||!std::prev(next)->second||std::prev(next)->first<lifetime_start)return false;
+    const auto last=std::prev(next);
+    for(auto it=last;it!=states.begin()&&std::prev(it)->first==last->first;--it)
+        if(!std::prev(it)->second)return false;
+    for(auto it=next;it!=states.end()&&it->first<frame.second;++it)
+        if(!it->second)return false;
+    return true;
+}
+
+void record_window_visibility(std::map<std::string,Visibility>& windows,std::string_view name,I time) {
+    constexpr std::string_view separator=" visibilityChanged oldVisibility=";
+    const auto split=name.find(separator);
+    if(split==name.npos||name.substr(0,4)!="VRI["||split<=5||name[split-1]!=']'||time<0)return;
+    const auto flags=name.substr(split+separator.size());
+    if(flags=="true newVisibility=false"||flags=="false newVisibility=false")
+        windows[std::string(name.substr(0,split))].emplace_back(time,true);
+    else if(flags=="true newVisibility=true"||flags=="false newVisibility=true")
+        windows[std::string(name.substr(0,split))].emplace_back(time,false);
+}
+
+void poll(const ControlView& control) {
+    if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame context indexing cancelled");
+}
+
+}
+
+bool frame_context_tags_enabled(const Value& config) {
+    const auto& setting=member(member(config,"analysis_policy"),"frame_context_tags");
+    if(const auto* enabled=std::get_if<bool>(&setting.data))return *enabled;
+    return true;
+}
+
+bool context_tag_frame(const ScopeDescriptor& scope) {
+    const auto& metric=metric_of(scope);
+    return scope.purpose=="jank"&&member(metric,"metric_kind").text()=="jank"&&member(metric,"count").integer()>0;
+}
+
+bool android_frame_platform(std::string_view platform) {
+    return platform=="aosp"||platform=="android"||platform=="guest";
+}
+
+std::string mechanism_frame_platform(const ScopeDescriptor& scope,const Value& source) {
+    auto platform=member(member(metric_of(scope),"scope"),"platform").text();
+    if(platform.empty()||platform=="all")platform=member(source,"frame_platform").text();
+    if(platform.empty()||platform=="all")platform=member(source,"platform").text();
+    return platform;
+}
+
+Value background_frame_evidence(const ScopePlan& plan,const SourceSet& sources,const ControlView& control) {
+    std::map<std::size_t,std::map<I,std::vector<const ScopeDescriptor*>>> candidates;
+    for(const auto& scope:plan.scopes)
+        if(context_tag_frame(scope)&&application_frame(scope))candidates[scope.source_index][scope.tid].push_back(&scope);
+    Object result;
+    for(const auto& [source_index,threads]:candidates) {
+        poll(control);
+        const auto source=sources.acquire(source_index);
+        if(!source.store||!facts::trace_integrity_complete(*source.store))continue;
+        const auto& store=*source.store;
+        std::unique_ptr<ContentPathIndex> drops;
+        std::size_t seen=0;
+        // Guest frames can share an OpenHarmony queue even in mixed-platform traces.
+        for(const auto& [tid,functions]:store.function_threads()) {
+            poll(control);
+            if(std::any_of(functions.begin(),functions.end(),[&](const auto& call){
+                if((seen++&4095u)==0)poll(control);
+                return call.closed&&hitrace_name(call.name).rfind("DropBuffer name:",0)==0;
+            })) {
+                drops=std::make_unique<ContentPathIndex>(store,control,-1,true);
+                break;
+            }
+        }
+        std::map<I,std::map<std::string,Visibility>> visibility;
+        const auto* points=store.metadata_family("frame_context_points");
+        for(const auto& point:points?rows(*points):rows(Value())) {
+            if((seen++&4095u)==0)poll(control);
+            const I tid=member(point,"emitter_tid").integer(-1);
+            if(threads.count(tid)&&process_of(store,tid)==member(point,"process_id").integer(-2))
+                record_window_visibility(visibility[tid],member(point,"name").text(),member(point,"timestamp_ns").integer(-1));
+        }
+        for(const auto& [tid,scopes]:threads) {
+            const I pid=process_of(store,tid);
+            if(pid<=0)continue;
+            auto& windows=visibility[tid];
+            const auto* lifecycles=store.metadata_family("thread_lifecycles");
+            const auto& lifetimes=lifecycles?rows(lifecycles->at(std::to_string(tid))):rows(Value());
+            std::vector<std::pair<I,std::string>> draws;
+            Visibility ability;
+            std::vector<std::pair<I,std::string_view>> lifecycle;
+            for(const auto& call:store.function_rows(tid)) {
+                if((seen++&4095u)==0)poll(control);
+                if(!call.closed||call.asynchronous||(call.pid>0&&call.pid!=pid))continue;
+                const auto name=hitrace_name(call.name);
+                if(name.substr(0,9)=="draw-VRI["&&name.back()==']')
+                    draws.emplace_back(call.start,std::string(name.substr(5)));
+                else if(name.substr(0,4)=="VRI[")
+                    record_window_visibility(windows,name,call.start);
+                else if(call.name.find("JsUIAbility::")!=std::string::npos) {
+                    const auto event=oh_frame_events::parse(call.name);
+                    if(*event.lifecycle_name)lifecycle.emplace_back(call.end,event.phase);
+                }
+            }
+            std::stable_sort(lifecycle.begin(),lifecycle.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+            int active=0;
+            bool foreground=false;
+            for(const auto& [time,phase]:lifecycle) {
+                if(phase=="start") {++active;foreground=false;}
+                if(phase=="stop") {active=std::max(0,active-1);foreground=false;}
+                if(phase=="resume")foreground=active==1;
+                const bool background=phase=="pause"&&foreground&&active==1;
+                if(phase=="pause")foreground=false;
+                ability.emplace_back(time,background);
+            }
+            for(auto& [window,states]:windows)std::sort(states.begin(),states.end());
+            for(const auto* scope:scopes) {
+                if((seen++&4095u)==0)poll(control);
+                const auto* frame=application_frame(*scope);
+                const Span bounds{frame->start_ns,frame->end_ns};
+                I lifetime_start=0;
+                for(const auto& life:lifetimes) {
+                    const I begin=member(life,"start_ns").integer(-1);
+                    const I end=member(life,"end_ns").integer(store.last);
+                    if(begin>=0&&begin<=bounds.first&&bounds.first<end) {
+                        lifetime_start=end>=bounds.second?begin:-1;
+                        break;
+                    }
+                }
+                if(lifetime_start<0)continue;
+                const auto platform=mechanism_frame_platform(*scope,source.descriptor);
+                const auto id=member(scope->observation,"observation_id").text();
+                if(id.empty())continue;
+                if(drops&&drops->application_buffer_dropped(tid,bounds.first,bounds.second,control))
+                    result.try_emplace(id,Value::object()).first->second["drop"]=
+                        Object{{"id","not_presented_frame"},{"evidence","dropped_buffer_generation"}};
+                if(platform=="openharmony"||platform=="harmony"||platform=="ohos") {
+                    if(hidden_during(ability,bounds,lifetime_start))
+                        result.try_emplace(id,Value::object()).first->second["background"]=
+                            Object{{"id","background_frame"},{"evidence","ability_background"},
+                            {"duration_ns",bounds.second-bounds.first}};
+                } else if(android_frame_platform(platform)&&!windows.empty()) {
+                    auto draw=std::lower_bound(draws.begin(),draws.end(),bounds.first,
+                        [](const auto& entry,I stamp){return entry.first<stamp;});
+                    if(draw==draws.end()||draw->first>=bounds.second)continue;
+                    const auto& name=draw->second;
+                    const auto last=std::lower_bound(draw,draws.end(),bounds.second,
+                        [](const auto& entry,I stamp){return entry.first<stamp;});
+                    if(std::any_of(std::next(draw),last,[&](const auto& entry){return entry.second!=name;}))continue;
+                    const auto window=windows.find(name);
+                    if(window!=windows.end()&&hidden_during(window->second,bounds,lifetime_start))
+                        result.try_emplace(id,Value::object()).first->second["background"]=
+                            Object{{"id","background_frame"},{"evidence","window_hidden"},
+                            {"duration_ns",bounds.second-bounds.first}};
+                }
+            }
+        }
+    }
+    return result;
+}
+
+bool explicitly_dropped_frame(const facts::Store& store,const ScopeDescriptor& scope,const Value& finding) {
+    const auto* frame=application_frame(scope);
+    const I pid=process_of(store,scope.tid);
+    if(!frame||pid<=0||frame->frame_identity<=0||!facts::trace_integrity_complete(store))return false;
+    const auto& validation=member(finding,"presentation_validation");
+    std::set<std::string> layers;
+    I incarnation=-1;
+    for(const auto& item:rows(member(validation,"frames"))) {
+        for(const auto& layer:rows(member(item,"layers"))) {
+            const auto& surface=member(layer,"surface_frame");
+            if(member(surface,"pid").integer(-1)!=pid||
+               member(layer,"surface_token").integer(-1)!=frame->frame_identity)continue;
+            const I upid=member(surface,"upid").integer(-1);
+            const I start=member(surface,"start_ns").integer(-1),end=member(surface,"end_ns").integer(-1);
+            if(start>=frame->end_ns||(end>=0&&end<=frame->start_ns))continue;
+            const auto name=member(layer,"layer_name").text();
+            if(upid<0||name.empty()||start<0||end<=start||
+                (incarnation>=0&&incarnation!=upid)||!layers.insert(name).second||
+                member(layer,"presentation_status").text()!="dropped")return false;
+            incarnation=upid;
+        }
+    }
+    return !layers.empty();
+}
+
+FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::uint32_t* cancelled,
+        bool android_runtime,bool context_tags) {
+    for(const auto& [tid,name]:store.thread_names()) {
+        if(android_runtime&&uses_accessibility(lower(name)))accessibility_processes_.insert(tid);
+        if(context_tags&&contains_folded(name,"hidumper"))test_threads_.insert(tid);
+    }
     static const std::regex shader_pattern(shader_compile_pattern,std::regex::icase);
     static const std::regex reply_pattern(R"(^\s*binder[ _]+reply(?:$|[\s_(]))",std::regex::icase);
     std::size_t visited=0;
@@ -107,7 +349,15 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
         for(const auto& row:functions) {
             if((visited++&4095u)==0&&cancelled&&*cancelled)
                 throw std::runtime_error("frame mechanism indexing cancelled");
-            if(row.asynchronous||!row.closed)continue;
+            I frame_identity=-1;
+            if(context_tags&&row.closed&&!row.asynchronous&&row.start>=0&&
+               first_draw_marker(row.name,frame_identity))
+                first_draw_points_[tid].emplace_back(row.start,frame_identity);
+            if(context_tags&&row.closed&&contains_folded(row.name,"hidumper")) {
+                if(!row.asynchronous&&row.end>row.start)test_calls_[tid].emplace_back(row.start,row.end);
+                else test_points_[tid].push_back(row.start);
+            }
+            if(!android_runtime||row.asynchronous||!row.closed)continue;
             const auto semantic=hitrace_name(row.name);
             if(accessibility_binder&&std::regex_search(semantic.begin(),semantic.end(),reply_pattern))
                 reply_ends_.push_back(row.end);
@@ -130,35 +380,63 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
             }
         }
     }
-    for(auto* index:{&jit_by_process_,&shader_,&gc_,&gc_wait_,&accessibility_calls_})
+    for(auto* index:{&jit_by_process_,&shader_,&gc_,&gc_wait_,&accessibility_calls_,&test_calls_})
         for(auto& entry:*index)entry.second=interval_union(std::move(entry.second));
+    if(context_tags)if(const auto* points=store.metadata_family("frame_context_points"))
+        for(const auto& point:rows(*points)) {
+            if((visited++&4095u)==0u&&cancelled&&*cancelled)
+                throw std::runtime_error("frame mechanism indexing cancelled");
+            if(contains_folded(member(point,"name").text(),"hidumper"))
+                test_points_[member(point,"emitter_tid").integer()].push_back(member(point,"timestamp_ns").integer());
+        }
     for(auto& entry:accessibility_points_)std::sort(entry.second.begin(),entry.second.end());
+    for(auto& entry:test_points_)std::sort(entry.second.begin(),entry.second.end());
+    for(auto& entry:first_draw_points_)std::sort(entry.second.begin(),entry.second.end());
     std::sort(reply_ends_.begin(),reply_ends_.end());
 }
 
-Value FrameMechanismIndex::tags(const facts::Store& store,const Value& finding) const {
+Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor& scope,
+        const Value& finding,bool android_runtime,bool context_tags) const {
     const Span frame=span_of(finding);
     const I tid=member(finding,"thread_id").integer(-1);
     Spans shader,gc_execution,gc_wait,gc_blocker,shader_blocker,interface,wakeup_times,jit;
     bool interface_point=false,wakeup=false;
-    const auto inspect=[&](I thread,Span window,const Value& part) {
-        collect_overlaps(shader_,thread,window,shader);
-        collect_overlaps(accessibility_calls_,thread,window,interface);
-        if(const auto it=accessibility_points_.find(thread);it!=accessibility_points_.end()) {
-            const auto& points=it->second;
-            const auto point=std::lower_bound(points.begin(),points.end(),window.first);
-            interface_point|=point!=points.end()&&*point<window.second;
+    Spans test_time;
+    bool direct_test=false,dependent_name=false,dependent_call=false;
+    const auto collect_test=[&](I thread,Span window,bool& matched) {
+        matched|=has_point(test_points_,thread,window);
+        visit_overlaps(test_calls_,thread,window,[&](Span span){
+            matched=true;
+            test_time.push_back(span);
+        });
+    };
+    const auto dependency=[&](I thread,Span window) {
+        if(window.first>=window.second)return;
+        if(test_threads_.count(thread)) {
+            dependent_name=true;
+            test_time.push_back(window);
         }
-        visit_overlaps(gc_,thread,window,[&](Span span){collect_scheduled(store,thread,span,false,gc_execution);});
-        visit_overlaps(gc_wait_,thread,window,[&](Span span){collect_scheduled(store,thread,span,true,gc_wait);});
+        collect_test(thread,window,dependent_call);
+    };
+    const auto inspect=[&](I thread,Span window,const Value& part) {
+        if(context_tags)collect_test(thread,window,direct_test);
+        if(android_runtime) {
+            collect_overlaps(shader_,thread,window,shader);
+            collect_overlaps(accessibility_calls_,thread,window,interface);
+            interface_point|=has_point(accessibility_points_,thread,window);
+            visit_overlaps(gc_,thread,window,[&](Span span){collect_scheduled(store,thread,span,false,gc_execution);});
+            visit_overlaps(gc_wait_,thread,window,[&](Span span){collect_scheduled(store,thread,span,true,gc_wait);});
+        }
         const auto& sleep=member(part,"sleep_investigation");
         const auto inspect_edges=[&](const Value& graph) {
             for(const auto& edge:rows(member(graph,"edges"))) {
                 const auto waker=member(edge,"waker_tid").integer(-1);
-                if(!accessibility_processes_.count(process_of(store,waker)))continue;
-                wakeup=true;
                 const auto span=intersection(window,span_of(edge));
-                if(span.first<span.second)wakeup_times.push_back(span);
+                if(context_tags)dependency(waker,span);
+                if(android_runtime&&accessibility_processes_.count(process_of(store,waker))) {
+                    wakeup=true;
+                    if(span.first<span.second)wakeup_times.push_back(span);
+                }
             }
         };
         inspect_edges(member(part,"wakeup_source_graph"));
@@ -171,8 +449,19 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const Value& finding) 
             for(const auto& range:rows(member(blocker,"intervals"))) {
                 const auto blocked=intersection(window,span_of(range));
                 if(blocked.first>=blocked.second)continue;
-                if(name&&compiler_worker(*name))shader_blocker.push_back(blocked);
-                visit_overlaps(gc_,worker,blocked,[&](Span span){collect_scheduled(store,worker,span,false,gc_blocker);});
+                if(context_tags)dependency(worker,blocked);
+                if(android_runtime) {
+                    if(name&&compiler_worker(*name))shader_blocker.push_back(blocked);
+                    visit_overlaps(gc_,worker,blocked,[&](Span span){collect_scheduled(store,worker,span,false,gc_blocker);});
+                }
+            }
+        }
+        if(context_tags) {
+            const auto& scene=member(member(part,"native_frame_work_facts"),"scenario_evidence");
+            for(const auto& lock:rows(member(scene,"lock_owner_observations"))) {
+                const I owner=member(lock,"thread_id").integer(-1);
+                for(const auto& interval:rows(member(lock,"intervals")))
+                    dependency(owner,intersection(window,span_of(interval)));
             }
         }
     };
@@ -188,6 +477,23 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const Value& finding) 
         if(measured_ns>=0)tag["duration_ns"]=measured_ns;
         result.emplace_back(std::move(tag));
     };
+    if(context_tags)if(const auto* app=application_frame(scope)) {
+        const auto thread=first_draw_points_.find(app->tid);
+        if(thread!=first_draw_points_.end()) {
+            const auto& points=thread->second;
+            const auto first=std::lower_bound(points.begin(),points.end(),Span{app->start_ns,-1});
+            for(auto point=first;point!=points.end()&&point->first<app->end_ns;++point)
+                if(point->second==-1||point->second==app->frame_identity) {
+                    add("first_frame","first_draw_marker",-1);
+                    break;
+                }
+        }
+    }
+    if(direct_test||dependent_name||dependent_call)
+        add("test_influenced_frame",direct_test?"hidumper_frame_call":
+            dependent_name?"hidumper_dependency_thread":"hidumper_dependency_call",
+            test_time.empty()?-1:duration(std::move(test_time)));
+    if(!android_runtime)return result;
     if(wakeup)add("accessibility_wakeup","wakeup_chain",wakeup_times.empty()?-1:duration(std::move(wakeup_times)));
     else if(interface_point||!interface.empty())
         add("accessibility_wakeup","frame_interface",interface.empty()?-1:duration(std::move(interface)));

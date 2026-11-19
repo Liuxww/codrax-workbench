@@ -14,7 +14,7 @@ ACCESSIBILITY = 'android.view.accessibility.IAccessibilityManager'
 MS = 1_000_000
 
 
-def tagged_frame(tmp_path, platform, scenario):
+def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed=False):
     events = []
     threads = {
         100: ('com.example.app', 100, 0),
@@ -27,6 +27,8 @@ def tagged_frame(tmp_path, platform, scenario):
     }
     if scenario == 'accessibility_process_only':
         threads[100] = ('com.example.accessibility', 100, 0)
+    if scenario == 'dumper_thread':
+        threads[101] = ('HiDuMpEr-worker', 100, 1)
 
     def emit(ms, tid, event):
         name, pid, cpu = threads[tid]
@@ -43,12 +45,50 @@ def tagged_frame(tmp_path, platform, scenario):
 
     switch(-90, 100, 0, 100)
     if platform == 'harmony':
-        span(-1, 0, 100, 'H:OnVsyncEvent now:999000000 vsyncId:41')
-        span(0, 100, 100, 'H:OnVsyncEvent now:1000000000 vsyncId:42')
+        marker = 'ReceiveVsync name:WM_Target' if scenario in ('first_draw', 'not_first_draw') else 'OnVsyncEvent'
+        span(-1, 0, 100, f'H:{marker} now:999000000 vsyncId:41')
+        span(0, 100, 100, f'H:{marker} now:1000000000 vsyncId:42')
     else:
         span(-1, 0, 100, 'Choreographer#doFrame 41')
         span(0, 100, 100, 'Choreographer#doFrame 42')
 
+    if scenario.startswith('background'):
+        if platform == 'harmony':
+            span(-420, -419, 100, 'H:JsUIAbility::OnStart')
+            span(-410, -409, 100, 'H:JsUIAbility::OnForeground')
+            span(-400, -399, 100, 'H:JsUIAbility::OnBackground')
+            if scenario == 'background_recovered':
+                span(45, 46, 100, 'H:JsUIAbility::OnForeground')
+        else:
+            emit(-400, 100, 'print: I|100|VRI[Target] visibilityChanged oldVisibility=true newVisibility=false')
+            if scenario == 'background_recovered':
+                emit(45, 100, 'print: I|100|VRI[Target] visibilityChanged oldVisibility=false newVisibility=true')
+            window = 'Other' if scenario == 'background_unrelated' else 'Target'
+            span(50, 55, 100, f'draw-VRI[{window}]')
+    if scenario == 'dumper_call':
+        span(10, 18, 100, 'prepare HiDuMpEr details')
+    if scenario == 'dumper_instant':
+        emit(10, 100, 'print: I|100|invoked HIDUMPER')
+    if scenario == 'dumper_unrelated':
+        span(10, 18, 101, 'prepare HiDuMpEr details')
+    if scenario == 'first_draw':
+        span(11, 12, 100, 'H:UIVsyncTask[vsyncID:42][firstDrawFrame:1]' if platform == 'harmony'
+             else 'FIRST_DRAW_FRAME')
+    if scenario == 'not_first_draw':
+        span(11, 12, 100, 'H:UIVsyncTask[vsyncID:42][firstDrawFrame:0]')
+        span(13, 14, 100, 'H:UIVsyncTask[vsyncID:41][firstDrawFrame:1]')
+        span(16, 17, 101, 'FIRST_DRAW_FRAME')
+        span(105, 106, 100, 'FIRST_DRAW_FRAME')
+    if scenario.startswith('buffer_'):
+        span(10, 18, 100, 'H:NativeWindowFlushBuffer')
+        span(11, 15, 100, 'H:FlushBuffer name: Target queueId: 123 sequence: 7')
+        span(12, 13, 100, 'H:DoFlushBuffer name: Target queueId: 123 seq: 7')
+        if scenario == 'buffer_consumed':
+            span(103, 106, 101, 'H:AcquireBuffer name: Target queueId: 123')
+            span(104, 105, 101, 'H:acquire buffer sequence: 7 desiredPresentTimestamp: 0 isAutoTimestamp: 1')
+        stamp=108 if scenario == 'buffer_consumed' else 104
+        queue=124 if scenario == 'buffer_unrelated' else 123
+        span(stamp, stamp+1, 101, f'H:DropBuffer name: Target queueId: {queue} buffer seq: 7')
     if scenario in ('markers', 'report'):
         span(5, 6, 100, ACCESSIBILITY + '::sendAccessibilityEvent')
         span(7, 8, 100, 'glCompileShader')
@@ -74,7 +114,7 @@ def tagged_frame(tmp_path, platform, scenario):
         switch(20, 100, 100, 0)
         emit(88, 101, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=0')
         switch(90, 100, 0, 100)
-    if scenario in ('accessibility_wake', 'compiler_dependency', 'gc_dependency'):
+    if scenario in ('accessibility_wake', 'compiler_dependency', 'gc_dependency', 'dumper_thread', 'dumper_dependency'):
         blocker = 300 if scenario == 'compiler_dependency' else 201 if scenario == 'accessibility_wake' else 101
         if blocker == 201:
             span(5, 6, 200, 'ServiceWork')
@@ -82,6 +122,8 @@ def tagged_frame(tmp_path, platform, scenario):
         switch(20, 100, 100, 0)
         if scenario == 'gc_dependency':
             span(21, 89, blocker, GC)
+        if scenario == 'dumper_dependency':
+            span(21, 30, blocker, 'prepare hIdUmPeR details')
         emit(88, blocker, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=0')
         switch(90, blocker, blocker, 0)
         switch(90, 100, 0, 100)
@@ -92,12 +134,15 @@ def tagged_frame(tmp_path, platform, scenario):
     source = _source('tags', path, platform='all', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     config = _config()
     config['frame_platform'] = platform
+    config.setdefault('analysis_policy', {})['frame_context_tags'] = context_enabled
     manifest = dict(run_id='tags', config=config, sources=[source], metrics=[], local_scopes=[])
     request = _request(manifest, 'tags', 'tags', native_unit.implementation_identity(),
                        output_profile=None if scenario == 'report' else 'report')
     request['input_assets'] = [dict(source, cache_directory=str(tmp_path / 'facts'))]
     if scenario != 'report':
         request.update(final_frame_results=True, frame_cards_only=True)
+    if windowed:
+        request['frame_fact_window_ms'] = 200
     analysis = native_unit.execute(request)['analysis']
     frame, = (row for row in analysis['findings'] if row['metric_kind'] == 'jank')
     if scenario == 'report':
@@ -148,3 +193,50 @@ def test_tags_survive_report_projection(tmp_path):
 def test_binder_reply_duration_is_time_to_frame(tmp_path):
     frame=tagged_frame(tmp_path, 'aosp', 'reply')
     assert frame['special_frame_tags'][0]['duration_ns'] == 67*MS
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('scenario,expected', [
+    ('first_draw', {'first_frame': 'first_draw_marker'}),
+    ('not_first_draw', {}),
+])
+def test_first_draw_tag_requires_same_application_frame(tmp_path, platform, scenario, expected):
+    frame=tagged_frame(tmp_path, platform, scenario, windowed=True)
+    assert tags(frame) == expected
+    assert all('duration_ns' not in row for row in frame.get('special_frame_tags', []))
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('scenario,evidence', [
+    ('background', None),
+    ('background_recovered', None),
+    ('dumper_call', 'hidumper_frame_call'),
+    ('dumper_instant', 'hidumper_frame_call'),
+    ('dumper_thread', 'hidumper_dependency_thread'),
+    ('dumper_dependency', 'hidumper_dependency_call'),
+    ('dumper_unrelated', None),
+])
+def test_context_tags_on_each_application_platform(tmp_path, platform, scenario, evidence):
+    frame = tagged_frame(tmp_path, platform, scenario, windowed=scenario.startswith('background'))
+    if scenario == 'background':
+        assert tags(frame) == {'background_frame': 'ability_background' if platform == 'harmony' else 'window_hidden'}
+    elif evidence:
+        assert tags(frame) == {'test_influenced_frame': evidence}
+        if scenario == 'dumper_instant':
+            assert 'duration_ns' not in frame['special_frame_tags'][0]
+    else:
+        assert tags(frame) == {}
+
+
+def test_context_switch_and_unrelated_window(tmp_path):
+    assert tags(tagged_frame(tmp_path, 'guest', 'background_unrelated')) == {}
+    assert tags(tagged_frame(tmp_path, 'guest', 'dumper_call', context_enabled=False)) == {}
+    assert 'shader_compile' in tags(tagged_frame(tmp_path, 'guest', 'markers', context_enabled=False))
+
+
+@pytest.mark.parametrize('platform', ['guest', 'harmony'])
+@pytest.mark.parametrize('scenario', ['buffer_dropped', 'buffer_unrelated', 'buffer_consumed'])
+def test_raw_buffer_drop_requires_owned_submission_generation(tmp_path, platform, scenario):
+    frame = tagged_frame(tmp_path, platform, scenario, windowed=True)
+    expected = {'not_presented_frame': 'dropped_buffer_generation'} if scenario == 'buffer_dropped' else {}
+    assert tags(frame) == expected

@@ -91,3 +91,39 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
 def test_numbered_identity_not_nearest_time(tmp_path, main_marker, render_marker, expected_end):
     _assert_frame_bounds(tmp_path, 'text_ftrace', None, 2, [(101, 100, 110, 130)],
                          expected_end, main_marker, render_marker)
+
+
+@pytest.mark.parametrize('mode', ['frame_duration', 'jank_event_sync'])
+@pytest.mark.parametrize('platform', ['guest', 'aosp'])
+def test_splashscreen_jank_excluded(tmp_path, mode, platform):
+    lines = []
+    for start, tid, pid, name, vsync in [
+        (1., 27116, 26706, 'll.splashscreen', 42),
+        (2., 100, 100, 'com.example.app', 52),
+    ]:
+        for offset, body in [
+            (0., f'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm={name} next_pid={tid} next_prio=120'),
+            (.003, f'print: B|{pid}|Choreographer#doFrame {vsync - 1}'),
+            (.004, 'print: E'),
+            (.010, f'print: B|{pid}|Choreographer#doFrame {vsync}'),
+            (.105, f'print: B|{pid}|jank_event_sync: jank_frames=9'),
+            (.106, 'print: E'),
+            (.110, 'print: E'),
+            (.150, f'sched_switch: prev_comm={name} prev_pid={tid} prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120'),
+        ]:
+            lines.append(f'{name}-{tid} ({pid}) [000] .... {start + offset:.9f}: {body}\n')
+    path = tmp_path / 'splashscreen.ftrace'
+    path.write_text(''.join(lines), encoding='utf8')
+    source = _source('splashscreen', path, platform=platform)
+    config = _config(mode)
+    config['frame_platform'] = platform
+    manifest = dict(run_id='splashscreen', config=config, sources=[source], metrics=[],
+                    local_scopes=[], comparison_context={})
+    request = _request(manifest, 'splashscreen', 'splashscreen', native_unit.implementation_identity(),
+                       output_profile='report')
+    request.update(final_frame_results=True, frame_cards_only=True,
+                   input_assets=[dict(source, cache_directory=str(tmp_path / 'facts'))])
+    analysis = prepare(native_unit.execute(request), manifest)['analysis']
+    assert analysis['status'] == 'succeeded'
+    cards = [row['frame_card'] for row in analysis['findings'] if row.get('frame_card')]
+    assert [card['target']['vsync_id'] for card in cards] == [52]
