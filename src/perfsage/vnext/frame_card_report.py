@@ -12,7 +12,9 @@ from perfsage.native_unit import NativeUnitRejected
 
 class CardRecords:
     """One checked SQLite row at a time; no temporary result stream."""
-    def __init__(self,source):self.source=source
+    def __init__(self,source):
+        self.source=source
+        self.baseline_summaries={}
     def __iter__(self):
         for index in range(len(self.source.references)):
             for row in self.source.iter_records(index):
@@ -50,27 +52,32 @@ class SavedFrameCards(JsonRows):
     append_row=reset_rows=JsonRows._readonly
 
 
+def _baseline_jank(row):
+    return row.get('side')=='baseline' and row.get('metric_kind')=='jank' and row.get('count',1)>0
+
+
 def _project_case(source,index):
     from .external_report import _frame_summary
     from .phase_progress import PhaseProgress
     with PhaseProgress('frame_card_case',heartbeat_seconds=None,
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
-        meta=source.read(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])
+        meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
-        rows=[]
-        for row in source.iter_records(index,summary=True):
+        rows=[];baseline_summaries={}
+        for row in records:
             page=row.get('frame_card')
             if page:
                 summary=_frame_summary(page)
-                summary['baseline_match']={key:bool((page.get('baseline_match') or {}).get(key))
-                                           for key in ('matched','reference_only')}
+                if _baseline_jank(row):baseline_summaries[row['observation_id']]=summary
+                summary=dict(summary,baseline_match={key:bool((page.get('baseline_match') or {}).get(key))
+                    for key in ('matched','reference_only')})
                 row=dict(row,frame_card=summary)
             rows.append(row)
             if len(rows)%128==0:progress.observe(dict(phase='read_records',records=len(rows)))
         progress.update(records=len(rows))
-    return meta,rows
+    return meta,rows,baseline_summaries
 
 
 @contextmanager
@@ -175,7 +182,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     if original is None or item.get('sha256')!=original.get('sha256'):
                         raise NativeUnitRejected('frame-page source differs from frozen inputs')
             with _case_projections(source,references,workers,cancelled,validate) as projections:
-                for meta,rows in projections:
+                for meta,rows,baseline_summaries in projections:
+                    records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
                     for item in meta.get('sources',[]):
@@ -268,36 +276,52 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
         records.close();raise
 
 
-def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None):
+class FrameReportScan:
+    """Collect the render inputs in the order findings are written."""
+    def __init__(self,result):
+        from .report_conclusions import PreanalysisDetails
+        self.evidence_details=PreanalysisDetails(result['overview'])
+        self.positions={'target':[],'baseline':[]}
+        self.baseline_summaries={}
+        self.include_baseline=result.get('baseline_frame_cards_available')
+        records=result.get('findings')
+        self.case_summaries=records.baseline_summaries if isinstance(records,CardRecords) else {}
+
+    def add(self,index,row):
+        self.evidence_details.add(row)
+        side=row.get('side')
+        # Pair references may have count=1 for an already detected baseline
+        # jank. Only the detected inventory belongs in the baseline list.
+        card=row.get('frame_card')
+        if card is None or (side!='target' and not _baseline_jank(row)):return
+        self.positions[side].append(index)
+        if side=='baseline' and self.include_baseline:
+            identity=row['observation_id']
+            summary=self.case_summaries.get(identity) if card else None
+            if summary is None:
+                from .external_report import _frame_summary
+                summary=_frame_summary(card)
+            self.baseline_summaries[identity]=dict(observation_id=identity,side=side,
+                metric_kind=row['metric_kind'],count=row.get('count',1),frame_card=summary)
+
+
+def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None):
     from .result_store import ResultReader
     from .report import _render_projected
     reader=ResultReader(path)
     meta=reader.read_metadata()
-    # Scan once for both views; retain positions and compact baseline heads,
-    # never the large Trace evidence used by the individual cards.
-    from .report_conclusions import PreanalysisDetails
-    evidence_details=PreanalysisDetails(meta['overview'])
-    positions={'target':[],'baseline':[]};baseline_summaries={}
-    for index,row in enumerate(reader.iter_findings()):
-        evidence_details.add(row)
-        side=row.get('side')
-        # Pair references may have count=1 for an already detected baseline
-        # jank. Only the detected inventory belongs in the baseline list.
-        if side in positions and row.get('frame_card') is not None and (side=='target' or
-                (row.get('metric_kind')=='jank' and row.get('count',1)>0)):
-            positions[side].append(index)
-            if side=='baseline' and meta.get('baseline_frame_cards_available'):
-                from .external_report import _frame_summary
-                baseline_summaries[row['observation_id']]=dict(
-                    observation_id=row['observation_id'],side=side,metric_kind=row['metric_kind'],
-                    count=row.get('count',1),frame_card=_frame_summary(row['frame_card']))
+    if frame_scan is None:
+        frame_scan=FrameReportScan(meta)
+        for index,row in enumerate(reader.iter_findings()):
+            frame_scan.add(index,row)
+    positions=frame_scan.positions
     frames=SavedFrameCards(reader,projection,positions=positions['target'])
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
     if data['report_layout'].get('has_baseline') and meta.get('baseline_frame_cards_available'):
         from .problem_overview import with_baseline_counts
         data['overview']=dict(data['overview'],root_cause_distribution=with_baseline_counts(
-            data['overview'].get('root_cause_distribution') or [],baseline_summaries))
+            data['overview'].get('root_cause_distribution') or [],frame_scan.baseline_summaries))
     if 'operation_comparison' not in data['overview']:
         from .operation_count_projection import operation_comparison
         totals=data['overview']['version_comparison']
@@ -307,7 +331,7 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     if 'operation_comparison' in data['overview']:
         from .operation_count_projection import restore_count_deltas
         data['overview']=dict(data['overview'],operation_comparison=restore_count_deltas(data['overview']['operation_comparison']))
-        data['overview']=evidence_details.project(data['overview'])
+        data['overview']=frame_scan.evidence_details.project(data['overview'])
     if projection:
         data=projection(data)
         meta=projection(meta)

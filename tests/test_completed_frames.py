@@ -1,5 +1,6 @@
 """Completed results survive cancellation without dependency continuations."""
 from contextlib import contextmanager, nullcontext
+import json
 import sqlite3
 import pytest
 
@@ -88,18 +89,31 @@ def test_unfinished_frame_is_not_marked_complete_by_a_partial_conclusion(tmp_pat
     assert [row['observation_id'] for row in frames]==['frame-0','frame-2']
 
 
-def test_report_can_display_unfinished_frame_without_reusing_it(tmp_path):
-    from perfsage.vnext.completed_reports import CompletedReportSource
+def test_report_can_display_unfinished_frame_without_reusing_it(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from perfsage.vnext import completed_reports
+    CompletedReportSource=completed_reports.CompletedReportSource
     value=outcome();value['unit_identity']='unit'
     value['analysis']['findings'][1]['frame_result_complete']=False
     completed_frames.save(tmp_path,request(),value,nullcontext,lambda:False)
     ref=completed_frames.committed_reference(tmp_path,request())
     with CompletedReportSource([ref],lambda:False) as source:
         assert source.read(0,['findings'])['findings']==value['analysis']['findings']
+        parsed_headers=[]
+        def parse(data):
+            row=json.loads(data)
+            if 'frame_order' in row:parsed_headers.append(row['frame_order'])
+            return row
+        monkeypatch.setattr(completed_reports,'json',SimpleNamespace(loads=parse))
+        meta,rows=source.read_case(0,['execution_status'])
+        assert meta=={'execution_status':'succeeded'}
+        assert list(rows)==value['analysis']['findings']
+        assert len(parsed_headers)==1
         with sqlite3.connect(completed_frames.database_path(tmp_path,request())) as db:
             db.execute("UPDATE frame_result SET data='{}' WHERE observation='frame-0'")
     with CompletedReportSource([ref],lambda:False) as source,pytest.raises(NativeUnitRejected,match='checksum'):
-        source.read(0,['findings'])
+        _,rows=source.read_case(0,['status'])
+        list(rows)
 
 
 def test_report_reader_cancellation_closes_connections(tmp_path):

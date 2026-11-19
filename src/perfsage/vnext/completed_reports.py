@@ -28,12 +28,18 @@ class CompletedReportSource:
 
     def iter_records(self,index,*,summary=False,io_marks=False):
         """Stream final frame-page rows; never build an intermediate case JSON."""
-        self.read(index,['frame_card_schema']) # Verify and pin the exact header.
-        ref=self.references[index]
-        db=self.connections[str(Path(ref['path']).resolve())]
-        saved=json.loads(db.execute('SELECT data FROM completed_unit WHERE identity=?',
-            (ref['request_identity'],)).fetchone()[0])
-        order=saved['frame_order'];position=0
+        with self.lock:
+            db,identity,saved=self._read_header(index)
+        yield from self._iter_records(db,identity,saved['frame_order'],summary=summary,io_marks=io_marks)
+
+    def read_case(self,index,fields):
+        """Read case metadata and stream summary rows from the same verified header."""
+        with self.lock:
+            db,identity,saved=self._read_header(index)
+            return self._metadata(saved,fields),self._iter_records(db,identity,saved['frame_order'],summary=True)
+
+    def _iter_records(self,db,identity,order,*,summary,io_marks=False):
+        position=0
         display=''
         if summary:
             display=",json_remove(data,'$.frame_card.trace_evidence')"
@@ -43,7 +49,7 @@ class CompletedReportSource:
                     "'target',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.target.evidence_events')),"
                     "'baseline',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.baseline.evidence_events'))))")
         query='SELECT observation,data,digest'+display+' FROM frame_result WHERE identity=? ORDER BY ordinal'
-        for values in db.execute(query,(ref['request_identity'],)):
+        for values in db.execute(query,(identity,)):
             check_cancelled(self.cancelled)
             observation,raw,digest=values[:3]
             if position>=len(order) or observation!=order[position]:
@@ -55,40 +61,48 @@ class CompletedReportSource:
             yield self.io_paths.project(row) if self.io_paths is not None else row
         if position!=len(order):raise NativeUnitRejected('completed frame-page population is incomplete')
 
+    def _read_header(self,index):
+        check_cancelled(self.cancelled)
+        ref=self.references[index]
+        if ref.get('schema')!='completed-frame-result-reference/1':
+            raise NativeUnitRejected('completed report refuses legacy checkpoints')
+        path=str(Path(ref['path']).resolve())
+        db=self.connections.pop(path,None)
+        if db is None:
+            uri=_read_uri(path)
+            # Verified closed CAS snapshots need no writable sidecars.
+            if ref.get('sha256') and ref.get('bytes') is not None:
+                uri+='&immutable=1'
+            db=sqlite3.connect(uri,uri=True,check_same_thread=False)
+            db.execute('BEGIN')
+        self.connections[path]=db
+        while len(self.connections)>self.max_connections:self.connections.popitem(last=False)[1].close()
+        identity=ref['request_identity']
+        unit=db.execute('SELECT data,digest FROM completed_unit WHERE identity=?',(identity,)).fetchone()
+        if unit is None:raise NativeUnitRejected('completed case report header is not committed: '+ref['unit_identity'])
+        data,digest=unit
+        if _digest(data)!=digest or ref['header_sha256']!=digest:
+            raise NativeUnitRejected('completed case report header checksum mismatch')
+        saved=json.loads(data)
+        if saved.get('unit_identity')!=ref['unit_identity']:
+            raise NativeUnitRejected('completed case report unit identity mismatch')
+        if (saved.get('analysis_fingerprint')!=ref['analysis_fingerprint'] or
+                (saved.get('receipt') or {}).get('source_identities')!=ref['source_identities']):
+            raise NativeUnitRejected('completed case source/fingerprint header mismatch')
+        return db,identity,saved
+
+    @staticmethod
+    def _metadata(saved,fields):
+        result={k:v for k,v in saved['analysis'].items() if not fields or k in fields}
+        for key,value in (('analysis_fingerprint',saved['analysis_fingerprint']),
+                ('source_identities',saved['receipt']['source_identities'])):
+            if not fields or key in fields:result[key]=value
+        return result
+
     def read(self,index,fields):
         with self.lock:
-            check_cancelled(self.cancelled)
-            ref=self.references[index]
-            if ref.get('schema')!='completed-frame-result-reference/1':
-                raise NativeUnitRejected('completed report refuses legacy checkpoints')
-            path=str(Path(ref['path']).resolve())
-            db=self.connections.pop(path,None)
-            if db is None:
-                uri=_read_uri(path)
-                # Verified closed CAS snapshots need no writable sidecars.
-                if ref.get('sha256') and ref.get('bytes') is not None:
-                    uri+='&immutable=1'
-                db=sqlite3.connect(uri,uri=True,check_same_thread=False)
-                db.execute('BEGIN')
-            self.connections[path]=db
-            while len(self.connections)>self.max_connections:self.connections.popitem(last=False)[1].close()
-            identity=ref['request_identity']
-            unit=db.execute('SELECT data,digest FROM completed_unit WHERE identity=?',(identity,)).fetchone()
-            if unit is None:raise NativeUnitRejected('completed case report header is not committed: '+ref['unit_identity'])
-            data,digest=unit
-            if _digest(data)!=digest or ref['header_sha256']!=digest:
-                raise NativeUnitRejected('completed case report header checksum mismatch')
-            saved=json.loads(data)
-            if saved.get('unit_identity')!=ref['unit_identity']:
-                raise NativeUnitRejected('completed case report unit identity mismatch')
-            if (saved.get('analysis_fingerprint')!=ref['analysis_fingerprint'] or
-                    (saved.get('receipt') or {}).get('source_identities')!=ref['source_identities']):
-                raise NativeUnitRejected('completed case source/fingerprint header mismatch')
-            analysis=saved['analysis']
-            result={k:v for k,v in analysis.items() if not fields or k in fields}
-            for key,value in (('analysis_fingerprint',saved['analysis_fingerprint']),
-                    ('source_identities',saved['receipt']['source_identities'])):
-                if not fields or key in fields:result[key]=value
+            db,identity,saved=self._read_header(index)
+            result=self._metadata(saved,fields)
             if not fields or 'findings' in fields:
                 records={};wanted=set(saved['frame_order'])
                 for observation,raw,sha in db.execute(

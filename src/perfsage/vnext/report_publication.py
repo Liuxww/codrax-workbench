@@ -1,6 +1,6 @@
 """Render only saved native conclusions; no execution, Catalog or task transitions."""
 
-def render_trace_report(run, result, *, output=None,analysis_path=None):
+def render_trace_report(run, result, *, output=None,analysis_path=None,frame_scan=None):
     output=run if output is None else output
     analysis_path=output/'analysis.json' if analysis_path is None else analysis_path
     from .result_store import ResultReader
@@ -12,7 +12,8 @@ def render_trace_report(run, result, *, output=None,analysis_path=None):
         from ..trace_validity import annotate_report,save_notice
         invalid=result.get('coverage',{}).get('invalid_traces',0)
         save_notice(output,invalid)
-        return write_report(output/'report.html',lambda:(annotate_report(chunk,invalid) for chunk in render_chunks(analysis_path)),write_text_chunks)
+        return write_report(output/'report.html',lambda:(annotate_report(chunk,invalid)
+            for chunk in render_chunks(analysis_path,frame_scan=frame_scan)),write_text_chunks)
     from .frame_explanation_assets import prepare
     from ..output_branding import write_report
     from ..trace_validity import annotate_report,save_notice

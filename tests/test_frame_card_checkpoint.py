@@ -51,13 +51,26 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
         assert operation['status']=='available' and operation['rows']
         assert {r['test_scene_name'] for r in operation['rows']}=={'first','second'}
         from perfsage.vnext.result_store import write_result
-        from perfsage.vnext.frame_card_report import render_chunks
-        write_result(tmp_path/'analysis.json',result)
+        from perfsage.vnext.frame_card_report import FrameReportScan,render_chunks
+        from perfsage.vnext import external_report
+        scan=FrameReportScan(result)
+        def checked_rows():
+            for position,row in enumerate(result['findings']):
+                scan.add(position,row)
+                yield row
+        with monkeypatch.context() as isolated:
+            isolated.setattr(external_report,'_frame_summary',no_reduce)
+            write_result(tmp_path/'analysis.json',dict(result,findings=checked_rows()))
         html=''.join(render_chunks(tmp_path/'analysis.json'))
         assert 'const REPORT_DATA =' in html
         assert actual[0]['frame_key'] in html
         import json,re
         shown=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])['frame']
+        from perfsage.vnext.result_store import ResultReader
+        with monkeypatch.context() as isolated:
+            isolated.setattr(ResultReader,'iter_findings',no_reduce)
+            fast_html=''.join(render_chunks(tmp_path/'analysis.json',frame_scan=scan))
+        assert fast_html==html
         assert shown['baseline_items_available'] is True
         assert [row['frame_key'] for row in shown['baseline_items']]==[
             row['observation_id'] for row in saved_baselines if row.get('metric_kind')=='jank' and row.get('count',1)>0]

@@ -52,20 +52,27 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
             if node.get('kind')=='render' else node for node in graph.get('nodes',[])]
         result=dict(result,task_graph=graph)
     from .run_control import cancellation_requested
+    from .frame_card_records import SCHEMA
     stopped=lambda:cancelled() or cancellation_requested(run)
     with disk_writer(run,run,stopped),prepared_publication(run) as (staging,publish):
         check_cancelled(stopped)
+        frame_scan=None
         if finding_reader is None:write_json(staging/'analysis.json',result)
         else:
             from .result_store import write_result
+            if result.get('frame_card_schema')==SCHEMA:
+                from .frame_card_report import FrameReportScan
+                frame_scan=FrameReportScan(result)
             def checked_findings():
-                for row in finding_reader():
-                    check_cancelled(stopped);yield row
+                for position,row in enumerate(finding_reader()):
+                    check_cancelled(stopped)
+                    if frame_scan is not None:frame_scan.add(position,row)
+                    yield row
             write_result(staging/'analysis.json',dict(result,findings=checked_findings()))
         check_cancelled(stopped)
         started=perf_counter()
         with PhaseProgress('report_generation',heartbeat_seconds=None,run_id=run.name):
-            report=render_trace_report(run,result,output=staging)
+            report=render_trace_report(run,result,output=staging,frame_scan=frame_scan)
         publish.prepare()
         with context.publication_guard():
             check_cancelled(stopped)

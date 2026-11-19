@@ -150,7 +150,7 @@ def test_native_result_reader_cancellation_releases_database_and_row_sink(tmp_pa
     def stop(self,*args):
         readers.append(self)
         raise native_unit.NativeUnitCancelled('controlled result read cancellation')
-    monkeypatch.setattr(CompletedReportSource,'read',stop)
+    monkeypatch.setattr(CompletedReportSource,'read_case',stop)
     with pytest.raises(native_unit.NativeUnitCancelled,match='controlled result read cancellation'):
         _compose_completed(request['manifest'],[ref],request['analysis_fingerprint'],request['implementation'],
             cancelled=lambda:False)
