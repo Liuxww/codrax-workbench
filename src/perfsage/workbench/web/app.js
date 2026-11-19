@@ -16,9 +16,14 @@ const versionGroups = [
 ];
 let versionImportPending = null;
 async function loadVersionDatasets(generation=state.generation,poll=false) {
+  const previous=state.versionDatasets || [];
   const result=await request(poll?'/version-datasets?poll=true':'/version-datasets');
   if(generation!==state.generation) return;
   state.versionDatasets=result.datasets || [];
+  const registered=new Set(state.versionDatasets.map(row=>row.dataset_id));
+  for(const row of previous) {
+    if(!registered.has(row.dataset_id)) resetAssistantVersionDataset(row.dataset_id);
+  }
   const box=$('version-registered');box.replaceChildren();
   for(const row of state.versionDatasets) {
     const item=node('div',undefined,'row');
@@ -35,6 +40,7 @@ async function releaseVersion(datasetId) {
   const generation=state.generation;
   await request(`/datasets/${encodeURIComponent(datasetId)}/release-version`,{method:'POST',body:{}});
   if(generation!==state.generation) return;
+  resetAssistantVersionDataset(datasetId);
   const dataset=state.datasets.find(item=>item.id===datasetId);
   if(dataset && datasetCanAnalyze(dataset)) {
     dataset.status='cleanup_pending';
@@ -189,6 +195,15 @@ async function resolveAssistantVersion(parameters,checkCurrent) {
   return [{selection_id:side+'-1',side,product_id:match.product.id,version_id:match.version.id,query_id:summary.query_id}];
 }
 
+function resetAssistantVersionDataset(datasetId) {
+  const flow=state.assistantVersionComparison;
+  if(!flow) return;
+  const side=['target','baseline'].find(key=>flow.sides[key].admitted?.id===datasetId);
+  if(!side) return;
+  const groups={...flow.groups};delete groups[side];
+  state.assistantVersionComparison={key:flow.key,groups,sides:{...flow.sides,[side]:{requestKey:randomId()}}};
+}
+
 async function prepareAssistantVersionComparison(parameters,generation,conversation,execute) {
   const sources=parameters.sources,project=state.project.id;
   if(!Array.isArray(sources) || sources.length<2 || sources.length>4 || sources.some(source=>source.source_kind!=='version') ||
@@ -201,10 +216,13 @@ async function prepareAssistantVersionComparison(parameters,generation,conversat
   const check=()=>{assertAssistantContext(generation,conversation);if(state.project?.id!==project || state.assistantVersionComparison!==flow) throw new Error('版本对比上下文已改变，停止提交分析。');};
   check();if(flow.done)return;if(flow.pending)return flow.pending;
   flow.pending=(async()=>{
-    if(!flow.groups) {
-      const groups={target:[],baseline:[]};
+    if(!flow.groups?.target || !flow.groups?.baseline) {
+      const groups={...flow.groups};
+      const missing=new Set(['target','baseline'].filter(side=>!groups[side]));
+      for(const side of missing) groups[side]=[];
       // Complete metadata preflight before any dataset registration.
       for(const source of sources) {
+        if(!missing.has(source.side)) continue;
         check();let selected;
         try {selected=await resolveAssistantVersion(source,check);}
         catch(error) {throw new Error(`${source.version_name}：${error.message}`);}
@@ -216,8 +234,9 @@ async function prepareAssistantVersionComparison(parameters,generation,conversat
     for(const side of ['target','baseline']) {
       check();const slot=flow.sides[side];
       if(!slot.admitted) {
-        slot.admitted=await submitVersionSelection(flow.groups[side],generation,slot.requestKey);
-        check();if(!slot.admitted?.id)throw new Error('版本登记未返回数据标识，请重试。');
+        const admitted=await submitVersionSelection(flow.groups[side],generation,slot.requestKey);
+        check();if(!admitted?.id)throw new Error('版本登记未返回数据标识，请重试。');
+        slot.admitted=admitted;
       }
     }
     const ids=['target','baseline'].map(side=>flow.sides[side].admitted.id);
@@ -563,6 +582,9 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
   const result = await request(`/datasets?limit=20${suffix}${poll?'&poll=true':''}`);
   if (generation !== state.generation) return;
   const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id));
+  for(const item of items) {
+    if(['cleanup_pending','cleaned','deleting','deletion_failed','deleted'].includes(item.status)) resetAssistantVersionDataset(item.id);
+  }
   // A tab refresh must not discard older datasets already loaded by pagination.
   // Incoming records own current status, including completed version preparation.
   state.datasets = merge(state.datasets,items);
@@ -575,6 +597,7 @@ async function deleteDataset(data) {
   const source=data.source_type==='shared' ? '共享目录源文件保持不变。' : '平台独占的本地输入文件将被清理。';
   if(!confirm(`删除“${datasetName(data)}”？${source}任务记录和报告保留，依赖这些数据的任务将无法续跑。`)) return;
   await request(`/datasets/${encodeURIComponent(data.id)}`,{method:'DELETE'});
+  resetAssistantVersionDataset(data.id);
   state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(data.id);
   state.datasets=state.datasets.filter(item=>item.id!==data.id);
   delete state.datasetRoles?.[data.id];state.recentDatasetIds?.delete(data.id);
@@ -1185,6 +1208,7 @@ async function applyAssistantPlan(plan, generation) {
         state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(id);
         state.datasets=state.datasets.filter(item=>item.id!==id);delete state.datasetRoles?.[id];
       } else await request(`/datasets/${encodeURIComponent(id)}/release-version`,{method:'POST',body:{}});
+      resetAssistantVersionDataset(id);
       await loadDatasets();await loadVersionDatasets();assistantMessage('数据操作已提交。');
     };
     if(execute) await runMutation(perform);else assistantConfirm(assistantMessage(`操作数据 ${id}`),'确认数据操作',generation,perform);return;

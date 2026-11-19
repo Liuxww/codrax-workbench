@@ -25,7 +25,8 @@ function setup(options={}) {
    assert(url.endsWith('version-import'));
    imports.push(JSON.parse(JSON.stringify(body)));const side=body.groups[0].side;
    if(options.failBaseline&&side==='baseline'&&!failed){failed=true;throw Error('temporary import failure');}
-   return {id:'dataset-'+side,job_id:'prepare-'+side};
+   const suffix=options.distinctIds?'-'+body.request_key:'';
+   return {id:'dataset-'+side+suffix,job_id:'prepare-'+side+suffix};
   }});
  vm.runInContext(chunks,context);
  const run=(execute=true)=>context.prepareAssistantVersionComparison(parameters,1,'c1',execute);
@@ -51,6 +52,16 @@ async function tests() {
  while(!h.waits.length)await new Promise(resolve=>setImmediate(resolve));h.release();await Promise.all([first,second]);assert.equal(h.runs.length,1);assert.equal(h.imports.length,2);
  h=setup();await h.run(false);assert.equal(h.dialogs.length,1);assert.equal(h.runs.length,0);assert.equal(h.imports.length,2);
  await h.run(false);assert.equal(h.dialogs.length,2);assert.equal(h.imports.length,2);assert.equal(h.runs.length,0);
+
+ h=setup({distinctIds:true});await h.run();
+ const old=h.fills[0].dataset_ids;
+ h.context.resetAssistantVersionDataset(old[1]);
+ await h.run();
+ assert.equal(h.imports.length,3);assert.equal(h.runs.length,2);
+ assert.equal(h.imports[2].groups[0].side,'baseline');
+ assert.notEqual(h.imports[2].request_key,h.imports[1].request_key);
+ assert.equal(h.fills[1].dataset_ids[0],old[0]);
+ assert.notEqual(h.fills[1].dataset_ids[1],old[1]);
  console.log('version lists: all metadata preflight, 2x2 groups, retained retry, readiness, cancellation and one submission passed');
 }
 tests().catch(error=>{console.error(error);process.exitCode=1;});

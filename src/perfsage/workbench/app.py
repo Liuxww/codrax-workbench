@@ -197,7 +197,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         groups=version_group_selection(value['groups'])
         key=value['request_key']
         if not isinstance(key,str) or not 1<=len(key)<=128:raise WorkbenchError('invalid_request_key')
-        # Replay acknowledged submissions even after their catalog snapshots expire.
+        # Replay available registrations even after their catalog snapshots expire.
         from .version_registration import replay_registration
         with store.db() as db:old=replay_registration(db,project,actor['id'],key,groups)
         if old:return old
@@ -241,7 +241,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .version_lifecycle import adopt_for_cleanup
             adopt_for_cleanup(db,dataset)
             audit(db,actor['id'],'version.selection_registered',dataset,project)
-            preparation=(queued(db,actor,project,'prepare',dict(metadata_only=True),key+'-metadata',dataset)
+            preparation=(queued(db,actor,project,'prepare',dict(metadata_only=True),dataset+'-metadata',dataset)
                          if frozen_request['version_auxiliary_prepare'] else None)
         return dict(id=dataset,job_id=preparation['id'] if preparation else None,
                     status='queued' if preparation else 'registered')

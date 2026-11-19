@@ -331,22 +331,32 @@ def test_explicit_release_of_ready_version_data_frees_capacity(tmp_path,internal
     assert client.post(url,headers=headers,json={}).status_code==202
 
 
-@pytest.mark.parametrize('removal', ['release', 'delete'])
+@pytest.mark.parametrize('removal', ['release', 'delete', 'legacy'])
 def test_same_version_can_queue_analysis_after_removal(tmp_path,internal_tool,removal):
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     body={'groups':[group(client,headers,base)],'request_key':'original'}
     original=client.post(base+'/version-import',headers=headers,json=body)
     assert original.status_code==202,original.text
-    dataset_url='/api/workbench/v1/datasets/'+original.json()['id']
+    original_id=original.json()['id']
+    dataset_url='/api/workbench/v1/datasets/'+original_id
+    if removal=='legacy':
+        with app.state.store.db(write=True) as db:
+            db.execute("UPDATE datasets SET request=json_remove(request,'$.version_import_key') WHERE id=?",(original_id,))
+            db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,created,updated) "
+                       "SELECT 'legacy',project_id,creator,'prepare',?,'legacy',?,'completed',id,created,created FROM datasets WHERE id=?",
+                       (body['request_key'],encode({'version_selection':body['groups']}),original_id))
+        legacy=client.post(base+'/version-import',headers=headers,json=body)
+        assert legacy.json()['job_id']=='legacy'
     if removal=='release':
         assert client.post(dataset_url+'/release-version',headers=headers,json={}).status_code==202
     else:
         assert client.delete(dataset_url,headers=headers).status_code==200
 
-    replacement=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='replacement'))
+    replacement=client.post(base+'/version-import',headers=headers,json=body)
     assert replacement.status_code==202,replacement.text
     replacement_id=replacement.json()['id']
-    assert replacement_id!=original.json()['id']
+    assert replacement_id!=original_id
+    assert client.post(base+'/version-import',headers=headers,json=body).json()==replacement.json()
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('profile-test','test',json.dumps({'workers':1})))
     analysis=client.post(base+'/jobs',headers=headers,json=dict(request_key='analysis',dataset_ids=[replacement_id],

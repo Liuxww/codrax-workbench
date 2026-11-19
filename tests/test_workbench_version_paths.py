@@ -198,10 +198,12 @@ def test_version_import_and_dispatch_ignore_unrelated_cleaned_dataset(tmp_path,l
     removed=client.delete('/api/workbench/v1/datasets/'+old['id'],headers=headers)
     assert removed.status_code==200,removed.text
 
-    response=client.post(base+'/version-import',json=dict(body,request_key='new'),headers=headers)
+    response=client.post(base+'/version-import',json=body,headers=headers)
     assert response.status_code==202,response.text
     new=response.json()
     assert new['id']!=old['id']
+    assert new['job_id']!=old['job_id']
+    assert client.post(base+'/version-import',json=body,headers=headers).json()==new
     scheduler=Scheduler(app.state.store)
     assert [row['id'] for row in scheduler._queue('prepare')]==[new['job_id']]
     assert run_prepare(app,new['job_id'])['status']=='completed'

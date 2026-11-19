@@ -801,11 +801,18 @@ async function main() {
   const releaseButton=get('version-registered').children[0].children[1];
   context.window.confirm=()=>false;let beforeRelease=calls.length;
   await releaseButton.listeners.click();assert.equal(calls.length,beforeRelease);
+  run("state.assistantVersionComparison={key:'comparison',done:true,sides:{target:{admitted:{id:'version-a'},requestKey:'old-target'},baseline:{admitted:{id:'version-b'},requestKey:'old-baseline'}}}");
   let released=false;context.window.confirm=()=>true;
-  route=async path=>{if(path.endsWith('/release-version')){released=true;return {body:{accepted:true}};}return {body:{datasets:[]}};};
+  route=async path=>{if(path.endsWith('/release-version')){released=true;return {body:{accepted:true}};}return {body:{datasets:[{dataset_id:'version-b',name:'音乐 / 2.0',status:'registered'}]}};};
   await releaseButton.listeners.click();assert(released);
+  assert.notEqual(run('state.assistantVersionComparison.sides.target.requestKey'),'old-target');
+  assert.equal(run('state.assistantVersionComparison.sides.baseline.requestKey'),'old-baseline');
   assert(calls.some(x=>x.path==='/datasets/version-a/release-version' && x.method==='POST'));
   assert.equal(get('version-download').disabled,false);
+  // A version removed from the complete registration list can also disappear in another tab.
+  route=async()=>({body:{datasets:[]}});
+  await run('loadVersionDatasets()');
+  assert.notEqual(run('state.assistantVersionComparison.sides.baseline.requestKey'),'old-baseline');
   assert.match(text(get('version-registered')),/尚无版本数据/);
   // Model 503 retains diagnostic text, and dialogue is rendered as text only.
   route=async()=>({status:503,body:{error_code:'assistant_unavailable',message:'模型鉴权失败'}});
