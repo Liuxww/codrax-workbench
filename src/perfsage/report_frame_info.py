@@ -1,0 +1,94 @@
+"""Small per-frame display summaries of measurements already persisted by the core."""
+from collections import defaultdict
+
+
+def _nearby_events(context, start, end):
+    if not isinstance(start, int) or not isinstance(end, int) or end <= start:
+        return []
+    before, after = {}, {}
+    for row in context.get('events') or ():
+        kind, name = row.get('kind'), row.get('name')
+        left, right = row.get('start_ns'), row.get('end_ns')
+        if (kind not in ('touch', 'lifecycle', 'prediction') or not isinstance(name, str) or
+                not isinstance(left, int) or not isinstance(right, int) or right < left):
+            continue
+        if right <= start:
+            side, offset, group = 'before', start - right, before
+        elif left >= end:
+            side, offset, group = 'after', left - end, after
+        else:
+            continue
+        label = name if len(name) <= 120 else name[:119] + '…'
+        key = (kind, label)
+        if key not in group or offset < group[key]['offset_ns']:
+            group[key] = dict(kind=kind, label=label, side=side, offset_ns=offset)
+    return [row for group in (before, after)
+            for row in sorted(group.values(), key=lambda entry: entry['offset_ns'])[:2]]
+
+
+def _frequency_row(supply, tid=None, role=None):
+    if (supply or {}).get('schema') != 'cpu-frequency-supply/1':
+        return None
+    observed = defaultdict(set)
+    caps = defaultdict(set)
+    for field in ('intervals', 'active_limit_intervals'):
+        for row in supply.get(field) or ():
+            domain, frequency, ceiling = row.get('domain_id'), row.get('frequency'), row.get('frequency_cap')
+            if not isinstance(domain, int) or domain < 0:
+                continue
+            if field == 'intervals' and isinstance(frequency, int) and frequency > 0:
+                observed[domain].add(frequency)
+            if isinstance(ceiling, int) and ceiling > 0:
+                caps[domain].add(ceiling)
+    if not observed and not caps:
+        return None
+    domains = []
+    for domain in sorted(observed.keys() | caps.keys()):
+        frequencies = observed[domain]
+        limits = sorted(caps[domain])
+        domains.append(dict(domain=domain,
+                            **(dict(min_khz=min(frequencies), max_khz=max(frequencies)) if frequencies else {}),
+                            caps_khz=limits[:4], more_caps=max(0, len(limits) - 4)))
+    result = dict(thread_id=tid, role=role, domains=domains[:6], more_domains=max(0, len(domains) - 6))
+    running, covered = supply.get('total_running_ns'), supply.get('covered_running_ns')
+    if isinstance(running, int) and isinstance(covered, int) and 0 <= covered <= running and running > 0:
+        result.update(running_ns=running, covered_running_ns=covered)
+    return result
+
+
+def frame_information(frame, *, finding=None, window=None):
+    """Project exact-observation facts without retaining their event arrays in HTML."""
+    finding = finding or {}
+    saved = frame.get('frame_information') or {}
+    context = frame.get('summary_context') or {}
+    analysis = frame.get('frame_analysis') or {}
+    start, end = finding.get('start_ns'), finding.get('end_ns')
+    if start is None or end is None:
+        start, end = analysis.get('start_ns'), analysis.get('end_ns')
+    if start is None or end is None:
+        links = [link for link in (window or {}).get('frame_links') or ()
+                 if link.get('thread_id') == context.get('thread_id')
+                 and link.get('frame_identity') == frame.get('vsync_id')]
+        if len(links) == 1:
+            start, end = links[0].get('start_ns'), links[0].get('end_ns')
+    events = _nearby_events(context, start, end) or [
+        row for row in saved.get('nearby_events', ()) if row['kind'] != 'frame']
+    if saved and not finding.get('native_frame_work_facts'):
+        return {**{key: value for key, value in saved.items() if key != 'nearby_events'},
+                **({'nearby_events': events} if events else {})}
+    frequency = []
+    seen = set()
+    for part in analysis.get('participants') or ():
+        tid = part.get('thread_id')
+        row = _frequency_row(part.get('frequency_supply'), tid, part.get('thread_role'))
+        if row and tid not in seen:
+            frequency.append(row)
+            seen.add(tid)
+    tid = finding.get('thread_id')
+    if tid is not None and tid not in seen:
+        resources = (finding.get('native_frame_work_facts') or {}).get('resource_context') or {}
+        row = _frequency_row(resources.get('frequency_supply'), tid, 'main')
+        if row:
+            frequency.insert(0, row)
+    return {**({'nearby_events': events} if events else {}),
+            **({'cpu_frequency': frequency[:4]} if frequency else {})}

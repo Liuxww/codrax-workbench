@@ -35,6 +35,7 @@
       <label><span>测试用例</span><select id="frFilterTestCase"></select></label>
       <label><span>原子操作</span><select id="frFilterAtomicOperation"></select></label>
       <label><span>根因</span><select id="frFilterRootCause"></select></label>
+      <label><span>特殊机制</span><select id="frFilterMechanism"></select></label>
       {% if layout.has_baseline | default(true) %}<label data-target-frame-only><span>基线匹配状态</span><select id="frFilterMatchStatus"><option value="">全部</option><option value="matched">已匹配</option><option value="unmatched">未匹配</option></select></label>
       <label data-target-frame-only><span>基线帧状态</span><select id="frFilterBaselineStatus"><option value="">全部</option><option value="jank">基线丢帧</option><option value="normal">基线未丢帧</option></select></label>{% endif %}
       <div class="frame-search-field">

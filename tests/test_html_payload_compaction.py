@@ -1,5 +1,7 @@
 """HTML-only pruning and exact cross-version evidence sharing."""
+from base64 import b64decode
 from copy import deepcopy
+from gzip import decompress
 import json
 from pathlib import Path
 import re
@@ -24,7 +26,7 @@ def test_saved_kernel_inputs_stay_saved_and_windows_share_only_exact_content(tmp
     card=dict(original,trace_evidence=dict(title='saved evidence',target=window,baseline=deepcopy(window)))
     for side in ('target','baseline'):
         card[side]=dict(card.get(side) or original['target'],
-            frame_analysis={'participants':['internal']},summary_context={'private':'summary input'})
+            frame_analysis={'participants':[{'thread_id':100}]},summary_context={'private':'summary input'})
     other=deepcopy(card)
     other['trace_evidence']['target']['source_id']='source-B'
     data['frame']['items']=[card]*(count-1)+[other]
@@ -36,9 +38,11 @@ def test_saved_kernel_inputs_stay_saved_and_windows_share_only_exact_content(tmp
             data['frame']['items']=rows
         html=''.join(ReportRenderer().chunks(data,lazy_evidence=True,scratch_dir=tmp_path))
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
-    blocks={key:json.loads(value) for key,value in re.findall(
-        r'<script type="application/json" id="([^"]+)">(.*?)</script>',html,re.S)}
+    parts=re.findall(r'<script type="application/(json|gzip)" id="([^"]+)">(.*?)</script>',html,re.S)
+    blocks={key:json.loads(decompress(b64decode(value)) if kind=='gzip' else value)
+            for kind,key,value in parts}
     assert sum(key.startswith('codrax-trace-window-') for key in blocks)==2
+    assert sum(kind=='gzip' for kind,_,_ in parts)==2
     for field in ('items','baseline_items'):
         for index,item in enumerate(payload['frame'][field]):
             expected=deepcopy(before['frame'][field][index])
@@ -69,7 +73,7 @@ def test_inline_export_prunes_unused_inputs_without_evidence():
     data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
     item=data['frame']['items'][0]
     item.pop('trace_evidence',None)
-    item['target']['frame_analysis']={'participants':['saved']}
+    item['target']['frame_analysis']={'participants':[{'thread_id':100}]}
     before=deepcopy(data)
     html=ReportRenderer().render(data)
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])

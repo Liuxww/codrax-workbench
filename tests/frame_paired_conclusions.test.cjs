@@ -3,7 +3,7 @@ const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const ctx={cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
-  frameDisplayName:()=> 'frame',frameComparisonButton:()=>'',relatedOperationAnalysis:()=>''};
+  frameDisplayName:()=> 'frame',frameComparisonButton:()=>'',frlist:null};
 vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
 assert(!source.includes('function ohFrameDependencies('),'retired OH-only context must not return');
@@ -29,8 +29,8 @@ assert(html.indexOf('aria-label="目标帧分析"')<html.indexOf('aria-label="�
 for(const text of ['target cause','target evidence','baseline cause','&lt;baseline evidence&gt;'])assert(html.includes(text));
 assert.equal(JSON.stringify(item),before);
 const baselineJank=ctx.frameCard({...item,difference_investigation:{status:'baseline_jank_not_compared'}},0);
-for(const text of ['基线帧也丢帧，不进行两帧差异根因分析','target cause','baseline cause'])assert(baselineJank.includes(text));
-assert(!baselineJank.includes('已比较两帧原始事实'));
+for(const text of ['target cause','baseline cause'])assert(baselineJank.includes(text));
+assert(!baselineJank.includes('以下分别展示两帧自身的分析结论'));
 const diagnosed=ctx.frameCard({...item,oh_frame_diagnosis:{stages:[{
   title:'<OH stage>',exclusive_states_ns:{running:1000000}}]}},0);
 for(const text of ['target cause','baseline cause'])assert(diagnosed.includes(text));

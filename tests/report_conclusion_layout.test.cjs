@@ -26,4 +26,17 @@ for (const scheduler_state of ['running', 'runnable', 'sleep']) {
   assert.equal(JSON.stringify(row), before);
 }
 assert.equal(context.analysisResultList([], '分析结论'), '');
+const cap = {root_cause: '限频', root_cause_id: 'resource_frequency_cap',
+  investigation_detail: {intervals: [
+    {domain_id: 0, cpu: 2, frequency_cap: 1400000, observed_running_frequency: 1234000},
+    {domain_id: 0, cpu: 3, frequency_cap: 1400000},
+    {domain_id: 4, cpu: 5, frequency_cap: 2050000},
+    {domain_id: 4, cpu: 6, frequency_cap: 2049500},
+  ]}};
+const capHtml = context.analysisResultList([cap], '分析结论');
+assert.match(capHtml, /频率上限：调频域 0 1400 MHz；调频域 4 2049.5 MHz、2050 MHz/);
+assert.doesNotMatch(capHtml, /1234 MHz/);
+assert.match(context.analysisResultList([{...cap, investigation_detail: {frequency_cap: 1400000}}], '分析结论'),
+  /频率上限：1400 MHz/);
+assert.match(context.analysisResultList([{...cap, investigation_detail: {}}], '分析结论'), /频率上限未记录/);
 console.log('Conclusion title/evidence layout checks passed');

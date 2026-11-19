@@ -27,13 +27,21 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   const startupWindows=new Map();
   const startupSupport=w=>w?.source_kind==='startup_trace_facts'||w?.preview_profile==='startup_support_evidence/1';
   const lazyEvidence=new Map();
+  async function decompressEvidence(encoded){
+    if(typeof DecompressionStream!=='function')throw new Error('当前浏览器不支持解压报告证据，请使用新版浏览器');
+    const bytes=Uint8Array.from(atob(encoded),char=>char.charCodeAt(0));
+    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).json();
+  }
   function savedEvidence(key,decode=value=>value){
     if(lazyEvidence.has(key)){
       const cached=lazyEvidence.get(key);lazyEvidence.delete(key);lazyEvidence.set(key,cached);return cached;
     }
     const node=typeof document!=='undefined'?document.getElementById(key):null;
     if(!node)throw new Error('报告证据数据缺失');
-    const value=decode(JSON.parse(node.textContent));
+    const value=node.type==='application/gzip'
+      ? decompressEvidence(node.textContent)
+      : decode(JSON.parse(node.textContent));
     lazyEvidence.set(key,value);
     while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
     return value;
@@ -42,12 +50,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     if(!evidence)return evidence;
     let result=evidence;
     for(const side of ['target','baseline']){
-      let window=evidence[side];
-      if(window?._codrax_lazy_window){
-        window=savedEvidence(window._codrax_lazy_window);
-        if(result===evidence)result={...evidence};
-        result[side]=window;
-      }
+      const window=evidence[side];
       if(!window?.evidence_events?.some(mark=>Array.isArray(mark.events)))continue;
       if(result===evidence)result={...evidence};
       result[side]={...window,evidence_events:window.evidence_events.flatMap(mark=>{
@@ -60,8 +63,20 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   }
   function resolveEvidence(frame){
     const value=frame.trace_evidence,key=value?._codrax_lazy_evidence;
-    if(!key)return unpackEvidence(value);
-    return savedEvidence(key,unpackEvidence);
+    return key?savedEvidence(key,resolveWindows):resolveWindows(value);
+  }
+  function resolveWindows(evidence){
+    if(!evidence)return evidence;
+    const targetKey=evidence.target?._codrax_lazy_window;
+    const baselineKey=evidence.baseline?._codrax_lazy_window;
+    if(!targetKey&&!baselineKey)return unpackEvidence(evidence);
+    const target=targetKey?savedEvidence(targetKey):evidence.target;
+    const baseline=baselineKey?savedEvidence(baselineKey):evidence.baseline;
+    if(target?.then||baseline?.then){
+      return Promise.all([target,baseline]).then(([target,baseline])=>
+        unpackEvidence({...evidence,target,baseline}));
+    }
+    return unpackEvidence({...evidence,target,baseline});
   }
   function cropStartup(w,region){
     const pad=region.phase_overview?0:Math.max(2,(region.end_ms-region.start_ms)*.15);
@@ -404,7 +419,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const events=(track.events||[]).filter(event=>!['S','F','C'].includes(event.marker_type)&&
         !['S','F','C'].includes(event.ph)&&!['counter','async'].includes(event.kind)&&!event.async_marker&&
         !/^\s*(?:H:\s*)?(?:print\s*:?\s*[SFC]\b|[SFC]\s*\|)/.test(String(event.name||'')));
-      if(events.length)displayTracks.push({...track,events});
+      if(events.length||track.evidence_groups?.length)displayTracks.push({...track,events});
     }
     const scopeOf=(event,track)=>[String(event.source_id??track.source_id??w.source_id??''),
       String(event.thread_id??track.thread_id??track.thread_key??''),String(event.refkind??track.refkind??'')];
@@ -424,7 +439,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const markedIdentities=new Set();
     for(const track of displayTracks)for(const event of track.events)if(evidenceFor(event,track))
       markedIdentities.add(JSON.stringify([...scopeOf(event,track),String(event.id)]));
-    const evidenceCount=markedIdentities.size;
+    const evidenceCount=markedIdentities.size+displayTracks.reduce((n,track)=>
+      n+(track.evidence_groups||[]).reduce((count,group)=>count+group.ranges.length,0),0);
     const byThread=new Map();
     for(const track of displayTracks){if(!byThread.has(track.thread_key))byThread.set(track.thread_key,[]);byThread.get(track.thread_key).push(track);}
     // Explain the retained evidence tracks; their scheduler context is intact.
@@ -557,6 +573,34 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           const badgeX=x(group.left)+1,badgeWidth=String(rank).length*6+5;
           pieces.push(`<g data-frame-trace-merged-mark="${rank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${rank}" x="${x(group.left)}" y="${y}" width="${Math.max(.6,x(group.right)-x(group.left))}" height="18" rx="2" fill="none" stroke="${stroke}" stroke-width="3"/><g data-frame-trace-cause-badge="${rank}" pointer-events="none"><rect x="${badgeX}" y="${y+1}" width="${badgeWidth}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${y+11}" font-size="10" font-weight="700" fill="white">${rank}</text></g></g>`);
         }
+        const packedGroups=track.evidence_groups||[];
+        const eventsById=layout&&packedGroups.length?new Map(track.events.map(event=>[String(event.id),event])):null;
+        for(const {rank,label,ranges} of packedGroups){
+          const located=[];
+          for(const [left,right,measured,count,members] of ranges){
+            if(!layout){located.push({left,right,measured,count,lane:0});continue;}
+            const latestByLane=new Map();
+            for(const [eventId,start,end] of members||[]){
+              const lane=layout.lanes.get(eventsById.get(String(eventId)));
+              if(lane==null)continue;
+              const latest=latestByLane.get(lane);
+              if(latest&&(start-latest.right)/duration*920<=14){
+                latest.measured+=Math.max(0,end-Math.max(latest.right,start));
+                latest.right=Math.max(latest.right,end);
+                latest.count++;
+              }else{
+                const span={left:start,right:end,measured:end-start,count:1,lane};
+                latestByLane.set(lane,span);located.push(span);
+              }
+            }
+          }
+          for(const {left,right,measured,count,lane} of located){
+            const rowY=y+lane*22;
+            const origin=w.axis_origin_ms||0,stroke=tone(rank),badgeX=x(left)+1;
+            const detail=`${rank}. ${label} · ${fmt(left+origin)}～${fmt(right+origin)} ms；${count>1?'合并 '+count+' 处标记，':''}证据区间合计 ${fmt(measured)} ms`;
+            pieces.push(`<g data-frame-trace-merged-mark="${rank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${rank}" x="${x(left)}" y="${rowY}" width="${Math.max(.6,x(right)-x(left))}" height="18" rx="2" fill="none" stroke="${stroke}" stroke-width="3"/><rect x="${badgeX}" y="${rowY+1}" width="${String(rank).length*6+5}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${rowY+11}" font-size="10" fill="white">${rank}</text></g>`);
+          }
+        }
         y+=height+4;
         const bands=(w.supply_bands||[]).filter(band=>band.schema==='saved-supply-band/1'&&
           String(band.thread_id)===String(key)&&String(band.source_id)===String(w.source_id));
@@ -653,10 +697,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         String(track.thread_key)===String(band.thread_id))).map(band=>Number(band.rank)));
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}${supplyRanks.has(Number(item.rank))?' · 模型估算细条':item.range_only?' · \u89c2\u6d4b\u533a\u95f4':item.unlocated?' · \u672a\u5b9a\u4f4d\u539f\u59cb\u4e8b\u4ef6':''}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
+    const contextNote=w.io_context_compacted?' 依赖线程仅展示关键证据。':'';
     const footer=w.context_kind==='requested_window_raw_facts'?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${renderedRelations?'展示 '+renderedRelations+' 条根因引用关系。':'根因未引用唤醒关系。'}${unlocatedRelations?' '+unlocatedRelations+' 条关系缺少可定位的事件端点。':''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:frameContext?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${w.relations?.length?`展示 ${renderedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'无已观测关联，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点。`:''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:`${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length-unlocatedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:w.focus_omitted_relations?'当前结论未引用被省略的线程关系，不绘制关联箭头。':'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点，未绘制箭头。`:''}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}${w.focus_omitted_tracks||w.focus_omitted_relations?` 展示结论支撑、已观测流水线片段与相关唤醒，省略 ${w.focus_omitted_tracks} 条上下文轨道、${w.focus_omitted_relations} 条其他关系；未展示不代表已排除。`:''}${w.focus_unavailable?' 旧记录缺少结论标记，无法按结论过滤；上下文不作为根因证明。':''}${(w.pipeline_gaps||[]).map(gap=>' '+esc(gap)).join('')}`;
-    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(w.context_kind==='requested_window_raw_facts'?'原始线程时序':wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidenceCount?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidenceCount+' 处关键事件'}</span>`:''}</summary>${w.selection_note?'<div class="frame-trace-key-label">'+esc(w.selection_note)+'</div>':''}${w.source_kind==='fence_window_cohort'&&w.context_kind!=='requested_window_raw_facts'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${selections.size?'<div class="frame-trace-key-label">流水线上下文（非根因）不画框；编号彩色实线框：根因证据。</div>':''}${evidence.size||causes.length||evidenceRelations.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色边框标记已定位的状态或函数证据':w.source_kind==='fence_window_cohort'?'编号彩色实线仅标记结论证据':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${pieces.join('')}${arrow.join('')}</svg></div><p title="${esc((w.pipeline_gaps||[]).join(' '))}">${footer}</p></details>`;
+    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(w.context_kind==='requested_window_raw_facts'?'原始线程时序':wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidenceCount?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidenceCount+' 处关键事件'}</span>`:''}</summary>${w.selection_note?'<div class="frame-trace-key-label">'+esc(w.selection_note)+'</div>':''}${w.source_kind==='fence_window_cohort'&&w.context_kind!=='requested_window_raw_facts'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${selections.size?'<div class="frame-trace-key-label">流水线上下文（非根因）不画框；编号彩色实线框：根因证据。</div>':''}${evidenceCount||causes.length||evidenceRelations.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色边框标记已定位的状态或函数证据':w.source_kind==='fence_window_cohort'?'编号彩色实线仅标记结论证据':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${pieces.join('')}${arrow.join('')}</svg></div><p title="${esc((w.pipeline_gaps||[]).join(' '))}">${footer}${contextNote}</p></details>`;
   }
-  function render(frame,side='target'){const evidence=resolveEvidence(frame);if(!evidence)return '';
+  function render(frame,side='target'){
+    const evidence=resolveEvidence(frame);
+    return evidence?.then?evidence.then(value=>renderEvidence(value,side)):renderEvidence(evidence,side);
+  }
+  function renderEvidence(evidence,side){
+    if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
     const cohort=evidence.target?.source_kind==='fence_window_cohort';
     return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>${evidence.target?.context_kind==='requested_window_raw_facts'?'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；边框标记已定位证据。':cohort?'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；浅黄透明区间为分析窗口。':(evidence.target?.evidence_kind==='wakeup_chain'?'绿色 Running · 橙色 Runnable · 灰色等待 · 紫色仅为等待关系区间。未知状态单列；红线定位到等待结束／唤醒时刻，不单独证明锁归属。':'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；浅黄为关注区间。事件关联和调度唤醒不单独证明锁归属；锁持有箭头依据明确的 owner tid。')+'两版本时间轴独立。'}</p>${windowView(evidence.target,cohort?'当前 Trace':side==='baseline'?'基线版本':'目标版本',true)}${windowView(evidence.baseline,'基线版本 · 对应帧',true)}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
@@ -785,5 +835,9 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const inspect=e=>{if(e.type==='keydown'&&!['Enter',' '].includes(e.key))return;const node=e.target.closest('[data-frame-trace-detail]');if(!node)return;if(e.type==='keydown')e.preventDefault();node.closest('.frame-trace-evidence').querySelector('.frame-trace-detail').textContent=node.dataset.frameTraceDetail;};
     document.addEventListener('click',inspect);document.addEventListener('keydown',inspect);
   }
-  return {render,causeTitle,resolveEvidence,conclusionFocus,beginFramePage:()=>startupWindows.clear()};
+  function release(container){
+    container.querySelectorAll('[data-startup-focus-panel]').forEach(panel=>
+      startupWindows.delete(panel.dataset.startupFocusPanel));
+  }
+  return {render,renderEvidence,causeTitle,resolveEvidence,conclusionFocus,release,beginFramePage:()=>startupWindows.clear()};
 })();

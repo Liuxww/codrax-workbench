@@ -2,6 +2,8 @@
 import json
 
 from .analysis.result_formatting import io_object_label
+from .report_frame_evidence import compact_dense_marks, compact_dependency_io, merge_component_build
+from .report_frame_info import frame_information
 
 
 IO_FIELDS=frozenset(('file','file_path','path','dev','ino','ino_text','count',
@@ -13,7 +15,7 @@ CAUSE_FIELDS=frozenset(('root_cause','root_cause_id','rank','lock_group',
     'root_cause_thread_id','thread_id','evidence','evidence_details','lock_events',
     'waiting_thread_id','investigation_detail','code_guidance','priority_competitors',
     'root_cause_scope','analysis_context','impact_duration_ms',
-    'io_detail','io_objects','io_files','state_hypothesis','sleep_detail','merged_explanations'))
+    'io_detail','io_objects','io_files','state_hypothesis','sleep_detail','merged_explanations','report_rank'))
 
 
 def _io_entry(value,seen):
@@ -80,6 +82,8 @@ def project_frame_fields(item):
     """Project one card for HTML, after conclusion formatting is complete."""
     if not isinstance(item,dict):return item
     result=dict(item)
+    evidence = item.get('trace_evidence') or {}
+    windows = evidence
     for side in ('target','baseline'):
         value=item.get(side)
         if not isinstance(value,dict):continue
@@ -87,9 +91,27 @@ def project_frame_fields(item):
         if isinstance(value.get('problem_causes'),list):
             projected['problem_causes']=[{key:entry for key,entry in row.items() if key in PROBLEM_FIELDS}
                 if isinstance(row,dict) else row for row in value['problem_causes']]
-        if isinstance(value.get('analysis_results'),list):
-            projected['analysis_results']=[_cause(row) for row in value['analysis_results']]
+        causes = value.get('analysis_results')
+        window = evidence.get(side) if isinstance(evidence, dict) else None
+        info = frame_information(value, window=window)
+        if info:
+            projected['frame_information'] = info
+        if isinstance(window, dict):
+            compact = window
+            if isinstance(causes, list) and all(isinstance(row, dict) for row in causes):
+                causes, compact = merge_component_build(causes, window, item.get('key_evidence') or ())
+            compact = compact_dense_marks(compact)
+            if isinstance(causes, list) and all(isinstance(row, dict) for row in causes):
+                compact = compact_dependency_io(causes, compact)
+            if compact is not window:
+                if windows is evidence:
+                    windows = dict(evidence)
+                windows[side] = compact
+        if isinstance(causes, list):
+            projected['analysis_results']=[_cause(row) for row in causes]
         result[side]=projected
     if isinstance(item.get('difference_results'),list):
         result['difference_results']=[_cause(row) for row in item['difference_results']]
+    if windows is not evidence:
+        result['trace_evidence'] = windows
     return result

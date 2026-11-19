@@ -46,9 +46,9 @@ def _compact_frame_item(item):
     if not isinstance(item,dict):return item
     from .report_html_projection import project_frame_fields
     result=project_frame_fields(item)
-    if item.get('trace_evidence'):
-        evidence=_compact_trace_marks(item['trace_evidence'])
-        if evidence is not item['trace_evidence']:
+    if result.get('trace_evidence'):
+        evidence=_compact_trace_marks(result['trace_evidence'])
+        if evidence is not result['trace_evidence']:
             if result is item:result=dict(item)
             result['trace_evidence']=evidence
     return result
@@ -115,6 +115,9 @@ class ReportRenderer:
         marks share display fields; JSON escaping follows Jinja's policy.
         """
         from itertools import islice
+        from base64 import b64encode
+        from gzip import compress
+        from hashlib import sha256
         from markupsafe import Markup
         self._validate_data(report_data)
         LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
@@ -130,7 +133,6 @@ class ReportRenderer:
         window_ids={}
         def shared_evidence(evidence):
             nonlocal sidecars
-            from hashlib import sha256
             from .vnext.external_rows import JsonRows
             evidence=_compact_trace_marks(evidence)
             if not isinstance(evidence,dict):return evidence
@@ -138,18 +140,19 @@ class ReportRenderer:
             for side in ('target','baseline'):
                 window=evidence.get(side)
                 if not isinstance(window,dict):continue
-                encoded=json.dumps(window,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+                encoded=json.dumps(window,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
                 # Small windows cost less inline. Hash the entire window,
                 # including source, timing and marks; never deduplicate by ID.
                 if len(encoded)<4096:continue
-                digest=sha256(encoded.encode('utf-8')).digest()
+                digest=sha256(encoded).digest()
                 identity=window_ids.get(digest)
                 if identity is None:
                     identity='codrax-trace-window-'+str(len(window_ids))
                     window_ids[digest]=identity
                     if not isinstance(sidecars,JsonRows):
                         sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
-                    sidecars.append_row((identity,window))
+                    packed=b64encode(compress(encoded,compresslevel=3,mtime=0)).decode('ascii')
+                    sidecars.append_row((identity,packed if len(packed)<len(encoded) else window))
                 if result is evidence:result=dict(evidence)
                 result[side]={'_codrax_lazy_window':identity}
             return result
@@ -214,10 +217,15 @@ class ReportRenderer:
             closing+='</script>'
             size+=len(closing.encode('utf-8'));yield closing
             for identity,value in sidecars:
-                opening='<script type="application/json" id="'+identity+'">'
+                compressed=isinstance(value,str)
+                media_type='application/gzip' if compressed else 'application/json'
+                opening=f'<script type="{media_type}" id="{identity}">'
                 size+=len(opening);yield opening
-                for chunk in encode(value):
-                    size+=len(chunk.encode('utf-8'));yield chunk
+                if compressed:
+                    size+=len(value);yield value
+                else:
+                    for chunk in encode(value):
+                        size+=len(chunk.encode('utf-8'));yield chunk
                 size+=len('</script>');yield '</script>'
         yield suffix
         LOGGER.info(json.dumps({'stage':'html_render','status':'completed',

@@ -61,6 +61,7 @@ def _finish_names(pages,by_id,sources):
 
 def prepare(outcome,manifest):
     """Project once, before checkpointing; discard the native analysis envelope."""
+    from ..report_frame_info import frame_information
     from .native_preview_projection import project_previews
     from .legacy_report_adapter import _project_frames,_report_profile,_saved_frame_explanations,_frame_members
     from .trace_display_names import recover_application_labels
@@ -103,7 +104,7 @@ def prepare(outcome,manifest):
                 stored=cached['frame_card']
                 baseline={key:deepcopy(value if key in ('frame_status','match_reason') else stored['target'].get(key,value))
                     for key,value in (page.get('baseline') or {}).items()}
-                for key in ('scheduler_threads','scheduler_accounting','frame_analysis'):
+                for key in ('scheduler_threads','scheduler_accounting','frame_analysis','frame_information'):
                     if key in stored['target']:baseline[key]=deepcopy(stored['target'][key])
                 if page.get('conclusion_mode')=='difference':
                     baseline.pop('analysis_results',None)
@@ -125,6 +126,8 @@ def prepare(outcome,manifest):
                 context=finding.get('summary_context') or ((finding.get('frame_card') or {}).get('target') or {}).get('summary_context')
                 if context:page[name]['summary_context']=context
                 else:page[name].pop('summary_context',None)
+                info=frame_information(page[name],finding=finding)
+                if info:page[name]['frame_information']=info
                 agent=finding.get('codrax')
                 if agent:
                     page[name]['agent_investigation']={key:agent[key] for key in
