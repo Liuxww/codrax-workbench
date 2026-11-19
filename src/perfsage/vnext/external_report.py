@@ -109,13 +109,26 @@ def project_report(path,*,frame_rows=None):
 
 def _frame_summary(frame):
     from .report_conclusions import project_saved_conclusions
+    from ..report_html_projection import IO_FIELDS
     frame=project_saved_conclusions(frame)
+    def io_entry(value):
+        return {key:item for key,item in value.items() if key in IO_FIELDS}
+
     def compact(cause):
-        return {key:cause[key] for key in ('root_cause_id','root_cause_scope','root_cause_scopes','root_cause_thread_ids',
+        result={key:cause[key] for key in ('root_cause_id','root_cause_scope','root_cause_scopes','root_cause_thread_ids',
             'original_root_cause_id','original_root_cause_ids','root_cause','evidence',
             'code_guidance','code_provenance','mechanism','rank','status','source',
             'impact_duration_ns','impact_duration_ms','impact_ms','impact_kind','trace_markers',
             'presentation_claim','display_as_conclusion') if key in cause}
+        detail=cause.get('io_detail')
+        if isinstance(detail,dict):
+            result['io_detail']=io_entry(detail)
+            if detail.get('other_files'):
+                result['io_detail']['other_files']=[io_entry(row) for row in detail['other_files'] if isinstance(row,dict)]
+        objects=cause.get('io_objects')
+        if objects:result['io_objects']=[io_entry(row) for row in objects if isinstance(row,dict)]
+        return result
+
     summary={key:frame[key] for key in ('frame_key','frame_count','baseline_match','conclusion_mode','app_name','test_scene_name','operation_ordinal','atom_scene_operation') if key in frame}
     if frame.get('difference_results'):
         summary['difference_results']=[compact(frame['difference_results'][0])]

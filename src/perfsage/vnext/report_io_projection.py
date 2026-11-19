@@ -5,6 +5,9 @@ from .io_converter import _inode_key
 
 
 _RAW_FILE=re.compile(r'dev (\S+) ino (\S+)')
+_DISPLAY_IDENTITY=re.compile(r'(?<![\w/])dev ([0-9]+:[0-9]+) ino (0[xX][0-9a-fA-F]+|[0-9]+)(?![\w/])')
+_IO_FIELDS=('io_detail','io_objects','other_files','io_files')
+_DISPLAY_TEXT=('evidence','evidence_details','evidence_summary','unresolved_details')
 
 
 def project_io_files(value, finding, *, names=None):
@@ -27,28 +30,90 @@ def project_io_files(value, finding, *, names=None):
                 names[key]=name
         for key in conflicts:names.pop(key,None)
     if not names:return value
+    return project_io_display(value,lambda _,dev,ino:names.get((dev,ino)))
 
-    def project(item,io_object=False):
+
+def project_io_display(value,resolve,*,source_id=None,deferred=False,collect=False,marks=False):
+    """Use the same display traversal to request identities and resolve paths."""
+    def name_for(dev,ino,source):
+        if dev is None or ino is None or (deferred and str(dev)=='0:0'):return None
+        return resolve(source,str(dev),_inode_key(ino))
+
+    def display_text(value,source):
+        if isinstance(value,list):
+            rows=[display_text(row,source) for row in value]
+            return rows if rows!=value else value
+        if not isinstance(value,str) or ' ino ' not in value:return value
+        return _DISPLAY_IDENTITY.sub(lambda m:name_for(*m.groups(),source) or m[0],value)
+
+    def blocking_chain(rows,source):
+        from ..analysis.result_formatting import saved_io_objects
+        updated=[];objects=[]
+        for row in rows:
+            if not isinstance(row,dict):
+                updated.append(row);continue
+            owner=row.get('source_id') or source
+            result=row.get('result')
+            root=result.get('primary_conclusion') if isinstance(result,dict) else None
+            selected=root if isinstance(root,dict) else row.get('root_cause')
+            if not isinstance(selected,dict) or selected.get('status')!='supported':
+                updated.append(row);continue
+            if isinstance(result,dict):owner=result.get('source_id') or owner
+            projected=project(selected,'',owner)
+            changes={}
+            if projected is not selected:
+                if selected is root:changes['result']=dict(result,primary_conclusion=projected)
+                if row.get('root_cause')==selected:changes['root_cause']=projected
+            updated.append(dict(row,**changes) if changes else row)
+            if not collect:
+                for obj in saved_io_objects(projected):
+                    evidence={k:obj[k] for k in ('file','file_path','path','dev','ino','ino_text','count',
+                        'impact_duration_ns','impact_ns','file_identity_kind','thread_id','thread_name') if k in obj}
+                    owner_name=row.get('thread_name')
+                    # A nested IO detail can belong to a different blocker.
+                    if owner_name and not evidence.get('thread_name'):evidence['thread_name']=owner_name
+                    if (evidence.get('thread_id') is None and row.get('thread_id') is not None
+                            and evidence.get('thread_name')==owner_name):
+                        evidence['thread_id']=row['thread_id']
+                    if evidence not in objects:objects.append(evidence)
+        return (updated if any(a is not b for a,b in zip(rows,updated)) else rows),objects
+
+    def project(item,field,source):
         if isinstance(item,list):
-            rows=[project(row,io_object) for row in item]
+            rows=[project(row,field,source) for row in item]
             return rows if any(a is not b for a,b in zip(rows,item)) else item
         if not isinstance(item,dict):return item
+        if deferred:source=item.get('source_id') or source
         changes={}
+        chain_objects=[]
         # Raw measurements, requests and chart payloads are borrowed unchanged.
         for key,child in item.items():
             if key in ('result','kernel_wait_context','trace_evidence','preview'):continue
-            updated=project(child,key in ('io_detail','io_objects','other_files','io_files'))
+            if deferred and key=='blocking_chain':
+                if not isinstance(child,list):continue
+                updated,chain_objects=blocking_chain(child,source)
+            elif deferred and ((isinstance(child,str) and (key in _DISPLAY_TEXT or (marks and key=='label')))
+                               or (key=='unresolved_details' and isinstance(child,list))):
+                updated=display_text(child,source)
+            else:
+                updated=project(child,key,source)
             if updated is not child:changes[key]=updated
-        raw=item.get('file')
+        if chain_objects:
+            existing=changes.get('io_objects',item.get('io_objects')) or []
+            added=[obj for obj in chain_objects if obj not in existing]
+            if added:changes['io_objects']=existing+added
+        display_key='path' if deferred and field=='io_file' else 'file'
+        raw=item.get(display_key)
         match=_RAW_FILE.fullmatch(raw) if isinstance(raw,str) else None
-        dev=item.get('dev');inode=item.get('ino_text') or item.get('ino')
+        dev=item.get('dev');inode=item.get('ino_text')
+        if inode is None or inode=='':inode=item.get('ino')
         if match:dev,inode=match.groups()
         # A recorded path always wins over an auxiliary inode mapping.
         has_path=any(isinstance(item.get(key),str) and item[key].strip()
-                     for key in ('file_path','path'))
-        if not has_path and (match or (io_object and not raw)) and dev is not None and inode is not None:
-            name=names.get((str(dev),_inode_key(inode)))
-            if name is not None:changes['file']=name
+                     for key in ('file_path','path') if key!=display_key)
+        if not has_path and (match or (field in _IO_FIELDS and not raw)):
+            name=name_for(dev,inode,source)
+            if name is not None:changes[display_key]=name
         return dict(item,**changes) if changes else item
 
-    return project(value)
+    return project(value,'',source_id)

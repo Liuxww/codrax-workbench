@@ -146,7 +146,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                             phase='collect_requests',unit=ref['unit_identity'],unit_index=index+1,
                             total_units=len(references),records=0) as unit_progress:
                         unit_records=0
-                        for row in source.iter_records(index,summary=True):
+                        for row in source.iter_records(index,summary=True,io_marks=True):
                             paths.collect_row(row)
                             records_read+=1;unit_records+=1
                             if unit_records%128==0:

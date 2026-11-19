@@ -26,7 +26,7 @@ class CompletedReportSource:
         for db in self.connections.values():db.close()
         self.connections.clear()
 
-    def iter_records(self,index,*,summary=False):
+    def iter_records(self,index,*,summary=False,io_marks=False):
         """Stream final frame-page rows; never build an intermediate case JSON."""
         self.read(index,['frame_card_schema']) # Verify and pin the exact header.
         ref=self.references[index]
@@ -34,9 +34,15 @@ class CompletedReportSource:
         saved=json.loads(db.execute('SELECT data FROM completed_unit WHERE identity=?',
             (ref['request_identity'],)).fetchone()[0])
         order=saved['frame_order'];position=0
-        query=('SELECT observation,data,digest'+
-            (",json_remove(data,'$.frame_card.trace_evidence')" if summary else '')+
-            ' FROM frame_result WHERE identity=? ORDER BY ordinal')
+        display=''
+        if summary:
+            display=",json_remove(data,'$.frame_card.trace_evidence')"
+            if io_marks:
+                # Keep only the chart annotations needed to request display paths.
+                display=(",json_replace(data,'$.frame_card.trace_evidence',json_object("
+                    "'target',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.target.evidence_events')),"
+                    "'baseline',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.baseline.evidence_events'))))")
+        query='SELECT observation,data,digest'+display+' FROM frame_result WHERE identity=? ORDER BY ordinal'
         for values in db.execute(query,(ref['request_identity'],)):
             check_cancelled(self.cancelled)
             observation,raw,digest=values[:3]

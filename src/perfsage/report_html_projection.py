@@ -5,7 +5,7 @@ from .analysis.result_formatting import io_object_label
 
 
 IO_FIELDS=frozenset(('file','file_path','path','dev','ino','ino_text','count',
-    'impact_duration_ns','impact_ns','thread_name','file_identity_kind'))
+    'impact_duration_ns','impact_ns','thread_id','thread_name','file_identity_kind'))
 PROBLEM_FIELDS=frozenset(('label','key','mechanism','impact_ns'))
 # report.js: conclusion identity/rank, text/search, lock groups, worker evidence,
 # merged-source context, source links, competitors and saved IO traversal.

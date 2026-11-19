@@ -10,7 +10,7 @@ from time import perf_counter
 
 from .execution_control import check_cancelled
 from .io_converter import _inode_key
-from .report_io_projection import project_io_files,_RAW_FILE
+from .report_io_projection import project_io_display
 
 LOG=logging.getLogger(__name__)
 
@@ -88,28 +88,11 @@ class InodePaths:
 
     def collect_row(self,row):
         self.collect(row.get('io_path_requests',[]))
-        # Existing final checkpoints retain dev/ino display evidence, but predate
-        # the compact native IO plan. Read those facts without rerunning analysis.
-        page=row.get('frame_card') or {}
-        def visit(value,source_id):
-            if isinstance(value,list):
-                for item in value:visit(item,source_id)
-            elif isinstance(value,dict):
-                dev=value.get('dev');ino=value.get('ino_text')
-                if ino is None:ino=value.get('ino')
-                raw=value.get('file')
-                match=_RAW_FILE.fullmatch(raw) if isinstance(raw,str) else None
-                if match:dev,ino=match.groups()
-                if dev is not None and ino is not None:
-                    self.collect([dict(source_id=source_id,raw_identity=dict(dev=dev,ino=ino))])
-                for key,item in value.items():
-                    if key not in ('trace_evidence','preview'):visit(item,source_id)
-        for side in ('target','baseline'):
-            value=page.get(side)
-            if isinstance(value,dict):
-                source_id=value.get('source_id') or (row['source_id'] if side=='target' else None)
-                visit(value,source_id)
-        visit(page.get('difference_results'),row['source_id'])
+        def request(source_id,dev,ino):
+            check_cancelled(self.cancelled)
+            for path in self.files.get(source_id,()):self.wanted[path].add((dev,ino))
+
+        self._display_card(row,request,collect=True)
 
     def load(self,*,run_id=None):
         from .phase_progress import PhaseProgress
@@ -164,16 +147,28 @@ class InodePaths:
 
     def project(self,row):
         """Enrich saved display branches; raw identities and measures stay intact."""
-        page=row.get('frame_card')
-        if not page:return row
-        page=dict(page)
+        return self._display_card(row,lambda source,dev,ino:self.names.get(source,{}).get((dev,ino)))
+
+    def _display_card(self,row,resolve,*,collect=False):
+        card=row.get('frame_card')
+        if not card:return row
+        page=dict(card)
+        target_source=row['source_id']
+        windows=card.get('trace_evidence') or {}
+        chart_changes={}
         for side in ('target','baseline'):
-            value=page.get(side)
-            if isinstance(value,dict):
-                source_id=value.get('source_id') or (row['source_id'] if side=='target' else None)
-                page[side]=project_io_files(value,{},names=self.names.get(source_id,{}))
-        # Difference conclusions belong to the target observation.
-        for field in ('difference_results','problem_causes'):
-            if field in page:
-                page[field]=project_io_files(page[field],{},names=self.names.get(row['source_id'],{}))
-        return dict(row,frame_card=page)
+            value=card.get(side)
+            if not isinstance(value,dict):continue
+            source=value.get('source_id') or (target_source if side=='target' else None)
+            page[side]=project_io_display(value,resolve,source_id=source,deferred=True,collect=collect)
+            window=windows.get(side) or {}
+            marks=window.get('evidence_events')
+            if marks:
+                projected=project_io_display(marks,resolve,source_id=source,deferred=True,collect=collect,marks=True)
+                if projected is not marks:chart_changes[side]=dict(window,evidence_events=projected)
+        if chart_changes:page['trace_evidence']=dict(windows,**chart_changes)
+        # Difference conclusions and key evidence belong to the target observation.
+        for field in ('difference_results','problem_causes','key_evidence'):
+            if field in card:
+                page[field]=project_io_display(card[field],resolve,source_id=target_source,deferred=True,collect=collect)
+        return row if collect else dict(row,frame_card=page)

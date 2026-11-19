@@ -170,14 +170,16 @@ def test_native_batch_checkpoint_resume_and_final_publication(tmp_path,monkeypat
     from contextlib import nullcontext
     import hashlib
     from perfsage import native_unit
-    from perfsage.vnext import native_execution,io_converter
+    from perfsage.vnext import native_execution,io_converter,frame_card_records,inode_paths
     from perfsage.vnext.configuration import load_configuration
     from perfsage.vnext.frame_card_report import compose
     from test_native_io_identity_scope import TRACE
     trace=tmp_path/'actual.ftrace'
     text=TRACE.replace('Choreographer#doFrame 42','IOFrame')
     trace.write_text('\n'.join(sorted(text.splitlines(),key=lambda r:r.split(' .... ')[1].split(': ')[0]))+'\n')
-    mapping=tmp_path/'inode.json';mapping.write_text('{"511:0":{"42":"/data/native-hit"}}')
+    mapping=tmp_path/'inode.json'
+    mapping.write_text(json.dumps({'511:0':{'42':'/data/native-hit','43':'/data/key-evidence',
+        '44':'/data/chain','45':'/data/chart-only','46':'/data/unselected'}}))
     config=load_configuration()
     config.update(jank_detection=dict(mode='external'),trace_streamer=dict(enabled=False),
                   llm=dict(enabled=False),codrax=dict(enabled=False),io_conversion=dict(enabled=True))
@@ -192,19 +194,67 @@ def test_native_batch_checkpoint_resume_and_final_publication(tmp_path,monkeypat
     request.update(final_frame_results=True,frame_cards_only=True)
     job=dict(batch=dict(sources=[source]),request=request)
     monkeypatch.setattr(io_converter,'DirectoryMaps',lambda *a,**k:pytest.fail('eager full map load'))
+    prepare=frame_card_records.prepare
+    def with_saved_display_evidence(outcome,manifest):
+        saved=prepare(outcome,manifest)
+        for row in saved['analysis']['findings']:
+            card=row.get('frame_card')
+            if not card:continue
+            card['key_evidence']=[dict(rank=1,io_file=[dict(path='dev 511:0 ino 43',count=2,
+                impact_duration_ms=3),dict(path='dev 511:0 ino 99',count=1)])]
+            cause=card['target']['analysis_results'][0]
+            cause['evidence']='IO file: dev 511:0 ino 42'
+            cause['io_detail']=dict(file='dev 511:0 ino 42',count=1,
+                impact_duration_ns=2000000,intervals=[dict(start_ns=0,end_ns=2000000)])
+            cause['io_objects']=[dict(file='dev 511:0 ino 42',count=1,impact_duration_ns=2000000)]
+            cause['merged_explanations']=[dict(blocking_chain=[dict(thread_id=20,thread_name='worker',
+                result=dict(primary_conclusion=dict(status='supported',
+                    io_detail=dict(file='dev 511:0 ino 0x2c',count=4,impact_duration_ns=5000000)),
+                    hypotheses=[dict(status='supported',io_detail=dict(file='dev 511:0 ino 46'))]))])]
+            card['trace_evidence']['target'].setdefault('evidence_events',[]).append(
+                dict(id='saved-annotation',label='dev 511:0 ino 45 waiting'))
+        return saved
+    monkeypatch.setattr(frame_card_records,'prepare',with_saved_display_evidence)
     refs=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=False)
     # Recovery must reuse persisted identities without another native execution.
     monkeypatch.setattr(native_unit,'execute',lambda *a,**k:pytest.fail('native rerun'))
     restored=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=True)
     assert refs==restored
+    scans=[];entries=inode_paths._entries
+    def scan(path,wanted,cancelled,**kwargs):
+        scans.append((path,set(wanted)))
+        yield from entries(path,wanted,cancelled,**kwargs)
+    monkeypatch.setattr(inode_paths,'_entries',scan)
     result=compose(manifest,refs,'fp',request['implementation'],cancelled=lambda:False)
     try:
         rows=list(result['findings'])
         assert any(row.get('io_path_requests') for row in rows)
         assert '/data/native-hit' in json.dumps(rows,ensure_ascii=False)
+        assert len(scans)==1 and str(scans[0][0])==str(mapping)
+        assert {('511:0',ino) for ino in ('42','43','44','45','99')} <= scans[0][1]
+        assert ('511:0','46') not in scans[0][1]
         from perfsage.vnext.result_store import write_result,ResultReader
+        from perfsage.vnext.frame_card_report import render_chunks
+        from perfsage.vnext.external_report import _frame_summary
+        card=next(row['frame_card'] for row in rows if row.get('frame_card'))
+        assert card['key_evidence'][0]['io_file']==[
+            dict(path='/data/key-evidence',count=2,impact_duration_ms=3),dict(path='dev 511:0 ino 99',count=1)]
+        head=_frame_summary(card)['target']['analysis_results'][0]
+        assert head['io_detail']['file']=='/data/native-hit'
+        assert head['io_objects'][0]['file']=='/data/native-hit'
+        assert 'intervals' not in head['io_detail']
+        chain=card['target']['analysis_results'][0]['merged_explanations'][0]
+        worker=chain['blocking_chain'][0]['result']
+        assert worker['primary_conclusion']['io_detail']['file']=='/data/chain'
+        assert worker['hypotheses'][0]['io_detail']['file']=='dev 511:0 ino 46'
+        assert chain['io_objects']==[dict(file='/data/chain',count=4,impact_duration_ns=5000000,
+                                        thread_id=20,thread_name='worker')]
         write_result(tmp_path/'analysis.json',result)
         mapping.unlink()
         reader=ResultReader(tmp_path/'analysis.json')
         assert '/data/native-hit' in json.dumps(list(reader.iter_findings()),ensure_ascii=False)
+        html=''.join(render_chunks(tmp_path/'analysis.json'))
+        assert all(path in html for path in ('/data/key-evidence','/data/chain','/data/chart-only'))
+        assert any('/data/native-hit' in row['evidence_summary'] for row in result['overview']['issue_list'])
+        assert len(scans)==1
     finally:result['findings'].close()

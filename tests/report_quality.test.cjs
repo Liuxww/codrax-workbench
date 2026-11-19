@@ -14,9 +14,10 @@ assert(markup.includes('&lt;script&gt;')&&!markup.includes('<script>'));
 assert(!markup.includes('cause 5'));
 const io={io_detail:{file:null},state_hypothesis:{sleep_detail:{root_cause:{io_detail:{
   dev:'8:0',ino_text:'0xffffffffffffffff',count:2,impact_duration_ns:8e6}}}},
-  merged_explanations:[{io_detail:{file:'/data/config.db',count:1}}]};
+  merged_explanations:[{io_objects:[{file:'/data/config.db',count:1,thread_id:20,thread_name:'<worker>'}]}]};
 const before=JSON.stringify(io),html=context.compactCauseEvidence(null,false,io);
 assert(html.includes('dev 8:0 ino 0xffffffffffffffff'));
 assert(html.includes('/data/config.db')&&html.includes('8.00 ms'));
+assert(html.includes('&lt;worker&gt;（TID 20）')&&!html.includes('<worker>'));
 assert.equal(JSON.stringify(io),before);
 console.log('Five-item cap, folded evidence, nested IO identities and escaping: passed');
