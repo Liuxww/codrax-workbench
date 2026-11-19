@@ -381,15 +381,19 @@ class Scheduler:
                 with self.store.db(write=True) as db:
                     reject_queued(db,job['id'],job['attempt'],'failed',exc.code)
                 continue
-            from .version_lifecycle import version_datasets
+            from .version_lifecycle import job_input_dataset_ids,version_datasets
             with self.store.db() as db:
                 try:version_ids=version_datasets(db,job['kind'],request,job['dataset_id'])
                 except WorkbenchError as exc:
                     version_ids=None
                 occupied=False
                 if version_ids:
+                    version_id_set=set(version_ids)
                     for running in db.execute("SELECT * FROM jobs WHERE status IN ('running','preparing','stopping','recovery_required')"):
-                        if running['id']!=job['id'] and set(version_ids).intersection(version_datasets(db,running['kind'],json.loads(running['request']),running['dataset_id'])):occupied=True
+                        if running['id']!=job['id'] and not version_id_set.isdisjoint(
+                                job_input_dataset_ids(running['kind'],json.loads(running['request']),running['dataset_id'])):
+                            occupied=True
+                            break
             if version_ids is None:
                 with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'failed','version_data_cleaned')
                 continue

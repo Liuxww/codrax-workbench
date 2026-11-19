@@ -184,6 +184,36 @@ def test_version_preparation_downloads_only_auxiliary_and_reuses_generated_facts
     assert all(row['prepared_context']['io_map_deferred'] for row in result['entries'] if row['kind']=='trace')
 
 
+def test_version_import_and_dispatch_ignore_unrelated_cleaned_dataset(tmp_path,local_tool,download_server):
+    from perfsage.workbench.scheduler import Scheduler
+    state,url=download_server;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    body={'groups':[group(client,headers,base)],'request_key':'old'}
+    original=client.post(base+'/version-import',json=body,headers=headers)
+    assert original.status_code==202,original.text
+    old=original.json()
+    # Deletion preserves a stopped job in the recovery-required state.
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='recovery_required' WHERE id=?",(old['job_id'],))
+    removed=client.delete('/api/workbench/v1/datasets/'+old['id'],headers=headers)
+    assert removed.status_code==200,removed.text
+
+    response=client.post(base+'/version-import',json=dict(body,request_key='new'),headers=headers)
+    assert response.status_code==202,response.text
+    new=response.json()
+    assert new['id']!=old['id']
+    scheduler=Scheduler(app.state.store)
+    assert [row['id'] for row in scheduler._queue('prepare')]==[new['job_id']]
+    assert run_prepare(app,new['job_id'])['status']=='completed'
+    assert sorted(state['calls'])==['/files/capture/io-map.json','/files/capture/operations.zip']
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('profile-test','test',json.dumps({'workers':1})))
+    analysis=client.post(base+'/jobs',headers=headers,json=dict(request_key='new-analysis',dataset_ids=[new['id']],
+        profile_id='profile-test',kind='trace'))
+    assert analysis.status_code==202,analysis.text
+    assert [row['id'] for row in scheduler._queue('analysis')]==[analysis.json()['id']]
+
+
 @pytest.mark.parametrize('failure',('operations.zip','io-map.json',['operations.zip','io-map.json']))
 def test_missing_auxiliary_keeps_data_ready(tmp_path,local_tool,download_server,failure):
     state,url=download_server;state['failure']=failure;configure_paths(local_tool,url)

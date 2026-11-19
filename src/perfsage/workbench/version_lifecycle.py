@@ -53,10 +53,13 @@ def adopt_for_cleanup(db, dataset_id):
         db.execute('UPDATE datasets SET request=? WHERE id=?',(replacement,dataset_id))
 
 
+def job_input_dataset_ids(kind, request, dataset_id=None):
+    return (dataset_id,) if kind == 'prepare' else request.get('dataset_ids', ())
+
+
 def version_datasets(db, kind, request, dataset_id=None):
-    ids = [dataset_id] if kind == 'prepare' else request.get('dataset_ids', [])
     result = []
-    for value in ids:
+    for value in job_input_dataset_ids(kind, request, dataset_id):
         data = db.execute('SELECT request FROM datasets WHERE id=?', (value,)).fetchone()
         if data and json.loads(data['request']).get('version_groups'):
             if json.loads(data['request']).get('version_abandoned') or json.loads(data['request']).get('version_cleanup', {}).get('status') in ('cleaning', 'failed', 'released'):
@@ -78,10 +81,11 @@ def check_job(db, kind, request, dataset_id=None, ignore_job=None):
     # shared version inputs, including their download and release.
     if kind == 'analysis':
         return
+    version_ids = set(ids)
     for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
         if job['id'] == ignore_job:
             continue
-        if set(ids).intersection(version_datasets(db, job['kind'], json.loads(job['request']), job['dataset_id'])):
+        if not version_ids.isdisjoint(job_input_dataset_ids(job['kind'], json.loads(job['request']), job['dataset_id'])):
             raise WorkbenchError('version_capacity_busy', 409)
 
 
