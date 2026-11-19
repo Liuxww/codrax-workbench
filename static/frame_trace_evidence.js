@@ -2,6 +2,18 @@
 globalThis.PerfSageFrameTraceEvidence=(()=>{
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt=v=>Number(v).toFixed(2);let serial=0;
+  function runningPriority(e,origin){
+    if(!/^running$/i.test(e.name))return '';
+    // Startup zooms can crop a saved event again; show only visible priority spans.
+    const spans=(e.priority_segments||[]).map(s=>({...s,
+      start_ms:Math.max(e.start_ms,s.start_ms),end_ms:Math.min(e.end_ms,s.end_ms)}))
+      .filter(s=>s.end_ms>s.start_ms);
+    const value=s=>Number.isFinite(s.priority)?String(s.priority):'未记录';
+    const values=new Set(spans.map(value));
+    if(!spans.length)return '；调度优先级：未记录';
+    if(values.size===1)return '；调度优先级：'+value(spans[0]);
+    return '；调度优先级：'+spans.map(s=>`${fmt(s.start_ms+origin)} ～ ${fmt(s.end_ms+origin)} ms：${value(s)}`).join('；');
+  }
   function causeTitle(value){
     return String(value??'').replace(/(^|，)([^，]+)高负载/g,(_,separator,raw)=>{
       if(Array.from(raw).length<=15)return separator+raw+'高负载';
@@ -56,6 +68,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const lo=Math.max(0,region.start_ms-pad),hi=Math.min(w.duration_ms,region.end_ms+pad);
     const tracks=(w.tracks||[]).map(t=>({...t,events:t.events.filter(e=>e.end_ms>lo&&e.start_ms<hi)
       .map(e=>({...e,start_ms:Math.max(e.start_ms,lo)-lo,end_ms:Math.min(e.end_ms,hi)-lo,
+        ...(e.priority_segments&&{priority_segments:e.priority_segments.map(s=>({...s,
+          start_ms:s.start_ms-lo,end_ms:s.end_ms-lo}))}),
         clipped:e.clipped||e.start_ms<lo||e.end_ms>hi})),
       omitted_state_ranges:(t.omitted_state_ranges||[]).filter(s=>s.end_ms>lo&&s.start_ms<hi)
         .map(s=>({start_ms:Math.max(s.start_ms,lo)-lo,end_ms:Math.min(s.end_ms,hi)-lo}))})).filter(t=>t.events.length);
@@ -517,7 +531,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           const outlineEvidence=!!key&&key.marks.some(mark=>!mark.ranges);
           const point=track.kind==='wakeup';
           const origin=w.axis_origin_ms||0;
-          const text=`${selection?(selection.purpose==='pipeline_context'&&!key?'流水线上下文（非根因） · ':'命中事件 · ')+selection.label+'；':''}${key?'关键证据 · '+key.label+'；':''}${fullName} · ${e.name}：${point?fmt(e.start_ms+origin)+' ms':fmt(e.start_ms+origin)+' ～ '+fmt(e.end_ms+origin)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}`;
+          const text=`${selection?(selection.purpose==='pipeline_context'&&!key?'流水线上下文（非根因） · ':'命中事件 · ')+selection.label+'；':''}${key?'关键证据 · '+key.label+'；':''}${fullName} · ${e.name}：${point?fmt(e.start_ms+origin)+' ms':fmt(e.start_ms+origin)+' ～ '+fmt(e.end_ms+origin)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}${track.kind==='state'?runningPriority(e,origin):''}`;
           const width=Math.max(.6,(e.end_ms-e.start_ms)/duration*920);
           eventLocations.set(e,yy+9);
           const highlights=[];

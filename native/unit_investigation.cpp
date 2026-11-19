@@ -1756,12 +1756,56 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         });
         for(const auto index:ranked_states)if(selected.size()<count)selected.insert(index);
         Array states;
+        const auto& priority_points=store.point_rows("priorities",tid);
+        const auto& saved_states=store.state_rows(tid);
+        const bool sql_source=store.metadata.at("source_ref_kind").text()=="sqlite_row_id";
         for(const auto index:selected) {
             const auto& state=all_states[index];
             const I start=value_int(state.at("start_ns"),scope.start_ns),end=value_int(state.at("end_ns"),scope.end_ns);
             Value projected=Object{{"id",event_id(index)},{"name",state.at("state")},
                 {"start_ns",start},{"end_ns",end},{"duration_ns",end-start},{"depth",0},
                 {"parent_event_id",Value()},{"clipped",false},{"open_end",false}};
+            if(value_text(state.at("state"))=="running") {
+                // Display only: reuse source/thread-owned priority observations.
+                // Keep states intact, including unknown prefixes and PI changes.
+                const auto& points=priority_points;
+                const auto original=std::lower_bound(saved_states.begin(),saved_states.end(),start,
+                    [](const auto& row,I stamp){return row.end<=stamp;});
+                const I run_start=original!=saved_states.end()&&original->kind==1&&original->start<=start?
+                    original->start:start;
+                auto next=std::upper_bound(points.begin(),points.end(),start,
+                    [](I stamp,const auto& point){return stamp<point.stamp;});
+                const facts::Point* current=nullptr;
+                if(next!=points.begin()&&(next-1)->stamp>=run_start) {
+                    const I stamp=(next-1)->stamp;
+                    for(auto p=next;p!=points.begin()&&(p-1)->stamp==stamp;) {
+                        --p;
+                        check_cancel(control);
+                        if(!current||p->line>current->line)current=&*p;
+                    }
+                }
+                Array segments;I left=start;std::size_t polls=0;
+                while(left<end) {
+                    check_cancel(control);
+                    const I right=next==points.end()?end:std::min(end,next->stamp);
+                    if(right>left)segments.emplace_back(Object{{"start_ns",left},{"end_ns",right},
+                        {"priority",current?Value(current->a):Value()},
+                        {"observed_ns",current?Value(current->stamp):Value()},
+                        {"source_ref",current?Value(current->line):Value()},
+                        {"source",current?Value(sql_source?"sched_slice":current->kind==0?
+                            "sched_switch":"sched_pi_setprio"):Value()}});
+                    left=right;
+                    if(left>=end)break; // Half-open: exclude switch-out observations.
+                    const I stamp=next->stamp;
+                    current=&*next;
+                    do {
+                        if((polls++&4095u)==0u)check_cancel(control);
+                        if(next->line>current->line)current=&*next;
+                        ++next;
+                    } while(next!=points.end()&&next->stamp==stamp);
+                }
+                projected["priority_segments"]=std::move(segments);
+            }
             if(visible_thread_limit!=std::numeric_limits<std::size_t>::max()||value_int(member(state,"source_state_index"),-1)>=0) {
                 const I position=value_int(state.at("source_state_index"),-1);
                 const auto& saved=store.state_rows(tid);

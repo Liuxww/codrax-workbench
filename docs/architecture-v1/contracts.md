@@ -1,5 +1,14 @@
 # codrax 接口契约与验收 V1
 
+## 2026-11-19 Running 段调度优先级
+
+原生缩略图仅在 Running 状态事件附加 `priority_segments`。子段按可见半开区间裁切，
+保留 `priority`、`observed_ns`、`source_ref` 和 `source`。只沿用本次 Running 的观测，
+切出时刻的记录不计入。缺失为 null，数值 0 有效。文本及 SYS 调度点使用
+`sched_switch` 或 `sched_pi_setprio`，SQL 导入使用 `sched_slice` 行 ID。
+鸿蒙、卓易通宿主和客体、安卓按各自 Trace 来源与线程取证，展示各自的原始数值。
+Python 投影同一时间轴上的毫秒端点。悬浮与点击共用详情，旧结果缺少字段时显示未记录。
+
 ## 2026-11-19：Codrax 单次调用分时预算
 
 Python 运行编排统一复用 `codrax_runtime.invocation_timeout_seconds`，在每次 CLI

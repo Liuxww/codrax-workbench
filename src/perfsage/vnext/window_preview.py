@@ -1,5 +1,6 @@
 """Display native window scope and content proofs; never infer a flow."""
 from copy import deepcopy
+from .native_preview_projection import shift_preview_event
 
 
 def _thread_display_order(view,row):
@@ -72,7 +73,7 @@ def project_window_preview(row,current):
     old_start=view.get('start_ns',start);offset=(old_start-start)/1e6
     for track in view['tracks']:
         for event in track.get('events') or []:
-            event['start_ms']+=offset;event['end_ms']+=offset
+            shift_preview_event(event,offset)
     for relation in view.get('relations') or []:
         relation['source_ms']+=offset;relation['target_ms']+=offset
     for mark in view.get('milestones') or []:mark['time_ms']+=offset

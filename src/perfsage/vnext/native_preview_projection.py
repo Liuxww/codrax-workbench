@@ -6,6 +6,13 @@ from .external_rows import JsonRows
 SELECTION_SCHEMA='native-preview-selection/1'
 
 
+def shift_preview_event(event,offset):
+    """Rebase a copied event and its display-only priority ranges together."""
+    event['start_ms']+=offset;event['end_ms']+=offset
+    for span in event.get('priority_segments') or []:
+        span['start_ms']+=offset;span['end_ms']+=offset
+
+
 def native_preview_selection(view):
     """Read native membership, without deriving causal threads or relations."""
     if not view or view.get('preview_selection') is None:return None
@@ -164,7 +171,7 @@ def combine_saved_context(base,supplement):
             track=tracks.setdefault(key,dict(original,events=[]))
             for original_event in original.get('events') or []:
                 event=deepcopy(original_event)
-                event['start_ms']+=offset;event['end_ms']+=offset
+                shift_preview_event(event,offset)
                 for span in event.get('clip_windows') or []:
                     span['start_ms']+=offset;span['end_ms']+=offset
                 # Identity and observed clip, not optional provenance fields,
@@ -549,7 +556,7 @@ def merge_preview_marks(target, source):
         track=tracks[key]
         for original_event in events:
             event=deepcopy(original_event)
-            event['start_ms']+=offset;event['end_ms']+=offset
+            shift_preview_event(event,offset)
             matches=[saved for saved in track['events'] if saved['id']==event['id'] and
                      abs(saved['start_ms']-event['start_ms'])<1e-6 and
                      abs(saved['end_ms']-event['end_ms'])<1e-6]
@@ -586,6 +593,11 @@ def preview_window(facts):
                          end_ms=(item['end_ns']-start)/1e6,
                          duration_ms=None if item['duration_ns'] is None else item['duration_ns']/1e6)
             if row['kind']=='state':event['name']=event['name'].capitalize()
+            if 'priority_segments' in item:
+                event['priority_segments']=[dict(segment,
+                    start_ms=(segment['start_ns']-start)/1e6,
+                    end_ms=(segment['end_ns']-start)/1e6)
+                    for segment in item['priority_segments']]
             events.append(event)
         track['events']=events
         if 'omitted_state_ranges' in row:
