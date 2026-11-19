@@ -242,6 +242,7 @@
         "shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk",
         "Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain",
         "Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof",
+        "Workbench summary handoff returns active compute/download grants; zero-worker owners bypass worker count ceiling but retain tree monitoring, memory admission, cancellation and publication; frozen allocation and unadopted recovery reservations preserved",
         "Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution",
         "explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate"
       ]

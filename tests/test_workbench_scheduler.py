@@ -440,11 +440,78 @@ def test_summary_and_final_publication_keep_running_past_native_time_budget(stor
     monkeypatch.setattr(tasks,'cancel_task',lambda *a:pytest.fail('unexpected cancellation'))
     scheduler._poll()
     assert not get_job(store,'summary')['cancel_requested']
+    assert scheduler.active['summary']['workers']==0
     # The exemption survives the worker's final artifact registration phase.
     ProgressWriter(store.root,'summary',1)('publication')
     scheduler._poll()
     assert not get_job(store,'summary')['cancel_requested']
+    assert scheduler.active['summary']['workers']==0
     scheduler.output_sampler.close()
+
+
+@pytest.mark.parametrize('progress_source',['worker','engine'])
+@pytest.mark.parametrize('exit_status',['completed','failed','cancelled','worker_lost'])
+def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypatch,progress_source,exit_status):
+    from unittest.mock import Mock
+    from perfsage.workbench.job_progress import ProgressWriter
+    monkeypatch.setattr('perfsage.workbench.scheduler.Timer',Mock())
+    class Tree:
+        code=None
+        closed=False
+        @property
+        def process(self):return self
+        def poll(self):return self.code
+        def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=100,
+            peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=100)
+        def terminate(self):self.code=-15
+        def close(self):self.closed=True
+    scheduler=Scheduler(store,dict(workers=1,download_workers=1,max_tree_rss_bytes=1000,stop_grace_seconds=0))
+    scheduler.started=True
+    trees=[]
+    for index in range(2):
+        name='summary-'+str(index)
+        job(store,name,status='running',attempt=1,engine_run_id='r-'+name,
+            projection=encode(dict(allocated_workers=1,allocated_download_workers=1)))
+        tree=Tree();trees.append(tree)
+        scheduler.active[name]=dict(tree=tree,kind='analysis',workers=1,download_workers=1,
+            project='p1',user='u1',attempt=1)
+        if progress_source=='worker':
+            ProgressWriter(store.root,name,1)('summarizing',execution_progress=dict(summary_unbounded=True))
+    monkeypatch.setattr(tasks,'task_progress',lambda *a:dict(stage='summarizing',summary_unbounded=True))
+    cancellations=[]
+    monkeypatch.setattr(tasks,'cancel_task',lambda *a:cancellations.append(a[-1]))
+    job(store,'next',project='p2')
+    launched=[]
+    def launch(row,workers):
+        launched.append((row['id'],workers))
+        scheduler.active[row['id']]=dict(kind='analysis',workers=workers,download_workers=1)
+        with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
+    monkeypatch.setattr(scheduler,'_launch',launch)
+    try:
+        scheduler.tick()
+        assert launched==[('next',1)]
+        assert scheduler.observed_memory==200  # Summary trees still count towards admission memory.
+        assert len(scheduler.active)==3
+        for index in range(2):
+            item=scheduler.active['summary-'+str(index)]
+            assert item['workers']==item['download_workers']==0
+            assert not trees[index].closed
+            assert json.loads(get_job(store,'summary-'+str(index))['projection'])['allocated_workers']==1
+        del scheduler.active['next']  # Fake launch has no owned process to poll.
+        for index,tree in enumerate(trees):
+            name='summary-'+str(index)
+            if exit_status=='cancelled':
+                with store.db(write=True) as db:db.execute('UPDATE jobs SET cancel_requested=1 WHERE id=?',(name,))
+            else:
+                if exit_status!='worker_lost':worker.finish(store,name,1,exit_status)
+                tree.code=1 if exit_status in ('failed','worker_lost') else 0
+        scheduler._poll()
+        assert not scheduler.active and all(tree.closed for tree in trees)
+        expected='recovery_required' if exit_status=='worker_lost' else exit_status
+        assert all(get_job(store,'summary-'+str(index))['status']==expected for index in range(2))
+        assert len(cancellations)==(2 if exit_status=='cancelled' else 0)
+    finally:
+        scheduler.output_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
 
 
 def test_unconfirmed_written_report_is_not_published_on_recovery(store,monkeypatch):

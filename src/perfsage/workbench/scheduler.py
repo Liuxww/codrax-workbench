@@ -179,6 +179,17 @@ class Scheduler:
             return dict(resource_limit_kind='output_size',resource_limit_value=output_limit,
                         resource_observed_value=item['output_bytes'])
         return {}
+    def _release_summary_capacity(self,job_id,item):
+        """Return admission grants, retaining the owned tree and frozen allocation."""
+        if not item.get('summary_unbounded') or item.get('kind')!='analysis':return
+        workers=item.get('workers',0);downloads=item.get('download_workers',0)
+        item['workers']=0;item['download_workers']=0
+        if workers or downloads:
+            import logging
+            logging.getLogger(__name__).info(
+                'stage=summary_capacity_release job=%s attempt=%s workers=%s download_workers=%s',
+                job_id,item.get('attempt'),workers,downloads)
+
     def _poll(self):
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
         total_uss=sum(sample['uss_bytes'] for sample in samples.values())
@@ -200,6 +211,7 @@ class Scheduler:
                 if not isinstance(summary,dict):summary={}
                 if telemetry.get('phase')=='summarizing' or summary.get('summary_unbounded'):
                     item['summary_unbounded']=True
+            self._release_summary_capacity(job_id,item)
             diagnostic=self._resource_diagnostic(item,samples[job_id],total_uss)
             if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
         if samples:
@@ -262,6 +274,7 @@ class Scheduler:
                     progress_values['execution_progress']=progress
                     if progress.get('summary_unbounded'):item['summary_unbounded']=True
             if phase=='summarizing':item['summary_unbounded']=True
+            self._release_summary_capacity(job_id,item)
             if not diagnostic:
                 diagnostic=self._resource_diagnostic(item,sample,total_uss)
                 if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
@@ -485,7 +498,7 @@ class Scheduler:
             self.control_intents.deliver_cancellations()
             if self.stop_event.is_set():return
             for kind,capacity in (('prepare',self.limits['prepare_workers']),('analysis',self.limits['workers'])):
-                while sum(item['kind']==kind for item in self.active.values())<capacity:
+                while sum(item['kind']==kind and item.get('workers',0)>0 for item in self.active.values())<capacity:
                     rows=self._queue(kind)
                     if not rows:break
                     with self.store.db() as db:
