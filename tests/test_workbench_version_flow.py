@@ -212,7 +212,7 @@ def test_version_task_name_is_frozen_and_searchable(tmp_path,internal_tool):
 
 
 def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal_tool):
-    from perfsage.workbench.version_lifecycle import cleanup_finished,check_job
+    from perfsage.workbench.version_lifecycle import cleanup_finished
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     def acquire(side,key):
         selected=group(client,headers,base,side)
@@ -222,18 +222,27 @@ def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal
         return ack
     baseline=acquire('baseline','baseline-only')
     target=acquire('target','target-only')
+    ids=[target['id'],baseline['id']]
     with app.state.store.db(write=True) as db:
-        ids=[target['id'],baseline['id']]
-        check_job(db,'analysis',{'dataset_ids':ids})
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pair-profile','pair',json.dumps({'workers':1})))
-    pair=client.post(base+'/jobs',headers=headers,json={'request_key':'pair','dataset_ids':ids,
-        'dataset_roles':{target['id']:'target',baseline['id']:'baseline'},'profile_id':'pair-profile','kind':'trace'})
+    payload={'request_key':'pair','dataset_ids':ids,
+        'dataset_roles':{target['id']:'target',baseline['id']:'baseline'},'profile_id':'pair-profile','kind':'trace'}
+    pair=client.post(base+'/jobs',headers=headers,json=payload)
     assert pair.status_code==202,pair.text
+    first_id=pair.json()['id']
     with app.state.store.db(write=True) as db:
-        with pytest.raises(Exception,match='version_capacity_busy'):
-            check_job(db,'analysis',{'dataset_ids':ids})
+        db.execute("UPDATE jobs SET status='running' WHERE id=?",(first_id,))
+    second=client.post(base+'/jobs',headers=headers,json=dict(payload,request_key='pair-high',analysis_intensity='high'))
+    assert second.status_code==202,second.text
+    second_id=second.json()['id']
+    assert second_id!=first_id and second.json()['status']=='queued'
+    release='/api/workbench/v1/datasets/'+baseline['id']+'/release-version'
+    with app.state.store.db(write=True) as db:
         paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets')]
-        db.execute("UPDATE jobs SET status='completed' WHERE id=?",(pair.json()['id'],))
+        db.execute("UPDATE jobs SET status='completed' WHERE id=?",(first_id,))
+    assert client.post(release,headers=headers,json={}).status_code==409
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='cancelled' WHERE id=?",(second_id,))
     cleanup_finished(app.state.store)
     assert all(path.exists() for path in paths)
     assert not client.get('/api/workbench/v1/version-capacity').json()['active']

@@ -59,7 +59,7 @@ def test_version_datasets_coexist_without_a_global_lease(store):
     with store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==4
 
 
-def test_one_dataset_still_runs_one_job_at_a_time(store):
+def test_new_preparation_is_blocked_while_dataset_has_a_job(store):
     dataset(store);job(store,'queued')
     with store.db(write=True) as db:
         with pytest.raises(WorkbenchError,match='version_capacity_busy'):check_job(db,'prepare',{},dataset_id='v1')
@@ -117,7 +117,7 @@ def test_prepared_data_waiting_for_analysis_keeps_its_inputs(store):
         check_job(db,'analysis',{'dataset_ids':['v1']})
     job(store,'queued',name='j2')
     with store.db(write=True) as db:
-        with pytest.raises(WorkbenchError,match='version_capacity_busy'):check_job(db,'analysis',{'dataset_ids':['v1']})
+        check_job(db,'analysis',{'dataset_ids':['v1']})
         check_job(db,'analysis',{'dataset_ids':['v1']},ignore_job='j2')
 
 

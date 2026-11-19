@@ -1,6 +1,6 @@
 """Retained version inputs with explicit, bounded per-dataset deletion.
 
-Job terminal state releases admission occupancy. Original prepared assets stay
+Analysis jobs may queue while the dataset is in use. Original prepared assets stay
 reusable until an explicit release or dataset deletion request; old automatic
 cleanup marks are not authority to remove bytes.
 """
@@ -74,6 +74,10 @@ def check_job(db, kind, request, dataset_id=None, ignore_job=None):
     if len(ids)>2 or len(ids)!=len(set(ids)):
         raise WorkbenchError('version_capacity_busy', 409)
     for value in ids:adopt_for_cleanup(db,value)
+    # Analysis can queue immediately. The scheduler serializes execution on
+    # shared version inputs, including their download and release.
+    if kind == 'analysis':
+        return
     for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
         if job['id'] == ignore_job:
             continue
