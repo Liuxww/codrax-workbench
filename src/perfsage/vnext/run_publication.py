@@ -124,9 +124,11 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         rows=result['findings']
         try:
             if summarize_version:
+                from .operation_agent_summary import add_summaries,select
                 from .trace_frame_analysis import eligible as ordinary_trace,frame_groups,analyze,without_narratives
                 if ordinary_trace(context.manifest,result):
                     result=without_narratives(result)
+                    result=add_summaries(context,result,cancelled=cancelled,statistics_only=True)
                     if context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
                         return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
                     groups=frame_groups(result,lambda:check_cancelled(cancelled))
@@ -139,7 +141,6 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
                         publication.published()
                         return result
-                from .operation_agent_summary import add_summaries,select
                 from .version_summary import _eligible
                 if _eligible(context.manifest,result) and context.manifest.get('config',{}).get('analysis_intensity')!='low':
                     from .summary_publication import SummaryPublication

@@ -26,19 +26,22 @@ SCHEMA='operation-agent-summary/21-strict-correspondence'
 LOG=logging.getLogger(__name__)
 
 
-def select(overview,*,has_baseline=True,intensity='medium'):
+def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False):
     comparison=overview.get('operation_comparison') or {}
     if comparison.get('status')!='available':return []
     metric='frame_count_delta' if has_baseline else 'target_count'
-    rows=[row for row in comparison.get('rows',[]) if (row.get(metric) or 0)>0]
-    rows.sort(key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
-    limit=len(rows) if intensity=='high' else min(5,len(rows))
-    version_delta=(overview.get('version_comparison') or {}).get('frame_count_delta')
-    if has_baseline and version_delta is not None and version_delta>0:
-        cumulative=sum(row[metric] for row in rows[:limit])
-        while limit<len(rows) and cumulative<=version_delta:
-            cumulative+=rows[limit][metric]
-            limit+=1
+    rows=comparison.get('rows',[])
+    if not statistics_only:
+        rows=sorted((row for row in rows if (row.get(metric) or 0)>0),
+            key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
+        limit=len(rows) if intensity=='high' else min(5,len(rows))
+        version_delta=(overview.get('version_comparison') or {}).get('frame_count_delta')
+        if has_baseline and version_delta is not None and version_delta>0:
+            cumulative=sum(row[metric] for row in rows[:limit])
+            while limit<len(rows) and cumulative<=version_delta:
+                cumulative+=rows[limit][metric]
+                limit+=1
+        rows=rows[:limit]
     fields=('app_name','test_scene_name','atom_scene_operation','target_count')
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
@@ -47,7 +50,7 @@ def select(overview,*,has_baseline=True,intensity='medium'):
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
         count_comparison_available=bool(comparison.get('count_comparison_available')),
         comparison_scope=('complete_version' if has_baseline else 'single_version') if comparison.get('count_comparison_available') else 'observed_records_only')
-        for i,row in enumerate(rows[:limit])]
+        for i,row in enumerate(rows)]
 
 
 def _clean(overview):
@@ -55,7 +58,8 @@ def _clean(overview):
     comparison=clean.get('operation_comparison')
     if comparison:
         clean['operation_comparison']={key:value for key,value in comparison.items() if key!='agent_analysis_enabled'}
-        clean['operation_comparison']['rows']=[{key:value for key,value in row.items() if key!='agent_analysis'} for row in comparison['rows']]
+        clean['operation_comparison']['rows']=[{key:value for key,value in row.items()
+            if key not in ('agent_analysis','operation_statistics')} for row in comparison['rows']]
     return clean
 
 
@@ -67,6 +71,9 @@ def _attach(result,selected,analyses):
         key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
         clean={k:v for k,v in row.items() if k!='agent_analysis'}
         if key in ranks:clean['agent_analysis']=dict(analyses.get(key) or dict(status='pending'),rank=ranks[key])
+        analysis=clean.get('agent_analysis') or {}
+        if analysis.get('summary_architecture')=='langchain-framewise-codrax/1' and analysis.get('html'):
+            clean.pop('operation_statistics',None)
         rows.append(clean)
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows,agent_analysis_enabled=True)))
 
@@ -274,20 +281,26 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     return analysis
 
 
-def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
+def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,statistics_only=False):
     """Optional narratives cannot prevent publication of the native report."""
     from .run_control import cancellation_requested
+    statistics_only=statistics_only or context.manifest.get('config',{}).get('analysis_intensity')=='low'
     def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
     try:
         check()
-        if context.manifest.get('config',{}).get('analysis_intensity')=='low':
-            return _statistics_only(context,result,check)
+        if statistics_only:
+            base=dict(result,overview=_clean(result['overview']))
+            operations=select(base['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
+                statistics_only=True)
+            if not operations:return base
+            return _attach_statistics(context,base,operations,_prepare(context,base,operations,check),check)
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check()
         LOG.exception('stage=report_summary status=failed phase=prepare_or_publish')
         overview=_clean(result['overview'])
+        if statistics_only:return dict(result,overview=overview)
         if result.get('kind')!='fence-gap' and not version_summary._version_scope(context.manifest):
             selected=select(overview,has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
                 intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
@@ -297,34 +310,47 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
             error_type=type(error).__name__,error=str(error))))
 
 
-def _statistics_only(context,result,check):
+def _attach_statistics(context,result,operations,paths,check):
     from .summary_framewise import FramewisePlan,assemble_framewise
-    base=dict(result,overview=_clean(result['overview']))
-    selected=select(base['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,intensity='high')
-    paths=_prepare(context,base,selected,check)
-    analyses={}
-    for operation in selected:
-        check();path,_=paths[operation['operation_id']]
-        directory=path.parent/('statistics-'+operation['operation_id']);directory.mkdir(exist_ok=True)
-        plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
-        report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
-        analyses[operation['operation_id']]=dict(_analysis(report,directory),generation_mode='deterministic_statistics',
-            conclusion='预分析统计（未调用 Agent）',synthesis={},synthesis_status='complete',codrax_investigations=[])
-    return _attach(base,selected,analyses)
+    if not operations:return result
+    statistics={}
+    for operation in operations:
+        check()
+        identity=operation['operation_id'];path,_=paths[identity]
+        try:
+            directory=path.parent/('statistics-'+identity);directory.mkdir(exist_ok=True)
+            plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
+            report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
+            statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
+                comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])
+        except native_unit.NativeUnitCancelled:raise
+        except Exception:
+            check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
+    overview=result['overview'];comparison=overview['operation_comparison'];rows=[]
+    for row in comparison['rows']:
+        identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+        rows.append(dict(row,operation_statistics=statistics[identity]) if identity in statistics else row)
+    return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
 def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
-    selected=select(result['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
+    has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+    selected=select(result['overview'],has_baseline=has_baseline,
         intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
     base=dict(result,overview=_clean(result['overview']))
     version_requested=version_summary._version_scope(context.manifest)
+    from .summary_framewise import ARCHITECTURE
+    framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
+    operations=select(base['overview'],has_baseline=has_baseline,statistics_only=True) if framewise else []
+    inputs={row['operation_id']:row for row in operations}
+    inputs.update((row['operation_id'],row) for row in selected)
     # Missing model configuration must not discard deterministic statistics or
     # completed Codrax results; downstream failures remain explicit receipts.
     try:config=model_settings(context)
     except Exception:config=None
-    if config is None and not selected:
+    if not framewise and config is None and not selected:
         if not version_requested:return base
         return dict(base,overview=dict(base['overview'],agent_version_summary=dict(status='failed',
             error='summary_model_unavailable',synthesis_status='unavailable')))
@@ -333,19 +359,18 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
     if version_requested:
-        paths,version_facts=_prepare(context,base,selected,check,include_version=True)
+        paths,version_facts=_prepare(context,base,inputs.values(),check,include_version=True)
     else:
-        paths=_prepare(context,base,selected,check);version_facts=None
+        paths=_prepare(context,base,inputs.values(),check);version_facts=None
+    base=_attach_statistics(context,base,operations,paths,check)
     analyses={}
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     from .summary_sources import SummarySourceInputs
     scans.source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
     from .summary_codrax import CodraxSummaryInvestigations
-    from .summary_framewise import ARCHITECTURE
-    framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
     investigations=None if framewise else CodraxSummaryInvestigations(context.run,context.manifest,version_facts[0],selected,
-        result.get('sources') or [],stopped,has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False)
+        result.get('sources') or [],stopped,has_baseline=has_baseline)
     publication_lock=RLock();completed_operations=set()
     def publish_progress():
         if on_progress is None:return
@@ -357,6 +382,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         with publication_lock:
             analyses[operation['operation_id']]=analysis
             publish_progress()
+    if operations:publish_progress()
     from perfsage.codrax_capacity import endpoint_pool_capacity
     from .codrax_runner import validate_config
     try:
@@ -391,9 +417,14 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         check()
         combined=_attach(base,selected,analyses)
         if not version_requested:return combined
-        if framewise:
-            return version_summary.add_investigation(context,combined,version_facts,config,cancelled=stopped,scans=None,investigations=None)
-        return version_summary.add_investigation(context,_attach(base,selected,analyses),version_facts,config,cancelled=stopped,scans=scans,investigations=investigations)
+        try:
+            return version_summary.add_investigation(context,combined,version_facts,config,cancelled=stopped,
+                scans=None if framewise else scans,investigations=investigations)
+        except native_unit.NativeUnitCancelled:raise
+        except Exception as error:
+            check();LOG.exception('stage=version_summary status=failed')
+            return dict(combined,overview=dict(combined['overview'],agent_version_summary=dict(status='failed',
+                error_type=type(error).__name__,error=str(error))))
     finally:
         stop.set()
         for future in futures:future.cancel()

@@ -76,7 +76,7 @@
     {% if not layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">统计仅覆盖已保存的丢帧，不代表完整版本数量。</p>{% endif %}
     {% if operation_comparison.status | default('unavailable') == 'available' %}
     <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}<th>问题与优化建议</th></tr></thead>
+        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}<th>操作分析</th></tr></thead>
       <tbody id="operationComparisonRows"></tbody>
     </table></div>
     <div id="operationComparisonPager" class="core-issue-pager" aria-label="操作对比分页"></div>

@@ -144,9 +144,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const button=event.target.closest('[data-operation-analysis]');
         if(!button)return;
         const row=rows[Number(button.dataset.operationAnalysis)];
-        if(row?.agent_analysis?.status!=='succeeded')return;
+        const agent=row?.agent_analysis;
+        const analysis=agent?.status==='succeeded'?agent:row?.operation_statistics;
+        if(!analysis)return;
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,
-          row.agent_analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(row.agent_analysis.conclusion)}</p>`,'overview');
+          analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(analysis.conclusion)}</p>`,'overview');
       });
       document.addEventListener('click',event=>{
         const button=event.target.closest('[data-related-operation-analysis]');
@@ -176,7 +178,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysis=agent?.status==='succeeded'
           ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${agent.generation_mode==='deterministic_no_correspondence'?'查看对应情况':'查看分析'}${operationGenerating?'（结论生成中）':agent.synthesis_status==='partial'?'（部分完成）':agent.synthesis_status==='unavailable'?'（未形成可靠归纳）':''}</button>`
-          : `<span class="muted">${agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:missingAnalysis}</span>`;
+          : row.operation_statistics?.html
+            ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看辅助统计与快速分析</button>${agent?` <span class="muted">${hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label}</span>`:''}`
+            : `<span class="muted">${agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:missingAnalysis}</span>`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         const rawTitle=adjusted?` title="原始丢帧差值：${esc(row.frame_count_delta>0?'+'+row.frame_count_delta:row.frame_count_delta)}；排除不对应执行后仅比较共有执行的数量变化"`:'';
         return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}</td><td>${analysis}</td></tr>`;

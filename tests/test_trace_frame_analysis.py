@@ -21,7 +21,11 @@ def test_publish_before_all_frames_without_operation_ranking_or_version_rollup(t
     context,result=ordinary(tmp_path);events=[];seen=[]
     original=copy.deepcopy(result['overview'])
     def forbidden(*a,**k):pytest.fail('ordinary Trace entered operation/version selection')
-    monkeypatch.setattr(operation_agent_summary,'select',forbidden)
+    select=operation_agent_summary.select
+    def statistics_selection(*a,**k):
+        assert k.get('statistics_only') is True
+        return select(*a,**k)
+    monkeypatch.setattr(operation_agent_summary,'select',statistics_selection)
     monkeypatch.setattr(version_summary,'add_investigation',forbidden)
     def persist(context,validated,**kwargs):
         events.append(('report',kwargs.get('terminal',True)))
@@ -43,10 +47,13 @@ def test_publish_before_all_frames_without_operation_ranking_or_version_rollup(t
     assert stage['status']=='succeeded' and stage['total']==stage['finished']==10
     assert len(seen)==len(set(seen))==10
     assert 'agent_version_summary' not in output['overview']
-    assert output['overview']['operation_comparison']==original['operation_comparison']
+    comparison=output['overview']['operation_comparison']
+    assert all(row.get('operation_statistics',{}).get('html') for row in comparison['rows'])
+    assert dict(comparison,rows=[{k:v for k,v in row.items() if k!='operation_statistics'}
+        for row in comparison['rows']])==original['operation_comparison']
     assert events[-1]==('report',True)
     assert (tmp_path/'trace-frame-analysis').is_dir()
-    assert not (tmp_path/'operation-summaries').exists()
+    assert (tmp_path/'operation-summaries').is_dir()
     assert not list(tmp_path.rglob('version-input.jsonl'))
 
 
@@ -99,6 +106,9 @@ def test_low_and_medium_keep_preanalysis_without_codrax_or_pending_summary(tmp_p
     monkeypatch.setattr(trace,'analyze',lambda *a,**k:pytest.fail('preanalysis called Codrax'))
     output=run_publication.publish_trace(context,result,[])
     assert 'trace_frame_analysis' not in output['overview']
+    for row in output['overview']['operation_comparison']['rows']:
+        html=row['operation_statistics']['html']
+        assert '辅助统计与快速分析' in html and '<strong>基线 ' not in html
     assert not summary_publication_pending(context.manifest,result,None)
     (tmp_path/'import.json').write_text(json.dumps(context.manifest),encoding='utf8')
     assert not summary_run_pending(tmp_path)

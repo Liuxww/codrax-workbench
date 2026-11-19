@@ -617,7 +617,8 @@ def comparison_coverage(plan):
     counts=None
     if type(plan.operation.get('target_count')) is int and (not has_baseline or type(plan.operation.get('baseline_count')) is int):
         from .summary_statistics import execution_coverage
-        cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in plan.targets}
+        case_rows=plan.targets or plan.rows
+        cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in case_rows}
         sources=[source for source in plan.sources.values() if source.get('test_case_name') in cases and (has_baseline or source.get('side')=='target')]
         counts=execution_coverage(list(plan.rows.values()),sources,lambda:None)
         totals=counts['totals'];common=counts['summary']['common']

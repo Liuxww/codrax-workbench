@@ -82,7 +82,14 @@ def test_high_selects_every_positive_operation_medium_retains_existing_selection
 
 
 def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_path,monkeypatch):
-    context,result=setup(tmp_path,[3,0,-1])
+    context,result=setup(tmp_path,[3,0,-1,-2])
+    result['findings'].rows=[row for row in result['findings'].rows if row['observation_id']!='target-3']
+    next(row for row in result['findings'].rows if row['observation_id']=='baseline-3')['source_id']='baseline-only'
+    context.manifest['sources']=[
+        dict(source_id='source-target',side='target',test_case_name='Case',test_case_execution_id='both'),
+        dict(source_id='source-baseline',side='baseline',test_case_name='Case',test_case_execution_id='both'),
+        dict(source_id='baseline-only',side='baseline',test_case_name='Case',test_case_execution_id='baseline-only')]
+    result['overview']['operation_comparison']=operation_comparison(result['findings'].rows,6,7)
     context.manifest['config']['analysis_intensity']='low'
     def forbidden(*a,**kw):pytest.fail('low intensity called an Agent')
     monkeypatch.setattr(ops,'model_settings',forbidden)
@@ -90,11 +97,38 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
     monkeypatch.setattr(summary_agent,'invoke_summary',forbidden)
     output=ops.add_summaries(context,result)
     assert 'agent_version_summary' not in output['overview']
-    row=output['overview']['operation_comparison']['rows'][0]
-    analysis=row['agent_analysis']
-    assert analysis['generation_mode']=='deterministic_statistics'
-    assert analysis['retained_statistics'] and not analysis['frame_comparisons']
-    assert '辅助统计与快速分析' in analysis['html'] and 'Codrax 逐帧对比结论' not in analysis['html']
+    rows=output['overview']['operation_comparison']['rows']
+    assert [row['frame_count_delta'] for row in rows]==[3,0,-1,-3]
+    for row in rows:
+        assert 'agent_analysis' not in row
+        statistics=row['operation_statistics']
+        assert statistics['retained_statistics']
+        assert '辅助统计与快速分析' in statistics['html'] and 'Codrax 逐帧对比结论' not in statistics['html']
+    assert '目标 0 帧' in rows[-1]['operation_statistics']['html']
+    coverage=rows[-1]['operation_statistics']['comparison_coverage']
+    assert coverage['baseline_only_frames']==3 and coverage['comparable_frame_count_delta']==0
+
+
+@pytest.mark.parametrize('level,expected',[('medium',5),('high',6)])
+def test_framewise_statistics_are_available_during_and_after_failed_investigation(tmp_path,monkeypatch,level,expected):
+    context,result=setup(tmp_path,[8,7,6,5,4,1,0,-5])
+    context.manifest['config'].update(summary_architecture='langchain-framewise-codrax/1',analysis_intensity=level)
+    progress=[];investigated=[]
+    def run(context,operation,*args,**kwargs):
+        investigated.append(operation['frame_count_delta'])
+        return dict(status='failed')
+    monkeypatch.setattr(ops,'_run',run)
+    def version(context,combined,*args,**kwargs):
+        rows=combined['overview']['operation_comparison']['rows']
+        assert sum('agent_analysis' in row for row in rows)==expected
+        return combined
+    monkeypatch.setattr(version_summary,'add_investigation',version)
+    output=ops.add_summaries(context,result,on_progress=lambda snapshot,**state:progress.append((snapshot,state)))
+    for snapshot in (progress[0][0],output):
+        rows=snapshot['overview']['operation_comparison']['rows']
+        assert len(rows)==8 and all(row['operation_statistics']['retained_statistics'] for row in rows)
+    assert progress[0][1]==dict(finished=0,total=expected)
+    assert sorted(investigated,reverse=True)==[8,7,6,5,4,1][:expected]
 
 
 @pytest.mark.parametrize('deltas,expected',[
@@ -473,16 +507,19 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     if not version_scope and level!='high':
         assert not calls
         assert 'trace_frame_analysis' not in result['overview'] and 'agent_version_summary' not in result['overview']
-        assert not list(workspace.rglob('trace-frame-analysis')) and not list(workspace.rglob('operation-summaries'))
+        assert not list(workspace.rglob('trace-frame-analysis')) and not list(workspace.rglob('version-input.jsonl'))
+        for row in result['overview']['operation_comparison']['rows']:
+            assert '辅助统计与快速分析' in row['operation_statistics']['html']
         return
     if not version_scope:
         assert calls and 'agent_version_summary' not in result['overview']
         assert not list(workspace.rglob('version-input.jsonl'))
         assert not list(workspace.rglob('version-investigation-*'))
-        assert not list(workspace.rglob('operation-summaries'))
         ordinary=result['overview']['trace_frame_analysis']
         assert ordinary['status']=='succeeded' and ordinary['finished']==ordinary['total']==3
         assert not any(row.get('agent_analysis') for row in result['overview']['operation_comparison']['rows'])
+        for row in result['overview']['operation_comparison']['rows']:
+            assert '辅助统计与快速分析' in row['operation_statistics']['html']
         frames=[frame for group in ordinary['groups'] for frame in group['agent_analysis']['frame_comparisons']]
     else:
         summary=result['overview']['agent_version_summary']

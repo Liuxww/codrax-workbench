@@ -75,6 +75,12 @@ const ordered=fixture(mixed);
 const names=ordered.body.innerHTML.split('<tr>').slice(1).map(x=>x.split('</td>')[2].replace('<td>',''));
 assert.deepEqual(names,['largest','tie-low','tie-mid','tie-high','zero']);
 ordered.click('next');assert(ordered.body.innerHTML.includes('negative'));
+const statistics=fixture(mixed.map(row=>({...row,operation_statistics:{html:`<p>${row.atom_scene_operation}统计</p>`},
+ ...(row.atom_scene_operation==='largest'?{agent_analysis:{status:'failed'}}:{})})));
+assert(statistics.body.innerHTML.includes('查看辅助统计与快速分析')&&statistics.body.innerHTML.includes('分析失败'));
+statistics.open(0);assert.equal(statistics.answer.srcdoc,'<p>largest统计</p>');
+statistics.close.click();statistics.click('next');statistics.open(5);
+assert.equal(statistics.answer.srcdoc,'<p>negative统计</p>');
 assert.equal(mixed[0].atom_scene_operation,'tie-high');
 const incomplete=fixture(mixed,false);
 assert(incomplete.body.innerHTML.indexOf('tie-low')<incomplete.body.innerHTML.indexOf('tie-high'));
