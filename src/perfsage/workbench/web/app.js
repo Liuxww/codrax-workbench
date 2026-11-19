@@ -15,8 +15,8 @@ const versionGroups = [
   {id:'target-2',label:'数据组 2',product:'version-target-2-product',version:'version-target-2-number'}
 ];
 let versionImportPending = null;
-async function loadVersionDatasets(generation=state.generation) {
-  const result=await request('/version-datasets');
+async function loadVersionDatasets(generation=state.generation,poll=false) {
+  const result=await request(poll?'/version-datasets?poll=true':'/version-datasets');
   if(generation!==state.generation) return;
   state.versionDatasets=result.datasets || [];
   const box=$('version-registered');box.replaceChildren();
@@ -331,6 +331,7 @@ async function request(path, options = {}) {
   catch (error) {
     if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止等待；已接入的数据和后台任务不受影响。');
     if(body instanceof Blob) throw serviceError('upload_interrupted','上传连接中断，无法确认本文件是否已接收。已完成的文件保留，请恢复连接后重试；系统会先检查能否复用，避免重复上传。');
+    if(method==='GET' && controller?.signal.aborted) throw serviceError('request_timeout','读取超时，请稍后重试。');
     throw serviceError('service_unavailable','服务暂时无法连接，正在等待恢复。提交操作不会自动重发，请恢复后重试。');
   }
   finally {if(timeout!==null) clearTimeout(timeout);options.signal?.removeEventListener('abort',abort);}
@@ -559,7 +560,7 @@ function setDurationThreshold(value) {
 $('duration-threshold-number').addEventListener('input',()=>setDurationThreshold($('duration-threshold-number').value));
 async function loadDatasets(more = false, generation = state.generation, poll = false) {
   const suffix = more && state.datasetCursor ? '&cursor=' + encodeURIComponent(state.datasetCursor) : '';
-  const result = await request(`/datasets?limit=20${suffix}`);
+  const result = await request(`/datasets?limit=20${suffix}${poll?'&poll=true':''}`);
   if (generation !== state.generation) return;
   const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id));
   // A tab refresh must not discard older datasets already loaded by pagination.
@@ -2159,7 +2160,7 @@ async function refreshCurrentPage() {
   try {
     switch(state.activeTab) {
       case 'jobs': await loadJobs(); break;
-      case 'datasets': await loadDatasets(); break;
+      case 'datasets': await loadDatasets(); await loadVersionDatasets(); break;
       case 'cluster': await Promise.all([loadClusterNodes(),loadClusterPerformance(),loadCodraxSlots()]); break;
       case 'analysis': await loadDatasets(); break;
     }
@@ -2386,7 +2387,10 @@ async function submitAnalysis() {
   const digest = JSON.stringify({projectId,...payload});
   if(state.pending?.digest !== digest) state.pending = {digest,key:randomId()};
   const job=await request(`/projects/${encodeURIComponent(projectId)}/jobs`,{method:'POST',body:{...payload,request_key:state.pending.key}});
-  await loadJobs();if(!analysisDialogContext) tab('jobs'); notice(job.reused ? (job.status==='completed'?'已找到相同任务的报告，直接返回结果。':'相同任务正在分析，已关联现有任务。') : '任务已接受。要独立重跑，请使用任务的“重新分析”。');
+  if(!analysisDialogContext) tab('jobs');
+  notice(job.reused ? (job.status==='completed'?'已找到相同任务的报告，直接返回结果。':'相同任务正在分析，已关联现有任务。') : '任务已接受。要独立重跑，请使用任务的“重新分析”。');
+  // A failed list refresh is retried by polling independently of the accepted submission.
+  void loadJobs().catch(()=>{});
   return job;
   });
 }
@@ -2444,13 +2448,22 @@ async function poll() {
       }
       if(state.user && state.project && !state.user.must_change) {
         if(state.activeTab==='cluster') await Promise.all([loadClusterNodes(),loadClusterPerformance()]);
-        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionDatasets()]);
+        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionDatasets(state.generation,true)]);
         if(state.activeTab==='jobs' && state.detailJob && !$('job-detail').hidden && !$('tab-jobs').hidden) await showJob(state.detailJob,{refresh:true});
         $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
       }
-      if(disconnected) {notice('服务已恢复。');disconnected=false;}
+      if(disconnected) {notice('更新已恢复。');disconnected=false;}
     }
-    catch(error) {delay = 30000; disconnected=true; $('poll-status').textContent=error.code==='release_changed'?'服务已更新，请刷新页面':'更新暂停，等待服务恢复'; notice(error.message);}
+    catch(error) {
+      delay=30000;disconnected=true;
+      const status={
+        release_changed:'服务已更新，请刷新页面',
+        service_unavailable:'更新暂停，等待服务恢复',
+        request_timeout:'更新超时，30 秒后重试',
+      };
+      $('poll-status').textContent=status[error.code] || '更新失败，30 秒后重试';
+      notice(error.message);
+    }
     finally {state.polling = false;}
   }
   if(!releaseChanged) setTimeout(poll,delay);

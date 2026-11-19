@@ -517,6 +517,22 @@ async function main() {
     assert.equal(posted.kind,'trace');assert.equal(posted.mode,mode);assert.deepEqual(posted.windows,[]);
   }
   route=detectorRoute;
+  // An accepted POST releases the form even while the jobs list refresh is pending.
+  let rejectJobsRefresh;
+  route=async path=>path==='/projects/p/jobs'
+    ? {body:{id:'accepted-job',status:'queued'}}
+    : new Promise((resolve,reject)=>{rejectJobsRefresh=reject;});
+  const submitResult=await Promise.race([
+    run('submitAnalysis()'),
+    new Promise(resolve=>setImmediate(()=>resolve(null))),
+  ]);
+  assert.equal(submitResult?.id,'accepted-job');
+  assert.equal(get('analysis-form').dataset.busy,undefined);
+  assert.match(get('notice').textContent,/任务已接受/);
+  rejectJobsRefresh(new Error('job listing unavailable'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(get('notice').textContent,/任务已接受/);
+  route=detectorRoute;
   // Empty NL "new analysis" resets stale scope; changing an existing draft does not.
   run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']}");
   await run('fillAssistantAnalysis({})');assert.equal(run('state.analysisTimeRange'),null);
@@ -978,7 +994,26 @@ async function main() {
   assert.match(get('poll-status').textContent,/等待服务恢复/);
   route=async()=>({body:{items:[]}});healthResult={body:{status:'ok'}};before=calls.length;
   await run('poll()');assert(calls.slice(before).some(x=>x.path.startsWith('/jobs?')));
+  assert(calls.slice(before).some(x=>x.path==='/datasets?limit=20&poll=true'));
+  assert(calls.slice(before).some(x=>x.path==='/version-datasets?poll=true'));
   assert(calls.slice(before).every(x=>x.method==='GET'));assert.match(get('notice').textContent,/已恢复/);
+  before=calls.length;run("state.activeTab='datasets'");await run('refreshCurrentPage()');
+  assert.deepEqual(calls.slice(before).map(x=>x.path),['/datasets?limit=20','/version-datasets']);
+  const pollTimer=context.setTimeout,pollClearTimer=context.clearTimeout;
+  context.setTimeout=(callback,delay)=>delay===15000?setImmediate(callback):null;
+  context.clearTimeout=clearImmediate;
+  route=async (path,options)=>path.startsWith('/jobs?')
+    ? new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}))
+    : {body:{items:[]}};
+  try {
+    await run('poll()');
+    assert.match(get('poll-status').textContent,/更新超时/);
+    assert.match(get('notice').textContent,/读取超时/);
+  } finally {
+    context.setTimeout=pollTimer;context.clearTimeout=pollClearTimer;
+  }
+  route=async path=>path.startsWith('/jobs?')?{status:500,body:{}}:{body:{items:[]}};
+  await run('poll()');assert.match(get('poll-status').textContent,/更新失败/);
   route=async path=>({body:{items:[{id:'history-a',kind:'analysis',trace_names:['music.ftrace'],created:1,status:'completed',available:true},{id:'history-b',kind:'analysis',created:2,status:'partial',available:false,unavailable_reason:'历史分析结果不可用'}],next_cursor:'next'}});
   await run('loadHistoryChoices()');
   const historyInputs=get('history-choices').querySelectorAll('input');assert.equal(historyInputs.length,2);assert.equal(historyInputs[1].disabled,true);

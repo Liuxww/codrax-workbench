@@ -30,6 +30,28 @@ def dataset(store, name='v1', project='p1', policy=True):
         if policy:adopt_for_cleanup(db,name)
 
 
+def test_retained_version_requests_are_decoded_once(store,monkeypatch):
+    from types import SimpleNamespace
+    from perfsage.workbench import version_lifecycle as lifecycle
+
+    for name in ('v1','v2','released','empty'):
+        dataset(store,name)
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET request=? WHERE id='released'",
+                   (encode({'version_groups':[{}],'version_cleanup':{'status':'released'}}),))
+        db.execute("UPDATE datasets SET request=? WHERE id='empty'",(encode({'version_groups':[]}),))
+
+    decoded=[]
+    def loads(value):
+        decoded.append(value)
+        return json.loads(value)
+    monkeypatch.setattr(lifecycle,'json',SimpleNamespace(loads=loads))
+    with store.db() as db:
+        assert [row['id'] for row,_ in lifecycle.retained_datasets(db)]==['v1','v2']
+        assert set(lifecycle.retained_dataset_ids(db))=={'v1','v2'}
+    assert len(decoded)==2
+
+
 def job(store, status, kind='analysis', name='j1', dataset_id='v1'):
     request = {'dataset_ids': [dataset_id]} if kind == 'analysis' else {}
     with store.db(write=True) as db:

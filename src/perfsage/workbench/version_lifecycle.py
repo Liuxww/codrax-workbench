@@ -15,6 +15,9 @@ from .storage import encode, audit
 
 TERMINAL = ('completed', 'partial', 'failed', 'cancelled')
 CLEANUP_BATCH = 8
+_RETAINED_VERSION_DATASETS = """FROM datasets WHERE request LIKE '%"version_groups"%'
+    AND json_array_length(request,'$.version_groups')>0
+    AND COALESCE(json_extract(request,'$.version_cleanup.status'),'')!='released'"""
 
 
 def temporary_prefix(dataset_id):
@@ -24,9 +27,12 @@ def temporary_prefix(dataset_id):
 def retained_datasets(db):
     """Version datasets whose original inputs were not released yet."""
     return [(dict(data), json.loads(data['request'])) for data in db.execute(
-        "SELECT id,project_id,status,created,request FROM datasets WHERE request LIKE '%\"version_groups\"%' ORDER BY created,id")
-        if json.loads(data['request']).get('version_groups') and
-        json.loads(data['request']).get('version_cleanup', {}).get('status') != 'released']
+        f"SELECT id,project_id,status,created,request {_RETAINED_VERSION_DATASETS} ORDER BY created,id")]
+
+
+def retained_dataset_ids(db):
+    """Return the scope for explicit input reconciliation without building list entries."""
+    return [row['id'] for row in db.execute(f'SELECT id {_RETAINED_VERSION_DATASETS}')]
 
 
 def mark_cleanup_due(db, job_id, dataset_ids):
@@ -108,11 +114,10 @@ def legacy_capacity(db):
     Registration is no longer capacity-gated, so ``blocked_sides`` is always
     empty and the representative dataset is only reported for old clients.
     """
-    rows=[row for row,_ in retained_datasets(db)]
+    rows=retained_datasets(db)
     if not rows:
         return {'dataset_id': None, 'status': 'idle', 'active': False, 'can_release': False, 'blocked_sides': []}
-    row=min(rows,key=lambda item:(item['created'],item['id']))
-    request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(row['id'],)).fetchone()['request'])
+    row,request=rows[0]
     cleanup=request.get('version_cleanup',{})
     active=any(job['dataset_id']==row['id'] or row['id'] in json.loads(job['request']).get('dataset_ids',[])
                for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"))

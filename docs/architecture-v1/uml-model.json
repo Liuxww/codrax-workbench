@@ -110,7 +110,7 @@
     "MetadataPreparation": {
       "kind": "service",
       "members": [
-        "local_input_inventory.reconcile_local_inputs: local ENOENT only, outside SQL IO, active/path-alias fencing, CAS unavailable + revision; preserve history; list projections mark missing",
+        "local_input_inventory.reconcile_local_inputs: local ENOENT only, outside SQL IO, active/path-alias fencing, CAS unavailable + revision; preserve history; regular list refresh reconciles, polling reads persisted availability",
         "local_input_inventory.project_asset_sizes: local stored path deduplication; shared refs excluded; deletion-pending bytes retained; no filesystem IO in chunk admission",
         "prepare(selection, actor): ManifestRef",
         "prepare_inventory(selection): ManifestRef",

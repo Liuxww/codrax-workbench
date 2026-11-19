@@ -247,12 +247,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     status='queued' if preparation else 'registered')
 
     @app.get(API+'/version-datasets')
-    def version_dataset_list(request:Request):
+    def version_dataset_list(request:Request,poll:bool=False):
         user(request)
         from .version_lifecycle import listing
-        with store.db() as db:registered=listing(db)
-        from .local_input_inventory import reconcile_local_inputs
-        reconcile_local_inputs(store,dataset_ids=[row['dataset_id'] for row in registered['datasets']])
+        if not poll:
+            from .version_lifecycle import retained_dataset_ids
+            from .local_input_inventory import reconcile_local_inputs
+            with store.db() as db:dataset_ids=retained_dataset_ids(db)
+            if dataset_ids:reconcile_local_inputs(store,dataset_ids=dataset_ids)
         with store.db() as db:return listing(db)
 
     @app.get(API+'/version-capacity')
@@ -921,18 +923,27 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         row=auth.ensure_workspace(actor)
         return dict(row,allowed_actions=actions(actor,row['id']))
 
-    @app.get(API+'/datasets')
-    def shared_datasets(request:Request):
-        user(request);limit,cursor=page(request)
+    def dataset_page(limit,cursor,*,poll,project=None):
+        from .dataset_views import public_dataset
+        where="status!='deleted' AND (created<? OR (created=? AND id<?))"
+        args=[cursor[0],cursor[0],cursor[1]]
+        if project is not None:
+            where+=' AND project_id=?'
+            args.append(project)
+        query=f'FROM datasets WHERE {where} ORDER BY created DESC,id DESC LIMIT ?'
+        if not poll:
+            from .local_input_inventory import reconcile_local_inputs
+            with store.db() as db:dataset_ids=[row['id'] for row in db.execute(f'SELECT id {query}',(*args,limit))]
+            if dataset_ids:reconcile_local_inputs(store,dataset_ids=dataset_ids)
         with store.db() as db:
-            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?", (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-        from .local_input_inventory import reconcile_local_inputs
-        reconcile_local_inputs(store,dataset_ids=[row['id'] for row in rows[:limit]])
-        with store.db() as db:
-            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?", (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-            from .dataset_views import public_dataset
+            rows=db.execute(f'SELECT id,project_id,status,error_code,created,revision,request {query}',(*args,limit+1)).fetchall()
             result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
+
+    @app.get(API+'/datasets')
+    def shared_datasets(request:Request,poll:bool=False):
+        user(request)
+        return dataset_page(*page(request),poll=poll)
 
     @app.get(API+'/profiles')
     def shared_profiles(request:Request):
@@ -1005,17 +1016,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return {'items':[public_profile(row) for row in rows],'next_cursor':None}
 
     @app.get(API+'/projects/{project}/datasets')
-    def datasets(project:str,request:Request):
-        auth.authorize(user(request),project,'read');limit,cursor=page(request)
-        with store.db() as db:
-            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?",(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-        from .local_input_inventory import reconcile_local_inputs
-        reconcile_local_inputs(store,dataset_ids=[row['id'] for row in rows[:limit]])
-        with store.db() as db:
-            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?",(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-            from .dataset_views import public_dataset
-            result=[public_dataset(db,row) for row in rows[:limit]]
-        return {'items':result,'next_cursor':next_cursor(rows,limit)}
+    def datasets(project:str,request:Request,poll:bool=False):
+        auth.authorize(user(request),project,'read')
+        return dataset_page(*page(request),poll=poll,project=project)
 
     @app.get(API+'/templates/trace-selection.xlsx')
     async def trace_selection_template(request:Request):

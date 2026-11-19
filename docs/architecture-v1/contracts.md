@@ -2698,12 +2698,14 @@ reconcile_local_inputs(store,project_id?,dataset_ids?,owner_job_id?)先读取登
 置0，增加dataset revision，保存input_reconciliation.missing_asset_ids及审计。
 不删除文件、登记、manifest、历史报告，不改内容摘要，不把重新出现的文件自动信任。
 
-数据列表按当前分页盘点；版本列表盘点已登记版本；版本分析规划前盘点所在项目，
-非共享分析提交前盘点所选数据。共享POST保留既有metadata-only后台身份路径。
+数据和版本列表的自动轮询使用 `poll=true`，直接读取已登记的可用性。普通 GET
+保留即时盘点行为，分别校验当前页和已登记版本，版本列表只投影一次。非共享分析提交前
+盘点所选数据。共享POST保留既有metadata-only后台身份路径。
 GET数据列表增加input_availability=registered|missing与missing_asset_count，版本
 列表增加同一可用性字段。missing显示原始输入缺失并禁选；分析/恢复返回input_missing，
 需重新接入验证，明确删除／放弃清理仍可执行。登记与任务历史继续可见，不伪装成已删除。
-盘点只在这些边界运行，观察缓存仅限当次盘点，分块写入仍只查询既有容量SQL，不逐块stat。
+手动刷新和导入后的普通 GET 可更新外部移除文件的缺失状态。文件观察缓存仅限当次盘点，
+分块写入仍只查询既有容量SQL，不逐块stat。
 本地输入与存储管理不迁入C++，不改根因、缓存版本、原生ABI、取证或计算预算。
 
 ## 2026-10-22 普通帧提升先于差异取证

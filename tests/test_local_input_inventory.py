@@ -116,15 +116,38 @@ def test_dataset_revision_race_does_not_publish_stale_missing_observation(enviro
     with store.db() as db:assert db.execute('SELECT available FROM assets').fetchone()[0]==1
 
 
-def test_http_refresh_marks_missing_and_stops_analysis_without_removing_history(service):
+def test_http_refresh_marks_missing_and_stops_analysis_without_removing_history(service,monkeypatch):
+    from perfsage.workbench import local_input_inventory as inventory, version_lifecycle
     app,client,headers,project,_=service
     base='/api/workbench/v1/projects/'+project['id']
     data=client.post(base+'/uploads',params={'name':'one.ftrace'},content=b'synthetic',headers=headers).json()
     with app.state.store.db(write=True) as db:
         path=db.execute('SELECT storage_path FROM assets WHERE dataset_id=?',(data['id'],)).fetchone()[0]
-        db.execute("UPDATE datasets SET status='ready' WHERE id=?",(data['id'],))
+        request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(data['id'],)).fetchone()[0])
+        request['version_groups']=[dict(product_id='synthetic',version_id='v1',selection_id='selection',items=[])]
+        db.execute("UPDATE datasets SET status='ready',request=? WHERE id=?",(encode(request),data['id']))
         db.execute("UPDATE jobs SET status='completed' WHERE dataset_id=? AND kind='prepare'",(data['id'],))
     Path(path).unlink()
+    reconciled=[];listed=[]
+    def reconcile(*args,**kwargs):
+        reconciled.append(kwargs)
+        return reconcile_local_inputs(*args,**kwargs)
+    listing=version_lifecycle.listing
+    def counted_listing(db):
+        listed.append(True)
+        return listing(db)
+    monkeypatch.setattr(inventory,'reconcile_local_inputs',reconcile)
+    monkeypatch.setattr(version_lifecycle,'listing',counted_listing)
+    for _ in range(2):
+        for url in ('/api/workbench/v1/datasets',base+'/datasets'):
+            items=client.get(url,params={'poll':'true'}).json()['items']
+            assert next(row for row in items if row['id']==data['id'])['input_availability']=='registered'
+        versions=client.get('/api/workbench/v1/version-datasets',params={'poll':'true'}).json()['datasets']
+        assert next(row for row in versions if row['dataset_id']==data['id'])['input_availability']=='registered'
+    assert not reconciled and len(listed)==2
+    versions=client.get('/api/workbench/v1/version-datasets').json()['datasets']
+    assert next(row for row in versions if row['dataset_id']==data['id'])['input_availability']=='missing'
+    assert reconciled==[{'dataset_ids':[data['id']]}] and len(listed)==3
     rows=client.get('/api/workbench/v1/datasets').json()['items']
     found=next(row for row in rows if row['id']==data['id'])
     assert found['input_availability']=='missing' and found['missing_asset_count']==1
@@ -135,12 +158,6 @@ def test_http_refresh_marks_missing_and_stops_analysis_without_removing_history(
     reply=client.post(base+'/jobs',headers=headers,json=dict(request_key='missing',dataset_ids=[data['id']],
                          profile_id=profile,kind='trace',frame_platform='aosp'))
     assert reply.status_code==409 and reply.json()['error_code']=='input_missing'
-    with app.state.store.db(write=True) as db:
-        request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(data['id'],)).fetchone()[0])
-        request['version_groups']=[dict(product_id='synthetic',version_id='v1')]
-        db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(request),data['id']))
-    versions=client.get('/api/workbench/v1/version-datasets').json()['datasets']
-    assert next(row for row in versions if row['dataset_id']==data['id'])['input_availability']=='missing'
     assert client.post('/api/workbench/v1/datasets/'+data['id']+'/release-version',headers=headers,json={}).status_code==202
     assert client.delete('/api/workbench/v1/datasets/'+data['id'],headers=headers).status_code==200
 
