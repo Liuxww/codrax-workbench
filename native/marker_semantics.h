@@ -1,9 +1,24 @@
 #pragma once
 #include <regex>
 #include <string>
+#include <string_view>
 #include <locale>
 
 namespace perfsage {
+inline constexpr char shader_compile_pattern[] =
+    "(?:^|[.#: ])(?:glCompileShader|compileShader|shader_compile|Shader\\."
+    "CreateGPUProgram|CompileShader|compileProgram|createGraphicsPipeline|"
+    "vkCreateGraphicsPipelines|compilePipeline)(?:\\b|[ (])";
+
+inline bool art_jit_execution(std::string_view text) {
+    constexpr std::string_view prefix="JIT compiling ";
+    if(text.compare(0,prefix.size(),prefix)!=0)return false;
+    const auto kind=text.find(" (kind=",prefix.size());
+    if(kind==std::string_view::npos||kind==prefix.size())return false;
+    const auto location=text.find(") from ",kind+7);
+    return location!=std::string_view::npos&&location>kind+7&&location+7<text.size();
+}
+
 inline bool non_stack_marker(const std::string& name,bool asynchronous){
     if(asynchronous)return true;
     // These patterns are anchored. Reject ordinary function names before

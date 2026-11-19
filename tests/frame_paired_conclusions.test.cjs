@@ -3,7 +3,7 @@ const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const ctx={cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
-  frameDisplayName:()=> 'frame'};
+  frameDisplayName:()=> 'frame',frameComparisonButton:()=>'',relatedOperationAnalysis:()=>''};
 vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
 assert(!source.includes('function ohFrameDependencies('),'retired OH-only context must not return');
@@ -13,6 +13,17 @@ const item={baseline_match:{matched:true},conclusion_mode:'target',difference_re
   target:{analysis_results:[{root_cause:'target cause',evidence:'target evidence'}]},
   baseline:{analysis_results:[{root_cause:'baseline cause',evidence:'<baseline evidence>'}]}};
 const before=JSON.stringify(item),html=ctx.frameCard(item,0);
+const tagged=ctx.frameCard({
+  ...item,
+  target:{...item.target,special_frame_tags:[
+    {id:'accessibility_wakeup',evidence:'binder_reply_70ms'},{id:'jit_compile',evidence:'process_overlap'}
+  ]},
+  baseline:{...item.baseline,special_frame_tags:[{id:'gc_activity',evidence:'gc_wait',duration_ns:1250000}]}
+},0);
+const header=tagged.slice(0,tagged.indexOf('class="frame-body"'));
+assert(header.includes('无障碍唤醒') && header.includes('Binder reply 结束到帧开始'));
+assert(header.includes('JIT 编译</span>') && header.includes('基线 · GC 活动 · 1.25 ms'));
+assert(!tagged.slice(header.length).includes('status-mechanism'));
 assert(html.includes('frame-analysis-columns'));
 assert(html.indexOf('aria-label="目标帧分析"')<html.indexOf('aria-label="基线帧分析"'));
 for(const text of ['target cause','target evidence','baseline cause','&lt;baseline evidence&gt;'])assert(html.includes(text));

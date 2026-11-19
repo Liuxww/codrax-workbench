@@ -805,6 +805,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
               ${badge}
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
+              ${frameMechanismBadges(i.target)}
+              ${frameMechanismBadges(i.baseline, '基线 · ')}
           </div>
           <div class="context-line">
             ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
@@ -852,6 +854,35 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
 
 
+
+  function frameMechanismLabel(id){
+    switch(id){
+      case 'accessibility_wakeup': return '无障碍唤醒';
+      case 'shader_compile': return 'Shader 编译';
+      case 'jit_compile': return 'JIT 编译';
+      case 'gc_activity': return 'GC 活动';
+      default: return '';
+    }
+  }
+
+  function frameMechanismBadges(frame, prefix=''){
+    const evidence = new Map([
+      ['wakeup_chain','唤醒链包含无障碍进程'], ['frame_interface','帧内无障碍接口点位'],
+      ['binder_reply_70ms','无障碍 Binder reply 结束到帧开始的间隔（70 ms 内，时间推断）'],
+      ['frame_shader','帧线程内的编译点位'], ['compilation_dependency','帧依赖毕昇编译线程'],
+      ['process_overlap','同进程 JIT 编译与帧时间重叠'], ['frame_gc','帧线程执行 GC'],
+      ['gc_wait','帧线程等待 GC'], ['gc_dependency','帧依赖正在执行 GC 的线程']
+    ]);
+    return (frame?.special_frame_tags || []).map(tag => {
+      const label = frameMechanismLabel(tag.id);
+      if(!label)return '';
+      const ns=tag.duration_ns;
+      const time=Number.isFinite(ns)&&ns>=0
+        ? ` · ${ns>0&&ns<1000?'<0.001':Number((ns/1e6).toFixed(3))} ms`
+        : '';
+      return `<span class="status-badge status-mechanism" title="${esc(evidence.get(tag.evidence) || label)}">${esc(prefix + label + time)}</span>`;
+    }).join('');
+  }
 
   function renderFrames(reset=true){
     if(reset!==false)framePage=1;
@@ -1199,7 +1230,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       getFrameFirstConclusion(item),
       item?.interval_label,
       ...[item?.target,item?.baseline].filter(Boolean).flatMap(frame=>[
-        frame.frame_display_name,frame.function_name,frame.vsync_id
+        frame.frame_display_name,frame.function_name,frame.vsync_id,
+        ...(frame.special_frame_tags||[]).flatMap(tag=>{
+          const label=frameMechanismLabel(tag.id);
+          return label ? [label,label.replace(/\s+/g,'')] : [];
+        })
       ]),
       item?.app_name,
       item?.test_scene_name,

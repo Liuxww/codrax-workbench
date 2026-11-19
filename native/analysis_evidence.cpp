@@ -125,6 +125,8 @@ Value trace_marker(const std::string& reference_prefix,I tid,const std::string& 
 }
 }
 
+int gc_marker_kind(const std::string& name) {return gc_kind(name);}
+
 Value resource_measurements(const facts::Store& store,I tid,
         const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* cancelled,const ResourceMeasurementIndex* index) {
     check_cancelled(cancelled);

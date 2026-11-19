@@ -3,6 +3,7 @@
 #include "interval_sets.h"
 #include "transaction_identity.h"
 #include "ffrt_markers.h"
+#include "marker_semantics.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -32,16 +33,7 @@ bool ffrt_executor(std::string_view text) {
     uint64_t gid=0;
     return perfsage::ffrt_marker(text,gid)==perfsage::FfrtMarker::execution;
 }
-bool art_jit_execution(std::string_view text) {
-    // JitCompiler::CompileMethod emits the complete method/kind/dex context.
-    // Generic CompileMethod/JitCompiler names also describe non-JIT work.
-    constexpr std::string_view prefix="JIT compiling ";
-    if(text.compare(0,prefix.size(),prefix)!=0)return false;
-    const auto kind=text.find(" (kind=",prefix.size());
-    if(kind==std::string_view::npos||kind==prefix.size())return false;
-    const auto location=text.find(") from ",kind+7);
-    return location!=std::string_view::npos&&location>kind+7&&location+7<text.size();
-}
+using perfsage::art_jit_execution;
 bool art_app_image_update(std::string_view text) {
     return text=="AppImage:Updating";
 }

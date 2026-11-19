@@ -10,6 +10,8 @@
 
 namespace perfsage::analysis {
 class ResourceMeasurementIndex;
+// -1 unclassified, 0 completion wait, 1 collector execution, 2 GC subphase.
+int gc_marker_kind(const std::string&);
 // Bounded resource summaries for the frozen task-2 handoff. Values carry
 // per-field coverage; unavailable measurements remain null rather than zero.
 facts::Value resource_measurements(const facts::Store&,std::int64_t thread_id,

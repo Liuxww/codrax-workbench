@@ -505,10 +505,7 @@ struct Rule {
 };
 const Rule rules[] = {
     {"shader_compile", "Shader 编译",
-     "(?:^|[.#: "
-     "])(?:glCompileShader|compileShader|shader_compile|Shader\\."
-     "CreateGPUProgram|CompileShader|compileProgram|createGraphicsPipeline|"
-     "vkCreateGraphicsPipelines|compilePipeline)(?:\\b|[ (])",
+     perfsage::shader_compile_pattern,
      "gpu_compile", 0, true, false},
     {"gc_pause", "GC 停顿阻塞绘帧",
      "(?:WaitForGcToComplete|SuspendAll|GC pause|StopTheWorld|WaitForGC)",

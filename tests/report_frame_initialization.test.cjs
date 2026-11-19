@@ -95,6 +95,20 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(nodes.get('frameResultCount').textContent,0);
   search('frSearch','APP');
   assert.equal(nodes.get('frameResultCount').textContent,1);
+  item.target.special_frame_tags=[{id:'gc_activity',evidence:'gc_dependency'}];
+  if(matched)item.baseline.special_frame_tags=[{id:'jit_compile',evidence:'process_overlap'}];
+  for(const query of ['GC 活动','gc活动']){
+    search('frSearch',query);
+    assert.equal(nodes.get('frameResultCount').textContent,1);
+    assert.match(nodes.get('frameList').innerHTML,/GC 活动/);
+  }
+  search('frSearch','jit 编译');
+  assert.equal(nodes.get('frameResultCount').textContent,matched ? 1 : 0);
+  const firstCauseFilter=nodes.get('frFirstCauseOnly');
+  firstCauseFilter.checked=true;firstCauseFilter.listeners.change();
+  search('frSearch','GC 活动');
+  assert.equal(nodes.get('frameResultCount').textContent,0);
+  firstCauseFilter.checked=false;firstCauseFilter.listeners.change();
   search('frSearch','');
   assert.equal(nodes.get('frameResultCount').textContent,1);
   // First-cause search excludes supplementary conclusions and unrelated metadata.

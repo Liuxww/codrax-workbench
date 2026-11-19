@@ -5917,3 +5917,10 @@ receipt 的边界以及标准 --request/--log。相关 host 回归 111 项通过
 证据位于 G:/codrax_test/validation/trace-vs-trace-20261117，正式原生候选为
 candidate-linked/perfsage_vnext.dll 及其原始 build receipt。远端仅使用
 codex/core-only-cleanup；误建的 cleanup 已按用户要求删除。
+
+### 安卓与卓易通特殊机制帧标签
+
+复用原生 JIT、Shader 和 GC 点位规则以及帧调查的唤醒、阻塞和 RenderThread 关联。
+C++ 查询端按 source 建立一次紧凑时段索引，Binder reply 时间排序，帧侧二分查找。
+检测结果沿既有 finding、报告投影、帧卡片检查点进入报告头部。分析身份包含标签版本，
+缓存的原始 Trace facts 可继续复用。AOSP 焦点事件的设备点位及关联覆盖另用实际样本核对。

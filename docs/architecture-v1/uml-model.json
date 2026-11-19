@@ -1866,6 +1866,16 @@
         "normalized bounded frequency columns reuse the existing Running numeric ABI"
       ]
     },
+    "FrameMechanismIndex": {
+      "kind": "cpp",
+      "implementation": "native/unit_frame_mechanism_tags.cpp",
+      "members": [
+        "UnitQueryPort owns one lazy index per source",
+        "query frame participants, process-owned JIT, existing wakeup and blocker evidence",
+        "find the preceding accessibility Binder reply using a sorted timestamp axis",
+        "emit special_frame_tags for report card projection"
+      ]
+    },
     "SourceQueryGeneration": {
       "kind": "cpp",
       "implementation": "native/unit_investigation.cpp; native per-source query ownership",

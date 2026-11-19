@@ -14,6 +14,7 @@
 #include "unit_json.h"
 #include "unit_business.h"
 #include "unit_finding_projection.h"
+#include "unit_frame_mechanism_tags.h"
 #include "unit_cause_identity.h"
 
 #include "analysis_core.h"
@@ -567,6 +568,7 @@ public:
         for(std::size_t i=0;i<sources.entries.size();++i)cache_mutexes_.push_back(std::make_unique<std::mutex>());
         dependencies_.resize(sources.entries.size());
         buffer_dependencies_.resize(sources.entries.size());
+        frame_mechanisms_.resize(sources.entries.size());
         if(sources.residency)residency_observer_=sources.residency->observe(this,[this](std::size_t index) {
             std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
             buffer_dependencies_[index].reset();dependencies_[index].reset();generations_[index].reset();
@@ -604,6 +606,16 @@ public:
         return *entry;
     }
     SourceLease source(std::size_t index)const{return sources_->acquire(index);}
+    Value frame_mechanism_tags(std::size_t index,const facts::Store& store,const Value& finding) {
+        const FrameMechanismIndex* mechanisms;
+        {
+            std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
+            auto& cached=frame_mechanisms_.at(index);
+            if(!cached)cached=std::make_unique<FrameMechanismIndex>(store,control_.cancelled);
+            mechanisms=cached.get();
+        }
+        return mechanisms->tags(store,finding);
+    }
     const BufferDependencyIndex& buffer_dependencies(std::size_t index) {
         if(index>=sources_->entries.size()||!sources_->acquire(index).store)
             throw std::invalid_argument("buffer dependency source is unavailable");
@@ -665,6 +677,7 @@ private:
     Value explanation_policy_;
     I minimum_lock_wait_ns_=0;
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
+    std::vector<std::unique_ptr<FrameMechanismIndex>> frame_mechanisms_;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
     std::vector<std::unique_ptr<std::mutex>> cache_mutexes_;
@@ -2971,6 +2984,19 @@ void refresh_fence_window_contributions(InvestigationResults& investigation,cons
     investigation.display_evidence["fence_window_contributions"]=fence_contribution_receipts(plan,investigation);
 }
 
+static void project_frame_mechanism_tags(Value& finding,const SourceEntry& source,
+        const ScopeDescriptor& scope,ScopeQueryPort& query) {
+    if(member(finding,"metric_kind").text()!="jank")return;
+    auto platform=member(member(finding,"scope"),"platform").text();
+    if(platform.empty()||platform=="all")platform=source.descriptor.at("frame_platform").text();
+    if(platform.empty()||platform=="all")platform=source.descriptor.at("platform").text();
+    if(platform!="aosp"&&platform!="android"&&platform!="guest")return;
+    if(auto* native=dynamic_cast<UnitQueryPort*>(&query)) {
+        auto tags=native->frame_mechanism_tags(scope.source_index,*source.store,finding);
+        if(!tags.items().empty())finding["special_frame_tags"]=std::move(tags);
+    }
+}
+
 static Value short_fence_scope_finding(const SourceEntry& source,const ScopeDescriptor& scope,
         const ScopeEvidence& measured,const Value& comparison,ScopeQueryPort& query,const ControlView& control) {
     const auto& wrapped=member(scope.observation,"metric");
@@ -3289,7 +3315,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             type_stage="short_fence_observation_projection";
             Value paired=Value::object();
             for(const auto& item:comparison.items)if(item.target_scope==i){paired=item.comparison;break;}
-            findings.push_back(short_fence_scope_finding(source,scope,*measured,paired,query,control));
+            auto finding=short_fence_scope_finding(source,scope,*measured,paired,query,control);
+            project_frame_mechanism_tags(finding,source,scope,query);
+            findings.push_back(std::move(finding));
             continue;
         }
         std::string effective_profile=requested_profile;
@@ -4639,6 +4667,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             absolute_projection,projected.finding,analysis_policy,node.guard!=0||lifecycle_ambiguous);
         finalize_frame_work_observation(projected.finding,"published_cause_has_priority");
         project_saved_content(projected.finding,scope.observation,source,control);
+        if(!frame_participant)project_frame_mechanism_tags(projected.finding,source,scope,query);
         facts::gate_trace_finding(projected.finding,source.store->metadata.at("trace_integrity"));
         grouping::project_conclusion_display(projected.finding);
         findings.push_back(std::move(projected.finding));

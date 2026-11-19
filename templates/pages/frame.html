@@ -38,7 +38,7 @@
       {% if layout.has_baseline | default(true) %}<label data-target-frame-only><span>基线匹配状态</span><select id="frFilterMatchStatus"><option value="">全部</option><option value="matched">已匹配</option><option value="unmatched">未匹配</option></select></label>
       <label data-target-frame-only><span>基线帧状态</span><select id="frFilterBaselineStatus"><option value="">全部</option><option value="jank">基线丢帧</option><option value="normal">基线未丢帧</option></select></label>{% endif %}
       <div class="frame-search-field">
-        <label><span>搜索</span><input id="frSearch" type="search" placeholder="Frame ID / 应用 / 用例 / 原子操作"></label>
+        <label><span>搜索</span><input id="frSearch" type="search" placeholder="Frame ID / 应用 / 用例 / 原子操作 / 机制标签"></label>
         <label class="frame-first-cause-toggle" title="搜索仅匹配每帧第一套根因的名称和证据"><input id="frFirstCauseOnly" type="checkbox"> 只看首因</label>
       </div>
     </div>

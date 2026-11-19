@@ -105,6 +105,7 @@ button,input,select{font:inherit}
 .status-badge{padding:5px 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
 .status-matched{background:var(--success-soft);color:var(--success-text)}
 .status-unmatched{background:var(--warning-soft);color:var(--warning-text)}
+.status-mechanism{background:var(--target-soft);color:var(--text-strong);border:1px solid var(--border)}
 .frame-body{padding:18px 20px 20px}
 .compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}
 .frame-analysis-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}

@@ -999,6 +999,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if (finding.get('scope') or {}).get('platform'):
             target['platform']=(finding.get('scope') or {})['platform']
         target['frame_display_name']=_frame_display_name(finding)
+        if finding.get('special_frame_tags'):
+            target['special_frame_tags']=finding['special_frame_tags']
         from .frame_local_projection import frame_local_observation
         local_observation=frame_local_observation(finding)
         if local_observation:target['frame_local_observation']=local_observation
@@ -1209,6 +1211,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    match_reason=baseline_data['match_reason'])
         if baseline_data is not None:
             baseline_data.update({key:baseline[key] for key in ('observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline})
+            if baseline.get('special_frame_tags'):
+                baseline_data['special_frame_tags']=baseline['special_frame_tags']
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)
         if baseline_page and (baseline_page.get('trace_evidence') or {}).get('target'):
             trace_evidence=dict(trace_evidence or {},
