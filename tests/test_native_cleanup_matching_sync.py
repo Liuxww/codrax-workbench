@@ -93,17 +93,24 @@ def test_resume_first_frame_beats_longer_baseline_on_production_path(tmp_path,wi
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
 
 
-def test_low_jank_counts_keep_features_and_prefer_longer_radar_reference(tmp_path):
+def test_equal_behavior_prefers_nearer_radar_reference_and_keeps_duration_features(tmp_path):
     result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=8'))],
         [frame(901,1.5,.005,('BusinessPaint','jank_event_sync: jank_frames=6')),
          frame(902,1.7,.2,('BusinessPaint','jank_event_sync: jank_frames=2'))],mode='jank_event_sync')
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==902
+    assert reference['frame_identity']==901
     assert row['frame_duration_features']['target']['matching_duration_ns']==128000000
-    assert row['frame_duration_features']['baseline']['matching_duration_ns']==200000000
-    assert row['frame_duration_features']['baseline']['actual_duration_ns']==200000000
+    assert row['frame_duration_features']['baseline']['matching_duration_ns']==96000000
+    assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
     assert row['status']=='baseline_normal'
-    assert reference['end_ns']-reference['start_ns']==200000000
+    assert reference['end_ns']-reference['start_ns']==96000000
+    assert row['correspondence_use']=='reference_only'
+    position=row['selection_evidence']['position_reference']
+    assert position['basis']=='trusted_operation_progress'
+    assert position['residual_us']==0
+    alternative,=position['alternatives']
+    assert alternative['behavior_score']==row['selection_evidence']['identity_score']
+    assert alternative['residual_us']==200000
 
 
 @pytest.mark.parametrize('windowed',[False,True])
@@ -240,7 +247,7 @@ def test_uncalibrated_reference_uses_position_not_longest(tmp_path):
         [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,1.8,.2,('UnrelatedLong',))])
     _,row,reference=match_for(result,41)
     assert reference['frame_identity']==901
-    assert row['selection_tier']=='operation_reference' and row['quality']=='low'
+    assert row['match_basis']=='same_operation_position' and row['quality']=='low'
     assert reference['correspondence_use']=='reference_only'
 
 
@@ -293,6 +300,6 @@ def test_uncalibrated_batch_obeys_unique_reference_capacity(tmp_path):
     matching=result['analysis']['comparison_contract']['frame_matching']
     matched=[row for row in matching['rows'] if row['status']!='unmatched']
     assert len(matching['rows'])==2 and len(matched)==1
-    assert all(row['matching_route']=='fallback' for row in matched)
+    assert all(row['matching_route']=='aligned' and row['correspondence_use']=='reference_only' for row in matched)
     assert len(matching['baseline_references'])==1
     assert len({row['baseline_observation_id'] for row in matched})==1

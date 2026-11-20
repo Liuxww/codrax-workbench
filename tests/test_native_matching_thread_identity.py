@@ -124,7 +124,7 @@ def test_event_sequences_do_not_mix_threads(tmp_path, windowed):
     ], windowed)
     row, = matching['rows']
     assert row['status'] == 'baseline_normal'
-    assert row['matching_route'] == 'strict'
+    assert row['matching_route'] == 'aligned'
     assert row['baseline_thread_identity']['thread_id'] == 300
     assert row['sequence_coverage']['baseline']['prior_frame_count'] == 1
     algorithm = matching['matching_audit']['groups'][0]['algorithm_detail']
@@ -181,10 +181,10 @@ def test_strict_baseline_frame_is_not_reused_by_another_target_thread(tmp_path):
     baseline['calls'] = [('ActivityResume', 1., 1.001)]
     matching = run(tmp_path, [thread(100, 100, frames=frames), thread(101, 100, frames=frames)], [baseline])
     assert matching['counts'] == dict(baseline_normal=1, baseline_jank=0, unmatched=1)
-    assert matching['route_counts']['fallback'] == 0
+    assert matching['route_counts'] == dict(aligned=1, unmatched=1)
 
 
-def test_late_strict_calibration_discards_other_threads_fallback(tmp_path):
+def test_aligned_group_selects_one_thread_with_complete_ordered_coverage(tmp_path):
     strict = thread(300, 300, frames=[(901, 1.01, .005, ('BusinessPaint',))])
     strict['calls'] = [('ActivityResume', 1., 1.001)]
     matching = run(tmp_path, [thread(100, 100, frames=[
@@ -193,8 +193,10 @@ def test_late_strict_calibration_discards_other_threads_fallback(tmp_path):
         thread(200, 200, frames=[(801, 1.01, .005, ('BusinessPaint',)),
                                 (802, 1.1, .005, ('BusinessPaint',)), (803, 1.19, .005, ('BusinessPaint',))]), strict,
     ])
-    assert matching['counts'] == dict(baseline_normal=1, baseline_jank=0, unmatched=2)
-    assert matching['route_counts']['fallback'] == 0
+    assert matching['counts'] == dict(baseline_normal=3, baseline_jank=0, unmatched=0)
+    assert matching['route_counts'] == dict(aligned=3, unmatched=0)
+    assert {row['baseline_thread_identity']['thread_id'] for row in matching['rows']} == {200}
+    assert all(row['correspondence_use'] == 'reference_only' for row in matching['rows'])
 
 
 def test_native_process_identity_survives_report_projection(tmp_path):

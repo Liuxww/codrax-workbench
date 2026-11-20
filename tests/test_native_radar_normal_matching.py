@@ -58,7 +58,7 @@ def test_key_event_correspondence_precedes_radar_preference(tmp_path):
          frame(902, 1.3, .01, ('BusinessPaint', 'jank_event_sync: jank_frames=9'))],
         mode='jank_event_sync')
     _, row, reference = match_for(result, 41)
-    assert row['matching_route'] == 'strict'
+    assert row['matching_route'] == 'aligned'
     assert reference['frame_identity'] == 901
 
 

@@ -424,7 +424,8 @@ def test_uncalibrated_multi_source_rows_cannot_share_one_reference(tmp_path):
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
     assert len(document['baseline_references']) == 1
     matched=[row for row in document['rows'] if row['status']!='unmatched']
-    assert len(matched)==1 and matched[0]['matching_route']=='fallback'
+    assert len(matched)==1 and matched[0]['matching_route']=='aligned'
+    assert matched[0]['correspondence_use']=='reference_only'
     assert len(document['matching_audit']['unmatched_evidence'])==1
 
 
@@ -436,14 +437,15 @@ def test_numeric_suffixes_do_not_fabricate_distinct_anchor_templates(tmp_path):
     assert anchors['omitted'] == 0 and anchors['truncated'] is False
 
 
-def test_ubiquitous_marker_without_distinctive_control_uses_fallback(tmp_path):
+def test_ubiquitous_marker_without_distinctive_control_does_not_confirm_correspondence(tmp_path):
     _, _, document = run_raw(tmp_path, [
         ('target', 'target', [(41, 1., .08, ('BusinessPaint',))]),
         *[('baseline-%d' % index, 'baseline', [(901, 1., .01, ('BusinessPaint',))]) for index in range(7)]],
         operations=True)
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=0)
     row, = document['rows']
-    assert row['match_basis'] == 'same_operation_reference'
+    assert row['matching_route'] == 'aligned'
+    assert row['correspondence_use'] == 'reference_only'
     assert document['matching_audit']['unmatched_evidence'] == []
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 7
     assert len(document['matching_audit']['population']['sources']) == 8

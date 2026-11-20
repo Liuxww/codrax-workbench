@@ -1,4 +1,4 @@
-"""Mutually exclusive event calibration and bounded operation references."""
+"""Unified event alignment preserves candidate capacity and report admission."""
 import pytest
 
 from test_native_cleanup_matching_sync import execute, frame, match_for, write_trace
@@ -8,14 +8,14 @@ def test_no_events_uses_reference_without_claiming_equivalence(tmp_path):
     result = execute(tmp_path, [frame(41, 1.5, .08)],
                      [frame(901, 1.5, .01), frame(902, 1.8, .2, ('Other',))])
     matching, row, reference = match_for(result, 41)
-    assert row['matching_route'] == 'fallback'
+    assert row['matching_route'] == 'aligned'
     assert row['correspondence_use'] == 'reference_only'
     assert reference['frame_identity'] == 901
     finding = next(f for f in result['analysis']['findings']
                    if f['observation_id'] == row['target_observation_id'])
     assert finding['comparison']['status'] == 'reference_only'
     assert finding['comparison']['investigation']['causes'] == []
-    assert matching['route_counts']['fallback'] == 1
+    assert matching['route_counts'] == dict(aligned=1, unmatched=0)
 
 
 def test_calibrated_first_frame_is_strict(tmp_path):
@@ -24,7 +24,7 @@ def test_calibrated_first_frame_is_strict(tmp_path):
         [frame(899, 1., .001, ('ActivityResume',)), frame(901, 1.01, .005, ('FirstOnly',)),
          frame(902, 1.3, .2, ('LongestOnly',))])
     _, row, reference = match_for(result, 41)
-    assert row['matching_route'] == 'strict'
+    assert row['matching_route'] == 'aligned'
     assert reference['frame_identity'] == 901
     assert row['selection_tier'] == 'key_event_first_frame'
 
@@ -36,7 +36,7 @@ def test_reference_capacity_exhaustion_does_not_reuse_baseline(tmp_path):
     assert len(matching['rows']) == 2
     matched=[row for row in matching['rows'] if row['status']!='unmatched']
     assert len(matched)==1 and matching['counts']['unmatched']==1
-    assert all(row['matching_route'] == 'fallback' for row in matched)
+    assert all(row['matching_route'] == 'aligned' and row['correspondence_use'] == 'reference_only' for row in matched)
     assert len({row['baseline_observation_id'] for row in matched}) == 1
     assert len(matching['baseline_references']) == 1
 
@@ -46,7 +46,7 @@ def test_batch_reference_queries_one_unique_baseline(tmp_path):
         [frame(41 + i, 1. + i * .11, .08) for i in range(24)],
         [frame(901, 1., .01)])
     matching = result['analysis']['comparison_contract']['frame_matching']
-    assert matching['route_counts'] == dict(strict=0, fallback=1, unmatched=23)
+    assert matching['route_counts'] == dict(aligned=1, unmatched=23)
     assert len(matching['baseline_references']) == 1
     references = [finding for finding in result['analysis']['findings']
                   if finding.get('metric_kind') == 'jank_reference']
@@ -76,7 +76,7 @@ def test_missing_events_on_baseline_allow_reference(tmp_path):
         [frame(39, 1., .001, ('ActivityResume',)), frame(41, 1.5, .08)],
         [frame(901, 1.5, .01)])
     _, row, _ = match_for(result, 41)
-    assert row['matching_route'] == 'fallback'
+    assert row['matching_route'] == 'aligned'
     assert row['correspondence_use'] == 'reference_only'
 
 
@@ -92,25 +92,26 @@ def test_fallback_keeps_existing_feature_demand(tmp_path, windowed):
     assert scope['anomaly_discovery_preserved'] is True
 
 
-def test_strict_failure_never_switches_to_reference(tmp_path):
+def test_capacity_shortage_keeps_one_to_one_assignment(tmp_path):
     result = execute(tmp_path,
         [frame(39, 1., .001, ('ActivityResume',)),
          frame(41, 1.01, .08), frame(42, 1.1, .08), frame(43, 1.19, .08)],
         [frame(899, 1., .001, ('ActivityResume',)), frame(901, 1.01, .01)])
     matching = result['analysis']['comparison_contract']['frame_matching']
     assert any(row['status'] == 'unmatched' for row in matching['rows'])
-    assert all(row['matching_route'] == 'strict' for row in matching['rows'])
-    assert matching['route_counts']['fallback'] == 0
+    paired = [row for row in matching['rows'] if row['status'] != 'unmatched']
+    assert all(row['matching_route'] == 'aligned' for row in paired)
+    assert len({row['baseline_observation_id'] for row in paired}) == len(paired)
 
 
-def test_reference_does_not_consume_strict_capacity(tmp_path):
+def test_aligned_first_frame_is_preserved_in_group_assignment(tmp_path):
     result = execute(tmp_path,
         [frame(41, .9, .08), frame(39, 2.5, .001, ('ActivityResume',)),
          frame(42, 2.51, .08)],
         [frame(899, 2.5, .001, ('ActivityResume',)), frame(901, 2.51, .01)])
     matching = result['analysis']['comparison_contract']['frame_matching']
-    assert sorted(row['matching_route'] for row in matching['rows']) == ['fallback', 'strict']
-    strict = next(row for row in matching['rows'] if row['matching_route'] == 'strict')
+    assert all(row['matching_route'] == 'aligned' for row in matching['rows'])
+    strict = next(row for row in matching['rows'] if row['correspondence_use'] == 'matched')
     references = {row['observation_id']: row for row in matching['baseline_references']}
     assert references[strict['baseline_observation_id']]['frame_identity'] == 901
 

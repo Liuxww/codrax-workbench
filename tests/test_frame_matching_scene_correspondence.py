@@ -59,11 +59,11 @@ def test_selected_pair_cannot_borrow_other_candidates_event_calibration(tmp_path
     matching, row, reference = match_for(result, 41)
     assert matching['counts']['unmatched'] == 0
     assert reference['frame_identity'] == 902
-    assert row['matching_route'] == 'strict'
+    assert row['matching_route'] == 'aligned'
     assert row['correspondence_use'] == 'reference_only'
 
 
-def test_reference_locates_event_time_before_distant_generic_work(tmp_path):
+def test_distant_anchor_is_context_for_reference_behavior(tmp_path):
     result = execute(tmp_path,
         [frame(39, 1., .001, ('ActivityResume',)), frame(40, 1.01, .001),
          frame(41, 2.8, .08, ('GenericPaint',))],
@@ -72,10 +72,102 @@ def test_reference_locates_event_time_before_distant_generic_work(tmp_path):
         operation_window_basis='capture_envelope')
     matching, row, reference = match_for(result, 41)
     assert matching['counts']['unmatched'] == 0
-    assert reference['frame_identity'] == 901
+    assert reference['frame_identity'] == 902
     assert row['correspondence_use'] == 'reference_only'
-    assert row['selection_evidence']['reference_position_residual_us'] < 20000
-    assert 'event_progress_deviation' not in row['similarity_components']
+    evidence=row['selection_evidence']
+    assert evidence['reference_position_residual_us'] > 1_000_000
+    assert evidence['reference_event_time_weight'] < 1e-6
+    assert evidence['reference_position_band'] is None
+    assert evidence['ranking_score'] == evidence['identity_score']
+
+
+@pytest.mark.parametrize(('selected_platform', 'frame_platform', 'resume'), [
+    ('aosp', 'aosp', 'ActivityResume'),
+    ('guest', 'aosp', 'ActivityResume'),
+    ('harmony', 'harmony', 'H:JsUIAbility::OnForeground'),
+])
+@pytest.mark.parametrize('by_event', [False, True], ids=['operation-progress', 'paired-event-time'])
+def test_ambiguous_behavior_uses_position_for_reference(tmp_path, selected_platform, frame_platform, resume, by_event):
+    def row(identity, start, duration, markers):
+        return frame(identity, start, duration, markers, platform=frame_platform)
+
+    events = ((100, resume, 1., 1.001),) if by_event else ()
+    # Leave the key-event proximity window so the test reaches the fallback.
+    target_start = 2.4 if by_event else 1.7
+    result = execute(tmp_path,
+        [row(40, 1.25, .005, ('OtherWork',)), row(41, target_start, .08, ('BusinessPaint',))],
+        [row(900, 1.05, .005, ('OtherWork',)), row(901, target_start-.08, .005, ('BusinessPaint',)),
+         row(902, target_start, .005, ('BusinessPaint',))],
+        target_calls=events, baseline_calls=events,
+        operation_window_basis='capture_envelope' if by_event else None,
+        selected_platform=selected_platform, application_name='com.example.app')
+    _, match, reference = match_for(result, 41)
+    assert reference['frame_identity'] == 902
+    assert match['matching_route'] == 'aligned'
+    assert match['correspondence_use'] == 'reference_only'
+    evidence = match['selection_evidence']['position_reference']
+    assert evidence['near_behavior_candidates'] >= 2
+    assert evidence['residual_us'] == pytest.approx(0.)
+    residuals = [candidate['residual_us'] for candidate in evidence['alternatives']]
+    assert any(delta > 0 for delta in residuals)
+    assert residuals == sorted(residuals)
+    assert match['selection_evidence']['ranking_score'] == match['selection_evidence']['identity_score']
+    if by_event:
+        assert evidence['basis'] == 'paired_event_time_or_progress'
+    else:
+        assert evidence['basis'] == 'trusted_operation_progress'
+        assert evidence['target_progress'] == pytest.approx(evidence['baseline_progress'])
+
+
+@pytest.mark.parametrize('selected_platform,frame_platform', [
+    ('aosp', 'aosp'), ('guest', 'aosp'), ('harmony', 'harmony'),
+])
+def test_long_observed_frame_gap_supplies_preceding_behavior(tmp_path, selected_platform, frame_platform):
+    result = execute(tmp_path,
+        [frame(40, 1., .005, (), platform=frame_platform),
+         frame(41, 1.75, .08, ('TargetOnly',), platform=frame_platform)],
+        [frame(900, 1., .005, (), platform=frame_platform),
+         frame(901, 1.1, .005, (), platform=frame_platform),
+         frame(902, 1.85, .005, ('BaselineOnly',), platform=frame_platform)],
+        target_calls=((100, 'AcrossPreviousFrameEnd', .98, 1.07),
+                      (100, 'BusinessGapMarker', 1.46, 1.47)),
+        baseline_calls=((100, 'AcrossPreviousFrameEnd', 1.08, 1.17),
+                        (100, 'BusinessGapMarker', 1.56, 1.57)),
+        selected_platform=selected_platform, operation_window_basis='capture_envelope',
+        application_name='com.example.app')
+    _, row, reference = match_for(result, 41)
+    assert reference['frame_identity'] == 902
+    assert row['selection_evidence']['identity_score'] > 0
+    for side, previous_end in [('target', 1005000000), ('baseline', 1105000000)]:
+        points = {point['name']: point for point in row['anchor_evidence'][side]['rows']}
+        assert points['BusinessGapMarker']['relation'] == 'preceding'
+        assert points['AcrossPreviousFrameEnd']['start_ns'] == previous_end
+
+
+@pytest.mark.parametrize('selected_platform,frame_platform', [
+    ('aosp', 'aosp'), ('guest', 'aosp'), ('harmony', 'harmony'),
+])
+def test_preceding_burst_supports_pair_beyond_local_context(tmp_path, selected_platform, frame_platform):
+    def burst(start):
+        return tuple((100, name, start + delta, start + delta + .001)
+                     for name, delta in [('LoadMetadata', 0), ('ReadPayload', .003), ('CacheDecoded', .006)])
+
+    result = execute(tmp_path,
+        [frame(40, 1.32, .005, (), platform=frame_platform),
+         frame(41, 1.45, .08, ('TargetOnly',), platform=frame_platform)],
+        [frame(901, .98, .005, ('OtherOnly',), platform=frame_platform),
+         frame(902, 1.48, .005, ('OtherOnly',), platform=frame_platform)],
+        target_calls=burst(1.08), baseline_calls=burst(1.1),
+        selected_platform=selected_platform, operation_window_basis='capture_envelope',
+        application_name='com.example.app')
+    _, row, reference = match_for(result, 41)
+    evidence = row['selection_evidence']['preceding_burst']
+    assert reference['frame_identity'] == 902
+    assert evidence['shared_point_count'] == 3
+    assert set(evidence['shared_points']) == {'LoadMetadata', 'ReadPayload', 'CacheDecoded'}
+    assert evidence['target_start_ns'] == 1080000000
+    assert row['selection_evidence']['identity_score'] > evidence['local_identity_score']
+    assert row['correspondence_use'] == 'reference_only'
 
 
 def test_system_window_does_not_borrow_app_bind_first_frame(tmp_path):
@@ -161,7 +253,7 @@ def test_global_count_precedes_relayout_stage_agreement(tmp_path):
     assert match_for(result,42)[2]['frame_identity']==902
 
 
-def test_same_relayout_phase_keeps_event_time_ahead_of_distant_content(tmp_path):
+def test_same_relayout_phase_prefers_distinctive_work_over_event_time(tmp_path):
     relayout=('VRI[Document]-relayoutWindow#first=false','draw-VRI[Document]')
     result=execute(tmp_path,
         [frame(39,1.,.001,('ActivityResume',)),frame(40,1.01,.001),
@@ -169,4 +261,4 @@ def test_same_relayout_phase_keeps_event_time_ahead_of_distant_content(tmp_path)
         [frame(899,1.,.001,('ActivityResume',)),frame(900,1.01,.001),
          frame(901,2.81,.005,relayout),frame(902,3.8,.02,relayout+('DistinctiveWork',))],
         operation_window_basis='capture_envelope')
-    assert match_for(result,41)[2]['frame_identity']==901
+    assert match_for(result,41)[2]['frame_identity']==902

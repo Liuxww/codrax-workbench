@@ -28,7 +28,7 @@ def _analysis_fingerprint(manifest,backend):
         implementation=dict(engine=ENGINE_VERSION,
             root_event_marks="native-call-refs-and-saved-supply-bands/1",
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
-            frame_comparison_scope='exact-operation-thread-event-routing/9-independent-process-thread-sequences',
+            frame_comparison_scope='exact-operation-thread-event-routing/15-relative-point-episodes',
             frame_difference_admission='matched-normal-baseline-only/1',
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             function_load_grouping='ignore-numeric-values/1',

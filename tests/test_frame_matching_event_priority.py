@@ -42,3 +42,48 @@ def test_quarter_second_offset_boundary_has_continuous_weight_and_alignment(tmp_
         assert 0<measurements[0][field]<1
         assert 0<measurements[1][field]<1
         assert abs(measurements[0][field]-measurements[1][field])<.0001
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('click,after_click,baseline_click_frame', [
+    (1.094, 1.12, 91), (1.106, 1.145, 92),
+])
+def test_repeated_click_ambiguity_ends_at_next_paired_event(
+        tmp_path, platform, click, after_click, baseline_click_frame):
+    harmony = platform == 'harmony'
+    frame_platform = 'harmony' if harmony else 'aosp'
+    start = 'H:JsUIAbility::OnStart' if harmony else 'ActivityStart'
+    resume = 'H:JsUIAbility::OnForeground' if harmony else 'ActivityResume'
+    down, up = ('DispatchTouchEvent type:0', 'DispatchTouchEvent type:1') if harmony else ('ACTION_DOWN', 'ACTION_UP')
+
+    def calls(clicks):
+        events = [(100, start, .94, .941), (100, resume, 1.32, 1.321)]
+        for stamp in clicks:
+            events.extend([(100, down, stamp-.006, stamp-.005), (100, up, stamp, stamp+.001)])
+        return events
+
+    result = execute(tmp_path,
+        [frame(40, .92, .004, (), platform=frame_platform),
+         frame(41, after_click, .06, ('ClickWork',), platform=frame_platform),
+         frame(42, 1.34, .08, ('AfterResumeWork',), platform=frame_platform)],
+        [frame(90, .92, .004, (), platform=frame_platform),
+         frame(91, 1.035, .004, ('ClickWork',), platform=frame_platform),
+         frame(92, 1.235, .004, ('ClickWork',), platform=frame_platform),
+         frame(93, 1.34, .004, ('AfterResumeWork',), platform=frame_platform)],
+        target_calls=calls([click]), baseline_calls=calls([1., 1.2]),
+        selected_platform=platform, application_name='com.example.app')
+
+    _, after_b, b_ref = match_for(result, 41)
+    _, after_c, c_ref = match_for(result, 42)
+    assert b_ref['frame_identity'] == baseline_click_frame
+    assert c_ref['frame_identity'] == 93
+    assert after_b['matching_route'] == after_c['matching_route'] == 'aligned'
+    assert after_b['correspondence_use'] == 'reference_only'
+    assert after_c['correspondence_use'] == 'matched'
+    for side in ('target', 'baseline'):
+        field = side + '_event_position'
+        assert after_b['selection_evidence'][field]['before_id'] == 2
+        assert after_b['selection_evidence'][field]['before_ambiguous']
+        assert after_c['selection_evidence'][field]['before_id'] == 3
+        assert after_c['selection_evidence'][field]['elapsed_us'] == 20_000
+        assert 'before_ambiguous' not in after_c['selection_evidence'][field]

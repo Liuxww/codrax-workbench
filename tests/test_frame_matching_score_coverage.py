@@ -16,7 +16,7 @@ def test_saved_score_separates_observed_similarity_and_feature_coverage(tmp_path
         baseline.insert(0,(900,.95,.001,gesture))
     _,_,document=one_pair(tmp_path,operations=True,target=target,baseline=baseline)
     row,=document['rows'];components=row['similarity_components']
-    assert row['matching_route']==('strict' if calibrated else 'fallback')
+    assert row['matching_route']=='aligned'
     assert components['observed_similarity']>0
     assert 0<components['feature_coverage']<=1
     assert components['identity_score']==pytest.approx(

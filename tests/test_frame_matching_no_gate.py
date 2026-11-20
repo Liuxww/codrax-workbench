@@ -78,8 +78,9 @@ def test_missing_swipe_calibration_is_reference_only(tmp_path):
         baseline=[(900, .95, .001, swipe), (901, 1., .01, ('BaselineA',)),
                   (902, 1.25, .01, ('BaselineB',)), (903, 1.55, .01, ('BaselineC',))])
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=3, unmatched=0)
-    strict = [r for r in document['rows'] if r['matching_route'] == 'strict']
-    references = [r for r in document['rows'] if r['matching_route'] == 'fallback']
+    assert all(r['matching_route'] == 'aligned' for r in document['rows'])
+    strict = [r for r in document['rows'] if r['correspondence_use'] == 'matched']
+    references = [r for r in document['rows'] if r['correspondence_use'] == 'reference_only']
     assert len(strict) == 1 and strict[0]['selection_tier'] == 'key_event_first_frame'
     assert len(references) == 2
     assert all(r['correspondence_use'] == 'reference_only' for r in references)
