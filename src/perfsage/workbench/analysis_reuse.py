@@ -6,7 +6,15 @@ from pathlib import Path
 
 from .contracts import request_digest
 from .storage import encode
-from .case_selection import has_platform_case_filter,selected_cases
+from .case_selection import case_platforms,selected_cases
+
+
+def case_platform_policy(request):
+    default,platforms=case_platforms(request)
+    values=(default,*platforms.values())
+    if 'guest' in values:return 'case-platform-dh/2'
+    if 'harmony' in values:return 'case-platform-dh/1'
+    return None
 
 
 def incomplete_summary(store,job):
@@ -62,7 +70,8 @@ def background_shared_identity(store, job, request, engine_revision):
         if any(row is None or row['status']!='ready' for row in rows):return None
         identity=[job['project_id'],engine_revision,request,
             [(row['revision'],request_digest(row['manifest'] or '')) for row in rows]]
-        if has_platform_case_filter(request):identity.insert(0,'case-platform-dh/1')
+        policy=case_platform_policy(request)
+        if policy:identity.insert(0,policy)
         if selected_cases(request):identity.insert(0,'case-selection-by-side/1')
         cache='shared-manifest-identity:'+request_digest(identity)
         saved=db.execute('SELECT value FROM settings WHERE key=?',(cache,)).fetchone()
@@ -99,8 +108,8 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
         historical = None
         if key and reusable_job(db, key,store=store):
             return configuration, key, None
-        # Legacy engine metadata predates the execution-only case policy.
-        if key and not has_platform_case_filter(dict(value,configuration=configuration)):
+        # Legacy engine metadata cannot prove which case policy selected inputs.
+        if key and not case_platform_policy(dict(value,configuration=configuration)):
             from .worker import execution_workspace
             for job in db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='analysis' AND status='completed' AND cancel_requested=0 ORDER BY updated DESC", (project,)):
                 request = json.loads(job['request'])
@@ -189,8 +198,8 @@ def analysis_identity(db, project, request, engine_revision, *, verify_files=Tru
                     frame_platform=request.get('frame_platform', 'all'),
                     history_ids=request.get('history_ids', []), windows=windows,
                     inputs=inputs, engine_revision=engine_revision)
-    if has_platform_case_filter(request):
-        semantic['case_platform_policy']='case-platform-dh/1'
+    policy=case_platform_policy(request)
+    if policy:semantic['case_platform_policy']=policy
     if selected_cases(request):
         semantic['test_case_names']=selected_cases(request)
     if 'radar_frames_gt' in request:

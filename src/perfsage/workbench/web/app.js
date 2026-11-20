@@ -308,7 +308,7 @@ Object.assign(errors,{archive_busy:'已有归档或加载正在进行，请完�
 Object.assign(errors,{window_reference_ambiguous_or_unregistered:'Excel 中的相对 Trace 引用没有唯一匹配。请填写服务器上的具体文件绝对路径或 HTTP/HTTPS 下载链接；不能填写目录。',window_trace_not_found:'Excel 引用的 Trace 文件不存在或引用了目录。路径必须能被服务运行机器访问。'});
 Object.assign(errors,{invalid_relative_path:'共享目录路径必须相对于所选来源根，开头不要加 / 或 \\，也不要填写盘符或 ..。',no_supported_inputs:'所选目录没有可准备的 Trace，请检查相对路径和文件格式。'});
 Object.assign(errors,{invalid_windows:'时间窗无效：请填写模板第一张表中的 Trace 文件、应用名和有效的开始/结束毫秒时间。空模板不能用于分析。',unsupported_window_format:'时间窗支持 .xlsx 或 JSON，请使用可下载的 Excel 模板。'});
-Object.assign(errors,{window_selection_empty:'时间窗经平台和用例筛选后为空，请检查所选平台与 Excel 用例名；安卓普通应用仅保留名称含 _DH 的用例，鸿蒙应用排除这些用例。'});
+Object.assign(errors,{window_selection_empty:'时间窗经平台和用例筛选后为空。请检查所选平台与用例名，鸿蒙应用会排除名称含 _DH 的用例。'});
 Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
 Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
 Object.assign(errors,{version_capacity_busy:'该版本数据正在使用，请先停止相关任务。',version_data_cleaned:'原始数据已清理或已申请清理，请按版本重新获取数据后分析。'});
