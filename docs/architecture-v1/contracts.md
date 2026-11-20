@@ -10095,3 +10095,10 @@ Python 报告投影透传目标及基线各自的标签。帧卡片头部以 ms 
 上限的 CPU。结论 `cpu_affinity_capacity_limit` 追加到补充解释，按交集后的 Running 区间并集
 计量，应用既有影响门槛，保留原首因。该计量描述切入约束下的实测运行时长。
 使用鸿蒙调度记录的卓易通结果延续该来源边界。显式 Android/AOSP 不应用鸿蒙 `next_info`。
+
+`constraint_higher_capacity` 复用同源拓扑、切入掩码和每 CPU 调度索引。候选集合来自允许掩码中
+容量严格高于实际运行核的 CPU。只在目标线程实际 Running 的半开区间内划分观测。
+候选中至少一核有闭合的 `sched_switch` idle 线程证据，记为 `cpu_not_migrated_to_higher_capacity`。
+候选全部有其他线程同时 Running 的证据，记为 `cpu_higher_capacity_occupied`。没有占用记录的
+空白区间不作为 idle 或占用证据。两条补充解释分别应用现有影响门槛并保留有界的证据样例。
+时长是对应 Running 区间的并集，不参与 CPU 供给估算或可节省时长的加总。

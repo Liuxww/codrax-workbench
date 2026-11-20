@@ -1183,6 +1183,52 @@ A affinity_capacity_causes(const V &finding, const V &policy) {
             {"trace_markers",std::move(marks)}}};
 }
 
+A higher_capacity_causes(const V &finding, const V &policy) {
+  const auto &context = f(facts(finding), "resource_context");
+  const auto &observations = f(context, "constraint_higher_capacity");
+  if (observations.null())
+    return {};
+  const auto &captured = f(context, "cpu_capacity_topology");
+  const auto &topology = captured.null()
+      ? f(f(context, "frequency_supply"), "cpu_capacity_topology") : captured;
+  const I tid = integer(finding, "thread_id");
+  A out;
+  for (bool idle : {true, false}) {
+    const auto *mechanism = idle ? "cpu_not_migrated_to_higher_capacity" : "cpu_higher_capacity_occupied";
+    const auto &observation = f(observations, idle ? "idle" : "occupied");
+    if (observation.null() || excluded(finding, mechanism))
+      continue;
+    const auto spans = intervals(f(observation, "intervals"));
+    const I observed = duration(spans);
+    if (observed < threshold(finding, policy))
+      continue;
+    A marks;
+    for (const auto &[start, end] : spans) {
+      if (marks.size() == 16)
+        break;
+      marks.emplace_back(O{{"thread_id",tid},{"name","Running"},{"marker_type","state"},
+                           {"start_ns",start},{"end_ns",end}});
+    }
+    const auto *evidence = idle
+        ? "目标线程在低容量核运行，切入掩码允许的更高容量核中至少有一核由 idle 线程运行。"
+        : "目标线程在低容量核运行，切入掩码允许的更高容量核同时被其他线程占用。";
+    out.emplace_back(O{{"root_cause_id",mechanism},{"root_cause",idle?"未迁大核":"高容量核被占用"},
+        {"source","deterministic_explanation"},{"supplementary",true},{"causal_claim",false},{"thread_id",tid},
+        {"start_ns",f(finding,"start_ns")},{"end_ns",f(finding,"end_ns")},
+        {"impact_duration_ns",observed},{"impact_duration_ms",double(observed)/1e6},
+        {"scheduler_state","running"},{"impact_is_additive",false},
+        {"measurement_basis",idle?"running_with_allowed_higher_capacity_idle":"running_with_all_allowed_higher_capacity_occupied"},
+        {"evidence",std::string(evidence)+"实测重叠 "+fixed(double(observed)/1e6)+" ms。"},
+        {"investigation_detail",O{{"intervals",f(observation,"intervals")},{"placements",f(observation,"witnesses")},
+            {"placements_truncated",f(observation,"witnesses_truncated")},{"cpu_capacity_topology",topology},
+            {"topology_basis",captured.null()?"source_approved_cpu_index_order":"captured_cpu_capacity"},
+            {"causal_limit",idle?"记录证明更高容量核处于 idle，迁核决策及其收益仍未知。":
+                "记录证明同时占用，是否能抢占以及迁核收益仍未知。"}}},
+        {"trace_markers",std::move(marks)}});
+  }
+  return out;
+}
+
 A affinity_causes(const V &finding, const V &policy) {
   A out;
   const auto &context = f(facts(finding), "resource_context");
@@ -4007,6 +4053,8 @@ A investigated_causes(const V &finding, const V &policy,
   out.insert(out.end(), affinity.begin(), affinity.end());
   auto capacity_limit = affinity_capacity_causes(finding, policy);
   out.insert(out.end(), capacity_limit.begin(), capacity_limit.end());
+  auto higher_capacity = higher_capacity_causes(finding, policy);
+  out.insert(out.end(), higher_capacity.begin(), higher_capacity.end());
   auto ramp = frequency_causes(finding, policy);
   out.insert(out.end(), ramp.begin(), ramp.end());
   if (depth == 0) {

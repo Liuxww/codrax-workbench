@@ -169,6 +169,40 @@ def test_running_capacity_requires_exact_switch_in_mask_and_captured_topology(
     assert higher['cpu']==1 and higher['capacity']==1024
 
 
+@pytest.mark.parametrize('platform,info,expected',[
+    ('all','3,100,1,0,0',{'未迁大核':9,'高容量核被占用':51}),
+    ('guest','3,100,1,0,0,0',{'未迁大核':9,'高容量核被占用':51}),
+    ('all','3,100,1,0,0,0,0',{'未迁大核':9,'高容量核被占用':51}),
+    ('all','7,100,1,0,0,0,0',{'未迁大核':9}),
+    ('all','1,100,1,0,0,0,0',{}),
+    ('aosp','3,100,1,0,0,0,0',{}),
+])
+def test_higher_capacity_running_explanations_require_observed_occupancy(tmp_path,platform,info,expected):
+    topology=[f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {capacity}'
+              for cpu,capacity in enumerate([384,768,1024])]
+    text='\n'.join(topology+running_capacity_trace(info))+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    ids={'cpu_not_migrated_to_higher_capacity','cpu_higher_capacity_occupied'}
+    causes={row['root_cause']:row for row in finding['native_frame_explanations']
+            if row['root_cause_id'] in ids}
+    assert {name:row['impact_duration_ms'] for name,row in causes.items()}==expected
+    assert (finding.get('primary_conclusion') or {}).get('root_cause_id') not in ids
+    for cause in causes.values():
+        assert cause['scheduler_state']=='running'
+        assert not cause['impact_is_additive'] and not cause['causal_claim']
+        witness=cause['investigation_detail']['placements'][0]
+        assert witness['cpu']==0
+        assert witness['next_info']['raw']==info
+        if cause['root_cause']=='未迁大核':
+            assert witness['idle_cpu']['cpu']==1
+            assert witness['idle_cpu']['relation_kind']=='sched_switch_idle_task'
+        else:
+            occupied,=witness['occupied_cpus']
+            assert (occupied['cpu'],occupied['thread_id'])==(1,30)
+
+
 @pytest.mark.parametrize('cluster_count,approved',[(1,True),(4,True),(5,True),(4,False)])
 def test_running_capacity_orders_observed_clusters_without_fixed_count(tmp_path,cluster_count,approved):
     rows=[]

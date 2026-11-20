@@ -7,7 +7,7 @@ namespace perfsage::unit {
 class ConstraintFactsSource {
 public:
     ConstraintFactsSource(const facts::Store&,const ControlView&);
-    Value query(I tid,const std::vector<ThreadRange>&,const ControlView&) const;
+    Value query(I tid,const std::vector<ThreadRange>&,const Value& ranked_topology,const ControlView&) const;
 private:
     struct Running {const facts::State* state;I tid;};
     const facts::Store* store_;
