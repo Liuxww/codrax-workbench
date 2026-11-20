@@ -167,11 +167,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           hostGeneration(frame.status,false,frame.in_progress).active);
         const missingAnalysis=!hasBaseline?((page-1)*pageSize+index>=5?'未纳入 TOP5':row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
-        const analysis=agent?.status==='succeeded'
-          ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${agent.generation_mode==='deterministic_no_correspondence'?'查看对应情况':'查看分析'}${operationGenerating?'（结论生成中）':agent.synthesis_status==='partial'?'（部分完成）':agent.synthesis_status==='unavailable'?'（未形成可靠归纳）':''}</button>`
-          : row.operation_statistics?.html
-            ? `<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看辅助统计与快速分析</button>${agent?` <span class="muted">${hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label}</span>`:''}`
-            : `<span class="muted">${agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:missingAnalysis}</span>`;
+        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html);
+        const analysisStatus=agent?.status==='succeeded'
+          ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
+          : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
+        const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         const rawTitle=adjusted?` title="原始丢帧差值：${esc(row.frame_count_delta>0?'+'+row.frame_count_delta:row.frame_count_delta)}；排除不对应执行后仅比较共有执行的数量变化"`:'';
         return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}</td><td>${analysis}</td></tr>`;
@@ -446,18 +446,24 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
 function schedulerMetrics(data){
     const participants=Array.isArray(data?.scheduler_threads) ? data.scheduler_threads : null;
     const harmony=['harmony','openharmony'].includes(data?.platform);
-    const columns=(participants || [
+    const labels={main:'主线程',render:'渲染线程',rs_main:'RS 主线程',rs_render:'RS 渲染线程',composition:'CompThread'};
+    const threads=(participants || [
       {role:'main',available:data?.scheduler_accounting!=='joint_thread_time',metrics:data?.scheduler_accounting==='joint_thread_time'?[]:data?.metrics || []},
-      {role:'render',available:false,metrics:[]}]).filter(thread=>!harmony||thread.role!=='render');
-    return `<div class="thread-scheduler-grid">${columns.map(thread=>{
-      const rows=thread.metrics || [];
-      const label=thread.role==='rs_render'?'RS 渲染线程':thread.role==='rs_main'?'RS 主线程':thread.role==='render'?'渲染线程':thread.role==='composition'?'CompThread':'主线程';
-      return `<div class="side-metrics"><div class="side-metrics-heading">${label}${thread.thread_id!=null?` · TID ${esc(thread.thread_id)}`:''}</div>
-        ${!thread.available || !rows.length?'<div class="side-metric-row">暂无调度数据</div>':rows.map(m=>`<div class="side-metric-row ${m.degraded?'side-metric-degraded':''}">
-          <span>${esc(m.name)}</span><div class="side-metric-value-wrap"><strong>${esc(m.value)}${esc(m.unit||'')}</strong>
-          ${m.degraded?'<span class="degrade-badge">劣化</span>':''}</div></div>`).join('')}
-        </div>`;
-    }).join('')}</div>`;
+      {role:'render',available:false,metrics:[]}]).filter(thread=>!harmony||thread.role!=='render').map(thread=>({
+        label:labels[thread.role]||'主线程',id:thread.thread_id,
+        metrics:new Map((thread.available?thread.metrics||[]:[]).map(metric=>[metric.name,metric]))
+      }));
+    const states=[...new Set(threads.flatMap(thread=>[...thread.metrics.keys()]))];
+    if(!states.length)return '<p class="frame-scheduler-empty">暂无调度数据</p>';
+
+    const value=metric=>`${esc(metric.value)}${esc(metric.unit||'')}${metric.degraded?' <span class="degrade-badge">劣化</span>':''}`;
+    return `<details><summary>完整线程状态</summary><div class="frame-scheduler-table-wrap"><table class="frame-scheduler-table">
+        <thead><tr><th scope="col">状态</th>${threads.map(thread=>`<th scope="col">${esc(thread.label)}${thread.id!=null?`<small>TID ${esc(thread.id)}</small>`:''}${!thread.metrics.size?'<small>暂无调度数据</small>':''}</th>`).join('')}</tr></thead>
+        <tbody>${states.map(state=>`<tr><th scope="row">${esc(state)}</th>${threads.map(thread=>{
+          const metric=thread.metrics.get(state);
+          return `<td>${metric?.value!=null?value(metric):'—'}</td>`;
+        }).join('')}</tr>`).join('')}</tbody>
+      </table></div></details>`;
   }
 
 function frameInformation(info={}){
@@ -465,14 +471,19 @@ function frameInformation(info={}){
     const mhz=khz=>displayNumber(khz/1000)+' MHz';
     const roles={main:'主线程',application:'应用线程',render:'渲染线程',
       rs_main:'RS 主线程',rs_render:'RS 渲染线程',composition:'合成线程'};
+    const nearby=info.nearby_events||[];
     const events=[['before','帧前'],['after','帧后']].map(([side,title])=>{
-      const rows=(info.nearby_events||[]).filter(row=>row.side===side).map(row=>
+      const rows=nearby.filter(row=>row.side===side).map(row=>
         `<li><strong>${esc(ms(row.offset_ns))}</strong> · ${esc(row.label)}</li>`).join('');
       return rows?`<div class="frame-nearby-side"><strong>${title}</strong><ul>${rows}</ul></div>`:'';
     }).join('');
-    const cpu=(info.cpu_frequency||[]).map(row=>{
-      const coverage=Number.isFinite(row.running_ns)&&row.running_ns>0
-        ? ` · 频点覆盖 ${displayNumber(100*row.covered_running_ns/row.running_ns)}%（${ms(row.covered_running_ns)} / ${ms(row.running_ns)} Running）`:'';
+    const frequency=info.cpu_frequency||[];
+    const coverageLabel=row=>Number.isFinite(row?.running_ns)&&row.running_ns>0
+      ? `频点覆盖 ${displayNumber(100*row.covered_running_ns/row.running_ns)}%`:'';
+    const mainCoverage=coverageLabel(frequency.find(row=>row.role==='main'));
+    const cpu=frequency.map(row=>{
+      const label=coverageLabel(row);
+      const coverage=label?` · ${label}（${ms(row.covered_running_ns)} / ${ms(row.running_ns)} Running）`:'';
       const domains=(row.domains||[]).map(domain=>{
         const frequencies=Number.isFinite(domain.min_khz)
           ? '运行 '+(domain.min_khz===domain.max_khz?mhz(domain.min_khz):mhz(domain.min_khz)+' ～ '+mhz(domain.max_khz)):'';
@@ -487,7 +498,7 @@ function frameInformation(info={}){
         `${point.name} ${point.name==='LimitRequest'?'clientId':'onOff'}=${point.raw_value}`).join('、');
       return `<div class="frame-frequency-thread"><strong>${esc(roles[row.role]||'线程')}${row.thread_id!=null?' · TID '+esc(row.thread_id):''}</strong>${esc(coverage)}<ul>${domains}${row.more_domains?`<li>另有 ${esc(row.more_domains)} 个调频域</li>`:''}</ul>${temperatures?`<div>温度点位（原始值） ${esc(temperatures)}</div>`:''}${requests?`<div>限频请求 ${esc(requests)}</div>`:''}</div>`;
     }).join('');
-    return `${events?`<details open><summary>帧前后事件</summary><div class="frame-nearby-grid">${events}</div></details>`:''}${cpu?`<details open><summary>CPU 与频率</summary>${cpu}</details>`:''}`;
+    return `${events?`<details><summary>帧前后事件 <span>${nearby.length} 条</span></summary><div class="frame-nearby-grid">${events}</div></details>`:''}${cpu?`<details><summary>CPU 与频率${mainCoverage?` <span>主线程${esc(mainCoverage)}</span>`:''}</summary>${cpu}</details>`:''}`;
   }
 
 function versionPanel(kind,data,title,showAnalysisFields){
@@ -515,8 +526,8 @@ function versionPanel(kind,data,title,showAnalysisFields){
         </div>
 
         <section class="frame-info-grid" aria-label="帧信息">
-          <div class="frame-info-scheduler" aria-label="调度状态">${schedulerMetrics(data)}</div>
-          ${supplemental?`<div class="frame-info-supplement">${supplemental}</div>`:''}
+          ${schedulerMetrics(data)}
+          ${supplemental}
         </section>
 
         ${showAnalysisFields && data?.evidence?`<div class="evidence-box">

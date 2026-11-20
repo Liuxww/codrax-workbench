@@ -20,7 +20,7 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
     'frameViewDescription'].map(id=>[id,new Element()]));
   const tab=new Element();tab.dataset.pageTarget='frame';
   const item={frame_key:'saved-frame',app_name:'app',target:{frame_display_name:'doFrame 1234',
-    function_name:'Choreographer#doFrame',vsync_id:1234,frame_duration_ms:40,
+    function_name:'Choreographer#doFrame',vsync_id:1234,frame_duration_ms:40,trace_url:'https://example.invalid/target.trace',
     analysis_results:[],agent_investigation:{status:'succeeded',result_status:'unknown',
       reason_code:'valid_model_root_cause_selection_unavailable',
       answer_markdown:'Public investigation <script>unsafe()</script>'}},baseline:matched?{frame_display_name:'doFrame 5678',
@@ -150,12 +150,12 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   mechanism.value='first_frame';mechanism.listeners.change();
   assert.equal(nodes.get('frameResultCount').textContent,1);
   const frameInfo=nodes.get('frameList').innerHTML;
-  assert.match(frameInfo,/<details open><summary>帧前后事件/);
   const frameInfoRegion=frameInfo.match(/<section class="frame-info-grid"[^>]*>([\s\S]*?)<\/section>/)?.[1];
   assert.ok(frameInfoRegion);
-  assert.match(frameInfoRegion,/class="frame-info-scheduler"[\s\S]*class="frame-info-supplement"/);
-  assert.match(frameInfoRegion,/<details open><summary>帧前后事件/);
-  assert.match(frameInfoRegion,/<details open><summary>CPU 与频率/);
+  assert.match(frameInfoRegion,/<details><summary>帧前后事件 <span>1 条<\/span>/);
+  assert.match(frameInfoRegion,/<details><summary>CPU 与频率 <span>主线程频点覆盖 75%<\/span>/);
+  assert.match(frameInfo,/class="trace-open-btn"\s+data-trace-url="https:\/\/example\.invalid\/target\.trace"/);
+  assert.doesNotMatch(frameInfoRegion,/trace-open-btn|frame-mechanism-badge/);
   assert.match(frameInfo,/<strong>帧前<\/strong>.*>2\s*ms<\/strong>.*ActivityResume/);
   assert.doesNotMatch(frameInfo,/<strong>帧后<\/strong>/);
   assert.match(frameInfo,/频点覆盖 75%/);
@@ -166,8 +166,8 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.doesNotMatch(nodes.get('frameList').innerHTML,/<strong>帧前<\/strong>/);
   item.target.frame_information.nearby_events=[];
   mechanism.listeners.change();
-  assert.doesNotMatch(nodes.get('frameList').innerHTML,/<summary>帧前后事件<\/summary>/);
-  assert.match(nodes.get('frameList').innerHTML,/<summary>CPU 与频率<\/summary>/);
+  assert.doesNotMatch(nodes.get('frameList').innerHTML,/<summary>帧前后事件/);
+  assert.match(nodes.get('frameList').innerHTML,/<summary>CPU 与频率/);
   mechanism.value='jit_compile';mechanism.listeners.change();
   assert.equal(nodes.get('frameResultCount').textContent,matched?1:0,'match tags shown on the paired baseline');
   mechanism.value='background_frame';mechanism.listeners.change();

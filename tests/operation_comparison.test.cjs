@@ -41,17 +41,22 @@ assert(analyzed.body.innerHTML.includes('分析失败')&&!analyzed.body.innerHTM
 const generating=fixture([{...rows[0],agent_analysis:{status:'pending'}}]);
 assert(generating.body.innerHTML.includes('结论生成中')&&!generating.body.innerHTML.includes('分析未生成'));
 const progressing=fixture([{...rows[0],agent_analysis:{status:'succeeded',generation_in_progress:true,html:'<p>partial original</p>'}}]);
-assert(progressing.body.innerHTML.includes('查看分析（结论生成中）'));
+assert(progressing.body.innerHTML.includes('>查看分析</button> <span class="muted">结论生成中</span>'));
 // Existing immutable stages have no generation_in_progress field. Explicit
 // pending frame receipts still prove the operation is being generated.
 const savedStage=fixture([{...rows[0],agent_analysis:{status:'succeeded',synthesis_status:'partial',html:'<p>saved original</p>',
  frame_comparisons:[{status:'pending',target_frame:{observation_id:'pending-frame'}},{status:'succeeded',target_frame:{observation_id:'saved-frame'}}]}}]);
-assert(savedStage.body.innerHTML.includes('查看分析（结论生成中）'));
+assert(savedStage.body.innerHTML.includes('>查看分析</button> <span class="muted">结论生成中</span>'));
 savedStage.open(0);assert.equal(savedStage.answer.srcdoc,'<p>saved original</p>');
 const endedPartial=fixture([{...rows[0],agent_analysis:{status:'succeeded',synthesis_status:'partial',html:'<p>saved original</p>',
  frame_comparisons:[{status:'failed',target_frame:{observation_id:'failed-frame'}},{status:'succeeded',target_frame:{observation_id:'saved-frame'}}]}}]);
-assert(endedPartial.body.innerHTML.includes('查看分析（部分完成）'));
+assert(endedPartial.body.innerHTML.includes('>查看分析</button> <span class="muted">部分完成</span>'));
 assert(!endedPartial.body.innerHTML.includes('结论生成中'));
+const unavailable=fixture([{...rows[0],agent_analysis:{status:'succeeded',synthesis_status:'unavailable',html:'<p>已保存统计</p>'}}]);
+assert(unavailable.body.innerHTML.includes('>查看分析</button> <span class="muted">未形成可靠归纳</span>'));
+const correspondence=fixture([{...rows[0],agent_analysis:{status:'succeeded',generation_mode:'deterministic_no_correspondence',html:'<p>基线没有对应的 Trace</p>'}}]);
+assert(correspondence.body.innerHTML.includes('>查看分析</button>'));
+correspondence.open(0);assert(correspondence.answer.srcdoc.includes('基线没有对应的 Trace'));
 assert(!analyzed.dialog.open&&!analyzed.answer.srcdoc);
 analyzed.open(0);
 assert(analyzed.dialog.open&&analyzed.answer.srcdoc.includes('&lt;script&gt;evil()&lt;/script&gt;'));
@@ -77,7 +82,7 @@ assert.deepEqual(names,['largest','tie-low','tie-mid','tie-high','zero']);
 ordered.click('next');assert(ordered.body.innerHTML.includes('negative'));
 const statistics=fixture(mixed.map(row=>({...row,operation_statistics:{html:`<p>${row.atom_scene_operation}统计</p>`},
  ...(row.atom_scene_operation==='largest'?{agent_analysis:{status:'failed'}}:{})})));
-assert(statistics.body.innerHTML.includes('查看辅助统计与快速分析')&&statistics.body.innerHTML.includes('分析失败'));
+assert(statistics.body.innerHTML.includes('>查看分析</button> <span class="muted">分析失败</span>'));
 statistics.open(0);assert.equal(statistics.answer.srcdoc,'<p>largest统计</p>');
 statistics.close.click();statistics.click('next');statistics.open(5);
 assert.equal(statistics.answer.srcdoc,'<p>negative统计</p>');
