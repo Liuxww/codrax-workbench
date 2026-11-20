@@ -114,10 +114,13 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             for dataset in request.get('dataset_ids',[]):
                 row=db.execute('SELECT manifest FROM datasets WHERE id=? AND project_id=?',(dataset,job['project_id'])).fetchone()
                 if row and row['manifest']:entries.extend(json.loads(row['manifest']).get('entries',[]))
+    from .trace_links import report_projection
+    has_link_projection,link_projection=report_projection(store,job_id)
+    reused_report=has_link_projection and bool(json.loads(job['projection'] or '{}').get('reused_engine_request_id'))
     # File reads, hashing and result traversal must never hold the catalog writer.
-    if progressive:
+    if progressive or reused_report:
         # Published revisions are immutable: a concurrent download keeps its
-        # original file while the same artifact id is atomically advanced later.
+        # original file during a progressive publish or when another job reuses its result.
         import shutil
         # Keep the revision component short for Windows report/index sidecars.
         revisions=store.project_dir(job['project_id'])/'summary-reports'/job_id
@@ -127,21 +130,19 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         cleanup.callback(lambda:None if sealed[0] else shutil.rmtree(revision,ignore_errors=True))
         paths={}
         for name,path in engine_status.get('artifacts',{}).items():
-            if name in ('report.html','analysis.json','result.json'):
+            if name=='report.html' or (progressive and name in ('analysis.json','result.json')):
                 source=_controlled(store,job['project_id'],path)
                 destination=revision/source.name;shutil.copy2(source,destination);paths[name]=str(destination)
             else:paths[name]=path
         engine_status=dict(engine_status,artifacts=paths)
     prepared=[]
     replacements={}
-    from .trace_links import report_projection
-    prefix,link_projection=report_projection(store,job_id)
     def projection(value):return _project(link_projection(value))
     for name,path in engine_status.get('artifacts',{}).items():
         if name not in RESULT_NAMES:continue
         candidate=_controlled(store,job['project_id'],path)
         content=candidate
-        if name.endswith('.html') and (prefix or request.get('kind')=='startup'):
+        if name.endswith('.html') and (has_link_projection or request.get('kind')=='startup'):
             with store.db() as db:
                 existing=db.execute('SELECT sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()
             if existing is None or progressive:
@@ -249,7 +250,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if outcome_status in ('completed','partial'):
             from .evolution_collection import enqueue_publication
             enqueue_publication(db,current,prepared)
-    if progressive:sealed[0]=True
+    if progressive or reused_report:sealed[0]=True
     return True
 
 

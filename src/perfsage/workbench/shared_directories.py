@@ -11,11 +11,13 @@ from .storage import encode, identity
 
 
 def validate_directories(value):
+    from .trace_links import validate_prefix
+
     if not isinstance(value, list) or len(value) > 100:
         raise WorkbenchError('invalid_shared_directories')
     result, seen = [], set()
     for row in value:
-        fields(row, ('id', 'label', 'path'), ('id', 'label', 'path'))
+        fields(row, ('id', 'label', 'path', 'trace_open_url_prefix'), ('id', 'label', 'path'))
         key, label, path = row['id'], row['label'], row['path']
         if (not isinstance(key, str) or not re.fullmatch('[A-Za-z0-9_-]{1,64}', key)
                 or key in seen or not isinstance(label, str) or not label.strip() or len(label) > 200
@@ -24,7 +26,8 @@ def validate_directories(value):
             raise WorkbenchError('invalid_shared_directories')
         # A disconnected mount must not prevent the web service from starting.
         seen.add(key)
-        result.append(dict(id='mounted-' + key, label=label.strip(), path=str(Path(path))))
+        result.append(dict(id='mounted-' + key, label=label.strip(), path=str(Path(path)),
+                           trace_open_url_prefix=validate_prefix(row.get('trace_open_url_prefix', ''))))
     return result
 
 
@@ -35,6 +38,7 @@ def configure(store, directories):
         if rows is None:
             # Compatibility: absent setting keeps explicitly registered CLI roots.
             db.execute("DELETE FROM settings WHERE key='shared-directory-allowlist'")
+            db.execute("DELETE FROM settings WHERE key='shared-trace-open-url-prefixes'")
             return
         setting = db.execute("SELECT value FROM settings WHERE key='portal_workspace'").fetchone()
         project = db.execute('SELECT id FROM projects WHERE id=?', (setting[0],)).fetchone() if setting else None
@@ -59,6 +63,8 @@ def configure(store, directories):
                            (row['id'], project_id, row['path'], row['label']))
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('shared-directory-allowlist',?)",
                    (encode([row['id'] for row in rows]),))
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('shared-trace-open-url-prefixes',?)",
+                   (encode({row['id']:row['trace_open_url_prefix'] for row in rows if row['trace_open_url_prefix']}),))
 
 
 def require_allowed(db, root_id):

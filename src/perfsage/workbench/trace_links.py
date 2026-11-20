@@ -40,9 +40,17 @@ def _version_links(frozen,direct):
     return versions,archives,originals
 
 
+def _shared_locator(entry):
+    path=Path(entry['path'])
+    selection=entry.get('selection_root')
+    selected_path=path.relative_to(Path(selection).parent).as_posix() if selection else path.name
+    return dict(root_id=entry['root_id'],selected_path=selected_path)
+
+
 def save_download_links(store,job,request,entries,planned_sources=None):
-    """Save small URL references before version residency cleanup releases files."""
-    links={}
+    """Save source locators before version residency cleanup releases files."""
+    links={entry['path']:_shared_locator(entry)
+           for entry in entries if entry.get('kind')=='trace' and entry.get('root_id')}
     with store.db() as db:
         provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
         direct=(json.loads(provider[0]).get('download') or {}) if provider else {}
@@ -86,44 +94,80 @@ def save_download_links(store,job,request,entries,planned_sources=None):
 def report_projection(store,job_id):
     with store.db() as db:
         prefix=db.execute("SELECT value FROM settings WHERE key='trace-open-url-prefix'").fetchone()
-        saved=db.execute('SELECT value FROM settings WHERE key=?',('trace-download-links:'+job_id,)).fetchone()
-    prefix=json.loads(prefix[0]) if prefix else ''
-    if not prefix:return '',lambda value:value
-    links=json.loads(saved[0]) if saved else {}
-    # Old reports retain download URLs; recover their original locators from
-    # the job's frozen catalog without downloading or rerunning analysis.
-    originals={}
-    with store.db() as db:
-        job=db.execute('SELECT project_id,request FROM jobs WHERE id=?',(job_id,)).fetchone()
-        fence_windows=bool(job and json.loads(job['request']).get('kind')=='fence-gap')
-        provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
-        direct=(json.loads(provider[0]).get('download') or {}) if provider else {}
-        if job and direct:
-            for dataset_id in json.loads(job['request']).get('dataset_ids',[]):
+        shared=db.execute("SELECT value FROM settings WHERE key='shared-trace-open-url-prefixes'").fetchone()
+        prefix=json.loads(prefix[0]) if prefix else ''
+        shared_prefixes=json.loads(shared[0]) if shared else {}
+        if not (prefix or shared_prefixes):return False,lambda value:value
+        job=db.execute('SELECT project_id,request,projection FROM jobs WHERE id=?',(job_id,)).fetchone()
+        request=json.loads(job['request']) if job else {}
+        source_job_id=job_id
+        source_request=request
+        reused_request_id=json.loads(job['projection'] or '{}').get('reused_engine_request_id') if job else None
+        if reused_request_id:
+            source_job=db.execute('SELECT id,request FROM jobs WHERE project_id=? AND engine_request_id=?',
+                                  (job['project_id'],reused_request_id)).fetchone()
+            if source_job:
+                source_job_id=source_job['id']
+                source_request=json.loads(source_job['request'])
+        saved=db.execute('SELECT value FROM settings WHERE key=?',('trace-download-links:'+source_job_id,)).fetchone()
+        links=json.loads(saved[0]) if saved else {}
+        # Older receipts stored paths relative to the configured mount, without the selection.
+        links={path:locator for path,locator in links.items()
+               if not isinstance(locator,dict) or 'selected_path' in locator}
+        if job and shared_prefixes and not any(isinstance(locator,dict) for locator in links.values()):
+            # The frozen manifest records which directory was selected for each Trace.
+            for dataset_id in source_request.get('dataset_ids',[]):
+                dataset=db.execute('SELECT manifest FROM datasets WHERE id=? AND project_id=?',
+                                   (dataset_id,job['project_id'])).fetchone()
+                if not dataset or not dataset['manifest']:continue
+                for entry in json.loads(dataset['manifest']).get('entries',[]):
+                    if entry['kind']!='trace' or entry.get('root_id') not in shared_prefixes:continue
+                    path=entry['path']
+                    locator=_shared_locator(entry)
+                    links.setdefault(path,locator)
+                    links.setdefault(Path(path).as_uri(),locator)
+        if not prefix and not any(
+            isinstance(locator,dict) and locator['root_id'] in shared_prefixes for locator in links.values()
+        ):
+            return False,lambda value:value
+        # Recover version locators saved by older workers without downloading or rerunning analysis.
+        originals={}
+        if prefix and job:
+            provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+            direct=(json.loads(provider[0]).get('download') or {}) if provider else {}
+        else:
+            direct={}
+        if direct:
+            for dataset_id in source_request.get('dataset_ids',[]):
                 dataset=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
                                    (dataset_id,job['project_id'])).fetchone()
                 if dataset:originals.update(_version_links(json.loads(dataset[0]),direct)[2])
-    links={key:originals.get(value,value) for key,value in links.items()}
+    fence_windows=request.get('kind')=='fence-gap'
     def project(value):
         if isinstance(value,list):return [project(item) for item in value]
         if not isinstance(value,dict):return value
         result={key:project(item) for key,item in value.items()}
-        if prefix:
-            for key in ('trace_url','baseline_trace_url','base_trace_url'):
-                original=value.get(key)
-                if not isinstance(original,str):continue
-                # Fence windows already carry the workbook's viewer URL. Keep
-                # it intact rather than replacing it with acquisition provenance.
-                if fence_windows and key=='trace_url' and original.startswith(('http://','https://')):continue
-                download=links.get(original)
-                if download is None and original.startswith(('http://','https://')):download=original
-                if download:
-                    locator=originals.get(download,download)
-                    # Keep the OBS URI readable by the viewer while escaping its parameter delimiters.
-                    if locator.lower().startswith('obs://'):locator=quote(locator,safe=':/%')
-                    result[key]=prefix+locator
+        for key in ('trace_url','baseline_trace_url','base_trace_url'):
+            original=value.get(key)
+            http=isinstance(original,str) and original.startswith(('http://','https://'))
+            # Fence windows already carry the workbook's viewer URL.
+            if fence_windows and key=='trace_url' and http:continue
+            locator=links.get(original) if isinstance(original,str) else None
+            if key=='trace_url' and not original and isinstance(value.get('local_trace'),str):
+                # Saved Excel windows have a local input but may omit a viewer URL.
+                candidate=links.get(value['local_trace'])
+                if isinstance(candidate,dict):locator=candidate
+            if isinstance(locator,dict):
+                shared_prefix=shared_prefixes.get(locator['root_id'])
+                if shared_prefix:
+                    result[key]=shared_prefix+quote(locator['selected_path'],safe='/')
+            elif prefix and (locator or http):
+                locator=originals.get(locator or original,locator or original)
+                # Keep the OBS URI readable while escaping its parameter delimiters.
+                if locator.lower().startswith('obs://'):locator=quote(locator,safe=':/%')
+                result[key]=prefix+locator
         return result
-    return prefix,project
+    return True,project
 
 
 def save_window_download_links(store,job_id,rows):

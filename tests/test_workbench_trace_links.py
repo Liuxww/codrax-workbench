@@ -11,6 +11,7 @@ from test_workbench_deployment import config
 from perfsage.workbench.artifacts import publish_job
 from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.deployment import load_deployment
+from perfsage.workbench.shared_directories import configure as configure_shared_directories
 from perfsage.workbench.storage import encode
 from perfsage.workbench.trace_links import report_projection,save_download_links,save_window_download_links
 from perfsage.workbench.version_path_downloads import path_download_url
@@ -36,11 +37,16 @@ def test_only_fence_windows_preserve_supplied_viewer_urls(service,kind):
 
 @pytest.mark.parametrize('prefix',['',PREFIX])
 @pytest.mark.parametrize('operation',['online','download'])
-def test_fence_excel_viewer_survives_report_delivery(service,prefix,operation):
+@pytest.mark.parametrize('explicit_viewer',[True,False])
+def test_fence_excel_viewer_survives_report_delivery(service,tmp_path,prefix,operation,explicit_viewer):
     import re
     store,result=registered(service)
-    viewer='https://excel.example/view?one=1&two=2'
-    window=dict(row=2,local_trace='C:/private/file.sys',trace_url=viewer,
+    viewer='https://excel.example/view?one=1&two=2' if explicit_viewer else ''
+    shared_prefix='https://shared-viewer.example/?path=lab/'
+    shared=tmp_path/'mount'/'file.sys'
+    configure_shared_directories(store,[dict(id='lab',label='Lab',path=str(shared.parent),
+        trace_open_url_prefix=shared_prefix)])
+    window=dict(row=2,local_trace=str(shared),trace_url=viewer,
                 application_name='demo',start_ms=1,end_ms=30,test_case_name='',operation_name='')
     payload=dict(kind='fence-gap',trace_count=1,windows=[dict(window=window,status='analyzed',
         frame_count=2,frame_ids=['17','18'],frame_decision=dict(representative=None),details=[])])
@@ -50,6 +56,8 @@ def test_fence_excel_viewer_survives_report_delivery(service,prefix,operation):
     with store.db(write=True) as db:
         db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind='fence-gap')),))
         db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(prefix),))
+    save_download_links(store,dict(id='job',project_id=service[3]['id']),dict(dataset_ids=[]),
+        [dict(path=str(shared),kind='trace',root_id='mounted-lab',relative_path=shared.name)])
     save_window_download_links(store,'job',[dict(trace='https://files.example/trace.sys',trace_url=viewer)])
     publish_job(store,'job',result,attempt=1)
     with store.db() as db:
@@ -57,7 +65,7 @@ def test_fence_excel_viewer_survives_report_delivery(service,prefix,operation):
     response=service[1].get('/api/workbench/v1/artifacts/'+artifact+'/'+operation)
     assert response.status_code==200
     data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S).group(1))
-    assert data['frame']['items'][0]['target']['trace_url']==viewer
+    assert data['frame']['items'][0]['target']['trace_url']==(viewer or shared_prefix+shared.name)
 
 
 @pytest.mark.parametrize('prefix',['',PREFIX,'http://viewer.example/open?trace='])
@@ -70,6 +78,10 @@ def test_deployment_accepts_optional_viewer_prefix(tmp_path,prefix):
 def test_invalid_prefix_fails_at_startup(tmp_path,prefix):
     with pytest.raises(WorkbenchError) as error:
         load_deployment(config(tmp_path,trace_open_url_prefix=prefix),8765)
+    assert error.value.code=='invalid_trace_open_url_prefix'
+    with pytest.raises(WorkbenchError) as error:
+        load_deployment(config(tmp_path,shared_directories=[
+            dict(id='lab',label='Lab',path=str(tmp_path/'mount'),trace_open_url_prefix=prefix)]),8765)
     assert error.value.code=='invalid_trace_open_url_prefix'
 
 
@@ -87,6 +99,13 @@ def test_download_provenance_covers_version_plan_links_zip_and_baseline(service,
              dict(asset_id='version',path=str(tmp_path/'baseline.sys'),name='a b.sys'),
              dict(asset_id='asset-'+hashlib.sha256(b'archive\0folder/member.sys').hexdigest()[:32],
                   path=str(tmp_path/'member.sys'),name='folder/member.sys')]
+    shared_prefix='https://shared-viewer.example/?path=lab/'
+    configure_shared_directories(store,[dict(id='lab',label='Lab',path=str(tmp_path/'mount'),
+        trace_open_url_prefix=shared_prefix)])
+    selection=tmp_path/'mount'/'release'/'day'/'case 数据'
+    shared=selection/'hitrace'/'a#b%&+.sys'
+    entries.append(dict(path=str(shared),kind='trace',root_id='mounted-lab',
+        relative_path=str(shared.relative_to(tmp_path/'mount')),selection_root=str(selection)))
     planned=[dict(path=str(tmp_path/'planned.sys'),acquisition_ref=encode(['data',key]))]
     with store.db(write=True) as db:
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
@@ -97,12 +116,15 @@ def test_download_provenance_covers_version_plan_links_zip_and_baseline(service,
     _,project_links=report_projection(store,'job')
     version_url=item['file_path']
     payload=dict(trace_url=Path(entries[0]['path']).as_uri(),baseline_match=dict(trace_url=Path(entries[1]['path']).as_uri()),
+                 comparison=dict(trace_url=shared.as_uri(),baseline_trace_url=str(tmp_path/'planned.sys')),
                  items=[dict(trace_url=Path(planned[0]['path']).as_uri()),dict(trace_url=Path(entries[2]['path']).as_uri()),
                         dict(trace_url='https://files.example/excel.sys?x=1&y=2'),dict(trace_url='file:///local.sys')],
                  root_cause='unchanged',count=4)
     result=project_links(payload)
     assert result['trace_url']==PREFIX+frozen['download_links'][0]['url']
     assert result['baseline_match']['trace_url']==PREFIX+version_url
+    assert result['comparison']==dict(trace_url=shared_prefix+'case%20%E6%95%B0%E6%8D%AE/hitrace/a%23b%25%26%2B.sys',
+        baseline_trace_url=PREFIX+version_url)
     assert result['items'][0]['trace_url']==PREFIX+version_url
     assert result['items'][1]['trace_url']==PREFIX+'https://files.example/archive.zip'
     assert result['items'][2]['trace_url']==PREFIX+'https://files.example/excel.sys?x=1&y=2'
@@ -112,7 +134,61 @@ def test_download_provenance_covers_version_plan_links_zip_and_baseline(service,
     save_window_download_links(store,'job',[dict(trace='https://files.example/excel.sys?raw=1',trace_url='https://old-viewer.example/open')])
     assert report_projection(store,'job')[1](dict(trace_url='https://old-viewer.example/open'))['trace_url']==PREFIX+'https://files.example/excel.sys?raw=1'
     with store.db(write=True) as db:db.execute("DELETE FROM settings WHERE key='trace-open-url-prefix'")
+    assert report_projection(store,'job')[1](payload)['comparison']['trace_url']==result['comparison']['trace_url']
+    configure_shared_directories(store,[])
     assert report_projection(store,'job')[1](payload)==payload
+
+
+@pytest.mark.parametrize('selection,viewer_path',[
+    ('release/day/case','case/hitrace/sample.sys'),
+    ('.','mount/release/day/case/hitrace/sample.sys'),
+])
+def test_shared_link_uses_registered_input_for_a_reused_historical_report(service,tmp_path,monkeypatch,selection,viewer_path):
+    from perfsage.workbench.inputs import prepare_dataset
+
+    store,result=registered(service)
+    mount=tmp_path/'mount'
+    source=mount/'release'/'day'/'case'/'hitrace'/'sample.sys'
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'synthetic trace')
+    prefix='https://shared-viewer.example/open?path=lab/'
+    configure_shared_directories(store,[dict(id='lab',label='Lab',path=str(mount),
+        trace_open_url_prefix=prefix)])
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO datasets(id,project_id,creator,status,request,created) "
+            "SELECT 'data',project_id,creator,'queued',?,created FROM jobs WHERE id='job'",
+            (encode(dict(sources=[dict(root_id='mounted-lab',relative_path=selection)])),))
+        db.execute("INSERT INTO settings VALUES('trace-download-links:job',?)",
+            (encode({source.as_uri():dict(root_id='mounted-lab',relative_path=str(source.relative_to(mount)))}),))
+        db.execute("UPDATE jobs SET engine_request_id='original-request',request=? WHERE id='job'",
+            (encode(dict(kind='trace',dataset_ids=['data'])),))
+        db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,projection,created,updated) "
+            "SELECT 'reused',project_id,creator,kind,'reused','reused','{}','running',?,created,updated FROM jobs WHERE id='job'",
+            (encode(dict(reused_engine_request_id='original-request')),))
+        db.execute("UPDATE jobs SET engine_run_id='run',attempt=1 WHERE id='reused'")
+
+    manifest=prepare_dataset(store,'data')
+    assert [Path(entry['selection_root']) for entry in manifest['entries']]==[mount/selection]
+    payload=dict(trace_url=source.as_uri())
+    viewer=prefix+viewer_path
+    for job_id in ('job','reused'):
+        enabled,project=report_projection(store,job_id)
+        assert enabled
+        assert project(payload)['trace_url']==viewer
+
+    from perfsage.vnext import frame_explanation_assets,report
+    monkeypatch.setattr(frame_explanation_assets,'prepare',lambda *_:None)
+    def render(_source,*,projection,**kwargs):
+        yield '<html>'+projection(payload)['trace_url']+'</html>'
+    monkeypatch.setattr(report,'render_saved_chunks',render)
+    original=Path(result['artifacts']['report.html'])
+    original_html=original.read_text(encoding='utf-8')
+    assert publish_job(store,'reused',result,attempt=1)
+    with store.db() as db:
+        copied=Path(db.execute("SELECT path FROM artifacts WHERE job_id='reused' AND name='report.html'").fetchone()[0])
+    assert copied!=original
+    assert viewer in copied.read_text(encoding='utf-8')
+    assert original.read_text(encoding='utf-8')==original_html
 
 
 def test_online_and_download_html_share_the_link_projection(service,monkeypatch):

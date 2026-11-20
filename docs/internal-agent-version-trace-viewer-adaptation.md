@@ -42,6 +42,21 @@
 
 第一条示例 Trace 的打开链接为 `https://viewer.example/#!/?url=obs://trace-bucket/build-1/case_001/hitrace/run%2001.ftrace`。工作台保留 OBS URI 的 `:/` 和已有百分号转义，并编码空格、非 ASCII 字符及 `#`、`&`、`+` 等参数中的特殊字符。配置实际前缀后，用真实查看器确认参数解析和对象定位。
 
+共享目录的查看地址在各自的 `shared_directories` 配置项里填写。下面的配置可以和顶层的版本查看器前缀同时使用。
+
+```json
+"shared_directories": [
+  {
+    "id": "lab",
+    "label": "实验室",
+    "path": "/mnt/lab-traces",
+    "trace_open_url_prefix": "https://shared-viewer.example/lab/open?path="
+  }
+]
+```
+
+例如，在准备数据时选择 `release/day/case_001`，目录下的 `hitrace/run 01.ftrace` 会生成 `https://shared-viewer.example/lab/open?path=case_001/hitrace/run%2001.ftrace`。拼接路径从选中目录的末级名称开始。选择整个共享根时从共享根的末级名称开始，直接选择单个文件时拼接文件名。按现场查看器要求在前缀里填写固定路径和分隔符。目标与基线可分别使用版本和共享目录查看器。旧在线报告从冻结的准备清单恢复所选目录。历史下载 HTML 使用发布时的链接。
+
 1. 更新工作台和本地脚本，使用现场的部署配置重启服务。保留 `version_source.download` 的现有配置。
 2. 重新选择产品和版本，用新 `lookup` 快照登记版本数据。旧登记保存的是当时的 item 快照，已发布的下载 HTML 也保留当时的链接。需更新旧报告时，用新登记生成报告。
 3. 确认分析继续从代理下载并完成。检查在线报告和下载 HTML 的「打开 Trace」，逐项核对目标、基线和同版本多条 Trace 的对象路径。覆盖现场使用的 ZIP 形态及至少一条含空格或保留字符的路径。
