@@ -1890,7 +1890,7 @@ void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& in
     }
     std::sort(windows.begin(),windows.end());
     std::size_t merged=0;
-    for(const auto window:windows) {
+    for(const auto& window:windows) {
         if(merged&&window.first<=windows[merged-1].second)
             windows[merged-1].second=std::max(windows[merged-1].second,window.second);
         else windows[merged++]=window;
