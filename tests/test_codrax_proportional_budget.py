@@ -11,7 +11,7 @@ def execute_batch(tmp_path,monkeypatch,total,timeout=False,overrides=None):
     calls=[]
     def execute(endpoint,directory,request,limit,cancel):
         calls.append(request['observation_id'])
-        assert limit==2700
+        assert limit==3600
         if timeout:raise TimeoutError('test timeout')
         return dict(result={'status':'unknown','conclusions':[]},elapsed_ms=1,endpoint_id='one')
     monkeypatch.setattr(runner,'_execute',execute)
@@ -37,15 +37,15 @@ def test_repeated_timeouts_stop_pending_submissions(tmp_path,monkeypatch):
 
 def test_default_configuration_allows_peak_budget_and_preserves_explicit_shorter_timeouts():
     config=runner.validate_config({'enabled':False,'timeout_seconds':900,'max_tasks_per_run':32})
-    assert config['timeout_seconds']==2700 and 'max_tasks_per_run' not in config
-    assert runner.validate_config({})['timeout_seconds']==2700
-    assert runner.validate_config({'timeout_seconds':3600})['timeout_seconds']==2700
-    for seconds in (30,900,1200,1800):
+    assert config['timeout_seconds']==3600 and 'max_tasks_per_run' not in config
+    assert runner.validate_config({})['timeout_seconds']==3600
+    assert runner.validate_config({'timeout_seconds':7200})['timeout_seconds']==3600
+    for seconds in (30,900,1200,1800,2700,3600):
         assert runner.validate_config({'timeout_seconds':seconds})['timeout_seconds']==seconds
     from pathlib import Path
     import json
     default=json.loads(Path(runner.__file__).with_name('default_config.json').read_text(encoding='utf-8'))
-    assert runner.validate_config(default['codrax'])['timeout_seconds']==2700
+    assert runner.validate_config(default['codrax'])['timeout_seconds']==3600
 
 
 def test_binary_sys_is_handed_to_cli_without_text_conversion(tmp_path,monkeypatch):

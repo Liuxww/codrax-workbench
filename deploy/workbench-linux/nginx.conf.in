@@ -21,7 +21,7 @@ server {
         proxy_send_timeout 300s;
         proxy_read_timeout 300s;
         location ~ ^/api/workbench/v1/(agent/)?chat$ {
-            proxy_read_timeout 1805s;
+            proxy_read_timeout 3605s;
         }
     }
 }

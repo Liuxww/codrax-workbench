@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 
+from perfsage.codrax_runtime import MAX_INVOCATION_TIMEOUT_SECONDS
 from perfsage.stage_cache_vnext import StageCache
 from perfsage.result_retention import cache_home
 from .contracts import stable_id
@@ -62,9 +63,9 @@ def validate_config(value):
     if value is None:return dict(enabled=False,executables=[])
     if not isinstance(value,dict):raise ValueError('codrax: expected object')
     output=dict(value);output.setdefault('enabled',False);output.setdefault('executables',[])
-    output.setdefault('timeout_seconds',2700)
+    output.setdefault('timeout_seconds',MAX_INVOCATION_TIMEOUT_SECONDS)
     if 'max_tasks_per_run' in output and output['timeout_seconds']==900:
-        output['timeout_seconds']=2700
+        output['timeout_seconds']=MAX_INVOCATION_TIMEOUT_SECONDS
     # Historical absolute quotas are obsolete; admission is proportional.
     output.pop('max_tasks_per_run',None)
     output.setdefault('max_delegation_ratio',0.1)
@@ -77,7 +78,7 @@ def validate_config(value):
     if not isinstance(output['enabled'],bool):raise ValueError('codrax.enabled: expected boolean')
     if isinstance(output['timeout_seconds'],bool) or not isinstance(output['timeout_seconds'],(int,float)) or output['timeout_seconds']<=0:
         raise ValueError('codrax.timeout_seconds: expected positive number')
-    output['timeout_seconds']=min(float(output['timeout_seconds']),2700)
+    output['timeout_seconds']=min(float(output['timeout_seconds']),MAX_INVOCATION_TIMEOUT_SECONDS)
     ratio=output['max_deterministic_explained_ratio']
     if isinstance(ratio,bool) or not isinstance(ratio,(int,float)) or not 0<=float(ratio)<=1:
         raise ValueError('codrax.max_deterministic_explained_ratio: expected number from 0 to 1')
