@@ -2733,10 +2733,16 @@ void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     if(policy.at("frame_duration_ms").null())threshold=33300000;
     const auto refresh=refresh_rate(Value::object(),policy);
     const auto period_ns=1000000000.0/static_cast<double>(refresh);
+    const bool collect=sources.entries.size()==1&&policy.at("_summary_detector_facts").integer()==1;
     for(std::size_t source=only_source.value_or(0);source<frame_refs.size()&&(!only_source||source==*only_source);++source) {
         check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
         const auto harmony_details=harmony_frame_details(*sources.acquire(source).store,frame_refs[source],threshold,control);
+        if(collect)directory.diagnostics["operation_detector_facts"]=Object{};
         for(const auto& frame:frame_refs[source]) {
+            if(collect)directory.diagnostics["operation_detector_facts"][std::to_string(frame.tid)+":"+
+                std::to_string(frame.start)+":"+std::to_string(frame.end)]=
+                Object{{"detector","frame_duration"},{"unit","ns"},{"value",frame.end-frame.start},
+                    {"threshold",threshold},{"anomalous",frame.end-frame.start>threshold}};
             if(frame.end-frame.start<=threshold)continue;
             directory.rows[frame.row].detection_state=1;
             auto metric=metric_record(sources.acquire(source),frame,"frame_duration",frame.start,frame.end,
@@ -2892,6 +2898,24 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     std::optional<std::size_t> only_source={},std::vector<DetectedMetric>* pending=nullptr) {
     const auto mode=text(detection.at("mode"));
     if(mode!="jank_event_sync"&&mode!="trace_marker")return;
+    const bool collect=sources.entries.size()==1&&detection.at("_summary_detector_facts").integer()==1;
+    const auto detector_fact=[&](const char* detector,const char* unit,I tid,const Function& frame,
+            Value value,I threshold,bool anomalous,bool take_max,const Function& marker) {
+        auto& facts=directory.diagnostics["operation_detector_facts"];
+        if(facts.null())facts=Object{};
+        const auto key=std::to_string(tid)+":"+std::to_string(frame.start)+":"+std::to_string(frame.end);
+        const auto& current=facts.at(key);
+        if(!current.null()) {
+            if(current.at("status").text()=="ambiguous")return;
+            if(current.at("unit").text()!=unit||(!take_max&&current.at("value").integer()!=value.integer())) {
+                facts[key]=Object{{"status","ambiguous"}};return;
+            }
+            if(!take_max||*real(current.at("value"))>=*real(value))return;
+        }
+        facts[key]=Object{{"detector",detector},{"unit",unit},{"value",std::move(value)},
+            {"threshold",threshold},{"anomalous",anomalous},{"marker_start_ns",marker.start},
+            {"source_line",marker.line}};
+    };
     Value threshold_identity=detection.at("jank_frames_gt").null()?Value(6):detection.at("jank_frames_gt");
     Value period_identity=detection.at("jank_frame_period_ms").null()?Value(16):detection.at("jank_frame_period_ms");
     I event_threshold=6;double period_ms=16;
@@ -3036,6 +3060,11 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     if(!parsed_count) {
                         ++std::get<I>(counters["invalid_fields"].data);continue;
                     }
+                    if(collect)if(const auto selected=containing_frame(functions,function)) {
+                        const auto& frame=functions[selected->index];
+                        if(aosp_frame_vsync(frame.name))detector_fact("aosp_radar","count",thread.first,
+                            frame,Value(count),event_threshold,count>event_threshold,false,function);
+                    }
                     if(count<=event_threshold) {
                         ++std::get<I>(counters["below_threshold"].data);continue;
                     }
@@ -3089,8 +3118,10 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     !parse_finite_number(duration_match[1].str(),skipped)) {
                     ++std::get<I>(counters["harmony_invalid_fields"].data);continue;
                 }
-                if(filter_type!=0||skipped<=100) {
-                    ++std::get<I>(counters["harmony_below_threshold"].data);continue;
+                const bool qualifies=filter_type==0&&skipped>100;
+                if(!qualifies) {
+                    ++std::get<I>(counters["harmony_below_threshold"].data);
+                    if(!collect||filter_type!=0)continue;
                 }
                 const auto skipped_ns=skipped*1000000.0L;
                 if(!std::isfinite(skipped_ns)||skipped_ns>=static_cast<long double>((std::numeric_limits<I>::max)())) {
@@ -3110,8 +3141,14 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     }
                     parent=ancestor.parent;
                 }
-                if(!receive) {++std::get<I>(counters["harmony_unassociated_markers"].data);continue;}
+                if(!receive) {
+                    if(qualifies)++std::get<I>(counters["harmony_unassociated_markers"].data);
+                    continue;
+                }
                 const auto& frame=functions[*receive];
+                if(collect)detector_fact("harmony_radar","ms",thread.first,frame,
+                    Value(double(skipped)),100,qualifies,true,function);
+                if(!qualifies)continue;
                 const I now=capture(receive_now,frame.name).value_or(-1);
                 const I vsync=capture(receive_id,frame.name).value_or(-1);
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
@@ -4819,6 +4856,18 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
 } // namespace
 
 namespace perfsage::unit {
+
+Value operation_harmony_render_receipts(const Store& store,const std::vector<const FrameDirectoryRow*>& rows,
+        const ControlView& control) {
+    std::vector<FrameRef> refs;
+    for(const auto* frame:rows)refs.push_back(FrameRef{0,frame->tid,frame->frame_identity,
+        frame->start_ns,frame->end_ns,frame->source_call,-1,"","harmony"});
+    Value result=Object{};
+    for(const auto& [identity,detail]:harmony_frame_details(store,refs,0,control,true))
+        if(!detail.transaction_associations.empty())
+            result[std::to_string(identity.first)+":"+std::to_string(identity.second)]=detail.transaction_associations;
+    return result;
+}
 Value locate_probe_metrics(const SourceSet& catalogue,const Value& metrics,const ControlView& control) {
     Array result;const auto* records=std::get_if<Array>(&metrics.data);if(!records)return result;
     for(const auto& metric:*records) {

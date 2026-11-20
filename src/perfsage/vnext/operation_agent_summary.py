@@ -59,19 +59,26 @@ def _clean(overview):
     if comparison:
         clean['operation_comparison']={key:value for key,value in comparison.items() if key!='agent_analysis_enabled'}
         clean['operation_comparison']['rows']=[{key:value for key,value in row.items()
-            if key not in ('agent_analysis','operation_statistics')} for row in comparison['rows']]
+            if key not in ('agent_analysis','operation_statistics','operation_evidence')} for row in comparison['rows']]
     return clean
 
 
-def _attach(result,selected,analyses):
+def _attach(result,selected,analyses,*,revise=False):
     overview=result['overview'];comparison=overview.get('operation_comparison')
     if not comparison:return result
+    if revise:
+        from .operation_ledger import revise_summary
     ranks={row['operation_id']:row['rank'] for row in selected};rows=[]
     for row in comparison['rows']:
         key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
         clean={k:v for k,v in row.items() if k!='agent_analysis'}
         if key in ranks:clean['agent_analysis']=dict(analyses.get(key) or dict(status='pending'),rank=ranks[key])
         analysis=clean.get('agent_analysis') or {}
+        evidence=clean.get('operation_evidence')
+        if revise and evidence and evidence.get('summary_html'):
+            summary=revise_summary(evidence['summary_html'],analysis.get('frame_comparisons') or ())
+            if summary!=evidence['summary_html']:
+                clean['operation_evidence']=dict(evidence,summary_html=summary,summary_revision=2)
         if analysis.get('summary_architecture')=='langchain-framewise-codrax/1' and analysis.get('html'):
             clean.pop('operation_statistics',None)
         rows.append(clean)
@@ -239,6 +246,11 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         if '<table><thead><tr><th>问题</th>' in html and ISSUE_IMPACT_TABLE_STYLE not in html:
             analysis=dict(analysis,html=html.replace('</style>','</style>'+ISSUE_IMPACT_TABLE_STYLE,1))
         if analysis.get('status')=='succeeded' and analysis.get('synthesis_status','complete')=='complete':
+            coverage=analysis.get('comparison_coverage') or {}
+            if framewise and coverage.get('common_executions')==0 and 'comparable_frame_count_delta' in coverage:
+                from .summary_framewise import reproject_saved_operation
+                with tempfile.TemporaryDirectory(dir=directory,prefix='coverage-projection-') as projection:
+                    return reproject_saved_operation(projection,context.manifest,analysis,cancelled=stopped)
             return analysis
     packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison' if has_baseline else 'operation_jank_summary',run_id=context.manifest['run_id'],
         operation={key:value for key,value in operation.items() if key!='rank'},evidence_path=str(frozen),
@@ -310,26 +322,67 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
             error_type=type(error).__name__,error=str(error))))
 
 
-def _attach_statistics(context,result,operations,paths,check):
+def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True):
     from .summary_framewise import FramewisePlan,assemble_framewise
+    from .operation_evidence import compare
+    from . import operation_ledger
     if not operations:return result
     statistics={}
+    evidence={}
+    ledgers={}
+    summary_facts={}
     for operation in operations:
         check()
         identity=operation['operation_id'];path,_=paths[identity]
         try:
             directory=path.parent/('statistics-'+identity);directory.mkdir(exist_ok=True)
             plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
+            if operation.get('has_baseline',True):
+                plan.use_native_matching(persist=False)
             report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
             statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
                 comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])
+            summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
+                saved_frames=operation_ledger.saved_summary_frames(plan))
+            if investigate and (operation.get('frame_count_delta') or 0)>0:
+                packet=operation_ledger.build(context,plan,operation,check)
+                if packet is not None:
+                    ledger_path=directory/'operation-evidence-ledger.json'
+                    check()
+                    atomic_json(ledger_path,packet,ensure_ascii=False,allow_nan=False)
+                    ledgers[identity]=(ledger_path,packet['test'])
+            comparison=compare(context,plan,operation,check,allow_trace=allow_trace)
+            if comparison is not None:
+                evidence[identity]=comparison
         except native_unit.NativeUnitCancelled:raise
         except Exception:
             check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
+    operation_ledger.adjust_tests([dict(test=test) for _,test in ledgers.values()])
+    for identity,(path,test) in ledgers.items():
+        check()
+        with path.open(encoding='utf-8') as stream:
+            packet=json.load(stream)
+        if packet['test']!=test:
+            packet['test']=test
+            atomic_json(path,packet,ensure_ascii=False,allow_nan=False)
+        saved=evidence.setdefault(identity,{})
+        saved['summary_html'],saved['details_html']=operation_ledger.render_sections(
+            packet,preanalysis_statistics=statistics[identity]['retained_statistics'],**summary_facts[identity])
+        saved['ledger']=dict(schema=packet['schema'],
+                             path=path.relative_to(context.run).as_posix(),
+                             reconciliation=packet['reconciliation'],test=packet['test'],
+                             trace_reads=packet['trace_reads'])
+    for identity,statistic in statistics.items():
+        if identity not in ledgers:
+            saved=evidence.setdefault(identity,{})
+            saved['summary_html'], saved['details_html']=operation_ledger.render_sections(
+                preanalysis_statistics=statistic['retained_statistics'],**summary_facts[identity])
     overview=result['overview'];comparison=overview['operation_comparison'];rows=[]
     for row in comparison['rows']:
         identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-        rows.append(dict(row,operation_statistics=statistics[identity]) if identity in statistics else row)
+        if identity in statistics:row=dict(row,operation_statistics=statistics[identity])
+        if identity in evidence:row=dict(row,operation_evidence=evidence[identity])
+        rows.append(row)
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
@@ -362,8 +415,25 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         paths,version_facts=_prepare(context,base,inputs.values(),check,include_version=True)
     else:
         paths=_prepare(context,base,inputs.values(),check);version_facts=None
-    base=_attach_statistics(context,base,operations,paths,check)
+    initial_investigation=has_baseline and framewise
+    base=_attach_statistics(context,base,operations,paths,check,
+        investigate=initial_investigation,allow_trace=not initial_investigation)
     analyses={}
+    publication_lock=RLock();completed_operations=set()
+    def publish_progress(snapshot=None):
+        if on_progress is None:return True
+        if snapshot is None:snapshot=_attach(base,selected,dict(analyses))
+        try:return on_progress(snapshot,finished=len(completed_operations),total=len(selected)) is not False
+        except native_unit.NativeUnitCancelled:raise
+        except Exception:
+            check();LOG.exception('stage=summary_refresh status=deferred')
+            return False
+    def observe_operation(operation,analysis):
+        with publication_lock:
+            analyses[operation['operation_id']]=analysis
+            publish_progress()
+    if framewise and not publish_progress() and initial_investigation:
+        return base
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     from .summary_sources import SummarySourceInputs
@@ -371,18 +441,6 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
     from .summary_codrax import CodraxSummaryInvestigations
     investigations=None if framewise else CodraxSummaryInvestigations(context.run,context.manifest,version_facts[0],selected,
         result.get('sources') or [],stopped,has_baseline=has_baseline)
-    publication_lock=RLock();completed_operations=set()
-    def publish_progress():
-        if on_progress is None:return
-        try:on_progress(_attach(base,selected,dict(analyses)),finished=len(completed_operations),total=len(selected))
-        except native_unit.NativeUnitCancelled:raise
-        except Exception:
-            check();LOG.exception('stage=summary_refresh status=deferred; investigation continues')
-    def observe_operation(operation,analysis):
-        with publication_lock:
-            analyses[operation['operation_id']]=analysis
-            publish_progress()
-    if operations:publish_progress()
     from perfsage.codrax_capacity import endpoint_pool_capacity
     from .codrax_runner import validate_config
     try:
@@ -415,8 +473,11 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
                 completed_operations.add(operation['operation_id'])
                 publish_progress()
         check()
-        combined=_attach(base,selected,analyses)
+        combined=_attach(base,selected,analyses,revise=framewise)
         if not version_requested:return combined
+        if any((row.get('operation_evidence') or {}).get('summary_revision')==2
+               for row in combined['overview']['operation_comparison']['rows']):
+            publish_progress(combined)
         try:
             return version_summary.add_investigation(context,combined,version_facts,config,cancelled=stopped,
                 scans=None if framewise else scans,investigations=investigations)

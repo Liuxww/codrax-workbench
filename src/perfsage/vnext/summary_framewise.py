@@ -19,6 +19,17 @@ from .summary_llm import _fragments
 ARCHITECTURE='langchain-framewise-codrax/1'
 FRAME_PROMPT_VERSION='trace-interval-standard-request/2'
 
+ROOT_STATISTIC_SECTIONS={
+    '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
+    '锁与同步':('lock_contention','art_runtime_lock','java_monitor','mixed_java_locks','android_monitor_wait','synchronous_wait','binder_wait'),
+    '调度与 CPU 供给':('cpu_supply','cpu_scheduling_delay','priority_insufficiency','priority_inversion'),
+    '线程依赖与等待':('sleep_dependency','harmony_ffrt_wait','harmony_ipc_wait'),
+    'I/O 阻塞':('io_blocking',),
+    '内存与 GC':('memory_reclaim','gc_execution','gc_completion_wait','gc_pause'),
+    '渲染与呈现':('bufferqueue_wait','content_submission_observed','harmony_buffer_wait','texture_upload','harmony_rs_marshal'),
+    '原因未明确':('unknown',),
+}
+ROOT_STATISTIC_SECTION_BY_ID={identity:section for section,identities in ROOT_STATISTIC_SECTIONS.items() for identity in identities}
 
 def _native_preanalysis_markdown(rows,sources,operation):
     """Present saved native facts as readable text, without deciding causes."""
@@ -255,7 +266,7 @@ class FramewisePlan:
                     candidate_observation_id=candidate,reason=reason,
                     review_origin='fallback_saved_reference' if candidate else 'fallback_target_only')
 
-    def use_native_matching(self):
+    def use_native_matching(self,*,persist=True):
         """Bypass model review without changing saved pairs or their strictness."""
         for identity in self.targets:
             candidate=self.candidates.get(identity) or ''
@@ -264,8 +275,9 @@ class FramewisePlan:
                 'insufficient' if self.operation.get('has_baseline',True) else 'target_only')
             self.reviews[identity]=dict(target_observation_id=identity,decision=decision,
                 candidate_observation_id=candidate,reason='跳过模型匹配复核，沿用内核原始匹配。',review_origin='native_saved')
-        atomic_json(self.directory/'frame-matching-review.json',dict(input_sha256=self.input_sha256,
-            complete=self.ready,review_status='skipped_native',reviews=[self.reviews[i] for i in self.targets]),ensure_ascii=False)
+        if persist:
+            atomic_json(self.directory/'frame-matching-review.json',dict(input_sha256=self.input_sha256,
+                complete=self.ready,review_status='skipped_native',reviews=[self.reviews[i] for i in self.targets]),ensure_ascii=False)
 
     def inventory(self,after=0):
         if type(after) is not int or not 0<=after<=len(self.targets):raise ValueError('invalid frame cursor')
@@ -614,7 +626,7 @@ def comparison_coverage(plan):
     value=dict(target_executions=len(groups),missing_baseline_executions=missing,
         missing_baseline_target_frames=sum(row['target_frames'] for row in missing),saved_execution_without_candidates=incomplete)
     # Reuse the native saved-count projector, including both target-only and
-    # baseline-only executions. Publish an adjusted delta only with full counts.
+    # baseline-only executions. An adjusted delta requires a shared execution.
     counts=None
     if type(plan.operation.get('target_count')) is int and (not has_baseline or type(plan.operation.get('baseline_count')) is int):
         from .summary_statistics import execution_coverage
@@ -624,16 +636,20 @@ def comparison_coverage(plan):
         counts=execution_coverage(list(plan.rows.values()),sources,lambda:None)
         totals=counts['totals'];common=counts['summary']['common']
         if has_baseline and counts['declared_execution_identity_complete'] and not incomplete and totals['target_frames']==plan.operation['target_count'] and totals['baseline_frames']==plan.operation['baseline_count']:
-            value.update(raw_frame_count_delta=totals['frame_delta'],comparable_frame_count_delta=common['frame_delta'],
-                excluded_test_execution_frames=counts['summary']['target_only']['target_frames']+counts['summary']['baseline_only']['baseline_frames'],
+            value.update(raw_frame_count_delta=totals['frame_delta'],
                 target_only_frames=counts['summary']['target_only']['target_frames'],baseline_only_frames=counts['summary']['baseline_only']['baseline_frames'])
-    message='基线缺少对应操作或执行 ID 的部分属于测试任务执行/覆盖差异，不是已确认的版本性能劣化。原始数量差保留用于统计，不能直接解释为版本新增丢帧。'
-    summary='目标丢帧观察涉及 %d 次执行；基线缺少同执行 ID 的 %d 次执行，涉及 %d 条目标丢帧观察。'%(len(groups),len(missing),value['missing_baseline_target_frames'])
-    if not has_baseline:
-        message='单版本分析：展示目标侧保存的执行与操作范围；基线对照不适用。'
-        summary='目标丢帧观察涉及 %d 次执行。'%len(groups)
+            if common['target_frames'] or common['baseline_frames']:
+                value.update(comparable_frame_count_delta=common['frame_delta'],
+                    excluded_test_execution_frames=value['target_only_frames']+value['baseline_only_frames'])
+    summary_parts=[]
     if 'comparable_frame_count_delta' in value:
-        summary+='原始丢帧差值 %+d；排除测试用例执行差异 %d 帧后，可对照执行的丢帧差值 %+d。'%(value['raw_frame_count_delta'],value['excluded_test_execution_frames'],value['comparable_frame_count_delta'])
+        summary_parts.append(('原始差值 %+d 帧，排除执行覆盖差异 %d 帧后，差值 %+d 帧'%
+            (value['raw_frame_count_delta'],value['excluded_test_execution_frames'],value['comparable_frame_count_delta']),True))
+    elif 'raw_frame_count_delta' in value:
+        summary_parts.append(('原始差值 %+d 帧，没有同执行对照'%value['raw_frame_count_delta'],True))
+    summary_parts.append(('目标侧 %d 次执行涉及丢帧'%len(groups),False))
+    if missing:
+        summary_parts.append(('基线缺少 %d 次对应执行，涉及目标 %d 帧'%(len(missing),value['missing_baseline_target_frames']),True))
     executions=[]
     if counts:
         for row in counts['executions']:
@@ -652,8 +668,10 @@ def comparison_coverage(plan):
                 baseline_operation_ms=_saved_operation_duration_ms(plan,row['execution_id'],'baseline'),comparable_frame_delta=None))
     value['executions']=executions
     value['common_executions']=len([row for row in executions if row['category']=='common'])
-    if has_baseline:summary+='另有 %d 次执行在两侧均有来源，详见下表；执行来源对应不等于严格帧配对。'%value['common_executions']
+    if has_baseline:
+        summary_parts.append(('共有执行 %d 次'%value['common_executions'],False))
     rows=[];lines=[]
+    missing_execution_ids={row['execution_id'] for row in missing}
     def duration(value):return '%.3f'%value if value is not None else '未提供'
     for row in executions:
         common=row['category']=='common';target_present=row['category']!='baseline_only';baseline_present=row['category']!='target_only'
@@ -664,18 +682,26 @@ def comparison_coverage(plan):
             str(row['baseline_frames']) if baseline_present and row.get('baseline_frames') is not None else '未提供' if baseline_present else '不适用',
             str(row['comparable_frame_delta']) if row['comparable_frame_delta'] is not None else '不适用',
             duration(row['target_operation_ms']) if target_present else '不适用',duration(row['baseline_operation_ms']) if baseline_present else '不适用',state]
-        rows.append('<tr>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>')
+        if not baseline_present and row['execution_id'] in missing_execution_ids:
+            leading=''.join('<td>'+escape(cell)+'</td>' for cell in cells[:2])
+            rows.append('<tr>'+leading+'<td colspan="5"><strong style="color:#b91c1c">'+escape(state)+'</strong></td></tr>')
+            cells[-1]='**'+state+'**'
+        else:
+            rows.append('<tr>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>')
         lines.append('| '+' | '.join(cells)+' |')
     if incomplete:
-        summary+='另有 %d 次执行存在同执行基线 Trace，但未保存本操作/帧的对照证据，不能据此断言操作缺失或性能劣化。'%len(incomplete)
-    html='<details class="execution-coverage"><summary><h3 style="display:inline">测试任务执行与对照覆盖</h3></summary><p>'+message+'</p><p>'+summary+'</p>'
-    html+='<p>当前操作：'+escape(plan.operation.get('atom_scene_operation') or '未提供')+'。操作时长按保存的半开操作区间换算为 ms，不是丢帧耗时之和；无对应执行不记为零时长。</p>'
-    headers=['原始执行标识','目标丢帧','基线丢帧','共有执行差值','目标操作时长（ms）','基线操作时长（ms）','对照状态']
+        summary_parts.append(('%d 次共有执行缺少本操作的帧对照证据'%len(incomplete),False))
+    html_summary='；'.join(
+        '<strong style="color:#b91c1c">'+escape(part)+'</strong>' if highlight else escape(part)
+        for part,highlight in summary_parts)+'。'
+    html='<details class="execution-coverage"><summary><h3 style="display:inline">测试任务执行与对照覆盖</h3></summary><p>'+html_summary+'</p>'
+    headers=['原始执行标识','目标丢帧','基线丢帧','差值','目标操作时长（ms）','基线操作时长（ms）','对照状态']
     if rows:
         columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (29,7,7,9,13,13,22))+'</colgroup>'
         html+='<table style="table-layout:fixed;overflow-wrap:anywhere">'+columns+'<thead><tr>'+''.join('<th>'+name+'</th>' for name in headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table>'
     html+='</details>'
-    markdown='### 测试任务执行与对照覆盖\n\n'+message+'\n\n'+summary+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(lines)+'\n\n'
+    summary='；'.join('**'+part+'**' if highlight else part for part,highlight in summary_parts)+'。'
+    markdown='### 测试任务执行与对照覆盖\n\n'+summary+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(lines)+'\n\n'
     return value,html,markdown
 
 
@@ -749,6 +775,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
     from .legacy_report_adapter import _frame_display_name
+    has_baseline=plan.operation.get('has_baseline',True)
     saved_statistics=SavedStatistics()
     saved_statistics.set_baseline_scope(plan.operation)
     for row in plan.rows.values():saved_statistics.add(row)
@@ -760,41 +787,104 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     statistics.sort(key=difference_order)
     # Use the same saved physical-frame memberships as the native counts. Do not
     # sample IDs or deduplicate by VSync: different traces/threads may reuse it.
-    frame_evidence={};frame_platforms={}
+    frame_evidence={};frame_platforms={};frame_card_keys={}
     for observation,index in saved_statistics.observations.items():
         frame_evidence.setdefault(index,saved_statistics.known[observation])
-        platform=((plan.rows.get(observation) or {}).get('scope') or {}).get('platform')
+        row=plan.rows.get(observation) or {}
+        if row.get('metric_kind')=='jank':
+            frame_card_keys.setdefault(index,observation)
+        platform=(row.get('scope') or {}).get('platform')
         if platform:frame_platforms.setdefault(index,platform)
     group_evidence={}
     for root in saved_statistics.roots.values():
         members=group_evidence.setdefault(root['group_ref'],{})
         for index,member in root['members'].items():
             members.setdefault(index,member['side'])
-    def frame_ids(group,side):
-        labels=[]
+    def frame_vsync_cells(group,side):
+        labels=[];links=[]
         for index,member_side in group_evidence[group].items():
             if member_side!=side:continue
             scope=frame_evidence[index]
             vsync=scope.get('vsync_id')
             platform=frame_platforms.get(index)
             if vsync is not None and platform in ('harmony','openharmony','aosp','android','guest'):
-                labels.append(_frame_display_name(dict(vsync_id=vsync,scope=dict(platform=platform))))
-            else:labels.append(str(vsync) if vsync is not None else '未提供')
-        return '\n'.join(labels) or '无'
-    statistic_rows=[];statistic_lines=[]
+                label=_frame_display_name(dict(vsync_id=vsync,scope=dict(platform=platform)))
+            else:
+                label=str(vsync) if vsync is not None else '未提供'
+            labels.append(label)
+            observation=frame_card_keys.get(index)
+            if observation and vsync is not None:
+                links.append(f'<button type="button" class="root-frame-link" data-codrax-side="{side}" '
+                    f'data-codrax-observation="{escape(observation,quote=True)}">{escape(label)}</button>')
+            else:
+                links.append(escape(label))
+        visible=5
+        rendered='<br>'.join(links[:visible]) or '无'
+        if len(links)>visible:
+            rendered+=(f'<details class="root-frame-overflow"><summary>查看更多（还有 {len(links)-visible} 帧）</summary>'
+                +'<br>'.join(links[visible:])
+                +'<br><button type="button" class="root-frame-link" data-codrax-collapse-frames>收起</button></details>')
+        return rendered,'\n'.join(labels) or '无'
+
+    def impact_cell(values):
+        count=values.get('target_frames')
+        return f"{count} 帧\n（{ms(values.get('target_ns'))}）" if count is not None else '未提供'
+
+    metric_labels=['目标影响','基线影响','差值'] if has_baseline else ['目标影响']
+    frame_columns=(('target','目标 VSync ID'),('baseline','基线 VSync ID')) if has_baseline else (('target','目标 VSync ID'),)
+    statistic_sections={}
     for group in statistics:
-        values=group['statistics'];base=values.get('baseline_comparison') or {}
-        cells=[group['title'],str(values['target_frames']),ms(values['target_ns']),
-            str(base.get('target_frames')) if base.get('target_frames') is not None else '未提供',
-            ms(base.get('target_ns')),str(base.get('frame_delta')) if base.get('frame_delta') is not None else '未提供',
-            frame_ids(group_keys[id(group)],'target'),frame_ids(group_keys[id(group)],'baseline')]
-        statistic_rows.append('<tr>'+''.join('<td>'+escape(value).replace('\n','<br>')+'</td>' for value in cells)+'</tr>')
-        statistic_lines.append('| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in cells)+' |')
-    headers=['原始根因分类','目标涉及帧','目标影响量','基线涉及帧','基线影响量','原始涉及帧数量差','目标 VSync ID','基线 VSync ID']
-    statistics_note='复用既有原生计数、去重与影响量投影。同帧可能涉及多类原因，各行不能相加；这些原始统计尚未排除测试执行覆盖差异，不等同于版本劣化。'
-    columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (18,7,9,7,9,10,20,20))+'</colgroup>'
-    statistics_html='<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary><p>'+statistics_note+'</p><table class="root-statistics">'+columns+'<thead><tr>'+''.join('<th>'+value+'</th>' for value in headers)+'</tr></thead><tbody>'+''.join(statistic_rows)+'</tbody></table></details>'
-    statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(statistic_lines)+'\n\n'
+        values=group['statistics']
+        group_key=group_keys[id(group)]
+        roots=[saved_statistics.roots[ref] for ref in saved_statistics.groups[group_key]]
+        identity=roots[0]['root_cause_id'] or ''
+        section=ROOT_STATISTIC_SECTION_BY_ID.get(identity,'其他已记录结论')
+        if identity.startswith('sparse_blocker_running_'):
+            section='线程依赖与等待'
+        names=list(dict.fromkeys(root['name'] for root in roots))
+        impacts=[impact_cell(values)]
+        if has_baseline:
+            base=values.get('baseline_comparison') or {}
+            impacts.extend([
+                impact_cell(base),
+                str(base['frame_delta']) if base.get('frame_delta') is not None else '未提供',
+            ])
+        title_html=f'<strong>{escape(group["title"])}</strong>'
+        if len(names)>1:
+            title='ART 运行时锁竞争' if identity=='art_runtime_lock' else names[0]
+            group['display_title']=title
+            title_html=(f'<details class="root-cause-variants"><summary>{escape(title)}（{len(names)} 条）</summary><ul>'
+                +''.join(f'<li>{escape(name)}</li>' for name in names)+'</ul></details>')
+        metrics_html=''.join(f'<td class="root-cause-impact">{"<br>".join(escape(value).splitlines())}</td>' for value in impacts)
+        frame_html=[];frame_text=[]
+        for side,label in frame_columns:
+            links,text=frame_vsync_cells(group_key,side)
+            frame_html.append(f'<div><h5>{label}</h5>{links}</div>')
+            frame_text.append(text)
+        rows,lines=statistic_sections.setdefault(section,([],[]))
+        rows.append(f'<th scope="row" class="root-cause-title">{title_html}</th>{metrics_html}'
+            '<td><details class="root-cause-frames"><summary>查看帧</summary>'
+            '<div class="root-cause-frame-sides">'+''.join(frame_html)+'</div></details></td>')
+        cells=[group['title'],*impacts,*frame_text]
+        lines.append('| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in cells)+' |')
+    statistics_note='同一帧可涉及多类根因，各行帧数不可相加。'
+    statistic_body=[]
+    for section,(rows,_) in statistic_sections.items():
+        category=f'<th scope="rowgroup" rowspan="{len(rows)}" class="root-cause-category">{escape(section)}</th>'
+        statistic_body.append('<tbody><tr>'+category+rows[0]+'</tr>'
+            +''.join(f'<tr>{row}</tr>' for row in rows[1:])+'</tbody>')
+    headers=['一级分类','二级分类',*metric_labels,'帧证据']
+    widths=(16,28,14,14,8,20) if has_baseline else (20,38,18,24)
+    columns='<colgroup>'+''.join(f'<col style="width:{width}%">' for width in widths)+'</colgroup>'
+    statistics_html=('<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary>'
+        f'<p>{statistics_note}</p><div class="root-cause-table-wrap"><table class="root-cause-table">{columns}<thead><tr>'
+        +''.join(f'<th scope="col">{header}</th>' for header in headers)+'</tr></thead>'
+        +''.join(statistic_body)+'</table></div></details><!-- operation-difference-details -->')
+    markdown_headers=['二级分类',*metric_labels,*(label for _,label in frame_columns)]
+    markdown_header='| '+' | '.join(markdown_headers)+' |\n| '+' | '.join(['---']*len(markdown_headers))+' |\n'
+    statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n'+''.join(
+        f'#### {section}\n\n'+markdown_header+'\n'.join(lines)+'\n\n'
+        for section,(_,lines) in statistic_sections.items())
     blocks=[];frame_markdown=[];projected=[];shared_blocks={};linked_frames={}
     for frame in frames:
         frame=dict(frame)
@@ -856,26 +946,62 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     elif plan.investigation_scope=='eligible':
         excluded=[i for i in plan.targets if plan.execution_difference(i) is not None]
         scope_note+='已排除 %d 个测试执行覆盖不同的目标帧；其余目标帧全部调查，有可用对照时分析差异，没有对照时调查单帧。'%len(excluded)
-    navigation="<script>document.addEventListener('click',function(event){var button=event.target.closest('[data-codrax-frame]');if(button)parent.postMessage({type:'codrax-focus-frame',comparison_id:button.dataset.codraxFrame},'*');});</script>"
+    navigation="""<style>
+.root-cause-table-wrap{overflow-x:auto}
+.root-cause-table{table-layout:fixed;min-width:38rem;margin:0}
+.root-cause-table th,.root-cause-table td{padding:10px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+.root-cause-table tbody+tbody tr:first-child>*{border-top-color:#aab7c9}
+.root-cause-table .root-cause-category{background:transparent}
+.root-cause-table .root-cause-title{background:#fff;font-weight:600}
+.root-cause-impact{font-variant-numeric:tabular-nums}
+.root-cause-variants,.root-cause-frames{margin:0}
+.root-cause-variants ul{margin:4px 0;padding-left:20px}
+.root-cause-frame-sides h5{margin:0;color:#475569;font-size:12px;font-weight:500}
+.root-cause-frames>summary{color:#1d4ed8;font-size:13px}
+.root-cause-frame-sides{display:grid;gap:8px;margin-top:6px}
+.root-frame-link{padding:0;border:0;background:none;color:#1d4ed8;text-decoration:underline;overflow-wrap:anywhere;cursor:pointer}
+.root-frame-overflow{margin:4px 0 0}
+.root-frame-overflow[open]>summary{display:none}
+</style>
+<script>document.addEventListener('click',function(event){
+    const collapse=event.target.closest('[data-codrax-collapse-frames]');
+    if(collapse){
+        const details=collapse.closest('details');
+        details.open=false;
+        details.querySelector('summary').focus();
+        return;
+    }
+    const button=event.target.closest('[data-codrax-frame],[data-codrax-observation]');
+    if(button)parent.postMessage({type:'codrax-focus-frame',
+        comparison_id:button.dataset.codraxFrame,observation_id:button.dataset.codraxObservation,
+        side:button.dataset.codraxSide},'*');
+});</script>"""
     section_title='Codrax 区间对比结论' if shared_blocks else 'Codrax 逐帧对比结论'
-    addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'+navigation
+    addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'
     coverage,coverage_html,coverage_markdown=comparison_coverage(plan)
     def count_label(value):return str(value) if type(value) is int else '未提供'
     target_total=plan.operation.get('target_count');baseline_total=plan.operation.get('baseline_count')
     totals=['目标 '+count_label(target_total)+' 帧']
-    if plan.operation.get('has_baseline',True):
+    differences=[]
+    if has_baseline:
         totals.append('基线 '+count_label(baseline_total)+' 帧')
-        delta=coverage.get('comparable_frame_count_delta',plan.operation.get('frame_count_delta'))
-        totals.append('差值 '+('%+d'%delta if type(delta) is int else '未提供'))
-        if coverage.get('excluded_test_execution_frames'):
-            totals[-1]+='（排除测试用例执行差异 %d 帧）'%coverage['excluded_test_execution_frames']
-            totals.append('原始差值 %+d'%coverage['raw_frame_count_delta'])
-    totals_html='<div class="operation-statistics-totals">'+' · '.join('<strong>'+escape(value)+'</strong>' for value in totals)+'</div>'
+        if coverage['common_executions']==0 and 'raw_frame_count_delta' in coverage:
+            differences.append('同执行差值不可用')
+            differences.append('原始差值 %+d'%coverage['raw_frame_count_delta'])
+        else:
+            delta=coverage.get('comparable_frame_count_delta',plan.operation.get('frame_count_delta'))
+            differences.append('差值 '+('%+d'%delta if type(delta) is int else '未提供'))
+            if coverage.get('excluded_test_execution_frames'):
+                differences[-1]+='（排除测试用例执行差异 %d 帧）'%coverage['excluded_test_execution_frames']
+                differences.append('原始差值 %+d'%coverage['raw_frame_count_delta'])
+    total_items=['<strong>'+escape(value)+'</strong>' for value in totals]
+    total_items.extend('<strong style="color:#b91c1c">'+escape(value)+'</strong>' for value in differences)
+    totals_html='<div class="operation-statistics-totals">'+' · '.join(total_items)+'</div>'
     # The saved quick-analysis prose belongs to a previous run. Only retain its
     # shared deterministic statistics implementation in this presentation.
     auxiliary='<section><h2>辅助统计与快速分析</h2>'+totals_html+coverage_html+statistics_html+'</section>'
-    html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.root-statistics{table-layout:fixed}.root-statistics th,.root-statistics td{overflow-wrap:anywhere}.root-statistics td:nth-child(n+2){font-variant-numeric:tabular-nums}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+'</body></html>'
-    markdown='# 辅助统计与快速分析\n\n'+' · '.join(totals)+'\n\n'+coverage_markdown+statistics_markdown
+    html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+navigation+'</body></html>'
+    markdown='# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+coverage_markdown+statistics_markdown
     if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
     paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
     atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)

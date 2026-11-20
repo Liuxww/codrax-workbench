@@ -2658,9 +2658,33 @@
       "kind": "cpp",
       "members": [
         "native-summary-frame-scan-request/1 via existing coarse ABI: reuse catalogue-only load_sources and plan_scopes; same native detector; no root investigation or recovery persistence",
-        "one source/thread/half-open window; <=5000 ordered frames, whole-window observed counts/run, <=8 jank gap samples and selected-thread coverage; explicit truncation/integrity, paged rows do not limit aggregate scope; no report count replacement"
+        "one source/thread/half-open window; <=5000 ordered frames, whole-window observed counts/run, <=8 jank gap samples and selected-thread coverage; explicit truncation/integrity, paged rows do not limit aggregate scope; no report count replacement",
+        "operation_context_only: read only a streamed operation clip; omit frame rows and include first/last known marker positions and counts by event family",
+        "timing_segment?: summarize complete normal-frame count, median and P90 for aligned relative phase buckets without rescanning the clip",
+        "operation_evidence?: exact-window scheduler totals and non-overlapping exclusive slice states from the same bounded clip",
+        "catalogue_application?: return native detector rows and predecessor anchors for the named application; retain distinct thread lifetimes",
+        "exhaustive_operation?: query explicit missing frames for an application with one fact-store load and separate preframe, callback-to-frame and in-frame windows",
+        "native-operation-evidence-comparison-request/1: independent execution summaries, radar rate screening, optional same-offset reference selection and same-name slice state deltas",
+        "operation_reference_windows?: measure multiple bounded reference windows per source",
+        "phase_observations?: preserve measured class-work increases and unresolved pre-callback timing with frame identities",
+        "detector_rows: optional original detector values and thresholds; threshold_pairs compares strict pairs",
+        "investigation_checks: application VSync receipts, same-frame renderer and presentation, and scoped lifecycle evidence"
       ],
       "implementation": "native/unit_summary_scan.cpp; native/analysis_unit.cpp"
+    },
+    "OperationEvidence": {
+      "kind": "service",
+      "members": [
+        "Project saved operation and longest saved abnormal frame per execution and platform through the native comparison",
+        "Use saved scheduler facts when their coverage proves the direction; otherwise borrow and export only the selected missing frame contexts",
+        "Publish structured conclusions and scope evidence to the operation details dialog",
+        "Operation radar batch uses the native application catalogue and execution screening before borrowing bounded source windows",
+        "Project saved root counts, strict pairs and execution coverage into the operation summary after preanalysis",
+        "Query uncovered frames and measure same-offset reference windows in independent captures before publishing the first report",
+        "Project confirmed strict-pair crossings and per-stage missing evidence from native receipts",
+        "Revise the published operation summary from available agent interval findings with their original scope"
+      ],
+      "implementation": "src/perfsage/vnext/operation_evidence.py; src/perfsage/vnext/operation_radar.py; src/perfsage/vnext/operation_ledger.py"
     },
     "CompletionWriters": {
       "kind": "service",
@@ -4778,6 +4802,7 @@
         "SummaryEvidence",
         "SummaryFrameScans",
         "NativeSummaryFrameScan",
+        "OperationEvidence",
         "NativeSummaryContext",
         "DirectReportSummaryTransport",
         "SavedStatistics",
@@ -4826,6 +4851,12 @@
           "NativeSummaryFrameScan",
           "dependency",
           "bounded catalogue query; memory-only reuse"
+        ],
+        [
+          "OperationEvidence",
+          "NativeSummaryFrameScan",
+          "dependency",
+          "saved execution comparison and optional bounded scheduler evidence"
         ],
         [
           "SummaryEvidence",

@@ -106,16 +106,31 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
         assert '辅助统计与快速分析' in statistics['html'] and 'Codrax 逐帧对比结论' not in statistics['html']
     assert '目标 0 帧' in rows[-1]['operation_statistics']['html']
     coverage=rows[-1]['operation_statistics']['comparison_coverage']
-    assert coverage['baseline_only_frames']==3 and coverage['comparable_frame_count_delta']==0
+    assert coverage['baseline_only_frames']==3 and 'comparable_frame_count_delta' not in coverage
 
 
 @pytest.mark.parametrize('level,expected',[('medium',5),('high',6)])
 def test_framewise_statistics_are_available_during_and_after_failed_investigation(tmp_path,monkeypatch,level,expected):
+    from perfsage.vnext import run_publication
+    from perfsage.vnext.frame_card_records import SCHEMA
+
     context,result=setup(tmp_path,[8,7,6,5,4,1,0,-5])
     context.manifest['config'].update(summary_architecture='langchain-framewise-codrax/1',analysis_intensity=level)
-    progress=[];investigated=[]
+    result['frame_card_schema']=SCHEMA
+    monkeypatch.setattr(result['findings'],'close',lambda:None,raising=False)
+    publications=[];investigated=[]
+    def persist(context,validated,*,terminal=True,**kwargs):
+        publications.append((validated.result,terminal))
+        return validated.result
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+
     def run(context,operation,*args,**kwargs):
+        first,terminal=publications[0]
+        assert not terminal and all(row.get('operation_statistics') for row in first['overview']['operation_comparison']['rows'])
         investigated.append(operation['frame_count_delta'])
+        if operation['frame_count_delta']==8:
+            finding=dict(status='succeeded',answer_markdown='## 结论\n- 本区间出现新增 & 等待，修正预分析判断。\n\n## 证据\n原始点位')
+            return dict(status='succeeded',frame_comparisons=[finding,finding])
         return dict(status='failed')
     monkeypatch.setattr(ops,'_run',run)
     def version(context,combined,*args,**kwargs):
@@ -123,12 +138,42 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
         assert sum('agent_analysis' in row for row in rows)==expected
         return combined
     monkeypatch.setattr(version_summary,'add_investigation',version)
-    output=ops.add_summaries(context,result,on_progress=lambda snapshot,**state:progress.append((snapshot,state)))
-    for snapshot in (progress[0][0],output):
+    output=run_publication.publish_trace(context,result,[])
+    for snapshot in (publications[0][0],output):
         rows=snapshot['overview']['operation_comparison']['rows']
         assert len(rows)==8 and all(row['operation_statistics']['retained_statistics'] for row in rows)
-    assert progress[0][1]==dict(finished=0,total=expected)
+    assert [terminal for _,terminal in publications]==[False]*(expected+2)+[True]
+    first=next(row for row in publications[0][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
+    revised=next(row for row in publications[-2][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
+    assert first['operation_evidence'].get('summary_revision') is None
+    assert 'ledger' in first['operation_evidence']
+    assert revised['operation_evidence']['summary_revision']==2
+    assert revised['operation_evidence']['ledger']==first['operation_evidence']['ledger']
+    assert revised['operation_evidence']['summary_html'].count('本区间出现新增 &amp; 等待，修正已有记录判断。')==1
+    assert '预分析' not in revised['operation_evidence']['summary_html']
+    assert 'codrax agent' not in revised['operation_evidence']['summary_html']
+    assert '原始点位' not in revised['operation_evidence']['summary_html']
+    pending=[row for row in publications[0][0]['overview']['operation_comparison']['rows'] if 'agent_analysis' in row]
+    assert len(pending)==expected and all(row['agent_analysis']['status']=='pending' for row in pending)
     assert sorted(investigated,reverse=True)==[8,7,6,5,4,1][:expected]
+
+
+def test_agent_starts_only_after_first_operation_report_is_published(tmp_path,monkeypatch):
+    from perfsage.vnext.frame_card_records import SCHEMA
+
+    context,result=setup(tmp_path,[8])
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    result['frame_card_schema']=SCHEMA
+    publications=[]
+    calls=[]
+    monkeypatch.setattr(ops,'_run',lambda *args,**kwargs:calls.append(True))
+    def reject(snapshot,**kwargs):
+        publications.append(snapshot)
+        return False
+    output=ops.add_summaries(context,result,on_progress=reject)
+    assert len(publications)==1
+    assert not calls
+    assert output['overview']['operation_comparison']['rows'][0]['operation_evidence']['ledger']
 
 
 @pytest.mark.parametrize('deltas,expected',[

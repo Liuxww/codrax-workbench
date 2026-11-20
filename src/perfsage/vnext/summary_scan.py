@@ -7,6 +7,17 @@ from perfsage import native_unit
 from .importer import detect
 
 
+def scan_operation_clip(clip,source,configuration,cancelled):
+    """Read the bounded exported operation into the native frame catalogue only."""
+    identity={key:source[key] for key in ('source_id','side','platform','frame_platform','analysis_platform') if key in source}
+    identity.update(path=clip['path'],format='text_ftrace')
+    request=dict(schema='native-summary-frame-scan-request/1',source=identity,
+        configuration=configuration,thread_id=clip['thread_id'],start_ns=clip['start_ns'],end_ns=clip['end_ns'],
+        operation_context_only=True)
+    if clip.get('timing_segment'):request['timing_segment']=clip['timing_segment']
+    return native_unit.execute(request,cancelled=cancelled)
+
+
 class SummaryFrameScans:
     def __init__(self,sources,configuration):
         self.sources={source['source_id']:source for source in sources}

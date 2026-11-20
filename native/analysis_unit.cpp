@@ -1457,6 +1457,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         }
         else if(request.at("schema").text()=="native-report-projection-request/1")publish(project_saved_report_conclusions(request,control));
         else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
+        else if(request.at("schema").text()=="native-operation-evidence-comparison-request/1")
+            publish(compare_operation_evidence(request,control));
         else if(request.at("schema").text()=="native-startup-state-comparison-request/1")
             publish(operation_analysis::compare_operation_startup_states(request.at("records"),control));
         else if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));

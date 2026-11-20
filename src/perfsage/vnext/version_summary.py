@@ -251,6 +251,7 @@ def _header_context(header):
 
 def _summary_causes(causes):
     """Keep saved root identity and impact equally for either report side."""
+    from ..analysis.result_formatting import saved_io_objects
     result=[]
     for cause in causes:
         value={key:cause[key] for key in ('root_cause','root_cause_id','rank','status','evidence',
@@ -267,6 +268,12 @@ def _summary_causes(causes):
             if scope:value['measurement_scope']=scope
         function=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
         if function:value['function']=function
+        if cause.get('root_cause_id')=='io_blocking':
+            objects=saved_io_objects(cause)
+            if objects:
+                value['io_objects']=[{key:obj[key] for key in (
+                    'file','file_identity_kind','count','impact_duration_ns','impact_ns','estimated')
+                    if key in obj} for obj in objects]
         value['root_cause_ref']=cause_ref(value);value['root_group_ref']=root_group_ref(value)
         result.append(value)
     return result
@@ -293,7 +300,7 @@ def _frame(row):
     value['summary_context']=frame.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
     # Reuse saved paired causes, never observational delta summaries, without
     # transporting large investigation/Trace trees.
-    cause_keys=('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns',
+    cause_keys=('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns','function',
         'scheduler_state','impact_admission','causal_claim','target_contribution_ns',
         'baseline_contribution_ns','contribution_delta_ns','code_guidance')
     baseline=page.get('baseline')

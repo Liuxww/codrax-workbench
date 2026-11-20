@@ -207,8 +207,9 @@ class SummaryPublication:
         except Exception as error:
             check_cancelled(self.cancelled)
             self.state['refresh_error']=dict(code='report_refresh_failed',type=type(error).__name__)
-            LOG.exception('stage=summary_report_refresh status=deferred; investigation continues')
+            LOG.exception('stage=summary_report_refresh status=deferred')
         self._notify()
+        return 'refresh_error' not in self.state
 
     def published(self):
         """Only the outer successful final publication may seal recovery."""

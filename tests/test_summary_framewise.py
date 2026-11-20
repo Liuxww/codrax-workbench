@@ -246,13 +246,14 @@ def test_missing_execution_is_test_coverage_not_regression(tmp_path):
     _,_,owner=plan(tmp_path,baseline=True)
     summary,html,markdown=module.comparison_coverage(owner)
     assert summary['target_executions']==1 and summary['missing_baseline_target_frames']==3
-    assert '测试任务执行/覆盖差异' in html and '版本性能劣化' in html
+    assert '基线缺少 1 次对应执行，涉及目标 3 帧' in html
+    assert '测试执行覆盖差异：基线无对应执行' in markdown
     assert summary['missing_baseline_executions'][0]['execution_id']=='exec'
     owner.sources['baseline']=dict(side='baseline',test_case_execution_id='exec')
     summary,html,markdown=module.comparison_coverage(owner)
     assert not summary['missing_baseline_executions']
     assert len(summary['saved_execution_without_candidates'])==1
-    assert '不能据此断言操作缺失' in markdown
+    assert '1 次共有执行缺少本操作的帧对照证据' in markdown
 
 
 def test_execution_coverage_uses_saved_id_without_a_display_label(tmp_path):
@@ -345,23 +346,32 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     assert not (tmp_path/'rejected').exists()
 
 
-def test_adjusted_delta_reuses_native_counts_and_displays_execution_ids(tmp_path):
+def test_execution_delta_requires_a_shared_execution_and_displays_execution_ids(tmp_path):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s'].update(test_case_name='Case',execution_display_name='100版本／3、LOG_ftrace_20261019_11.29.58')
     owner.operation.update(target_count=3,baseline_count=2,frame_count_delta=1)
     owner.sources['bs']=dict(source_id='bs',side='baseline',test_case_name='Case',test_case_execution_id='baseline-only')
     for index in range(2):
         owner.rows['b'+str(index)]=dict(owner.rows['f'+str(index)],observation_id='b'+str(index),side='baseline',source_id='bs')
-    value,html,_=module.comparison_coverage(owner)
-    assert value['raw_frame_count_delta']==1 and value['comparable_frame_count_delta']==0
-    assert value['excluded_test_execution_frames']==5
+    value,html,markdown=module.comparison_coverage(owner)
+    assert value['raw_frame_count_delta']==1 and value['common_executions']==0
+    assert 'comparable_frame_count_delta' not in value and 'excluded_test_execution_frames' not in value
     assert value['target_only_frames']==3 and value['baseline_only_frames']==2
-    assert '<td>exec</td>' in html and '<td>baseline-only</td>' in html
+    summary='原始差值 +1 帧，没有同执行对照'
+    assert f'<strong style="color:#b91c1c">{summary}</strong>' in html and f'**{summary}**' in markdown
+    assert '执行标识使用' not in html and '当前操作：' not in html
+    assert '原始数量差保留用于统计' not in html and '原始数量差保留用于统计' not in markdown
+    assert '<td>baseline-only</td>' in html and '100版本／3、LOG_ftrace_20261019_11.29.58' not in html
+    assert ('<td>exec</td><td>3</td><td colspan="5">'
+        '<strong style="color:#b91c1c">测试执行覆盖差异：基线无对应执行</strong></td>') in html
+    assert html.count('colspan="5"')==1
+    assert '**测试执行覆盖差异：基线无对应执行**' in markdown
     owner.finish_unconfirmed('scope')
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'<body>原始内容末尾</body>','original')
     text=Path(result['html_path']).read_text('utf8')
     assert text.index('operation-statistics-totals">')<text.index('测试任务执行与对照覆盖')<text.index('根因统计</h3>')
     assert '<details class="execution-coverage"><summary>' in text
+    assert '同执行差值不可用' in text and '排除测试用例执行差异' not in text
     assert '<details class="root-statistics-section"><summary>' in text
     assert '原始内容末尾' not in text and 'original' not in Path(result['markdown_path']).read_text('utf8')
     assert '<h2>辅助统计与快速分析</h2>' in text
@@ -370,12 +380,24 @@ def test_adjusted_delta_reuses_native_counts_and_displays_execution_ids(tmp_path
     assert result['answer']=={} and result['display_answer']=={}
     assert result['retained_statistics']
     assert '目标 3 帧' in text and '基线 2 帧' in text
-    assert '差值 +0（排除测试用例执行差异 5 帧）' in text and '原始差值 +1' in text
-    assert '<table class="root-statistics"><colgroup>' in text
-    assert 'table-layout:fixed' in text and '<col style="width:20%">' in text
-    assert '<td>布局高负载</td><td>2</td><td>60 ms</td><td>2</td><td>60 ms</td><td>0</td>' in text
-    assert '<td>GC执行</td><td>1</td><td>30 ms</td><td>0</td><td>未量化</td><td>1</td>' in text
-    assert text.index('<td>GC执行</td>')<text.index('<td>布局高负载</td>')
+    assert '<strong style="color:#b91c1c">同执行差值不可用</strong>' in text
+    assert '<strong style="color:#b91c1c">原始差值 +1</strong>' in text
+    assert '<th scope="col">一级分类</th><th scope="col">二级分类</th>' in text
+    assert '.root-cause-table .root-cause-category{background:transparent}' in text
+    assert text.count('<th scope="rowgroup" rowspan="2" class="root-cause-category">函数负载</th>')==1
+    assert '<details class="root-cause-frames"><summary>查看帧</summary>' in text
+    markdown=Path(result['markdown_path']).read_text('utf8')
+    assert '| 二级分类 | 目标影响 |' in markdown
+    assert text.count('<td class="root-cause-impact">2 帧<br>（60 ms）</td>')==2
+    assert '| 布局高负载 | 2 帧<br>（60 ms） | 2 帧<br>（60 ms） | 0 |' in markdown
+    assert '| GC执行 | 1 帧<br>（30 ms） | 0 帧<br>（未量化） | 1 |' in markdown
+    assert text.index('<strong>GC执行</strong>')<text.index('<strong>布局高负载</strong>')
+    owner.sources['shared']=dict(source_id='shared',side='baseline',test_case_name='Case',test_case_execution_id='exec')
+    owner.rows['b0']['source_id']='shared'
+    owner.candidates['f0']='b0'
+    shared,_,_=module.comparison_coverage(owner)
+    assert shared['common_executions']==1 and shared['comparable_frame_count_delta']==2
+    assert shared['excluded_test_execution_frames']==1
 
 
 @pytest.mark.parametrize('platform',['OpenHarmony','Android','卓易通-guest'])
@@ -392,6 +414,8 @@ def test_root_statistics_show_all_saved_vsync_ids_by_side_and_trace(tmp_path,pla
     second['trace_name']=platform+'-other.ftrace'
     first['conclusions'].append(dict(first['conclusions'][0],impact_caliber='另一口径'))
     owner.rows['duplicate']=copy.deepcopy(dict(first,observation_id='duplicate'))
+    owner.rows['b-ref']=copy.deepcopy(dict(first,observation_id='b-ref',side='baseline',source_id='bs',
+        metric_kind='jank_reference'))
     owner.rows['b0']=copy.deepcopy(dict(first,observation_id='b0',side='baseline',source_id='bs'))
     owner.rows['b0']['trace_name']=platform+'-baseline.ftrace'
     owner.rows['f2']['frame_metrics'].pop('vsync_id',None)
@@ -401,32 +425,53 @@ def test_root_statistics_show_all_saved_vsync_ids_by_side_and_trace(tmp_path,pla
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'','')
     html=Path(result['html_path']).read_text('utf8')
     markdown=Path(result['markdown_path']).read_text('utf8')
-    from html import unescape
-    from html.parser import HTMLParser
-    class Rows(HTMLParser):
-        def __init__(self):super().__init__();self.rows=[];self.current=None;self.cell=None
-        def handle_starttag(self,tag,attrs):
-            if tag=='tr':self.current=[]
-            if tag=='td':self.cell=''
-            if tag=='br' and self.cell is not None:self.cell+='\n'
-        def handle_data(self,data):
-            if self.cell is not None:self.cell+=data
-        def handle_endtag(self,tag):
-            if tag=='td':self.current.append(self.cell);self.cell=None
-            if tag=='tr' and self.current:self.rows.append(self.current)
-    parser=Rows();parser.feed(html)
-    layout=next(row for row in parser.rows if len(row)==8 and row[1]=='2')
-    assert layout[0]=='布局高负载' and layout[3]=='1'
-    assert layout[6].count('9007199254740993')==1
-    assert layout[6]==prefix+'9007199254740993\n'+prefix+'0'
-    assert layout[7]==prefix+'9007199254740993'
-    missing=next(row for row in parser.rows if len(row)==8 and row[1]=='1')
-    assert missing[6]=='未提供' and missing[7]=='无'
+    assert '| 布局高负载 | 2 帧' in markdown
+    assert f'| {prefix}9007199254740993<br>{prefix}0 | {prefix}9007199254740993 |' in markdown
+    assert '| 未提供 | 无 |' in markdown
     assert platform+'&lt;target&gt;|.ftrace' not in html
     assert platform+'<target>\\|.ftrace' not in markdown
-    expected=prefix+'9007199254740993<br>'+prefix+'0'
-    assert expected in html and expected in markdown
-    assert '目标 VSync ID' in unescape(html)
+    assert html.count('data-codrax-observation="f0"')==1
+    assert 'data-codrax-observation="f0">'+prefix+'9007199254740993</button>' in html
+    assert 'data-codrax-observation="f1">'+prefix+'0</button>' in html
+    assert 'data-codrax-side="baseline" data-codrax-observation="b0">'+prefix+'9007199254740993</button>' in html
+    assert 'data-codrax-observation="b-ref"' not in html and 'data-codrax-observation="f2"' not in html
+    assert '<h5>目标 VSync ID</h5>' in html and '<h5>基线 VSync ID</h5>' in html
+
+
+def test_root_statistics_show_more_vsync_ids(tmp_path):
+    _,_,owner=plan(tmp_path)
+    first=owner.rows['f0']
+    first['frame_metrics']=dict(vsync_id=100)
+    # Keep one root containing seven distinct physical frames.
+    owner.rows={f'f{index}':dict(first,observation_id=f'f{index}',
+        start_ns=first['start_ns']+index*100_000_000,end_ns=first['end_ns']+index*100_000_000,
+        frame_metrics=dict(vsync_id=100+index)) for index in range(7)}
+    owner.targets=list(owner.rows)
+    owner.investigation_scope='statistics_only'
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'','')
+    html=Path(result['html_path']).read_text('utf8')
+    evidence=html.split('<details class="root-cause-frames">',1)[1]
+    visible,expanded=evidence.split('<details class="root-frame-overflow">')
+    assert visible.count('data-codrax-observation=')==5
+    assert expanded.count('data-codrax-observation=')==2
+    assert '查看更多（还有 2 帧）' in expanded
+    assert expanded.index('data-codrax-observation="f6"')<expanded.index('data-codrax-collapse-frames>收起</button>')
+    assert '100<br>101<br>102<br>103<br>104<br>105<br>106' in Path(result['markdown_path']).read_text('utf8')
+
+
+def test_root_statistics_groups_mechanisms_and_retains_saved_variants(tmp_path):
+    _,_,owner=plan(tmp_path)
+    for index in range(2):
+        owner.rows[f'f{index}']['conclusions'][0].update(root_cause_id='art_runtime_lock',root_cause=f'ART 锁竞争 {index}')
+    owner.rows['f2']['conclusions'][0].update(root_cause_id='content_submission_observed',root_cause='独立视频层已呈现')
+    result=module.assemble_framewise(tmp_path,{}, {},[],owner,True,None,'','')
+    html=Path(result['html_path']).read_text('utf8')
+    markdown=Path(result['markdown_path']).read_text('utf8')
+    assert '<th scope="rowgroup" rowspan="1" class="root-cause-category">锁与同步</th>' in html and '#### 锁与同步' in markdown
+    assert '<th scope="rowgroup" rowspan="1" class="root-cause-category">渲染与呈现</th>' in html and '#### 渲染与呈现' in markdown
+    assert '<summary>ART 运行时锁竞争（2 条）</summary><ul><li>ART 锁竞争 0</li><li>ART 锁竞争 1</li></ul>' in html
+    assert result['retained_statistics'][0]['title']=='ART 锁竞争 0；ART 锁竞争 1'
+    assert result['retained_statistics'][0]['statistics']['target_frames']==2
 
 
 
@@ -482,6 +527,17 @@ def test_single_version_retains_execution_coverage_and_duration(tmp_path):
     assert '<td>exec</td><td>3</td><td>不适用</td><td>不适用</td><td>125.000</td><td>不适用</td>' in html
     assert '单版本；基线不适用' in html and '测试执行覆盖差异' not in html
     assert '测试任务执行与对照覆盖' in markdown
+
+    owner.investigation_scope='statistics_only'
+    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'','')
+    html=Path(result['html_path']).read_text('utf8')
+    markdown=Path(result['markdown_path']).read_text('utf8')
+    root_groups=html.split('<table class="root-cause-table">',1)[1].split('</table>',1)[0]
+    assert '<th scope="col">目标影响</th>' in root_groups and '<h5>目标 VSync ID</h5>' in root_groups
+    assert '<th scope="col">差值</th>' not in root_groups and '<h5>基线 VSync ID</h5>' not in root_groups
+    assert 'data-codrax-observation="f0"' in root_groups and 'observation_id:button.dataset.codraxObservation' in html
+    assert '| 布局高负载 | 2 帧<br>（60 ms） |' in markdown
+    assert '原始涉及帧数量差' not in markdown and '基线 VSync ID' not in markdown
 
 
 def test_readable_preanalysis_preserves_measurements_without_control_metadata():

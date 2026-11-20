@@ -183,6 +183,7 @@ class SavedStatistics:
             ref=cause_ref(cause)
             group=root_group_ref(cause)
             root=self.roots.setdefault(ref,dict(ref=ref,group_ref=group,name=cause.get('root_cause') or '原因未明确',
+                root_cause_id=cause.get('root_cause_id'),
                 function=cause.get('function') or cause.get('primary_function'),
                 caliber=cause.get('impact_caliber') or '保存的影响时长（口径未注明）',
                 comparable=bool(cause.get('impact_caliber')),
@@ -192,7 +193,9 @@ class SavedStatistics:
             if cause.get('impact_kind') in ('estimated','upper_bound') or cause.get('impact_admission') in ('not_quantified','frequency_source_model'):
                 impact=None
             if type(impact) is not int or impact<0 or count!=1:impact=None
-            root['members'].setdefault(frame['index'],dict(frame,impact_ns=impact))
+            member=root['members'].setdefault(frame['index'],dict(frame,impact_ns=impact))
+            if cause.get('io_objects') and 'io_objects' not in member:
+                member['io_objects']=cause['io_objects']
 
     def group_refs(self,refs):
         """Expand one saved type across all target frames, including non-TOP1 roots."""
@@ -246,8 +249,19 @@ class SavedStatistics:
             members=list(self.groups[group]);comparison=self.statistics(members)
             value=display_statistics(comparison)
             value['baseline_comparison']=self._baseline_display(comparison)
-            result.append(dict(title='；'.join(dict.fromkeys(self.roots[ref]['name'] for ref in members)),
-                statistics=value))
+            group_display=dict(title='；'.join(dict.fromkeys(self.roots[ref]['name'] for ref in members)),
+                               statistics=value)
+            if self.roots[members[0]]['root_cause_id']=='io_blocking':
+                # Native file counts and estimates are scoped to their own frame.
+                # Choose the strongest file evidence per side without summing overlapping requests.
+                group_display['io_files']={}
+                for side in ('target','baseline'):
+                    objects=(obj for ref in members for frame in self.roots[ref]['members'].values()
+                             if frame['side']==side for obj in frame.get('io_objects',()))
+                    best=max(objects,key=lambda obj:(obj.get('impact_duration_ns') or obj.get('impact_ns') or 0,
+                                                     obj.get('count') or 0),default=None)
+                    group_display['io_files'][side]=best
+            result.append(group_display)
         return result
 
     def matching(self):

@@ -5,6 +5,7 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
 const SHOW_OPTIMIZATION_SOLUTIONS = false;
   let frameUiReady=false;
   let operationSummaryReturn=null;
+  let focusedReportFrame=null;
   const causeTitle=v=>globalThis.PerfSageFrameTraceEvidence.causeTitle(v);
   const displayNumber = v => v == null || v === '' ? '-' :
     Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
@@ -32,15 +33,16 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(maxLabelLength)el.title=el.value||'';
   };
 
-  function focusReportFrame(key,fromOperationSummary=false){
+  function focusReportFrame(key,fromOperationSummary=false,card=null,side='target'){
     if(!key||!frs)return;
-    switchFrameSide('target');
+    switchFrameSide(side);
     // An evidence reference identifies one sample, independent of prior filters.
     [fra,frc,fro,frr,frm,frb].filter(Boolean).forEach(input=>{input.value='';});
     if(frr)delete frr.overviewFirstConclusionRoot;
     if(frEvidence)frEvidence.checked=false;
     if(frCodrax)frCodrax.checked=false;
     cascadeFrame();
+    focusedReportFrame=card;
     frs.value=key;
     showPage('frame',fromOperationSummary);
   }
@@ -93,6 +95,43 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const title=document.getElementById('operationAnalysisTitle');
     const close=document.getElementById('operationAnalysisClose');
     const returnButton=document.getElementById('frameReturnToOperationSummary');
+    function withOperationEvidence(html,evidence){
+      let summary=evidence?.summary_html||evidence?.html||'';
+      const countsSlot=/<!-- operation-summary-totals:start -->[\s\S]*?<!-- operation-summary-totals:end -->/;
+      if(countsSlot.test(summary)){
+        const counts=html.match(/<div class="operation-statistics-totals">[^]*?<\/div>/)?.[0];
+        if(counts){
+          summary=summary.replace(countsSlot,()=>counts);
+          html=html.replace(counts,'');
+        }
+      }
+      const detail=evidence?.details_html;
+      if(detail){
+        const slot='<!-- operation-difference-details -->';
+        if(html.includes(slot)){
+          html=html.replace(slot,()=>detail);
+        }else{
+          html=html.replace('<!-- operation-evidence-details -->','');
+          const root=html.indexOf('<details class="root-statistics-section">');
+          let end=-1;
+          if(root>=0){
+            let depth=0;
+            for(const match of html.slice(root).matchAll(/<\/?details\b[^>]*>/gi)){
+              depth+=match[0].startsWith('</')?-1:1;
+              if(depth===0){end=root+match.index+match[0].length;break;}
+            }
+          }
+          if(end>=0){
+            html=html.slice(0,end)+detail+html.slice(end);
+          }else{
+            html=/<\/body\s*>/i.test(html)?html.replace(/<\/body\s*>/i,tag=>detail+tag):html+detail;
+          }
+        }
+      }
+      if(!summary)return html;
+      return /<body\b[^>]*>/i.test(html)?html.replace(/<body\b[^>]*>/i,body=>body+summary)
+        :evidence?.summary_html?summary+html:html+summary;
+    }
     if(dialog&&answer&&title&&close){
       let activeAnalysis=null;
       function clearAnalysis(){
@@ -107,37 +146,46 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         // The iframe has an opaque origin. Restore focus inside it by message.
         const restoreLink=`<script>window.addEventListener('message',function(event){
           if(event.source!==parent||event.data?.type!=='codrax-restore-frame-link')return;
-          const button=Array.from(document.querySelectorAll('[data-codrax-frame]'))
-            .find(link=>link.dataset.codraxFrame===event.data.comparison_id);
+          const {comparison_id,observation_id,side}=event.data;
+          const selector=comparison_id?'[data-codrax-frame]':'[data-codrax-observation]';
+          const button=Array.from(document.querySelectorAll(selector))
+            .find(link=>comparison_id?link.dataset.codraxFrame===comparison_id:
+              link.dataset.codraxObservation===observation_id&&(link.dataset.codraxSide||'target')===side);
           if(button){
+            for(let detail=button.closest('details');detail;detail=detail.parentElement?.closest('details'))detail.open=true;
             button.scrollIntoView({block:'center'});
             button.focus({preventScroll:true});
           }
         });<\/script>`;
-        answer.srcdoc=html?.includes('data-codrax-frame')?html+restoreLink:html;
+        answer.srcdoc=html?.includes('data-codrax-frame=')||html?.includes('data-codrax-observation=')?html+restoreLink:html;
         dialog.showModal();
       }
       globalThis.addEventListener('message',event=>{
         if(!dialog.open||event.source!==answer.contentWindow||event.data?.type!=='codrax-focus-frame')return;
-        const result=activeAnalysis?.agent_analysis?.frame_comparisons?.find(value=>value.comparison_id===event.data.comparison_id);
-        if(!result)return;
-        const target=result.target_frame;
-        const keys=target.report_frame_keys||[target.observation_id];
-        const card=(REPORT_DATA.frame?.items||[]).find(value=>keys.includes(value.frame_key)&&
+        const {comparison_id:comparisonId,observation_id:observationId,side}=event.data;
+        if(!activeAnalysis)return;
+        const frameSide=typeof comparisonId!=='string'&&side==='baseline'?'baseline':'target';
+        const target=typeof comparisonId==='string'
+          ? activeAnalysis.agent_analysis?.frame_comparisons?.find(value=>value.comparison_id===comparisonId)?.target_frame
+          : null;
+        const keys=target?(target.report_frame_keys||[target.observation_id]):
+          typeof observationId==='string'?[observationId]:[];
+        const cards=frameSide==='baseline'?REPORT_DATA.frame?.baseline_items:REPORT_DATA.frame?.items;
+        const card=(cards||[]).find(value=>keys.includes(value.frame_key)&&
           value.app_name===activeAnalysis.app_name&&value.test_scene_name===activeAnalysis.test_scene_name&&
           value.atom_scene_operation===activeAnalysis.atom_scene_operation);
         if(!card)return;
-        if(returnButton)operationSummaryReturn={comparisonId:result.comparison_id,discard:clearAnalysis};
+        if(returnButton)operationSummaryReturn={comparisonId,observationId,side:frameSide,discard:clearAnalysis};
         dialog.close();
-        focusReportFrame(card.frame_key,Boolean(returnButton));
+        focusReportFrame(card.frame_key,Boolean(returnButton),card,frameSide);
       });
       returnButton?.addEventListener('click',()=>{
         if(!operationSummaryReturn)return;
-        const {comparisonId}=operationSummaryReturn;
+        const {comparisonId,observationId,side}=operationSummaryReturn;
         operationSummaryReturn=null;
         showPage('overview');
         dialog.showModal();
-        answer.contentWindow.postMessage({type:'codrax-restore-frame-link',comparison_id:comparisonId},'*');
+        answer.contentWindow.postMessage({type:'codrax-restore-frame-link',comparison_id:comparisonId,observation_id:observationId,side},'*');
       });
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');
@@ -145,9 +193,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const row=rows[Number(button.dataset.operationAnalysis)];
         const agent=row?.agent_analysis;
         const analysis=agent?.status==='succeeded'?agent:row?.operation_statistics;
-        if(!analysis)return;
+        const evidence=row?.operation_evidence;
+        if(!analysis&&!evidence)return;
+        const documentHtml=analysis?.html||`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||'')}</p>`;
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,
-          analysis.html||`<!doctype html><meta charset="utf-8"><p>${esc(analysis.conclusion)}</p>`);
+          withOperationEvidence(documentHtml,evidence));
       });
       close.addEventListener('click',()=>dialog.close());
       dialog.addEventListener('close',()=>{if(!dialog.open&&!operationSummaryReturn)clearAnalysis();});
@@ -155,10 +205,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     }
     function render(){
       body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map((row,index)=>{
-        const coverage=row.agent_analysis?.comparison_coverage;
-        const adjusted=hasBaseline&&Number.isInteger(coverage?.comparable_frame_count_delta)&&Number.isInteger(coverage?.excluded_test_execution_frames)&&coverage.excluded_test_execution_frames>0;
-        const delta=adjusted?coverage.comparable_frame_count_delta:row.frame_count_delta;
-        const label=adjusted?`${delta>=0?'+':''}${delta}（排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧）`:delta==null?'—':delta>0?'+'+delta:String(delta);
+        const coverage=row.agent_analysis?.comparison_coverage??row.operation_statistics?.comparison_coverage;
+        const noSharedExecution=hasBaseline&&coverage?.common_executions===0&&Number.isInteger(coverage.raw_frame_count_delta);
+        const adjusted=hasBaseline&&!noSharedExecution&&Number.isInteger(coverage?.comparable_frame_count_delta)&&Number.isInteger(coverage?.excluded_test_execution_frames)&&coverage.excluded_test_execution_frames>0;
+        const delta=adjusted?coverage.comparable_frame_count_delta:noSharedExecution?coverage.raw_frame_count_delta:row.frame_count_delta;
+        const deltaLabel=delta==null?'—':delta>0||(adjusted&&delta===0)?'+'+delta:String(delta);
+        const label=adjusted?`${deltaLabel}（排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧）`:
+          noSharedExecution?`${deltaLabel}（原始差值，无同执行对照）`:deltaLabel;
         const rawDelta=row.frame_count_delta;
         const color=rawDelta==null||rawDelta===0?'diff-neutral':rawDelta>0?'diff-positive':'';
         const style=rawDelta!=null&&rawDelta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
@@ -167,7 +220,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           hostGeneration(frame.status,false,frame.in_progress).active);
         const missingAnalysis=!hasBaseline?((page-1)*pageSize+index>=5?'未纳入 TOP5':row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
-        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html);
+        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
+          row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
         const analysisStatus=agent?.status==='succeeded'
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
@@ -355,6 +409,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
 
   function switchFrameSide(side){
+    focusedReportFrame=null;
     const frameSide=side==='baseline'?'baseline':'target';
     const baseline=frameSide==='baseline';
     if(frSide)frSide.value=frameSide;
@@ -983,7 +1038,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           if(!(i.baseline_match?.matched||i.baseline_match?.reference_only) || !i.baseline) return false;
           if(i.baseline.frame_status !== frb.value) return false;
         }
-        return !q||getFrameSearchText(i,firstCauseOnly).includes(q);
+        return focusedReportFrame ? i===focusedReportFrame : !q||getFrameSearchText(i,firstCauseOnly).includes(q);
       }).sort((a,b)=>compareReportFrames(a,b,frsort.value));
       frcount.textContent=filteredFrames.reduce((total,row)=>total+(row.frame_count??1),0);
     }
@@ -1007,7 +1062,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frm)frm.addEventListener("change",renderFrames);
   if(frb)frb.addEventListener("change",renderFrames);
   frMechanism?.addEventListener('change',renderFrames);
-  if(frs)frs.addEventListener("input",renderFrames);
+  if(frs)frs.addEventListener("input",()=>{focusedReportFrame=null;renderFrames();});
   document.getElementById('frFirstCauseOnly')?.addEventListener('change',renderFrames);
   if(frsort)frsort.addEventListener("change",renderFrames);
   if(frEvidence)frEvidence.addEventListener('change',renderFrames);

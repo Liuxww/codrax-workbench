@@ -4,21 +4,20 @@ const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  con
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'));
-function fixture(rows,available=true,hasBaseline=true){
+function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[]){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
  const restoreMessages=[];
  const answer={srcdoc:'',contentWindow:{postMessage(message){restoreMessages.push(message);}},removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
  const returnButton={hidden:true,addEventListener(event,fn){this.click=fn;}};
  const pager={innerHTML:'',querySelector(selector){return {addEventListener(event,fn){buttons[selector]=fn;}}}};
- const documentEvents={};
- const messages={},focused=[];
+ const messages={},focused=[],focusedCards=[],focusedSides=[];
  const context={operationSummaryReturn:null,pages:[],tabs:[],history:{},frameUiReady:false,
-   addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key,fromSummary){focused.push(key);context.showPage('frame',fromSummary);},
-   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id})))}},ov:{operation_comparison:{rows,count_comparison_available:available}},
-   document:{addEventListener(event,fn){documentEvents[event]=fn;},getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
+   addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key,fromSummary,card,side){focused.push(key);focusedCards.push(card);focusedSides.push(side);context.showPage('frame',fromSummary);},
+   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available}},
+   document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
- return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},related(index){documentEvents.click({target:{closest(){return {dataset:{relatedOperationAnalysis:String(index)}};}}});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
+ return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
 const f=fixture(rows);
@@ -35,6 +34,29 @@ const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.bo
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
 const analyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',rank:1,title:'<title>',conclusion:'<script>evil()</script>'}},{...rows[1],agent_analysis:{status:'failed',rank:2,error:'/srv/private/report.html'}}]);
+const nativeEvidence=fixture([{...rows[0],operation_evidence:{html:'<section>操作劣化证据</section>'},
+ agent_analysis:{status:'succeeded',html:'<!doctype html><html><head><meta charset="utf-8"></head><body><p>原分析</p></body></html>'}}]);
+nativeEvidence.open(0);
+assert(nativeEvidence.answer.srcdoc.includes('<body><section>操作劣化证据</section><p>原分析</p>'));
+const summaryList='<section><h2>操作总结</h2><ol><li>甲</li><li>乙</li><li>丙</li><li>丁</li></ol></section>';
+const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
+for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
+ const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';
+ const drawer=fixture([{...rows[0],operation_statistics:{html:oldAnalysis},
+  operation_evidence:{summary_html:summaryList,details_html:extraEvidence}}]);
+ drawer.open(0);
+ assert(drawer.answer.srcdoc.includes('<body>'+summaryList+'<h2>辅助统计与快速分析</h2>'));
+ assert(drawer.answer.srcdoc.includes('</summary></details></details>'+extraEvidence+'<p>其他统计</p>'));
+ assert.equal(drawer.answer.srcdoc.split('traversal').length,2);
+}
+const countLine='<div class="operation-statistics-totals"><strong>目标 17 帧</strong> · <strong>基线 10 帧</strong> · <strong>差值 +0（排除测试用例执行差异 27 帧）</strong> · <strong>原始差值 +7</strong></div>';
+const countSlot='<!-- operation-summary-totals:start --><p>丢帧比基线多 7 帧（17 比 10）。</p><!-- operation-summary-totals:end -->';
+const countDrawer=fixture([{...rows[0],operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2>'+countLine+'</body>'},
+ operation_evidence:{summary_html:summaryList.replace('</h2>','</h2>'+countSlot)}}]);
+countDrawer.open(0);
+assert(countDrawer.answer.srcdoc.includes('<h2>操作总结</h2>'+countLine+'<ol>'));
+assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
+assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
 assert(analyzed.body.innerHTML.includes('查看分析'));
 assert(!analyzed.body.innerHTML.includes('evil()')&&!analyzed.body.innerHTML.includes('&lt;title&gt;'));
 assert(analyzed.body.innerHTML.includes('分析失败')&&!analyzed.body.innerHTML.includes('/srv/private'));
@@ -143,10 +165,44 @@ linked.showPage('frame');
 assert(linked.returnButton.hidden);
 assert.equal(linked.answer.srcdoc,'');
 
+const rootStatsRow={...rows[0],operation_statistics:{html:'<button data-codrax-observation="saved-frame">VSync 123</button>'}};
+const exactCard={...rows[0],frame_key:'saved-frame',target:{vsync_id:123}};
+const rootStats=fixture([rootStatsRow],true,false,[
+  {...rows[1],frame_key:'saved-frame',target:{vsync_id:123}},
+  {...rows[0],frame_key:'other-frame',target:{vsync_id:123}},
+  exactCard,
+]);
+rootStats.open(0);
+assert(rootStats.answer.srcdoc.includes('codrax-restore-frame-link'));
+rootStats.message({type:'codrax-focus-frame',observation_id:'saved-frame'},{});
+rootStats.message({type:'codrax-focus-frame',observation_id:'123'});
+assert(rootStats.dialog.open&&rootStats.focused.length===0);
+rootStats.message({type:'codrax-focus-frame',observation_id:'saved-frame'});
+assert.deepEqual(rootStats.focusedCards,[exactCard]);
+assert(!rootStats.dialog.open&&!rootStats.returnButton.hidden);
+rootStats.returnButton.click();
+assert(rootStats.dialog.open);
+assert.equal(rootStats.restoreMessages[0].observation_id,'saved-frame');
+
+const baselineCard={...exactCard,side:'baseline'};
+const baselineStats=fixture([rootStatsRow],true,true,[exactCard],[baselineCard]);
+baselineStats.open(0);
+baselineStats.message({type:'codrax-focus-frame',observation_id:'saved-frame',side:'baseline'});
+assert.deepEqual(baselineStats.focusedCards,[baselineCard]);
+assert.deepEqual(baselineStats.focusedSides,['baseline']);
+baselineStats.returnButton.click();
+assert.equal(baselineStats.restoreMessages[0].side,'baseline');
+assert.equal(baselineStats.restoreMessages[0].observation_id,'saved-frame');
+
 const adjusted=fixture([{...rows[0],target_count:29,baseline_count:5,frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}}]);
 assert(adjusted.body.innerHTML.includes('+0（排除测试用例执行差异 24 帧）'));
 assert(adjusted.body.innerHTML.includes('原始丢帧差值：+24'));
 assert(adjusted.body.innerHTML.includes('class="diff-positive"'));
+const noShared=fixture([{...rows[0],target_count:17,baseline_count:10,frame_count_delta:7,
+ operation_statistics:{comparison_coverage:{common_executions:0,raw_frame_count_delta:7,
+  comparable_frame_count_delta:0,excluded_test_execution_frames:27}}}]);
+assert(noShared.body.innerHTML.includes('+7（原始差值，无同执行对照）'));
+assert(!noShared.body.innerHTML.includes('27 帧'));
 const rawOrder=fixture([
  {...rows[0],atom_scene_operation:'raw-first',frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}},
  {...rows[1],atom_scene_operation:'raw-second',frame_count_delta:10,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:9,excluded_test_execution_frames:1}}}

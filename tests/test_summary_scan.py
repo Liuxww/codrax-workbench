@@ -25,6 +25,8 @@ def test_native_scan_reuses_detector_and_writes_no_files(tmp_path,incomplete_tid
         start=1+i*.15
         lines.extend([f'com.example.app-100 (100) [000] .... {start:.9f}: print: B|100|Choreographer#doFrame {i+1}',
             f'com.example.app-100 (100) [000] .... {start+duration:.9f}: print: E'])
+    lines.extend(['com.example.app-100 (100) [000] .... 1.800000000: print: B|100|DispatchTouchEvent type:1',
+                  'com.example.app-100 (100) [000] .... 1.810000000: print: E'])
     if incomplete_tid:
         # Closed marker with missing frame identity is retained by the catalogue.
         lines.extend([f'com.other.app-{incomplete_tid} ({incomplete_tid}) [000] .... 1.900000000: print: B|{incomplete_tid}|Choreographer#doFrame',
@@ -45,6 +47,36 @@ def test_native_scan_reuses_detector_and_writes_no_files(tmp_path,incomplete_tid
         incomplete_frame_markers=incomplete_tid==100)
     assert not result['truncated'] and set(tmp_path.rglob('*'))==before
     assert all(a['start_ns']<b['start_ns'] for a,b in zip(result['frames'],result['frames'][1:]))
+    from perfsage.vnext.summary_scan import scan_operation_clip
+    compact=scan_operation_clip(dict(path=str(path),thread_id=100,start_ns=1_000_000_000,end_ns=40_000_000_000),
+        source(path),config,lambda:False)
+    assert compact['frames']==[] and compact['counts']==result['counts']
+    assert compact['distribution']==result['distribution'] and set(tmp_path.rglob('*'))==before
+    touch,=compact['operation_events']
+    assert touch['kind']=='touch' and touch['first_ns']==touch['last_ns']==1_800_000_000
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_native_operation_timing_buckets_use_complete_normal_frames(tmp_path,platform):
+    from test_native_parallel_1_sources_scopes import _config
+    from perfsage.vnext.summary_scan import scan_operation_clip
+    rows=[]
+    for i,duration in enumerate((.005,.006,.007,.05,.01,.01)):
+        start=1+i*.10
+        name=(f'H:OnVsyncEvent now:{round(start*1e9)} vsyncId:{i+1}' if platform=='harmony'
+            else f'Choreographer#doFrame {i+1}')
+        rows+= [f'com.example.app-100 (100) [000] .... {start:.9f}: print: B|100|{name}',
+                f'com.example.app-100 (100) [000] .... {start+duration:.9f}: print: E']
+    path=tmp_path/'timing.ftrace'
+    path.write_text('\n'.join(rows)+'\n','utf-8')
+    clip=dict(path=str(path),thread_id=100,start_ns=1_000_000_000,end_ns=2_000_000_000,
+        timing_segment=dict(start_ns=1_000_000_000,end_ns=1_800_000_000,bins=2))
+    config=_config()
+    config['frame_platform']=platform
+    measured=scan_operation_clip(clip,dict(source(path),platform=platform),config,lambda:False)
+    assert measured['timing_buckets']==[
+        dict(start_ns=1_000_000_000,end_ns=1_400_000_000,count=3,median_ns=6_000_000,p90_ns=6_000_000),None]
+    assert measured['frames']==[] and measured['counts']['jank']==1
 
 
 @pytest.mark.parametrize('has_format',[True,False])
