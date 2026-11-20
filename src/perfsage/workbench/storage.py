@@ -63,7 +63,7 @@ def _acquire_write(db, cancelled,wait_seconds=None):
         from .contracts import WorkbenchError
         raise WorkbenchError('cancelled', 409)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 TABLES = [
 '''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
  enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
@@ -118,6 +118,10 @@ WRITE_INDEXES = (
     'CREATE INDEX IF NOT EXISTS assets_project_available_path ON assets(project_id,available,storage_path)',
     'CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)',
     'CREATE INDEX IF NOT EXISTS audit_object_action ON audit(object_id,action,id)',
+    "CREATE INDEX IF NOT EXISTS datasets_list ON datasets(created DESC,id DESC) WHERE status!='deleted'",
+    "CREATE INDEX IF NOT EXISTS datasets_project_list ON datasets(project_id,created DESC,id DESC) WHERE status!='deleted'",
+    'CREATE INDEX IF NOT EXISTS jobs_list ON jobs(created DESC,id DESC)',
+    "CREATE INDEX IF NOT EXISTS jobs_dataset_prepare ON jobs(dataset_id,created DESC) WHERE kind='prepare'",
 )
 
 
@@ -212,6 +216,13 @@ class Store:
                 from .input_capacity import initialize as initialize_input_capacity
                 initialize_input_capacity(db,self.root)
                 db.execute('PRAGMA user_version=8')
+            if version<9:
+                from .dataset_views import manifest_summary,save_manifest_summary
+                db.execute('CREATE TABLE dataset_manifest_summaries(dataset_id TEXT PRIMARY KEY '
+                           'REFERENCES datasets(id) ON DELETE CASCADE,summary TEXT NOT NULL)')
+                for row in db.execute("SELECT id,manifest FROM datasets WHERE manifest IS NOT NULL ORDER BY id"):
+                    save_manifest_summary(db,row['id'],manifest_summary(json.loads(row['manifest'] or '{}')))
+                db.execute('PRAGMA user_version=9')
         from .input_capacity import recover_stopped_writers
         if recover:recover_stopped_writers(self)
         return self

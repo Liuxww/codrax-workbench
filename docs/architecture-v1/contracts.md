@@ -2741,13 +2741,22 @@ reconcile_local_inputs(store,project_id?,dataset_ids?,owner_job_id?)先读取登
 关闭SQL连接后检查受控projects/<id>内的本地路径。仅可读且无重解析点的项目根内
 确定ENOENT可判缺失；权限错误、根不可读、外部路径和共享引用不改状态。活跃任务
 及其同路径别名受保护；版本worker只在开始获取前允许排除自身任务的保护。
-短写事务复核dataset全部字段、资产快照、活跃任务和路径别名后，将缺失资产available
+短写事务复核目录与可用性所需的 dataset 字段、资产快照、活跃任务和路径别名后，将缺失资产available
 置0，增加dataset revision，保存input_reconciliation.missing_asset_ids及审计。
 不删除文件、登记、manifest、历史报告，不改内容摘要，不把重新出现的文件自动信任。
 
 数据和版本列表的自动轮询使用 `poll=true`，直接读取已登记的可用性。普通 GET
 保留即时盘点行为，分别校验当前页和已登记版本，版本列表只投影一次。非共享分析提交前
 盘点所选数据。共享POST保留既有metadata-only后台身份路径。
+数据列表从 SQLite 读取独立的 manifest 摘要。摘要在发布、版本输入释放或备份恢复时
+与 manifest 同事务更新，旧库在 schema 9 升级时用原数据回填。原始 manifest 仍用于分析。
+数据、任务和版本列表支持 `ETag / If-None-Match`。服务按当前响应生成 ETag，
+内容相同返回 304 空响应，客户端保留当前列表。任务 ETag 包含从文件读取的实时进度。
+页面按当前页签自动读取列表，前台间隔 8 秒，隐藏时 15 秒。支持 BroadcastChannel 和
+localStorage 的同源、同账号页面由一个标签页发起自动读取，并复用相同查询的响应。
+部署前停止旧服务和写入进程并备份 SQLite。首次启动执行 schema 8 到 9 的一次性回填。
+回退到 schema 8 版本时，先停服务，在同一事务删除派生表
+`dataset_manifest_summaries` 并设置 `PRAGMA user_version=8`，保留业务记录和原始 manifest。
 GET数据列表增加input_availability=registered|missing与missing_asset_count，版本
 列表增加同一可用性字段。missing显示原始输入缺失并禁选；分析/恢复返回input_missing，
 需重新接入验证，明确删除／放弃清理仍可执行。登记与任务历史继续可见，不伪装成已删除。

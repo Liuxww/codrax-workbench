@@ -65,7 +65,8 @@ def _finalize_pending(store,dataset_id,key,asset_id,job=None):
         manifest=json.loads(original_manifest or '{}')
         if manifest.get('entries'):
             manifest['entries']=[row for row in manifest['entries'] if row.get('asset_id')!=asset_id]
-        replacement,manifest_text=encode(frozen),encode(manifest)
+        from .dataset_views import manifest_summary,save_manifest_summary
+        replacement,manifest_text,summary=encode(frozen),encode(manifest),manifest_summary(manifest)
         with store.db(write=True) as db:
             if job is not None:
                 current_job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
@@ -77,6 +78,7 @@ def _finalize_pending(store,dataset_id,key,asset_id,job=None):
             changed=db.execute('UPDATE datasets SET request=?,manifest=? WHERE id=? AND request=? AND manifest IS ?',
                                (replacement,manifest_text,dataset_id,original,original_manifest)).rowcount
             if changed!=1:raise WorkbenchError('input_changed',409)
+            save_manifest_summary(db,dataset_id,summary)
         return
     raise WorkbenchError('input_changed',409,retryable=True)
 

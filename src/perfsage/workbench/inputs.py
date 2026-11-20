@@ -826,6 +826,7 @@ def _input_results(values,check,workers,cancelled):
 
 
 def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *, workers=None):
+    from .dataset_views import manifest_summary,save_manifest_summary
     """Freeze a selection once, then hash/check its exact files on every retry."""
     with store.db() as db:
         dataset = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
@@ -862,10 +863,12 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                 raise
             if updated!=manifest or (dataset['status']=='failed' and dataset['error_code'] in
                                     ('operation_preparation_failed','inode_preparation_failed')):
+                summary=manifest_summary(updated)
                 with store.db(write=True) as db:
                     db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
                         (encode(updated),'partial' if updated.get('errors') else 'ready',
                          'partial_inputs' if updated.get('errors') else None,dataset_id))
+                    save_manifest_summary(db,dataset_id,summary)
             manifest=updated
             return manifest
         try:
@@ -873,6 +876,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                 from .zip_uploads import expand
                 sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
                 proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress,workers=workers)
+                summary=manifest_summary(proposed)
                 with store.db(write=True) as db:
                     prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
                     if prior:
@@ -880,6 +884,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                     else:
                         manifest = proposed
                         db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
+                        save_manifest_summary(db,dataset_id,summary)
             entries, errors = [], list(manifest['errors'])
             candidates=manifest['candidates']
             if request.get('trace_selection'):
@@ -906,6 +911,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
             manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
             from .prepared_metadata import prepare
             manifest=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
+            summary=manifest_summary(manifest)
             from .input_progress import PreparationStage
             with PreparationStage('input_registration',dataset_id=dataset_id,entries=len(entries),errors=len(errors)):
                 with store.db(write=True) as db:
@@ -930,6 +936,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
                     failure=next(iter(codes)) if len(codes)==1 else 'no_supported_inputs'
                     db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
                                (encode(manifest), status, 'partial_inputs' if entries and errors else (failure if status=='failed' else None), dataset_id))
+                    save_manifest_summary(db,dataset_id,summary)
             return manifest
         except WorkbenchError as exc:
             with store.db(write=True) as db:

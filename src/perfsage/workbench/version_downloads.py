@@ -174,9 +174,12 @@ def prepare_version_dataset(store,job,cancelled,progress):
         failure=failed_traces.get(encode([group['selection_id'],item['id']]))
         if failure:proposed['errors'].append(failure)
     if old.get('prepared_metadata'):proposed['prepared_metadata']=old['prepared_metadata']
+    from .dataset_views import manifest_summary,save_manifest_summary
+    summary=manifest_summary(proposed)
     with store.db(write=True) as db:
         db.execute('UPDATE datasets SET manifest=?,request=? WHERE id=?',
                    (encode(proposed),encode(frozen),job['dataset_id']))
+        save_manifest_summary(db,job['dataset_id'],summary)
     manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress,workers=max(1,int(allocation)))
     metadata=manifest.get('prepared_metadata')
     if metadata is not None:
@@ -187,9 +190,11 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 errors=[failed_maps[key] for key in sorted(failed_maps)]))
         if warnings!=metadata.get('warnings',[]):
             manifest=dict(manifest,prepared_metadata=dict(metadata,warnings=warnings))
+            summary=manifest_summary(manifest)
             if cancelled():raise WorkbenchError('cancelled',409)
             with store.db(write=True) as db:
                 db.execute('UPDATE datasets SET manifest=? WHERE id=?',(encode(manifest),job['dataset_id']))
+                save_manifest_summary(db,job['dataset_id'],summary)
     # Preserve failed Trace records while allowing valid siblings to publish.
     # Auxiliary preparation and an entirely unusable selection still fail.
     if manifest.get('errors'):

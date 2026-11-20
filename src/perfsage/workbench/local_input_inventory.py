@@ -68,7 +68,8 @@ def reconcile_local_inputs(store, *, project_id=None, dataset_ids=None, owner_jo
     observed hashes and bytes stay intact; missing datasets require re-intake.
     """
     with store.db() as db:
-        sql="SELECT * FROM datasets WHERE status NOT IN ('deleted','deleting','deletion_failed','cleaned','cleanup_pending')"
+        sql=("SELECT id,project_id,status,request,revision,error_code FROM datasets "
+             "WHERE status NOT IN ('deleted','deleting','deletion_failed','cleaned','cleanup_pending')")
         args=[]
         if project_id is not None:sql+=' AND project_id=?';args.append(project_id)
         if dataset_ids is not None:
@@ -94,7 +95,8 @@ def reconcile_local_inputs(store, *, project_id=None, dataset_ids=None, owner_jo
         previous=request.get('input_reconciliation',{}).get('missing_asset_ids',[])
         request['input_reconciliation']=dict(missing_asset_ids=sorted(set(previous)|{row['id'] for row in missing}))
         with store.db(write=True) as db:
-            current=db.execute('SELECT * FROM datasets WHERE id=?',(data['id'],)).fetchone()
+            current=db.execute('SELECT id,project_id,status,request,revision,error_code FROM datasets WHERE id=?',
+                               (data['id'],)).fetchone()
             if not current or dict(current)!=data:continue
             protected_now=_active(db,owner_job_id)
             paths={row[0] for row in db.execute('SELECT storage_path FROM assets WHERE available=1 AND dataset_id IN ('+

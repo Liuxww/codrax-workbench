@@ -9,7 +9,7 @@ import sys
 
 import pytest
 from test_workbench_inputs import environment
-from perfsage.workbench.storage import Store
+from perfsage.workbench.storage import SCHEMA_VERSION,Store
 from perfsage.workbench.inputs import UploadSink
 from perfsage.workbench import input_capacity as capacity
 from perfsage.workbench.contracts import WorkbenchError
@@ -186,7 +186,7 @@ def test_schema7_census_preserves_legacy_promises_and_unknown_owned_files(enviro
     (directory/'old.part.capacity.json').write_text('12')
     Store(store.root).initialize()
     assert totals(store)==(3,12,0)
-    with store.db() as db:assert db.execute('PRAGMA user_version').fetchone()[0]==8
+    with store.db() as db:assert db.execute('PRAGMA user_version').fetchone()[0]==SCHEMA_VERSION
 
 
 def test_rollback_exports_live_sql_promises_for_schema7(environment):

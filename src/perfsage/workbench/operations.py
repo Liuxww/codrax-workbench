@@ -263,12 +263,13 @@ def restore(archive, destination):
                 if stats.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
                     raise WorkbenchError('invalid_backup_database')
         with store.db(write=True) as db:
-            if db.execute('PRAGMA user_version').fetchone()[0] not in range(1,SCHEMA_VERSION+1) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            version=db.execute('PRAGMA user_version').fetchone()[0]
+            if version not in range(1,SCHEMA_VERSION+1) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise WorkbenchError('invalid_backup_database')
             db.execute('DELETE FROM sessions')
             # Only reservation metadata is copied; the clone must never use
             # source-workspace PIDs/paths to reclaim source bytes.
-            if db.execute('PRAGMA user_version').fetchone()[0]>=8:
+            if version>=8:
                 restored_promises=[dict(row) for row in db.execute('SELECT * FROM input_capacity_reservations')]
             db.execute('DELETE FROM login_attempts')
             db.execute("UPDATE jobs SET status='recovery_required',pid=NULL,start_identity=NULL,explicit_resume=0 WHERE status IN ('running','preparing','queued','accepted')")
@@ -288,6 +289,7 @@ def restore(archive, destination):
                 mapped = _remap(artifact['path'], manifest['original_workspace'], destination) if manifest['full'] else None
                 available = bool(mapped and (staging / Path(mapped).relative_to(destination)).is_file())
                 db.execute('UPDATE artifacts SET path=?,state=? WHERE id=?', (mapped or '', 'published' if available else 'unavailable', artifact['id']))
+            from .dataset_views import manifest_summary,save_manifest_summary
             for dataset in db.execute('SELECT * FROM datasets').fetchall():
                 if not dataset['manifest']:
                     continue
@@ -305,6 +307,7 @@ def restore(archive, destination):
                 frozen['candidates'] = list(usable)
                 db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
                            (encode(frozen), 'ready' if usable else 'failed', 'restore_source_unavailable' if len(usable) != len(json.loads(dataset['manifest']).get('entries', [])) else dataset['error_code'], dataset['id']))
+                if version>=9:save_manifest_summary(db,dataset['id'],manifest_summary(frozen))
         store.initialize(recover=False)
         with store.db(write=True) as db:
             from .input_capacity import initialize as rebuild_capacity,key

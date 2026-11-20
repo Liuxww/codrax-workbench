@@ -1,6 +1,8 @@
 const API = '/api/workbench/v1';
 const pageRelease = document.querySelector?.('meta[name="workbench-release"]')?.content;
 let releaseChanged = false, bootstrapPending = true, disconnected = false;
+const foregroundPollMs=8000, backgroundPollMs=15000;
+let pollRelay=null;
 const $ = id => document.getElementById(id);
 function randomId() {
   if(typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -17,8 +19,8 @@ const versionGroups = [
 let versionImportPending = null;
 async function loadVersionDatasets(generation=state.generation,poll=false) {
   const previous=state.versionDatasets || [];
-  const result=await request(poll?'/version-datasets?poll=true':'/version-datasets');
-  if(generation!==state.generation) return;
+  const result=await listPage('/version-datasets',poll?'/version-datasets?poll=true':'/version-datasets',poll);
+  if(!result || generation!==state.generation) return;
   state.versionDatasets=result.datasets || [];
   const registered=new Set(state.versionDatasets.map(row=>row.dataset_id));
   for(const row of previous) {
@@ -359,6 +361,7 @@ async function request(path, options = {}) {
     releaseChanged=true;
     throw serviceError('release_changed','服务已更新，请刷新页面以载入新版本。未提交的表单请先保存。');
   }
+  if(options.listResponse && response.status===304) return {etag:options.headers?.['If-None-Match']};
   if(response.ok && options.onEvent && response.body?.getReader) {
     const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result;
     const streamTimer=options.timeout_ms===null?null:setTimeout(()=>controller?.abort(),options.timeout_ms || 125000);
@@ -396,7 +399,7 @@ async function request(path, options = {}) {
     const error = new Error(errors[code] || content.message || `请求失败（${response.status}）`);
     error.code = code; throw error;
   }
-  return content;
+  return options.listResponse?{body:content,etag:response.headers?.get('ETag')}:content;
 }
 function serviceError(code,message) {const error=new Error(message && message!==code ? message : errors[code] || message || '请求失败。');error.code=code;return error;}
 function uploadResponse(url,headers,body,onProgress) {
@@ -424,6 +427,7 @@ async function busy(form, action) {
   try {return await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  pollRelay?.close();pollRelay=null;
   clearDirectorySelection();
   state.assistantProvider='langchain';
   if(analysisDialogContext) closeAnalysisDialog();
@@ -458,6 +462,11 @@ function tab(name,userInitiated=false) {
   if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
 }
 function merge(old, incoming) {const seen = new Set(); return [...incoming,...old].filter(x => {if(seen.has(x.id)) return false; seen.add(x.id); return true;}).sort((a,b) => b.created-a.created || b.id.localeCompare(a.id));}
+function replaceListHead(previous,items,head,hasMore) {
+  const last=items.at(-1);
+  return merge(previous.filter(item=>!head?.has(item.id) ||
+    (hasMore && last && (item.created<last.created || (item.created===last.created && item.id<last.id)))),items);
+}
 async function enter(session) {
   state.user = session.user || session; state.csrf = session.csrf || state.csrf;
   $('username').textContent = state.user.username; $('username').title = `公开账号 ID：${state.user.id}`; $('account').hidden = false; $('login-panel').hidden = true;
@@ -472,19 +481,22 @@ async function enter(session) {
   options($('project-select'), state.projects, x => x.name, state.project?.id);
   $('empty-project').hidden = state.projects.length > 0; $('project-content').hidden = !state.projects.length;
   if (state.projects.length) await selectProject(workspace.id);
-  tab('assistant'); await readBatch([loadCodraxSlots(),loadVersionDatasets(),loadSavedConversations()]);
+  tab('assistant'); await loadSavedConversations();
 }
 async function selectProject(id) {
   versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
   const generation = ++state.generation;
   if(state.project?.id !== id) {state.pending = null; state.reruns.clear();}
   state.project = state.projects.find(x => x.id === id); state.datasets = []; state.jobs = []; state.selectedJob = null;
+  state.listPages=new Map();state.datasetCursor=null;state.jobCursor=null;
+  state.datasetHead=null;state.jobHead=null;
   state.datasetRoles={};state.datasetPage=0;
+  renderDatasets();renderJobs();$('jobs-more').hidden=true;
   state.historySelected=new Map();state.historyChoices=[];state.historyCursor=null;state.historyRevision=(state.historyRevision || 0)+1;renderHistoryChoices();
   closeJobDetail(); $('import-controls').hidden = !capability('analyze'); 
   $('analysis-submit').disabled = !capability('analyze'); $('analysis-help').textContent = capability('analyze') ? '' : '请重新登录后提交分析。';
   $('root-select').replaceChildren(); $('directory-submit').disabled = true;
-  await readBatch([loadDatasets(false,generation),loadJobs(false,generation),loadProfiles(generation),loadRoots(generation)]);
+  await readBatch([loadProfiles(generation),loadRoots(generation)]);
 }
 async function loadRoots(generation) {
   const id = state.project.id;
@@ -560,6 +572,7 @@ function newManualAnalysis() {
   $('kind-select').value='trace';
   updateAnalysisRanges();
   tab('analysis',true);
+  if(!state.datasetHead) guarded(()=>loadDatasets(false,state.generation,true));
 }
 $('analysis-range-clear').addEventListener('click',()=>{state.analysisTimeRange=null;updateAnalysisRanges();});
 $('kind-select').addEventListener('change',updateAnalysisRanges);
@@ -579,16 +592,18 @@ function setDurationThreshold(value) {
 $('duration-threshold-number').addEventListener('input',()=>setDurationThreshold($('duration-threshold-number').value));
 async function loadDatasets(more = false, generation = state.generation, poll = false) {
   const suffix = more && state.datasetCursor ? '&cursor=' + encodeURIComponent(state.datasetCursor) : '';
-  const result = await request(`/datasets?limit=20${suffix}${poll?'&poll=true':''}`);
-  if (generation !== state.generation) return;
+  const path=`/datasets?limit=20${suffix}`;
+  const result=more?await request(path):await listPage('/datasets',path+(poll?'&poll=true':''),poll);
+  if (!result || generation !== state.generation) return;
   const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id));
   for(const item of items) {
     if(['cleanup_pending','cleaned','deleting','deletion_failed','deleted'].includes(item.status)) resetAssistantVersionDataset(item.id);
   }
   // A tab refresh must not discard older datasets already loaded by pagination.
   // Incoming records own current status, including completed version preparation.
-  state.datasets = merge(state.datasets,items);
-  if (!poll) state.datasetCursor = result.next_cursor || null;
+  state.datasets=more?merge(state.datasets,items):replaceListHead(state.datasets,items,state.datasetHead,result.next_cursor);
+  if(!more) state.datasetHead=new Set(items.map(item=>item.id));
+  if (!poll || !state.datasetCursor) state.datasetCursor = result.next_cursor || null;
   renderDatasets();
 }
 Object.assign(labels,{deleting:'正在删除',deletion_failed:'删除未完成',deleted:'已删除'});
@@ -781,11 +796,14 @@ async function loadJobs(more = false, generation = state.generation, poll = fals
   const filters = ($('job-search').value.trim() ? '&q='+encodeURIComponent($('job-search').value.trim()) : '') + ($('job-status-filter').value ? '&status='+encodeURIComponent($('job-status-filter').value) : '');
   const scope = state.assistantJobScope || {};
   const scopedFilters = Object.entries(scope).map(([key,value]) => '&'+key+'='+encodeURIComponent(value)).join('');
-  const result = await request(`/jobs?limit=20${filters}${scopedFilters}${suffix}`);
+  const path=`/jobs?limit=20${filters}${scopedFilters}${suffix}`;
+  const result=more?await request(path):await listPage('/jobs',path,poll);
   if(queryRevision !== (state.jobQueryRevision || 0)) return;
-  if (generation !== state.generation) return;
-  const items = rows(result,'jobs'); state.jobs = more ? merge(items,state.jobs) : poll ? merge(state.jobs,items) : items;
-  if (!poll) state.jobCursor = result.next_cursor || null;
+  if (!result || generation !== state.generation) return;
+  const items=rows(result,'jobs');
+  state.jobs=more?merge(items,state.jobs):poll?replaceListHead(state.jobs,items,state.jobHead,result.next_cursor):items;
+  if(!more) state.jobHead=new Set(items.map(item=>item.id));
+  if (!poll || !state.jobCursor) state.jobCursor = result.next_cursor || null;
   $('jobs-more').hidden = !state.jobCursor; renderJobs();updateAssistantJobs();
 }
 async function submitJobAction(job,action) {
@@ -909,7 +927,9 @@ async function showJob(id,{refresh=false}={}) {
   const revision = ++state.detailRevision;
   if(state.detailJob !== id) {$('job-detail-content').replaceChildren(); $('artifact-list').replaceChildren();}
   state.detailJob = id;
-  const [detail,artifacts] = await Promise.all([request(`/jobs/${encodeURIComponent(id)}`),request(`/jobs/${encodeURIComponent(id)}/artifacts`)]);
+  const path=`/jobs/${encodeURIComponent(id)}`;
+  const read=refresh?async path=>(await pollRead(path)).body:request;
+  const [detail,artifacts] = await Promise.all([read(path),read(path+'/artifacts')]);
   if (generation !== state.generation || state.detailJob !== id || revision !== state.detailRevision || !state.user || $('workspace').hidden || state.activeTab!=='jobs' || $('tab-jobs').hidden) return;
   $('job-detail').hidden = false; $('job-detail-backdrop').hidden = false; $('job-detail-content').replaceChildren();
   const savedJob = detail.job || detail;
@@ -1006,10 +1026,11 @@ document.addEventListener('workbench-evidence',event => guarded(async () => {
 function showPassword() {$('workspace').hidden = true; $('password-panel').hidden = false; $('password-current').focus();}
 async function loadUsers() {const users = rows(await request('/admin/users'),'users'); $('users-list').replaceChildren(); for(const user of users) $('users-list').append(node('p',`${user.username} · ${user.enabled ? '有效' : '已禁用'} · ${user.id}`));}
 let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
-async function loadClusterPerformance(generation=state.generation) {
+async function loadClusterPerformance(generation=state.generation,poll=false) {
   if(clusterPerformancePending) return;clusterPerformancePending=true;
   try {
-    const value=await request('/cluster/performance');if(generation!==state.generation) return;
+    const value=poll?(await pollRead('/cluster/performance')).body:await request('/cluster/performance');
+    if(generation!==state.generation) return;
     const box=$('cluster-performance');box.replaceChildren();const local=value.console;
     const seconds=local.average_execution_seconds;
     const rows=[['运行中分析',local.running],['等待中分析',local.waiting],['近一小时完成',`${local.jobs_per_hour} 任务/h`],
@@ -1027,10 +1048,11 @@ function clusterBytes(value) {
   if(typeof value!=='number'||!Number.isFinite(value)||value<0) return '未采集';
   return value>=1073741824?`${(value/1073741824).toFixed(1)} GiB`:value>=1048576?`${(value/1048576).toFixed(1)} MiB`:`${(value/1024).toFixed(1)} KiB`;
 }
-async function loadClusterNodes(generation=state.generation) {
+async function loadClusterNodes(generation=state.generation,poll=false) {
   if(clusterPending) return;clusterPending=true;
   try {
-    const result=await request(`/cluster/nodes?after=${encodeURIComponent(clusterCursor)}&limit=50`);
+    const path=`/cluster/nodes?after=${encodeURIComponent(clusterCursor)}&limit=50`;
+    const result=poll?(await pollRead(path)).body:await request(path);
     if(generation!==state.generation) return;
     const box=$('cluster-nodes');box.replaceChildren();$('cluster-summary').replaceChildren();
     clusterNext=result.next_cursor;
@@ -1063,9 +1085,9 @@ async function loadClusterNodes(generation=state.generation) {
 }
 $('cluster-next').addEventListener('click',()=>{if(clusterNext&&!clusterPending){clusterPages.push(clusterCursor);clusterCursor=clusterNext;loadClusterNodes();}});
 $('cluster-prev').addEventListener('click',()=>{if(clusterPages.length&&!clusterPending){clusterCursor=clusterPages.pop();loadClusterNodes();}});
-async function loadCodraxSlots(generation = state.generation) {
+async function loadCodraxSlots(generation = state.generation,poll=false) {
   try {
-    const result = await request('/codrax/slots');
+    const result=poll?(await pollRead('/codrax/slots')).body:await request('/codrax/slots');
     if(generation !== state.generation) return;
     const slots = result.items || [], statuses = {busy:'分析运行占用',idle:'工作台空闲',unknown:'占用状态未知',disabled:'未启用',unavailable:'不可用'};
     $('codrax-slots').replaceChildren();
@@ -1348,7 +1370,7 @@ async function applyAssistantPlan(plan, generation) {
     for(const value of values || []) answer.append(node('p',`${action === 'profiles' ? profileDisplayName(value) : (value.name || value.label || value.id)} · ${value.id}`));
     if(!values?.length) answer.append(node('p','当前没有可用项。'));return;
   }
-  if(action === 'more_jobs') {tab('jobs');if(!state.jobCursor) {assistantMessage('当前筛选范围没有更多任务。');return;}await loadJobs(true);if(generation === state.generation) assistantMessage(`当前加载 ${state.jobs.length} 条任务。`);return;}
+  if(action === 'more_jobs') {tab('jobs');if(!state.jobHead) await loadJobs();if(!state.jobCursor) {assistantMessage('当前筛选范围没有更多任务。');return;}await loadJobs(true);if(generation === state.generation) assistantMessage(`当前加载 ${state.jobs.length} 条任务。`);return;}
   if(action === 'resources' || action === 'accounts') {await loadUsers();if(generation !== state.generation) return;$('users-dialog').showModal();await loadResources();if(generation !== state.generation) return;assistantMessage(action === 'resources' ? '已打开服务状态与活动任务。' : '已打开账号管理，请在表单中完成账号操作；不要在对话中发送密码。');if(action === 'resources') {const resources=await request('/admin/resources');if(generation === state.generation) assistantMessage(JSON.stringify({limits:resources.limits,jobs:resources.jobs},null,2));}return;}
   if(action === 'audit') {const value=await request('/admin/audit?limit=20');if(generation !== state.generation) return;const answer=assistantMessage('最近 20 条操作记录：');for(const item of value.items || []) answer.append(node('p',`${new Date(item.created*1000).toLocaleString('zh-CN')} · ${item.actor || '系统'} · ${item.action} · ${item.object_id || ''}`));if(!value.items?.length) answer.append(node('p','暂无操作记录。'));return;}
   if(action === 'password') {showPassword();assistantMessage('已打开修改密码表单，请在表单中输入密码。');return;}
@@ -1945,6 +1967,7 @@ function renderAssistantJobProgress(box,job) {
 }
 async function openAssistantJob(id) {
   tab('jobs',true);
+  if(!state.jobHead) guarded(()=>loadJobs(false,state.generation,true));
   return showJob(id);
 }
 function updateAssistantJobs() {
@@ -2176,7 +2199,7 @@ function filterJobs() {state.jobQueryRevision = (state.jobQueryRevision || 0)+1;
 $('job-search').addEventListener('input',() => {clearTimeout(searchTimer);searchTimer = setTimeout(filterJobs,300);});
 $('job-status-filter').addEventListener('change',filterJobs);
 $('new-analysis').addEventListener('click',newManualAnalysis);
-$('import-data').addEventListener('click',() => tab('datasets'));
+$('import-data').addEventListener('click',() => openWorkbenchTab('datasets'));
 async function refreshCurrentPage() {
   const control = $('refresh');
   if(control.disabled) return;
@@ -2191,7 +2214,14 @@ async function refreshCurrentPage() {
   } finally {control.disabled = false;}
 }
 $('refresh').addEventListener('click',() => guarded(refreshCurrentPage));
-document.querySelectorAll('[data-tab]').forEach(x => x.addEventListener('click',() => tab(x.dataset.tab,true)));
+function openWorkbenchTab(name) {
+  tab(name,true);
+  const generation=state.generation;
+  if(name==='jobs') guarded(()=>loadJobs(false,generation,true));
+  if(name==='datasets') guarded(()=>readBatch([loadDatasets(false,generation,true),loadVersionDatasets(generation,true)]));
+  if(name==='analysis') guarded(()=>loadDatasets(false,generation,true));
+}
+document.querySelectorAll('[data-tab]').forEach(x => x.addEventListener('click',() => openWorkbenchTab(x.dataset.tab)));
 document.querySelectorAll('[data-close]').forEach(x => x.addEventListener('click',() => $(x.dataset.close).close()));
 $('report-dialog').addEventListener('close',() => {reportBridge = null; $('report-frame').removeAttribute('src');});
 $('jobs-more').addEventListener('click',() => guarded(() => loadJobs(true)));
@@ -2456,14 +2486,116 @@ $('project-form').addEventListener('submit',event => {event.preventDefault(); gu
 $('users-open').addEventListener('click',() => guarded(async () => {await loadUsers(); $('users-dialog').showModal(); await loadResources();}));
 $('resources-refresh').addEventListener('click',() => guarded(loadResources));
 $('user-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/admin/users',{method:'POST',body:{username:$('user-name').value,password:$('user-password').value}}); $('user-password').value = ''; $('user-name').value = ''; await loadUsers();}));});
+function fetchList(path,etag) {
+  return request(path,{listResponse:true,headers:etag?{'If-None-Match':etag}:{}});
+}
+
+function createPollRelay(scope) {
+  if(typeof BroadcastChannel==='undefined') return null;
+  const leaseMs=24000;
+  let channel,storage;
+  try {
+    storage=window.localStorage;
+    storage.getItem(scope);
+    channel=new BroadcastChannel(scope);
+  } catch (_) {return null;}
+  const owner=randomId();
+  const pending=new Map(), cache=new Map(), inflight=new Map();
+  const lease=()=>JSON.parse(storage.getItem(scope) || 'null');
+  function ownsLease() {
+    const now=Date.now(), current=lease();
+    if(current && current.owner!==owner && current.expires>now && (!current.hidden || document.hidden)) return false;
+    if(current?.owner===owner && current.expires>now+leaseMs/2 && current.hidden===document.hidden) return true;
+    storage.setItem(scope,JSON.stringify({owner,expires:now+leaseMs,hidden:document.hidden}));
+    return lease()?.owner===owner;
+  }
+  async function read(path,etag) {
+    const saved=cache.get(path);
+    if(!saved || Date.now()-saved.fetchedAt>=foregroundPollMs-500) {
+      if(!inflight.has(path)) {
+        const fetchedAt=Date.now();
+        inflight.set(path,fetchList(path,saved?.etag).then(result=>{
+          const value={...result,body:result.body ?? saved?.body,fetchedAt};
+          cache.delete(path);cache.set(path,value);
+          if(cache.size>24) cache.delete(cache.keys().next().value);
+          return value;
+        }).finally(()=>inflight.delete(path)));
+      }
+    }
+    const value=await (inflight.get(path) || saved);
+    return etag && value.etag===etag?{etag,fetchedAt:value.fetchedAt}:value;
+  }
+  channel.onmessage=async ({data})=>{
+    if(data.replyTo===owner) {
+      pending.get(data.id)?.(data);
+    } else if(data.path && lease()?.owner===owner &&
+              /^\/(status$|datasets\?|jobs(?:\?|\/[^/]+(?:\/artifacts)?$)|version-datasets\?|codrax\/slots$|cluster\/(performance$|nodes\?))/.test(data.path)) {
+      let result,error;
+      try {result=await read(data.path,data.etag);}
+      catch (failure) {error={code:failure.code,message:failure.message};}
+      if(!closed) channel.postMessage({replyTo:data.sender,id:data.id,result,error});
+    }
+  };
+  let closed=false;
+  return {
+    scope,
+    async get(path,etag) {
+      if(ownsLease()) return read(path,etag);
+      const id=randomId();
+      return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{
+          pending.delete(id);
+          if(ownsLease()) read(path,etag).then(resolve,reject);
+          else reject(serviceError('request_timeout','自动更新等待超时。'));
+        },leaseMs);
+        pending.set(id,({result,error})=>{
+          clearTimeout(timer);pending.delete(id);
+          if(error) reject(serviceError(error.code,error.message));else resolve(result);
+        });
+        channel.postMessage({id,sender:owner,path,etag});
+      });
+    },
+    close() {
+      closed=true;
+      for(const finish of pending.values()) finish({error:{code:'session_expired'}});
+      if(lease()?.owner===owner) storage.removeItem(scope);
+      channel.close();
+    }
+  };
+}
+
+function pollRead(path,etag) {
+  const scope=state.user?.id && `codrax-workbench-poll:${pageRelease}:${state.user.id}`;
+  if(pollRelay?.scope!==scope) {
+    pollRelay?.close();
+    pollRelay=scope?createPollRelay(scope):null;
+  }
+  return pollRelay?pollRelay.get(path,etag):fetchList(path,etag);
+}
+window.addEventListener('pagehide',()=>{pollRelay?.close();pollRelay=null;});
+
+async function listPage(resource,path,poll) {
+  const pages=state.listPages ??= new Map();
+  const previous=pages.get(resource);
+  const query=path.replace(/[?&]poll=true$/,'');
+  const current={query,etag:previous?.query===query?previous.etag:null,manualAt:previous?.manualAt || 0};
+  if(!poll) current.manualAt=Date.now();
+  pages.set(resource,current);
+  const result=poll?await pollRead(path,current.etag):await fetchList(path);
+  if(pages!==state.listPages || pages.get(resource)!==current) return;
+  if(result.fetchedAt && result.fetchedAt<current.manualAt) return;
+  current.etag=result.etag;
+  return result.body;
+}
+
 async function poll() {
-  let delay = document.hidden ? 15000 : 4000;
+  let delay = document.hidden ? backgroundPollMs : foregroundPollMs;
   if(releaseChanged) return;
   if((bootstrapPending || state.user) && !state.polling) {
     state.polling = true;
     try {
       // Probe once before concurrent reads during deployment recovery.
-      const status=await request('/status');
+      const {body:status}=await pollRead('/status');
       if(status.status!=='ok') throw serviceError('invalid_response','服务状态响应无效，请检查服务日志。');
       if(bootstrapPending) {
         const session=await request('/bootstrap');
@@ -2471,14 +2603,27 @@ async function poll() {
         bootstrapPending=false;
       }
       if(state.user && state.project && !state.user.must_change) {
-        if(state.activeTab==='cluster') await Promise.all([loadClusterNodes(),loadClusterPerformance()]);
-        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionDatasets(state.generation,true)]);
+        const generation=state.generation;
+        switch(state.activeTab) {
+          case 'jobs': await loadJobs(false,generation,true);break;
+          case 'analysis': await loadDatasets(false,generation,true);break;
+          case 'datasets':
+            await readBatch([loadDatasets(false,generation,true),loadVersionDatasets(generation,true)]);break;
+          case 'cluster':
+            await Promise.all([loadClusterNodes(generation,true),loadClusterPerformance(generation,true),loadCodraxSlots(generation,true)]);break;
+          case 'assistant':
+            if(state.assistantJobNodes?.some(({box})=>box.isConnected && !['completed','partial','failed','cancelled'].includes(box.dataset.status))) {
+              await loadJobs(false,generation,true);
+            }
+            break;
+        }
         if(state.activeTab==='jobs' && state.detailJob && !$('job-detail').hidden && !$('tab-jobs').hidden) await showJob(state.detailJob,{refresh:true});
         $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
       }
       if(disconnected) {notice('更新已恢复。');disconnected=false;}
     }
     catch(error) {
+      if(error.code==='release_changed') releaseChanged=true;
       delay=30000;disconnected=true;
       const status={
         release_changed:'服务已更新，请刷新页面',

@@ -214,6 +214,7 @@ def delete_job(store,job_id,actor,archives):
                     db.execute("UPDATE datasets SET status='cleaned' WHERE id=?",(dataset,))
                     db.execute('DELETE FROM assets WHERE dataset_id=?',(dataset,))
                     db.execute("UPDATE datasets SET request='{}',manifest=NULL,error_code=NULL WHERE id=?",(dataset,))
+                    db.execute('DELETE FROM dataset_manifest_summaries WHERE dataset_id=?',(dataset,))
                 db.execute('DELETE FROM jobs WHERE id=?',(job_id,))
                 audit(db,actor['id'],'job.deleted',job_id,job['project_id'],
                       dict(cleaned_datasets=len(plan['datasets']),preserved_external_sources=True))

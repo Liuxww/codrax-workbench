@@ -338,8 +338,9 @@ def recover_stopped_writers(store,project=None):
 
 
 def restore_legacy(db):
-    """Offline schema 8 -> 7. Stop every writer before exporting promises."""
-    if db.execute('PRAGMA user_version').fetchone()[0]!=8:raise ValueError('capacity rollback requires schema 8')
+    """Offline rollback to schema 7. Stop every writer before exporting promises."""
+    version=db.execute('PRAGMA user_version').fetchone()[0]
+    if version not in (8,9):raise ValueError('capacity rollback requires schema 8 or 9')
     for row in db.execute('SELECT * FROM input_capacity_reservations'):
         path=Path(row['part_path'])
         parent=snapshot(db,row['project_id'])['upload_dir']
@@ -351,4 +352,5 @@ def restore_legacy(db):
             sidecar.write_text(str(row['bytes']),encoding='ascii')
     for name in TRIGGERS:db.execute('DROP TRIGGER IF EXISTS '+name)
     for name in TABLES:db.execute('DROP TABLE '+name)
+    if version==9:db.execute('DROP TABLE dataset_manifest_summaries')
     db.execute('PRAGMA user_version=7')

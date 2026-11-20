@@ -31,7 +31,7 @@ const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JS
   requestAnimationFrame:callback=>queueMicrotask(callback),
   document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value}),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
   window:{addEventListener:()=>{},alert:message=>alerts.push(message)},
-  fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
+  fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:key=>key==='ETag'?result.etag:serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
@@ -231,7 +231,9 @@ async function main() {
     get('source-select').value=source;get('source-select').listeners.change();
     assert.equal(get('upload-form').hidden,source!=='upload');assert.equal(get('directory-form').hidden,source!=='directory');assert.equal(get('version-source').hidden,source!=='version');
   }
-  assert(calls.some(x=>x.path==='/jobs?limit=20'));assert(calls.some(x=>x.path==='/datasets?limit=20'));
+  run("openWorkbenchTab('jobs');openWorkbenchTab('datasets')");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert(calls.some(x=>x.path==='/jobs?limit=20'));assert(calls.some(x=>x.path==='/datasets?limit=20&poll=true'));
   run("state.datasets=[{id:'data-new',name:'new-trace.sys',project_id:'p',status:'ready',created:1791500000,sides:['target'],assets:[]},{id:'data-old',name:'old-trace.sys',project_id:'p',status:'ready',sides:['baseline'],assets:[]},{id:'data-pending',name:'pending.sys',status:'preparing',assets:[]}];state.recentDatasetIds=new Set(['data-new']);renderDatasets()");
   assert.match(text(get('dataset-selection')),/new-trace.sys/);
   assert.match(text(get('dataset-selection')),/本次接入/);assert.match(text(get('dataset-selection')),/基线/);
@@ -1001,11 +1003,46 @@ async function main() {
   assert.match(get('poll-status').textContent,/等待服务恢复/);
   route=async()=>({body:{items:[]}});healthResult={body:{status:'ok'}};before=calls.length;
   await run('poll()');assert(calls.slice(before).some(x=>x.path.startsWith('/jobs?')));
-  assert(calls.slice(before).some(x=>x.path==='/datasets?limit=20&poll=true'));
-  assert(calls.slice(before).some(x=>x.path==='/version-datasets?poll=true'));
+  assert(!calls.slice(before).some(x=>x.path.startsWith('/datasets') || x.path.startsWith('/version-datasets')));
   assert(calls.slice(before).every(x=>x.method==='GET'));assert.match(get('notice').textContent,/已恢复/);
   before=calls.length;run("state.activeTab='datasets'");await run('refreshCurrentPage()');
   assert.deepEqual(calls.slice(before).map(x=>x.path),['/datasets?limit=20','/version-datasets']);
+  before=calls.length;await run('poll()');
+  assert.deepEqual(calls.slice(before).map(x=>x.path),['/status','/datasets?limit=20&poll=true','/version-datasets?poll=true']);
+  route=async (path,options)=>options.headers['If-None-Match']==='"same"'
+    ? {status:304,invalidJson:true}
+    : {etag:'"same"',body:{items:[{id:'stable-poll-dataset',status:'ready',created:1,assets:[]}]}};
+  await run('loadDatasets(false,state.generation,true)');
+  const stableDatasetList=run('state.datasets');
+  await run('loadDatasets(false,state.generation,true)');
+  assert.equal(calls.at(-1).headers['If-None-Match'],'"same"');
+  assert.equal(run('state.datasets'),stableDatasetList);
+  const leases=new Map(),channels=new Set();
+  context.window.localStorage={
+    getItem:key=>leases.get(key) ?? null,
+    setItem:(key,value)=>leases.set(key,value),
+    removeItem:key=>leases.delete(key)
+  };
+  context.BroadcastChannel=class {
+    constructor(name){this.name=name;channels.add(this);}
+    postMessage(data){for(const peer of channels) if(peer!==this && peer.name===this.name) queueMicrotask(()=>peer.onmessage({data}));}
+    close(){channels.delete(this);}
+  };
+  run("globalThis.firstTab=createPollRelay('u');globalThis.secondTab=createPollRelay('u')");
+  before=calls.length;
+  const sharedPage=await run("firstTab.get('/datasets?limit=20&poll=true')");
+  assert.equal(sharedPage.body.items[0].id,'stable-poll-dataset');
+  const leader=JSON.parse(leases.get('u')).owner;
+  assert.equal((await run("secondTab.get('/datasets?limit=20&poll=true','\"same\"')")).body,undefined);
+  await run("secondTab.get('/jobs?limit=20&q=other-tab')");
+  assert.deepEqual(calls.slice(before).map(x=>x.path),['/datasets?limit=20&poll=true','/jobs?limit=20&q=other-tab']);
+  assert.equal(JSON.parse(leases.get('u')).owner,leader);
+  run('firstTab.close()');
+  await run("secondTab.get('/datasets?limit=20&poll=true')");
+  assert.notEqual(JSON.parse(leases.get('u')).owner,leader);
+  run('secondTab.close()');
+  delete context.BroadcastChannel;delete context.window.localStorage;
+  run("state.activeTab='jobs'");
   const pollTimer=context.setTimeout,pollClearTimer=context.clearTimeout;
   context.setTimeout=(callback,delay)=>delay===15000?setImmediate(callback):null;
   context.clearTimeout=clearImmediate;

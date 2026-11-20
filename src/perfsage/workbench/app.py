@@ -2,6 +2,7 @@
 import json
 import re
 import base64
+import hashlib
 import secrets
 import sqlite3
 import time
@@ -255,7 +256,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .local_input_inventory import reconcile_local_inputs
             with store.db() as db:dataset_ids=retained_dataset_ids(db)
             if dataset_ids:reconcile_local_inputs(store,dataset_ids=dataset_ids)
-        with store.db() as db:return listing(db)
+        with store.db() as db:result=listing(db)
+        return conditional_page(request,result)
 
     @app.get(API+'/version-capacity')
     def version_capacity_status(request:Request):
@@ -923,6 +925,15 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         row=auth.ensure_workspace(actor)
         return dict(row,allowed_actions=actions(actor,row['id']))
 
+    def conditional_page(request, payload):
+        response=JSONResponse(payload)
+        etag='"'+hashlib.sha256(response.body).hexdigest()+'"'
+        validators=[tag.strip() for tag in request.headers.get('if-none-match','').split(',')]
+        if any(tag in ('*',etag,'W/'+etag) for tag in validators):
+            return Response(status_code=304,headers={'ETag':etag})
+        response.headers['ETag']=etag
+        return response
+
     def dataset_page(limit,cursor,*,poll,project=None):
         from .dataset_views import public_dataset
         where="status!='deleted' AND (created<? OR (created=? AND id<?))"
@@ -936,14 +947,16 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             with store.db() as db:dataset_ids=[row['id'] for row in db.execute(f'SELECT id {query}',(*args,limit))]
             if dataset_ids:reconcile_local_inputs(store,dataset_ids=dataset_ids)
         with store.db() as db:
-            rows=db.execute(f'SELECT id,project_id,status,error_code,created,revision,request {query}',(*args,limit+1)).fetchall()
+            rows=db.execute(f'SELECT id,project_id,status,error_code,created,revision,request,'
+                            f'(SELECT summary FROM dataset_manifest_summaries WHERE dataset_id=datasets.id) AS manifest_summary '
+                            f'{query}',(*args,limit+1)).fetchall()
             result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
     @app.get(API+'/datasets')
     def shared_datasets(request:Request,poll:bool=False):
         user(request)
-        return dataset_page(*page(request),poll=poll)
+        return conditional_page(request,dataset_page(*page(request),poll=poll))
 
     @app.get(API+'/profiles')
     def shared_profiles(request:Request):
@@ -1001,7 +1014,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 item['report_artifact_id']=report['id'] if report else None
                 item['result_storage']=archive_summary(db,row['id'])
                 result.append(item)
-        return {'items':result,'next_cursor':next_cursor(rows,limit)}
+        return conditional_page(request,{'items':result,'next_cursor':next_cursor(rows,limit)})
 
     @app.get(API+'/projects/{project}/roots')
     def roots(project:str,request:Request):
@@ -1018,7 +1031,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/projects/{project}/datasets')
     def datasets(project:str,request:Request,poll:bool=False):
         auth.authorize(user(request),project,'read')
-        return dataset_page(*page(request),poll=poll,project=project)
+        return conditional_page(request,dataset_page(*page(request),poll=poll,project=project))
 
     @app.get(API+'/templates/trace-selection.xlsx')
     async def trace_selection_template(request:Request):
@@ -1214,7 +1227,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def jobs(project:str,request:Request):
         actor=user(request);allowed=actions(actor,project);limit,cursor=page(request)
         with store.db() as db:rows=db.execute('SELECT * FROM jobs WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-        return {'items':[public_job(row,job_actions(row,allowed,actor)) for row in rows[:limit]],'next_cursor':next_cursor(rows,limit)}
+        return conditional_page(request,{'items':[public_job(row,job_actions(row,allowed,actor)) for row in rows[:limit]],
+                                         'next_cursor':next_cursor(rows,limit)})
 
     def job_actions(row,allowed,actor):
         if 'analyze' not in allowed:return []
