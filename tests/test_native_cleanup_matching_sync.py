@@ -303,3 +303,28 @@ def test_uncalibrated_batch_obeys_unique_reference_capacity(tmp_path):
     assert all(row['matching_route']=='aligned' and row['correspondence_use']=='reference_only' for row in matched)
     assert len(matching['baseline_references'])==1
     assert len({row['baseline_observation_id'] for row in matched})==1
+
+
+@pytest.mark.parametrize('route',['aosp','guest','harmony'])
+def test_fixed_target_centers_contribute_to_normalized_reference_score(tmp_path,route):
+    platform='harmony' if route=='harmony' else 'aosp'
+    markers=[('measure','draw'),('measure','draw'),('measure','draw'),('layout','draw'),
+             ('draw',),('draw',),('measure','draw'),('measure','draw'),('layout','draw'),
+             ('layout','draw'),('draw',),('measure','draw')]
+    target=[frame(100+i,1+.08*i,.065 if i in (4,8) else .014,points,platform=platform)
+            for i,points in enumerate(markers)]
+    baseline=[frame(300+i,1+.075*i,.012,points,platform=platform)
+              for i,points in enumerate(markers)]
+    result=execute(tmp_path,target,baseline,selected_platform=route)
+    references=[]
+    for identity in (104,108):
+        _,row,reference=match_for(result,identity)
+        evidence=row['selection_evidence']
+        term=evidence['target_competition']
+        cosine=evidence['frame_svd']['cosine_similarity']
+        assert term['affinity']==pytest.approx(max(0.,cosine-term['strongest_other_cosine']))
+        assert evidence['identity_score']==pytest.approx((term['original_score']+.24*term['affinity'])/1.24)
+        assert term['weight']==pytest.approx(.24/1.24)
+        assert row['correspondence_use']=='reference_only'
+        references.append(reference['frame_identity'])
+    assert references[0]<references[1]

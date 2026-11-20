@@ -11,7 +11,8 @@
       "members": [
         "baseline operation TF-IDF and truncated right-singular basis (up to 32 dimensions)",
         "project(document): normalized same-basis vector for target or baseline",
-        "native operation matching projects the optional frame_svd score evidence in the existing selection_evidence object"
+        "native operation matching projects the optional frame_svd score evidence in the existing selection_evidence object",
+        "same-source and same-thread target jank vectors are fixed centers for optional target_competition score evidence"
       ]
     },
     "ActorContext": {

@@ -1158,67 +1158,122 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         std::vector<FrameEmbedding> baseline_embedding;
         baseline_embedding.reserve(b.size());
         for(const auto& document:documents)baseline_embedding.push_back(embedding.project(document));
-        adjusted=ordered;
-        constexpr double cosine_weight=.24;
-        constexpr double margin=.03/(1.+cosine_weight);
         const auto present=[](const auto& vector) {
             return std::any_of(vector.begin(),vector.end(),[](double value){return value!=0.;});
         };
-        for(std::size_t p=0;p<ordered.size();++p) {
-            const auto [k,original]=ordered[p];
+        const auto cosine_similarity=[](const FrameEmbedding& x,const FrameEmbedding& y) {
+            return std::clamp(std::inner_product(x.begin(),x.end(),y.begin(),0.),0.,1.);
+        };
+        using CenterGroup=std::tuple<std::string,I,std::string>;
+        std::vector<FrameEmbedding> target_embedding;
+        target_embedding.reserve(selected_indices.size());
+        std::vector<CenterGroup> group_keys;
+        group_keys.reserve(selected_indices.size());
+        std::map<CenterGroup,std::vector<std::size_t>> centers;
+        for(std::size_t k=0;k<selected_indices.size();++k) {
             const auto i=selected_indices[k];
-            if(!episode_eligible[i]||key_event_priority(a[i].frame,b[original].frame)>=2||
-               has_paired_semantic_bracket(i,original))continue;
-            check_cancelled(control);
-            const auto target=embedding.project(embedding_document(a,target_behavior,i,point_episode(a,i),vocabulary,false));
-            if(!present(target))continue;
-            auto& row=facts[k];
-            const bool original_phase=row[original].window_phase_supported;
-            const auto same_scene=[&](std::size_t j) {
-                return row[j].valid&&row[j].components.at("scene_conflict")==0.&&
-                    row[j].window_phase_supported==original_phase;
-            };
-            if(!same_scene(original))continue;
-            background.clear();
-            std::fill(scores.begin(),scores.end(),-1.);
-            for(std::size_t j=0;j<b.size();++j)if(same_scene(j)&&present(baseline_embedding[j])) {
-                auto& vector=baseline_embedding[j];
-                scores[j]=std::clamp(std::inner_product(target.begin(),target.end(),vector.begin(),0.),0.,1.);
-                background.push_back(scores[j]);
-            }
-            if(background.size()<3)continue;
-            const auto [minimum,maximum]=std::minmax_element(background.begin(),background.end());
-            if(*maximum-*minimum<=.02)continue;
-            const auto neutral=median(background);
-            const auto original_score=row[original].score;
-            for(std::size_t j=0;j<b.size();++j)if(same_scene(j)) {
-                auto& pair=row[j];
-                pair.components["identity_before_svd"]=pair.score;
-                if(scores[j]>=0.)pair.components["frame_svd_cosine"]=scores[j];
-                pair.score=(pair.score+cosine_weight*(scores[j]>=0.?scores[j]:neutral))/(1.+cosine_weight);
-                pair.components["identity_score"]=pair.score;
-            }
-            const auto first=p?ordered[p-1].second+1:0;
-            const auto stop=p+1<ordered.size()?ordered[p+1].second:b.size();
-            auto winner=original;
-            for(auto j=first;j<stop;++j)if(same_scene(j)&&row[j].score>row[winner].score)winner=j;
-            if(winner==original||row[winner].score-row[original].score<=margin||
-               scores[original]<0.||scores[winner]-scores[original]<=.05||original_score<=0.)continue;
-            bool unique=true;
-            for(auto j=first;j<stop;++j)if(j!=winner&&same_scene(j)&&row[winner].score-row[j].score<=margin) {
-                unique=false;
-                break;
-            }
-            if(unique)adjusted[p].second=winner;
+            const auto& target=a[i].frame;
+            group_keys.emplace_back(str(target,"_vnext_source_id"),int_at(target,"thread_id").value_or(0),
+                                    str(target,"_frame_platform"));
+            target_embedding.push_back(embedding.project(embedding_document(
+                a,target_behavior,i,point_episode(a,i),vocabulary,false)));
+            if(present(target_embedding.back()))centers[group_keys.back()].push_back(k);
         }
-        for(std::size_t p=1;p<ordered.size();++p)if(adjusted[p-1].second>=adjusted[p].second) {
-            adjusted[p-1]=ordered[p-1];
-            adjusted[p]=ordered[p];
-        }
-        for(std::size_t p=0;p<ordered.size();++p)if(adjusted[p]!=ordered[p]) {
-            const auto [k,j]=adjusted[p];
-            facts[k][j].components["frame_svd_reference"]=1.;
-            ordered[p]=adjusted[p];
+        struct BestCenters {std::size_t first=0;double best=0.,second=0.;};
+        std::map<CenterGroup,std::vector<BestCenters>> nearest_centers;
+        std::vector<double> rivals(b.size());
+        constexpr double weight=.24;
+        constexpr double margin=.03/(1.+weight);
+        for(const bool competition:{false,true}) {
+            adjusted=ordered;
+            for(std::size_t p=0;p<ordered.size();++p) {
+                const auto [k,original]=ordered[p];
+                const auto i=selected_indices[k];
+                if(!episode_eligible[i]||key_event_priority(a[i].frame,b[original].frame)>=2||
+                   has_paired_semantic_bracket(i,original))continue;
+                check_cancelled(control);
+                const auto& target=target_embedding[k];
+                if(!present(target))continue;
+                const std::vector<BestCenters>* nearest=nullptr;
+                if(competition) {
+                    const auto& members=centers.at(group_keys[k]);
+                    if(members.size()<2)continue;
+                    auto [it,inserted]=nearest_centers.try_emplace(group_keys[k]);
+                    nearest=&it->second;
+                    if(inserted) {
+                        auto& group_scores=it->second;
+                        group_scores.resize(b.size());
+                        for(const auto center:members) {
+                            check_cancelled(control);
+                            for(std::size_t j=0;j<b.size();++j) {
+                                const auto similarity=cosine_similarity(target_embedding[center],baseline_embedding[j]);
+                                auto& best=group_scores[j];
+                                if(similarity>best.best)best={center,similarity,best.best};
+                                else best.second=std::max(best.second,similarity);
+                            }
+                        }
+                    }
+                }
+                auto& row=facts[k];
+                const bool original_phase=row[original].window_phase_supported;
+                const auto same_scene=[&](std::size_t j) {
+                    return row[j].valid&&row[j].components.at("scene_conflict")==0.&&
+                        row[j].window_phase_supported==original_phase;
+                };
+                if(!same_scene(original))continue;
+                background.clear();
+                std::fill(scores.begin(),scores.end(),-1.);
+                for(std::size_t j=0;j<b.size();++j)if(same_scene(j)&&present(baseline_embedding[j])) {
+                    const auto own=cosine_similarity(target,baseline_embedding[j]);
+                    if(nearest) {
+                        const auto& best=(*nearest)[j];
+                        rivals[j]=best.first==k?best.second:best.best;
+                        scores[j]=std::max(0.,own-rivals[j]);
+                    } else scores[j]=own;
+                    background.push_back(scores[j]);
+                }
+                if(background.size()<3)continue;
+                const auto [minimum,maximum]=std::minmax_element(background.begin(),background.end());
+                if(*maximum-*minimum<=.02)continue;
+                const auto neutral=median(background);
+                const auto original_score=row[original].score;
+                for(std::size_t j=0;j<b.size();++j)if(same_scene(j)) {
+                    auto& pair=row[j];
+                    if(competition) {
+                        pair.components["identity_before_target_competition"]=pair.score;
+                        if(scores[j]>=0.) {
+                            pair.components["target_competition_affinity"]=scores[j];
+                            pair.components["target_competition_rival_cosine"]=rivals[j];
+                        }
+                    } else {
+                        pair.components["identity_before_svd"]=pair.score;
+                        if(scores[j]>=0.)pair.components["frame_svd_cosine"]=scores[j];
+                    }
+                    pair.score=(pair.score+weight*(scores[j]>=0.?scores[j]:neutral))/(1.+weight);
+                    pair.components["identity_score"]=pair.score;
+                }
+                const auto first=p?ordered[p-1].second+1:0;
+                const auto stop=p+1<ordered.size()?ordered[p+1].second:b.size();
+                auto winner=original;
+                for(auto j=first;j<stop;++j)if(same_scene(j)&&row[j].score>row[winner].score)winner=j;
+                if(winner==original||row[winner].score-row[original].score<=margin||
+                   scores[original]<0.||scores[winner]-scores[original]<=.05||original_score<=0.)continue;
+                bool unique=true;
+                for(auto j=first;j<stop;++j)if(j!=winner&&same_scene(j)&&row[winner].score-row[j].score<=margin) {
+                    unique=false;
+                    break;
+                }
+                if(unique)adjusted[p].second=winner;
+            }
+            for(std::size_t p=1;p<ordered.size();++p)if(adjusted[p-1].second>=adjusted[p].second) {
+                adjusted[p-1]=ordered[p-1];
+                adjusted[p]=ordered[p];
+            }
+            for(std::size_t p=0;p<ordered.size();++p)if(adjusted[p]!=ordered[p]) {
+                const auto [k,j]=adjusted[p];
+                facts[k][j].components[competition?"target_competition_reference":"frame_svd_reference"]=1.;
+                ordered[p]=adjusted[p];
+            }
         }
     }
     for(const auto& pair:ordered){const auto k=pair.first,j=pair.second,i=selected_indices[k];const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;const auto identity_features=aligned_feature_score(v.components,identity_coefficients);components["observed_similarity"]=identity_features.observed;components["feature_coverage"]=identity_features.coverage;if(const auto temporal=event_position_cost(a[i].frame,b[j].frame,sigma,tau)){components["event_time_weight"]=temporal->time_weight;if(temporal->progress)components["event_progress_deviation"]=*temporal->progress;if(temporal->right)components["next_event_distance_us"]=*temporal->right;}const bool position=v.components.count("position_correspondence");const bool timed=(v.components.count("event_position_cost")||v.components.count("event_relative_distance_us"))&&(v.components.at("duration_fallback")>0||prefer_longer||v.components.count("reference_location_only"));const auto basis=timed?"event_relative_time_fallback":v.components.at("duration_fallback")>0?"longest_baseline_fallback":position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(prefer_longer||v.components.at("duration_fallback")>0)reasons.emplace_back("同操作候选按最长基线帧兜底；不设置信度准入门槛，保持一对一顺序和可达覆盖");else reasons.emplace_back("整组先最大化有序匹配数量，再按关键事件、位置和总分择优；基线帧不重复");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",v.components.at("duration_fallback")>0||(value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable")))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
@@ -1233,6 +1288,14 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 const auto similarity=v.components.find("frame_svd_cosine");
                 match["selection_evidence"]["frame_svd"]=O{{"original_score",before->second},
                     {"cosine_similarity",similarity==v.components.end()?V():V(similarity->second)},
+                    {"weight",.24/1.24}};
+            }
+            if(const auto before=v.components.find("identity_before_target_competition");before!=v.components.end()) {
+                const auto affinity=v.components.find("target_competition_affinity");
+                const auto rival=v.components.find("target_competition_rival_cosine");
+                match["selection_evidence"]["target_competition"]=O{{"original_score",before->second},
+                    {"affinity",affinity==v.components.end()?V():V(affinity->second)},
+                    {"strongest_other_cosine",rival==v.components.end()?V():V(rival->second)},
                     {"weight",.24/1.24}};
             }
             if(v.components.count("point_episode_similarity")) {
@@ -1332,7 +1395,8 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const bool located_ambiguity=v.components.count("reference_near_behavior_candidates");
             const bool episode_reference=v.components.count("point_episode_reference");
             const bool svd_reference=v.components.count("frame_svd_reference");
-            const bool confirmed=!episode_reference&&!svd_reference&&!located_ambiguity&&selected_calibrated&&!truthy(get(a[i].frame,"_reference_only_population"))&&
+            const bool competition_reference=v.components.count("target_competition_reference");
+            const bool confirmed=!episode_reference&&!svd_reference&&!competition_reference&&!located_ambiguity&&selected_calibrated&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
                 (local_score>0.||key_event_priority(a[i].frame,b[j].frame)==3);
             match["correspondence_use"]=confirmed?"matched":"reference_only";
@@ -1340,6 +1404,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 match["quality"]="low";
                 if(v.components.count("reference_location_only"))match["match_basis"]="same_operation_position";
                 match["reason_summary"]=located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
+                    competition_reference?"相对于同一操作的其他目标帧更接近，供参考":
                     svd_reference?"帧前点位和跨帧变化的低维行为模式更接近，仅供参考":
                     episode_reference?"帧前后共同行为组的相对时序更接近，仅供参考":
                     anchor_ambiguous?"相邻事件存在多种对齐，仅供参考":
