@@ -1071,6 +1071,10 @@ A frequency_causes(const V &finding, const V &policy) {
     const auto amount=integer(supply,limit?"limit_saved_ns":"ramp_saved_ns");
     const bool estimated=amount>=minimum;
     if(!estimated&&(!limit||integer(supply,"active_limit_overlap_ns")<minimum))continue;
+    const auto& intervals=f(supply,limit?(estimated?"limit_intervals":"active_limit_intervals"):"ramp_intervals");
+    const auto& segments=rows(intervals);
+    const bool ipa=limit&&!segments.empty()&&std::all_of(segments.begin(),segments.end(),
+        [](const auto& row){return text(row,"limit_origin")=="ipa";});
     V detail=O{{"status",estimated?"estimated":"unavailable"},{"saved_ns",estimated?V(amount):V()},
       {"frequency_supply_schema",f(supply,"schema")},
       {"minimum_impact_ns",minimum},
@@ -1079,11 +1083,11 @@ A frequency_causes(const V &finding, const V &policy) {
       {"total_running_ns",f(supply,"total_running_ns")},
       {"coverage_ratio",f(supply,"coverage_ratio")},
       {"domains",f(supply,"domains")},{"model","linear_frequency_scaling"},
-      {"intervals",f(supply,limit?(estimated?"limit_intervals":"active_limit_intervals"):"ramp_intervals")},
+      {"intervals",intervals},
       {"active_limit_overlap_ns",limit?f(supply,"active_limit_overlap_ns"):V()},
       {"optimization_benefit_ms",estimated?V(double(amount)/1e6):V()},
       {"attribution",f(supply,"attribution")},
-      {"limit_origin",limit?V("unknown"):V()},
+      {"limit_origin",limit?V(ipa?"ipa":"unknown"):V()},
       {"assumptions","同等工作量、按所属调频域线性折算；不估算跨域迁移、IPC或缓存收益；缺频点不折算"}};
     const std::string title=limit?"限频":"提频慢";
     out.emplace_back(O{{"root_cause",title},

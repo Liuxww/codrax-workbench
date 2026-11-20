@@ -71,6 +71,40 @@ def _family(source_row, family):
     return source_row["fact_family_coverage"]["families"][family]
 
 
+def test_ipa_limit_origin_requires_the_matching_limit_write(tmp_path):
+    path = tmp_path / 'ipa.ftrace'
+    path.write_text(
+        'worker-8 [000] .... 1.000000: cpu_frequency: state=2000 cpu_id=4\n'
+        'worker-8 [000] .... 1.001000: cpu_frequency: state=1000 cpu_id=4\n'
+        'worker-8 [000] .... 1.001001: cpu_frequency_limits: min=500 max=1000 cpu_id=4\n'
+        'worker-8 [000] .... 1.001003: clock_set_rate: ipafreq_c1 state=1000 cpu_id=1\n'
+        'app-1000 [004] .... 1.002000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=1000 next_prio=120\n'
+        'worker-8 [000] .... 1.012000: cpu_frequency_limits: min=500 max=1000 cpu_id=4\n'
+        'other-9 [000] .... 1.012002: clock_set_rate: ipafreq_c1 state=1000 cpu_id=1\n'
+        'worker-8 [000] .... 1.022000: cpu_frequency_limits: min=500 max=1000 cpu_id=4\n'
+        'worker-8 [000] .... 1.022002: clock_set_rate: ipafreq_c1 state=900 cpu_id=1\n'
+        'idle-0 [004] .... 1.032000: sched_switch: prev_comm=app prev_pid=1000 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
+        encoding='utf-8')
+    source = _source('ipa', path, platform='harmony')
+    result = _execute(tmp_path, [source], rows=[dict(
+        source_id='ipa', thread_id=1000, start_ns=1002000000, end_ns=1032000000)])
+
+    def supply_intervals(value):
+        if isinstance(value, dict):
+            if value.get('schema') == 'cpu-frequency-supply/1':
+                yield value['active_limit_intervals']
+            for child in value.values():
+                yield from supply_intervals(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from supply_intervals(child)
+
+    intervals = next(rows for rows in supply_intervals(result)
+                     if [row['limit_source_line'] for row in rows] == [3, 6, 8])
+    assert [row.get('limit_origin') for row in intervals] == ['ipa', None, None]
+    assert [row.get('limit_origin_source_line') for row in intervals] == [4, None, None]
+
+
 def _make_official_export(path):
     """Create a minimal supported Trace Streamer export with X and unknown rows."""
     with sqlite3.connect(path) as db:

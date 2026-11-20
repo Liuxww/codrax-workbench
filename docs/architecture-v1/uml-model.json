@@ -1864,6 +1864,7 @@
         "compute_ratio combines domain frequency ratio and cluster scale; compute/cluster savings and heuristic provenance projected to Running verdict",
         "equivalent_running(tid, half-open ranges): compact shared supply integration; sum Running * compute_ratio, same supply policy for uncovered time; no interval receipt materialization",
         "half-open carried cap states and disjoint cap/ramp/unknown Running savings",
+        "join sparse text IPA evidence by effective cap timestamp and source line; append origin only on matching cap intervals",
         "normalized bounded frequency columns reuse the existing Running numeric ABI"
       ]
     },

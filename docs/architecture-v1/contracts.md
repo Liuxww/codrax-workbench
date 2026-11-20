@@ -7988,6 +7988,15 @@ Running 内继续优先于中断和高负载。Sleep 依赖保持既有 ratio �
 来源带 impact_group=cpu_frequency_supply、impact_is_additive=false，供给不足首因下另标
 explanation_of_primary=cpu_supply；来源详情保留 frequency_supply_schema 便于审计。
 
+鸿蒙宿主文本 Trace 的 IPA 来源只保留紧随有效上限记录、同一执行 CPU 和线程、
+100 µs 内且 `state` 与 `max` 相等的 `clock_set_rate: ipafreq_c<序号>`。
+调频域以配对上限的目标 CPU 确定，`ipafreq_c*` 的 `cpu_id` 不用于 CPU 映射。
+原生事实存储沿用稀疏 Point timeline 格式。活动及绑定限频区间仅在配对时追加
+`limit_origin=ipa` 和 `limit_origin_source_line`，结论仍为「限频」。
+整条结论只在所用区间都归属 IPA 时标记 IPA，混合来源保留逐区间证据。
+卓易通客体只可在已归属宿主 CPU 的区间引用宿主证据。当前 SYS、客体独立采集和安卓的 IPA
+来源暂未验证，缺少直接配对继续使用通用限频证据。
+
 ## 2026-10-23：截止前报告交付与资源保护（第一阶段）
 
 职责仍为 Python 输入/运行编排与发布，C++ 事实、决策和统计归并。本次复用已有原生

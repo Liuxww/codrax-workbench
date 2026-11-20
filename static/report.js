@@ -478,7 +478,8 @@ function frameInformation(info={}){
           ? '运行 '+(domain.min_khz===domain.max_khz?mhz(domain.min_khz):mhz(domain.min_khz)+' ～ '+mhz(domain.max_khz)):'';
         const caps=(domain.caps_khz||[]).map(mhz);
         const limit=caps.length?'上限 '+caps.join('、')+(domain.more_caps?' 等 '+(caps.length+domain.more_caps)+' 个频点':''):'';
-        return `<li>调频域 ${esc(domain.domain)} · ${esc([frequencies,limit].filter(Boolean).join('；'))}</li>`;
+        const ipa=(domain.ipa_caps_khz||[]).map(mhz);
+        return `<li>调频域 ${esc(domain.domain)} · ${esc([frequencies,limit,ipa.length?'限频来源 IPA '+ipa.join('、'):''].filter(Boolean).join('；'))}</li>`;
       }).join('');
       return `<div class="frame-frequency-thread"><strong>${esc(roles[row.role]||'线程')}${row.thread_id!=null?' · TID '+esc(row.thread_id):''}</strong>${esc(coverage)}<ul>${domains}${row.more_domains?`<li>另有 ${esc(row.more_domains)} 个调频域</li>`:''}</ul></div>`;
     }).join('');

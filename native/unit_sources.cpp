@@ -356,8 +356,10 @@ Value parser_identity(const Value& descriptor,const Value& policy,const Value& i
     const auto format=descriptor.at("format").text();
     const auto prepared_format=input.at("format").text();
     const auto suffix=extension(descriptor.at("path").text());
-    if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,""))
+    if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,"")) {
         identity["text_header_grammar"]="event-before-metadata/1";
+        identity["text_ipa_limit_origin"]="adjacent-limit-write/1";
+    }
     identity["raw_frame_context_points"]="atrace-window-visibility-and-dumper/1";
     if(format=="trace_streamer_db"||format=="openharmony_sys_export"||
        prepared_format=="trace_streamer_db"||prepared_format=="openharmony_sys_export"||
@@ -856,6 +858,34 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                                 const auto parent_pid=std::stoll(parent->second),child_tid=std::stoll(child->second);
                                 if(parent_pid>0&&child_tid>0&&!processes.count(child_tid))processes[child_tid]=parent_pid;
                             } catch(...) { /* Builder records malformed lifecycle facts. */ }
+                        }
+                    }
+                    if(kind=="cpu_frequency_limits"&&line_end+1<size) {
+                        // This source emits an IPA clock record immediately after
+                        // its matching limit write. The clock cpu_id is not a CPU.
+                        const auto* trailing=reinterpret_cast<const char*>(mapped.data+line_end+1);
+                        const auto* remaining_end=reinterpret_cast<const char*>(mapped.data+size);
+                        const auto* next_end=std::find(trailing,remaining_end,'\n');
+                        const std::string_view next(trailing,std::size_t(next_end-trailing));
+                        const auto maximum=event.fields.find("max");
+                        if(maximum!=event.fields.end()&&next.find(": clock_set_rate: ipafreq_c")!=std::string_view::npos) {
+                            NativeTraceLine ipa{};
+                            std::size_t count=0;
+                            if(!perfsage_lex_ftrace_headers(next.data(),next.size(),&ipa,1,std::size_t(max_line),&count)&&
+                               count==1&&ipa.valid&&ipa.tid==row.tid&&ipa.cpu==row.cpu&&
+                               ipa.timestamp_ns>=row.timestamp_ns&&ipa.timestamp_ns-row.timestamp_ns<=100000&&
+                               next.substr(ipa.kind_start,ipa.kind_length)=="clock_set_rate") {
+                                const auto body=next.substr(ipa.body_start,ipa.body_length);
+                                constexpr std::string_view prefix="ipafreq_c";
+                                const auto separator=body.find(" state=");
+                                if(body.substr(0,prefix.size())==prefix&&separator!=std::string_view::npos&&
+                                   separator>prefix.size()&&body.substr(prefix.size(),separator-prefix.size()).find_first_not_of("0123456789")==std::string_view::npos) {
+                                    const auto state=body.substr(separator+7);
+                                    if(state.substr(0,state.find_first_of(" \r\t"))==maximum->second)
+                                        builder.store.timelines["cpu_frequency_ipa_sources"][0].push_back(
+                                            {event.stamp,event.line,0,event.line+1,0});
+                                }
+                            }
                         }
                     }
                     builder.consume(std::move(event));

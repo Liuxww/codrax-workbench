@@ -223,6 +223,17 @@ Value CpuFrequencyDomains::equivalent_running(I tid,const std::vector<std::pair<
 Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed)const {
     poll(cancelled);
     const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0,compute_saved=0;
+    const auto& ipa_sources=d.store.point_rows("cpu_frequency_ipa_sources",0);
+    const auto stamp_limit_origin=[&](Value& record,const Point& cap) {
+        if(ipa_sources.empty())return;
+        auto source=std::lower_bound(ipa_sources.begin(),ipa_sources.end(),cap.stamp,
+            [](const auto& row,I time){return row.stamp<time;});
+        for(;source!=ipa_sources.end()&&source->stamp==cap.stamp;++source)if(source->a==cap.line) {
+            record["limit_origin"]="ipa";
+            record["limit_origin_source_line"]=source->line;
+            break;
+        }
+    };
     I previous_end=-1;std::size_t visited=0;
     for(std::size_t range_index=0;range_index<ranges.size();++range_index) {
         auto range=ranges[range_index];
@@ -265,6 +276,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                     {"domain_id",domain.id},{"frequency_cap",observation->b},
                     {"reference_frequency",domain.reference},{"reference_kind",domain.reference_kind},
                     {"limit_source_line",observation->line}});
+                stamp_limit_origin(active_limits.back(),*observation);
             }
             auto point=std::upper_bound(points.begin(),points.end(),a,[](I t,const auto& row){return t<row.stamp;});
             if(point!=points.begin())--point;
@@ -299,6 +311,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                     intervals.push_back(record);
                     const bool capped=active&&active->b>0&&active->b<domain.reference;
                     if(capped&&point->a>=double(active->b)*.98&&point->a<=double(active->b)*1.02&&loss>0) {
+                        stamp_limit_origin(record,*active);
                         cap_saved+=loss;limited.push_back(record);
                     } else {
                         const auto index=std::size_t(point-points.begin());const auto& rises=d.next_rise.at(frequency_cpu);

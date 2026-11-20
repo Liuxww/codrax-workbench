@@ -31,6 +31,7 @@ def _frequency_row(supply, tid=None, role=None):
         return None
     observed = defaultdict(set)
     caps = defaultdict(set)
+    ipa_caps = defaultdict(set)
     for field in ('intervals', 'active_limit_intervals'):
         for row in supply.get(field) or ():
             domain, frequency, ceiling = row.get('domain_id'), row.get('frequency'), row.get('frequency_cap')
@@ -40,6 +41,8 @@ def _frequency_row(supply, tid=None, role=None):
                 observed[domain].add(frequency)
             if isinstance(ceiling, int) and ceiling > 0:
                 caps[domain].add(ceiling)
+                if row.get('limit_origin') == 'ipa':
+                    ipa_caps[domain].add(ceiling)
     if not observed and not caps:
         return None
     domains = []
@@ -48,6 +51,7 @@ def _frequency_row(supply, tid=None, role=None):
         limits = sorted(caps[domain])
         domains.append(dict(domain=domain,
                             **(dict(min_khz=min(frequencies), max_khz=max(frequencies)) if frequencies else {}),
+                            **(dict(ipa_caps_khz=sorted(ipa_caps[domain])[:4]) if domain in ipa_caps else {}),
                             caps_khz=limits[:4], more_caps=max(0, len(limits) - 4)))
     result = dict(thread_id=tid, role=role, domains=domains[:6], more_domains=max(0, len(domains) - 6))
     running, covered = supply.get('total_running_ns'), supply.get('covered_running_ns')
