@@ -1209,20 +1209,55 @@ A higher_capacity_causes(const V &finding, const V &policy) {
       marks.emplace_back(O{{"thread_id",tid},{"name","Running"},{"marker_type","state"},
                            {"start_ns",start},{"end_ns",end}});
     }
+    const auto cpu_list = [](const A &cpus) {
+      std::string result = "CPU ";
+      for (std::size_t i = 0; i < cpus.size(); ++i) {
+        if (i) result += "、";
+        result += std::to_string(cpus[i].integer());
+      }
+      return result;
+    };
+    const auto &witnesses = f(observation, "witnesses");
+    std::string details;
+    std::set<std::string> seen;
+    for (const auto &witness : rows(witnesses)) {
+      const auto &allowed = rows(f(f(witness, "next_info"), "allowed_cpus"));
+      const auto &higher = rows(f(witness, "allowed_higher_capacity_cpus"));
+      std::string line = "next_info 允许 " + cpu_list(allowed) + "，实际运行在 CPU " +
+          std::to_string(integer(witness, "cpu")) + "，高算力候选核为 " + cpu_list(higher) + "。";
+      if (idle) {
+        line += "CPU " + std::to_string(integer(f(witness, "idle_cpu"), "cpu")) + " 处于 idle。";
+      } else {
+        for (const auto &occupant : rows(f(witness, "occupied_cpus"))) {
+          line += "CPU " + std::to_string(integer(occupant, "cpu")) + " 由 TID " +
+              std::to_string(integer(occupant, "thread_id")) + " 占用";
+          const auto name = text(occupant, "thread_name");
+          if (!name.empty()) line += "（Trace 线程名 " + name + "）";
+          line += "。";
+        }
+      }
+      if (seen.insert(line).second) {
+        if (!details.empty()) details += "\n";
+        details += line;
+      }
+    }
+    if (flag(f(observation, "witnesses_truncated")))
+      details += "\n仅列出部分调度样例，实测重叠时长按全部已确认区间计算。";
     const auto *evidence = idle
-        ? "目标线程在低容量核运行，切入掩码允许的更高容量核中至少有一核由 idle 线程运行。"
-        : "目标线程在低容量核运行，切入掩码允许的更高容量核同时被其他线程占用。";
-    out.emplace_back(O{{"root_cause_id",mechanism},{"root_cause",idle?"未迁大核":"高容量核被占用"},
+        ? "目标线程在低算力核运行，同时有允许切入的高算力核处于 idle。"
+        : "目标线程在低算力核运行，同时允许切入的高算力核均被其他线程占用。";
+    out.emplace_back(O{{"root_cause_id",mechanism},{"root_cause",idle?"未迁大核":"高算力核被占用"},
         {"source","deterministic_explanation"},{"supplementary",true},{"causal_claim",false},{"thread_id",tid},
         {"start_ns",f(finding,"start_ns")},{"end_ns",f(finding,"end_ns")},
         {"impact_duration_ns",observed},{"impact_duration_ms",double(observed)/1e6},
         {"scheduler_state","running"},{"impact_is_additive",false},
         {"measurement_basis",idle?"running_with_allowed_higher_capacity_idle":"running_with_all_allowed_higher_capacity_occupied"},
         {"evidence",std::string(evidence)+"实测重叠 "+fixed(double(observed)/1e6)+" ms。"},
-        {"investigation_detail",O{{"intervals",f(observation,"intervals")},{"placements",f(observation,"witnesses")},
+        {"evidence_details",std::move(details)},
+        {"investigation_detail",O{{"intervals",f(observation,"intervals")},{"placements",witnesses},
             {"placements_truncated",f(observation,"witnesses_truncated")},{"cpu_capacity_topology",topology},
             {"topology_basis",captured.null()?"source_approved_cpu_index_order":"captured_cpu_capacity"},
-            {"causal_limit",idle?"记录证明更高容量核处于 idle，迁核决策及其收益仍未知。":
+            {"causal_limit",idle?"记录证明高算力核处于 idle，迁核决策及其收益仍未知。":
                 "记录证明同时占用，是否能抢占以及迁核收益仍未知。"}}},
         {"trace_markers",std::move(marks)}});
   }

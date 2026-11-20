@@ -114,7 +114,8 @@ def running_capacity_trace(raw):
     def switch(time,cpu,prev,next_tid,info=None):
         suffix=f' next_info={info}' if info else ''
         return (f'thread-{prev} ({prev}) [{cpu:03}] .... {time}: sched_switch: '
-                f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_pid={next_tid} next_prio=120{suffix}')
+                f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_comm=thread-{next_tid} '
+                f'next_pid={next_tid} next_prio=120{suffix}')
     return [
         switch('0.990000000',0,0,10,raw),
         switch('0.995000000',1,0,30),
@@ -170,9 +171,9 @@ def test_running_capacity_requires_exact_switch_in_mask_and_captured_topology(
 
 
 @pytest.mark.parametrize('platform,info,expected',[
-    ('all','3,100,1,0,0',{'未迁大核':9,'高容量核被占用':51}),
-    ('guest','3,100,1,0,0,0',{'未迁大核':9,'高容量核被占用':51}),
-    ('all','3,100,1,0,0,0,0',{'未迁大核':9,'高容量核被占用':51}),
+    ('all','3,100,1,0,0',{'未迁大核':9,'高算力核被占用':51}),
+    ('guest','3,100,1,0,0,0',{'未迁大核':9,'高算力核被占用':51}),
+    ('all','3,100,1,0,0,0,0',{'未迁大核':9,'高算力核被占用':51}),
     ('all','7,100,1,0,0,0,0',{'未迁大核':9}),
     ('all','1,100,1,0,0,0,0',{}),
     ('aosp','3,100,1,0,0,0,0',{}),
@@ -195,12 +196,17 @@ def test_higher_capacity_running_explanations_require_observed_occupancy(tmp_pat
         witness=cause['investigation_detail']['placements'][0]
         assert witness['cpu']==0
         assert witness['next_info']['raw']==info
+        allowed='CPU 0、1、2' if info.startswith('7,') else 'CPU 0、1'
+        assert f'next_info 允许 {allowed}，实际运行在 CPU 0' in cause['evidence_details']
         if cause['root_cause']=='未迁大核':
             assert witness['idle_cpu']['cpu']==1
             assert witness['idle_cpu']['relation_kind']=='sched_switch_idle_task'
+            assert 'CPU 1 处于 idle' in cause['evidence_details']
         else:
             occupied,=witness['occupied_cpus']
             assert (occupied['cpu'],occupied['thread_id'])==(1,30)
+            assert occupied['thread_name']=='thread-30'
+            assert 'CPU 1 由 TID 30 占用（Trace 线程名 thread-30）' in cause['evidence_details']
 
 
 @pytest.mark.parametrize('cluster_count,approved',[(1,True),(4,True),(5,True),(4,False)])

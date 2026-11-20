@@ -151,9 +151,12 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
                                 Array occupied;
                                 for(const auto& [cpu,cursor]:candidates) {
                                     const auto& running=*cursor->running;
-                                    occupied.emplace_back(Object{{"cpu",cpu},{"thread_id",running.tid},
+                                    Object occupant{{"cpu",cpu},{"thread_id",running.tid},
                                         {"start_ns",running.state->start},{"end_ns",running.state->end},
-                                        {"scheduler_reference",running.state->line},{"scheduler_reference_kind",reference_kind}});
+                                        {"scheduler_reference",running.state->line},{"scheduler_reference_kind",reference_kind}};
+                                    if(const auto* name=store_->thread_name(running.tid))
+                                        occupant["thread_name"]=*name;
+                                    occupied.emplace_back(std::move(occupant));
                                 }
                                 witness["occupied_cpus"]=std::move(occupied);
                             }
