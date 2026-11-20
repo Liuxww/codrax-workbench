@@ -4,6 +4,10 @@ from ..analysis.impact import measured_impact_order
 from ..analysis.result_formatting import impact_text,saved_io_objects
 
 MAX_FRAME_CONCLUSIONS=5
+HIGHER_CAPACITY_OBSERVATIONS={
+    'cpu_not_migrated_to_higher_capacity',
+    'cpu_higher_capacity_occupied',
+}
 
 
 def _native_rejected_supplementary(row):
@@ -53,11 +57,17 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
         not (row.get('source')=='native_content_submission' and row.get('presentation_claim') is True) and
         row.get('status') not in ('insufficient','candidate','unavailable') for row in rows))
     if details_only:rows=[row for row in rows if row is not unresolved]
+    # Placement overlap is observed scheduler time. Keep the existing causes'
+    # order before appending placement observations to the display list.
+    placement=[row for row in rows if row.get('root_cause_id') in HIGHER_CAPACITY_OBSERVATIONS]
+    if placement:
+        rows=[row for row in rows if row.get('root_cause_id') not in HIGHER_CAPACITY_OBSERVATIONS]
     if primary_first:
         primary=[row for row in rows if row['_display_primary']]
         secondary=[row for row in rows if not row['_display_primary']]
         rows=primary+(measured_impact_order(secondary) if impact_order else secondary)
     elif impact_order:rows=measured_impact_order(rows)
+    rows.extend(placement)
     omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
     kept=rows[:MAX_FRAME_CONCLUSIONS]
     # The native deadline rule explicitly requires this supply cause to be

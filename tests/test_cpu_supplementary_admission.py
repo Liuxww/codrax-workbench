@@ -48,3 +48,17 @@ def test_native_admitted_boundary_and_original_primary_are_preserved():
                     impact_threshold_ns=5_000_000, impact_admission='admitted')
     assert [c['root_cause_id'] for c in finalize_conclusions([primary, admitted])[0]] == [
         'function_load', 'oh_ui_layout_execution']
+
+
+@pytest.mark.parametrize('mechanism', [
+    'cpu_not_migrated_to_higher_capacity', 'cpu_higher_capacity_occupied',
+])
+def test_higher_capacity_overlap_follows_existing_frame_conclusions(mechanism):
+    rows=[
+        dict(root_cause_id='cpu_supply', root_cause='供给不足', rank=1, impact_duration_ns=6_000_000),
+        dict(root_cause_id=mechanism, root_cause='高容量核运行观测', rank=2, impact_duration_ns=9_000_000),
+        dict(root_cause_id='function_load', root_cause='函数高负载', rank=3, impact_duration_ns=2_000_000),
+    ]
+    display,primary,omitted=finalize_conclusions(rows,impact_order=True)
+    assert [row['root_cause_id'] for row in display]==['cpu_supply','function_load',mechanism]
+    assert primary==1 and omitted==0
