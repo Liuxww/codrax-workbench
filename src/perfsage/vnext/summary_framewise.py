@@ -605,7 +605,8 @@ def comparison_coverage(plan):
     for identity in plan.targets:
         frame=plan.frame(identity);execution=frame['execution_id']
         key=execution or '身份未记录：'+str(frame['source_id'])
-        row=groups.setdefault(key,dict(execution_id=execution,execution_label=frame['execution_label'],target_frames=0,saved_candidate_frames=0))
+        row=groups.setdefault(key,dict(execution_id=execution,execution_label=str(execution) if execution else '未提供',
+            target_frames=0,saved_candidate_frames=0))
         row['target_frames']+=1
         row['saved_candidate_frames']+=bool(plan.candidates.get(identity))
     missing=[row for row in groups.values() if has_baseline and row['execution_id'] and row['execution_id'] not in baseline_executions]
@@ -633,17 +634,14 @@ def comparison_coverage(plan):
         summary='目标丢帧观察涉及 %d 次执行。'%len(groups)
     if 'comparable_frame_count_delta' in value:
         summary+='原始丢帧差值 %+d；排除测试用例执行差异 %d 帧后，可对照执行的丢帧差值 %+d。'%(value['raw_frame_count_delta'],value['excluded_test_execution_frames'],value['comparable_frame_count_delta'])
-    display_labels={}
-    for source in plan.sources.values():
-        label=_execution_display_label(source)
-        if label!='未提供':display_labels.setdefault(source.get('test_case_execution_id'),set()).add(label)
-    identities={key:' / '.join(sorted(labels)) for key,labels in display_labels.items()}
     executions=[]
     if counts:
         for row in counts['executions']:
             if not (row['target_frames'] or row['baseline_frames'] or row['execution_id'] in groups):continue
             identity=row['execution_id'];common=row['category']=='common'
-            executions.append(dict(row,execution_label=identities.get(identity) or '未提供',
+            # Unidentified groups use their source ID as an aggregation key.
+            execution=plan.sources[identity].get('test_case_execution_id') if row['test_case']=='unknown' and identity in plan.sources else identity
+            executions.append(dict(row,execution_label=str(execution) if execution else '未提供',
                 target_operation_ms=_saved_operation_duration_ms(plan,identity,'target') if row['target_execution_present'] else None,
                 baseline_operation_ms=_saved_operation_duration_ms(plan,identity,'baseline') if row['baseline_execution_present'] else None,
                 comparable_frame_delta=row['frame_delta'] if common and identity not in {r['execution_id'] for r in incomplete} else None))
@@ -671,10 +669,6 @@ def comparison_coverage(plan):
     if incomplete:
         summary+='另有 %d 次执行存在同执行基线 Trace，但未保存本操作/帧的对照证据，不能据此断言操作缺失或性能劣化。'%len(incomplete)
     html='<details class="execution-coverage"><summary><h3 style="display:inline">测试任务执行与对照覆盖</h3></summary><p>'+message+'</p><p>'+summary+'</p>'
-    if any(row['execution_label']=='未提供' for row in executions):
-        html+='<p>部分来源未保存原始执行标识，显示为“未提供”；内部关联键仅用于匹配与统计，不作为原始标识展示。</p>'
-    if any(source.get('execution_display_kind')=='original_capture_directory' and _execution_display_label(source)!='未提供' for source in plan.sources.values()):
-        html+='<p>本批原始数据未提供独立执行 ID；下表使用原始版本与采集目录标识，不使用联调数据的内部生成值。</p>'
     html+='<p>当前操作：'+escape(plan.operation.get('atom_scene_operation') or '未提供')+'。操作时长按保存的半开操作区间换算为 ms，不是丢帧耗时之和；无对应执行不记为零时长。</p>'
     headers=['原始执行标识','目标丢帧','基线丢帧','共有执行差值','目标操作时长（ms）','基线操作时长（ms）','对照状态']
     if rows:

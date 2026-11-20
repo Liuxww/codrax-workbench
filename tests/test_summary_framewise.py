@@ -255,20 +255,20 @@ def test_missing_execution_is_test_coverage_not_regression(tmp_path):
     assert '不能据此断言操作缺失' in markdown
 
 
-def test_execution_display_never_falls_back_to_internal_joining_key(tmp_path):
+def test_execution_coverage_uses_saved_id_without_a_display_label(tmp_path):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s']['test_case_execution_id']='546e1995afc9'
     assert owner.frame('f0')['execution_id']=='546e1995afc9'
     assert owner.frame('f0')['execution_label']=='未提供'
     before,html,markdown=module.comparison_coverage(owner)
     assert before['missing_baseline_executions'][0]['execution_id']=='546e1995afc9'
-    assert all(row['execution_label']=='未提供' for row in before['executions'])
-    assert '546e1995afc9' not in html and '546e1995afc9' not in markdown
-    assert '未提供' in html
+    assert before['executions'][0]['execution_label']=='546e1995afc9'
+    assert '<th>原始执行标识</th>' in html and '<td>546e1995afc9</td>' in html
+    assert '| 546e1995afc9 |' in markdown
     owner.sources['s']['display_execution_id']='原始执行-002'
     after,html,markdown=module.comparison_coverage(owner)
     assert owner.frame('f0')['execution_label']=='原始执行-002'
-    assert '原始执行-002' in html and '原始执行-002' in markdown
+    assert '原始执行-002' not in html and '原始执行-002' not in markdown
     def accounting(value):
         return {key:value[key] for key in ('target_executions','missing_baseline_target_frames','common_executions')}
     assert accounting(before)==accounting(after)
@@ -276,12 +276,23 @@ def test_execution_display_never_falls_back_to_internal_joining_key(tmp_path):
 
 
 @pytest.mark.parametrize('field',['display_execution_id','execution_label','execution_display_name'])
-def test_saved_explicit_execution_labels_are_displayed_verbatim(tmp_path,field):
+def test_saved_explicit_execution_labels_remain_in_frame_evidence(tmp_path,field):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s'][field]='capture-A／execute-17'
     assert owner.frame('f0')['execution_label']=='capture-A／execute-17'
     _,html,markdown=module.comparison_coverage(owner)
-    assert 'capture-A／execute-17' in html and 'capture-A／execute-17' in markdown
+    assert '<td>exec</td>' in html and '| exec |' in markdown
+    assert 'capture-A／execute-17' not in html and 'capture-A／execute-17' not in markdown
+
+
+def test_execution_coverage_does_not_show_the_source_id_for_an_unknown_execution(tmp_path):
+    _,_,owner=plan(tmp_path)
+    owner.sources['s']['test_case_name']='Case'
+    owner.sources['s'].pop('test_case_execution_id')
+    owner.operation.update(target_count=3,has_baseline=False)
+    _,html,markdown=module.comparison_coverage(owner)
+    assert '<td>未提供</td><td>3</td>' in html
+    assert '| 未提供 | 3 |' in markdown
 
 
 def test_saved_operation_host_reprojection_preserves_original_frames_and_never_investigates(tmp_path,monkeypatch):
@@ -318,6 +329,7 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     assert output['codrax_investigations']==before['codrax_investigations']
     assert output['host_projection']['original_frame_reports_verified']
     assert output['html']!=analysis['html']
+    assert '<th>原始执行标识</th>' in output['html'] and '<td>exec</td>' in output['html']
     assert all(frame['answer_markdown'] in output['html'] for frame in frames)
     assert facts.read_bytes()==facts_before and review_path.read_bytes()==review_before
     assert all(path.read_bytes()==raw for path,raw in original_files.items())
@@ -333,7 +345,7 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     assert not (tmp_path/'rejected').exists()
 
 
-def test_adjusted_delta_reuses_native_counts_and_original_display_identity(tmp_path):
+def test_adjusted_delta_reuses_native_counts_and_displays_execution_ids(tmp_path):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s'].update(test_case_name='Case',execution_display_name='100版本／3、LOG_ftrace_20261019_11.29.58')
     owner.operation.update(target_count=3,baseline_count=2,frame_count_delta=1)
@@ -344,7 +356,7 @@ def test_adjusted_delta_reuses_native_counts_and_original_display_identity(tmp_p
     assert value['raw_frame_count_delta']==1 and value['comparable_frame_count_delta']==0
     assert value['excluded_test_execution_frames']==5
     assert value['target_only_frames']==3 and value['baseline_only_frames']==2
-    assert '100版本／3、LOG_ftrace_20261019_11.29.58' in html and '>exec<' not in html
+    assert '<td>exec</td>' in html and '<td>baseline-only</td>' in html
     owner.finish_unconfirmed('scope')
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'<body>原始内容末尾</body>','original')
     text=Path(result['html_path']).read_text('utf8')
@@ -434,7 +446,7 @@ def test_coverage_includes_common_execution_and_saved_operation_ms(tmp_path):
     row=value['executions'][0]
     assert (row['target_frames'],row['baseline_frames'],row['comparable_frame_delta'])==(3,2,1)
     assert row['target_operation_ms']==125 and row['baseline_operation_ms']==150
-    assert '<td>原始采集一</td><td>3</td><td>2</td><td>1</td><td>125.000</td><td>150.000</td>' in html
+    assert '<td>exec</td><td>3</td><td>2</td><td>1</td><td>125.000</td><td>150.000</td>' in html
     owner.operation_scopes.append(dict(owner.operation_scopes[0],start_us=200000,end_us=300000))
     assert module._saved_operation_duration_ms(owner,'exec','target') is None
 
@@ -467,7 +479,7 @@ def test_single_version_retains_execution_coverage_and_duration(tmp_path):
     assert 'comparable_frame_count_delta' not in value
     row=value['executions'][0]
     assert row['target_frames']==3 and row['target_operation_ms']==125
-    assert '<td>真实执行</td><td>3</td><td>不适用</td><td>不适用</td><td>125.000</td><td>不适用</td>' in html
+    assert '<td>exec</td><td>3</td><td>不适用</td><td>不适用</td><td>125.000</td><td>不适用</td>' in html
     assert '单版本；基线不适用' in html and '测试执行覆盖差异' not in html
     assert '测试任务执行与对照覆盖' in markdown
 
