@@ -26,7 +26,10 @@ def test_frame_information_projects_only_nearby_events_and_measured_cpu_ranges()
                   intervals=[dict(domain_id=4, frequency=1900000, frequency_cap=2050000),
                              dict(domain_id=4, frequency=1000000, frequency_cap=2050000)],
                   active_limit_intervals=[dict(domain_id=0, frequency_cap=1400000, limit_origin='ipa',
-                                               limit_origin_source_line=42)])
+                                               limit_origin_source_line=42),
+                                          dict(domain_id=4, frequency_cap=2050000, limit_origin='thermal')],
+                  limit_context=dict(temperatures=[dict(name='shell_frame_temp', raw_value=38693,
+                                                       timestamp_ns=180, source_line=43)]))
     analysis = dict(scope, participants=[dict(thread_id=10, thread_role='main', frequency_supply=supply)])
     item = dict(target=dict(summary_context=context, frame_analysis=analysis))
     projected = _compact_frame_item(item)['target']
@@ -41,6 +44,8 @@ def test_frame_information_projects_only_nearby_events_and_measured_cpu_ranges()
     cap_only, observed = frequency['domains']
     assert cap_only == dict(domain=0, caps_khz=[1400000], ipa_caps_khz=[1400000], more_caps=0)
     assert (observed['min_khz'], observed['max_khz'], observed['caps_khz']) == (1000000, 1900000, [2050000])
+    assert observed['thermal_caps_khz'] == [2050000]
+    assert frequency['limit_context'] == supply['limit_context']
     # Single-thread Harmony findings keep the same native frequency measurement.
     finding = dict(scope, thread_id=10, native_frame_work_facts=dict(resource_context=dict(frequency_supply=supply)))
     assert frame_information(dict(summary_context=context), finding=finding) == info

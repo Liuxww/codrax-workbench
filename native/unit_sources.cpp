@@ -7,6 +7,7 @@
 #include "lock_owner_resolution.h"
 #include "state_queries.h"
 #include "unit_clock.h"
+#include "cpu_frequency_tracepoints.h"
 
 #include <algorithm>
 #include <array>
@@ -359,6 +360,7 @@ Value parser_identity(const Value& descriptor,const Value& policy,const Value& i
     if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,"")) {
         identity["text_header_grammar"]="event-before-metadata/1";
         identity["text_ipa_limit_origin"]="adjacent-limit-write/1";
+        identity["text_thermal_limit_evidence"]="same-writer-cap/1";
     }
     identity["raw_frame_context_points"]="atrace-window-visibility-and-dumper/1";
     if(format=="trace_streamer_db"||format=="openharmony_sys_export"||
@@ -666,6 +668,30 @@ std::int64_t header_process_id(std::string_view line,const NativeTraceLine& row)
     return pid>0?pid:0;
 }
 
+bool parse_limit_integer(std::string_view value,I& number,int base=10) {
+    if(value.empty())return false;
+    const auto result=std::from_chars(value.data(),value.data()+value.size(),number,base);
+    return result.ec==std::errc()&&result.ptr==value.data()+value.size();
+}
+
+struct ThermalFrequencyRequest {
+    std::string mask;
+    I frequency,stamp,line;
+    perfsage::analysis::CpuLimitOrigin origin;
+    bool includes(I cpu)const {
+        if(cpu<0)return false;
+        I bit=cpu/4;
+        for(auto it=mask.rbegin();it!=mask.rend();++it) {
+            if(*it==',')continue;
+            if(bit--==0) {
+                I digit=0;
+                return parse_limit_integer(std::string_view(&*it,1),digit,16)&&(digit&(1<<(cpu%4)));
+            }
+        }
+        return false;
+    }
+};
+
 perfsage::facts::Fields parse_fields(const Event& event,bool names_only=false) {
     const auto& body=event.body;
     perfsage::facts::Fields fields;
@@ -767,6 +793,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     std::map<std::int64_t,std::string> names;
     std::map<std::int64_t,std::int64_t> processes;
     std::map<std::int64_t,bool> process_conflict;
+    std::map<I,ThermalFrequencyRequest> thermal_requests;
     std::uint64_t physical_line=1,event_count=0;
     std::uint64_t payload_count=0,skipped_window=0;
     I first_observed=-1,last_observed=0;
@@ -816,6 +843,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                     first_observed=first_observed<0?row.timestamp_ns:std::min(first_observed,row.timestamp_ns);
                     last_observed=std::max(last_observed,row.timestamp_ns);
                     const auto kind=raw_line.substr(std::size_t(row.kind_start),std::size_t(row.kind_length));
+                    const bool thermal_limit=kind=="thermal_power_cpu_limit"||kind=="IPA_actor_cpu_limit";
                     const bool marker=kind=="print"||kind=="trace_marker"||kind=="tracing_mark_write"||
                         kind=="tracing_mark_write_xacct"||kind=="xacct_tracing_mark_write";
                     if(marker)perfsage::analysis::observe_lock_namespace(builder.store,row.tid,header_process_id(raw_line,row),
@@ -830,7 +858,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
                     if(in_window||builder.catalogue_only)remember_header(row,raw_line);
                     if(!in_window)++skipped_window;
-                    if((in_window||perfsage::facts::source_resource_event(kind))&&(!builder.catalogue_only||catalogue_event)) {
+                    if((in_window||thermal_limit||perfsage::facts::source_resource_event(kind))&&(!builder.catalogue_only||catalogue_event)) {
                     if(header_only&&!names_only) {
                         const auto payload_rc=perfsage_decode_ftrace_payload(raw_line.data(),raw_line.size(),&row);
                         if(payload_rc)throw std::runtime_error("selected text payload decoding failed with status "+std::to_string(payload_rc));
@@ -860,6 +888,80 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                             } catch(...) { /* Builder records malformed lifecycle facts. */ }
                         }
                     }
+                    if(thermal_limit) {
+                        std::string_view mask,frequency;
+                        if(kind=="thermal_power_cpu_limit") {
+                            const auto cpus=event.fields.find("cpus"),freq=event.fields.find("freq");
+                            if(cpus!=event.fields.end()&&freq!=event.fields.end()) {
+                                mask=cpus->second;frequency=freq->second;
+                            }
+                        } else {
+                            // Kirin prints four comma-separated values. The bitmask
+                            // can itself contain comma-separated hexadecimal words.
+                            const std::string_view body=event.body;
+                            const auto last=body.rfind(',');
+                            if(last!=std::string_view::npos&&last>0) {
+                                const auto state=body.rfind(',',last-1);
+                                if(state!=std::string_view::npos&&state>0) {
+                                    const auto first=body.rfind(',',state-1);
+                                    if(first!=std::string_view::npos) {
+                                        mask=body.substr(0,first);
+                                        frequency=body.substr(first+1,state-first-1);
+                                    }
+                                }
+                            }
+                        }
+                        I value=0;
+                        if(!mask.empty()&&mask.find_first_not_of("0123456789abcdefABCDEF,")==std::string_view::npos&&
+                           parse_limit_integer(frequency,value)&&value>0)
+                            thermal_requests.insert_or_assign(row.tid,ThermalFrequencyRequest{
+                                std::string(mask),value,event.stamp,event.line,kind=="IPA_actor_cpu_limit"?
+                                perfsage::analysis::ipa_limit_origin:perfsage::analysis::thermal_limit_origin});
+                        else thermal_requests.erase(row.tid);
+                    } else if(kind=="clock_set_rate") {
+                        const std::string_view body=event.body;
+                        const auto end=body.find(' ');
+                        const auto& names=perfsage::analysis::cpu_limit_temperature_names;
+                        const auto sensor=std::find(names.begin(),names.end(),body.substr(0,end));
+                        const auto state=event.fields.find("state");
+                        I value=0;
+                        if(sensor!=names.end()&&state!=event.fields.end()&&parse_limit_integer(state->second,value))
+                            builder.store.timelines["cpu_limit_temperatures"][sensor-names.begin()].push_back(
+                                {event.stamp,value,0,event.line,0});
+                    } else if(marker&&!builder.catalogue_only&&event.body.rfind("B|",0)==0) {
+                        const std::string_view body=event.body;
+                        const auto& names=perfsage::analysis::cpu_limit_request_names;
+                        constexpr std::array<std::string_view,3> prefixes{
+                            "#LimitRequest,clientId[","#PowerLimitBoost,onOff[","#ThermalLimitBoost,onOff["};
+                        const auto name=body.find('#');
+                        if(name!=std::string_view::npos)for(std::size_t i=0;i<names.size();++i) {
+                            const auto prefix=prefixes[i];
+                            if(body.substr(name,prefix.size())!=prefix)continue;
+                            const auto value=body.substr(name+prefix.size());
+                            I request=0;
+                            if(parse_limit_integer(value.substr(0,value.find(']')),request)&&request>=0&&
+                               (i==0||request<=1))
+                                builder.store.timelines["cpu_limit_requests"][I(i)].push_back(
+                                    {event.stamp,request,0,event.line,0});
+                            break;
+                        }
+                    }
+                    if(kind=="cpu_frequency_limits"&&!thermal_requests.empty()) {
+                        const auto match=thermal_requests.find(row.tid);
+                        if(match!=thermal_requests.end()) {
+                            const auto& request=match->second;
+                            const auto maximum=event.fields.find("max"),target=event.fields.find("cpu_id");
+                            I ceiling=0,cpu=0;
+                            if(event.stamp>=request.stamp&&event.stamp-request.stamp<=100000&&
+                               maximum!=event.fields.end()&&target!=event.fields.end()&&
+                               parse_limit_integer(maximum->second,ceiling)&&ceiling==request.frequency&&
+                               parse_limit_integer(target->second,cpu)&&request.includes(cpu)) {
+                                builder.store.timelines["cpu_frequency_limit_origins"][0].push_back(
+                                    {event.stamp,event.line,0,request.line,request.origin});
+                                thermal_requests.erase(match);
+                            }
+                        }
+                    }
                     if(kind=="cpu_frequency_limits"&&line_end+1<size) {
                         // This source emits an IPA clock record immediately after
                         // its matching limit write. The clock cpu_id is not a CPU.
@@ -882,8 +984,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                                    separator>prefix.size()&&body.substr(prefix.size(),separator-prefix.size()).find_first_not_of("0123456789")==std::string_view::npos) {
                                     const auto state=body.substr(separator+7);
                                     if(state.substr(0,state.find_first_of(" \r\t"))==maximum->second)
-                                        builder.store.timelines["cpu_frequency_ipa_sources"][0].push_back(
-                                            {event.stamp,event.line,0,event.line+1,0});
+                                        builder.store.timelines["cpu_frequency_limit_origins"][0].push_back(
+                                            {event.stamp,event.line,0,event.line+1,perfsage::analysis::ipa_limit_origin});
                                 }
                             }
                         }

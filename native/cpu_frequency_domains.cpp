@@ -1,4 +1,5 @@
 #include "cpu_frequency_domains.h"
+#include "cpu_frequency_tracepoints.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -223,15 +224,18 @@ Value CpuFrequencyDomains::equivalent_running(I tid,const std::vector<std::pair<
 Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed)const {
     poll(cancelled);
     const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0,compute_saved=0;
-    const auto& ipa_sources=d.store.point_rows("cpu_frequency_ipa_sources",0);
+    const auto& limit_origins=d.store.point_rows("cpu_frequency_limit_origins",0);
     const auto stamp_limit_origin=[&](Value& record,const Point& cap) {
-        if(ipa_sources.empty())return;
-        auto source=std::lower_bound(ipa_sources.begin(),ipa_sources.end(),cap.stamp,
+        if(limit_origins.empty())return;
+        auto source=std::lower_bound(limit_origins.begin(),limit_origins.end(),cap.stamp,
             [](const auto& row,I time){return row.stamp<time;});
-        for(;source!=ipa_sources.end()&&source->stamp==cap.stamp;++source)if(source->a==cap.line) {
-            record["limit_origin"]="ipa";
-            record["limit_origin_source_line"]=source->line;
-            break;
+        const Point* matched=nullptr;
+        for(;source!=limit_origins.end()&&source->stamp==cap.stamp;++source)if(source->a==cap.line) {
+            if(!matched||source->kind==ipa_limit_origin)matched=&*source;
+        }
+        if(matched) {
+            record["limit_origin"]=matched->kind==ipa_limit_origin?"ipa":"thermal";
+            record["limit_origin_source_line"]=matched->line;
         }
     };
     I previous_end=-1;std::size_t visited=0;
@@ -336,6 +340,29 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
         {"equivalent_running_status",covered==total?"complete":covered?"partial":"unavailable"},
         {"equivalent_running_basis","perf-mcp-trace-cluster-scale/1"},
         {"unknown_running_policy","uncovered_running_not_shortened"}};
+    Object limit_context;
+    if(!active_limits.empty()) {
+        const auto collect=[&](const char* family,const auto& names,const char* output) {
+            Array observations;
+            for(std::size_t index=0;index<names.size();++index) {
+                const auto& points=d.store.point_rows(family,I(index));
+                if(points.empty())continue;
+                for(auto range=ranges.rbegin();range!=ranges.rend();++range) {
+                    const auto upper=std::lower_bound(points.begin(),points.end(),range->second,
+                        [](const auto& row,I time){return row.stamp<time;});
+                    if(upper!=points.begin()&&std::prev(upper)->stamp>=range->first) {
+                        const auto& point=*std::prev(upper);
+                        observations.emplace_back(Object{{"name",std::string(names[index])},{"raw_value",point.a},
+                            {"timestamp_ns",point.stamp},{"source_line",point.line}});
+                        break;
+                    }
+                }
+            }
+            if(!observations.empty())limit_context[output]=std::move(observations);
+        };
+        collect("cpu_limit_temperatures",cpu_limit_temperature_names,"temperatures");
+        collect("cpu_limit_requests",cpu_limit_request_names,"requests");
+    }
     const I total_saved=rounded(saved),limit_saved=std::min(total_saved,rounded(cap_saved)),
         rise_saved=std::min(total_saved-limit_saved,rounded(ramp_saved));
     Array compute_clusters;
@@ -357,6 +384,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
         {"model","linear_frequency_scaling"},{"minimum_response_delay_ns",I(1000000)},
         {"attribution","disjoint_running_intervals_sources_included_in_total_not_additive"}};
     if(!d.capacity_topology.null())result["cpu_capacity_topology"]=d.capacity_topology;
+    if(!limit_context.empty())result["limit_context"]=std::move(limit_context);
     return result;
 }
 void normalized_frequency_columns(const Value& supply,std::vector<I>& bounds,std::vector<I>& cpus,std::vector<double>& values) {

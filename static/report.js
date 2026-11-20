@@ -479,9 +479,13 @@ function frameInformation(info={}){
         const caps=(domain.caps_khz||[]).map(mhz);
         const limit=caps.length?'上限 '+caps.join('、')+(domain.more_caps?' 等 '+(caps.length+domain.more_caps)+' 个频点':''):'';
         const ipa=(domain.ipa_caps_khz||[]).map(mhz);
-        return `<li>调频域 ${esc(domain.domain)} · ${esc([frequencies,limit,ipa.length?'限频来源 IPA '+ipa.join('、'):''].filter(Boolean).join('；'))}</li>`;
+        const thermal=(domain.thermal_caps_khz||[]).map(mhz);
+        return `<li>调频域 ${esc(domain.domain)} · ${esc([frequencies,limit,ipa.length?'限频来源 IPA '+ipa.join('、'):'',thermal.length?'限频来源 温控 '+thermal.join('、'):''].filter(Boolean).join('；'))}</li>`;
       }).join('');
-      return `<div class="frame-frequency-thread"><strong>${esc(roles[row.role]||'线程')}${row.thread_id!=null?' · TID '+esc(row.thread_id):''}</strong>${esc(coverage)}<ul>${domains}${row.more_domains?`<li>另有 ${esc(row.more_domains)} 个调频域</li>`:''}</ul></div>`;
+      const temperatures=(row.limit_context?.temperatures||[]).map(point=>`${point.name}=${point.raw_value}`).join('、');
+      const requests=(row.limit_context?.requests||[]).map(point=>
+        `${point.name} ${point.name==='LimitRequest'?'clientId':'onOff'}=${point.raw_value}`).join('、');
+      return `<div class="frame-frequency-thread"><strong>${esc(roles[row.role]||'线程')}${row.thread_id!=null?' · TID '+esc(row.thread_id):''}</strong>${esc(coverage)}<ul>${domains}${row.more_domains?`<li>另有 ${esc(row.more_domains)} 个调频域</li>`:''}</ul>${temperatures?`<div>温度点位（原始值） ${esc(temperatures)}</div>`:''}${requests?`<div>限频请求 ${esc(requests)}</div>`:''}</div>`;
     }).join('');
     return `${events?`<details open><summary>帧前后事件</summary><div class="frame-nearby-grid">${events}</div></details>`:''}${cpu?`<details open><summary>CPU 与频率</summary>${cpu}</details>`:''}`;
   }

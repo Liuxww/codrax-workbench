@@ -105,6 +105,57 @@ def test_ipa_limit_origin_requires_the_matching_limit_write(tmp_path):
     assert [row.get('limit_origin_source_line') for row in intervals] == [4, None, None]
 
 
+def test_thermal_limits_require_matching_cap_and_keep_temperature_as_context(tmp_path):
+    path = tmp_path / 'thermal.ftrace'
+    path.write_text(
+        'worker-8 [000] .... 1.000000: cpu_frequency: state=2000 cpu_id=4\n'
+        'worker-8 [000] .... 1.001000: cpu_frequency: state=1000 cpu_id=4\n'
+        'worker-8 [000] .... 1.001001: thermal_power_cpu_limit: cpus=10 freq=1000 cdev_state=1 power=500\n'
+        'worker-8 [000] .... 1.001003: cpu_frequency_limits: min=500 max=1000 cpu_id=4\n'
+        'app-1000 [004] .... 1.002000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=1000 next_prio=120\n'
+        'worker-8 [000] .... 1.003000: clock_set_rate: shell_frame_temp state=38693 cpu_id=1\n'
+        'worker-8 [000] .... 1.004000: tracing_mark_write: B|8|H:[abc,0,0]#LimitRequest,clientId[1],msg[x],tags[1006],configs[90]|I3062\n'
+        'worker-8 [000] .... 1.005000: tracing_mark_write: E|8\n'
+        'worker-8 [000] .... 1.012000: IPA_actor_cpu_limit: 10,800,2,400\n'
+        'worker-8 [000] .... 1.012002: cpu_frequency_limits: min=500 max=800 cpu_id=4\n'
+        'worker-8 [000] .... 1.022000: thermal_power_cpu_limit: cpus=02 freq=750 cdev_state=3 power=300\n'
+        'worker-8 [000] .... 1.022002: cpu_frequency_limits: min=500 max=750 cpu_id=4\n'
+        'worker-8 [000] .... 1.023000: tracing_mark_write: B|8|H:[abc,0,0]#PowerLimitBoost,onOff[1],msg[x]|I3062\n'
+        'worker-8 [000] .... 1.024000: tracing_mark_write: E|8\n'
+        'worker-8 [000] .... 1.025000: tracing_mark_write: B|8|H:[abc,0,0]#ThermalLimitBoost,onOff[0],msg[x]|I3062\n'
+        'worker-8 [000] .... 1.026000: tracing_mark_write: E|8\n'
+        'idle-0 [004] .... 1.032000: sched_switch: prev_comm=app prev_pid=1000 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
+        encoding='utf-8')
+    source = _source('thermal', path, platform='harmony')
+    result = _execute(tmp_path, [source], rows=[dict(
+        source_id='thermal', thread_id=1000, start_ns=1002000000, end_ns=1032000000)])
+    supplies = []
+
+    def collect(value):
+        if isinstance(value, dict):
+            if value.get('schema') == 'cpu-frequency-supply/1':
+                supplies.append(value)
+            for child in value.values():
+                collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+
+    collect(result)
+    supply = next(row for row in supplies if len(row['active_limit_intervals']) == 3)
+    limits = supply['active_limit_intervals']
+    assert [row.get('limit_origin') for row in limits] == ['thermal', 'ipa', None]
+    assert [row.get('limit_origin_source_line') for row in limits] == [3, 9, None]
+    assert supply['limit_context'] == {
+        'temperatures': [dict(name='shell_frame_temp', raw_value=38693, timestamp_ns=1003000000, source_line=6)],
+        'requests': [
+            dict(name='LimitRequest', raw_value=1, timestamp_ns=1004000000, source_line=7),
+            dict(name='PowerLimitBoost', raw_value=1, timestamp_ns=1023000000, source_line=13),
+            dict(name='ThermalLimitBoost', raw_value=0, timestamp_ns=1025000000, source_line=15),
+        ],
+    }
+
+
 def _make_official_export(path):
     """Create a minimal supported Trace Streamer export with X and unknown rows."""
     with sqlite3.connect(path) as db:

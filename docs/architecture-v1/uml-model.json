@@ -1868,6 +1868,7 @@
         "equivalent_running(tid, half-open ranges): compact shared supply integration; sum Running * compute_ratio, same supply policy for uncovered time; no interval receipt materialization",
         "half-open carried cap states and disjoint cap/ramp/unknown Running savings",
         "join sparse text IPA evidence by effective cap timestamp and source line; append origin only on matching cap intervals",
+        "project text thermal/IPA cap provenance and in-scope temperature/SocPerf request context without changing savings",
         "normalized bounded frequency columns reuse the existing Running numeric ABI"
       ]
     },
