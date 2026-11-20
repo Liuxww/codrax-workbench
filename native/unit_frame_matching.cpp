@@ -155,6 +155,78 @@ double point_episode_similarity(const PointEpisode& a,const PointEpisode& b,std:
 using EmbeddingToken=std::tuple<char,int,int,std::string_view>;
 using EmbeddingVocabulary=std::map<EmbeddingToken,std::size_t>;
 
+struct LocalTrajectory {
+    std::optional<int> start,end;
+    std::optional<double> slope;
+};
+using LocalTrajectories=std::map<std::string_view,LocalTrajectory>;
+
+LocalTrajectories frame_trajectories(const std::vector<Prepared>& frames,std::size_t center) {
+    constexpr int radius=4;
+    const auto& focal=frames[center].frame;
+    const auto tid=int_at(focal,"thread_id");
+    const auto source=str(focal,"_vnext_source_id");
+    std::array<const V*,2*radius+1> window{};
+    const auto begin=center>=radius?center-radius:0;
+    for(auto j=begin;j<std::min(center+radius+1,frames.size());++j) {
+        const auto& row=frames[j].frame;
+        if(int_at(row,"thread_id")==tid&&str(row,"_vnext_source_id")==source)
+            window[j+radius-center]=get(row,"_behavior_profile");
+    }
+    LocalTrajectories result;
+    const auto* middle=object(window[radius]);
+    if(!middle)return result;
+    for(const auto& marker:*middle) {
+        const auto observed=[&](int i){return object(window[i])!=nullptr;};
+        const auto marker_at=[&](int i){return window[i]?get(*window[i],marker.first):nullptr;};
+        auto left=radius,right=radius+1;
+        while(left>0&&marker_at(left-1))--left;
+        while(right<=2*radius&&marker_at(right))++right;
+        if(right-left<2)continue;
+        LocalTrajectory run;
+        if(left>0&&observed(left-1))run.start=left-radius;
+        if(right<=2*radius&&observed(right))run.end=right-radius;
+        if(!run.start&&!run.end)continue;
+        std::vector<std::pair<int,double>> durations;
+        for(int i=left;i<right;++i)
+            if(const auto duration=num_at(*marker_at(i),"duration_ms");duration&&*duration>0.)
+                durations.emplace_back(i,std::log1p(*duration));
+        if(durations.size()>=3) {
+            std::vector<double> slopes;
+            for(std::size_t i=1;i<durations.size();++i)for(std::size_t j=0;j<i;++j)
+                slopes.push_back((durations[i].second-durations[j].second)/
+                                 (durations[i].first-durations[j].first));
+            run.slope=median(std::move(slopes));
+        }
+        result.emplace(marker.first,run);
+    }
+    return result;
+}
+
+std::optional<double> local_trajectory_similarity(const LocalTrajectories& target,
+                                                  const LocalTrajectories& candidate) {
+    double best=0.,next=0.;
+    const auto boundary=[](const auto& x,const auto& y) {
+        return x&&y?std::max(0.,1.-std::abs(*x-*y)/3.):0.;
+    };
+    for(const auto& [name,a]:target) {
+        const auto it=candidate.find(name);
+        if(it==candidate.end())continue;
+        const auto& b=it->second;
+        const auto start=boundary(a.start,b.start),end=boundary(a.end,b.end);
+        const auto strongest=std::max(start,end);
+        double score=.65*strongest+.20*std::min(start,end);
+        if(a.slope&&b.slope&&(*a.slope)*(*b.slope)>0.)
+            score+=.15*strongest/(1.+std::abs(*a.slope-*b.slope)/.20);
+        if(score>best){next=best;best=score;}
+        else next=std::max(next,score);
+    }
+    if(best==0.)return {};
+    return best+.15*(1.-best)*next;
+}
+
+constexpr double local_trajectory_weight=.06;
+
 std::vector<std::vector<std::string_view>> embedding_behavior(const std::vector<Prepared>& frames) {
     constexpr std::array<std::string_view,8> aosp{
         "measure","layout","draw","traversal","TextureView#draw","MSG_INVALIDATE","relayoutWindow","animation"};
@@ -1184,7 +1256,11 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         std::vector<double> rivals(b.size());
         constexpr double weight=.24;
         constexpr double margin=.03/(1.+weight);
-        for(const bool competition:{false,true}) {
+        enum class ScorePass {cosine,competition,trajectory};
+        std::vector<std::optional<LocalTrajectories>> baseline_trajectories(b.size());
+        for(const auto pass:{ScorePass::cosine,ScorePass::competition,ScorePass::trajectory}) {
+            const bool competition=pass==ScorePass::competition;
+            const bool trajectory=pass==ScorePass::trajectory;
             adjusted=ordered;
             for(std::size_t p=0;p<ordered.size();++p) {
                 const auto [k,original]=ordered[p];
@@ -1193,7 +1269,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                    has_paired_semantic_bracket(i,original))continue;
                 check_cancelled(control);
                 const auto& target=target_embedding[k];
-                if(!present(target))continue;
+                if(!trajectory&&!present(target))continue;
                 const std::vector<BestCenters>* nearest=nullptr;
                 if(competition) {
                     const auto& members=centers.at(group_keys[k]);
@@ -1223,7 +1299,17 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 if(!same_scene(original))continue;
                 background.clear();
                 std::fill(scores.begin(),scores.end(),-1.);
-                for(std::size_t j=0;j<b.size();++j)if(same_scene(j)&&present(baseline_embedding[j])) {
+                if(trajectory) {
+                    const auto patterns=frame_trajectories(a,i);
+                    if(patterns.empty())continue;
+                    for(std::size_t j=0;j<b.size();++j)if(same_scene(j)) {
+                        if(!baseline_trajectories[j])baseline_trajectories[j]=frame_trajectories(b,j);
+                        if(const auto similarity=local_trajectory_similarity(patterns,*baseline_trajectories[j])) {
+                            scores[j]=*similarity;
+                            background.push_back(*similarity);
+                        }
+                    }
+                } else for(std::size_t j=0;j<b.size();++j)if(same_scene(j)&&present(baseline_embedding[j])) {
                     const auto own=cosine_similarity(target,baseline_embedding[j]);
                     if(nearest) {
                         const auto& best=(*nearest)[j];
@@ -1232,14 +1318,21 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     } else scores[j]=own;
                     background.push_back(scores[j]);
                 }
-                if(background.size()<3)continue;
+                if(background.size()<(trajectory?2u:3u))continue;
                 const auto [minimum,maximum]=std::minmax_element(background.begin(),background.end());
                 if(*maximum-*minimum<=.02)continue;
                 const auto neutral=median(background);
                 const auto original_score=row[original].score;
                 for(std::size_t j=0;j<b.size();++j)if(same_scene(j)) {
                     auto& pair=row[j];
-                    if(competition) {
+                    if(trajectory) {
+                        if(scores[j]<0.)continue;
+                        const auto support=std::max(0.,scores[j]-neutral);
+                        if(support==0.)continue;
+                        pair.components["identity_before_local_trajectory"]=pair.score;
+                        pair.components["local_trajectory_support"]=support;
+                        pair.score+=(1.-pair.score)*local_trajectory_weight*support;
+                    } else if(competition) {
                         pair.components["identity_before_target_competition"]=pair.score;
                         if(scores[j]>=0.) {
                             pair.components["target_competition_affinity"]=scores[j];
@@ -1249,7 +1342,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                         pair.components["identity_before_svd"]=pair.score;
                         if(scores[j]>=0.)pair.components["frame_svd_cosine"]=scores[j];
                     }
-                    pair.score=(pair.score+weight*(scores[j]>=0.?scores[j]:neutral))/(1.+weight);
+                    if(!trajectory)pair.score=(pair.score+weight*(scores[j]>=0.?scores[j]:neutral))/(1.+weight);
                     pair.components["identity_score"]=pair.score;
                 }
                 const auto first=p?ordered[p-1].second+1:0;
@@ -1271,7 +1364,8 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             }
             for(std::size_t p=0;p<ordered.size();++p)if(adjusted[p]!=ordered[p]) {
                 const auto [k,j]=adjusted[p];
-                facts[k][j].components[competition?"target_competition_reference":"frame_svd_reference"]=1.;
+                facts[k][j].components[trajectory?"local_trajectory_reference":
+                    competition?"target_competition_reference":"frame_svd_reference"]=1.;
                 ordered[p]=adjusted[p];
             }
         }
@@ -1297,6 +1391,10 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     {"affinity",affinity==v.components.end()?V():V(affinity->second)},
                     {"strongest_other_cosine",rival==v.components.end()?V():V(rival->second)},
                     {"weight",.24/1.24}};
+            }
+            if(const auto before=v.components.find("identity_before_local_trajectory");before!=v.components.end()) {
+                match["selection_evidence"]["local_trajectory"]=O{{"original_score",before->second},
+                    {"support",v.components.at("local_trajectory_support")},{"weight",local_trajectory_weight}};
             }
             if(v.components.count("point_episode_similarity")) {
                 match["selection_evidence"]["point_episode"]=O{
@@ -1396,7 +1494,9 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const bool episode_reference=v.components.count("point_episode_reference");
             const bool svd_reference=v.components.count("frame_svd_reference");
             const bool competition_reference=v.components.count("target_competition_reference");
-            const bool confirmed=!episode_reference&&!svd_reference&&!competition_reference&&!located_ambiguity&&selected_calibrated&&!truthy(get(a[i].frame,"_reference_only_population"))&&
+            const bool trajectory_reference=v.components.count("local_trajectory_reference");
+            const bool confirmed=!episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
+                !located_ambiguity&&selected_calibrated&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
                 (local_score>0.||key_event_priority(a[i].frame,b[j].frame)==3);
             match["correspondence_use"]=confirmed?"matched":"reference_only";
@@ -1404,6 +1504,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 match["quality"]="low";
                 if(v.components.count("reference_location_only"))match["match_basis"]="same_operation_position";
                 match["reason_summary"]=located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
+                    trajectory_reference?"同位置附近的连续点位变化更相似，供参考":
                     competition_reference?"相对于同一操作的其他目标帧更接近，供参考":
                     svd_reference?"帧前点位和跨帧变化的低维行为模式更接近，仅供参考":
                     episode_reference?"帧前后共同行为组的相对时序更接近，仅供参考":
