@@ -5,6 +5,7 @@ const fs=require('fs'),path=require('path'),assert=require('assert');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'../src/perfsage/workbench/web');
 const source=fs.readFileSync(path.join(root,'app.js'),'utf8');
+const defaultJankMode=source.match(/^const DEFAULT_JANK_MODE = .*;$/m)[0];
 function production(name){
   const start=source.search(new RegExp('^(?:async )?function '+name+'\\(','m'));
   assert(start>=0,name+' must exist');
@@ -35,6 +36,7 @@ async function main(){
       ${production('analysisDraft')}
       ${production('submitAnalysis')}
       let analysisDialogContext=null;
+      ${defaultJankMode}
       const THRESHOLD_FIELDS={'frame-interval-threshold-number':16.7,'fence-gap-threshold-number':33.3};
       ${production('setDurationThreshold')}
       ${production('fillAssistantAnalysis')}
@@ -43,7 +45,7 @@ async function main(){
       $('profile-select').replaceChildren(Object.assign(document.createElement('option'),{value:'profile',textContent:'Profile'}));
       $('analysis-test-case').replaceChildren();$('analysis-application').value='';
       $('analysis-intensity').value='medium';$('analysis-scheduled-at').value='';$('platform-select').value='aosp';
-      $('kind-select').value='trace';$('mode-select').value='jank_event_sync';updateAnalysisRanges();
+      $('kind-select').value='trace';updateAnalysisRanges();
       window.radarTest={state,requests,$,updateAnalysisRanges,analysisDraft,submitAnalysis,fillAssistantAnalysis,assistantAnalysisSummary};
     `});
     const call=code=>page.evaluate(code);
@@ -76,7 +78,8 @@ async function main(){
       radarTest.$('kind-select').value='trace';radarTest.$('mode-select').value='jank_event_sync';
       radarTest.fillAssistantAnalysis({dataset_ids:['data'],mode:'jank_event_sync',radar_frames_gt:0},1)`);
     assert.strictEqual(await page.locator('#radar-frames-threshold-number').inputValue(),'0');
-    await call(`radarTest.fillAssistantAnalysis({dataset_ids:['data'],mode:'jank_event_sync'},1)`);
+    await call(`radarTest.fillAssistantAnalysis({dataset_ids:['data']},1)`);
+    assert.strictEqual(await page.locator('#mode-select').inputValue(),'jank_event_sync');
     assert.strictEqual(await page.locator('#radar-frames-threshold-number').inputValue(),'');
     await call(`radarTest.state.profiles[0].radar_frames_gt_default=9;updateRadarThresholdHelp()`);
     assert.strictEqual(await page.locator('#radar-frames-threshold-number').getAttribute('placeholder'),'9');

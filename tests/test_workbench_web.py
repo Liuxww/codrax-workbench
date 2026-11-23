@@ -32,7 +32,7 @@ def test_product_version_choices_and_radar_label():
     ids = {attrs.get('id'): (tag, attrs) for tag, attrs in document.tags if 'id' in attrs}
     assert ids['version-product'][0] == 'select' and ids['version-number'][0] == 'select'
     assert 'disabled' not in ids['version-product'][1]  # Query on demand; missing provider reports unavailable.
-    assert '<option value="jank_event_sync">雷达</option>' in html
+    assert '<option value="jank_event_sync" selected>雷达</option>' in html
     assert ids['platform-select'][0]=='select'
     assert '<option value="aosp">安卓应用</option>' in html and '<option value="harmony">鸿蒙应用</option>' in html
     assert '<option value="guest">卓易通应用</option>' in html

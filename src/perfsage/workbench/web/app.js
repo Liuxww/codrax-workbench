@@ -1,4 +1,5 @@
 const API = '/api/workbench/v1';
+const DEFAULT_JANK_MODE = 'jank_event_sync';
 const pageRelease = document.querySelector?.('meta[name="workbench-release"]')?.content;
 let releaseChanged = false, bootstrapPending = true, disconnected = false;
 const foregroundPollMs=8000, backgroundPollMs=15000;
@@ -264,7 +265,7 @@ async function prepareAssistantSourceAnalysis(parameters,generation,initial,prep
     const admitted=await prepare(checkCurrent);checkCurrent();
     await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>renderChatText(answer.children[0],text),()=>conversation!==state.assistantConversation);
     checkCurrent();
-    await fillAssistantAnalysis({...parameters,mode:parameters.mode || 'frame_duration',dataset_ids:[admitted.id]});checkCurrent();
+    await fillAssistantAnalysis({...parameters,dataset_ids:[admitted.id]});checkCurrent();
     if(state.assistantExecuting) tab('assistant');
     if(execution==='auto') {
       renderChatText(answer.children[0],'数据已准备完成，正在提交分析。');
@@ -570,6 +571,8 @@ function updateAnalysisRanges() {
 function newManualAnalysis() {
   state.analysisTimeRange=null;
   $('kind-select').value='trace';
+  $('mode-select').value=DEFAULT_JANK_MODE;
+  $('radar-frames-threshold-number').value='';
   updateAnalysisRanges();
   tab('analysis',true);
   if(!state.datasetHead) guarded(()=>loadDatasets(false,state.generation,true));
@@ -1463,7 +1466,7 @@ async function runAssistantAnalysis(generation,conversation=state.assistantConve
 }
 async function fillAssistantAnalysis(parameters) {
   const generation=state.generation;
-  if(!Object.keys(parameters).length) {state.analysisTimeRange=null;$('kind-select').value='trace';}
+  if(!Object.keys(parameters).length) {state.analysisTimeRange=null;$('kind-select').value='trace';$('mode-select').value=DEFAULT_JANK_MODE;}
   $('analysis-application').value=parameters.application_name || '';
   const applicationOnly=parameters.application_name && Object.keys(parameters).every(key=>['application_name','dataset_ids'].includes(key));
   if(applicationOnly) {
@@ -1478,7 +1481,7 @@ async function fillAssistantAnalysis(parameters) {
     const selected=new Set(parameters.dataset_ids);
     const traceNames=state.datasets.filter(d=>selected.has(d.id)).flatMap(d=>d.assets || []).filter(a=>a.kind==='trace').map(a=>a.name || '');
     $('platform-select').value=traceNames.length && traceNames.every(name=>/\.sys$/i.test(name)) ? 'harmony' : traceNames.length && traceNames.every(name=>/\.(?:ftrace|systrace)$/i.test(name)) ? 'aosp' : 'all';
-    $('mode-select').value='frame_duration';$('kind-select').value='trace';
+    $('mode-select').value=DEFAULT_JANK_MODE;$('kind-select').value='trace';
   }
   if(parameters.duration_threshold_ms) setDurationThreshold(parameters.duration_threshold_ms);
   if(parameters.frame_interval_threshold_ms) $('frame-interval-threshold-number').value=String(parameters.frame_interval_threshold_ms);
@@ -2400,7 +2403,7 @@ function analysisDraft() {
       ...(range.time_basis ? {time_basis:range.time_basis} : {}),
       ...(range.start_ns!==undefined ? {start_ns:range.start_ns,end_ns:range.end_ns} : {}),application_name:'自动识别'}];
   }
-  if(kind!=='startup') payload.mode=$('mode-select').value;
+  if(kind!=='startup') payload.mode=kind==='trace' ? $('mode-select').value : 'frame_duration';
   if(kind==='trace' && payload.mode==='frame_duration') {
     const threshold=Number($('duration-threshold-number').value);
     if(!Number.isFinite(threshold) || threshold<33.3) throw new Error('帧耗时阈值须至少为 33.3ms。');

@@ -37,6 +37,7 @@ const text=element=>[element.textContent||'',...element.children.map(text)].join
 async function main() {
   const formHtml=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'index.html'),'utf8');
   for(const mode of ['frame_duration','present_fence','jank_event_sync','frame_interval']) assert(formHtml.includes(`option value="${mode}"`));
+  assert.match(formHtml,/<option value="jank_event_sync" selected>雷达<\/option>/);
   assert.match(formHtml,/id="analysis-range-clear" type="button"/);
   const css=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'style.css'),'utf8');
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
@@ -510,6 +511,10 @@ async function main() {
   get('new-analysis').listeners.click();
   assert.equal(run('state.analysisTimeRange'),null);assert.equal(run('analysisDraft().kind'),'trace');
   assert.equal(get('mode-field').hidden,false);
+  assert.equal(run('analysisDraft().mode'),'jank_event_sync');
+  assert.equal(run('analysisDraft().radar_frames_gt'),undefined);
+  await run("fillAssistantAnalysis({dataset_ids:['dataset']})");
+  assert.equal(run('analysisDraft().mode'),'jank_event_sync');
   // All four real POST bodies preserve the explicit detector, not fence-gap.
   const detectorRoute=route;route=async()=>({body:{id:'detector-job',items:[]}});
   for(const mode of ['frame_duration','present_fence','jank_event_sync','frame_interval']) {
