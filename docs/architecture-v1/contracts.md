@@ -265,6 +265,17 @@ Workbench HTML 下载在权限、受控路径和既有 SHA-256 校验后直接�
 分析规则或类间接口，UML 类图保持原状。部署更新 workbench/artifacts.py；旧任务若需
 应用新的链接配置须重新生成并发布，回退使用上一版 Python 发布包。本轮不自动部署。
 
+## 2026-11-23：共享 Trace 可用性检查
+
+engine 仅在显式恢复且已有整跑结果符合复用条件时执行 `source_validation`，复用
+`bounded_results` 按实际 workers 并行并按来源顺序收集。来源不可读或达到交付截止
+时跳过整跑复用。提交、执行入口、单元 checkpoint 和完成帧保留各自的校验。
+
+共享 Trace 即将复制时只检查登记路径和普通文件类型，由复制读取报告可读性失败。
+领取预取副本时仍检查原文件与副本的可读性。沿用冻结身份和版本采集收据。
+此调整属于 Python 输入与编排，沿用既有 manifest 和原生 ABI。源码兼容策略登记
+改动前后的精确哈希，支持同一分析内核下的任务恢复。
+
 ## 2026-11-14：共享输入元数据 IO 与多挂载复制
 
 输入接入和运行编排继续由Python负责。frozen_inputs复用_input_results，按job projection

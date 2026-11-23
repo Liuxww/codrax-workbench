@@ -18,7 +18,7 @@ from perfsage.vnext.case_working_set import stage_sources, release_batch
 
 
 
-def test_copy_preserves_import_identity_and_detects_local_mutation(tmp_path):
+def test_copy_preserves_import_identity_and_detects_missing_local_copy(tmp_path):
     from perfsage.source_identity import immutable_identity,fingerprint
     original=tmp_path/'external'/'case_123'/'hitrace'/'one.ftrace'
     original.parent.mkdir(parents=True);original.write_bytes(b'original')
@@ -29,10 +29,41 @@ def test_copy_preserves_import_identity_and_detects_local_mutation(tmp_path):
     staged=stage_sources(run,'batch',[source],engine._source_snapshot_error,lambda:None)[0]
     assert staged['sha256']==source['sha256'] and staged['case_directory']==str(original.parent.parent)
     assert engine._source_snapshot_error(staged) is None
-    Path(staged['path']).write_bytes(b'mutated')
+    Path(staged['path']).unlink()
     assert engine._source_snapshot_error(staged)
     release_batch(run,'batch',[source],{'cache_scope':'run'})
     assert original.read_bytes()==b'original'
+
+
+@pytest.mark.parametrize('readable',[True,False])
+def test_shared_copy_opens_original_once(tmp_path,monkeypatch,readable):
+    from perfsage.source_identity import immutable_identity,fingerprint
+    from perfsage.stage_cache_vnext import _native_path
+    original=tmp_path/'source.ftrace'
+    original.write_bytes(b'registered')
+    identity=immutable_identity(original,'shared',fingerprint(original.stat()))
+    original.write_bytes(b'updated shared trace')
+    source=dict(path=str(original),source_id='one',sha256=identity['key'],file_identity=identity,status='observed')
+    run=tmp_path/'run'
+    run.mkdir()
+    opens=[]
+    path_open=Path.open
+
+    def observe(path,mode='r',*args,**kwargs):
+        if path in (original,Path(_native_path(original))):
+            opens.append(mode)
+            if not readable:raise PermissionError('copy input denied')
+        return path_open(path,mode,*args,**kwargs)
+
+    monkeypatch.setattr(Path,'open',observe)
+    row=stage_sources(run,'batch',[source],engine._source_snapshot_error,lambda:None)[0]
+    assert opens==['rb']
+    assert row['sha256']==identity['key']
+    if readable:
+        assert Path(row['path']).read_bytes()==b'updated shared trace'
+    else:
+        assert row['status']=='failed' and 'copy input denied' in row['error']
+        assert not list(run.rglob('*.copying'))
 
 
 def test_batch_copy_checks_only_owned_subtree_and_ancestry(tmp_path,monkeypatch):

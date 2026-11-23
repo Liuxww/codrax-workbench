@@ -1,4 +1,5 @@
 """Isolated vNext orchestration: import, analyze, render, resume and compare."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter
@@ -6,6 +7,7 @@ import logging
 
 from perfsage.result_retention import clean_completed_run
 from perfsage.output_branding import report_path
+from perfsage.query_runtime import bounded_results
 from .catalog import Catalog
 from .run_pipeline import AnalysisContext
 from .phase_progress import PhaseProgress
@@ -21,6 +23,40 @@ from .run_publication import render_run, publish_trace
 from .history_snapshots import freeze_history
 
 LOG=logging.getLogger('perfsage.vnext')
+
+
+def _resume_sources_available(run,manifest,workers,cancelled):
+    from .delivery_control import delivery_policy,check_cutoff,DeliveryCutoffReached
+    policy=delivery_policy()
+    sources=manifest['sources']
+    workers=min(workers,max(1,len(sources)))
+
+    def check():
+        if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
+        _raise_if_cancelled(run,'source_validation')
+        check_cutoff(policy)
+
+    def validate(row):
+        return row,_source_snapshot_error(row)
+
+    with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(sources),workers=workers) as progress:
+        failed=0
+        try:
+            with (ThreadPoolExecutor(max_workers=workers) if workers>1 else nullcontext()) as pool:
+                if pool is None:
+                    results=(validate(row) for row in sources)
+                else:
+                    results=bounded_results(pool,validate,sources,workers,check)
+                check()
+                for position,(row,error) in enumerate(results,1):
+                    failed+=bool(error)
+                    progress.update(finished=position,failed=failed,side=row.get('side'),current=row.get('path'))
+                    if pool is None:check()
+                if pool is not None:check()
+        except DeliveryCutoffReached:
+            progress.update(reason='delivery_cutoff')
+            return False
+    return not failed
 
 
 def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None):
@@ -51,19 +87,6 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         if source_lifecycle is None:raise ValueError('deferred sources require their acquisition owner')
         source_lifecycle.validate(manifest['sources'])
     analysis_fingerprint=_analysis_fingerprint(manifest,backend)
-    from .delivery_control import delivery_policy,check_cutoff,DeliveryCutoffReached
-    policy=delivery_policy()
-    snapshot_errors={}
-    with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(manifest.get('sources',[]))) as progress:
-        for position,row in enumerate(manifest.get('sources',[]),1):
-            if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
-            progress.update(side=row.get('side'),current=row.get('path'))
-            try:check_cutoff(policy)
-            except DeliveryCutoffReached:
-                snapshot_errors[row['source_id']]='source validation stopped at delivery cutoff'
-            else:snapshot_errors[row['source_id']]=_source_snapshot_error(row)
-            progress.update(finished=position)
-    snapshot_errors={key:value for key,value in snapshot_errors.items() if value}
     existing_path=run/'analysis.json'
     summary_resume=None
     if resume and existing_path.is_file():
@@ -81,10 +104,11 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     write_json(summary_path,dict(run_id=manifest['run_id'],stage='native_resume',
                         summary_unbounded=False,terminal_published=False))
         from .native_checkpoints import completed_kernel_matches
-        reusable=(not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
+        reusable=(existing.get('analysis_fingerprint')==analysis_fingerprint
                 and completed_kernel_matches(run)
                 and existing.get('status')=='succeeded' and (not capture_case_receipt
-                    or _has_single_case_receipt(run,analysis_fingerprint)))
+                    or _has_single_case_receipt(run,analysis_fingerprint))
+                and _resume_sources_available(run,manifest,workers,cancelled))
         from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
         if resume_stage=='version_summary_only':
             from .summary_publication import version_summary_retry_input

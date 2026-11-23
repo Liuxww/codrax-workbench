@@ -76,6 +76,43 @@ def test_expired_cutoff_produces_diagnostic_report_without_fabricated_results(tm
     assert report_path(run).is_file()
 
 
+def test_fresh_trace_run_skips_whole_run_source_validation(tmp_path,monkeypatch,caplog):
+    from perfsage.vnext import engine
+    run=engine.create_run(inputs(tmp_path),tmp_path/'runs',analysis_config=configuration(),workers=1)
+
+    def unexpected_probe(row):
+        pytest.fail('fresh run probed a source before native preparation')
+
+    monkeypatch.setattr(engine,'_source_snapshot_error',unexpected_probe)
+    assert engine.analyze_run(run)['status']=='succeeded'
+    assert 'stage=source_validation' not in caplog.text
+
+
+def test_resume_source_validation_is_bounded_and_honors_cancellation_and_cutoff(tmp_path,monkeypatch):
+    from threading import Barrier
+    from perfsage.vnext import engine
+    sources=[dict(source_id=str(i)) for i in range(3)]
+    manifest=dict(run_id='resume',sources=sources)
+    first_pair=Barrier(2,timeout=5)
+    checked=[]
+
+    def probe(row):
+        if row in sources[:2]:first_pair.wait()
+        checked.append(row['source_id'])
+        return 'source unavailable' if row is sources[1] else None
+
+    monkeypatch.setattr(engine,'_source_snapshot_error',probe)
+    assert not engine._resume_sources_available(tmp_path,manifest,2,None)
+    assert sorted(checked)==['0','1','2']
+
+    checked.clear()
+    monkeypatch.setenv('CODRAX_DELIVERY_POLICY',json.dumps(dict(deadline=time.time()-1,reserve_seconds=0)))
+    assert not engine._resume_sources_available(tmp_path,manifest,2,None)
+    with pytest.raises(engine.AnalysisCancelled):
+        engine._resume_sources_available(tmp_path,manifest,2,lambda:True)
+    assert checked==[]
+
+
 def test_memory_soft_limit_does_not_create_a_delivery_cutoff(tmp_path,monkeypatch):
     import perfsage.parse_admission as admission
     monkeypatch.setattr(admission,'settings',lambda *a,**k:dict(memory_bytes=100,root_pid=42))

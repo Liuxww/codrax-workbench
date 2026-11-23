@@ -3,10 +3,11 @@ from pathlib import Path
 import os
 import logging
 
-from perfsage.source_identity import immutable_identity, fingerprint, LOCAL_KIND
+from perfsage.source_identity import immutable_identity, fingerprint, KIND, LOCAL_KIND
 from perfsage.result_retention import _owned_files
 from perfsage.stage_cache_vnext import _native_path
 from .source_prefetch import SourcePrefetch
+from .source_snapshot import _source_location_error
 
 
 def _mount_key(source):
@@ -50,12 +51,19 @@ def _stage_source(run_root, root, batch_id, source, validate, cancelled):
     if source.get('status') not in ('observed','discovered'):
         return source
     received=bool(source.get('acquired_ref'))
+    identity=source.get('local_copy_identity') or source.get('file_identity') or {}
     try:
-        error = validate(source) if not received and (source.get('file_identity') or not Path(_native_path(source.get('path',''))).is_file()) else None
+        original = Path(source.get('path',''))
+        original_io=Path(_native_path(original))
+        error=None
+        if not received:
+            if identity.get('kind')==KIND and not source.get('acquisition_ref'):
+                # The copy below opens the original; only probe its registered location here.
+                error=_source_location_error(original,identity)
+            elif source.get('file_identity') or not original_io.is_file():
+                error=validate(source)
         if error:
             return dict(source, status='failed', error=error)
-        original = Path(source['path'])
-        original_io=Path(_native_path(original))
     except OSError as exc:
         return dict(source,status='failed',error=str(exc),snapshot_validation='copy_failed_or_changed')
     # Keep the basename for existing metric locations and converter dispatch.
