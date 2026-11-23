@@ -520,9 +520,8 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
             assert Path(clip['path']).is_file() and Path(clip['path']).stat().st_size>0
             assert Path(clip['path']).resolve() not in (target.resolve(),baseline.resolve())
         args=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
-        assert '--request' in args and '--log' in args
+        assert '--request' in args and '--log' not in args
         assert ('--htrace' in args)==(len(clips)==1)
-        assert args.count('--log')==len(clips)+1
         assert not any('frame-comparison' in value for value in args)
         assert str(target) not in args and str(baseline) not in args
         html=directory/'report.html';md=directory/'report.md'

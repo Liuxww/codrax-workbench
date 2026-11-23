@@ -9975,6 +9975,13 @@ Codrax 差异问题以目标 Trace、目标帧/线程和现场开头，随后提
 不要求直接比较给定帧。自然语言预分析同样使用参考表述，不传入匹配复核决定。
 区间请求提示版本为 trace-interval-standard-request/2，避免复用旧问题的缓存回答。
 
+2026-11-23 起，区间请求使用 trace-interval-standard-request/5。`--request` 提供两侧
+各至多三种已保存首因及完整 `preanalysis.md` 的绝对路径。预分析明细供按需核验，按
+VSync、线程或根因定位后分页读取。双侧 Trace 在提示词中分别给出路径和时间窗，
+单侧 Trace 继续使用 `--htrace`。目标首帧只列一次，提示词提供实际时间范围，输出要求由
+单侧或双侧指南给出。帧号按保存的帧平台显示，卓易通客体与 Android 使用 `doFrame`，
+鸿蒙使用 `ReceiveVsync`。该入口不使用 `--log` 交付分析材料。
+
 ## 2026-11-17：P1-1 缺失特征评分归一化
 
 本条完成前节列为待办的 aggregate/reference 覆盖度校正。身份特征评分共享当前

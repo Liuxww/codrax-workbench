@@ -17,7 +17,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/2'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/5'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -31,7 +31,14 @@ ROOT_STATISTIC_SECTIONS={
 }
 ROOT_STATISTIC_SECTION_BY_ID={identity:section for section,identities in ROOT_STATISTIC_SECTIONS.items() for identity in identities}
 
-def _native_preanalysis_markdown(rows,sources,operation):
+def _agent_frame_label(row):
+    from .legacy_report_adapter import _frame_display_name
+    number=(row.get('frame_metrics') or {}).get('vsync_id',row.get('vsync_id'))
+    return _frame_display_name(dict(vsync_id=number,scope=dict(platform=(row.get('scope') or {}).get('platform')),
+        top_function=row.get('top_function')))
+
+
+def _native_preanalysis_markdown(rows,sources):
     """Present saved native facts as readable text, without deciding causes."""
     from perfsage.analysis.result_formatting import impact_text
     def text(value):return str(value) if value is not None and value!='' else '未提供'
@@ -42,16 +49,16 @@ def _native_preanalysis_markdown(rows,sources,operation):
         if isinstance(value,dict):return [line for key,item in value.items() if key in
             ('evidence','reason','description','detail','details','text','limitations','unknown_reason') for line in prose(item)]
         return []
-    lines=['# 已保存的帧预分析', '', '操作：'+text(operation.get('atom_scene_operation'))+'。', '',
+    lines=['# 已保存的帧预分析', '',
         '以下转述已保存的原生测量和根因。时间范围为半开区间 [起点, 终点)。不同线程、包含耗时及重叠影响不能直接相加；未知或未提供不等于零。', '']
     for index,row in enumerate(rows):
-        source=sources.get(row.get('source_id'),{});scope=row.get('scope') or {}
+        source=sources.get(row.get('source_id'),{})
         metrics={key:row[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','scheduler_accounting','scheduler_threads','function_name') if key in row}
         metrics.update(row.get('frame_metrics') or {})
         lines+=['## '+('目标帧' if row.get('side','target' if index==0 else 'baseline')=='target' else '基线帧'), '',
-            'Trace：'+text(row.get('trace_name') or Path(source.get('path') or '').name)+'；Vsync：'+text(metrics.get('vsync_id',row.get('vsync_id')))+'；线程 ID：'+text(row.get('thread_id'))+'。',
+            'Trace：'+text(row.get('trace_name') or Path(source.get('path') or '').name)+'；帧号：'+_agent_frame_label(row)+'；线程 ID：'+text(row.get('thread_id'))+'。',
             '帧范围：['+text(row.get('start_ns'))+', '+text(row.get('end_ns'))+') ns；帧时长：'+measured(metrics.get('frame_duration_ms'),'ms')+'；保存的丢帧计数：'+text(row.get('count'))+'。',
-            '操作范围：['+text(scope.get('operation_start_us'))+', '+text(scope.get('operation_end_us'))+') us；原始执行标识：'+_execution_display_label(source)+'。']
+            '原始执行标识：'+_execution_display_label(source)+'。']
         accounting={'main_thread_time':'主线程状态时间','frame_wall_time':'帧墙钟时间'}.get(metrics.get('scheduler_accounting'),metrics.get('scheduler_accounting'))
         lines.append('调度测量口径：'+text(accounting)+'。')
         threads=metrics.get('scheduler_threads') or []
@@ -96,14 +103,14 @@ def _matching_reference_markdown(plan,group):
     def display(value):return str(value) if value is not None else '未提供'
     lines=['', '# 帧匹配预分析参考', '',
         '以下是内核保存的帧对应线索，用于定位区间内的调查重点，不是已证实的差异根因；相似分数不是准确率。全部列出已有相关帧，不把质量标记高当成绝对确认。',
-        '帧列表只是保存的预分析和定位记录，未列出的帧不等于不存在。调查对象是整个裁片区间，不限于列出的帧；即使只有一帧，也不代表唯一对应或绝对确认。', '']
+        '围绕所列目标帧的丢帧问题调查，按需用前后 Trace 事件核验因果链。', '']
     for identity in group['target_ids']:
         target=plan.frame(identity);candidate=plan.candidates.get(identity)
         match=plan.rows[identity].get('comparison') or {}
-        label='目标 VSync %s，TID %s'%(display(target.get('vsync_id')),display(target.get('thread_id')))
+        label='目标 %s，TID %s'%(_agent_frame_label(plan.rows[identity]),display(target.get('thread_id')))
         if candidate:
             baseline=plan.frame(candidate)
-            label+='；基线参考匹配帧 VSync %s，TID %s'%(display(baseline.get('vsync_id')),display(baseline.get('thread_id')))
+            label+='；基线参考匹配帧 %s，TID %s'%(_agent_frame_label(plan.rows[candidate]),display(baseline.get('thread_id')))
             if match.get('score') is not None:label+='；原生相似分数 %s'%match['score']
         else:label+='；未建立逐帧对应，'+('本次只有两个 Trace 窗口对照，' if len(group['windows'])>1 else '')+'不能把区间对照写成已确认的帧对'
         lines.append('- '+label+'。')
@@ -117,32 +124,29 @@ def _interval_question(plan,group,clips,prompt,readable):
         side=clip['side'];label='目标' if side=='target' else '基线'
         source=plan.sources[clip['source_id']]
         members=[plan.frame(identity) for identity in group['frame_ids'] if plan.rows[identity].get('source_id')==clip['source_id']]
-        frames='；'.join('VSync %s，线程 ID %s，帧窗口 [%s, %s) 秒'%(item.get('vsync_id') if item.get('vsync_id') is not None else '未提供',
-            item.get('thread_id'),seconds(item['start_ns']),seconds(item['end_ns'])) for item in members[:12])
+        listed=members[1:12] if side=='target' else members[:12]
+        frames='；'.join('%s，线程 ID %s，帧窗口 [%s, %s) 秒'%(_agent_frame_label(plan.rows[item['observation_id']]),
+            item.get('thread_id'),seconds(item['start_ns']),seconds(item['end_ns'])) for item in listed)
         if len(members)>12:frames+='；另有 %d 个关联帧，完整自然语言清单见 preanalysis.md'%(len(members)-12)
         trace=members[0].get('trace_name') if members else Path(source.get('path') or clip['source_id']).name
         if members and side=='target':
             focus=members[0]
-            lines.append('%s Trace：%s；帧 Vsync：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。'%(label,trace,
-                focus.get('vsync_id') if focus.get('vsync_id') is not None else '未提供',focus.get('thread_id'),
+            lines.append('%s Trace：%s；帧号：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。'%(label,trace,
+                _agent_frame_label(plan.rows[focus['observation_id']]),focus.get('thread_id'),
                 seconds(focus['start_ns']),seconds(focus['end_ns'])))
         elif members:lines.append('%s Trace：%s。'%(label,trace))
-        else:lines.append('%s Trace：%s；未建立逐帧对应。'%(label,trace))
-        if side=='target':lines.append('现场：操作 %s；目标帧及时间位置如下。'%(plan.operation.get('atom_scene_operation') or '未提供'))
-        lines+=['%s原始执行标识：%s。'%(label,_execution_display_label(source)),
-            *([label+'待分析帧：'+frames] if side=='target' and frames else
-              [label+'现场：未建立可用逐帧对照，按本次 Trace 范围提供材料。'] if not frames else []),
-            '%s调查区间：[%s, %s) 秒；前后各留 200ms 后，实际裁片范围：[%s, %s) 秒。'%(label,
-                seconds(clip['start_ns']),seconds(clip['end_ns']),seconds(clip['export_start_ns']),seconds(clip['export_end_ns'])),
-            label+'裁片：'+clip['path']+'。']
-        if not clip['interval_complete']:lines.append('本份原始 Trace 未覆盖完整调查区间；已截在文件边界，缺失区间未提供，不能视为没有活动。')
+        else:lines.append('%s Trace：%s；未建立逐帧对应。按本次 Trace 范围提供材料。'%(label,trace))
+        execution=_execution_display_label(source)
+        if execution!='未提供':lines.append('%s原始执行标识：%s。'%(label,execution))
+        if side=='target' and frames:lines.append('其他目标帧：'+frames+'。')
+        lines+=['%s调查区间：[%s, %s) 秒；实际 Trace 范围：[%s, %s) 秒。'%(label,
+                seconds(clip['start_ns']),seconds(clip['end_ns']),
+                seconds(clip['export_start_ns']),seconds(clip['export_end_ns'])),
+            label+' Trace 路径：'+clip['path']+'。']
+        if not clip['interval_complete']:lines.append(label+'原始 Trace 未覆盖完整调查区间。')
         if side=='baseline' and frames:baseline_references.append('基线参考匹配帧：'+frames+'。')
-    basis={'paired_key_events':'双方已对齐的关键事件之间的区间。',
-        'same_execution_operation':'缺少可信的双向事件区间，使用已保存的同执行、同操作窗口兜底。',
-        'original_traces':'未提供可信的事件区间或完整操作范围，最后使用所选原始 Trace 的实际覆盖范围；不宣称这些范围已对齐、属于相同操作或已有逐帧对应。'}[group['basis']]
-    lines+=['',prompt,'',*baseline_references,'', '裁切依据：'+basis,
-        '每侧仅提供包含本次待分析帧的一个原始 Trace 所对应的裁片，不拼接不同来源的时间线。',
-        '预分析材料：'+str(readable.resolve())+'。原生帧匹配、根因和测量仅供参考，'+('请解释目标相对基线的问题与原因' if len(clips)>1 else '请解释当前目标的主要问题及原因')+'；裁片外信息未提供不代表不存在。']
+    lines+=['',prompt.strip(),'',*baseline_references]
+    lines.append('预分析详细结果：'+str(readable.resolve())+'。')
     return '\n'.join(lines)
 
 
@@ -422,18 +426,30 @@ class FramewisePlan:
                     preanalysis_rows.append(value)
                 atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
                 readable=directory/'preanalysis.md'
-                atomic_text(readable,_native_preanalysis_markdown(preanalysis_rows,self.sources,self.operation)+
+                atomic_text(readable,_native_preanalysis_markdown(preanalysis_rows,self.sources)+
                     _matching_reference_markdown(self,group))
                 preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
                     observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
                 question=_interval_question(self,group,clips,prompt,readable)
+                question+='\n\n已保存的原生首因摘录（供调查参考）：'
+                for clip in clips:
+                    roots=[]
+                    for row in preanalysis_rows:
+                        if row['source_id']!=clip['source_id']:continue
+                        causes=row.get('conclusions') or row.get('analysis_results') or []
+                        name=causes[0].get('root_cause') if causes else None
+                        if name and name not in roots:
+                            roots.append(name)
+                            if len(roots)==3:break
+                    side='目标' if clip['side']=='target' else '基线'
+                    question+='\n'+side+'：'+('、'.join(roots) or '未提供')+'。'
+                question+='\n先调查 Trace。需要查看具体测量或证据时，按帧号、线程 ID 或根因定位预分析文件中的相关段落，用 read_file 分页读取需要的行。'
                 packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
                     request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                     operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
                     clips=clips,preanalysis=preanalysis,question=question)
                 def arguments(endpoint,packet,html,md,request):
-                    args=list(endpoint.get('runtime_args') or [])+['--request',question,'--log',str(readable.resolve())]
-                    for clip in clips:args+=['--log',clip['path']]
+                    args=list(endpoint.get('runtime_args') or [])+['--request',question]
                     if len(clips)==1:args+=['--htrace',clips[0]['path']]
                     if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
                         args+=['--cache-dir',str(html.parent/'cache')]

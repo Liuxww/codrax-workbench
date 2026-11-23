@@ -326,11 +326,11 @@ def test_prompt_and_preanalysis_keep_all_frames_as_reference_not_absolute_identi
     packet,=calls
     assert packet['frames']==['f0','f1'] and len(result)==2
     text=Path(packet['preanalysis']['path']).read_text('utf-8')
-    for vsync in (800,801,700,701):assert 'Vsync：'+str(vsync) in text
+    for vsync in (800,801,700,701):assert '帧号：doFrame '+str(vsync) in text
     assert text.count('## 目标帧')==2 and text.count('## 基线帧')==2
     assert '帧匹配预分析参考' in text and '不是准确率' in text
-    assert '未列出的帧不等于不存在' in packet['question']
-    assert '只列一帧也不代表唯一或绝对确认' in packet['question']
+    assert '解释指定目标帧相对基线' in packet['question']
+    assert '围绕所列目标帧的丢帧问题调查' in text
     assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
 
 
@@ -339,10 +339,10 @@ def test_difference_question_leads_with_target_scene_and_demotes_baseline_frames
     plan.run(None,lambda:False)
     packet,=calls;question=packet['question']
     assert question.startswith('目标 Trace：')
-    assert question.index('现场：操作 scroll') < question.index('基线 Trace：')
+    assert '现场：操作' not in question and 'scroll' not in question
     assert question.index('请对比基线 Trace') < question.index('基线参考匹配帧：')
     assert '基线待分析帧' not in question
-    assert '不限定为这些帧之间的直接比较' in question
+    assert '基线参考匹配帧用于定位对照证据' in question
     assert '保存的帧配对' not in Path(packet['preanalysis']['path']).read_text('utf-8')
 
 
@@ -354,8 +354,8 @@ def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_
     plan.run(None,lambda:False)
     packet,=calls
     assert packet['request_mode']=='trace_difference'
-    assert '不代表两侧已经对齐' in packet['question']
-    assert '在这两个已对齐区间内' not in packet['question']
+    assert '根据实际事件选择可比范围' in packet['question']
+    assert '调查区间依据' not in packet['question'] and '已对齐区间' not in packet['question']
 
 
 def test_original_trace_prompt_without_baseline_observation_never_claims_alignment(tmp_path,monkeypatch):

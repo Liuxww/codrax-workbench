@@ -550,16 +550,17 @@ def test_readable_preanalysis_preserves_measurements_without_control_metadata():
         matching_review=dict(decision='reference_only'))
     baseline=dict(source_id='b',thread_id=43,start_ns=20,end_ns=80,count=0,vsync_id=898,frame_duration_ms=0.00006,
         scheduler_states=[dict(name='running',duration_ms=0.00004)])
-    text=module._native_preanalysis_markdown([target,baseline],{},dict(atom_scene_operation='启动'))
-    assert 'Vsync：899' in text and 'Vsync：898' in text
-    assert '[10, 110) ns' in text and '[1, 9) us' in text
+    text=module._native_preanalysis_markdown([target,baseline],{})
+    assert '帧号：doFrame 899' in text and '帧号：doFrame 898' in text
+    assert '[10, 110) ns' in text and '操作范围：' not in text
     assert 'Unknown 1e-05 ms' in text and 'running 4e-05 ms' in text
     assert 'impact_duration_ns=17 ns' in text and 'observed_blocking_union；不可直接累加' in text
     assert '实测阻塞并集，唤醒者未知。' in text and '预分析根因\n未提供。' in text
     assert not any(value in text for value in ('private-observation','private-root','private-scope-path','reference_only'))
 
 
-def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monkeypatch):
+@pytest.mark.parametrize('platform,prefix',[('guest','doFrame'),('aosp','doFrame'),('harmony','ReceiveVsync')])
+def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monkeypatch,platform,prefix):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s']['test_case_name']='Case'
     owner.sources['bs']=dict(owner.sources['s'],source_id='bs',side='baseline')
@@ -567,9 +568,12 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     owner.rows['f2']['source_id']='missing'
     owner.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in owner.sources.values()}
     owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',source_id='bs',side='baseline')
+    owner.rows['b0']['conclusions']=[dict(root_cause='基线布局等待',evidence='基线测量明细'*5000)]
     owner.rows['f0'].update(trace_name='target-original.ftrace',frame_metrics=dict(vsync_id=899))
     owner.rows['b0'].update(trace_name='baseline-original.ftrace',frame_metrics=dict(vsync_id=898))
     owner.rows['f1'].update(trace_name='single-original.ftrace',frame_metrics=dict(vsync_id=802))
+    for identity in ('f0','f1'):owner.rows[identity]['scope']=dict(owner.rows[identity].get('scope') or {},platform=platform)
+    owner.rows['b0']['scope']=dict(owner.rows['b0'].get('scope') or {},platform='harmony')
     owner.candidates['f0']='b0'
     owner.rows['f0']['difference_results']=[dict(root_cause='saved native difference',status='supported')]
     owner.rows['f1'].update(baseline=dict(observation_id='old-baseline'),
@@ -593,19 +597,31 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
         assert 'selected-facts.jsonl' not in packet['question']
         row=owner.rows[packet['frame']]
-        assert packet['question'].startswith('目标 Trace：'+row['trace_name']+'；帧 Vsync：'+str(row['frame_metrics']['vsync_id'])+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
+        label=f"{prefix} {row['frame_metrics']['vsync_id']}"
+        assert packet['question'].startswith('目标 Trace：'+row['trace_name']+'；帧号：'+label+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
+        assert packet['question'].count(label)==1 and '帧号：'+label in text
+        assert '调查区间依据' not in packet['question']
+        assert '已保存的操作窗口' not in packet['question'] and '同执行、同操作窗口' not in packet['question']
+        assert '裁片' not in packet['question']
         if packet['request_mode']=='trace_difference':
             assert '基线 Trace：baseline-original.ftrace' in packet['question']
+            assert '基线参考匹配帧：ReceiveVsync 898' in packet['question'] and '帧号：ReceiveVsync 898' in text
             assert len(facts)==2 and 'difference_results' not in facts[0]
             assert [row['side'] for row in facts]==['target','baseline']
             assert '## 目标帧' in text and '## 基线帧' in text
             assert 'saved native difference' not in text
+            assert '基线：基线布局等待。' in packet['question']
+            assert '基线测量明细' in text and '基线测量明细' not in packet['question']
         else:
             assert len(facts)==1 and not any(key in facts[0] for key in ('baseline','comparison','difference_results'))
         arguments=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
         assert '--request' in arguments and not any('frame-comparison' in arg for arg in arguments)
         assert ('--htrace' in arguments)==(packet['request_mode']=='single_trace_interval')
-        assert str(material.resolve()) in arguments
+        assert '--log' not in arguments
+        question=arguments[arguments.index('--request')+1]
+        assert all(clip['path'] in question for clip in packet['clips'])
+        assert '目标：布局高负载。' in question
+        assert str(material.resolve()) in question and '分页读取需要的行' in question and text not in question
         assert not any(arg.endswith('.jsonl') for arg in arguments)
         md=directory/'report.md';html=directory/'report.html'
         md.write_text('# 回答\n\nSaved '+packet['frame'],encoding='utf8');html.write_text('<p>Saved answer</p>',encoding='utf8')
@@ -615,9 +631,10 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     assert [r['target_observation_id'] for r in results]==['f0','f1']
     by_frame={packet['frame']:packet for packet in calls}
     assert by_frame['f0']['analysis_task']=='trace_difference_analysis'
-    assert '相对基线' in by_frame['f0']['question'] and '丢帧' in by_frame['f0']['question']
+    assert '解释指定目标帧相对基线的差异根因或额外耗时' in by_frame['f0']['question']
     assert by_frame['f1']['analysis_task']=='single_trace_interval_analysis'
     assert '单侧' in by_frame['f1']['question']
+    assert '分析指定目标帧的丢帧问题和深层根因' in by_frame['f1']['question']
     original_paths=[r['report']['html_path'] for r in results]
     owner.run(monotonic()+30,lambda:False)
     assert len(calls)==2
