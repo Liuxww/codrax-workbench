@@ -35,15 +35,18 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
  mode='frame_standard'
  assert not a.root_causes_out and len(a.htrace)<=1 and a.request==packet['question']
  assert (len(packet['clips'])==2)==(kind in ('frame_difference_analysis','trace_difference_analysis'))
- facts=Path(packet['preanalysis']['path']);assert str(facts) in a.log and facts.is_file()
+ facts=Path(packet['preanalysis']['path']);assert facts.is_file()
  assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
  text=facts.read_text('utf-8')
  assert facts.name=='preanalysis.md' and '## 目标帧' in text
  assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in json.loads('['+','.join((facts.parent/'selected-facts.jsonl').read_text('utf-8').splitlines())+']'))
  assert not any(path.endswith('.jsonl') for path in a.log)
- assert a.request.startswith('目标 Trace：') and '；帧 Vsync：' in a.request and '；线程 ID：' in a.request
+ assert a.request.startswith('目标 Trace：') and '；线程 ID：' in a.request
  assert '匹配复核' not in a.request and 'reference_only' not in a.request
  if kind in ('trace_difference_analysis','single_trace_interval_analysis'):
+  assert not a.log, 'Trace interval requests provide preanalysis by path in the question'
+  assert '；帧号：' in a.request and ('预分析详细结果：'+str(facts)) in a.request
+  assert '已保存的原生首因摘录' in a.request and 'read_file' in a.request
   assert packet.get('investigation_id') and packet.get('frames')
   assert '帧匹配预分析参考' in text
   assert len({clip['side'] for clip in packet['clips']})==len(packet['clips'])
@@ -54,6 +57,8 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
    assert clip['export_receipt']['start_ns']==clip['export_start_ns']
    assert clip['export_receipt']['end_ns']==clip['export_end_ns']
    assert clip['export_receipt']['event_count']>0
+ else:
+  assert str(facts) in a.log and '；帧 Vsync：' in a.request
 elif kind=='application_startup':
  mode='startup'
  assert len(a.htrace)<=1
