@@ -9,6 +9,7 @@ from .contracts import WorkbenchError
 # policy local to shared intake; explicit files and legacy scans stay usable.
 SHARED_IGNORED_DIRECTORIES=frozenset({
     'eventlog','static','details','log','tmp','components','failjs','pid_info','report',
+    'hilogs','record','result','jankbd',
 })
 
 
@@ -34,7 +35,8 @@ def scan_input(path,workers,cancelled,report,*,filter_trace_entries=False,
     try:
         return _scan_input(path,workers,cancelled,report,ignored_names=ignored,
             select_leaf=selector,on_files=on_files,diagnostics=diagnostics,directory_identity=fingerprint,
-            ignored_directories=SHARED_IGNORED_DIRECTORIES if shared_trace_directory else ())
+            ignored_directories=SHARED_IGNORED_DIRECTORIES if shared_trace_directory else (),
+            ignore_children_of=('hitrace',) if shared_trace_directory else ())
     except DirectoryScanError as error:
         raise WorkbenchError(error.code,409,**({'retryable':True} if error.code=='cancelled' else {})) from error
     finally:

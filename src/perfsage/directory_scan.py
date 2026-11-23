@@ -24,7 +24,8 @@ def _alias(info):
 
 
 def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None,
-               on_files=None,diagnostics=None,directory_identity=fingerprint,ignored_directories=()):
+               on_files=None,diagnostics=None,directory_identity=fingerprint,ignored_directories=(),
+               ignore_children_of=()):
     """Return deterministic leaf observations, retaining before/after directory checks.
 
     One no-follow leaf stat supplies type, alias, size and identity discovery. Each
@@ -34,6 +35,7 @@ def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None
     updates=SimpleQueue()
     ignored=frozenset(ignored_names)
     ignored_dirs=frozenset(ignored_directories)
+    directory_leaf_parents=frozenset(ignore_children_of)
 
     def check_cancel():
         if cancelled():raise DirectoryScanError('cancelled')
@@ -49,6 +51,7 @@ def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None
         found=[]
         skipped=dict(ignored_names=0,filtered_files=0)
         files=0
+        skip_subdirectories=directory.name.lower() in directory_leaf_parents
         with os.scandir(directory) as entries:
             for entry in entries:
                 check_cancel()
@@ -56,7 +59,7 @@ def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None
                     skipped['ignored_names']+=1
                     continue
                 is_dir=entry.is_dir(follow_symlinks=False)
-                if is_dir and entry.name.lower() in ignored_dirs:
+                if is_dir and (skip_subdirectories or entry.name.lower() in ignored_dirs):
                     skipped['ignored_names']+=1
                     continue
                 if not is_dir:files+=1

@@ -95,18 +95,21 @@ def test_scan_rejects_directory_mutation_and_honors_cancellation(tmp_path,monkey
 
 def test_shared_scan_prunes_capture_noise_before_descent_or_leaf_stat(tmp_path,monkeypatch):
     from perfsage import directory_scan
-    ignored={'eventlog','static','details','log','tmp','components','failjs','pid_info','report'}
-    for name in ignored:
-        path=tmp_path/name.upper()/'deep'/'hitrace'/'hidden.sys'
+    ignored={'eventlog','static','details','log','tmp','components','failjs','pid_info','report',
+             'hilogs','record','result','jankbd'}
+    pruned={tmp_path/name.upper() for name in ignored}|{tmp_path/'case'/'HiTrace'/'nested'}
+    for directory in pruned:
+        path=directory/'deep'/'hitrace'/'hidden.sys'
         path.parent.mkdir(parents=True);path.write_bytes(b'noise')
-    kept=['case/hitrace/one.sys','case/inode/log','case/CaseStepTime/case_stepinfo.txt']
+    kept=['case/HiTrace/one.sys','case/HiTrace/two.ftrace','case/inode.txt',
+          'case/inode/log','case/inode/Record','case/CaseStepTime/case_stepinfo.txt']
     for name in kept:
         path=tmp_path/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'x')
     original_scandir,original_stat=directory_scan.os.scandir,directory_scan.os.stat
     original_lstat=Path.lstat
     def check(path):
-        relative=Path(path).relative_to(tmp_path)
-        assert not relative.parts or relative.parts[0].lower() not in ignored
+        path=Path(path)
+        assert path not in pruned and pruned.isdisjoint(path.parents)
     def scandir(path):check(path);return original_scandir(path)
     def stat(path,*args,**kwargs):check(path);return original_stat(path,*args,**kwargs)
     def lstat(path,*args,**kwargs):check(path);return original_lstat(path,*args,**kwargs)
@@ -117,7 +120,7 @@ def test_shared_scan_prunes_capture_noise_before_descent_or_leaf_stat(tmp_path,m
     rows=input_scan.scan_input(tmp_path,4,lambda:False,lambda *args:None,
         filter_trace_entries=True,shared_trace_directory=True,diagnostics=diagnostics)
     assert {path.relative_to(tmp_path).as_posix() for path,_ in rows}==set(kept)
-    assert diagnostics['ignored_names']==len(ignored)
+    assert diagnostics['ignored_names']==len(pruned)
 
 
 def test_noise_pruning_does_not_change_explicit_or_legacy_scans(tmp_path):
