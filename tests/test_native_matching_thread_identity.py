@@ -79,6 +79,67 @@ def run(tmp_path, target, baseline, windowed=False):
     return result['analysis']['comparison_contract']['frame_matching']
 
 
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('headers,expected', [
+    ((' (101)', ' (101)'), 101),
+    (('', ''), 999),
+    ((' (101)', ' (200)'), None),
+])
+def test_text_tgid_precedes_fork_parent(tmp_path, headers, expected, platform):
+    marker = 'H:ReceiveVsync name:WM_101 now:41 vsyncId:41' if platform=='harmony' else 'Choreographer#doFrame 41'
+    target = tmp_path/'target.ftrace'
+    target.write_text(
+        'zygote-999 (999) [000] .... 1.000000000: sched_process_fork: '
+        'parent_comm=zygote parent_pid=999 child_comm=com.example.app child_pid=101\n'
+        f'com.example.app-101{headers[0]} [000] .... 1.100000000: tracing_mark_write: B|101|{marker}\n'
+        f'com.example.app-101{headers[1]} [000] .... 1.180000000: tracing_mark_write: E\n',
+        encoding='utf8',
+    )
+    baseline = tmp_path/'baseline.ftrace'
+    baseline_marker = 'H:ReceiveVsync name:WM_400 now:42 vsyncId:42' if platform=='harmony' else 'Choreographer#doFrame 42'
+    baseline.write_text(
+        f'com.example.app-400 (400) [000] .... 1.100000000: tracing_mark_write: B|400|{baseline_marker}\n'
+        'com.example.app-400 (400) [000] .... 1.110000000: tracing_mark_write: E\n',
+        encoding='utf8',
+    )
+    sources = [_source(side, path, side=side, platform=platform, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+               for side,path in [('target',target),('baseline',baseline)]]
+    scopes = [dict(source_id=side,side=side,application_name='com.example.app',test_case_name='case',
+        test_case_execution_id='A',operation_name='open',operation_index=1,start_us=1_000_000,
+        end_us=1_181_000,time_domain='trace') for side in ('target','baseline')]
+    configuration = _config('frame_duration')
+    configuration['frame_platform'] = platform
+    configuration['jank_detection']['frame_duration_ms'] = 50
+    manifest = dict(run_id='text-tgid',config=configuration,sources=sources,local_scopes=scopes,
+        metrics=[],comparison_context={})
+    request = _request(manifest,'text-tgid','text-tgid',native_unit.implementation_identity())
+    request['input_assets'] = [dict(source,cache_directory=str(tmp_path/'facts'/source['source_id']))
+                               for source in sources]
+
+    outcome = native_unit.execute(request)
+    rows = outcome['analysis']['comparison_contract']['frame_matching']['rows']
+    if platform=='harmony' and expected is None:
+        # Harmony requires an application process before admitting this frame.
+        assert not rows
+    else:
+        row, = rows
+        assert row['target_thread_identity']['process_id'] == expected
+
+    if platform=='aosp' and expected==101:
+        asset = next(asset for asset in outcome['continuation']['assets'] if asset['source_id']=='target')
+        assert asset['identity']['parser']['text_process_ownership']=='explicit-tgid-first/1'
+        recovery = copy.deepcopy(request)
+        recovery['input_assets'][0] = copy.deepcopy(asset)
+        recovered = native_unit.execute(recovery)
+        stored, = recovered['analysis']['comparison_contract']['frame_matching']['rows']
+        assert stored['target_thread_identity']['process_id'] == 101
+
+        del recovery['input_assets'][0]['identity']['parser']['text_process_ownership']
+        rejected = native_unit.execute(recovery)
+        target_source = next(source for source in rejected['analysis']['sources'] if source['source_id']=='target')
+        assert target_source['status']=='failed'
+        assert 'identity does not match' in target_source['error']
+
 @pytest.mark.parametrize('windowed', [False, True])
 def test_same_comm_process_identity_precedes_main_thread_and_frame_count(tmp_path, windowed):
     matching = run(tmp_path, [thread(101, 100)], [

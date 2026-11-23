@@ -392,6 +392,11 @@ C++ source持续补位、数据库格式/摘要删除或压缩。分析事实、
 
 ## 2026-11-13：进程身份与独立线程匹配序列
 
+文本 ftrace 的显式 TGID 优先于 `sched_process_fork` 父任务回退。只有缺少显式 TGID
+时才沿用 fork 回退。两个显式 TGID 冲突时继续保留归属待核实，不降级为父任务归属。
+fork 仍可作为进程生命周期证据。文本 Trace 恢复事实使用独立解析标识
+`text_process_ownership=explicit-tgid-first/1`，旧文本事实需从原始 Trace 重新解析。
+
 本条取代下文“基线同名线程必须唯一，否则整组拒绝”。C++ matching_demand 保留同操作、
 同实际帧类型下合格的同名线程；已知进程名完全一致且线程角色一致时，也允许线程 comm
 不同。使用 Store::process_id 与官方导出的 process_names，缺失字段为 null/unknown，

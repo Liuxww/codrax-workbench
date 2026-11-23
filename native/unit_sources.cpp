@@ -359,6 +359,7 @@ Value parser_identity(const Value& descriptor,const Value& policy,const Value& i
     const auto suffix=extension(descriptor.at("path").text());
     if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,"")) {
         identity["text_header_grammar"]="event-before-metadata/1";
+        identity["text_process_ownership"]="explicit-tgid-first/1";
         identity["text_ipa_limit_origin"]="adjacent-limit-write/1";
         identity["text_thermal_limit_evidence"]="same-writer-cap/1";
     }
@@ -792,6 +793,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     }
     std::map<std::int64_t,std::string> names;
     std::map<std::int64_t,std::int64_t> processes;
+    std::map<std::int64_t,std::int64_t> fork_process_hints;
     std::map<std::int64_t,bool> process_conflict;
     std::map<I,ThermalFrequencyRequest> thermal_requests;
     std::uint64_t physical_line=1,event_count=0;
@@ -884,7 +886,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         if(parent!=event.fields.end()&&child!=event.fields.end()) {
                             try {
                                 const auto parent_pid=std::stoll(parent->second),child_tid=std::stoll(child->second);
-                                if(parent_pid>0&&child_tid>0&&!processes.count(child_tid))processes[child_tid]=parent_pid;
+                                if(parent_pid>0&&child_tid>0&&!processes.count(child_tid))
+                                    fork_process_hints.try_emplace(child_tid,parent_pid);
                             } catch(...) { /* Builder records malformed lifecycle facts. */ }
                         }
                     }
@@ -1003,6 +1006,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     for(const auto& item:process_conflict)if(item.second) {
         processes.erase(item.first);ambiguous_process_tids.insert(item.first);
     }
+    // Fork records identify the creator, which may belong to a different
+    // process. Preserve the existing fallback only in the absence of a TGID.
+    for(const auto& [tid,parent]:fork_process_hints)
+        if(!ambiguous_process_tids.count(tid))processes.try_emplace(tid,parent);
     if(!event_count)throw NoUsableEvents("Trace contains no usable events");
     builder.finish(names,processes,ambiguous_process_tids);
     if(header_only) {
