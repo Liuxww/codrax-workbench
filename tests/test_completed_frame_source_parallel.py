@@ -1,5 +1,6 @@
 """Final frame CPU work reuses task permits after ordered tools finish."""
-from threading import Event, Lock
+from concurrent.futures import Future
+from threading import Event, Lock, current_thread
 from time import sleep
 
 import pytest
@@ -101,6 +102,46 @@ def test_finalization_failure_returns_temporary_permits_and_drains():
             ordered=False,retire=lambda job:retired.append(job['id'])) as results:
             list(results)
     assert sorted(retired)==[0,1]
+
+
+def test_failed_writer_does_not_mask_error_during_earlier_completion():
+    consumer = current_thread()
+    earlier_may_finish = Event()
+    writer_attached = Event()
+    primary = ValueError('checkpoint write failed')
+    released = []
+    retired = []
+
+    class WriterFuture(Future):
+        def add_done_callback(self, callback):
+            super().add_done_callback(callback)
+            writer_attached.set()
+
+    writer = WriterFuture()
+
+    def check():
+        # The consumer has selected the earlier job and is waiting for it.
+        if current_thread() is consumer:
+            earlier_may_finish.set()
+
+    def work(job, slots, done):
+        done()
+        if job['id'] == 1:
+            return writer
+        assert earlier_may_finish.wait(5)
+        with done.reacquire(maximum=1):
+            return job['id']
+
+    with pytest.raises(ValueError) as caught:
+        with prepared_batches(jobs(2,1),2,work,released.append,check,
+                completion_slots=1,deferred_completion=True,ordered=False,
+                retire=lambda job:retired.append(job['id'])) as results:
+            assert writer_attached.wait(5)
+            writer.set_exception(primary)
+            list(results)
+    assert caught.value is primary
+    assert released == [0]
+    assert sorted(retired) == [0,1]
 
 
 @pytest.mark.parametrize('completion_limit,expected',[(None,6),(2,2),(4,4),(8,6)])

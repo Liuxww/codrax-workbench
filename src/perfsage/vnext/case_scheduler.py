@@ -330,7 +330,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 while True:
                                     check()  # Never call authority/DB checks under this lock.
                                     with guard:
-                                        if stopped or failed:
+                                        # A peer failure stops new admissions. Admitted predecessors
+                                        # still need permits to finish before consume can surface it.
+                                        if stopped:
                                             raise RuntimeError('completion compute admission stopped')
                                         room=capacity-reserved
                                         if room:
