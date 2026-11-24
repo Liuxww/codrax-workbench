@@ -372,6 +372,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         elif refined:
             try:
                 from . import operation_ledger, operation_resources
+                investigations.rows.update(refined['control_rows'])
+                investigations.reviews.update(refined['reviews'])
                 previous_work=None
                 if work_path := operation.get('operation_frame_work_path'):
                     previous_path=Path(context.run)/work_path
@@ -813,19 +815,19 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     analyses={op['operation_id']:saved_analyses[op['operation_id']] for op in selected} if resume_investigation else {}
     publication_lock=RLock();completed_operations=set()
     def publish_progress(snapshot=None):
-        if on_progress is None:return True
-        if snapshot is None:snapshot=_attach(base,selected,dict(analyses))
-        try:return on_progress(snapshot,finished=len(completed_operations),total=len(selected)) is not False
+        if on_progress is None:return
+        try:
+            if snapshot is None:snapshot=_attach(base,selected,dict(analyses))
+            on_progress(snapshot,finished=len(completed_operations),total=len(selected))
         except native_unit.NativeUnitCancelled:raise
         except Exception:
             check();LOG.exception('stage=summary_refresh status=deferred')
-            return False
     def observe_operation(operation,analysis):
         with publication_lock:
             analyses[operation['operation_id']]=analysis
             publish_progress()
-    if framewise and not resume_investigation and not publish_progress() and initial_investigation:
-        return base
+    if framewise and not resume_investigation:
+        publish_progress()
     application_reviews=[]
     if initial_investigation and config and not resume_investigation:
         from .operation_behavior_report import (application_mismatch_evidence,
@@ -861,15 +863,15 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     pool=ThreadPoolExecutor(max_workers=concurrency,thread_name_prefix='report-summary')
     futures={}
     try:
-        for row,evidence in application_reviews:
-            future=pool.submit(lambda operation,executions: asyncio.run(
-                review_application_name(operation,executions,config,check)),row,evidence)
-            futures[future]=('application',row)
         for operation in selected:
             path,count=paths[operation['operation_id']]
             kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
             if resume_investigation:kwargs['saved_investigation']=saved_analyses[operation['operation_id']]
             futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=('investigation',operation)
+        for row,evidence in application_reviews:
+            future=pool.submit(lambda operation,executions: asyncio.run(
+                review_application_name(operation,executions,config,check)),row,evidence)
+            futures[future]=('application',row)
         for future in as_completed(futures):
             kind,operation=futures[future]
             if kind=='application':

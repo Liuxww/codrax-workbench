@@ -1,6 +1,7 @@
 """Review saved pairings, run ordinary Codrax requests per aligned interval, retain prose."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import nullcontext
+from copy import copy
 from html import escape
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -774,6 +775,7 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     pre=directory/'preanalysis';pre.mkdir(parents=True,exist_ok=True)
     quick_packet=dict(packet,summary_architecture='langchain-codrax-cooperation/1')
     error=None;report=None;receipt={};refined_frame_review=None
+    control_rows={}
     def check():
         check_cancelled(cancelled)
         if monotonic()>=deadline:raise TimeoutError('operation summary deadline exceeded')
@@ -784,7 +786,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
             receipt=dict(matching_review_status='skipped_native',model_calls=0)
             frozen=plan.deterministic_frame_review
             if frozen is not None:
-                plan.rows.update(frozen['control_rows'])
+                control_rows=frozen['control_rows']
+                plan.rows.update(control_rows)
                 plan.reviews.update(frozen['reviews'])
                 plan.candidate_review_rows=frozen['rows']
             elif plan.resume_investigation:
@@ -794,22 +797,11 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
                     if saved['input_sha256']==plan.input_sha256:
                         plan.reviews.update((r['target_observation_id'],r) for r in saved['reviews']
                                             if r['target_observation_id'] in plan.reviews)
-            if not plan.resume_investigation and plan.candidate_review_enabled and settings:
-                from .operation_frame_review import review_operation_frames, verified_candidate_signature
+            if not plan.resume_investigation and plan.candidate_review_enabled and settings and frozen is None:
+                from .operation_frame_review import review_operation_frames
                 before=set(plan.rows)
-                plan.candidate_review_rows=review_operation_frames(plan,settings,check)
-                if frozen is not None:
-                    measurements_changed = (verified_candidate_signature(plan.candidate_review_rows) !=
-                                            verified_candidate_signature(frozen['rows']))
-                    def preferences(rows):
-                        return {row['observation_id']:row['preferred_candidate'] for row in rows
-                                if 'preferred_candidate' in row}
-
-                    if measurements_changed or preferences(plan.candidate_review_rows)!=preferences(frozen['rows']):
-                        refined_frame_review=dict(rows=plan.candidate_review_rows, reviews=plan.reviews,
-                            measurements_changed=measurements_changed,
-                            control_rows=dict(frozen['control_rows'], **{key:row for key,row in plan.rows.items()
-                                                                      if key not in before}))
+                plan.candidate_review_rows=review_operation_frames(plan,None,check)
+                control_rows={key:row for key,row in plan.rows.items() if key not in before}
         elif reused:
             original=Path(reused)
             saved_request=json.loads((original/'request.json').read_text('utf8'))
@@ -847,10 +839,33 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
             projected=assemble_framewise(partial,report or dict(answer={},display_answer={}),receipt,frames,plan,matching_complete,error,'','')
             plan.report_observer(projected)
         plan.frame_observer=observe_frames
-    try:frames=plan.run(deadline,cancelled)
+    investigation_deadline=float('inf') if timeout is None else monotonic()+timeout
+    try:frames=plan.run(investigation_deadline,cancelled)
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
+    if not plan.resume_investigation and not plan.matching_review_enabled and plan.candidate_review_enabled and settings:
+        from .operation_frame_review import review_operation_frames, verified_candidate_signature
+        review_plan=copy(plan)
+        review_plan.rows=plan.rows.copy()
+        review_plan.reviews=plan.reviews.copy()
+        try:
+            check()
+            refined_rows=review_operation_frames(review_plan,settings,check)
+            measurements_changed=(verified_candidate_signature(refined_rows) !=
+                                  verified_candidate_signature(plan.candidate_review_rows))
+            def preferences(rows):
+                return {row['observation_id']:row['preferred_candidate'] for row in rows
+                        if 'preferred_candidate' in row}
+
+            if measurements_changed or preferences(refined_rows)!=preferences(plan.candidate_review_rows):
+                refined_frame_review=dict(rows=refined_rows,reviews=review_plan.reviews,
+                    measurements_changed=measurements_changed, control_rows=dict(control_rows, **{
+                        key:row for key,row in review_plan.rows.items() if key not in plan.rows}))
+        except native_unit.NativeUnitCancelled:raise
+        except Exception as exc:
+            check_cancelled(cancelled)
+            receipt['candidate_refinement_error']=dict(error_type=type(exc).__name__,error=str(exc))
     if report is None:
         summary=('候选帧核验和逐帧调查状态见下文。' if plan.candidate_review_enabled else
                  '已跳过模型匹配复核，沿用内核匹配；逐帧调查状态见下文。' if not plan.matching_review_enabled else

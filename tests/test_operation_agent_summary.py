@@ -195,7 +195,8 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
     assert sorted(investigated,reverse=True)==[8,7,6,5,4,1][:expected]
 
 
-def test_agent_starts_only_after_first_operation_report_is_published(tmp_path,monkeypatch):
+@pytest.mark.parametrize('raises', [False, True])
+def test_agent_starts_even_when_first_operation_report_refresh_fails(tmp_path,monkeypatch,raises):
     from perfsage.vnext.frame_card_records import SCHEMA
     from perfsage.vnext import operation_execution_flow
 
@@ -207,14 +208,21 @@ def test_agent_starts_only_after_first_operation_report_is_published(tmp_path,mo
     flow=dict(executions=[],windows={'trace':(0,1)})
     monkeypatch.setattr(operation_execution_flow,'review_execution_flow',lambda *args,**kwargs:flow)
     monkeypatch.setattr(operation_execution_flow,'limit_to_comparable_flow',lambda plan,flow:plan)
-    monkeypatch.setattr(ops,'_run',lambda *args,**kwargs:calls.append(True))
+    def run(*args,**kwargs):
+        assert publications
+        calls.append(True)
+        return dict(status='succeeded')
+    monkeypatch.setattr(ops,'_run',run)
+    monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
     def reject(snapshot,**kwargs):
         publications.append(snapshot)
+        if raises:
+            raise OSError('refresh unavailable')
         return False
     output=ops.add_summaries(context,result,on_progress=reject)
-    assert len(publications)==1
-    assert not calls
+    assert len(publications)>=2 and calls==[True]
     assert output['overview']['operation_comparison']['rows'][0]['operation_evidence']['ledger']
+    assert output['overview']['operation_comparison']['rows'][0]['agent_analysis']['status']=='succeeded'
 
 
 def test_medium_operation_work_and_model_review_follow_deep_investigation_scope(tmp_path,monkeypatch):

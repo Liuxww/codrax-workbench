@@ -78,7 +78,7 @@ def test_native_matching_bypass_preserves_strict_reference_and_unmatched(tmp_pat
     assert json.loads((tmp_path/'frame-matching-review.json').read_text('utf8'))['review_status']=='skipped_native'
 
 
-@pytest.mark.parametrize('refine', [False, True])
+@pytest.mark.parametrize('refine', ['disabled', 'changed', 'failed'])
 def test_verified_candidate_revision_after_deterministic_publication(tmp_path, monkeypatch, refine):
     _, packet, owner = plan(tmp_path, baseline=True)
     owner.matching_review_enabled = False
@@ -88,7 +88,7 @@ def test_verified_candidate_revision_after_deterministic_publication(tmp_path, m
     previous_rows = [dict(observation_id='f0', decision='retain', admitted=[previous],
         rejected=[], execution_id='exec', side='target', frame_id=1, previous_frame_id=10)]
     owner.deterministic_frame_review = dict(rows=previous_rows, control_rows={}, reviews={})
-    settings = {'enabled': True} if refine else None
+    settings = None if refine == 'disabled' else {'enabled': True}
     calls = []
 
     def model_review(plan, config, check):
@@ -96,21 +96,30 @@ def test_verified_candidate_revision_after_deterministic_publication(tmp_path, m
         assert plan.candidate_review_rows == previous_rows
         plan.rows['revised'] = dict(revised, observation_id='revised', vsync_id=20)
         plan.reviews['f0'] = dict(decision='retain', candidate_observation_id='revised')
+        if refine == 'failed':
+            raise TimeoutError('model deadline exceeded')
         return [dict(previous_rows[0], admitted=[revised])]
 
     monkeypatch.setattr('perfsage.vnext.operation_frame_review.review_operation_frames', model_review)
-    monkeypatch.setattr(owner, 'run', lambda *args: [])
+    def investigate(*args):
+        calls.append('codrax')
+        assert owner.candidate_review_rows == previous_rows and 'revised' not in owner.rows
+        return [owner.record('f0','succeeded',answer_markdown='saved Codrax outcome')]
+    monkeypatch.setattr(owner, 'run', investigate)
     result = module.invoke_framewise_summary(settings, tmp_path, packet, None, lambda: False,
         task_name='verified candidate revision', scans=None, plan=owner)
-    if refine:
-        assert calls == [settings]
+    assert calls == (['codrax'] if settings is None else ['codrax', settings])
+    assert result['frame_comparisons'][0]['status'] == 'succeeded'
+    assert 'revised' not in owner.rows and owner.candidate_review_rows == previous_rows
+    if refine == 'changed':
         snapshot = result['refined_frame_review']
         assert snapshot['rows'][0]['admitted'] == [revised]
         assert snapshot['reviews']['f0']['candidate_observation_id'] == 'revised'
         assert snapshot['control_rows']['revised']['vsync_id'] == 20
     else:
-        assert not calls and 'refined_frame_review' not in result
-        assert owner.candidate_review_rows == previous_rows
+        assert 'refined_frame_review' not in result
+    if refine == 'failed':
+        assert result['candidate_refinement_error']['error_type'] == 'TimeoutError'
 
 
 def test_matching_review_cannot_invent_candidates_or_drop_frames(tmp_path):
@@ -249,8 +258,14 @@ def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monke
 
 def test_quick_analysis_failure_still_runs_unconfirmed_targets_and_assembles(tmp_path,monkeypatch):
     _,packet,owner=plan(tmp_path,baseline=True)
-    monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',lambda *a,**k:(_ for _ in ()).throw(RuntimeError('provider unavailable')))
+    clock=[100.0]
+    monkeypatch.setattr(module,'monotonic',lambda:clock[0])
+    def timeout(*args,**kwargs):
+        clock[0]=110.0
+        raise TimeoutError('provider unavailable')
+    monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',timeout)
     def run(deadline,cancelled):
+        assert deadline==120.0
         assert owner.ready and all(r['decision']=='insufficient' for r in owner.reviews.values())
         result=owner.record('f0','failed',error='分析失败')
         return [result]
