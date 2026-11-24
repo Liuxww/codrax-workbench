@@ -585,16 +585,17 @@ int restore_or_continue_graph(const void* graph,const PerfsageWaitGraphState& sa
     if(saved.edge_count)std::copy(saved.edges,saved.edges+saved.edge_count*6,
         std::back_inserter(output.columns[1]));
     std::set<std::tuple<int64_t,int64_t,int64_t>> unique_nodes;
+    // A wake edge can lead to PID 0 (idle), which the live query records.
     for(size_t i=0;i<saved.node_count;++i) {
         const auto* row=saved.nodes+i*9;
-        if(row[0]<=0||row[1]<0||row[2]<row[1]||row[2]>limit||row[3]<0||
+        if(row[0]<0||row[1]<0||row[2]<row[1]||row[2]>limit||row[3]<0||
                 (i==0&&(row[0]!=saved.tid||row[1]!=saved.start||row[2]!=saved.end||row[3]!=0)))return 2;
         if(!unique_nodes.emplace(row[0],row[1],row[2]).second)return 2;
         seen.insert(seen.end(),{row[0],row[1],row[2]});
     }
     for(size_t i=0;i<saved.frontier_count;++i) {
         const auto* row=saved.frontier+i*4;
-        if(row[0]<=0||row[1]<0||row[2]<row[1]||row[2]>limit||row[3]<0)return 2;
+        if(row[0]<0||row[1]<0||row[2]<row[1]||row[2]>limit||row[3]<0)return 2;
     }
     if((saved.frontier_count!=0)!=(saved.truncated!=0))return 2;
     if(saved.node_count==0&&saved.frontier_count) {

@@ -216,6 +216,15 @@ def test_sleep_follows_wakeup_blocker_and_compares_its_contribution(tmp_path):
     assert cause['contribution_delta_ns'] == 20000000
 
 
+def test_sleep_from_idle_wakeup_can_replay_for_frame_difference(tmp_path):
+    _, finding = pair(tmp_path,
+        dict(duration=.08, switches=[(1.005, 100, 0, 'S', 120), (1.035, 0, 100, 'R', 120)]),
+        dict(duration=.04, switches=[(1.005, 100, 0, 'S', 120), (1.015, 0, 100, 'R', 120)]))
+    comparison = finding['comparison']
+    assert comparison['frame_match']['status'] == 'baseline_normal'
+    assert comparison['investigation']['status'] in ('explained', 'unexplained')
+
+
 def test_sleep_compares_java_lock_waits(tmp_path):
     lock = 'monitor contention with owner Worker (200) at void App.work()(App.java:4) waiters=0 blocking from App.read()'
     _, finding = pair(tmp_path,
