@@ -6,10 +6,13 @@ namespace perfsage::unit {
 // recorded scheduler snapshots. It borrows source rows for one generation.
 class ConstraintFactsSource {
 public:
+    struct Running {const facts::State* state;I tid;};
     ConstraintFactsSource(const facts::Store&,const ControlView&);
     Value query(I tid,const std::vector<ThreadRange>&,const Value& ranked_topology,const ControlView&) const;
+    const std::vector<Running>& running_on(I cpu) const;
+    const std::vector<facts::MetadataRow>& scheduler_idle_on(I cpu) const;
+    Value bracketed_cpu_mask(I tid,I start,I end) const;
 private:
-    struct Running {const facts::State* state;I tid;};
     const facts::Store* store_;
     std::map<I,std::vector<Running>> running_;
     std::map<std::pair<I,int>,std::vector<facts::MetadataRow>> idle_;

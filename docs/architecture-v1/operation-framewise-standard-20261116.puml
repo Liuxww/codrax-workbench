@@ -8,19 +8,35 @@ left to right direction
 class CurrentOperationSummary <<service>> {
   +medium default; low: deterministic auxiliary statistics, no Agent and no version summary
   +medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation
-  +five complete operation workflows; native first roots, counts and raw-delta overview order/colors unchanged
-  +reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction
+  +complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged
+  +reuse saved facts; selected operations use catalogue-only scans on streamed clips rather than constructing extra full Trace facts
+  +first publication projects native startup counts: AOSP/guest bindApplication and Harmony process birth plus application lifecycle evidence
+  +review_execution_flow verifies the same named operation and execution ID from saved catalog and capture coverage. It retains frame references and gaps and prioritizes complete windows with a duration difference of at least 2 s and 25% of baseline.
+  +first publication bounds comparable operation ranges from ordered pairs of native operation events; saved frame matching stays independent
+  +Operation resources consumes admitted two-sided stages and batches native resource queries per source. The first publication retains measured metrics and coverage in operation details.
+  +current version comparison invokes native candidate verification with model proposals for configured operations with confirmed stages; the no-model path uses saved native matching
+  +target six-step flow: execution differences -> application behavior and comparable stages -> comparable frames -> frame work and dependencies -> targeted resource evidence plus stage background -> ranked operation conclusions and reconciliation
+  +current resource background precedes candidate review; candidate-driven work and resource stages and unified ranking remain planned integrations
   +publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds
   +explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls
   +version rollup: saved operation results only; Codrax frame answers primary; complete paging and retained guide in final/review; superseded policy requires explicit retry
   +version-only retry: saved partial answers allowed; large Codrax text reuses lossless bounded map/reduce (two batches); no Trace or frame rerun; coverage retains single-version executions and canonical operation duration
 }
+class OrdinaryTraceFrameAnalysis <<orchestrator>> {
+  +publish native report before Codrax; only high admits every saved target jank identity; medium/low publish preanalysis only without pending frame receipts
+  +saved context groups constrain interval export, never rank operations or select positive deltas; missing operation statistics do not suppress frames
+  +reuse FramewisePlan standard requests, native matching, source borrowing, interval cache/retry and shared program slots; no extra Trace scan or whole-Trace facts
+  +overview.trace_frame_analysis groups feed the existing Codrax frame drawer and filter independently of operation summaries; progressive frame counts, isolated failures and final publication receipt
+}
 class FramewisePlan <<adapter>> {
   +new Trace default route remains langchain-framewise-codrax/1; saved identities and original candidate review
   +review and execution-coverage exclusion -> aligned source-pair intervals; all eligible frame records retained
+  +confirmed operation stages -> native application-thread profiles and baseline candidate groups -> LangChain supplements and counterevidence claims -> native verification and operation report projection
   +existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match
   +borrowed IntervalInputs -> TraceIntervalPlan; native export_window -> natural-language preanalysis and standard Trace-vs-Trace/single-Trace request
-  +least occupied live OS slots first; three per program independent of five operation workflows
+  +selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence
+  +publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes
+  +least occupied live OS slots first; three per program with shared cross-process admission
   +no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report
   +one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once
 }
@@ -37,8 +53,9 @@ class SummaryFrameReview <<adapter>> {
   +new baseline candidate replacement and required bounded native pair recomputation remain unsupported
 }
 class VersionOperationSummary <<service>> {
-  +LangChain reads saved operation auxiliary statistics and original Codrax frame answers only; low intensity skips
-  +no new Trace extraction or deep investigation; explain problem, measured impact and evidence limits
+  +Step 1 reconciles saved execution IDs, ordered script steps and Trace coverage against raw counts; publishes overview.version_execution_account
+  +Step 2 uses saved operation findings and their evidence; bounded fact-only scans in admitted stages are optional on the interactive path
+  +large inputs and explicit version-only retry use saved evidence; low intensity skips version synthesis
   +descending impact; distinguish regression, common issues, execution differences and unknowns
   +no summary wall deadline; cancellation and bounded model/tool-call limits remain
 }
@@ -49,6 +66,7 @@ class TraceIntervalInputs <<dataclass>> {
 class TraceIntervalPlan <<module>> {
   +plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors
   +source pair + operation/execution + native interval key; one Trace per side; +/-200ms intersect original source bounds
+  +comparable_stage records validated execution and operation windows independently of frame review; native drawing coverage is checked on projection
   +saved source fallback only; invalid/missing bounds fail closed without new scans
   +version_frame_results: each shared answer once, exact per-frame identity and readable shared references retained
 }
@@ -58,10 +76,11 @@ class TraceContextPlanner <<C++>> {
   +original absolute half-open ns; source bounds from existing Store.first/last; source-only baseline never fabricates a frame
   +known execution/operation mismatch cannot cross; unknown identities require explicit original source pair
 }
-CurrentOperationSummary ..> FramewisePlan : selected operations, five workflows
+OrdinaryTraceFrameAnalysis ..> FramewisePlan : all saved jank frames, no operation ranking or version rollup
+CurrentOperationSummary ..> FramewisePlan : selected operations, configured unique program pool capacity
 FramewisePlan ..> SummarySourceInputs : borrow only while bounded clip export
 CurrentOperationSummary ..> SummaryFrameReview : common report projection preserves original baseline
-CurrentOperationSummary ..> VersionOperationSummary : saved statistics and original frame answers only
+CurrentOperationSummary ..> VersionOperationSummary : saved execution flow, operation findings and evidence
 FramewisePlan ..> TraceIntervalInputs : borrow data only
 TraceIntervalPlan ..> TraceIntervalInputs : narrow immutable inputs
 FramewisePlan ..> TraceIntervalPlan : group and bound materials

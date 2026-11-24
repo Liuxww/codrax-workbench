@@ -211,6 +211,7 @@ public:
     // contract; selected mode preserves carry-in scheduler state/marker stacks.
     bool catalogue_only=false,selected_windows=false;
     bool scheduler_constraints_only=false;
+    bool operation_preemption=false;
     std::vector<std::pair<std::int64_t,std::int64_t>> windows;
     bool retains(std::int64_t start,std::int64_t end)const noexcept;
     Builder();

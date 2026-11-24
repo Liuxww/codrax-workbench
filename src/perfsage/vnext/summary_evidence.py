@@ -132,6 +132,11 @@ class SummaryEvidence:
         frame=json.loads(row[0]);scope=frame.get('scope') or {}
         key=(frame.get('source_id'),frame.get('thread_id'),scope.get('operation_start_us'),
             scope.get('operation_end_us'),offset_ms,duration_ms)
+        if getattr(self.scans,'admitted_ranges',None) is not None:
+            stage=self.scans.admitted_stage(frame)
+            if stage is None:
+                return dict(status='unavailable',reason='saved frame is outside admitted operation stages')
+            key+=stage
         if key not in self.scan_requests:
             if len(self.scan_requests)>=MAX_SCAN_WINDOWS:
                 return dict(status='budget_exhausted',reason='at most two light-scan windows per summary; reuse returned observations and saved facts')
@@ -199,6 +204,19 @@ class SummaryEvidence:
                     raise ValueError('saved operation result frame scope does not match frozen facts')
                 admitted[identity]=dict(evidence_scope(saved),**{key:saved[key] for key in fields},
                     fact_view='saved_operation_result')
+        for finding in summary.get('operation_findings') or ():
+            for identity in finding['frame_refs']:
+                self.check()
+                location=self.db.execute('SELECT position,size FROM facts WHERE id=?',(identity,)).fetchone()
+                if not location:
+                    continue
+                with self.path.open('rb') as stream:
+                    stream.seek(location[0]);saved=json.loads(stream.read(location[1]))
+                if saved.get('operation_id')!=summary['operation_id']:
+                    continue
+                fields=('source_id','side','thread_id','start_ns','end_ns','operation_id')
+                admitted[identity]=dict(evidence_scope(saved),**{key:saved[key] for key in fields},
+                                        fact_view='saved_operation_result')
         # Validate the whole handoff before admitting any identity. A prior full
         # read or explicit core view retains its stronger delivery receipt.
         for identity,scope in admitted.items():self.known.setdefault(identity,scope)

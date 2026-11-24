@@ -1,0 +1,284 @@
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext import operation_frame_review as review
+from perfsage.vnext.operation_frame_work import build_frame_work_comparison
+from perfsage.vnext.summary_sources import SummarySourceInputs
+
+
+def test_summary_review_reuses_the_exact_profile_receipt(monkeypatch,tmp_path):
+    calls=[]
+    def execute(request,*,cancelled):
+        calls.append(request['end_ns'])
+        return {'frames':[{'frame_id':123}]}
+
+    @contextmanager
+    def cache(directory):
+        yield execute
+
+    monkeypatch.delenv('PERFSAGE_SUMMARY_FACT_REUSE',raising=False)
+    monkeypatch.setattr(native_unit,'summary_fact_cache',cache)
+    inputs=SummarySourceInputs(tmp_path,{'sources':[],'config':{}})
+    request=dict(source={'source_id':'source'},operation_match_thread=2,start_ns=10,end_ns=20)
+    with inputs.cached():
+        first=inputs.execute(request,cancelled=lambda:False)
+        first['frames'].clear()
+        assert inputs.execute(request,cancelled=lambda:False)=={'frames':[{'frame_id':123}]}
+        with pytest.raises(native_unit.NativeUnitCancelled):
+            inputs.execute(request,cancelled=lambda:True)
+        inputs.execute(dict(request,end_ns=21),cancelled=lambda:False)
+    with inputs.cached():
+        inputs.execute(request,cancelled=lambda:False)
+    assert calls==[20,21,20]
+
+
+def test_candidate_review_keeps_only_verified_candidates(monkeypatch, tmp_path):
+    def frame(number):
+        return dict(frame_id=number, start_ns=number, end_ns=number+1, points=[], updates=[])
+
+    def candidate(number, *, unique=False, group=True, default=False, counters=(), residual=1):
+        return dict(frame=frame(number), unique=unique, group=group, default_group=default,
+                    counter_evidence=list(counters), local='outside_progress_window' not in counters,
+                    neighbor=group, residual_ms=residual)
+
+    matches = [
+        dict(side='target', segment=2, frame=frame(12), candidates=[
+            candidate(24, unique=True, group=False)]),
+        dict(side='target', segment=2, frame=frame(13), candidates=[
+            candidate(25), candidate(26, group=False, counters=['outside_progress_window'], residual=120),
+            candidate(27, residual=2)]),
+        dict(side='target', segment=2, frame=frame(14), candidates=[
+            candidate(25)]),
+        dict(side='target', segment=2, frame=frame(15), candidates=[
+            candidate(21, unique=True, group=False)]),
+        dict(side='target', segment=2, frame=frame(16), candidates=[
+            candidate(28, default=True), candidate(29, default=True), candidate(30)]),
+        dict(side='target', segment=2, frame=frame(17), candidates=[
+            candidate(28, default=True),
+            candidate(29, group=False, default=True, counters=['different_submission_order'])]),
+        dict(side='target', segment=2, frame=frame(18), candidates=[
+            candidate(28, default=True), candidate(29, default=True, residual=3), candidate(30)]),
+        dict(side='target', segment=2, frame=frame(19), candidates=[], stage_candidates=[
+            dict(frame=frame(31),behavior_differences=['different_animation_driver'])]),
+    ]
+    captures = {side: (sid, dict(frames=[frame(21)] if side=='baseline' else []))
+                for side, sid in [('target','a'),('baseline','b')]}
+    monkeypatch.setattr(review, '_stage_profiles',
+        lambda *args: [(dict(execution_id='1.1.1.1'), captures, matches, {'a':1,'b':2})])
+    monkeypatch.setattr(review, '_model_rows', lambda *args: [
+        dict(frame='r1', verdict='unique', candidates=['c1'], reason='同序窗口更新'),
+        dict(frame='r2', verdict='group', candidates=['c1','c2','c3'], reason='连续绘制'),
+        dict(frame='r3', verdict='unique', candidates=['c1'], reason='耗时接近'),
+        dict(frame='r4', verdict='reference', candidates=['c1'], reason='把旧参考当成另外一个候选'),
+        dict(frame='r5', verdict='reference', candidates=[], reason='未记录 measure',
+             counter_evidence=[dict(ref='c1', kind='different_submission_order')]),
+        dict(frame='r6', verdict='reference', candidates=[], reason='提交顺序相反',
+             counter_evidence=[dict(ref='c2', kind='different_submission_order')]),
+        dict(frame='r7', verdict='group', candidates=['c3'], reason='新增具有邻帧证据的候选')])
+    rows = {}
+    for number in (12,13,14,15,16,17,18,19,21,24):
+        rows[str(number)] = dict(source_id='a' if number<20 else 'b', start_ns=number, end_ns=number+1, vsync_id=number,
+                                 thread_id=1 if number<20 else 2, metric_kind='jank' if number<20 else 'frame')
+    preanalysis = [dict(frame_id=21, rank=1), dict(frame_id=24, rank=2)]
+    rows['12']['preanalysis_candidates'] = preanalysis
+    rows['other-thread'] = dict(rows['12'], side='target', thread_id=3)
+    plan = SimpleNamespace(rows=rows, candidates={'12':'21','15':'21'}, reviews={}, directory=tmp_path,
+                           sources={'a':{'test_case_execution_id':'1.1.1.1'}},
+                           input_sha256='frozen', frame=lambda key: rows[key])
+    results = review.review_operation_frames(plan, {}, lambda: None)
+    assert plan.reviews['12']['candidate_observation_id'] == '24'
+    assert results[0]['focal_thread_id']==1 and results[0]['focal_start_ns']==12 and results[0]['focal_end_ns']==13
+    assert results[-1]['observation_id']=='other-thread' and results[-1]['decision']=='unreviewed'
+    assert results[0]['preanalysis_candidates'] == results[-1]['preanalysis_candidates'] == preanalysis
+    assert plan.candidates == {'12':'21','15':'21'}
+    assert results[1]['decision'] == 'comparable_group'
+    assert [f['frame_id'] for f in results[1]['admitted']] == [25,27]
+    assert [f['frame_id'] for f in results[1]['rejected']] == [26]
+    assert results[2]['decision'] == 'reference_only'
+    assert plan.reviews['14']['candidate_observation_id'] == ''
+    assert results[3]['decision'] == 'retain'
+    assert plan.reviews['15']['candidate_observation_id'] == '21'
+    assert results[4]['decision'] == 'comparable_group'
+    assert [f['frame_id'] for f in results[4]['admitted']] == [28,29]
+    assert not results[4]['counter_evidence'][0]['verified']
+    assert results[5]['decision'] == 'single_control'
+    assert [f['frame_id'] for f in results[5]['admitted']] == [28]
+    assert results[5]['counter_evidence'][0]['verified']
+    assert [f['frame_id'] for f in results[6]['admitted']] == [28,29,30]
+    assert results[7]['decision'] == 'single_control'
+    assert results[7]['matching_scope'] == 'same_operation_stage'
+    assert '不同的动画驱动' in results[7]['verification_reason']
+    assert not plan.reviews['19']['candidate_observation_id']
+    assert len(plan.reviews['19']['candidate_observation_ids'])==1
+
+
+def test_native_shared_points_require_same_window_and_unique_closed_ordered_points():
+    def profile(number,start,*,state=0,window='Splash',driver='first',reverse=False,closed=True):
+        draw = dict(name=f'draw-VRI[{window}]',start_ns=start+2_000_000)
+        surface = dict(name=f'DrawFrames setSurfaceName {window}',
+                       start_ns=start+(1 if reverse else 3)*1_000_000)
+        draw_span = dict(draw,end_ns=start+5_000_000,start_line=10,end_line=12)
+        work = {'draw':draw_span} if closed else {}
+        return dict(frame_id=number,start_ns=start,end_ns=start+10_000_000,frame_platform=1,
+            state=state,role=True,draw=[window],surface=[window],chain=['traversal','postAndWait'],
+            drivers=[driver],updates=[],ipc=[],points=[draw,surface],closed_work_points=work,
+            shared_chain_unambiguous=True)
+
+    target = [profile(1,16_000_000,state=1),profile(2,32_000_000)]
+    baseline = [profile(10,16_000_000,driver='different'),profile(20,32_000_000,window='Other'),
+                profile(30,48_000_000,reverse=True),profile(40,64_000_000,closed=False)]
+    baseline[0]['closed_work_points']['draw']['end_ns'] -= 1_000_000
+    receipt = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        operation_match_pairs=[dict(target=dict(start_ns=0,end_ns=80_000_000,frames=target),
+                                    baseline=dict(start_ns=0,end_ns=80_000_000,frames=baseline))]))
+    options = {option['frame']['frame_id']:option for option in receipt['rows'][0]['candidates']}
+    assert options[10]['counter_evidence']==['different_animation_driver']
+    assert not options[10]['unique'] and not options[10]['group']
+    controls = receipt['rows'][0]['stage_candidates']
+    assert controls[0]['frame']['frame_id']==10
+    assert controls[0]['behavior_differences']==['different_animation_driver']
+    point, = options[10]['shared_points']
+    assert point['point']=='draw-VRI[Splash]'
+    assert (point['focal_ns'],point['control_ns'],point['delta_ns'])==(3_000_000,2_000_000,1_000_000)
+    assert point['focal']['start_line']==10 and point['control']['end_line']==12
+    assert all('shared_points' not in options[number] for number in (20,30,40))
+
+
+@pytest.mark.parametrize('platform', (1,2))
+def test_same_stage_controls_allow_different_window_sequences(platform):
+    def frame(number, start, *, state=0, updates=()):
+        return dict(frame_id=number,start_ns=start,end_ns=start+10_000_000,frame_platform=platform,
+                    state=state,role=True,draw=['Splash'],surface=['Splash'],chain=['draw'],
+                    drivers=['animation'],updates=list(updates),ipc=[],points=[])
+
+    target = [frame(1,16_000_000,updates=('first',)),
+              frame(2,32_000_000,state=1,updates=('second',))]
+    baseline = [frame(10,16_000_000,updates=('first',)), frame(11,32_000_000),
+                frame(12,48_000_000,state=-1)]
+    pair = dict(target=dict(start_ns=0,end_ns=80_000_000,frames=target),
+                baseline=dict(start_ns=0,end_ns=80_000_000,frames=baseline))
+    request = dict(schema='native-operation-evidence-comparison-request/1',operation_match_pairs=[pair])
+    result = native_unit.execute(request)
+    row, = result['rows']
+    assert not row['window_sequence_aligned']
+    assert [item['frame']['frame_id'] for item in row['stage_candidates']]==[11,10]
+    assert all(item['behavior_differences']==['different_window_update'] for item in row['stage_candidates'])
+    target[1]['thread_id'] = 22
+    baseline[0]['thread_id'] = 33
+    pair['target_preanalysis'] = [dict(target[1],candidates=[dict(baseline[0],rank=1)])]
+    saved, = native_unit.execute(request)['rows']
+    assert [item['frame']['frame_id'] for item in saved['stage_candidates']]==[10,11]
+
+
+def test_reference_only_shared_points_pass_to_work_without_frame_admission(monkeypatch,tmp_path):
+    focal = dict(frame_id=1,start_ns=10,end_ns=20,updates=[],points=[],role=True)
+    control = dict(frame_id=2,start_ns=31,end_ns=42,updates=[],points=[],role=True)
+    point = dict(point='traversal',focal=dict(start_ns=11,end_ns=20),control=dict(start_ns=32,end_ns=38),
+                 focal_ns=9,control_ns=6,delta_ns=3)
+    candidate = dict(frame=control,unique=False,group=False,default_group=False,
+                     local=True,neighbor=False,counter_evidence=[],residual_ms=0,shared_points=[point])
+    stage = dict(execution_id='e',index=1,windows={'a':(0,25),'b':(30,50)})
+    matches = [dict(side='target',segment=0,frame=focal,candidates=[candidate])]
+    captures = {'target':('a',dict(frames=[focal])), 'baseline':('b',dict(frames=[control]))}
+    monkeypatch.setattr(review,'_stage_profiles',lambda *_:[(stage,captures,matches,{'a':4,'b':5})])
+    def unexpected(*args,**kwargs):
+        raise AssertionError('reference point observations must not trigger frame measurement')
+    monkeypatch.setattr(native_unit,'execute',unexpected)
+    rows = {'t':dict(source_id='a',thread_id=4,start_ns=10,end_ns=20,vsync_id=1,metric_kind='jank')}
+    sources = {'a':dict(side='target',test_case_execution_id='e'),'b':dict(side='baseline',test_case_execution_id='e')}
+    plan = SimpleNamespace(rows=rows,sources=sources,candidates={},reviews={},directory=tmp_path,
+                           input_sha256='frozen',frame=lambda i:rows[i],admitted_stages=[stage])
+    reviewed, = review.review_operation_frames(plan,None,lambda:None)
+    assert reviewed['decision']=='reference_only' and reviewed['admitted']==[]
+    assert plan.reviews['t']['candidate_observation_ids']==[]
+    assert plan.rows.keys()=={'t'}
+    work = build_frame_work_comparison(plan,lambda:None,frame_reviews=[reviewed])
+    measured, = work['rows']
+    assert measured['status']=='shared_points_only' and measured['candidates']==[]
+    assert measured['gaps']==['whole_frame_identity_unverified'] and work['focus_windows']==[]
+    assert measured['point_comparisons'][0]['points']==[point]
+    assert review.verified_candidate_signature([reviewed]) != review.verified_candidate_signature(
+        [dict(reviewed,point_comparisons=[])])
+
+
+
+@pytest.mark.parametrize('window_misaligned', [False, True])
+def test_saved_preanalysis_candidates_drive_the_native_review(monkeypatch, tmp_path, window_misaligned):
+    ms = 1_000_000
+
+    def profile(frame_id, start, thread, state=0):
+        return dict(frame_id=frame_id, start_ns=start*ms, end_ns=(start+5)*ms,
+                    thread_id=thread, state=state, role=True, draw=['Splash'],
+                    surface=['Splash'], chain=['traversal'], drivers=[], updates=[], ipc=[], points=[])
+
+    focal = profile(1, 16, 4, 1)
+    near = profile(11, 16, 5)
+    good = profile(12, 32, 5)
+    far = profile(19, 160, 5)
+    target = [profile(0, 0, 4), focal, profile(2, 32, 4), profile(3, 48, 4)]
+    later_update = dict(profile(13, 48, 5), updates=['Splash#1'] if window_misaligned else [])
+    outside = profile(21, 230, 5)
+    baseline = [near, good, later_update, profile(18, 130, 5), far, profile(20, 180, 5), outside]
+    read_native = native_unit.execute
+
+    def scan(request, **kwargs):
+        if 'operation_match_thread' in request:
+            frames = target if request['source']['side']=='target' else baseline
+            return dict(frames=frames, trace_integrity={'status':'complete'})
+        return read_native(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', scan)
+    candidates = [dict(frame, rank=i, source_id=source, execution_id='e')
+                  for i,(frame,source) in enumerate(((far,'b'),(good,'b'),(near,'another-capture'),(outside,'b')),1)]
+    rows = {'t':dict(focal, source_id='a', side='target', vsync_id=1,
+                     metric_kind='jank', preanalysis_candidates=candidates)}
+    stage = dict(execution_id='e', index=0, windows={'a':(0,220*ms),'b':(0,220*ms)})
+    sources = {'a':dict(side='target',test_case_execution_id='e'),
+               'b':dict(side='baseline',test_case_execution_id='e')}
+    plan = SimpleNamespace(rows=rows, sources=sources, candidates={}, reviews={}, directory=tmp_path,
+                           input_sha256='facts', frame=lambda i:rows[i], admitted_stages=[stage],
+                           application_review_threads={'a':4,'b':5}, source_inputs=None,
+                           operation_configuration={})
+    result, = review.review_operation_frames(plan, None, lambda:None)
+    assert result['preanalysis_review']=='verified_against_stage'
+    assert result['decision']=='comparable_group'
+    assert [(r['frame_id'], r['preanalysis_rank']) for r in result['admitted']]==[(19,1),(12,2)]
+    assert [(r['frame_id'], r['rank']) for r in result['rejected']]==[(11,3),(21,4)]
+    assert [r['residual_ms'] for r in result['preanalysis_progress']]==(
+        [None, None] if window_misaligned else [144.0, 16.0])
+    assert plan.reviews['t']['candidate_observation_ids']
+
+    def propose(settings, batch, check):
+        item, = batch
+        assert item['neighborhood']['before_ms']==16
+        assert item['neighborhood']['after_ms']==16
+        assert 'previous' not in item
+        closest, farther = item['verified_group']
+        assert item['candidates'][0]['neighborhood']['before_ms']==16
+        assert item['candidates'][1]['neighborhood']['before_ms']==30
+        assert 'preanalysis_rank' not in str(item)
+        ref, contrast = (closest,farther) if settings['grounded'] else (farther,closest)
+        return [dict(frame=item['frame'],
+                     preference=dict(ref=ref, compared_to=contrast, evidence='before_after_gaps'))]
+
+    monkeypatch.setattr(review,'_model_rows',propose)
+    selected, = review.review_operation_frames(plan, {'grounded':True}, lambda:None)
+    assert selected['preferred_candidate']['frame_id']==12
+    assert [frame['frame_id'] for frame in selected['admitted']]==[12,19]
+    assert review.verified_candidate_signature([result])==review.verified_candidate_signature([selected])
+
+    from perfsage.vnext.summary_frame_review import review_index
+    evidence = dict(frame_review_snapshot=dict(rows=[selected]),
+        comparison_ledger=dict(frame_cpu=[dict(identity='t', basis='comparable_group',
+                                               candidates=[19,12],baseline_states=[1,0])]))
+    matches = review_index(dict(operation_comparison=dict(rows=[dict(operation_evidence=evidence)])))
+    projected = matches['t',None,None,None]['operation_match']
+    assert projected['preferred_candidate']['frame_id']==12
+    assert [(r['frame_id'],r['status']) for r in projected['candidates']]==[(12,'normal'),(19,'jank')]
+
+    rejected, = review.review_operation_frames(plan, {'grounded':False}, lambda:None)
+    assert 'preferred_candidate' not in rejected
+    assert [frame['frame_id'] for frame in rejected['admitted']]==[19,12]

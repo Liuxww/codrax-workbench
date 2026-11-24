@@ -47,13 +47,30 @@ def test_summary_pages_bound_escaped_unicode_single_leaf_tool_json():
         assert len(agent._json(result).encode('utf8'))<=20000
 
 
+def test_operation_comparison_skill_is_scoped_and_part_of_comparison_policy(tmp_path,monkeypatch):
+    assert agent._has_operation_comparison(dict(analysis_task='operation_degradation_comparison',
+                                                operation=dict(has_baseline=True)))
+    assert not agent._has_operation_comparison(dict(analysis_task='operation_jank_summary'))
+    assert not agent._has_operation_comparison(dict(analysis_task='version_investigation_summary',has_baseline=True))
+    default = agent.policy_identity()
+    comparison = agent.policy_identity(comparison=True)
+    version = agent.policy_identity(version=True)
+    guide = tmp_path/'operation-comparison.md'
+    guide.write_text('different comparison policy','utf8')
+    monkeypatch.setattr(agent,'OPERATION_COMPARISON_GUIDE',guide)
+    assert agent.policy_identity() == default
+    assert agent.policy_identity(version=True) == version
+    assert agent.policy_identity(comparison=True) != comparison
+
+
 @pytest.mark.parametrize('control_text',[False,True])
 @pytest.mark.parametrize('empty_synthesis',[False,True])
-def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_path,monkeypatch,control_text,empty_synthesis):
+@pytest.mark.parametrize('two_step',[False,True])
+def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_path,monkeypatch,control_text,empty_synthesis,two_step):
     rows,packet=facts(tmp_path)
     selected=answer(rows)
     packet.update(analysis_task='version_investigation_summary',summary_from_operations_only=True,
-                  operation_summaries=summaries(selected))
+                  operation_summaries=summaries(selected),version_two_step=two_step)
     if empty_synthesis:
         for index,row in enumerate(rows):row['operation_id']='large' if index<2 else 'small'
         path=tmp_path/'facts.jsonl'
@@ -71,19 +88,29 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
     assert len(pending)<=5  # two complete operations under the unchanged ten-call budget
     requests=[];sent_control=False
     original=httpx.AsyncClient
-    evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:None)
+    class Scan:
+        def scan(self, frame, check, offset_ms, duration_ms):
+            assert frame['observation_id']=='f0'
+            return dict(frames=[],start_ns=frame['start_ns'],end_ns=frame['end_ns'],counts=dict(jank=1))
+    evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:None,scans=Scan() if two_step else None)
     def handler(request):
         nonlocal sent_control
         payload=json.loads(request.content);requests.append(payload)
-        if not pending:assert not payload.get('tools'), 'all delivered operation results must enter cited finalization immediately'
         if pending:
             assert payload.get('tools'), 'material must finish before finalization'
-            assert {item['function']['name'] for item in payload['tools']}=={'list_operations','read_operation_summary'}
+            tools={item['function']['name'] for item in payload['tools']}
+            assert tools==({'list_operations','read_operation_summary','scan_operation_frames'} if two_step
+                           else {'list_operations','read_operation_summary'})
             op,part=pending.pop(0)
             if op=='large':
                 assert not evidence.known, 'partial summary pages cannot admit citations'
             message=dict(role='assistant',content=None,tool_calls=[dict(id='call'+str(len(requests)),type='function',
                 function=dict(name='read_operation_summary',arguments=json.dumps(dict(operation_id=op,part=part))))])
+            finish='tool_calls'
+        elif two_step and not evidence.scan_used:
+            assert {item['function']['name'] for item in payload['tools']}=={'scan_operation_frames'}
+            message=dict(role='assistant',content=None,tool_calls=[dict(id='supplement',type='function',
+                function=dict(name='scan_operation_frames',arguments=json.dumps(dict(observation_id='f0'))))])
             finish='tool_calls'
         elif control_text and not sent_control:
             sent_control=True
@@ -106,17 +133,21 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
     finally:evidence.close()
     assert value==selected and receipt['final_evidence_review']
     assert len(requests)<=agent.MODEL_CALLS==10
-    assert len(receipt['tools'])==sum(len(agent._operation_summary_pages(row,lambda:None)) for row in packet['operation_summaries'])
-    assert all(call['tool']=='read_operation_summary' for call in receipt['tools'])
+    assert len(receipt['tools'])==sum(len(agent._operation_summary_pages(row,lambda:None)) for row in packet['operation_summaries'])+two_step
+    assert [call['tool'] for call in receipt['tools'] if call['tool']!='read_operation_summary']==(
+        ['scan_operation_frames'] if two_step else [])
     final=[p for p in requests if not p.get('tools')]
     assert final
     for payload in final:
-        assert '正文以 frame_results 中 Codrax 的 answer_markdown 为主要调查结论' in payload['messages'][0]['content']
+        guide='从操作总结提炼主要变化' if two_step else '正文以 frame_results 中 Codrax 的 answer_markdown 为主要调查结论'
+        assert guide in payload['messages'][0]['content']
+        assert '# 双版本操作总结技能' not in payload['messages'][0]['content']
         assert payload['response_format']=={'type':'json_object'} and payload['tool_choice']=='none'
         assert [m['role'] for m in payload['messages']]==['system','user']
         assert not any('tool_calls' in m or 'tool_call_id' in m for m in payload['messages'])
         data=json.loads(payload['messages'][1]['content'])
         assert data['delivered_data'] and set(data['citable_evidence'])==expected
+        if two_step:assert data['scan_observations'][0]['anchor']=='f0'
     if control_text:
         rejected=json.loads((tmp_path/'rejected-answer.json').read_text('utf8'))
         assert 'provider_control_markup' in rejected['error']

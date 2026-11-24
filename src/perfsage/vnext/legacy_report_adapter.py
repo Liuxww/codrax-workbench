@@ -1233,6 +1233,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data.get('analysis_results',[]))
         codrax_context=comparison['codrax_context'] if 'codrax_context' in comparison else (comparison.get('frame_match') or {}).get('codrax_context')
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
+                           **{key:comparison['frame_match'][key] for key in ('preanalysis_candidates',)
+                              if key in (comparison.get('frame_match') or {})},
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline) and comparison.get('frame_correspondence_use')!='reference_only',
                                                 reference_only=bool(baseline) and comparison.get('frame_correspondence_use')=='reference_only',

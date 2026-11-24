@@ -97,6 +97,42 @@ def test_retained_match_keeps_original_pair_and_conflicting_reviews_do_not_choos
     assert project_reviewed_frames(data)['frame']['items'][0]==data['frame']['items'][0]
 
 
+@pytest.mark.parametrize('basis,ids,states,keeps_original',[
+    ('retain',[12],[1],True),
+    ('retain',[32],[0],False),
+    ('comparable_group',[33,34],[0,0],False),
+    ('shared_points',[35],[0],False),
+])
+def test_operation_review_updates_public_match_and_drops_stale_pair_evidence(basis,ids,states,keeps_original):
+    data=sample('retain')
+    card=data['frame']['items'][0]
+    card['baseline'].update(vsync_id=12,thread_id=9,start_ns=100,end_ns=200)
+    operation=data['overview']['operation_comparison']['rows'][0]
+    operation['operation_evidence']=dict(
+        comparison_ledger=dict(frame_cpu=[dict(identity=card['frame_key'],basis=basis,
+            candidates=ids,baseline_states=states,candidate_scheduler_ranges_ns={'running_ns':[3,9]})]),
+        frame_review_snapshot=dict(rows=[dict(side='target',observation_id=card['frame_key'],
+            admitted=[dict(frame_id=frame_id,thread_id=9,start_ns=110,end_ns=120+i)
+                      for i,frame_id in enumerate(ids)])]))
+    original=copy.deepcopy(data)
+    projected=project_reviewed_frames(data)
+    shown=projected['frame']['items'][0]
+    matched=basis!='shared_points'
+    assert projected['frame']['operation_matching_applied']
+    assert shown['baseline_match']['matched']==matched
+    assert not shown['baseline_match']['reference_only']
+    assert [c['frame_id'] for c in shown['operation_frame_match']['candidates']]==(ids if matched else [])
+    assert shown['target']==original['frame']['items'][0]['target']
+    assert shown['baseline']==(card['baseline'] if keeps_original else None)
+    assert bool(shown['difference_results'])==keeps_original
+    assert ('baseline' in shown['trace_evidence'])==keeps_original
+    if basis=='comparable_group':
+        assert shown['operation_frame_match']['panel']==dict(frame_display_name='33、34',
+            frame_status='normal',duration_range_ns=[10,11],scheduler_ranges_ns={'running_ns':[3,9]},
+            scheduler_range_thread_id=9)
+    assert data==original
+
+
 def test_common_report_adapter_applies_review_and_keeps_input_immutable(monkeypatch):
     from perfsage.reporting import ReportRenderer
     from perfsage.vnext.report import _render_projected
@@ -133,7 +169,8 @@ def test_real_report_payload_uses_reviewed_card(tmp_path):
     assert shown['baseline']==expected_baseline
     assert shown['matching_review']['decision']==('reference_only' if card.get('baseline') else 'insufficient')
     assert 'OLD_PAIR_SENTINEL' not in html
-    assert '预分析匹配基线' in html
+    assert '已匹配基线' in html
+    assert '含同操作参考' not in html
     assert data==original
 
 

@@ -6,6 +6,7 @@
 #include "unit_frame_explanations.h"
 #include "unit_json.h"
 #include "oh_frame_events.h"
+#include "package_identity.h"
 #include <numeric>
 #include <deque>
 #include <iomanip>
@@ -1704,8 +1705,8 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
         }
     }
 }
-void align_operation_events(A& target,A& baseline,const ControlView& control) {
-    auto a=light_events(target),b=light_events(baseline);I pair=0;
+void pair_operation_events(std::vector<OperationEvent>& a,std::vector<OperationEvent>& b,const ControlView& control) {
+    I pair=0;
     const auto compatible=[](const auto& x,const auto& y){return x.kind==y.kind&&(x.meaning.empty()||y.meaning.empty()||x.meaning==y.meaning);};
     // Small event lists use the existing ordered-pair kernel: maximum count,
     // then minimum operation-relative time error. No per-frame fact queries.
@@ -1748,6 +1749,10 @@ void align_operation_events(A& target,A& baseline,const ControlView& control) {
         a[ap[k]].ambiguous=b[bp[k]].ambiguous=has_alternative(a,ap,k,b[bp[k]])||has_alternative(b,bp,k,a[ap[k]]);
     I missing=0;for(auto& event:a)if(!event.pair)event.pair=--missing;
     for(auto& event:b)if(!event.pair)event.pair=--missing;
+}
+void align_operation_events(A& target,A& baseline,const ControlView& control) {
+    auto a=light_events(target),b=light_events(baseline);
+    pair_operation_events(a,b,control);
     apply_operation_events(target,a);apply_operation_events(baseline,b);
 }
 
@@ -1825,11 +1830,17 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
         }
         if(!truthy(&algorithm))algorithm=copy(get(best,"algorithm"));
         if(best_truncated)++budget.omitted;
-        // Retain only the winning thread's optional audit fields using the
-        // existing output budget; losing trials cannot consume that budget.
-        for(const auto& detail:*array(get(best,"candidates")))candidates.emplace_back(O{
-            {"target_frame_key",copy(get(detail,"target_frame_key"))},
-            {"matching_route",copy(get(detail,"matching_route"))},{"route_reason",copy(get(detail,"route_reason"))}});
+        // Keep the winning thread's ranked identities for operation review.
+        // Detailed score components remain in the trial audit only.
+        for(const auto& detail:*array(get(best,"candidates"))) {
+            A shortlist;
+            if(const auto* ranked=array(get(detail,"candidates")))for(const auto& candidate:*ranked)
+                shortlist.emplace_back(O{{"baseline_frame_key",copy(get(candidate,"baseline_frame_key"))},
+                    {"score",copy(get(candidate,"score"))}});
+            candidates.emplace_back(O{{"target_frame_key",copy(get(detail,"target_frame_key"))},
+                {"matching_route",copy(get(detail,"matching_route"))},{"route_reason",copy(get(detail,"route_reason"))},
+                {"candidates",std::move(shortlist)}});
+        }
         for(auto& match:std::get<A>(best["matches"].data)) {
             const auto name=str(match,"target_frame_key");
             if(equivalents>1) {
@@ -2300,11 +2311,11 @@ V provider_for(const V& input,const std::string& source_id,const std::string& si
     }}
     return result;
 }
-A observed_events(const V& source_events,const facts::Store& store,const std::string& app,const std::set<std::int64_t>& frame_threads,double origin,bool operation,const A* extracted=nullptr) {
+A observed_events(const V& source_events,const facts::Store& store,const std::string& app,const std::set<std::int64_t>& frame_threads,double origin,bool operation,const A* extracted=nullptr,bool retain_markers=false) {
     A events;if(const auto* rows=array(&source_events))for(const auto& row:*rows){auto kind=first_string(row,{"event_type","type","status"});if(kind=="lifecycle"||kind=="interaction"||kind=="input")kind=first_string(row,{"status","type"});if(kind!="click"&&kind!="swipe"&&kind!="gesture"&&kind!="bind"&&kind!="start"&&kind!="resume"&&kind!="pause"&&kind!="stop"&&kind!="navigation"&&kind!="window_focus")continue;const auto t=num_at(row,"event_start_time_us").value_or(value(row,"timestamp",std::numeric_limits<double>::quiet_NaN()));if(!std::isfinite(t)||str(row,"thread_name")!=app)continue;events.emplace_back(O{{"kind",kind},{"timestamp",t-(operation?origin:0.)},{"meaning",first_string(row,{"semantic_identity","activity_name","component_name"})}});}
     const auto interaction=[](const std::string& kind){return kind=="click"||kind=="swipe"||kind=="gesture";};
     std::int64_t event_owner_tid=0;bool explicit_channel=false;
-    const auto append_extracted=[&](const std::string& kind,double stamp,const std::string& meaning=std::string()){for(const auto& previous:events)if(((interaction(kind)&&interaction(str(previous,"kind")))||kind==str(previous,"kind"))&&str(previous,"meaning")==meaning&&std::abs(value(previous,"timestamp")-stamp)<=1000.)return;events.emplace_back(O{{"kind",kind},{"timestamp",stamp},{"meaning",meaning},{"owner_tid",event_owner_tid},{"owner_pid",store.process_id(event_owner_tid)?V(*store.process_id(event_owner_tid)):V()},{"recipient_basis",explicit_channel?"explicit_app_channel":"participant_process"}});};
+    const auto append_extracted=[&](const std::string& kind,double stamp,const std::string& meaning=std::string(),const std::string& marker=std::string()){for(const auto& previous:events)if(((interaction(kind)&&interaction(str(previous,"kind")))||kind==str(previous,"kind"))&&str(previous,"meaning")==meaning&&std::abs(value(previous,"timestamp")-stamp)<=1000.)return;events.emplace_back(O{{"kind",kind},{"timestamp",stamp},{"meaning",meaning},{"owner_tid",event_owner_tid},{"owner_pid",store.process_id(event_owner_tid)?V(*store.process_id(event_owner_tid)):V()},{"recipient_basis",explicit_channel?"explicit_app_channel":"participant_process"}});if(retain_markers&&!marker.empty()&&!interaction(kind))events.back()["trace_point"]=marker;};
     if(extracted) {
         for(const auto& event:*extracted)append_extracted(str(event,"kind"),value(event,"timestamp"));
         std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
@@ -2337,7 +2348,12 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                 if(act=="DOWN")moves=0;else if(act=="MOVE"&&moves>=0)++moves;
                 else if(act=="CANCEL")moves=-1;else if(act=="UP"&&moves>=0){kind=moves?"swipe":"click";moves=-1;}
             } else if(call.closed&&!call.asynchronous&&call.start>=0&&call.end>=call.start) {
-                const auto marker=oh_frame_events::parse(call.name);
+                static const std::string virtual_ability_prefix="H:virtual ";
+                // Native Harmony captures can carry the full C++ signature.
+                // Normalize the qualifier only for the operation event query.
+                const auto marker=retain_markers&&call.name.rfind(virtual_ability_prefix,0)==0?
+                    oh_frame_events::parse("H:"+call.name.substr(virtual_ability_prefix.size())):
+                    oh_frame_events::parse(call.name);
                 kind=marker.phase;
                 using Touch=oh_frame_events::Touch;
                 if(marker.touch==Touch::down)oh_moves[marker.pointer]=0;
@@ -2347,7 +2363,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                     else if(marker.touch==Touch::up){kind=found->second?"swipe":"click";oh_moves.erase(found);}
                 }
             }
-            if(!kind.empty())append_extracted(kind,double(call.start)/1000.-(operation?origin:0.));
+            if(!kind.empty())append_extracted(kind,double(call.start)/1000.-(operation?origin:0.),{},call.name);
             else if(call.closed&&!call.asynchronous) {
                 if(call.name=="MSG_WINDOW_FOCUS_CHANGED"||call.name=="MSG_DISPATCH_APP_VISIBILITY")
                     append_extracted("navigation",double(call.start)/1000.-(operation?origin:0.),call.name);
@@ -2417,6 +2433,671 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
     for(auto& f:frames){const auto stamp=value(f,"kernel_time");const V* input=nullptr,*phase=nullptr;for(const auto& e:annotated){const auto t=value(e,"timestamp");const auto kind=str(e,"kind");if((kind=="click"||kind=="swipe"||kind=="gesture")&&t<stamp)input=&e;if((kind=="bind"||kind=="start"||kind=="resume"||kind=="pause"||kind=="stop")&&t<=stamp)phase=&e;}
         if(input&&!ambiguous_input){std::size_t frame_gap=0;for(const auto& previous:frames)if(value(previous,"kernel_time")>value(*input,"timestamp")&&value(previous,"kernel_time")<stamp)++frame_gap;f["_interaction_v2"]=O{{"anchor",A{str(*input,"kind"),copy(get(*input,"ordinal"))}},{"offset_us",stamp-value(*input,"timestamp")},{"frame_gap",std::int64_t(frame_gap)}};}if(phase&&lifecycle_duplicates[value(*phase,"timestamp")]==1){f["_lifecycle_anchor"]=A{str(*phase,"kind"),copy(get(*phase,"ordinal"))};f["_lifecycle_offset_us"]=stamp-value(*phase,"timestamp");if(!str(*phase,"meaning").empty())f["_lifecycle_semantic_identity"]=str(*phase,"meaning");}A active;std::map<std::string,V> latest;for(const auto& e:semantic)if(value(e,"offset_us")<=value(f,"_operation_offset_us")){const auto* id=array(get(e,"identity"));latest[string(&(*id)[0])+"\n"+string(&(*id)[1])]=e;}for(const auto& p:latest)active.push_back(p.second);std::stable_sort(active.begin(),active.end(),[](const V& x,const V& y){return value(x,"offset_us")<value(y,"offset_us");});if(active.size()>16)active.erase(active.begin(),active.end()-16);f["_semantic_events"]=std::move(active);}
 }
+}
+
+V operation_behavior(const facts::Store& store,const std::string& platform,I start,I end,
+                     const ControlView& control) {
+    const bool guest=platform=="guest";
+    const auto& lifetimes=store.metadata.at("thread_lifecycles");
+    const auto& process_names=store.metadata.at("process_names");
+    const auto first_in=[&](const auto& calls) {
+        return std::lower_bound(calls.begin(),calls.end(),start,
+            [](const auto& call,I time){return call.start<time;});
+    };
+    static const std::regex launch(R"(^(?:startProcess:\s*|launching:\s*)([\w.]+))");
+    static const std::regex activity(R"(^(activity(Start|Resume|Pause|Pasue|Stop)|perform(Start|Resume|Pause|Stop):([^ ]+))$)",std::regex::icase);
+    static const std::regex ability(R"((?:^|\s|:)JsUIAbility::On(Start|Foreground|Background|Stop|SceneCreated|SceneDestroyed)\b)");
+    static const std::regex stage(R"((?:^|[^\w])(onWindowStageCreate|onWindowStageWillDestroy|onWindowStageDestroy)\b)");
+    static const std::regex dispatch(R"(^publishMotionEvent\(inputChannel=(.*?),\s*action=([0-3])\))");
+    static const std::regex channel_package(R"(([a-zA-Z][\w]*(?:\.[\w]+)+)/([\w.$]+))");
+    static const std::regex action(R"(\bACTION_(DOWN|MOVE|UP|CANCEL)\b)");
+    static const std::regex page(R"((NavDestination(?:Change|OnShown|OnHidden)|loadContent)(?:[: ]+([^ ,|]+))?)");
+    static const std::regex focus(R"((?:windowFocusChanged|onWindowFocusChanged|MSG_WINDOW_FOCUS_CHANGED)(?:[: =]+(true|false|0|1)\b)?)",std::regex::icase);
+    static const std::regex gesture(R"((ClickGesture|PanGesture)::(?:OnAction|SendCallbackMsg)(?:\b|\())");
+    static const std::regex pointer(R"(\b(?:pointerId|pointer_id|windowId|window_id)[:= ]+([0-9]+))");
+    static const std::regex host_launch(R"(\[Window\]startSceneFromIcon bundleName:\s*([\w.]+))");
+    std::map<std::string,const facts::Function*> packages;
+    for(const auto& thread:store.function_threads()) {
+        check_cancelled(control);
+        for(auto it=first_in(thread.second);it!=thread.second.end()&&it->start<end;++it) {
+            std::smatch match;
+            if((it->name.rfind("startProcess:",0)==0||it->name.rfind("launching:",0)==0)&&
+                    std::regex_search(it->name,match,launch))packages.emplace(match[1].str(),&*it);
+        }
+    }
+    const auto ref=[](const facts::Function& call) {
+        return O{{"trace_point",call.name},{"timestamp_ns",call.start},{"end_ns",call.end},
+            {"line",call.line},{"end_line",call.end_line},{"thread_id",call.tid},{"marker_pid",call.pid}};
+    };
+    struct Owner {std::string app,comm;I pid;const facts::Function* package_marker;};
+    std::map<I,Owner> owners;
+    for(const auto& [tid,comm]:store.thread_names()) {
+        const auto* pid=store.process_id(tid);
+        if(!pid||*pid!=tid||comm.empty())continue;
+        auto name=str(process_names,std::to_string(tid));
+        if(name.empty())name=comm;
+        const facts::Function* witness=nullptr;
+        for(const auto& [package,marker]:packages) {
+            if(package==name||(name.size()>=8&&package.size()>name.size()&&
+                    package.compare(package.size()-name.size(),name.size(),name)==0)) {
+                if(witness) {witness=nullptr;break;}
+                witness=marker;
+            }
+        }
+        if(witness) {
+            std::smatch match;
+            std::regex_search(witness->name,match,launch);
+            name=match[1].str();
+        }
+        owners.emplace(tid,Owner{name,comm,tid,witness});
+    }
+    struct Signal {const facts::Function* call;std::string app,layer,category,phase,kind,object,stream;
+                   I pid;bool activation;};
+    std::vector<Signal> signals;
+    for(const auto& [tid,calls]:store.function_threads()) {
+        check_cancelled(control);
+        const auto* pid=store.process_id(tid);
+        const auto owner=owners.find(pid?*pid:tid);
+        std::size_t visited=0;
+        for(auto it=first_in(calls);it!=calls.end()&&it->start<end;++it) {
+            if((visited++&4095u)==0)check_cancelled(control);
+            const auto& name=it->name;
+            if(name.empty())continue;
+            std::smatch m,component;
+            if(guest&&name.find("startSceneFromIcon")!=std::string::npos&&std::regex_search(name,m,host_launch)) {
+                signals.push_back({&*it,m[1].str(),"host","window","request","launch_from_icon",{}, {},0,false});
+                continue;
+            }
+            if(name.rfind("publishMotionEvent",0)==0&&std::regex_search(name,m,dispatch)&&
+                    std::regex_search(m[1].first,m[1].second,component,channel_package)) {
+                const auto app=component[1].str();
+                signals.push_back({&*it,app,guest?"guest":"android","input","dispatch",
+                    std::string(1,"DUMC"[m[2].str()[0]-'0']),component[2].str(),m[1].str(),0,false});
+                continue;
+            }
+            if(owner==owners.end()||tid!=owner->second.pid)continue;
+            const bool harmony=name.rfind("H:",0)==0;
+            const std::string layer=harmony?(guest?"host":"harmony"):(guest?"guest":"android");
+            if(!harmony&&(platform=="harmony"||platform=="openharmony"))continue;
+            const auto& app=owner->second.app;
+            const auto append=[&](std::string category,std::string phase,std::string kind,
+                                  std::string object={},bool activation=false,std::string stream={}) {
+                signals.push_back({&*it,app,layer,std::move(category),std::move(phase),std::move(kind),
+                    std::move(object),std::move(stream),owner->second.pid,activation});
+            };
+            if(!harmony&&(name.rfind("activity",0)==0||name.rfind("perform",0)==0||
+                    name.rfind("Activity",0)==0)&&std::regex_match(name,m,activity)) {
+                auto kind=(m[2].matched?m[2]:m[3]).str();
+                std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});
+                if(kind=="pasue")kind="pause";
+                append("lifecycle","callback",kind,m[4].str(),kind=="resume");
+            } else if(harmony&&name.find("JsUIAbility::On")!=std::string::npos&&std::regex_search(name,m,ability)) {
+                const auto action=m[1].str();
+                if(action=="SceneCreated"||action=="SceneDestroyed")
+                    append("window","callback",action);
+                else append("lifecycle","callback",action=="Foreground"?"resume":action=="Background"?"pause":
+                    action=="Start"?"start":"stop",{},action=="Foreground");
+            } else if(!harmony&&name=="bindApplication") {
+                append("lifecycle","callback","bind");
+            } else if(harmony&&name.find("WindowStage")!=std::string::npos&&std::regex_search(name,m,stage)) {
+                append("window","callback",m[1].str());
+            } else if((name.find("Focus")!=std::string::npos||name.find("FOCUS_CHANGED")!=std::string::npos)&&
+                       std::regex_search(name,m,focus)) {
+                const auto state=m[1].str();
+                append("window","callback",state.empty()?"focus_change":state=="true"||state=="1"?"focus_gain":"focus_loss",
+                    {},state=="true"||state=="1");
+            } else if(!harmony&&name=="MSG_DISPATCH_APP_VISIBILITY") {
+                append("window","callback","visibility_change");
+            } else if(harmony&&(name.find("NavDestination")!=std::string::npos||
+                       name.find("loadContent")!=std::string::npos)&&std::regex_search(name,m,page)) {
+                append("page",m[1].str()=="loadContent"?"request":"callback",m[1].str(),m[2].str());
+            } else if(harmony&&name.find("Gesture::")!=std::string::npos&&std::regex_search(name,m,gesture)) {
+                append("input","recognition",m[1].str()=="ClickGesture"?"click":"pan",{},true);
+            } else if(!harmony&&name.find("ACTION_")!=std::string::npos&&std::regex_search(name,m,action)) {
+                std::string stream;
+                for(std::sregex_iterator id(name.begin(),name.end(),pointer),last;id!=last;++id)
+                    stream+=id->str()+"\n";
+                append("input","receive",m[1].str().substr(0,1),{},false,stream);
+            } else if(harmony) {
+                using Touch=oh_frame_events::Touch;
+                const auto parsed=oh_frame_events::parse(name);
+                if(parsed.touch!=Touch::none)
+                    append("input","receive",parsed.touch==Touch::down?"D":parsed.touch==Touch::move?"M":
+                        parsed.touch==Touch::up?"U":"C",{},false,parsed.pointer);
+            }
+        }
+    }
+    std::stable_sort(signals.begin(),signals.end(),[](const auto& a,const auto& b) {
+        return std::tie(a.call->start,a.call->line)<std::tie(b.call->start,b.call->line);
+    });
+    using Scope=std::tuple<std::string,std::string,I>;
+    std::set<Scope> active,focus_observed;
+    for(const auto& s:signals) {
+        if(s.activation)active.emplace(s.layer,s.app,s.pid);
+        if(s.kind=="focus_change")focus_observed.emplace(s.layer,s.app,s.pid);
+    }
+    A events,applications,unattributed;
+    std::map<std::tuple<Scope,std::string,std::string>,A> touches;
+    std::map<std::tuple<Scope,std::string,std::string,std::string>,std::size_t> latest;
+    std::set<std::pair<std::string,std::string>> seen_categories;
+    std::map<Scope,std::size_t> identities;
+    for(const auto& s:signals) {
+        const Scope scope{s.layer,s.app,s.pid};
+        const auto stamp=s.call->start;
+        auto supporting=ref(*s.call);
+        const auto* life=array(get(lifetimes,std::to_string(s.pid)));
+        const V* incarnation=nullptr;
+        if(life)for(const auto& row:*life)
+            if(row.at("start_ns").integer()<=stamp&&
+                    (row.at("end_ns").null()||stamp<row.at("end_ns").integer()))incarnation=&row;
+        if(life&&life->size()>1&&(!incarnation||incarnation!=&life->back())) {
+            unattributed.emplace_back(std::move(supporting));
+            continue;
+        }
+        A evidence{supporting};
+        auto kind=s.kind;
+        if(s.category=="input"&&(s.phase=="receive"||s.phase=="dispatch")) {
+            auto key=std::make_tuple(scope,s.phase,s.stream);
+            if(kind=="D") {
+                auto& previous=touches[key];
+                for(auto& point:previous)unattributed.emplace_back(std::move(point));
+                previous=std::move(evidence);
+                continue;
+            }
+            const auto found=touches.find(key);
+            if(found==touches.end()) {unattributed.emplace_back(std::move(supporting));continue;}
+            found->second.emplace_back(std::move(supporting));
+            if(kind=="M")continue;
+            evidence=std::move(found->second);
+            touches.erase(found);
+            kind=kind=="C"?"touch_cancelled":"touch";
+            if(s.phase=="receive")active.insert(scope);
+        }
+        if(identities.emplace(scope,applications.size()).second) {
+            const auto owner=owners.find(s.pid);
+            O identity{{"application",s.app},{"layer",s.layer},{"pid",s.pid},
+                {"role",s.phase=="dispatch"?"dispatch_recipient":"observed_activity"},
+                {"evidence",evidence.front()}};
+            if(owner!=owners.end()) {
+                identity["main_thread"]=O{{"thread_id",s.pid},{"name",owner->second.comm},{"basis","tid_equals_process_id"}};
+                if(owner->second.package_marker)identity["package_evidence"]=ref(*owner->second.package_marker);
+            }
+            if(incarnation) {
+                identity["process_lifetime"]=*incarnation;
+                const auto birth=incarnation->at("start_ns").integer();
+                const auto authority=incarnation->at("start_authority").text();
+                if(birth>=start&&birth<=stamp&&(authority=="sched_process_fork"||authority=="task_newtask")
+                        &&active.count(scope)) {
+                    const auto line=incarnation->at("start_line").integer();
+                    events.emplace_back(O{{"kind","process_start"},{"category","lifecycle"},{"name",""},
+                        {"phase","process"},{"layer",s.layer},{"application",s.app},{"pid",s.pid},
+                        {"trace_point",authority},{"timestamp_ns",birth},{"activation",false},
+                        {"evidence",A{O{{"trace_point",authority},{"timestamp_ns",birth},{"end_ns",birth},
+                            {"line",line},{"end_line",line},{"thread_id",s.pid},{"marker_pid",s.pid}}}}});
+                }
+            }
+            applications.emplace_back(std::move(identity));
+        }
+        if(!active.count(scope)&&!focus_observed.count(scope)&&s.phase!="dispatch"&&s.layer!="host")continue;
+        seen_categories.emplace(s.layer,s.category);
+        const auto key=std::make_tuple(scope,s.category,s.phase,kind);
+        const auto previous=latest.find(key);
+        if(previous!=latest.end()) {
+            auto& event=events[previous->second];
+            const auto old=event.at("name").text();
+            const auto& raw=event.at("evidence").items().front();
+            const auto raw_end=raw.at("end_ns").integer();
+            const bool nested=stamp>=raw.at("timestamp_ns").integer()&&
+                stamp<=raw_end&&s.call->closed&&s.call->end<=raw_end;
+            // Android's coarse callback can return immediately before its
+            // named perform callback, as seen in the guest start sequence.
+            const bool same_activity=s.category=="lifecycle"&&(old.empty()!=s.object.empty())&&
+                (nested||(old.empty()&&!s.object.empty()&&stamp>raw_end&&
+                          stamp-raw_end<=1000000&&s.call->name.rfind("perform",0)==0));
+            const bool nested_alias=(s.category=="window"||s.phase=="recognition")&&nested&&
+                old==s.object&&raw.at("trace_point").text()!=s.call->name;
+            if(same_activity||nested_alias) {
+                if(!s.object.empty())event["name"]=s.object;
+                std::get<A>(event["evidence"].data).emplace_back(evidence.front());
+                continue;
+            }
+        }
+        latest[key]=events.size();
+        events.emplace_back(O{{"kind",kind},{"category",s.category},{"name",s.object},{"phase",s.phase},
+            {"layer",s.layer},{"application",s.app},{"pid",s.pid},{"trace_point",s.call->name},
+            {"timestamp_ns",stamp},{"activation",s.activation||(s.category=="input"&&s.phase=="receive")},
+            {"evidence",std::move(evidence)}});
+    }
+    for(const auto& [scope,index]:identities)
+        if(active.count(scope))applications[index]["role"]="foreground_candidate";
+    for(auto& [_,evidence]:touches)for(auto& point:evidence)unattributed.emplace_back(std::move(point));
+    std::stable_sort(events.begin(),events.end(),[](const auto& a,const auto& b) {
+        return a.at("timestamp_ns").integer()<b.at("timestamp_ns").integer();
+    });
+    A coverage;
+    const auto& integrity=store.metadata.at("trace_integrity");
+    const auto truncated=str(integrity,"status")=="loss_observed";
+    const std::vector<std::string> layers=guest?std::vector<std::string>{"host","guest"}:
+        std::vector<std::string>{platform=="harmony"||platform=="openharmony"?"harmony":"android"};
+    for(const auto& layer:layers)for(const auto* category:{"input","lifecycle","window","page"})
+        coverage.emplace_back(O{{"layer",layer},{"category",category},{"start_ns",start},{"end_ns",end},
+            {"status",truncated?"trace_loss":seen_categories.count({layer,category})?"partial":"unknown"},
+            {"basis","event_observations"}});
+    return O{{"events",std::move(events)},{"applications",std::move(applications)},{"coverage",std::move(coverage)},
+        {"unattributed",std::move(unattributed)},{"start_ns",start},{"end_ns",end},{"platform",platform},
+        {"host_guest_association",guest?"unverified":"not_applicable"},{"trace_integrity",integrity}};
+}
+
+V operation_landmarks(const facts::Store& store,const std::string& app,I start,I end) {
+    std::set<I> app_threads;
+    bool observed=false;
+    for(const auto& [tid,name]:store.thread_names()) {
+        if(name==app||(name.size()>=8&&app.size()>=name.size()&&
+                       app.compare(app.size()-name.size(),name.size(),name)==0))
+            app_threads.insert(tid);
+    }
+    for(const auto tid:app_threads) {
+        const auto& calls=store.function_rows(tid);
+        const auto first=std::lower_bound(calls.begin(),calls.end(),start,
+            [](const auto& call,I point){return call.start<point;});
+        if(first!=calls.end()&&first->start<end){observed=true;break;}
+    }
+    A result;
+    for(const auto& event:observed_events(V(),store,app,app_threads,0.,false,nullptr,true)) {
+        const auto stamp=I(std::llround(value(event,"timestamp")*1000.));
+        if(start<=stamp&&stamp<end)
+            result.emplace_back(O{{"kind",event_kind(str(event,"kind"))},{"name",str(event,"meaning")},
+                                  {"trace_point",str(event,"trace_point")},{"timestamp_ns",stamp}});
+    }
+    return O{{"landmarks",std::move(result)},{"application_observed",observed}};
+}
+
+V compare_operation_landmarks(const A& captures,const ControlView& control) {
+    if(captures.size()!=2)throw std::invalid_argument("operation alignment requires two event lists");
+    std::vector<OperationEvent> events[2];
+    for(std::size_t side=0;side<2;++side) {
+        const auto& input=captures[side].items();
+        const I origin=input.empty()?0:input.front().at("timestamp_ns").integer();
+        for(const auto& event:input)
+            events[side].push_back({event.at("kind").text(),event.at("name").text(),
+                                    double(event.at("timestamp_ns").integer()-origin)/1000.});
+    }
+    auto& a=events[0];auto& b=events[1];
+    pair_operation_events(a,b,control);
+    struct Counts {A target,baseline;};
+    std::map<std::pair<std::string,std::string>,Counts> counts;
+    for(std::size_t side=0;side<2;++side)for(const auto& event:captures[side].items()) {
+        auto& row=counts[{event.at("kind").text(),event.at("name").text()}];
+        (side==0?row.target:row.baseline).push_back(event);
+    }
+    A differences;
+    for(auto& [identity,counts_by_side]:counts)
+        if(counts_by_side.target.size()!=counts_by_side.baseline.size())
+            differences.emplace_back(O{{"kind",identity.first},{"name",identity.second},
+                {"target",std::move(counts_by_side.target)},{"baseline",std::move(counts_by_side.baseline)}});
+
+    std::size_t i=0,j=0,run=0,best=0,first_a=0,first_b=0;
+    A matched;
+    while(i<a.size()&&j<b.size()) {
+        if(a[i].pair>0&&a[i].pair==b[j].pair&&!a[i].ambiguous) {
+            matched.emplace_back(O{{"target",captures[0].items()[i]},{"baseline",captures[1].items()[j]}});
+            if(++run>best&&a[i].stamp>a[i+1-run].stamp&&b[j].stamp>b[j+1-run].stamp) {
+                best=run;first_a=i+1-run;first_b=j+1-run;
+            }
+            ++i;++j;
+        } else {
+            run=0;
+            if(a[i].pair<=0||(b[j].pair>0&&a[i].pair<b[j].pair))++i;
+            else if(b[j].pair<=0||b[j].pair<a[i].pair)++j;
+            else {++i;++j;}
+        }
+    }
+    A anchors;
+    for(std::size_t k=0;k<best;++k)
+        anchors.emplace_back(O{{"target",captures[0].items()[first_a+k]},
+                               {"baseline",captures[1].items()[first_b+k]}});
+    return O{{"anchors",std::move(anchors)},{"matched_events",std::move(matched)},
+             {"event_differences",std::move(differences)}};
+}
+
+namespace {
+using BehaviorRows=std::array<std::vector<const V*>,2>;
+
+V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::string& application,
+                      const A& replacements,bool operation_boundaries,const ControlView& control) {
+    std::vector<OperationEvent> events[2];
+    std::set<std::string> apps[2];
+    const auto key=[&](const V& event) {
+        return event.at("layer").text()+"\n"+(application.empty()?event.at("application").text():application)+"\n"+
+            event.at("phase").text()+"\n"+event.at("kind").text();
+    };
+    bool loss=false;
+    for(std::size_t side=0;side<2;++side) {
+        const auto& capture=captures[side];
+        const I origin=capture.at("start_ns").integer();
+        loss|=str(capture.at("trace_integrity"),"status")=="loss_observed";
+        for(const auto* row:rows[side]) {
+            const auto& event=*row;
+            if(truthy(get(event,"activation"))||event.at("phase").text()=="dispatch")
+                apps[side].insert(event.at("application").text());
+            events[side].push_back({key(event),event.at("name").text(),
+                double(event.at("timestamp_ns").integer()-origin)/1000.});
+        }
+    }
+    pair_operation_events(events[0],events[1],control);
+    A segments,matched,gaps,milestones,references;
+    std::vector<std::pair<std::size_t,std::size_t>> confirmed;
+    std::size_t j=0;
+    for(std::size_t i=0;i<events[0].size();++i) {
+        const auto& a=events[0][i];
+        if(a.pair<=0||a.ambiguous)continue;
+        while(j<events[1].size()&&events[1][j].pair!=a.pair)++j;
+        confirmed.emplace_back(i,j);
+        matched.emplace_back(O{{"target",*rows[0][i]},{"baseline",*rows[1][j]}});
+    }
+    std::array<std::size_t,2> cursor{};
+    std::optional<std::size_t> run;
+    const auto stamp=[&](std::size_t side,std::size_t index) {
+        return rows[side][index]->at("timestamp_ns").integer();
+    };
+    const auto boundary=[&](std::size_t first,std::size_t last) {
+        const auto [a,b]=confirmed[first];
+        const auto [c,d]=confirmed[last];
+        const auto target=stamp(0,c)-stamp(0,a),baseline=stamp(1,d)-stamp(1,b);
+        const auto& left=*rows[0][a];
+        return O{{"start",matched[first]},{"end",matched[last]},
+            {"application",application.empty()?left.at("application"):V(application)},{"layer",left.at("layer")},
+            {"target",A{stamp(0,a),stamp(0,c)}},{"baseline",A{stamp(1,b),stamp(1,d)}},
+            {"target_ns",target},{"baseline_ns",baseline},{"delta_ns",target-baseline}};
+    };
+    const auto close=[&](std::size_t last) {
+        if(!run)return;
+        auto span=boundary(*run,last);
+        if(!loss&&span.at("target_ns").integer()>0&&span.at("baseline_ns").integer()>0)
+            segments.emplace_back(std::move(span));
+        run.reset();
+    };
+    const auto ordered_keys=[&](const auto& side) {
+        std::vector<std::string> result;
+        for(const auto* row:side)result.push_back(key(*row)+"\n"+row->at("name").text());
+        return result;
+    };
+    const auto distinct_apps=[](const auto& lhs,const auto& rhs) {
+        const auto suffix=[](const auto& short_name,const auto& full) {
+            return short_name.size()>=8&&short_name.front()=='.'&&full.size()>short_name.size()&&
+                   full.compare(full.size()-short_name.size(),short_name.size(),short_name)==0;
+        };
+        return lhs.size()==1&&rhs.size()==1&&lhs!=rhs&&
+            !suffix(*lhs.begin(),*rhs.begin())&&!suffix(*rhs.begin(),*lhs.begin());
+    };
+    for(std::size_t k=0;k<=confirmed.size();++k) {
+        check_cancelled(control);
+        const auto [a,b]=k<confirmed.size()?confirmed[k]:
+            std::make_pair(rows[0].size(),rows[1].size());
+        const bool gap=a!=cursor[0]||b!=cursor[1];
+        if(gap) {
+            A left,right;
+            bool ambiguous=false;
+            for(std::size_t i=cursor[0];i<a;++i) {
+                left.push_back(*rows[0][i]);ambiguous|=events[0][i].ambiguous;
+            }
+            for(std::size_t i=cursor[1];i<b;++i) {
+                right.push_back(*rows[1][i]);ambiguous|=events[1][i].ambiguous;
+            }
+            O difference{{"position",confirmed.empty()?"whole":k==0?"opening":k==confirmed.size()?"closing":"between"},
+                {"status",ambiguous?"ambiguous_alignment":"coverage_unverified"},
+                {"target",std::move(left)},{"baseline",std::move(right)}};
+            std::set<std::string> observed[2];
+            for(std::size_t side=0;side<2;++side)
+                for(const auto& row:difference.at(side==0?"target":"baseline").items())
+                    if(truthy(get(row,"activation")))observed[side].insert(row.at("application").text());
+            if(!loss&&distinct_apps(observed[0],observed[1]))
+                difference["actual_applications"]=O{{"target",*observed[0].begin()},{"baseline",*observed[1].begin()}};
+            struct Frequency {const V* event=nullptr;std::array<I,2> count{};};
+            std::map<std::string,Frequency> frequencies;
+            for(std::size_t side=0;side<2;++side)
+                for(const auto& row:difference.at(side==0?"target":"baseline").items()) {
+                    auto& fact=frequencies[key(row)+"\n"+row.at("name").text()];
+                    fact.event=&row;
+                    ++fact.count[side];
+                }
+            A counts;
+            for(const auto& [_,fact]:frequencies) {
+                if(fact.count[0]==fact.count[1])continue;
+                const auto& event=*fact.event;
+                const auto layer=event.at("layer").text(),category=event.at("category").text();
+                O observation_count{{"event",event},{"target",fact.count[0]},{"baseline",fact.count[1]}};
+                for(std::size_t side=0;side<2;++side) {
+                    const auto& capture=captures[side];
+                    const auto name=side==0?"target":"baseline";
+                    const auto lo=k?stamp(side,side==0?confirmed[k-1].first:confirmed[k-1].second):
+                        capture.at("start_ns").integer();
+                    const auto hi=k<confirmed.size()?stamp(side,side==0?a:b):capture.at("end_ns").integer();
+                    const auto* coverage=array(get(capture,"coverage"));
+                    const bool complete=!loss&&coverage&&std::any_of(coverage->begin(),coverage->end(),[&](const auto& row) {
+                        return row.at("layer").text()==layer&&row.at("category").text()==category&&
+                            row.at("status").text()=="complete"&&row.at("start_ns").integer()<=lo&&
+                            row.at("end_ns").integer()>=hi;
+                    });
+                    observation_count[std::string(name)+"_coverage_complete"]=complete;
+                }
+                counts.emplace_back(std::move(observation_count));
+            }
+            difference["counts"]=std::move(counts);
+            if(k)difference["previous"]=matched[k-1];
+            if(k<matched.size())difference["next"]=matched[k];
+            gaps.emplace_back(std::move(difference));
+        }
+        if(k==confirmed.size()) {
+            if(k)close(k-1);
+            break;
+        }
+        const auto& current=*rows[0][a];
+        const auto& baseline_event=*rows[1][b];
+        const auto timing_phase=[](const V& event) {
+            const auto point=event.at("trace_point").text();
+            if(point.rfind("perform",0)==0)return std::string("named_activity_callback");
+            if(point.rfind("activity",0)==0||point.rfind("Activity",0)==0)
+                return std::string("activity_dispatch_callback");
+            return event.at("phase").text();
+        };
+        const bool same_observation=current.at("name").text().empty()==baseline_event.at("name").text().empty()&&
+            timing_phase(current)==timing_phase(baseline_event);
+        const auto* previous=k?rows[0][confirmed[k-1].first]:nullptr;
+        const auto same_process=[](const V& older,const V& newer) {
+            const auto a=older.at("pid").integer(),b=newer.at("pid").integer();
+            return !a||!b||a==b;
+        };
+        const bool same_app=previous&&(!application.empty()||
+            previous->at("application").text()==current.at("application").text())&&
+            previous->at("layer").text()==current.at("layer").text()&&same_process(*previous,current)&&
+            same_process(*rows[1][confirmed[k-1].second],baseline_event);
+        const bool replacement=previous&&std::any_of(replacements.begin(),replacements.end(),[&](const V& finding) {
+            for(std::size_t side=0;side<2;++side) {
+                const auto label=side?"baseline":"target";
+                const auto lo=stamp(side,side?confirmed[k-1].second:confirmed[k-1].first);
+                const auto hi=stamp(side,side?confirmed[k].second:confirmed[k].first);
+                for(const auto& row:finding.at(label).items()) {
+                    const auto time=row.at("timestamp_ns").integer();
+                    if(truthy(get(row,"activation"))&&time>=lo&&time<hi)return true;
+                }
+            }
+            return false;
+        });
+        if(gap||!same_app||!same_observation||replacement) {
+            if(k)close(k-1);
+        }
+        if(same_observation) {
+            if(!run)run=k;
+            else {
+                auto interval=boundary(k-1,k);
+                if(!loss&&interval.at("target_ns").integer()>0&&interval.at("baseline_ns").integer()>0)
+                    milestones.emplace_back(std::move(interval));
+                if(operation_boundaries) {
+                    const auto kind=current.at("kind").text();
+                    const bool foreground_boundary=kind=="resume"&&
+                        rows[0][confirmed[*run].first]->at("kind").text()=="operation_start";
+                    if(foreground_boundary||kind=="focus_change"||kind=="focus_gain") {
+                        close(k);
+                        run=k;
+                    }
+                }
+            }
+        }
+        cursor={a+1,b+1};
+    }
+    const auto target_order=ordered_keys(rows[0]),baseline_order=ordered_keys(rows[1]);
+    struct Occurrence {std::array<std::size_t,2> count{},index{};};
+    std::map<std::string,Occurrence> occurrences;
+    for(std::size_t side=0;side<2;++side) {
+        const auto& keys=side==0?target_order:baseline_order;
+        for(std::size_t i=0;i<keys.size();++i) {
+            auto& entry=occurrences[keys[i]];
+            ++entry.count[side];
+            entry.index[side]=i;
+        }
+    }
+    std::vector<std::pair<std::size_t,std::size_t>> unique_endpoints;
+    for(const auto& [_,positions]:occurrences)
+        if(positions.count[0]==1&&positions.count[1]==1)
+            unique_endpoints.emplace_back(positions.index[0],positions.index[1]);
+    std::sort(unique_endpoints.begin(),unique_endpoints.end());
+    A order_changes;
+    if(!loss&&!unique_endpoints.empty()) {
+        auto latest=unique_endpoints.front();
+        for(const auto& entry:unique_endpoints) {
+            if(entry.second<latest.second)
+                order_changes.emplace_back(O{{"target",A{*rows[0][latest.first],*rows[0][entry.first]}},
+                    {"baseline",A{*rows[1][entry.second],*rows[1][latest.second]}}});
+            else latest=entry;
+        }
+    }
+    const bool order_difference=!order_changes.empty()||(!loss&&target_order!=baseline_order&&
+        std::all_of(occurrences.begin(),occurrences.end(),[](const auto& entry) {
+            return entry.second.count[0]==entry.second.count[1];
+        }));
+    const bool different_apps=!loss&&distinct_apps(apps[0],apps[1]);
+    return O{{"segments",std::move(segments)},{"matched_events",std::move(matched)},
+        {"event_differences",std::move(gaps)},{"milestones",std::move(milestones)},
+        {"application_difference",different_apps},{"order_difference",order_difference},
+        {"order_changes",std::move(order_changes)}};
+}
+}
+
+V compare_operation_behavior(A captures,const std::string& application,const ControlView& control) {
+    if(captures.size()!=2)throw std::invalid_argument("operation behavior requires two captures");
+    // Saved behavior receipts can predate the distinction between focus changes and gains.
+    for(auto& capture:captures) {
+        auto& events=std::get<A>(capture["events"].data);
+        using Owner=std::tuple<std::string,std::string,I>;
+        const auto owner=[](const V& row) -> Owner {
+            return {row.at("layer").text(),row.at("application").text(),row.at("pid").integer()};
+        };
+        std::set<Owner> corrected;
+        for(auto& row:events)if(row.at("kind").text()=="focus_change"&&truthy(get(row,"activation"))) {
+            row["activation"]=false;
+            corrected.insert(owner(row));
+        }
+        if(corrected.empty())continue;
+        for(auto& app:std::get<A>(capture["applications"].data)) {
+            if(app.at("role").text()!="foreground_candidate"||!corrected.count(owner(app)))continue;
+            if(std::none_of(events.begin(),events.end(),[&](const V& row) {
+                return truthy(get(row,"activation"))&&owner(row)==owner(app);
+            }))app["role"]="observed_activity";
+        }
+    }
+    BehaviorRows observed;
+    for(std::size_t side=0;side<2;++side)
+        for(const auto& row:captures[side].at("events").items())
+            // Host and application clocks and identities remain independent.
+            if(row.at("layer").text()!="host")observed[side].push_back(&row);
+    auto context=align_behavior_rows(captures,observed,{}, {},false,control);
+    if(!application.empty()) {
+        using facts::matches_package_comm_suffix;
+        std::array<const V*,2> selected{};
+        std::array<std::string,2> names;
+        O scope;
+        for(std::size_t side=0;side<2;++side) {
+            std::vector<const V*> candidates;
+            for(const auto& app:captures[side].at("applications").items()) {
+                if(app.at("layer").text()=="host"||app.at("main_thread").null())continue;
+                const auto name=app.at("application").text();
+                if(name==application||matches_package_comm_suffix(name,application)||
+                        matches_package_comm_suffix(application,name))
+                    candidates.push_back(&app);
+            }
+            const auto label=side?"baseline":"target";
+            const bool verified=candidates.size()==1&&
+                (candidates.front()->at("role").text()=="foreground_candidate"||
+                 std::any_of(observed[side].begin(),observed[side].end(),[&](const V* event) {
+                    if(event->at("layer").text()!=candidates.front()->at("layer").text()||
+                            event->at("phase").text()!="dispatch")return false;
+                    const auto recipient=event->at("application").text();
+                    const auto name=candidates.front()->at("application").text();
+                    return recipient==name||
+                        (recipient==application&&matches_package_comm_suffix(name,recipient));
+                }));
+            if(verified) {
+                selected[side]=candidates.front();
+                names[side]=selected[side]->at("application").text();
+                scope[label]=O{{"status","confirmed"},{"application",names[side]},
+                    {"layer",selected[side]->at("layer")},{"main_thread",selected[side]->at("main_thread")}};
+            } else scope[label]=O{{"status",candidates.size()>1?"ambiguous":"unverified"}};
+        }
+        const bool related=selected[0]&&selected[1]&&
+            selected[0]->at("layer").text()==selected[1]->at("layer").text()&&
+            (names[0]==names[1]||matches_package_comm_suffix(names[0],names[1])||
+             matches_package_comm_suffix(names[1],names[0]));
+        scope["status"]=related?"confirmed":selected[0]&&selected[1]?"different_identity":"unverified";
+        const auto& longest=names[0].size()>names[1].size()?names[0]:names[1];
+        const auto& canonical=application.size()>longest.size()?application:longest;
+        BehaviorRows scoped;
+        const bool operation_boundaries=related&&std::all_of(captures.begin(),captures.end(),[](const V& capture) {
+            return str(capture.at("operation_boundaries"),"status")=="verified"&&
+                str(capture.at("trace_integrity"),"status")!="loss_observed";
+        });
+        std::array<std::array<V,2>,2> anchors;
+        if(related)for(std::size_t side=0;side<2;++side) {
+            const auto pid=selected[side]->at("pid").integer();
+            const auto layer=selected[side]->at("layer").text();
+            if(operation_boundaries) {
+                const auto& capture=captures[side];
+                const auto& bounds=capture.at("operation_boundaries");
+                for(std::size_t edge=0;edge<2;++edge) {
+                    const auto* kind=edge?"operation_end":"operation_start";
+                    const auto& timestamp=bounds.at(edge?"end_ns":"start_ns");
+                    anchors[side][edge]=O{{"kind",kind},{"category","operation_boundary"},{"phase","operation"},
+                        {"name",""},{"application",names[side]},{"layer",layer},{"pid",pid},
+                        {"timestamp_ns",timestamp},{"trace_point",kind},{"activation",false},
+                        {"evidence",A{O{{"trace_point",kind},{"timestamp_ns",timestamp},
+                            {"source_id",capture.at("source_id")},{"boundary",bounds}}}}};
+                }
+                scoped[side].push_back(&anchors[side][0]);
+            }
+            for(const auto* row:observed[side]) {
+                if(row->at("layer").text()!=layer)continue;
+                const auto name=row->at("application").text();
+                if((row->at("pid").integer()==pid&&name==names[side])||
+                        (row->at("phase").text()=="dispatch"&&name==canonical))
+                    scoped[side].push_back(row);
+            }
+            if(operation_boundaries)scoped[side].push_back(&anchors[side][1]);
+        }
+        A replacements;
+        for(const auto& gap:context.at("event_differences").items())
+            if(!gap.at("actual_applications").null())replacements.push_back(gap);
+        auto comparison=align_behavior_rows(captures,scoped,canonical,replacements,operation_boundaries,control);
+        for(auto& gap:replacements) {
+            gap["counts"]=A{};
+            std::get<A>(comparison["event_differences"].data).push_back(std::move(gap));
+        }
+        comparison["application_difference"]=context.at("application_difference");
+        comparison["application_scope"]=std::move(scope);
+        context=std::move(comparison);
+    }
+    context["schema"]="native-operation-behavior-comparison/1";
+    context["captures"]=std::move(captures);
+    return context;
 }
 
 FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& operations,const V& input,const ControlView& control) {
@@ -2630,6 +3311,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     std::stable_partition(group_order.begin(),group_order.end(),[&](const auto& group){return !groups.at(group).reference;});
     std::map<std::size_t,std::pair<std::string,std::string>> routes_by_scope;
     std::map<std::size_t,V> contexts_by_scope;
+    std::map<std::size_t,V> ranked_candidates_by_scope;
     std::set<std::size_t> completed;std::size_t aligned=0;for(const auto& ordered_key:group_order){auto& entry=*groups.find(ordered_key);auto& members=entry.second;if(members.scopes.empty()||members.targets.empty()||members.baselines.empty())continue;A a,b;std::map<std::string,std::size_t> by_key;const auto populate=[&](const auto& indices,A& population){std::map<std::size_t,double> origins,operation_spans;bool aligned_clocks=true;double wall_origin=std::numeric_limits<double>::infinity();for(const auto i:indices){const auto& frame=plan.frames->rows[i];if(!members.operation)continue;const auto found=records.find({frame.source_index,operations.operation_key(i)});if(found==records.end()||!found->second->start_ns)continue;origins[frame.source_index]=double(*found->second->start_ns)/1000.;if(found->second->end_ns&&*found->second->end_ns>*found->second->start_ns)operation_spans[frame.source_index]=double(*found->second->end_ns-*found->second->start_ns)/1000.;const auto& clock=sources.entries.at(frame.source_index).descriptor.at("clock_alignment");aligned_clocks=aligned_clocks&&str(clock,"status")=="aligned"&&int_at(clock,"uncertainty_ns").value_or(-1)==0;wall_origin=std::min(wall_origin,origins[frame.source_index]+value(clock,"offset_ns")/1000.);}if(members.operation&&!aligned_clocks){wall_origin=std::numeric_limits<double>::infinity();for(const auto& o:origins)wall_origin=std::min(wall_origin,o.second);}if(!cleanup_policy)for(auto& o:origins)o.second=wall_origin-(aligned_clocks?value(sources.entries.at(o.first).descriptor.at("clock_alignment"),"offset_ns")/1000.:0.);
         for(const auto i:indices){auto row=prepared[i];if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1)row["_matching_explicit_source_pair"]=true;if(event_priority)row["_event_priority_matching"]=true;const auto& frame=plan.frames->rows[i];row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto origin=origins.find(frame.source_index);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(frame.source_index);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
         std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::pair<std::size_t,I>,A> per_source;for(const auto& row:population)per_source[{plan.frames->rows[by_key.at(key(row))].source_index,*int_at(row,"thread_id")}].push_back(row);population.clear();for(auto& group:per_source){std::set<std::int64_t> tids;for(const auto& row:group.second)tids.insert(int_at(row,"thread_id").value_or(0));const auto store_lease=sources.acquire(group.first.first);const auto* store=store_lease.store;if(store&&!members.reference){const AnimationCacheKey animation_key{group.first.first,std::get<0>(entry.first),std::vector<std::int64_t>(tids.begin(),tids.end())};auto animation=animation_cache.find(animation_key);if(animation==animation_cache.end()){A full_frames;for(std::size_t f=0;f<prepared.size();++f)if(plan.frames->rows[f].source_index==group.first.first&&tids.count(plan.frames->rows[f].tid))full_frames.push_back(prepared[f]);attach_animation(full_frames,*store,std::get<0>(entry.first));std::map<std::string,V> contexts;for(const auto& f:full_frames)if(has(f,"_animation_context"))contexts[key(f)]=copy(get(f,"_animation_context"));animation=animation_cache.emplace(animation_key,std::move(contexts)).first;}for(auto& f:group.second){const auto context=animation->second.find(key(f));if(context!=animation->second.end())f["_animation_context"]=context->second;}const auto sid=first_string(sources.entries.at(group.first.first).descriptor,{"source_id","id"});const auto operation=records.find({group.first.first,std::get<1>(entry.first)});const V business=operation!=records.end()?operation->second->scope:copy(observation_scope(plan.scopes[members.scopes.front()].observation));const auto events=provider_for(input,sid,first_string(sources.entries.at(group.first.first).descriptor,{"side","role"}),business);annotate_events(group.second,events,*store,std::get<0>(entry.first),tids,members.operation?origins[group.first.first]:value(group.second.front(),"kernel_time")-value(group.second.front(),"_operation_offset_us"),members.operation);}for(auto& row:group.second)population.push_back(std::move(row));}std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
@@ -2643,6 +3325,29 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto contract=cleanup_policy?
             match_thread_populations(std::move(a),std::move(b),selected,history,control,audit_budget,prefer_longer,event_priority,radar_priority,occupied_baseline):
             match_frame_population_impl(a,b,selected,history,control,audit_budget,prefer_longer,event_priority,false,false,&occupied_baseline);
+        if(members.operation)if(const auto* lists=array(get(contract,"candidates")))for(const auto& list:*lists) {
+            const auto target=scopes_by_key.find(str(list,"target_frame_key"));
+            const auto* ranked=array(get(list,"candidates"));
+            if(target==scopes_by_key.end()||!ranked||ranked->empty())continue;
+            A candidates;
+            for(std::size_t rank=0;rank<ranked->size();++rank) {
+                const auto& candidate=ranked->at(rank);
+                const auto index=by_key.find(str(candidate,"baseline_frame_key"));
+                if(index==by_key.end())continue;
+                const auto& frame=plan.frames->rows[index->second];
+                const auto& descriptor=sources.entries.at(frame.source_index).descriptor;
+                const auto operation=records.find({frame.source_index,operations.operation_key(index->second)});
+                const auto execution=operation==records.end()?first_string(descriptor,{"test_case_execution_id","execution_id"}):
+                    first_string(operation->second->scope,{"test_case_execution_id","execution_id"});
+                candidates.emplace_back(O{{"source_id",first_string(descriptor,{"source_id","id"})},
+                    {"side","baseline"},{"execution_id",execution},
+                    {"thread_id",frame.tid},{"frame_id",frame.frame_identity},
+                    {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},
+                    {"rank",I(rank+1)},{"score",copy(get(candidate,"score"))},
+                    {"state",int_at(prepared[index->second],"_detection_state").value_or(frame.detection_state)}});
+            }
+            if(!candidates.empty())ranked_candidates_by_scope.try_emplace(target->second,std::move(candidates));
+        }
         if(const auto* failures=array(get(contract,"unmatched_evidence")))for(const auto& failure:*failures) {
             const auto found=scopes_by_key.find(str(failure,"target_frame_key"));
             if(found!=scopes_by_key.end())if(const auto* context=get(failure,"codrax_context");context&&!context->null())contexts_by_scope[found->second]=*context;
@@ -2689,6 +3394,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         ++aligned;if(const auto* matches=array(get(contract,"matches")))for(const auto& match:*matches){const auto target=scopes_by_key.find(str(match,"target_frame_key"));const auto base=by_key.find(str(match,"baseline_frame_key"));if(target==scopes_by_key.end()||base==by_key.end())continue;const auto& frame=plan.frames->rows[base->second];const auto detection_state=int_at(prepared[base->second],"_detection_state").value_or(frame.detection_state);const auto& source=sources.acquire(frame.source_index);if(detection_state<0)continue;
             auto capture_extension=std::filesystem::u8path(str(source.descriptor,"path")).extension().u8string();std::transform(capture_extension.begin(),capture_extension.end(),capture_extension.begin(),[](unsigned char c){return char(std::tolower(c));});if(!members.operation&&(capture_extension==".ftrace"||capture_extension==".systrace"||capture_extension==".trace")){const auto target_index=target_frames.at(target->second);const auto& tf=plan.frames->rows[target_index];const auto ts_lease=sources.acquire(tf.source_index);const auto* ts=ts_lease.store;const auto* bs=source.store;bool capture_missing=false;if(ts&&bs&&bs->last>0)for(const auto* marker:{"ActivityResume","ActivityStart","bindApplication"}){std::optional<std::int64_t> ta,ba;for(const auto& call:ts->function_rows(tf.tid))if(call.name==marker&&call.start<=tf.start_ns)ta=std::max(ta.value_or(call.start),call.start);for(const auto& call:bs->function_rows(frame.tid))if(call.name==marker&&call.start<=bs->last)ba=std::max(ba.value_or(call.start),call.start);if(ta&&ba){capture_missing=tf.start_ns-*ta>bs->last-*ba+100000000;break;}}if(capture_missing&&!event_priority){V missing=O{{"target_observation_id",observation_id(plan.scopes[target->second].observation)},{"status","unmatched"},{"reason","baseline_capture_not_covered"}};rows.push_back(missing);output.by_target_scope[target->second]=missing;completed.insert(target->second);counts["unmatched"]=counts.at("unmatched").integer()+1;continue;}}
             const auto sid=first_string(source.descriptor,{"source_id","id"});const auto reference_id=stable_integer_identity("baseline-frame-reference",A{sid,frame.tid,frame.source_call,frame.start_ns,frame.end_ns});const auto status=detection_state==1?"baseline_jank":"baseline_normal";V row=O{};for(const auto* field:{"score","quality","reasons","reason_summary","pair_difference","match_basis","codrax_context"})row[field]=copy(get(match,field));
+            if(const auto candidates=ranked_candidates_by_scope.find(target->second);candidates!=ranked_candidates_by_scope.end())
+                row["preanalysis_candidates"]=candidates->second;
             if(has(match,"selection_evidence"))row["selection_evidence"]=match.at("selection_evidence");
             if(has(match,"matching_route"))for(const auto* field:{"matching_route","route_reason","correspondence_use"})row[field]=match.at(field);
             if(cleanup_policy) {
@@ -2799,6 +3506,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             auto context=normalized_trace_context(aligned_trace_context(seed,material),false);
             if(!context.null())row["codrax_context"]=std::move(context);
         }
+        if(const auto candidates=ranked_candidates_by_scope.find(s);candidates!=ranked_candidates_by_scope.end())
+            row["preanalysis_candidates"]=candidates->second;
         rows.push_back(row);output.by_target_scope[s]=matching_business_row(row);counts["unmatched"]=counts.at("unmatched").integer()+1;}
     // Preserve existing frame keys, references and evidence before spending
     // any remaining audit capacity on the new continuous-priority diagnostics.

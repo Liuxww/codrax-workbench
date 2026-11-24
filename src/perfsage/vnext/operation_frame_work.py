@@ -1,0 +1,222 @@
+"""Compare the work windows of the frame candidates admitted by step three."""
+from collections import defaultdict
+from contextlib import nullcontext
+import json
+
+from perfsage import native_unit
+from .contracts import stable_id
+from .operation_radar import investigate_capture
+
+
+def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None):
+    """Return step-four rows and bounded evidence locations for resource queries.
+
+    `saved_work` maps (source, thread, frame start, frame ID, stage start,
+    stage end) to the original native frame-work receipt, within this plan's
+    frozen sources. Unavailable frames and candidate windows stay visible.
+    """
+    if frame_reviews is None:
+        receipt = json.loads((plan.directory / 'operation-frame-candidate-review.json').read_text('utf8'))
+        if receipt['input_sha256'] != plan.input_sha256:
+            raise ValueError('frame candidate review belongs to different operation facts')
+        frame_reviews = receipt['rows']
+    saved = {} if saved_work is None else dict(saved_work)
+    by_source = defaultdict(dict)
+    stages_by_source = defaultdict(list)
+    for stage in plan.admitted_stages or ():
+        for sid in stage['windows']:
+            stages_by_source[sid].append(stage)
+    known = {(row['source_id'], row['thread_id'], row['start_ns'], plan.frame(identity)['vsync_id']): identity
+             for identity, row in plan.rows.items()}
+    rows = []
+    for review in frame_reviews:
+        check()
+        identity = review['observation_id']
+        focal = plan.rows[identity]
+        sid = focal['source_id']
+        matching_stages = [stage for stage in stages_by_source[sid]
+                           if stage['execution_id'] == review['execution_id']
+                           and stage['windows'][sid][0] <= focal['start_ns'] < focal['end_ns']
+                           <= stage['windows'][sid][1]]
+        row = dict(observation_id=identity, execution_id=review['execution_id'], side=review['side'],
+                   frame_id=review['frame_id'], decision=review['decision'], candidates=[],
+                   focal=dict(observation_id=identity, frame_id=review['frame_id'], side=review['side'],
+                              source_id=sid, thread_id=focal['thread_id'], start_ns=focal['start_ns'],
+                              end_ns=focal['end_ns'], state=1),
+                   gaps=[], status='unavailable')
+        if review.get('matching_scope') == 'same_operation_stage':
+            row['stage_comparison_note'] = review['verification_reason']
+        rows.append(row)
+        if len(matching_stages) != 1:
+            row['gaps'].append('unique_admitted_stage_unavailable')
+            continue
+        stage = matching_stages[0]
+        row['stage_index'] = stage['index']
+        row['stage_windows'] = stage['windows']
+        if not review['admitted']:
+            if review.get('point_comparisons'):
+                row['point_comparisons'] = review['point_comparisons']
+                row['status'] = 'shared_points_only'
+                row['gaps'].append('whole_frame_identity_unverified')
+            else:
+                row['gaps'].append('no_verified_control')
+            continue
+        other = next((source for source in stage['windows']
+                      if plan.sources[source]['side'] != review['side']), None)
+        if other is None:
+            row['gaps'].append('opposite_stage_source_unavailable')
+            continue
+        controls = [(other, candidate.get('thread_id') or plan.application_review_threads.get(other),
+                     candidate['start_ns'], candidate['end_ns'], candidate['frame_id'], candidate.get('state'),
+                     None) for candidate in review['admitted']]
+        members = [(sid, focal['thread_id'], focal['start_ns'], focal['end_ns'], review['frame_id'], 1, identity)]
+        for source, thread, start, end, frame_id, state, observed in members + controls:
+            lo, hi = stage['windows'][source]
+            observed = observed or known.get((source, thread, start, frame_id))
+            frame = dict(source_id=source, side=plan.sources[source]['side'], thread_id=thread,
+                         start_ns=start, end_ns=end, frame_id=frame_id, state=state, observation_id=observed)
+            work_start = start
+            if source == sid:
+                row['focal'] = frame
+                # The report may begin a radar frame before its doFrame marker.
+                # Only a stage-reviewed marker of this observation can open the
+                # native work window. Keep the original report identity and span.
+                if 'focal_start_ns' in review:
+                    marker = review['focal_start_ns']
+                    close = review['focal_end_ns']
+                    if review['focal_thread_id'] != thread or not (start <= marker < end and lo <= marker < close <= hi):
+                        frame['gap'] = 'reviewed_focal_scope_mismatch'
+                        continue
+                    work_start = marker
+            else:
+                row['candidates'].append(frame)
+            if thread is None or not lo <= start < end <= hi:
+                frame['gap'] = 'frame_scope_unavailable'
+                continue
+            key = (source, thread, work_start, frame_id, lo, hi)
+            frame['work_id'] = stable_id('operation-frame-work', key)
+            if key not in saved:
+                by_source[source][key] = dict(id=frame['work_id'], thread_id=thread, start_ns=work_start,
+                    frame_id=frame_id, stage_start_ns=lo, stage_end_ns=hi)
+
+    cancelled = lambda: (check() or False)
+    measurements = {stable_id('operation-frame-work', key): value for key, value in saved.items()}
+    source_gaps = {}
+    for source, items in by_source.items():
+        check()
+        borrowed = plan.source_inputs.borrow([source], check) if plan.source_inputs is not None else nullcontext(plan.sources)
+        try:
+            with borrowed as sources:
+                result = investigate_capture(sources[source], plan.operation_configuration, plan.operation['app_name'],
+                    min(key[-2] for key in items), max(key[-1] for key in items), plan.directory,
+                    frames=[], work_frames=list(items.values()), bounded=True, cancelled=cancelled,
+                    source_inputs=plan.source_inputs)
+        except native_unit.NativeUnitCancelled:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            check()
+            source_gaps[source] = str(error)
+            continue
+        if result['status'] != 'measured':
+            source_gaps[source] = result['reason']
+            continue
+        measurements.update((item['id'], item) for item in result['frame_work'])
+
+    pairs = []
+    for row in rows:
+        if not row['candidates']:
+            continue
+        for frame in [row['focal'], *row['candidates']]:
+            work = measurements.get(frame.get('work_id'))
+            if work is None:
+                frame.setdefault('gap', 'frame_work_unavailable')
+                if frame['source_id'] in source_gaps:
+                    frame['detail'] = source_gaps[frame['source_id']]
+                row['gaps'].append(frame['gap'])
+                continue
+            if work['state'] != frame['state'] and frame['state'] is not None:
+                frame['gap'] = 'saved_detector_disagrees'
+                row['gaps'].append(frame['gap'])
+                continue
+            frame['work'] = work
+        focal = row['focal']
+        if 'work' in focal:
+            pairs.append(dict(id=row['observation_id'], focal=focal['work'],
+                              focal_thread_id=focal['thread_id'],
+                              candidates=[frame.get('work', {}) for frame in row['candidates']],
+                              candidate_thread_ids=[frame['thread_id'] for frame in row['candidates']]))
+        row['dual_jank'] = (len(row['candidates']) == 1 and row['candidates'][0]['state'] == 1)
+        if row['dual_jank']:
+            row['reference_only_for_count'] = True
+            row['reciprocal_pair'] = stable_id('operation-frame-work-reciprocal',
+                sorted((frame['source_id'], frame['thread_id'], frame['start_ns'], frame['frame_id'])
+                       for frame in (focal, row['candidates'][0])))
+    comparisons = {}
+    if pairs:
+        result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+            operation_frame_work_pairs=pairs), cancelled=cancelled)
+        comparisons = {item['id']: item for item in result['rows']}
+    focus = {}
+    for row in rows:
+        comparison = comparisons.get(row['observation_id'])
+        if comparison is None:
+            continue
+        row['comparison'] = comparison
+        row['status'] = ('measured' if all(comparison[phase]['status'] == 'measured'
+                                          for phase in ('before_frame', 'in_frame')) else 'partial')
+        frames = [row['focal'], *row['candidates']]
+        for milestone in comparison.get('milestones', ()):
+            if 'duration' not in milestone:
+                continue
+            wall = milestone['duration']
+            if milestone['status'] == 'measured':
+                running = milestone['scheduler']['running_ns']
+                cpu_lower = running['focal_ns'] - running['max_ns']
+            else:
+                cpu_lower = milestone.get('scheduler_bounds', {}).get('running_ns', {}).get('delta_lower_ns', 0)
+            if wall['focal_ns'] <= wall['max_ns'] or cpu_lower <= 0:
+                continue
+            for frame, window in zip(frames, [milestone['focal'], *milestone['candidates']], strict=True):
+                start, end = window['start_ns'], window['end_ns']
+                key = (frame['work_id'], 'milestone', start, end, milestone['id'])
+                focus[key] = dict(source_id=frame['source_id'], thread_id=frame['thread_id'],
+                    observation_id=frame['observation_id'], frame_id=frame['frame_id'],
+                    execution_id=row['execution_id'], stage_index=row['stage_index'], phase='in_frame',
+                    start_ns=start, end_ns=end, name=milestone['id'], reason='aligned_frame_milestone',
+                    evidence={name: window[name] for name in ('start_point','end_point','start_line','end_line','line_basis')})
+        for frame in frames:
+            for phase in ('before_frame', 'in_frame'):
+                window = frame.get('work', {}).get(phase)
+                if not window:
+                    continue
+                owner = dict(source_id=frame['source_id'], thread_id=frame['thread_id'],
+                             observation_id=frame['observation_id'], frame_id=frame['frame_id'], phase=phase,
+                             execution_id=row['execution_id'], stage_index=row['stage_index'])
+                for edge in window.get('wakeup_observations', ()):
+                    if window['start_ns'] <= edge['start_ns'] < edge['end_ns'] <= window['end_ns']:
+                        key = (frame['work_id'], phase, edge['start_ns'], edge['end_ns'], 'wakeup')
+                        focus[key] = dict(owner, start_ns=edge['start_ns'], end_ns=edge['end_ns'],
+                                          reason='closing_wakeup_origin_unconfirmed', evidence=edge)
+                for link in window.get('dependency_records', ()):
+                    for interval in link.get('relationship', {}).get('intervals', ()):
+                        start, end = interval['start_ns'], interval['end_ns']
+                        key = (frame['work_id'], phase, start, end, 'dependency', link['id'])
+                        focus[key] = dict(owner, start_ns=start, end_ns=end, reason='dependency_interval',
+                                          family=link['family'], worker_tid=link.get('worker_tid'),
+                                          evidence_ref=link['id'])
+                if frame is row['focal']:
+                    for change in comparison[phase].get('work', ()):
+                        if (change.get('delta_ns') or 0) <= 0:
+                            continue
+                        for start, end in change.get('focal_intervals') or ():
+                            key = (frame['work_id'], phase, start, end, change['name'], change['state'])
+                            focus[key] = dict(owner, start_ns=start, end_ns=end, reason='work_delta',
+                                              name=change['name'], state=change['state'])
+                    for state, delta in comparison[phase].get('scheduler', {}).items():
+                        if (delta.get('delta_ns') or 0) <= 0:
+                            continue
+                        for start, end in window.get('operation_scheduler_intervals', {}).get(state, ()):
+                            key = (frame['work_id'], phase, start, end, state)
+                            focus[key] = dict(owner, start_ns=start, end_ns=end,
+                                              reason='scheduler_delta', state=state)
+    return dict(schema='operation-frame-work-comparison/1', rows=rows, focus_windows=list(focus.values()))

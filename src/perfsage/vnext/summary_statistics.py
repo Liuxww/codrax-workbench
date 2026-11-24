@@ -249,9 +249,13 @@ class SavedStatistics:
             members=list(self.groups[group]);comparison=self.statistics(members)
             value=display_statistics(comparison)
             value['baseline_comparison']=self._baseline_display(comparison)
-            group_display=dict(title='；'.join(dict.fromkeys(self.roots[ref]['name'] for ref in members)),
-                               statistics=value)
-            if self.roots[members[0]]['root_cause_id']=='io_blocking':
+            kind=self.roots[members[0]]['root_cause_id']
+            names=list(dict.fromkeys(self.roots[ref]['name'] for ref in members))
+            group_display=dict(title='；'.join(names),
+                               statistics=value,root_group_ref=group,root_cause_id=kind)
+            if len(names)>1:
+                group_display['display_title']='ART 运行时锁竞争' if kind=='art_runtime_lock' else names[0]
+            if kind=='io_blocking':
                 # Native file counts and estimates are scoped to their own frame.
                 # Choose the strongest file evidence per side without summing overlapping requests.
                 group_display['io_files']={}

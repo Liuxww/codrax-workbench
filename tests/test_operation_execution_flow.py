@@ -1,0 +1,354 @@
+from types import SimpleNamespace
+from contextlib import nullcontext
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow, review_execution_flow
+from perfsage.vnext.operation_evidence import _relative_rows
+from perfsage.vnext.operation_ledger import render_sections
+from perfsage.vnext.operation_radar import align_operation_events, investigate_capture
+from perfsage.vnext.summary_trace_intervals import IntervalInputs, plan_interval_groups
+
+
+def make_plan():
+    case, name = '启动用例', '启动操作'
+    operation = dict(test_scene_name=case, atom_scene_operation=name, operation_id='op',
+                     target_count=2, baseline_count=1, count_comparison_available=True)
+    sources = {}
+    rows = {}
+    scopes = []
+    candidates = {}
+    for execution, sides in [('shared', ('target','baseline')), ('target-only', ('target',))]:
+        for side in sides:
+            identity = f'{execution}-{side}'
+            first = 1 if side == 'target' else 101
+            sources[identity] = dict(source_id=identity, side=side, test_case_name=case,
+                                     test_case_execution_id=execution, trace_start_ns=first*1000,
+                                     trace_end_ns=(first+30)*1000, data_directory=side)
+            scopes.append(dict(sources[identity], operation_name=name, time_domain='trace',
+                               start_us=first, end_us=first+30))
+            rows[identity] = dict(observation_id=identity, source_id=identity, side=side,
+                                  thread_id=1, metric_kind='jank', count=1,
+                                  start_ns=(first+2)*1000, end_ns=(first+4)*1000)
+    target, baseline = rows['shared-target'], rows['shared-baseline']
+    candidates[target['observation_id']] = baseline['observation_id']
+    context = dict(schema='aligned-trace-context/1', basis='paired_key_events',
+                   execution_id='shared', operation_key='op')
+    for row in (target, baseline):
+        source = sources[row['source_id']]
+        first = source['trace_start_ns']
+        context[row['side']] = dict(source_id=row['source_id'], thread_id=1, start_ns=first,
+                                    end_ns=first+10_000, trace_start_ns=first,
+                                    trace_end_ns=source['trace_end_ns'])
+    target['comparison'] = dict(matched=True,codrax_context=context)
+    target_ids = [key for key,value in rows.items() if value['side']=='target']
+    return SimpleNamespace(operation=operation, sources=sources, rows=rows, operation_scopes=scopes,
+                           targets=target_ids, candidates=candidates, reviews={})
+
+
+def aligned_events(target, baseline, bounds):
+    anchors = [
+        {side: dict(kind=kind, name='', timestamp_ns=bounds[sid][0]+offset)
+         for side, sid in (('target', target), ('baseline', baseline))}
+        for kind, offset in (('start', 0), ('resume', 10_000))
+    ]
+    return dict(anchors=anchors, matched_events=anchors, event_differences=[],
+                application_observed={'target': True, 'baseline': True})
+
+
+@pytest.mark.parametrize(('platform','format'), [('aosp','text_ftrace'),('guest','text_ftrace'),
+                                               ('harmony','openharmony_sys')])
+def test_missing_trace_events_are_evidence_gaps_in_operation_queries(tmp_path,platform,format):
+    from perfsage.vnext import operation_resources
+    from test_native_parallel_1_sources_scopes import _config
+    from test_sys_native_facts import capture
+
+    plan=make_plan()
+    side='shared-target'
+    trace=tmp_path/('target.sys' if format=='openharmony_sys' else 'target.ftrace')
+    if format=='openharmony_sys':
+        capture(trace,[(100,'print',1,{'buf':'B|1|unrelated'})])
+    else:
+        trace.write_text('main-1 [000] .... 1.000000100: tracing_mark_write: B|1|unrelated\n',encoding='utf8')
+    source=dict(plan.sources[side],path=str(trace),format=format,platform=platform)
+    inputs=SimpleNamespace(run=tmp_path,configuration=_config(),borrow=lambda *args:nullcontext({side:source}))
+    flow=review_execution_flow(plan,lambda a,b,bounds,**markers:
+        align_operation_events(inputs,a,b,bounds,'app',lambda:None,behavior=True,**markers),high_level_behavior=True)
+    shared=next(row for row in flow['executions'] if row['execution_id']=='shared')
+    assert shared['status']=='unverified'
+    assert shared['coverage_gaps']['target'][side]=='operation_window_no_trace_events'
+    assert shared['counts']=={'target':1,'baseline':1}
+
+    receipt=investigate_capture(source,inputs.configuration,'app',1_000,31_000,tmp_path,bounded=True,frames=[])
+    assert receipt==dict(status='investigation_incomplete',reason='operation_window_no_trace_events')
+    sparse=investigate_capture(source,inputs.configuration,'different app',1_000_000_000,1_000_000_300,
+                               tmp_path,bounded=True,frames=[],work_frames=[])
+    assert sparse['status']=='measured' and sparse['frame_work']==[]
+    empty=tmp_path/('empty.sys' if format=='openharmony_sys' else 'empty.ftrace')
+    empty.write_bytes(b'')
+    other='shared-baseline'
+    peer=dict(source,source_id=other,side='baseline')
+    source['path']=str(empty)
+    inputs.borrow=lambda *args:nullcontext({side:source,other:peer})
+    measured,coverage=operation_resources._measure_windows(inputs,'app',
+        {sid:[dict(id=0,start_ns=1_000_000_000,end_ns=1_000_000_300,frames=[])] for sid in (side,other)},lambda:None)
+    assert measured[side]=={}
+    assert coverage[side]['reason']=='resource_trace_has_no_usable_events'
+    assert 'error' not in coverage[side]
+    assert measured[other][0]['families']['ipc']['status']=='unavailable'
+    assert 'error' not in coverage[other]
+
+
+def test_execution_flow_retains_only_aligned_range_and_clips_agent_padding():
+    plan = make_plan()
+    catalog = {'sources': [dict(side=side, data_directory=side, status='succeeded')
+                           for side in ('target', 'baseline')]}
+    flow = review_execution_flow(plan, aligned_events, catalog_status=catalog)
+    assert [(item['execution_id'],item['status']) for item in flow['executions']] == [
+        ('shared','comparable'), ('target-only','different')]
+    scoped = limit_to_comparable_flow(plan,flow)
+    assert set(scoped.rows) == {'shared-target','shared-baseline'}
+    scoped.reviews['shared-target'] = dict(candidate_observation_id='shared-baseline')
+    inputs = IntervalInputs(scoped.rows,scoped.sources,scoped.reviews,scoped.operation,
+                            scoped.operation_scopes,admitted_ranges=scoped.admitted_ranges)
+    groups, errors = plan_interval_groups(inputs, scoped.targets)
+    assert not errors
+    assert [(w['export_start_ns'], w['export_end_ns']) for w in groups[0]['windows']] == [(1000,11000),(101000,111000)]
+    assert len(plan.rows)==3
+
+
+def test_duration_hint_still_hands_off_to_events_and_preserves_original_counts():
+    plan = make_plan()
+    for sid, scope in zip(('shared-target', 'shared-baseline'), plan.operation_scopes):
+        scope['end_us'] = scope['start_us'] + (12_000_000 if sid.endswith('target') else 9_000_000)
+        plan.sources[sid].pop('trace_end_ns')
+    summaries = [dict(source_id=scope['source_id'], trace_end_ns=scope['end_us'] * 1000)
+                 for scope in plan.operation_scopes[:2]]
+    flow = review_execution_flow(plan, aligned_events, source_summaries=summaries)
+    shared, unverified = flow['executions']
+    assert shared['duration_comparison'] == dict(target_ns=12_000_000_000, baseline_ns=9_000_000_000,
+                                                delta_ns=3_000_000_000, suspected=True, basis='trace')
+    assert shared['status'] == 'comparable'
+    assert unverified['reason'] == 'execution_coverage_unverified'
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '测试执行有差异' in summary and '目标操作用时比基线长 3.000 秒' in summary
+    assert '目标 1 帧、基线 1 帧（两侧相同）' in summary
+    assert summary.index('测试执行有差异') < summary.index('（2 比 1）')
+    assert '+3.000 秒' in details
+    assert '（2 比 1）' in summary
+    assert limit_to_comparable_flow(plan, flow).operation['target_count'] == 1
+
+
+def test_repeated_name_keeps_one_execution_with_ambiguous_window():
+    plan = make_plan()
+    scope = plan.operation_scopes[0]
+    plan.operation_scopes.append(dict(scope, operation_index=5, start_us=10, end_us=19))
+    shared = review_execution_flow(plan, aligned_events)['executions'][0]
+    assert shared['status'] == 'unverified'
+    assert shared['coverage_gaps']['target']['shared-target'] == 'ambiguous_operation_window'
+    assert shared['counts'] == {'target': 1, 'baseline': 1}
+
+
+def test_duplicate_capture_counts_each_saved_jank_frame_once():
+    plan = make_plan()
+    original = plan.sources['shared-target']
+    original['sha256'] = 'capture'
+    plan.sources['alias'] = dict(original, source_id='alias')
+    plan.operation_scopes.append(dict(plan.operation_scopes[0], source_id='alias'))
+    plan.rows['alias'] = dict(plan.rows['shared-target'], observation_id='alias', source_id='alias')
+    shared = review_execution_flow(plan, aligned_events)['executions'][0]
+    assert shared['counts'] == {'target': 1, 'baseline': 1}
+    assert shared['frame_refs']['target'] == ['shared-target']
+    assert shared['status'] == 'comparable'
+
+
+def test_matching_list_record_without_trace_is_a_collection_gap():
+    plan = make_plan()
+    del plan.sources['shared-baseline'], plan.rows['shared-baseline']
+    shared = review_execution_flow(plan, aligned_events)['executions'][0]
+    assert shared['status'] == 'unverified'
+    assert shared['coverage_gaps']['baseline'] == {'operation': 'trace_missing'}
+    plan.operation_scopes[1]['operation_name'] = '另一个操作'
+    shared = review_execution_flow(plan, aligned_events)['executions'][0]
+    assert shared['reason'] == 'operation_window_unavailable'
+
+
+def test_other_operation_in_same_execution_leaves_current_operation_unpaired():
+    plan = make_plan()
+    del plan.rows['shared-baseline']
+    plan.operation_scopes[1]['operation_name'] = '另一个操作'
+    catalog = {'sources': [dict(side=side, data_directory=side, status='succeeded')
+                           for side in ('target', 'baseline')]}
+
+    decision = review_execution_flow(plan, aligned_events, catalog_status=catalog)['executions'][0]
+
+    assert decision['status'] == 'different' and decision['reason'] == 'missing_execution'
+    assert decision['missing_side'] == 'baseline' and decision['counts']['target'] == 1
+
+
+def test_unix_window_needs_trace_clock_and_matching_duration_basis():
+    plan = make_plan()
+    scope = plan.operation_scopes[1]
+    offset_us = 1_700_000_000_000_000
+    scope.update(start_us=scope['start_us'] + offset_us, end_us=scope['end_us'] + offset_us,
+                 time_domain='unix')
+    flow = review_execution_flow(plan, aligned_events)
+    assert flow['executions'][0]['coverage_gaps']['baseline']['shared-baseline'] == 'operation_clock_unbound'
+    plan.sources['shared-baseline']['clock_alignment'] = dict(
+        status='aligned', offset_ns=offset_us*1000, uncertainty_ns=0)
+    execution = review_execution_flow(plan, aligned_events)['executions'][0]
+    assert execution['status'] == 'comparable'
+    assert execution['duration_comparison_gap'] == 'operation_timing_basis_mismatch'
+
+
+def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
+    plan = make_plan()
+    plan.operation['startup_state_comparison'] = dict(executions=[
+        dict(source_id='shared-target', side='target', state='cold', bind_application_ns=1000,
+             scope=dict(start_us=1,test_case_execution_id='shared')),
+        dict(source_id='shared-baseline', side='baseline', state='hot',
+             reason='complete_operation_without_bindApplication',
+             scope=dict(start_us=101,test_case_execution_id='shared'))])
+    def unexpected(*args):
+        raise AssertionError('cold/hot execution should stop before event query')
+    flow = review_execution_flow(plan, unexpected)
+    assert flow['windows']=={}
+    assert flow['executions'][0]['reason']=='startup_state'
+    summary, table = render_sections(operation=plan.operation, execution_flow=flow)
+    assert all(value in summary for value in ('从启动前段分叉','目标冷启动','基线热启动','0.00 ms','bindApplication',
+                                               '没有可比区间','target-only'))
+    assert 'target-only' in table and '1 / —' in table
+
+
+def test_same_id_and_saved_frame_match_cannot_admit_operation():
+    plan = make_plan()
+    plan.operation_scopes[1]['end_us'] += 15
+    plan.sources['shared-baseline']['trace_end_ns'] += 15000
+    flow = review_execution_flow(plan, lambda *args: dict(anchors=[], matched_events=[], event_differences=[],
+                                application_observed={'target': True, 'baseline': True}))
+    assert flow['executions'][0]['status']=='unverified'
+    assert flow['executions'][0]['reason']=='aligned_stage_unavailable'
+    assert flow['windows']=={}
+
+
+def test_truncated_operation_tail_keeps_aligned_observed_stage():
+    plan=make_plan()
+    plan.sources['shared-target']['trace_end_ns']-=999
+    flow=review_execution_flow(plan, aligned_events)
+    execution=flow['executions'][0]
+    assert execution['status']=='comparable' and not execution['complete']
+    assert execution['coverage_gaps']['target'] == {'shared-target': 'operation_trace_truncated'}
+    assert 'duration_comparison' not in execution
+    assert flow['windows']['shared-target']==(1000,11000)
+    assert review_execution_flow(plan, lambda *args: None)['windows']=={}
+
+
+def test_alignment_with_no_anomalous_frames():
+    plan = make_plan()
+    plan.rows = {}
+    flow = review_execution_flow(plan, aligned_events)
+    assert flow['executions'][0]['comparable_counts'] == {'target': 0, 'baseline': 0}
+    assert flow['windows'] == {'shared-target': (1000,11000), 'shared-baseline': (101000,111000)}
+    summary, _ = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '未发现明显操作时长差异' in summary
+
+
+def test_reports_missing_event_and_relative_jank_without_admitting_attribution():
+    plan = make_plan()
+    plan.rows['shared-target'].update(start_ns=12_000, end_ns=14_000)
+    def one_common_event(target, baseline, bounds):
+        comparison = aligned_events(target, baseline, bounds)
+        common = {side: dict(kind='navigation', name='MSG_WINDOW_FOCUS_CHANGED',
+                             timestamp_ns=bounds[sid][0]+10_000)
+                  for side, sid in (('target', target), ('baseline', baseline))}
+        comparison.update(anchors=[], matched_events=[common], event_differences=[
+            dict(kind='resume', name='', target=[], baseline=[
+                dict(kind='resume', name='', trace_point='activityResume', timestamp_ns=104_000)])])
+        return comparison
+    flow = review_execution_flow(plan, one_common_event)
+    assert flow['windows'] == {}
+    assert flow['executions'][0]['event_relative_counts'][1]['counts'] == {'target': 1, 'baseline': 0}
+    summary, _ = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '回到前台（<code>activityResume</code>），目标未观测到，基线观测到 1 次' in summary
+    assert '比基线多 1 帧' in summary and '目标 1 帧、基线 0 帧' in summary
+
+
+def test_operation_summary_groups_a_stage_difference_and_moves_runs_to_details():
+    plan = make_plan()
+    base = review_execution_flow(plan, aligned_events)['executions'][0]
+    recipe = dict(position='after', anchor=base['aligned_events'][-1],
+                  counts={'target': 2, 'baseline': 1})
+    runs = [dict(base, execution_id=f'1.1.1.{i}', event_relative_counts=[recipe])
+            for i in range(1, 6)]
+    summary, details = render_sections(operation=plan.operation,
+                                       execution_flow=dict(executions=runs, windows=base['windows']))
+    assert summary.count('比基线多 5 帧') == 1
+    assert '目标 10 帧、基线 5 帧' in summary
+    assert '流程待核实' not in summary and '1.1.1.' not in summary
+    assert '执行对照明细' in details and details.count('<td>执行 <code>1.1.1.') == 5
+
+
+def test_scope_uses_confirmed_event_boundaries_under_submicrosecond_precision():
+    plan = make_plan()
+    for source in plan.sources.values():
+        source['platform'] = 'guest'
+    flow = review_execution_flow(plan, aligned_events)
+    flow['windows']['shared-target'] = (1001,10999)
+    scoped = limit_to_comparable_flow(plan,flow)
+    summary = _relative_rows(scoped, scoped.operation, lambda: None)
+    assert {row['side']: row['operation_ns'] for row in summary['guest']} == {
+        'target': 9998, 'baseline': 10000}
+
+
+@pytest.mark.parametrize('platform,markers,target_resume', [
+    ('aosp', ('ActivityStart', 'ActivityResume'), True),
+    ('guest', ('ActivityStart', 'ActivityResume'), True),
+    ('harmony', ('H:JsUIAbility::OnStart', 'H:JsUIAbility::OnForeground'), True),
+    ('harmony', ('H:virtual void OHOS::AbilityRuntime::JsUIAbility::OnStart(const OHOS::AbilityRuntime::Want &, sptr<AAFwk::SessionInfo>)|I3',
+                 'H:virtual void OHOS::AbilityRuntime::JsUIAbility::OnForeground(const OHOS::AbilityRuntime::Want &)|I31'), True),
+    ('harmony', ('H:JsUIAbility::OnStart', 'H:JsUIAbility::OnForeground'), False),
+    ('guest', ('ActivityStart', 'activityResume'), False),
+])
+def test_operation_landmarks_read_both_traces_without_frames(tmp_path, platform, markers, target_resume):
+    from test_native_parallel_1_sources_scopes import _config
+
+    sources, bounds = {}, {}
+    for side, origin in (('target', 1), ('baseline', 2)):
+        path = tmp_path / (side + '.ftrace')
+        resume = markers[1] if side == 'baseline' or target_resume else 'unrelated app work'
+        path.write_text(''.join(
+            f'app-100 (100) [000] .... {origin}.{offset:03d}: tracing_mark_write: {event}\n'
+            for offset, event in ((10, f'B|100|{markers[0]}'), (11, 'E|100'),
+                                  (20, f'B|100|{resume}'), (21, 'E|100'))),
+            encoding='utf-8')
+        sources[side] = dict(source_id=side, side=side, platform=platform,
+                             path=str(path), format='text_ftrace')
+        bounds[side] = (origin*10**9, origin*10**9+30_000_000)
+    inputs = SimpleNamespace(run=tmp_path, configuration=_config(),
+                             borrow=lambda *args: nullcontext(sources))
+    result = align_operation_events(inputs, 'target', 'baseline', bounds, 'app', lambda: None)
+    assert result['application_observed'] == {'target': True, 'baseline': True}
+    if target_resume:
+        assert [(p['target']['kind'], p['target']['timestamp_ns'], p['baseline']['timestamp_ns'])
+                for p in result['anchors']] == [('start', 1_010_000_000, 2_010_000_000),
+                                    ('resume', 1_020_000_000, 2_020_000_000)]
+        assert not result['event_differences']
+    else:
+        assert not result['anchors']
+        diff, = result['event_differences']
+        assert diff['kind'] == 'resume' and diff['target'] == []
+        assert diff['baseline'][0]['trace_point'] == markers[1].split('|I',1)[0]
+
+
+def test_native_operation_alignment_does_not_cross_an_extra_event():
+    sequences = [[dict(kind='navigation', name=event, timestamp_ns=origin+step*1000)
+                  for step, event in enumerate(events)]
+                 for origin, events in ((1_000, ('A', 'extra', 'B', 'C')),
+                                        (9_000, ('A', 'B', 'C')))]
+    alignment = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                         operation_landmarks=sequences))
+    assert [(pair['target']['name'], pair['baseline']['name'])
+            for pair in alignment['anchors']] == [('B', 'B'), ('C', 'C')]
+    assert [row['name'] for row in alignment['event_differences']] == ['extra']
+    assert alignment['event_differences'][0]['target'][0]['timestamp_ns'] == 2000

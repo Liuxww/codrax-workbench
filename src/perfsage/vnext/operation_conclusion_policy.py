@@ -20,9 +20,82 @@ class Candidate:
     label: str = ''
     example: str = ''
     table: tuple[str, str, str, str] | None = None
+    verified_delta: int | None = None
+    evidence_note: str = ''
+    difference_category: str = ''
 
 
-def select_conclusions(candidates):
+def _union_ns(intervals):
+    total = end = 0
+    for start, stop in sorted(intervals):
+        total += max(0, stop - max(start, end))
+        end = max(end, stop)
+    return total
+
+
+def merge_verified_findings(records):
+    """Combine already verified operation facts by mechanism and physical frame.
+
+    An interval identifies actual measured time, not the envelope of a query.
+    A measured scalar without intervals cannot be added to overlapping evidence.
+    """
+    grouped = defaultdict(list)
+    for row in records:
+        grouped[(row['kind'], row['mechanism'], row['direction'])].append(row)
+    findings = []
+    for (kind, mechanism, direction), entries in grouped.items():
+        target = {row['target_frame'] for row in entries if row.get('target_frame')}
+        baseline = {row['baseline_frame'] for row in entries if row.get('baseline_frame')}
+        baseline_affected = {row['baseline_frame'] for row in entries
+                             if row.get('baseline_frame') and row.get('baseline_affected')}
+        attributed = {row['target_frame'] for row in entries if row.get('attributed')}
+        timings = defaultdict(list)
+        for row in entries:
+            frame = row.get('target_frame') if direction == 'target' else row.get('baseline_frame')
+            if frame is not None:
+                timings[frame].append(row)
+        delta_ns = 0
+        has_duration = False
+        by_owner = defaultdict(set)
+        for frame, row_set in timings.items():
+            intervals = {tuple(span) for row in row_set for span in row.get('intervals', ())}
+            measured = [row['delta_ns'] for row in row_set if row.get('delta_ns') is not None]
+            if intervals:
+                owner = tuple(row_set[0].get('interval_owner') or (frame,))
+                by_owner[owner].update(intervals)
+                has_duration = True
+            elif measured:
+                has_duration = True
+                delta_ns += max(measured)
+        delta_ns += sum(_union_ns(intervals) for intervals in by_owner.values())
+        findings.append(dict(kind=kind, mechanism=mechanism, title=entries[0]['title'], direction=direction,
+            target_frames=sorted(target), baseline_frames=sorted(baseline),
+            baseline_affected_count=len(baseline_affected) if all(row.get('baseline_count_known') for row in entries) else None,
+            attributed_frames=sorted(attributed),
+            verified_delta=len(attributed) if attributed else None, delta_ns=delta_ns if has_duration else None,
+            records=entries))
+    findings.sort(key=lambda row: conclusion_priority(row['verified_delta'], len(row['target_frames']),
+                  row['baseline_affected_count'],
+                  row['delta_ns'], status=not row['target_frames']))
+    return findings
+
+
+def conclusion_priority(verified_delta, target_count, baseline_count, delta_ns, *, status=False):
+    duration = -delta_ns if delta_ns is not None else float('inf')
+    if verified_delta is not None:
+        return (0, -verified_delta, baseline_count if baseline_count is not None else float('inf'), duration)
+    return (2 if status else 1, -target_count, 0, duration)
+
+
+def worth_highlight(frames, delta_ns, *, root_frame_delta=None, verified_delta=None):
+    """Keep report headlines for measurable time or frame impact."""
+    if (verified_delta or 0)>0 or (root_frame_delta or 0)>=2:
+        return True
+    minimum=1_000_000 if frames>=2 else 2_000_000
+    return delta_ns is not None and delta_ns>=minimum
+
+
+def select_conclusions(candidates, *, verified_ranking=False):
     """Return ordered conclusions and evidence still available in the drawer."""
     top, details, art_locks = [], [], []
     slices = sorted((item for item in candidates if item.role == 'slice'),
@@ -90,9 +163,15 @@ def select_conclusions(candidates):
     if 'unresolved' in represented:
         details.extend(item for item in top if item.role == 'status' and item.source == 'unresolved')
     top = [item for item in top if item.role != 'status' or item.source not in represented]
-    top.sort(key=lambda item: (item.role == 'status',
-                               item.baseline_count-item.target_count if item.baseline_count is not None else float('inf'),
-                               item.baseline_count if item.baseline_count is not None else float('inf'),
-                               -item.target_count if item.baseline_count is None else 0,
-                               -item.delta_ns if item.delta_ns is not None else float('inf')))
+    if verified_ranking:
+        top.sort(key=lambda item: conclusion_priority(
+                 item.target_count-item.baseline_count if item.metric=='root_occurrence' else item.verified_delta,
+                 item.target_count,
+                 item.baseline_count, item.delta_ns, status=item.role == 'status'))
+    else:
+        top.sort(key=lambda item: (item.role == 'status',
+                 item.baseline_count-item.target_count if item.baseline_count is not None else float('inf'),
+                 item.baseline_count if item.baseline_count is not None else float('inf'),
+                 -item.target_count if item.baseline_count is None else 0,
+                 -item.delta_ns if item.delta_ns is not None else float('inf')))
     return top, details

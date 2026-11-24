@@ -46,8 +46,14 @@ def _saved_scheduler(row):
 
 def _relative_rows(plan, operation, check):
     samples = {}
+    admitted = getattr(plan, 'admitted_ranges', None)
+    staged = getattr(plan, 'admitted_stages', None) is not None
     declarations = {}
-    for scope in plan.operation_scopes:
+    if admitted is not None:
+        declarations = {(sid, source['side'], source['test_case_execution_id']):
+                        set(map(tuple, admitted[sid])) if staged else {admitted[sid]}
+                        for sid, source in plan.sources.items()}
+    for scope in plan.operation_scopes if admitted is None else ():
         check()
         if (scope.get('test_case_name') == operation['test_scene_name']
                 and scope.get('operation_name') == operation['atom_scene_operation']
@@ -55,7 +61,7 @@ def _relative_rows(plan, operation, check):
             key = (scope.get('source_id'), scope.get('side'), scope.get('test_case_execution_id'))
             start, end = scope.get('start_us'), scope.get('end_us')
             if type(start) is int and type(end) is int and 0 <= start < end:
-                declarations.setdefault(key, set()).add((start, end))
+                declarations.setdefault(key, set()).add((start * 1000, end * 1000))
 
     for row in plan.rows.values():
         check()
@@ -78,8 +84,8 @@ def _relative_rows(plan, operation, check):
             frames={}, scopes=set(), source_ids=set()))
         record['source_ids'].add(source_id)
         op_start, op_end = scope.get('operation_start_us'), scope.get('operation_end_us')
-        if type(op_start) is int and type(op_end) is int and 0 <= op_start < op_end:
-            record['scopes'].add((op_start, op_end))
+        if admitted is None and type(op_start) is int and type(op_end) is int and 0 <= op_start < op_end:
+            record['scopes'].add((op_start * 1000, op_end * 1000))
         for declaration in ((source_id, side, execution), (None, side, execution)):
             record['scopes'].update(declarations.get(declaration, ()))
         identity = (source_id, tid, start, end)
@@ -89,7 +95,7 @@ def _relative_rows(plan, operation, check):
         check()
         source = plan.sources.get(source_id, {})
         if (side not in ('target', 'baseline') or side != source.get('side') or not execution
-                or execution != source.get('test_case_execution_id') or len(spans) != 1):
+                or execution != source.get('test_case_execution_id') or (not staged and len(spans) != 1)):
             continue
         platform = _platform(source, {})
         if not platform:
@@ -118,11 +124,12 @@ def _relative_rows(plan, operation, check):
             item.update(observation_id=frame['observation_id'], trace_name=frame.get('trace_name') or item['trace_name'],
                         thread_id=frame.get('thread_id'), start_ns=frame['start_ns'], end_ns=frame['end_ns'],
                         frame_ns=frame['end_ns'] - frame['start_ns'], **_saved_scheduler(frame))
-        if len(record['scopes']) == 1:
+        if staged:
+            item['operation_ns'] = sum(end-start for start,end in record['scopes'])
+        elif len(record['scopes']) == 1:
             start, end = next(iter(record['scopes']))
-            if not frame or start * 1000 <= frame['start_ns'] < end * 1000:
-                item.update(operation_ns=(end - start) * 1000,
-                            operation_start_ns=start * 1000, operation_end_ns=end * 1000)
+            if not frame or start <= frame['start_ns'] < end:
+                item.update(operation_ns=end - start, operation_start_ns=start, operation_end_ns=end)
         cohorts.setdefault(platform, []).append(item)
     return cohorts
 
@@ -134,6 +141,7 @@ def compare(context, plan, operation, check, *, allow_trace=True):
     result = dict(schema='operation-evidence/1', cohorts=[], trace_queries=0)
     configuration = context.manifest['config']
     source_inputs = None
+    aligned = getattr(plan, 'admitted_ranges', None) is not None
 
     def native_metrics(records):
         return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
@@ -161,7 +169,8 @@ def compare(context, plan, operation, check, *, allow_trace=True):
         frame = by_metric.get('frame_ns')
         operation_delta = by_metric.get('operation_ns')
         if operation_delta and operation_delta['delta_ns'] > 0:
-            cohort['conclusions'].append(dict(metric='operation_ns', basis='saved_operation_bounds',
+            cohort['conclusions'].append(dict(metric='operation_ns',
+                basis='aligned_operation_events' if aligned else 'saved_operation_bounds',
                 delta_ns=operation_delta['delta_ns'], status='observed',
                 target_ns=operation_delta['target']['ns'], baseline_ns=operation_delta['baseline']['ns']))
             cohort['operation_evidence'] = [by_id[operation_delta[side]['representative']]
@@ -176,6 +185,13 @@ def compare(context, plan, operation, check, *, allow_trace=True):
         tail_only = frame['delta_ns'] <= 0
         refs = [by_id[frame[side]['largest' if tail_only else 'representative']]
                 for side in ('target', 'baseline')]
+        if getattr(plan, 'admitted_stages', None) is not None and not any(
+                all(ref['source_id'] in stage['windows'] and
+                    stage['windows'][ref['source_id']][0] <= ref['start_ns'] <
+                    ref['end_ns'] <= stage['windows'][ref['source_id']][1] for ref in refs)
+                for stage in plan.admitted_stages):
+            cohort['status'] = 'observed' if cohort['conclusions'] else 'insufficient_evidence'
+            continue
         cohort['status'] = 'observed'
         cohort['evidence'] = [dict(row) for row in refs]
         cohort['conclusions'].append(dict(metric='frame_ns', basis='saved_frame_bounds',
@@ -302,7 +318,8 @@ def render(result, operation=None):
             statements.append(f'{subject}比基线更长，{impact_text}，额外耗时{qualifier} {ms(minimum)}。')
         for observation in observations:
             if observation['metric'] == 'operation_ns':
-                subject = '操作耗时中位数'
+                subject = ('可比区间耗时中位数' if observation.get('basis') == 'aligned_operation_events'
+                           else '操作耗时中位数')
             elif not mechanism:
                 subject = ('最慢异常帧耗时' if observation['status'] == 'tail_observation'
                            else '已观测慢帧耗时')
@@ -320,7 +337,9 @@ def render(result, operation=None):
         html.append(f'<p>共比较目标版 {counts["target"]} 次、基线版 {counts["baseline"]} 次执行。</p>')
         for observation in observations:
             metric = next(row for row in cohort['metrics'] if row['metric'] == observation['metric'])
-            html.append(f'<p>筛查指标{"为操作耗时" if observation["metric"] == "operation_ns" else "为异常帧耗时"}，'
+            subject = ('可比区间耗时' if observation.get('basis') == 'aligned_operation_events'
+                       else '操作耗时' if observation['metric'] == 'operation_ns' else '异常帧耗时')
+            html.append(f'<p>筛查指标为{subject}，'
                 f'目标 {ms(observation["target_ns"])}，基线 {ms(observation["baseline_ns"])}，'
                 f'增加 {ms(observation["delta_ns"])}。</p>')
             if observation['metric'] == 'frame_ns':

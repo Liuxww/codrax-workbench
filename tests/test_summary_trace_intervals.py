@@ -347,6 +347,35 @@ def test_shared_interval_report_is_embedded_once_with_each_frame_navigable(tmp_p
     assert len(result['frame_comparisons'])==2
 
 
+def test_operation_summary_shows_retained_frame_differences_before_codrax(tmp_path):
+    plan=owner(tmp_path,count=3)
+    plan.use_native_matching()
+    plan.rows['f0']['end_ns']+=12_000_000
+    plan.rows['f0']['frame_metrics']['function_name']='relayoutWindow'
+    plan.rows['f0']['conclusions']=[dict(root_cause='Java锁竞争')]
+    for observation,sleep in (('f0',24),('b0',9)):
+        plan.rows[observation]['frame_metrics'].update(scheduler_accounting='main_thread_time',
+            scheduler_threads=[dict(role='main',available=True,metrics=[
+                dict(name='sleep',value=sleep,unit='ms'),dict(name='io',value=sleep*2,unit='ms')])])
+    plan.rows['b1']['end_ns']+=8_000_000
+    plan.rows['f1']['frame_metrics']['function_name']='measure'
+    plan.rows['f2']['end_ns']+=90_000_000
+    plan.reviews['f2']['decision']='reference_only'
+
+    report=module.assemble_framewise(tmp_path,{}, {},[],plan,True,None,'','')
+    html=Path(report['html_path']).read_text('utf-8')
+    markdown=Path(report['markdown_path']).read_text('utf-8')
+    collapsed='<details><summary><h3 style="display:inline">对照帧时长差异</h3></summary>'
+    assert html.index('<h2>辅助统计与快速分析</h2>')<html.index('预分析根因统计')<html.index(collapsed)
+    assert markdown.index('### 预分析根因统计')<markdown.index('### 对照帧时长差异')
+    assert '+12.000 ms' in html and '目标更慢' in html and '目标预分析首因：Java锁竞争' in html
+    assert '-8.000 ms' in html and '目标更快' in html and 'measure' in html
+    assert '+90.000 ms' not in html
+    assert '主线程可中断睡眠 24.000 对 9.000 ms（+15.000 ms）' in html
+    assert '+30.000 ms' not in html
+    assert '800 / 700' in markdown and '801 / 701' in markdown
+
+
 def test_prompt_and_preanalysis_keep_all_frames_as_reference_not_absolute_identity(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     for identity in plan.targets:plan.rows[identity]['comparison']['quality']='high'
@@ -396,6 +425,107 @@ def test_original_trace_prompt_without_baseline_observation_never_claims_alignme
     assert len(calls)==2 and not any(row['baseline_frames'] for row in result)
     assert all(len(packet['clips'])==1 and '基线 Trace 路径' not in packet['question'] for packet in calls)
 
+@pytest.mark.parametrize('decision',['retain','reference_only','insufficient'])
+def test_top_operation_submits_aligned_clips_and_keeps_whole_operation_native_context(tmp_path,monkeypatch,decision):
+    plan=owner(tmp_path)
+    plan.operation_configuration={}
+    plan.operation_scopes.append(dict(source_id='b',side='baseline',test_case_name='Case',
+        test_case_execution_id='execution-A',operation_name='scroll',time_domain='trace',
+        start_us=2_500_000,end_us=6_000_000))
+    plan.operation['startup_state_comparison']=dict(status='different',
+        counts=dict(target=dict(cold=1),baseline=dict(hot=1)),executions=[
+        dict(source_id='s',side='target',main_thread_id=10,state='cold',reason='saved cold'),
+        dict(source_id='other-execution',side='target',main_thread_id=30,state='hot',reason='unrelated startup'),
+    ])
+    for identity in plan.targets:
+        if decision=='reference_only':
+            plan.rows[identity]['comparison'].update(matched=False,reference_only=True)
+        elif decision=='insufficient':
+            plan.candidates.pop(identity)
+    plan.use_native_matching()
+    assert {review['decision'] for review in plan.reviews.values()}=={decision}
+    _,calls,_=stub_codrax(monkeypatch)
+    from threading import Event
+    from perfsage.vnext import agent_report
+    observed=Event()
+    original_invoke=agent_report.invoke_report
+    def invoke(*args,**kwargs):
+        assert observed.wait(20), 'operation evidence was not published before the Codrax response'
+        return original_invoke(*args,**kwargs)
+    monkeypatch.setattr(agent_report,'invoke_report',invoke)
+    def publish(rows):
+        if not rows and plan.operation_observations:observed.set()
+    plan.frame_observer=publish
+    scanned=[]
+    def scan(clip,source,config,cancelled):
+        assert Path(clip['path']).resolve()==Path(source['path']).resolve()
+        expected_start=SECOND if clip['side']=='target' else 3*SECOND
+        assert clip['timing_segment']==dict(start_ns=expected_start,end_ns=expected_start+SECOND,bins=20)
+        scanned.append((clip['side'],clip['start_ns'],clip['end_ns']))
+        target=clip['side']=='target'
+        first=dict(frame_id=41,start_ns=clip['start_ns'],end_ns=clip['start_ns']+50_000_000,
+            normal_records_since_previous_jank=None,unknown_records_since_previous_jank=None)
+        second=dict(frame_id=42,start_ns=clip['start_ns']+55_000_000,end_ns=clip['start_ns']+100_000_000,
+            previous_jank_frame_id=41,normal_records_since_previous_jank=0,unknown_records_since_previous_jank=0)
+        return dict(counts=dict(normal=6,jank=2 if target else 1,unknown=0,longest_observed_jank_run=2 if target else 1),
+            truncated=False,selected_thread_coverage=dict(catalogue_scan_complete=True),
+            distribution=dict(jank_samples=[first,second] if target else [first]))
+    monkeypatch.setattr('perfsage.vnext.summary_scan.scan_operation_clip',scan)
+    results=plan.run(None,lambda:False)
+    assert observed.is_set()
+    packet,=calls
+    assert {row['status'] for row in results}=={'succeeded'}
+    assert [(clip['start_ns'],clip['end_ns']) for clip in packet['clips']]==[(SECOND,2*SECOND),(3*SECOND,4*SECOND)]
+    if decision=='insufficient':
+        assert all(not row['baseline_frames'] for row in results)
+    assert len({row['investigation_id'] for row in results})==1
+    assert scanned==[('target',500_000_000,5*SECOND),('baseline',2_500_000_000,6*SECOND)]
+    assert '操作' not in packet['question']
+    materials=Path(packet['preanalysis']['path']).read_text(encoding='utf8')
+    assert '调查区间帧记录' in materials and '正常 6，丢帧 2' in materials
+    assert '目标 [1000000000, 2000000000) ns；基线 [3000000000, 4000000000) ns' in materials
+    assert '冷启动' in materials and 'unrelated startup' not in materials
+    assert plan.run(None,lambda:False)==results and len(calls)==1 and len(scanned)==2
+    report=module.assemble_framewise(tmp_path,{}, {},results,plan,True,None,'','')
+    html=Path(report['html_path']).read_text('utf8')
+    assert '启动条件不同 · 目标 冷启动 1 次；基线 热启动 1 次' in html
+    assert '绘帧时序与异常时段' in html and 'VSync 41 至 42' in html
+    saved=next(iter(report['operation_observations'].values()))
+    assert saved['comparable_stage']
+    target,baseline=saved['sides']
+    target['counts']=baseline['counts']
+    for side,duration in ((target,20_000_000),(baseline,10_000_000)):
+        side['timing_buckets']=[dict(start_ns=side['start_ns'],end_ns=side['end_ns'],count=3,
+            median_ns=duration,p90_ns=duration)]
+    assert '正常帧时长中位数 20.000 对 10.000 ms（+10.000 ms）' in module._operation_sequence_summary(
+        report['operation_observations'],True)[0]
+    saved['comparable_stage']=False
+    assert module._operation_sequence_summary(report['operation_observations'],True)==('','')
+    saved['comparable_stage']=True
+    saved['sides'][1]['incomplete']=True
+    assert module._operation_sequence_summary(report['operation_observations'],True)==('','')
+    assert module._startup_comparison_text(dict(plan.operation,has_baseline=False))=='启动条件 · 目标 冷启动 1 次'
+    from perfsage.vnext.summary_trace_intervals import plan_interval_groups
+    for identity in plan.targets:
+        plan.rows[identity]['scope']['operation_end_us']=15_000_000
+    fallback,errors=plan_interval_groups(plan._interval_inputs(),plan.targets)
+    assert not errors and [group['basis'] for group in fallback]==['paired_key_events']
+
+def test_top_operation_export_failure_retains_narrow_investigation(tmp_path,monkeypatch):
+    plan=owner(tmp_path)
+    plan.operation_configuration={}
+    exports,calls,_=stub_codrax(monkeypatch)
+    export=module.export_window
+    def limited(source,path,start,end,**options):
+        if end-start>2*SECOND:
+            raise RuntimeError('operation export exceeds byte budget')
+        return export(source,path,start,end,**options)
+    monkeypatch.setattr(module,'export_window',limited)
+    results=plan.run(None,lambda:False)
+    assert {row['status'] for row in results}=={'succeeded'}
+    assert {row['context_basis'] for row in results}=={'paired_key_events'}
+    assert len(calls)==1 and len(exports)==2
+
 
 def test_version_projection_keeps_frame_members_and_writes_shared_answer_once(tmp_path,monkeypatch):
     from perfsage.vnext.summary_trace_intervals import version_frame_results
@@ -433,35 +563,6 @@ def test_no_answer_retry_is_once_per_interval_then_maps_failure_to_all_frames(tm
     assert len(calls)==2 and len(result)==2
     assert {r['status'] for r in result}=={'failed'}
     assert len({r['investigation_id'] for r in result})==1
-
-
-def test_export_failure_never_calls_codrax_with_raw_trace(tmp_path,monkeypatch):
-    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch,fail_export=True)
-    result=plan.run(None,lambda:False)
-    assert not calls and len(result)==2 and {r['status'] for r in result}=={'failed'}
-
-
-def test_invalid_frame_context_does_not_block_valid_interval_conclusion(tmp_path,monkeypatch):
-    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
-    plan.rows['f1']['comparison']['codrax_context']['target']['source_id']='unavailable-source'
-    result=plan.run(None,lambda:False)
-    assert len(calls)==1
-    assert [r['target_observation_id'] for r in result]==['f0','f1']
-    assert [r['status'] for r in result]==['succeeded','failed']
-
-
-def test_refresh_error_does_not_discard_shared_interval_result(tmp_path,monkeypatch):
-    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
-    def refresh(rows):raise OSError('report writer unavailable')
-    plan.frame_observer=refresh
-    result=plan.run(None,lambda:False)
-    assert len(calls)==1 and {r['status'] for r in result}=={'succeeded'}
-
-
-def test_cancelled_interval_does_not_become_failed_or_start_codrax(tmp_path,monkeypatch):
-    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
-    with pytest.raises(native_unit.NativeUnitCancelled):plan.run(None,lambda:True)
-    assert not calls
 
 
 def test_aligned_behavior_stage_keeps_comparison_and_attachment_ranges_separate(tmp_path):
@@ -502,3 +603,32 @@ def test_generic_inconclusive_answer_does_not_expand(tmp_path,monkeypatch):
     _,calls,_=stub_codrax(monkeypatch,answers=('## 结论\n\n证据不足，保留未知。',))
     plan.run(None,lambda:False)
     assert len(calls)==1
+
+
+def test_export_failure_never_calls_codrax_with_raw_trace(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch,fail_export=True)
+    result=plan.run(None,lambda:False)
+    assert not calls and len(result)==2 and {r['status'] for r in result}=={'failed'}
+
+
+def test_invalid_frame_context_does_not_block_valid_interval_conclusion(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    plan.rows['f1']['comparison']['codrax_context']['target']['source_id']='unavailable-source'
+    result=plan.run(None,lambda:False)
+    assert len(calls)==1
+    assert [r['target_observation_id'] for r in result]==['f0','f1']
+    assert [r['status'] for r in result]==['succeeded','failed']
+
+
+def test_refresh_error_does_not_discard_shared_interval_result(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    def refresh(rows):raise OSError('report writer unavailable')
+    plan.frame_observer=refresh
+    result=plan.run(None,lambda:False)
+    assert len(calls)==1 and {r['status'] for r in result}=={'succeeded'}
+
+
+def test_cancelled_interval_does_not_become_failed_or_start_codrax(tmp_path,monkeypatch):
+    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
+    with pytest.raises(native_unit.NativeUnitCancelled):plan.run(None,lambda:True)
+    assert not calls

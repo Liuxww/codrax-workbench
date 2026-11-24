@@ -1,6 +1,7 @@
 #include "unit_operations_detail.h"
 #include "unit_execution_progress.h"
 #include "unit_frame_matching.h"
+#include "unit_harmony_startup_phases.h"
 #include "trace_source_metadata.h"
 
 #include <filesystem>
@@ -19,13 +20,14 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
         if(first_string(operation.scope,{"operation_name","atom_scene_operation"}).find("启动")!=std::string::npos)
             startup_sources.insert(operation.source_index);
     if(startup_sources.empty())return result;
-    struct Thread {std::string application;std::vector<I> frames,binds,lifecycle;std::map<I,I> bind_lines;};
+    struct Thread {std::string application;std::vector<I> frames,binds,lifecycle;std::map<I,I> bind_lines;int platform=0;};
     std::map<std::size_t,std::map<I,Thread>> threads;
     for(const auto& frame:plan.frames->rows) {
         check_cancelled(control);
-        if(!startup_sources.count(frame.source_index)||frame.frame_platform!=1||frame.application_code<0||
+        if(!startup_sources.count(frame.source_index)||(frame.frame_platform!=1&&frame.frame_platform!=2)||frame.application_code<0||
            std::size_t(frame.application_code)>=plan.frames->applications.size())continue;
         auto& item=threads[frame.source_index][frame.tid];
+        item.platform=!item.platform||item.platform==frame.frame_platform?frame.frame_platform:-1;
         item.application=plan.frames->applications[std::size_t(frame.application_code)];
         item.frames.push_back(frame.start_ns);
     }
@@ -33,6 +35,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
         const auto lease=sources.acquire(source.first);if(!lease.store)continue;
         for(auto& thread:source.second) {
             std::sort(thread.second.frames.begin(),thread.second.frames.end());
+            if(thread.second.platform!=1)continue;
             const auto* pid=lease.store->process_id(thread.first);
             if(!pid||*pid!=thread.first)continue; // Main thread, never RenderThread or a host worker.
             auto& item=thread.second;
@@ -51,13 +54,19 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
         const auto name=first_string(operation.scope,{"operation_name","atom_scene_operation"});
         if(name.find("启动")==std::string::npos)continue;
         const auto app=first_string(operation.scope,{"application","application_name","app_name"});
-        const auto emit=[&](const std::string& application,I tid,const char* state,const char* reason,I bind=-1,I line=-1) {
-            result.emplace_back(O{{"source_id",operation.source_id},{"side",operation.side},
+        const auto emit=[&](const std::string& application,I tid,const char* state,const char* reason,I bind=-1,I line=-1,V evidence={}) {
+            V row=O{{"source_id",operation.source_id},{"side",operation.side},
                 {"execution_identity",operation.identity},{"scope",operation.scope},{"application",application},
                 {"main_thread_id",tid>0?V(tid):V()},{"state",state},{"reason",reason},
                 {"bind_application_ns",bind>=0?V(bind):V()},
                 {"bind_application_source_line",line>=0?V(line):V()},
-                {"basis","application_main_thread_bindApplication_in_operation"}});
+                {"basis","application_main_thread_bindApplication_in_operation"}};
+            if(!evidence.null()) {
+                row["basis"]=evidence.at("basis");
+                row["startup_evidence"]=std::move(evidence);
+                row["platform"]="harmony";
+            }
+            result.emplace_back(std::move(row));
         };
         if(operation.status!="observed"||!operation.start_ns||!operation.end_ns) {
             emit(app,-1,"unknown","operation_bounds_unavailable");continue;
@@ -89,6 +98,15 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             if(main_candidates[item.application]>1) {
                 if(ambiguous.insert(item.application).second)emit(item.application,-1,"unknown","ambiguous_application_main_thread");
                 continue;
+            }
+            if(item.platform==2) {
+                auto evidence=harmony_operation_startup_state(*lease.store,thread.first,start,end,control);
+                const auto state=str(evidence,"state"), reason=str(evidence,"reason");
+                emit(item.application,thread.first,state.c_str(),reason.c_str(),-1,-1,std::move(evidence));
+                continue;
+            }
+            if(item.platform!=1) {
+                emit(item.application,thread.first,"unknown","ambiguous_application_platform");continue;
             }
             const auto bind=std::lower_bound(item.binds.begin(),item.binds.end(),start);
             if(bind!=item.binds.end()&&*bind<end) {
@@ -158,10 +176,12 @@ V compare_operation_startup_states(const V& records,const ControlView& control) 
         if(status=="different")message+="启动条件存在差异，不能将丢帧差异全部直接归为版本性能退化。";
         if(entry.second.conflicts)message+="启动记录冲突 "+std::to_string(entry.second.conflicts)+
             " 次，已保留首条记录，按去重后的状态多数判定，平票取首条。";
+        const bool harmony=std::any_of(entry.second.executions.begin(),entry.second.executions.end(),
+            [](const auto& record){return str(record,"platform")=="harmony";});
         result.emplace_back(O{{"app_name",std::get<0>(entry.first)},{"test_scene_name",std::get<1>(entry.first)},
             {"atom_scene_operation",std::get<2>(entry.first)},{"status",status},{"counts",std::move(sides)},
             {"text",message},{"executions",std::move(entry.second.executions)},
-            {"conflict_count",entry.second.conflicts},{"basis","bindApplication_marker_convention"}});
+            {"conflict_count",entry.second.conflicts},{"basis",harmony?"native_startup_state_evidence":"bindApplication_marker_convention"}});
     }
     return O{{"schema","operation-startup-state-comparison/1"},{"rows",std::move(result)}};
 }

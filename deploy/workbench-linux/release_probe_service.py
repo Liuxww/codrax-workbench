@@ -258,6 +258,23 @@ def synthetic_summary_message(message):
     """Reply to the real saved-evidence tool protocol, without a model."""
     messages=message['messages']
     initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
+    if isinstance(initial,list) or (isinstance(initial,dict) and 'sections' in initial):
+        assert [row['role'] for row in messages]==['system','user']
+        assert message['response_format']=={'type':'json_object'} and not message.get('tools')
+        if isinstance(initial,list):
+            assert initial and all(set(row) in ({'ref','kind','frames','impact_ns'},{'ref','frames','wait_ms'})
+                                   for row in initial)
+            assert len({row['ref'] for row in initial})==len(initial)
+            return dict(role='assistant',content=json.dumps({'requests':[]})),'followup'
+        sections=[]
+        for section in initial['sections']:
+            assigned=[ref for topic in section['topics'] for ref in topic['refs']]
+            assert sorted(assigned)==sorted(row['id'] for row in section['facts'])
+            paragraphs=[dict(topic=topic['topic'],title=topic['titles'][0],text=topic['draft'])
+                        for topic in section['topics']]
+            sections.append(dict(section=section['section'],paragraphs=paragraphs))
+        return dict(role='assistant',content=json.dumps({'sections':sections})),'compose'
+    assert isinstance(initial,dict), 'unsupported summary request'
     isolated=initial.get('stage') in ('final_summary','final_review')
     delivered=initial.get('delivered_data',[]) if isolated else []
     final_review=isolated and initial['stage']=='final_review'
@@ -536,7 +553,8 @@ class ServiceProbe:
         agent_modes=[row['mode'] for row in agent_entries]
         model_entries=[row for row in self.summary_calls[model_before:] if row.get('action')=='summary_model']
         model_calls=len(model_entries)
-        if model_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
+        prose_calls=any(row.get('phase') not in ('followup','compose') for row in model_entries)
+        if prose_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
             step='summary_model_report_publication',scenario=name,job_id=ack['id'],
             model_calls=model_calls,report=artifact['path'])
         for mode in ('startup','summary','operation'):
@@ -642,6 +660,16 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 assert summary['status']=='succeeded',summary
                 from perfsage.vnext.summary_agent import SCHEMA as SUMMARY_AGENT_SCHEMA
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
+                if not paired:
+                    from perfsage.vnext.single_version_summary import SCHEMA as SINGLE_VERSION_SCHEMA
+                    assert summary['schema']==SINGLE_VERSION_SCHEMA
+                    assert summary['editor_receipt']['status']=='langchain_verified'
+                    assert len(operation_rows)==2 and all(row['target_count']==1 and
+                        row['operation_evidence']['editor_receipt']['status']=='langchain_verified' for row in operation_rows)
+                    assert evidence['summary_phases'].count('compose')==3,evidence
+                    assert evidence['summary_tool_calls']==0 and not evidence['agent_modes'],evidence
+                    assert sum(row['action']=='download' for row in calls)-before>=count
+                    return dict(evidence,analyzed=count,cases=['music','scroll'],sides=['target'])
                 operations=[row['agent_analysis'] for row in operation_rows if row.get('agent_analysis')]
                 frames=[frame for operation in operations for frame in operation.get('frame_comparisons',[])]
                 assert all(frame['status']=='succeeded' for frame in frames),frames

@@ -1,10 +1,9 @@
-"""Project saved matching reviews without altering native facts or statistics.
-
-This boundary can downgrade a saved correspondence, never remove its baseline.
-Changing a candidate requires a new native pair investigation first.
-"""
+"""Publish the latest verified correspondence without editing saved frame facts."""
 from .external_rows import JsonRows
 import json
+
+ADMITTED_FRAME_BASES = ('retain', 'comparable_group', 'single_control')
+_SCOPE = ('app_name', 'test_scene_name', 'atom_scene_operation')
 
 
 class ReviewedFrames(JsonRows):
@@ -25,10 +24,16 @@ class ReviewedFrames(JsonRows):
     append_row=reset_rows=JsonRows._readonly
 
 
+def candidate_frame_key(frame):
+    identity = tuple(frame.get(key) for key in ('source_id','thread_id','frame_id','start_ns','end_ns'))
+    return ':'.join(map(str,identity)) if all(part is not None for part in identity) else None
+
+
 def review_index(overview):
     """Bind host-validated standard requests to exact target aliases only."""
     index = {}
-    groups=list((overview.get('operation_comparison') or {}).get('rows') or [])
+    operations=(overview.get('operation_comparison') or {}).get('rows') or []
+    groups=list(operations)
     groups.extend((overview.get('trace_frame_analysis') or {}).get('groups') or [])
     for operation in groups:
         scope = tuple(operation.get(k) for k in ('app_name','test_scene_name','atom_scene_operation'))
@@ -45,14 +50,101 @@ def review_index(overview):
                 value = dict(review=review, baseline_frames=result.get('baseline_frames') or [])
                 if key not in index:index[key]=value
                 elif index[key] != value:index[key]=None
+    for operation in operations:
+        scope = tuple(operation.get(key) for key in _SCOPE)
+        evidence = operation.get('operation_evidence') or {}
+        frames = (evidence.get('comparison_ledger') or {}).get('frame_cpu') or ()
+        snapshot = evidence.get('frame_review_snapshot') or {}
+        bindings = {row['observation_id']:row for row in snapshot.get('rows', ())
+                    if row['side']=='target'}
+        for row in frames:
+            identity = row['identity']
+            basis = row['basis']
+            candidates = []
+            binding = bindings.get(identity, {})
+            preferred = binding.get('preferred_candidate')
+            if basis in ADMITTED_FRAME_BASES:
+                by_id = {frame['frame_id']:frame for frame in binding.get('admitted', ())}
+                sources = {(frame['frame_id'],frame['start_ns']):frame['source_id']
+                           for frame in binding.get('preanalysis_candidates', ())}
+                reviews = snapshot.get('reviews') or {}
+                controls = snapshot.get('control_rows') or {}
+                for control_id in reviews.get(identity,{}).get('candidate_observation_ids', ()):
+                    if control := controls.get(control_id):
+                        sources[control['vsync_id'],control['start_ns']] = control['source_id']
+                states = row.get('baseline_states', ())
+                for i, frame_id in enumerate(row['candidates']):
+                    candidate = by_id.get(frame_id, {})
+                    state = states[i] if i<len(states) else None
+                    item = dict(frame_id=frame_id, status={0:'normal',1:'jank'}.get(state),
+                                **{k:candidate[k] for k in ('thread_id','start_ns','end_ns') if k in candidate})
+                    if source := candidate.get('source_id') or sources.get((frame_id,candidate.get('start_ns'))):
+                        item['source_id']=source
+                        item['detail_key']=candidate_frame_key(item)
+                    candidates.append(item)
+            if preferred and preferred['status']=='group_preferred':
+                candidates.sort(key=lambda item:item['frame_id']!=preferred['frame_id'])
+            panel = None
+            if len(candidates)>1:
+                panel = dict(frame_display_name='、'.join(str(c['frame_id']) for c in candidates))
+                statuses = {c['status'] for c in candidates}
+                panel['frame_status'] = next(iter(statuses)) if len(statuses)==1 else 'mixed'
+                if all('start_ns' in c and 'end_ns' in c for c in candidates):
+                    durations = [c['end_ns']-c['start_ns'] for c in candidates]
+                    panel['duration_range_ns'] = [min(durations),max(durations)]
+                if ranges := row.get('candidate_scheduler_ranges_ns'):
+                    panel['scheduler_ranges_ns'] = ranges
+                    if len(threads := {c.get('thread_id') for c in candidates})==1:
+                        panel['scheduler_range_thread_id'] = next(iter(threads))
+            match = dict(basis=basis,candidates=candidates,panel=panel)
+            if binding.get('matching_scope') == 'same_operation_stage':
+                match['reason'] = binding['verification_reason']
+            if preferred:
+                match['preferred_candidate']=preferred
+            index[(identity,) + scope] = dict(operation_match=match)
     return index
 
 
 def project_frame_review(card, reviews):
-    key = (card.get('frame_key'),) + tuple(card.get(k) for k in
-        ('app_name','test_scene_name','atom_scene_operation'))
+    key = (card.get('frame_key'),) + tuple(card.get(k) for k in _SCOPE)
     saved = reviews.get(key)
     if not saved:return card
+    if match := saved.get('operation_match'):
+        candidates = match['candidates']
+        original = card.get('baseline') or {}
+        old_match = card.get('baseline_match') or {}
+        same_frame = False
+        if len(candidates)==1:
+            candidate = candidates[0]
+            start = candidate.get('start_ns')
+            same_frame = (candidate['frame_id']==original.get('vsync_id') and
+                          candidate.get('thread_id')==original.get('thread_id') and
+                          start is not None and original.get('start_ns',start+1)<=start<original.get('end_ns',start))
+        reason = match.get('reason') or ('已通过操作总结的帧匹配复核' if candidates else '操作总结复核未匹配到基线帧')
+        baseline_match = dict(matched=bool(candidates),reference_only=False,reason=reason)
+        if 'codrax_context' in old_match:
+            context = old_match['codrax_context']
+            if same_frame:
+                baseline_match['codrax_context'] = dict(context,baseline_frame_confirmed=True)
+            elif not candidates:
+                baseline_match['codrax_context'] = dict(context,baseline_frame_confirmed=False)
+        page = dict(card,baseline_match=baseline_match,operation_frame_match=match)
+        page.pop('matching_review',None)
+        if same_frame:
+            page['baseline'] = {k:v for k,v in original.items() if k!='correspondence_use'}
+            if old_match.get('matched') and match['basis']=='retain':
+                return page
+        else:
+            page['baseline'] = None
+            if card.get('trace_evidence'):
+                page['trace_evidence'] = {k:v for k,v in card['trace_evidence'].items() if k!='baseline'}
+        page.update(conclusion_mode='target',difference_results=[],
+                    difference_investigation=dict(status='matching_review_withdrawn'),
+                    comparison_summary='',comparison_evidence=[])
+        page.pop('work_measurement_comparison',None)
+        page['key_evidence'] = [{k:v for k,v in row.items() if k!='comparison_tables'}
+                                for row in card.get('key_evidence') or ()]
+        return page
     review = saved['review'];decision = review.get('decision')
     if decision not in ('retain','reference_only','no_correspondence','insufficient','target_only'):return card
     if review.get('review_origin')=='native_saved':
@@ -95,9 +187,10 @@ def project_frame_review(card, reviews):
 
 
 def project_reviewed_frames(data):
-    """Apply once at the common adapter; preserve original baseline and counts."""
+    """Apply the verified correspondence once at the common report adapter."""
     reviews = review_index(data.get('overview') or {})
     if not reviews:return data
     frame = data.get('frame') or {}
     return dict(data, frame=dict(frame, items=ReviewedFrames(frame.get('items') or [],reviews),
-        matching_review_applied=True))
+        matching_review_applied=True,
+        operation_matching_applied=any(value and 'operation_match' in value for value in reviews.values())))

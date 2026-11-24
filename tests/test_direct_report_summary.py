@@ -289,8 +289,8 @@ def test_runtime_model_not_forwarded_to_native_input():
     assert 'PRIVATE_KEY' not in repr(context)
 
 
-@pytest.mark.parametrize('status,failures,expected',[(503,3,4),(429,8,4),(401,8,1)])
-def test_transient_failure_retries_at_most_three_times(monkeypatch,status,failures,expected):
+@pytest.mark.parametrize('status,failures,expected',[(503,2,3),(503,3,3),(429,8,3),(401,8,1)])
+def test_transient_failure_retries_at_most_twice(monkeypatch,status,failures,expected):
     import httpx,tenacity
     original=httpx.AsyncClient;calls=[]
     def handler(request):
@@ -304,7 +304,7 @@ def test_transient_failure_retries_at_most_three_times(monkeypatch,status,failur
         result,_=asyncio.run(llm._request(settings()['endpoints'][0],[],time.monotonic()+5,lambda:False))
         assert result=={'ok':True}
     else:
-        with pytest.raises(llm.RetryableSummaryError if status==429 else ValueError):
+        with pytest.raises(llm.RetryableSummaryError if status in (429,503) else ValueError):
             asyncio.run(llm._request(settings()['endpoints'][0],[],time.monotonic()+5,lambda:False))
     assert len(calls)==expected
 

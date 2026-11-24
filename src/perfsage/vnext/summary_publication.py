@@ -17,9 +17,11 @@ NAME='summary-progress.json'
 def _summary_requested(manifest,capture_case_receipt):
     config=manifest.get('config') or {}
     from .version_summary import _version_scope
-    return (not capture_case_receipt and config.get('summary_architecture')=='langchain-framewise-codrax/1'
+    is_single=bool(manifest.get('sources')) and all(source.get('side')=='target' for source in manifest['sources'])
+    return (not capture_case_receipt and (_version_scope(manifest) and is_single
+            or config.get('summary_architecture')=='langchain-framewise-codrax/1'
             and config.get('analysis_intensity')!='low'
-            and (_version_scope(manifest) or config.get('analysis_intensity','medium')=='high'))
+            and (_version_scope(manifest) or config.get('analysis_intensity','medium')=='high')))
 
 
 def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=False):
@@ -27,7 +29,10 @@ def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=Fa
     if not _summary_requested(manifest,capture_case_receipt):return False
     from .version_summary import _eligible
     from .trace_frame_analysis import eligible as ordinary_trace
-    if not _eligible(manifest,result) and not ordinary_trace(manifest,result):return False
+    from .single_version_summary import eligible as single_version
+    if not single_version(manifest,result) and (
+            (manifest.get('config') or {}).get('analysis_intensity')=='low'
+            or not _eligible(manifest,result) and not ordinary_trace(manifest,result)):return False
     run_id=manifest.get('run_id') or result.get('run_id')
     return not (run_id and isinstance(marker,dict) and marker.get('run_id')==run_id
                 and marker.get('terminal_published') is True)
@@ -43,7 +48,7 @@ def summary_run_pending(run,*,capture_case_receipt=False):
         manifest=read_json(run/'import.json')
         if (not isinstance(manifest,dict) or not isinstance(manifest.get('config'),dict)
                 or not _summary_requested(manifest,capture_case_receipt)):return False
-        result=ResultReader(run/'analysis.json').read(('kind','frame_card_schema','overview','run_id'))
+        result=ResultReader(run/'analysis.json').read(('kind','frame_card_schema','overview','run_id','report_layout'))
         if (not isinstance(result,dict) or not manifest.get('run_id')
                 or result.get('run_id')!=manifest['run_id'] or manifest['run_id']!=run.name):return False
         marker=None
@@ -58,21 +63,27 @@ def summary_run_pending(run,*,capture_case_receipt=False):
 def version_summary_retryable(manifest,result):
     """Explicit retry of failed synthesis or a superseded operation-rollup policy."""
     from .frame_card_records import SCHEMA
-    from .version_summary import _eligible,_version_scope
-    if not _version_scope(manifest):return False
+    from .version_summary import TWO_STEP_POLICY,_eligible,_two_step_enabled,_version_scope
+    if not _version_scope(manifest) or manifest.get('config',{}).get('analysis_intensity')=='low':return False
     if (not _summary_requested(manifest,False) or result.get('status')!='succeeded'
             or result.get('frame_card_schema')!=SCHEMA or not _eligible(manifest,result)):return False
     overview=result.get('overview') or {};version=overview.get('agent_version_summary') or {}
     retry_pending=(version.get('status')=='pending' and version.get('generation_in_progress') is True
         and version.get('generation_mode')=='version_summary_retry')
     from .summary_agent import OPERATION_ROLLUP_POLICY
+    two_step=_two_step_enabled(result)
+    policy=TWO_STEP_POLICY if two_step else OPERATION_ROLLUP_POLICY
     superseded=(version.get('status')=='succeeded'
         and version.get('input_coverage')=='saved_operation_statistics_and_codrax_results'
-        and version.get('operation_rollup_policy')!=OPERATION_ROLLUP_POLICY)
+        and version.get('operation_rollup_policy')!=policy)
     if not retry_pending and not superseded and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
     analyses=[row.get('agent_analysis') for row in (overview.get('operation_comparison') or {}).get('rows') or []
         if row.get('agent_analysis')]
-    return bool(analyses)
+    if analyses:return True
+    from .version_summary import _saved_findings
+    return two_step and (any(_saved_findings(row) for row in overview['operation_comparison']['rows'])
+                         or any(item['behavior_difference'] for item in
+                                (overview.get('version_execution_account') or {}).get('operation_behavior', ())))
 
 
 def _coverage_facts(value):
@@ -97,21 +108,33 @@ def version_summary_retry_input(run,result=None):
             ('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
         if manifest.get('run_id')!=run.name or result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
         from .contracts import stable_id
-        operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row['agent_analysis']
-            for row in (result['overview'].get('operation_comparison') or {}).get('rows') or [] if row.get('agent_analysis')}
+        from .version_summary import _operation_frame_handoff,_saved_findings
+        operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
+            for row in (result['overview'].get('operation_comparison') or {}).get('rows') or []}
         for directory in sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True):
             try:
                 request=read_json(directory/'request.json');facts=directory/'input.jsonl'
                 with facts.open('rb') as stream:header=json.loads(stream.readline(1048577))
                 if header.get('analysis_fingerprint')!=result.get('analysis_fingerprint'):continue
                 saved=request.get('operation_summaries') or []
-                if {item.get('operation_id') for item in saved}!=set(operations):continue
+                two_step=request.get('version_two_step')
+                behavior={}
+                if two_step:
+                    for observation in result['overview'].get('version_execution_account',{}).get('operation_behavior', ()):
+                        if observation['behavior_difference']:
+                            behavior.setdefault(observation['operation_id'],[]).append(observation)
+                expected={identity for identity,row in operations.items()
+                          if row.get('agent_analysis') or (two_step and (_saved_findings(row) or behavior.get(identity)))}
+                if {item.get('operation_id') for item in saved}!=expected:continue
                 valid=True
                 for item in saved:
-                    analysis=operations[item['operation_id']]
-                    from .summary_trace_intervals import version_frame_results
-                    frames=version_frame_results(analysis.get('frame_comparisons') or [])
-                    if (item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
+                    row=operations[item['operation_id']]
+                    analysis=row.get('agent_analysis') or {}
+                    findings=_saved_findings(row) if two_step else []
+                    frames=_operation_frame_handoff(analysis,findings)
+                    if ((two_step and (item.get('operation_findings')!=findings
+                                       or item.get('operation_behavior')!=behavior.get(item['operation_id'],[])))
+                            or item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
                             or _coverage_facts(item.get('execution_coverage') or {})!=_coverage_facts(analysis.get('comparison_coverage') or {})):valid=False;break
                 if not valid:continue
                 if (request.get('run_id')==run.name and request.get('analysis_task')=='version_investigation_summary'
@@ -150,7 +173,8 @@ def retry_version_summary(context,result,rows,*,cancelled):
         pending=dict(status='pending',generation_in_progress=True,generation_mode='version_summary_retry',
             html='<section><h3>版本总结</h3><p>结论生成中，已有操作统计与逐帧结论仍可查看。</p></section>')
         publication.refresh(dict(result,overview=dict(result['overview'],agent_version_summary=pending)),finished=0)
-        updated=add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled)
+        updated=add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled,
+                                  allow_trace_supplement=False)
         publication.refresh(updated,finished=1)
         updated=persist_analysis(context,ValidatedAnalysis(result=updated,groups=[]),
             finding_reader=lambda:iter(rows),cancelled=cancelled)

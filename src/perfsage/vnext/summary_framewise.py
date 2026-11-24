@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import nullcontext
 from html import escape
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from time import monotonic
 import json
 import re
@@ -31,6 +32,85 @@ ROOT_STATISTIC_SECTIONS={
     '原因未明确':('unknown',),
 }
 ROOT_STATISTIC_SECTION_BY_ID={identity:section for section,identities in ROOT_STATISTIC_SECTIONS.items() for identity in identities}
+OPERATION_EVIDENCE_VERSION='whole-operation/7'
+STARTUP_LABELS={'cold':'冷启动','hot':'热启动','unknown':'无法判定'}
+
+
+def _startup_evidence_markdown(operation,source_ids):
+    comparison=operation.get('startup_state_comparison') or {}
+    lines=[]
+    for row in comparison.get('executions') or []:
+        if row.get('source_id') not in source_ids:continue
+        evidence=row.get('startup_evidence') or {}
+        side='目标' if row.get('side')=='target' else '基线'
+        fact=f'{side} {row["source_id"]} · 主线程 {row.get("main_thread_id") or "未确认"} · {STARTUP_LABELS.get(row.get("state"),"无法判定")}'
+        if evidence.get('activation_marker'):
+            fact+=f' · {evidence["activation_marker"]} {evidence["activation_ns"]} ns'
+        if evidence.get('process_start_ns') is not None:
+            fact+=f' · 进程创建 {evidence["process_start_ns"]} ns'
+        if row.get('bind_application_ns') is not None:
+            fact+=f' · bindApplication {row["bind_application_ns"]} ns'
+        if row.get('reason'):fact+=' · '+row['reason']
+        lines.append('- '+fact)
+    return '\n\n# 本次采集的原生启动条件\n\n'+'\n'.join(lines)+'\n' if lines else ''
+
+def _startup_comparison_text(operation):
+    comparison=operation.get('startup_state_comparison') or {}
+    counts=comparison.get('counts') or {}
+    if not counts:return ''
+    sides=[]
+    for side,label in (('target','目标'),('baseline','基线')):
+        if side=='baseline' and not operation.get('has_baseline',True):continue
+        values=counts.get(side) or {}
+        parts=[f'{title} {values[state]} 次' for state,title in STARTUP_LABELS.items() if values.get(state)]
+        sides.append(label+' '+('、'.join(parts) if parts else '未提供'))
+    status=({'same':'一致','different':'不同','unknown':'待确认'}.get(comparison.get('status'),'待确认')
+        if operation.get('has_baseline',True) else '')
+    return f'启动条件{status} · '+'；'.join(sides)
+
+
+def _operation_clip_markdown(clips,sources,configuration,cancelled,observations,source_inputs):
+    from .summary_scan import scan_operation_clip
+    lines=['\n# 调查区间帧记录', '',
+        '按各侧 Trace、线程和调查区间统计。相邻丢帧以已观测的帧记录为准。', '']
+    for clip in clips:
+        side='目标' if clip['side']=='target' else '基线'
+        label=f'{side} · {clip["trace_name"]} · [{clip["start_ns"]}, {clip["end_ns"]}) ns'
+        if not clip.get('thread_id'):
+            lines.append('- '+label+'：锚点线程未保存。')
+            continue
+        try:
+            source=sources[clip['source_id']]
+            options={'execute':source_inputs.execute} if source_inputs is not None and clip['path']==source['path'] else {}
+            facts=scan_operation_clip(clip,source,configuration,cancelled,**options)
+        except (native_unit.NativeUnitCancelled,TimeoutError):
+            raise
+        except (ValueError,OSError,RuntimeError) as error:
+            lines.append(f'- {label}：原生帧目录不可用（{type(error).__name__}）。')
+            continue
+        counts=facts['counts']
+        coverage=facts['selected_thread_coverage']
+        incomplete=(facts['truncated'] or coverage.get('catalogue_scan_complete') is not True
+            or coverage.get('incomplete_frame_markers') or not clip.get('export_receipt',{}).get('complete',True)
+            or (facts.get('trace_integrity') or {}).get('status')=='loss_observed')
+        observations.append(dict(side=clip['side'],source_id=clip['source_id'],trace_name=clip['trace_name'],
+            thread_id=clip['thread_id'],start_ns=clip['start_ns'],end_ns=clip['end_ns'],counts=counts,
+            jank_samples=facts['distribution']['jank_samples'],
+            events=facts.get('operation_events') or [],timing_buckets=facts.get('timing_buckets') or [],
+            incomplete=bool(incomplete)))
+        lines.append(f'- {label} · TID {clip["thread_id"]}：正常 {counts["normal"]}，丢帧 {counts["jank"]}，'
+            f'未知 {counts["unknown"]}，最长连续丢帧记录 {counts["longest_observed_jank_run"]}。')
+        if incomplete:
+            lines.append('  该侧目录截断或覆盖不完整，仅描述已观测记录。')
+        for event in facts.get('operation_events') or []:
+            lines.append(f'  {event["kind"]}：观察到 {event["count"]} 次；首次 {event["first_name"]} '
+                f'{event["first_ns"]} ns，末次 {event["last_name"]} {event["last_ns"]} ns。')
+        for sample in facts['distribution']['jank_samples']:
+            if sample['normal_records_since_previous_jank'] is not None:
+                lines.append(f'  本侧帧 {sample["previous_jank_frame_id"]} 到 {sample["frame_id"]} 之间'
+                    f'有 {sample["normal_records_since_previous_jank"]} 条正常帧和 {sample["unknown_records_since_previous_jank"]} 条未知记录。')
+    return '\n'.join(lines)+'\n'
+
 
 def _agent_frame_label(row):
     from .legacy_report_adapter import _frame_display_name
@@ -109,12 +189,28 @@ def _matching_reference_markdown(plan,group):
         target=plan.frame(identity);candidate=plan.candidates.get(identity)
         match=plan.rows[identity].get('comparison') or {}
         label='目标 %s，TID %s'%(_agent_frame_label(plan.rows[identity]),display(target.get('thread_id')))
+        review=plan.reviews.get(identity) or {}
+        if 'candidate_observation_ids' in review:
+            verified=[_agent_frame_label(plan.rows[item]) for item in review['candidate_observation_ids']]
+            if verified:
+                label+='；已核验'+('一对一基线帧 ' if review['decision']=='retain' else '基线对照样本 ')+'、'.join(verified)
+            else:
+                label+='；缺少通过核验的基线帧'
+            lines.append('- '+label+'。')
+            continue
         if candidate:
             baseline=plan.frame(candidate)
             label+='；基线参考匹配帧 %s，TID %s'%(_agent_frame_label(plan.rows[candidate]),display(baseline.get('thread_id')))
             if match.get('score') is not None:label+='；原生相似分数 %s'%match['score']
         else:label+='；未建立逐帧对应，'+('本次只有两个 Trace 窗口对照，' if len(group['windows'])>1 else '')+'不能把区间对照写成已确认的帧对'
         lines.append('- '+label+'。')
+    if group.get('aligned_segments'):
+        lines+=['', '整操作内保留的原生对齐区间（各用本侧 Trace 时钟）：']
+        for segment in group['aligned_segments']:
+            sides=('目标','基线')
+            lines.append('- '+'；'.join(f'{side} [{a}, {b}) ns' for side,(a,b) in zip(sides,segment))+'。')
+        if group.get('aligned_segments_truncated'):
+            lines.append('其余对齐区间未列出。')
     return '\n'.join(lines)+'\n'
 
 
@@ -209,8 +305,14 @@ class FramewisePlan:
                 self.scope_operations.setdefault((scope.get('test_case_name'),scope.get('test_case_execution_id'),scope.get('side')),set()).add(scope['operation_name'])
         self.report_observer=None
         self.matching_review_enabled=True
+        self.candidate_review_enabled=False
+        self.candidate_review_rows=[]
+        self.deterministic_frame_review=None
         self.frame_observer=None
+        self.operation_observations={}
+        self._operation_observation_queue=SimpleQueue()
         self.source_inputs=None
+        self.operation_configuration=None
         self.endpoints=[dict(e,runtime_args=e['runtime_args'] if 'runtime_args' in e else standard_runtime_arguments(e)) for e in endpoints]
         self.executable_identity=[dict(path=e['path'],size=Path(e['path']).stat().st_size,
             mtime_ns=Path(e['path']).stat().st_mtime_ns,args=e['runtime_args']) for e in self.endpoints]
@@ -363,9 +465,10 @@ class FramewisePlan:
     def record(self,identity,status,**extra):
         review=self.reviews.get(identity)
         base=(review or {}).get('candidate_observation_id')
+        baselines=(review or {}).get('candidate_observation_ids') or ([base] if base else [])
         value=dict(comparison_id=stable_id('frame-request',(self.operation['operation_id'],identity,review)),
             operation_id=self.operation['operation_id'],target_observation_id=identity,
-            target_frame=self.frame(identity),baseline_frames=[self.frame(base)] if base else [],
+            target_frame=self.frame(identity),baseline_frames=[self.frame(candidate) for candidate in baselines],
             matching_review=review,status=status,method='standard_request',answer_markdown='')
         value.update(extra);return value
 
@@ -377,12 +480,14 @@ class FramewisePlan:
         # A shared investigation is associated with each saved frame without
         # changing its original matching review or introducing a new frame pair.
         fields={key:value for key,value in result.items() if key not in
-            ('status','comparison_id','target_observation_id','target_frame','baseline_frames','matching_review','method','cache_identity')}
+            ('status','comparison_id','target_observation_id','target_frame','baseline_frames','matching_review','method',
+             'cache_identity','operation_observation','operation_observation_id')}
         return self.record(identity,result['status'],**fields)
 
     def _interval_inputs(self):
         from .summary_trace_intervals import IntervalInputs
         return IntervalInputs(self.rows,self.sources,self.reviews,self.operation,self.operation_scopes,
+            operation_catalogue=self.operation_configuration is not None,
             admitted_ranges=getattr(self,'admitted_ranges',None),
             admitted_stages=getattr(self,'admitted_stages',None))
 
@@ -414,6 +519,7 @@ class FramewisePlan:
 
     def _investigate_interval(self,group,deadline,cancelled):
         from .agent_report import invoke_report
+        from perfsage.stage_cache_vnext import _native_path
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
             check_cancelled(cancelled)
@@ -423,35 +529,74 @@ class FramewisePlan:
         request_mode='trace_difference' if len(windows)>1 else 'single_trace_interval'
         guide=Path(__file__).with_name('guides')/('trace-difference-request.md' if len(windows)>1 else 'single-trace-interval-request.md')
         prompt=guide.read_text('utf8');prompt_sha256=digest(guide)
-        directory=self.directory/'intervals'/stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256,group.get('context_expansion',False)));directory.mkdir(parents=True,exist_ok=True)
+        identity=stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256,
+            group.get('context_expansion',False)))
+        directory=Path(_native_path(self.directory/'intervals'/identity))
+        directory.mkdir(parents=True,exist_ok=True)
         marker=directory/'completed.json'
-        source_ids=[window['source_id'] for window in windows]
+        attachment_source_ids=[window['source_id'] for window in windows]
+        source_ids=list(dict.fromkeys(attachment_source_ids+[window['source_id'] for window in group.get('operation_windows',[])]))
         cache_identity=dict(facts=self.input_sha256,reviews=[self.reviews[i] for i in targets],
             group=group,prompt_version=FRAME_PROMPT_VERSION,request_mode=request_mode,prompt_sha256=prompt_sha256,
             sources=[{k:self.sources[i].get(k) for k in
                 ('source_id','path','sha256','file_identity','size_bytes','plan_identity','acquisition_identity')} for i in source_ids],
             executables=self.executable_identity)
+        if self.operation_configuration is not None:
+            cache_identity['operation_evidence']=OPERATION_EVIDENCE_VERSION
         if marker.is_file():
             old=json.loads(marker.read_text('utf8'))
             if old.get('cache_identity')==cache_identity and old.get('status')=='succeeded':
                 report=old['report']
                 if not all(digest(report[k+'_path'])==report[k+'_sha256'] for k in ('html','markdown')):
                     raise ValueError('cached interval report content changed')
+                if old.get('operation_observation'):
+                    self._operation_observation_queue.put((old['operation_observation_id'],old['operation_observation']))
                 return old
+        operation_observation=None
         try:
             check()
             with endpoint_pool_slot(self.endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check) as endpoint:
                 clips=[]
                 borrowed=self.source_inputs.borrow(source_ids,check) if self.source_inputs is not None else nullcontext(self.sources)
                 with borrowed as actual_sources:
-                    for window in windows:
-                        check();source=dict(actual_sources[window['source_id']])
+                    sources={sid:dict(actual_sources[sid]) for sid in source_ids}
+                    for source in sources.values():
                         if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
+                    for window in windows:
+                        check();source=sources[window['source_id']]
                         path=directory/(window['side']+'.ftrace')
-                        exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],cancelled=check)
+                        exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],
+                            cancelled=check)
                         original=self.sources[window['source_id']]
                         clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
                             trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
+                    observations=[]
+                    comparable_stage=group.get('comparable_stage',False)
+                    operation_windows=group.get('operation_windows',[])
+                    operation_clips=[]
+                    for window in operation_windows:
+                        source=sources[window['source_id']]
+                        attachment=next((clip for clip in clips if clip['source_id']==window['source_id']
+                            and clip['export_start_ns']<=window['export_start_ns']
+                            and clip['export_end_ns']>=window['export_end_ns']),None)
+                        operation_clips.append(dict(window,path=attachment['path'] if attachment else source['path'],
+                            format='text_ftrace' if attachment else source['format'],
+                            export_receipt=attachment['export_receipt'] if attachment else {},
+                            trace_name=self.sources[window['source_id']].get('trace_name') or Path(source['path']).name))
+                    segments=group.get('operation_timing_segment')
+                    if comparable_stage and segments:
+                        if all(clip['start_ns']<=start<end<=clip['end_ns']
+                                for clip,(start,end) in zip(operation_clips,segments)):
+                            shortest=min(end-start for start,end in segments)
+                            bins=max(1,min(80,shortest//50_000_000))
+                            for clip,(start,end) in zip(operation_clips,segments):
+                                clip['timing_segment']=dict(start_ns=start,end_ns=end,bins=bins)
+                    operation_context=(_operation_clip_markdown(operation_clips,sources,self.operation_configuration,check,observations,self.source_inputs)
+                        if operation_clips else '')
+                if observations:
+                    operation_observation=dict(sides=observations,comparable_stage=comparable_stage)
+                    operation_observation_id=group['operation_observation_id']
+                    self._operation_observation_queue.put((operation_observation_id,operation_observation))
                 selected=directory/'selected-facts.jsonl';preanalysis_rows=[]
                 for item in ids:
                     value=dict(self.rows[item])
@@ -464,8 +609,10 @@ class FramewisePlan:
                     preanalysis_rows.append(value)
                 atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
                 readable=directory/'preanalysis.md'
-                atomic_text(readable,_native_preanalysis_markdown(preanalysis_rows,self.sources)+
-                    _matching_reference_markdown(self,group))
+                preanalysis_text=(_native_preanalysis_markdown(preanalysis_rows,self.sources)+
+                    _matching_reference_markdown(self,group)+_startup_evidence_markdown(self.operation,attachment_source_ids))
+                if source_ids==attachment_source_ids:preanalysis_text+=operation_context
+                atomic_text(readable,preanalysis_text)
                 preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
                     observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
                 question=_interval_question(self,group,clips,prompt,readable)
@@ -530,17 +677,20 @@ class FramewisePlan:
             result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',error_type=type(error).__name__,error=str(error))
         result.update(cache_identity=cache_identity,elapsed_seconds=monotonic()-tick,request_mode=request_mode,
             prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
+        if operation_observation:result.update(operation_observation=operation_observation,operation_observation_id=operation_observation_id)
         atomic_json(marker,result,ensure_ascii=False);return result
 
     def run(self,deadline,cancelled):
         from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
+        if self.candidate_review_enabled and not self.endpoints:return []
         if not self.endpoints:raise ValueError('no configured Codrax executables')
         targets=list(self.dispatch_targets);groups,errors=plan_interval_groups(self._interval_inputs(),targets)
+        investigation_count=len(groups)
         results={identity:self.record(identity,'failed',**error) for identity,error in errors.items()}
         def publish():
             progress=dict(completed=len(results),total=len(targets),frames=[results[i] for i in targets if i in results],
-                investigation_count=len(groups),scope='aligned_trace_intervals')
+                investigation_count=investigation_count,scope='aligned_trace_intervals')
             try:
                 atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
                 if self.frame_observer is not None:self.frame_observer(progress['frames'])
@@ -555,7 +705,17 @@ class FramewisePlan:
             while pending:
                 check_cancelled(cancelled)
                 done,_=wait(pending,timeout=.25,return_when=FIRST_COMPLETED)
-                if not done:continue
+                new_observations={}
+                while True:
+                    try:identity,observation=self._operation_observation_queue.get_nowait()
+                    except Empty:break
+                    if identity not in self.operation_observations:new_observations[identity]=observation
+                self.operation_observations.update(new_observations)
+                if not done:
+                    if self.frame_observer is not None and new_observations and _operation_sequence_summary(
+                            new_observations,self.operation.get('has_baseline',True))[0]:
+                        publish()
+                    continue
                 for future in done:
                     group=pending.pop(future)
                     try:shared=future.result()
@@ -573,12 +733,36 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     atomic_json(directory/'request.json',packet,ensure_ascii=False)
     pre=directory/'preanalysis';pre.mkdir(parents=True,exist_ok=True)
     quick_packet=dict(packet,summary_architecture='langchain-codrax-cooperation/1')
-    error=None;report=None;receipt={}
+    error=None;report=None;receipt={};refined_frame_review=None
+    def check():
+        check_cancelled(cancelled)
+        if monotonic()>=deadline:raise TimeoutError('operation summary deadline exceeded')
     try:
         reused=getattr(plan,'reuse_operation',None)
         if not plan.matching_review_enabled:
             plan.use_native_matching()
             receipt=dict(matching_review_status='skipped_native',model_calls=0)
+            frozen=plan.deterministic_frame_review
+            if frozen is not None:
+                plan.rows.update(frozen['control_rows'])
+                plan.reviews.update(frozen['reviews'])
+                plan.candidate_review_rows=frozen['rows']
+            if plan.candidate_review_enabled and settings:
+                from .operation_frame_review import review_operation_frames, verified_candidate_signature
+                before=set(plan.rows)
+                plan.candidate_review_rows=review_operation_frames(plan,settings,check)
+                if frozen is not None:
+                    measurements_changed = (verified_candidate_signature(plan.candidate_review_rows) !=
+                                            verified_candidate_signature(frozen['rows']))
+                    def preferences(rows):
+                        return {row['observation_id']:row['preferred_candidate'] for row in rows
+                                if 'preferred_candidate' in row}
+
+                    if measurements_changed or preferences(plan.candidate_review_rows)!=preferences(frozen['rows']):
+                        refined_frame_review=dict(rows=plan.candidate_review_rows, reviews=plan.reviews,
+                            measurements_changed=measurements_changed,
+                            control_rows=dict(frozen['control_rows'], **{key:row for key,row in plan.rows.items()
+                                                                      if key not in before}))
         elif reused:
             original=Path(reused)
             saved_request=json.loads((original/'request.json').read_text('utf8'))
@@ -619,19 +803,27 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     except Exception as exc:
         frames=[plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
     if report is None:
+        summary=('候选帧核验和逐帧调查状态见下文。' if plan.candidate_review_enabled else
+                 '已跳过模型匹配复核，沿用内核匹配；逐帧调查状态见下文。' if not plan.matching_review_enabled else
+                 '操作级快速总结未完成；逐帧调查状态见下文。')
         display=dict(presentation='compact/1',has_baseline=plan.operation.get('has_baseline',True),
-            summary='已跳过模型匹配复核，沿用内核匹配；逐帧调查状态见下文。' if not plan.matching_review_enabled else '操作级快速总结未完成；逐帧调查状态见下文。',highlights=[],issues=[],other_issues='',
+            summary=summary,highlights=[],issues=[],other_issues='',
             limitations='未完成的匹配复核、调查或总结不构成原因结论。')
         report=render_saved_summary(directory,display,{},operation=True)
         report.update(answer={},display_answer=display)
     # Preserve the quick summary, then append original responses in saved order.
     html=Path(report['html_path']).read_text('utf8');markdown=Path(report['markdown_path']).read_text('utf8')
-    return assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown)
+    assembled=assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown)
+    if refined_frame_review is not None:
+        assembled['refined_frame_review']=refined_frame_review
+    return assembled
 
 
 def _saved_operation_duration_ms(plan,execution,side):
     import math
     cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in plan.targets}
+    if not cases and plan.operation.get('has_baseline') is False:
+        cases.add(plan.operation.get('test_scene_name'))
     sources=[source for source in plan.sources.values() if source.get('test_case_execution_id')==execution and source.get('side')==side and source.get('test_case_name') in cases]
     windows=set()
     # Native findings retain the canonical, clock-aligned operation bounds even
@@ -666,7 +858,7 @@ def _saved_operation_duration_ms(plan,execution,side):
     return None
 
 
-def comparison_coverage(plan):
+def comparison_coverage(plan,*,single_version_view=False):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
     has_baseline=plan.operation.get('has_baseline',True)
     baseline_executions={s.get('test_case_execution_id') for s in plan.sources.values() if s.get('side')=='baseline'}-{None,''}
@@ -689,7 +881,18 @@ def comparison_coverage(plan):
         from .summary_statistics import execution_coverage
         case_rows=plan.targets or plan.rows
         cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in case_rows}
-        sources=[source for source in plan.sources.values() if source.get('test_case_name') in cases and (has_baseline or source.get('side')=='target')]
+        if single_version_view:
+            source_ids={plan.rows[i]['source_id'] for i in plan.targets}
+            source_ids.update(scope.get('source_id') for scope in plan.operation_scopes
+                if scope.get('side')=='target'
+                and scope.get('operation_name')==plan.operation.get('atom_scene_operation')
+                and scope.get('test_case_name')==plan.operation.get('test_scene_name')
+                and scope.get('application_name') in (None,plan.operation.get('app_name')))
+            sources=[plan.sources[source_id] for source_id in plan.sources
+                if source_id in source_ids and plan.sources[source_id].get('side')=='target']
+        else:
+            sources=[source for source in plan.sources.values() if source.get('test_case_name') in cases
+                and (has_baseline or source.get('side')=='target')]
         counts=execution_coverage(list(plan.rows.values()),sources,lambda:None)
         totals=counts['totals'];common=counts['summary']['common']
         if has_baseline and counts['declared_execution_identity_complete'] and not incomplete and totals['target_frames']==plan.operation['target_count'] and totals['baseline_frames']==plan.operation['baseline_count']:
@@ -704,13 +907,15 @@ def comparison_coverage(plan):
             (value['raw_frame_count_delta'],value['excluded_test_execution_frames'],value['comparable_frame_count_delta']),True))
     elif 'raw_frame_count_delta' in value:
         summary_parts.append(('原始差值 %+d 帧，没有同执行对照'%value['raw_frame_count_delta'],True))
-    summary_parts.append(('目标侧 %d 次执行涉及丢帧'%len(groups),False))
+    summary_parts.append((('' if single_version_view else '目标侧 ')+'%d 次执行涉及丢帧'%len(groups),False))
     if missing:
         summary_parts.append(('基线缺少 %d 次对应执行，涉及目标 %d 帧'%(len(missing),value['missing_baseline_target_frames']),True))
     executions=[]
     if counts:
+        single_complete=(single_version_view and plan.operation.get('count_comparison_available')
+            and counts['totals']['target_frames']==plan.operation['target_count'])
         for row in counts['executions']:
-            if not (row['target_frames'] or row['baseline_frames'] or row['execution_id'] in groups):continue
+            if not (single_complete or row['target_frames'] or row['baseline_frames'] or row['execution_id'] in groups):continue
             identity=row['execution_id'];common=row['category']=='common'
             # Unidentified groups use their source ID as an aggregation key.
             execution=plan.sources[identity].get('test_case_execution_id') if row['test_case']=='unknown' and identity in plan.sources else identity
@@ -739,6 +944,8 @@ def comparison_coverage(plan):
             str(row['baseline_frames']) if baseline_present and row.get('baseline_frames') is not None else '未提供' if baseline_present else '不适用',
             str(row['comparable_frame_delta']) if row['comparable_frame_delta'] is not None else '不适用',
             duration(row['target_operation_ms']) if target_present else '不适用',duration(row['baseline_operation_ms']) if baseline_present else '不适用',state]
+        if single_version_view:
+            cells=[cells[0],cells[1],cells[4]]
         if not baseline_present and row['execution_id'] in missing_execution_ids:
             leading=''.join('<td>'+escape(cell)+'</td>' for cell in cells[:2])
             rows.append('<tr>'+leading+'<td colspan="5"><strong style="color:#b91c1c">'+escape(state)+'</strong></td></tr>')
@@ -751,14 +958,17 @@ def comparison_coverage(plan):
     html_summary='；'.join(
         '<strong style="color:#b91c1c">'+escape(part)+'</strong>' if highlight else escape(part)
         for part,highlight in summary_parts)+'。'
-    html='<details class="execution-coverage"><summary><h3 style="display:inline">测试任务执行与对照覆盖</h3></summary><p>'+html_summary+'</p>'
-    headers=['原始执行标识','目标丢帧','基线丢帧','差值','目标操作时长（ms）','基线操作时长（ms）','对照状态']
+    title='测试任务执行覆盖' if single_version_view else '测试任务执行与对照覆盖'
+    html=f'<details class="execution-coverage"><summary><h3 style="display:inline">{title}</h3></summary><p>{html_summary}</p>'
+    headers=(['原始执行标识','丢帧数','操作时长（ms）'] if single_version_view else
+             ['原始执行标识','目标丢帧','基线丢帧','差值','目标操作时长（ms）','基线操作时长（ms）','对照状态'])
     if rows:
-        columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in (29,7,7,9,13,13,22))+'</colgroup>'
+        widths=(60,15,25) if single_version_view else (29,7,7,9,13,13,22)
+        columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in widths)+'</colgroup>'
         html+='<table style="table-layout:fixed;overflow-wrap:anywhere">'+columns+'<thead><tr>'+''.join('<th>'+name+'</th>' for name in headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table>'
     html+='</details>'
     summary='；'.join('**'+part+'**' if highlight else part for part,highlight in summary_parts)+'。'
-    markdown='### 测试任务执行与对照覆盖\n\n'+summary+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(lines)+'\n\n'
+    markdown=f'### {title}\n\n'+summary+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(lines)+'\n\n'
     return value,html,markdown
 
 
@@ -782,6 +992,7 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
     if review is not None and review.get('input_sha256')!=checksum:
         raise ValueError('saved matching review is not bound to the operation facts')
     plan=FramewisePlan(directory,manifest,operation,facts,[])
+    plan.operation_observations=analysis.get('operation_observations') or {}
     plan.matching_review_enabled=(review or {}).get('review_status')!='skipped_native'
     reviews=(review or {}).get('reviews') or []
     plan.reviews={row['target_observation_id']:row for row in reviews}
@@ -826,7 +1037,165 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
             **{key:report[key] for key in ('html_path','html_sha256','markdown_path','markdown_sha256')}))
 
 
-def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown):
+def _main_thread_state_increase(target,baseline):
+    states={'running':'运行','runnable':'就绪待调度','sleep':'可中断睡眠','d':'不可中断睡眠'}
+    measurements=[]
+    for row in (target,baseline):
+        metrics=row.get('frame_metrics') or row
+        if metrics.get('scheduler_accounting')!='main_thread_time':return ''
+        main=next((thread for thread in metrics.get('scheduler_threads') or ()
+            if thread.get('role')=='main' and thread.get('available') is True),None)
+        if main is None:return ''
+        measurements.append({item['name']:item['value'] for item in main['metrics']
+            if item.get('name') in states and item.get('unit','').strip()=='ms'})
+    current,previous=measurements
+    comparable=[(current[key]-previous[key],key) for key in states if key in current and key in previous]
+    delta,key=max(comparable,default=(0,''))
+    if delta<=0:return ''
+    return (f'主线程{states[key]} {current[key]:.3f} 对 {previous[key]:.3f} ms'
+        f'（{delta:+.3f} ms）')
+
+
+def _frame_timing_summary(plan):
+    """Show the largest slower and faster differences among retained pairs."""
+    slower=faster=None
+    for identity in plan.targets:
+        review=plan.reviews.get(identity) or {}
+        if review.get('decision')!='retain':continue
+        target=plan.rows[identity]
+        baseline=plan.rows[review['candidate_observation_id']]
+        target_ns=target['end_ns']-target['start_ns']
+        baseline_ns=baseline['end_ns']-baseline['start_ns']
+        delta=target_ns-baseline_ns
+        entry=(delta,target_ns,baseline_ns,target,baseline)
+        if delta>0 and (slower is None or delta>slower[0]):slower=entry
+        if delta<0 and (faster is None or delta<faster[0]):faster=entry
+    if slower is None and faster is None:return '',''
+
+    rows=[]
+    for direction,entry in (('目标更慢',slower),('目标更快',faster)):
+        if entry is None:continue
+        delta,target_ns,baseline_ns,target,baseline=entry
+        target_name=(target.get('frame_metrics') or {}).get('function_name')
+        baseline_name=(baseline.get('frame_metrics') or {}).get('function_name') or baseline.get('function_name')
+        point=str(target_name or baseline_name or '对照帧')
+        if target_name and baseline_name and target_name!=baseline_name:
+            point=f'目标 {target_name} / 基线 {baseline_name}'
+        target_frame=plan.frame(target['observation_id'])
+        baseline_frame=plan.frame(baseline['observation_id'])
+        target_vsync=target_frame['vsync_id']
+        baseline_vsync=baseline_frame['vsync_id']
+        roots=target.get('conclusions') or []
+        root=roots[0].get('root_cause') if roots else None
+        if root:point+=f'\n目标预分析首因：{root}'
+        if delta>0:
+            state_increase=_main_thread_state_increase(target,baseline)
+            if state_increase:point+='\n'+state_increase
+        rows.append((direction,point,f'{target_ns/1e6:.3f} ms',f'{baseline_ns/1e6:.3f} ms',
+            f'{delta/1e6:+.3f} ms',f'{target_vsync if target_vsync is not None else "未提供"} / '
+            f'{baseline_vsync if baseline_vsync is not None else "未提供"}'))
+    headers=('结果','帧内点位','目标帧时长','基线帧时长','差值','VSync（目标 / 基线）')
+    table='<thead><tr>'+''.join(f'<th scope="col">{header}</th>' for header in headers)+'</tr></thead>'
+    body=[]
+    for direction,point,target,baseline,delta,vsync in rows:
+        style=' style="color:#b91c1c"' if direction=='目标更慢' else ''
+        body.append(f'<tr><th scope="row"{style}>{direction}</th><td>{escape(point).replace(chr(10),"<br>")}</td>'
+            f'<td>{target}</td><td>{baseline}</td><td{style}><strong>{delta}</strong></td><td>{escape(vsync)}</td></tr>')
+    html=('<details><summary><h3 style="display:inline">对照帧时长差异</h3></summary><table>'
+        +table+'<tbody>'+''.join(body)+'</tbody></table></details>')
+    markdown='### 对照帧时长差异\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'
+    for row in rows:
+        markdown+='| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in row)+' |\n'
+    return html,markdown+'\n'
+
+
+def _operation_sequence_summary(observations,has_baseline):
+    """Project only observed clusters or worse counts in comparable windows."""
+    findings=[]
+    for identity in sorted(observations):
+        observation=observations[identity]
+        sides={side['side']:side for side in observation['sides']}
+        target=sides.get('target')
+        if target is None:continue
+        baseline=sides.get('baseline')
+        counts=target['counts'];longest=counts['longest_observed_jank_run']
+        shift=None
+        if has_baseline:
+            if (not observation.get('comparable_stage',observation.get('confirmed_pair',False)) or baseline is None
+                    or target['incomplete'] or baseline['incomplete']):continue
+            other=baseline['counts']
+            for current,previous in zip(target['timing_buckets'],baseline['timing_buckets']):
+                if current is None or previous is None:continue
+                delta=current['median_ns']-previous['median_ns']
+                if (delta>=max(8_000_000,previous['median_ns']/2)
+                        and current['p90_ns']-previous['p90_ns']>=max(8_000_000,previous['p90_ns']/2)
+                        and (shift is None or delta>shift[0])):
+                    shift=(delta,current,previous)
+            worse_jank=counts['jank']>other['jank'] or longest>other['longest_observed_jank_run']
+            if not worse_jank and shift is None:continue
+        elif longest<2:continue
+        else:worse_jank=True
+
+        timeline=[]
+        for side in sides.values():
+            label='目标' if side['side']=='target' else '基线'
+            observed=side['counts'];span=(side['end_ns']-side['start_ns'])/1e6
+            timeline.append(f'{label} {side["trace_name"]} · 线程 {side["thread_id"]} · {span:.3f} ms'
+                f' · 正常 {observed["normal"]} · 丢帧 {observed["jank"]} · 待确认 {observed["unknown"]}'
+                f' · 最长连续丢帧记录 {observed["longest_observed_jank_run"]}'
+                +(' · 覆盖不完整' if side['incomplete'] else ''))
+            samples=side['jank_samples']
+            if samples:
+                first=(samples[0]['start_ns']-side['start_ns'])/1e6
+                timeline.append(f'{label}首条丢帧记录在窗口起点后 {first:.3f} ms')
+            if len(samples)>1:
+                first,second=samples[:2]
+                gap=(second['start_ns']-first['start_ns'])/1e6
+                timeline.append(f'{label}前两条丢帧记录起点相隔 {gap:.3f} ms'
+                    f' · 其间正常 {second["normal_records_since_previous_jank"]} 条'
+                    f' · 待确认 {second["unknown_records_since_previous_jank"]} 条')
+        segments=[]
+        for sample in target['jank_samples'] if worse_jank else ():
+            contiguous=(sample['normal_records_since_previous_jank']==0
+                and sample['unknown_records_since_previous_jank']==0)
+            if contiguous and segments:
+                segments[-1][1]=sample
+            else:
+                segments.append([sample,sample])
+        if longest>1:
+            segments=[segment for segment in segments if segment[0] is not segment[1]]
+        location=[]
+        for first,last in segments[:3]:
+            start=(first['start_ns']-target['start_ns'])/1e6
+            end=(last['end_ns']-target['start_ns'])/1e6
+            refs=str(first['frame_id']) if first is last else f'{first["frame_id"]} 至 {last["frame_id"]}'
+            preceding=[(event[f'{edge}_ns'],event[f'{edge}_name']) for event in target['events']
+                for edge in ('first','last') if event[f'{edge}_ns']<=first['start_ns']]
+            event_note=''
+            if preceding:
+                stamp,name=max(preceding)
+                event_note=f' · {name} 后 {(first["start_ns"]-stamp)/1e6:.3f} ms'
+            location.append(f'目标操作起点后 {start:.3f}–{end:.3f} ms · VSync {refs}'+event_note)
+        if shift is not None:
+            delta,current,previous=shift
+            start=(current['start_ns']-target['start_ns'])/1e6
+            end=(current['end_ns']-target['start_ns'])/1e6
+            location.append(f'目标操作起点后 {start:.3f}–{end:.3f} ms · 正常帧时长中位数 '
+                f'{current["median_ns"]/1e6:.3f} 对 {previous["median_ns"]/1e6:.3f} ms（{delta/1e6:+.3f} ms）'
+                f' · 样本 {current["count"]} / {previous["count"]} 帧（目标 / 基线）')
+        findings.append((timeline,location))
+    if not findings:return '',''
+    html='<details><summary><h3 style="display:inline">绘帧时序与异常时段</h3></summary>'
+    markdown='### 绘帧时序与异常时段\n\n'
+    for timeline,location in findings:
+        for title,lines in (('绘帧时序',timeline),('异常时段样本',location)):
+            if not lines:continue
+            html+=f'<h4>{title}</h4><ul>'+''.join(f'<li>{escape(line)}</li>' for line in lines)+'</ul>'
+            markdown+=f'#### {title}\n\n'+''.join(f'- {line}\n' for line in lines)+'\n'
+    return html+'</details>',markdown
+
+
+def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown,*,single_version_sections=False):
     """Pure saved-result projection, also used for immutable progress snapshots."""
     directory=Path(directory)
     from .compact_summary import generation_state
@@ -908,8 +1277,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
             ])
         title_html=f'<strong>{escape(group["title"])}</strong>'
         if len(names)>1:
-            title='ART 运行时锁竞争' if identity=='art_runtime_lock' else names[0]
-            group['display_title']=title
+            title=group['display_title']
             title_html=(f'<details class="root-cause-variants"><summary>{escape(title)}（{len(names)} 条）</summary><ul>'
                 +''.join(f'<li>{escape(name)}</li>' for name in names)+'</ul></details>')
         metrics_html=''.join(f'<td class="root-cause-impact">{"<br>".join(escape(value).splitlines())}</td>' for value in impacts)
@@ -1008,8 +1376,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
 .root-cause-table{table-layout:fixed;min-width:38rem;margin:0}
 .root-cause-table th,.root-cause-table td{padding:10px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
 .root-cause-table tbody+tbody tr:first-child>*{border-top-color:#aab7c9}
-.root-cause-table .root-cause-category{background:transparent}
-.root-cause-table .root-cause-title{background:#fff;font-weight:600}
+.root-cause-table tbody th{background:transparent}
+.root-cause-table .root-cause-title{font-weight:600}
 .root-cause-impact{font-variant-numeric:tabular-nums}
 .root-cause-variants,.root-cause-frames{margin:0}
 .root-cause-variants ul{margin:4px 0;padding-left:20px}
@@ -1035,7 +1403,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
 });</script>"""
     section_title='Codrax 区间对比结论' if shared_blocks else 'Codrax 逐帧对比结论'
     addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'
-    coverage,coverage_html,coverage_markdown=comparison_coverage(plan)
+    coverage,coverage_html,coverage_markdown=comparison_coverage(plan,single_version_view=single_version_sections)
     def count_label(value):return str(value) if type(value) is int else '未提供'
     target_total=plan.operation.get('target_count');baseline_total=plan.operation.get('baseline_count')
     totals=['目标 '+count_label(target_total)+' 帧']
@@ -1054,11 +1422,39 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     total_items=['<strong>'+escape(value)+'</strong>' for value in totals]
     total_items.extend('<strong style="color:#b91c1c">'+escape(value)+'</strong>' for value in differences)
     totals_html='<div class="operation-statistics-totals">'+' · '.join(total_items)+'</div>'
+    startup_comparison=_startup_comparison_text(plan.operation)
+    startup_html=f'<p><strong>{escape(startup_comparison)}</strong></p>' if startup_comparison else ''
+    difference_html,difference_markdown=_frame_timing_summary(plan) if has_baseline else ('','')
+    sequence_html,sequence_markdown=_operation_sequence_summary(plan.operation_observations,has_baseline)
+    review_html=review_markdown=''
+    if plan.candidate_review_rows:
+        review_html='<h3>帧匹配复核</h3><table><thead><tr><th>执行</th><th>帧</th><th>原参考</th><th>核验结果</th><th>Trace 依据</th></tr></thead><tbody>'
+        review_markdown='\n\n### 帧匹配复核\n\n| 执行 | 帧 | 原参考 | 核验结果 | Trace 依据 |\n| --- | --- | --- | --- | --- | --- |\n'
+        labels={'retain':'一对一','comparable_group':'候选组','single_control':'单样本对照',
+                'reference_only':'仅供参考','unreviewed':'未完成'}
+        for row in plan.candidate_review_rows:
+            candidates='、'.join(str(candidate['frame_id']) for candidate in row['admitted'])
+            counts=('（排除 '+str(len(row['rejected']))+' 个提议）') if row['rejected'] else ''
+            points='、'.join(point['name'] for point in row.get('source_points', [])
+                            if point['name'].startswith(('VRI[','transact[','animation#action:')) or
+                            point['name'] in ('traversal','postAndWait'))
+            here,previous=row.get('window_update_number'),row.get('previous_window_update_number')
+            if here and previous and here!=previous:
+                points=f'本帧是第 {here} 次窗口更新，原参考是第 {previous} 次。'+points
+            cells=(str(row['execution_id']),('目标 ' if row['side']=='target' else '基线 ')+str(row['frame_id']),
+                   str(row['previous_frame_id']) if row['previous_frame_id'] is not None else '—',
+                   labels[row['decision']]+(' '+candidates if candidates else '')+counts,points or '—')
+            review_html+='<tr>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>'
+            review_markdown+='| '+' | '.join(cell.replace('|','\\|').replace('\n',' ') for cell in cells)+' |\n'
+        review_html+='</tbody></table>'
     # The saved quick-analysis prose belongs to a previous run. Only retain its
     # shared deterministic statistics implementation in this presentation.
-    auxiliary='<section><h2>辅助统计与快速分析</h2>'+totals_html+coverage_html+statistics_html+'</section>'
+    auxiliary=(coverage_html+statistics_html if single_version_sections else
+        '<section><h2>辅助统计与快速分析</h2>'+totals_html+startup_html+coverage_html+statistics_html+difference_html+sequence_html+review_html+'</section>')
     html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+navigation+'</body></html>'
-    markdown='# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+coverage_markdown+statistics_markdown
+    startup_markdown=f'**{startup_comparison}**\n\n' if startup_comparison else ''
+    markdown=(coverage_markdown+statistics_markdown if single_version_sections else
+        '# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+startup_markdown+coverage_markdown+statistics_markdown+difference_markdown+sequence_markdown+review_markdown)
     if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
     paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
     atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)
@@ -1071,12 +1467,18 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
             identity=frame.get('investigation_id') or frame['comparison_id']
             investigations.setdefault(identity,dict(investigation_id=identity,operation_ids=[plan.operation['operation_id']],
                 status=frame['status'],report=frame['report'],target_observation_ids=frame.get('investigation_target_ids') or [frame['target_observation_id']]))
+    candidates_complete=bool(plan.candidate_review_rows) and all(
+        row['decision']!='unreviewed' for row in plan.candidate_review_rows)
     response=dict(receipt,transport='framewise-standard-request/1',summary_architecture=ARCHITECTURE,frame_comparisons=frames,
-        frame_matching_review_complete=matching_complete,final_review_scope='matching_review_only' if plan.matching_review_enabled else 'native_matching_only',
-        matching_review_status='enabled' if plan.matching_review_enabled else 'skipped_native',
+        frame_candidate_reviews=plan.candidate_review_rows,
+        frame_matching_review_complete=candidates_complete if plan.candidate_review_enabled else matching_complete,
+        final_review_scope='candidate_verification' if plan.candidate_review_enabled else 'matching_review_only' if plan.matching_review_enabled else 'native_matching_only',
+        matching_review_status=(('candidate_verification' if candidates_complete else 'candidate_partial') if plan.candidate_review_enabled else
+                                'enabled' if plan.matching_review_enabled else 'skipped_native'),
         frame_investigation_scope=plan.investigation_scope,investigation_target_count=len(frames),
         codrax_investigations=list(investigations.values()),
-        retained_statistics=statistics,comparison_coverage=coverage,generation_in_progress=generation_in_progress,
+        retained_statistics=statistics,comparison_coverage=coverage,operation_observations=plan.operation_observations,
+        generation_in_progress=generation_in_progress,
         synthesis_status='complete' if complete else 'partial',preanalysis_error=error)
     response.update(answer={},display_answer={})
     atomic_json(directory/'response.json',response,ensure_ascii=False)

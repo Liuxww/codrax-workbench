@@ -50,6 +50,9 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
         operation=result['overview']['operation_comparison']
         assert operation['status']=='available' and operation['rows']
         assert {r['test_scene_name'] for r in operation['rows']}=={'first','second'}
+        assert all(source['trace_start_ns'] < source['trace_end_ns'] for source in result['sources'])
+        assert all(source['clock_alignment']['status'] for source in result['sources'])
+        assert all('fact_family_coverage' not in source for source in result['sources'])
         from perfsage.vnext.result_store import write_result
         from perfsage.vnext.frame_card_report import FrameReportScan,render_chunks
         from perfsage.vnext import external_report

@@ -10,7 +10,7 @@ namespace perfsage::analysis {
 // query actually consumes. Positions preserve the original event order.
 class ResourceMeasurementIndex {
 public:
-    enum Family {interrupts,idle,io,file_io,bio,binder,family_count};
+    enum Family {interrupts,idle,io,file_io,bio,binder,filemap,block_requests,family_count};
     struct Selection {
         std::vector<std::size_t> positions;
         std::size_t count=0;
@@ -51,6 +51,17 @@ private:
             const auto rows=store_->event_rows("binder_pairs");
             for(std::size_t i=0;i<rows.size();++i)
                 append(rows[i].at("start_ns").integer(-1),rows[i].at("end_ns").integer(-1),i);
+        } else if(family==filemap||family==block_requests) {
+            const auto rows=store_->event_rows(family==filemap?"filemap_events":"block_requests");
+            for(std::size_t i=0;i<rows.size();++i) {
+                const auto row=rows[i];
+                if(family==filemap) {
+                    const auto stamp=row.at("timestamp_ns").integer(-1);
+                    if(stamp<(std::numeric_limits<I>::max)())append(stamp,stamp+1,i);
+                } else if(row.at("status").text()=="complete"&&row.at("error").integer(-1)==0) {
+                    append(row.at("start_ns").integer(-1),row.at("end_ns").integer(-1),i);
+                }
+            }
         } else {
             const auto rows=store_->event_rows(family==interrupts?"interrupt_intervals":family==idle?"cpu_idle_intervals":"io_intervals");
             for(std::size_t i=0;i<rows.size();++i)

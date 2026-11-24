@@ -3,6 +3,7 @@ import ctypes
 import json
 import sys
 import logging
+from contextlib import contextmanager
 from time import perf_counter
 from threading import Thread
 from .memory_observation import MemoryObservation
@@ -76,7 +77,7 @@ def implementation_identity():
 
 
 def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
-            owned=None,retained=None):
+            owned=None,retained=None,summary_cache=None):
     request_metadata = request if isinstance(request, dict) else {}
     metadata_only=(request_metadata.get('schema')=='native-analysis-tools-request/1' and
                    request_metadata.get('action') in ('prepare','reserve','io_plan'))
@@ -116,6 +117,11 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
     call = getattr(library, operation)
     call.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(_Result))
     call.restype = ctypes.c_int
+    if summary_cache is not None:
+        call = library.perfsage_execute_summary_fact_query
+        call.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32),
+                         ctypes.POINTER(_Result), ctypes.c_void_p)
+        call.restype = ctypes.c_int
     release = library.perfsage_analysis_unit_result_free
     release.argtypes = (ctypes.c_void_p,); release.restype = None
     # The optional extension reports observations only; old ABI 1 callers keep
@@ -192,6 +198,7 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
                 extra=(ctypes.cast(observer,ctypes.c_void_p) if observer is not None else None,None) if reducing else ()
                 owner_arg=(owned._pointer(),) if owned is not None else ()
                 completed['code']=call(*args,*owner_arg,writer,None,*extra)
+            elif summary_cache is not None:completed['code']=call(*args,summary_cache)
             elif owned is not None:completed['code']=call(*args,owned._pointer())
             elif retained is not None:completed['code']=call(*args,ctypes.byref(retained))
             else:completed['code']=call(*args,observer,None) if observer is not None else call(*args)
@@ -307,6 +314,39 @@ def require_marker_learning_transport():
     capability = getattr(library, 'perfsage_marker_learning_transport_abi', None)
     if capability is None or capability() != 1:
         raise NativeUnitUnavailable('原生帧标记统计传输能力缺失；需要配对重建原生库')
+
+
+@contextmanager
+def summary_fact_cache(directory):
+    library=available_library()
+    open_cache=library.perfsage_summary_fact_cache_open
+    open_cache.argtypes=(ctypes.c_char_p,);open_cache.restype=ctypes.c_void_p
+    close_cache=library.perfsage_summary_fact_cache_close
+    close_cache.argtypes=(ctypes.c_void_p,);close_cache.restype=None
+    cache=open_cache(str(directory).encode('utf8'))
+    if not cache:
+        raise NativeUnitUnavailable('无法创建原生总结事实缓存')
+    try:
+        def query(request, *, cancelled):
+            return _invoke(request,'perfsage_execute_analysis_unit',cancelled,summary_cache=cache)
+
+        exports={'text_ftrace':library.perfsage_summary_export_ftrace,
+                 'openharmony_sys':library.perfsage_summary_export_sys}
+        export_types=(ctypes.c_void_p,ctypes.c_char_p,ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_int64),ctypes.c_size_t,ctypes.c_uint64,ctypes.c_uint64,
+            ctypes.c_uint64,ctypes.c_uint64,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(ctypes.c_uint64))
+        for export in exports.values():
+            export.argtypes=export_types
+            export.restype=ctypes.c_int
+
+        def export_source(source,*args):
+            asset=json.dumps(source,ensure_ascii=False,allow_nan=False).encode('utf8')
+            return exports[source['format']](cache,asset,*args)
+
+        query.export_source=export_source
+        yield query
+    finally:
+        close_cache(cache)
 
 
 class NativeOwnedOutcome:

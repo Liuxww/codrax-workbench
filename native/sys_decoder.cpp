@@ -20,6 +20,8 @@
 #include "trace_source_metadata.h"
 #include "event_decode_registry.h"
 #include "mapped_input.h"
+#include "analysis_unit_contract.h"
+#include "unit_json.h"
 #include "sys_text_export.h"
 #include <fstream>
 #include <locale>
@@ -396,9 +398,10 @@ std::pair<std::string,bool> export_single_line(const std::string& value) {
 }
 int perfsage_sys_text_export_abi() noexcept{return 1;}
 const char* perfsage_sys_text_export_error() noexcept{return sys_export_error.c_str();}
-int perfsage_sys_export_text(const char* source,const char* destination,const std::int64_t* windows,
+static int export_sys_text(const char* source,const char* destination,const std::int64_t* windows,
     std::size_t count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
-    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats,
+    perfsage::unit::SummaryFactCache* cache=nullptr,const perfsage::facts::Value* asset=nullptr) noexcept {
     sys_export_error.clear();if(stats)std::fill(stats,stats+6,0);
     try {
         if(!source||!destination||!windows||!count||count>100000||!stats||
@@ -422,7 +425,8 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
         if(input_path.lexically_normal()==output_path.lexically_normal()||
             (std::filesystem::exists(output_path)&&std::filesystem::equivalent(input_path,output_path)))
             throw std::invalid_argument("SYS source and destination must differ");
-        perfsage::MappedInput mapped(source,max_input);
+        perfsage::MappedInput mapped(cache?cache->open_input(source,*asset):
+            std::make_shared<perfsage::OpenTraceFile>(source),max_input);
         Reader reader(mapped.data,mapped.size,max_events);
         std::unordered_map<std::uint32_t,std::string> event_names;
         std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
@@ -515,6 +519,28 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
       catch(const std::exception& error){sys_export_error=error.what();return cancelled&&*cancelled?5:2;}
       catch(...){sys_export_error="unknown native SYS export failure";return 2;}
 }
+
+int perfsage_sys_export_text(const char* source,const char* destination,const std::int64_t* windows,
+    std::size_t count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
+    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+    return export_sys_text(source,destination,windows,count,max_input,max_events,max_line,max_output,cancelled,stats);
+}
+
+SYS_API int perfsage_summary_export_sys(void* owner,const char* source_json,const char* destination,
+    const std::int64_t* windows,std::size_t count,std::uint64_t max_input,std::uint64_t max_events,
+    std::uint64_t max_line,std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+    try {
+        if(!owner||!source_json)throw std::invalid_argument("summary SYS export requires a source session");
+        const auto asset=perfsage::unit::parse_json(source_json);
+        const auto path=asset.at("path").text();
+        return export_sys_text(path.c_str(),destination,windows,count,max_input,max_events,max_line,max_output,
+            cancelled,stats,static_cast<perfsage::unit::SummaryFactCache*>(owner),&asset);
+    } catch(const std::bad_alloc&){sys_export_error="SYS text export allocation failed";return 4;}
+      catch(const std::exception& error){sys_export_error=error.what();return 2;}
+      catch(...){sys_export_error="unknown native SYS export failure";return 2;}
+}
+// The buffer is borrowed synchronously. No source event or Python callback crosses
+// the ABI; cancellation is a caller-owned flag checked between bounded batches.
 // The buffer is borrowed synchronously. No source event or Python callback crosses
 // the ABI; cancellation is a caller-owned flag checked between bounded batches.
 static int sys_facts_build(const unsigned char* data,std::uint64_t size,
@@ -578,7 +604,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         for(std::size_t i=0;i<present_count;++i){if(!present_names||!present_names[i])throw std::runtime_error("invalid present adapter");builder.present_names.emplace_back(present_names[i]);}
         if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";
         builder.present_continuous=present_continuous!=0;
-        builder.catalogue_only=metadata_only==2;builder.selected_windows=metadata_only==3;
+        builder.catalogue_only=metadata_only==2;builder.selected_windows=metadata_only>=3;
+        builder.operation_preemption=metadata_only==4;
         builder.scheduler_constraints_only=metadata_only==1;
         for(std::size_t i=0;i<range_count;++i)builder.windows.emplace_back(ranges[2*i],ranges[2*i+1]);
         Cursor cursor;
@@ -597,7 +624,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
             // Outside-window markers supply compact identity pairs only;
             // never update scheduler state, marker stacks or full fact payloads.
-            if(metadata_only==3&&!builder.retains(static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1)&&
+            if(builder.selected_windows&&!builder.retains(static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1)&&
                     !perfsage::facts::source_resource_event(event_names.at(id))) {
                 if(format.marker) {
                     try {
@@ -711,7 +738,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             if(format.marker) {
                 const auto process=processes.find(e.tid);
                 perfsage::analysis::observe_lock_namespace(builder.store,e.tid,process==processes.end()?0:process->second,e.body);
-                if(metadata_only==3&&!builder.retains(e.stamp,e.stamp+1))continue;
+                if(builder.selected_windows&&!builder.retains(e.stamp,e.stamp+1))continue;
             }
             if(first_observed<0)first_observed=e.stamp;last_observed=e.stamp;
             if(metadata_only==1) {
@@ -728,7 +755,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         if(header_offset)builder.store.metadata["sys_annotation_prefix_bytes"]=std::int64_t(header_offset);
         builder.store.decode_statistics=perfsage::facts::Object{
             {"schema",perfsage::facts::event_registry_version},{"status","measured"},
-            {"mode",metadata_only==1?"official_export_supplement":metadata_only==2?"frame_catalogue":metadata_only==3?"frame_windows":"complete_analysis"},
+            {"mode",metadata_only==1?"official_export_supplement":metadata_only==2?"frame_catalogue":builder.selected_windows?"frame_windows":"complete_analysis"},
             {"records_scanned",std::int64_t(reader.line)},
             {"payload_attempts",std::int64_t(payload_attempts)},
             {"header_only_attempts",std::int64_t(header_attempts)},
@@ -741,7 +768,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 builder.store.metadata["source_ref_kind"]="source_line";
             }
         }
-        if(metadata_only==3) {
+        if(builder.selected_windows) {
             perfsage::facts::Array selected;
             for(const auto& range:builder.windows)selected.emplace_back(perfsage::facts::Array{range.first,range.second});
             builder.store.metadata["fact_windows"]=std::move(selected);
@@ -780,6 +807,13 @@ SYS_API int perfsage_sys_window_facts_build(const unsigned char* data,std::uint6
     const std::uint32_t* cancelled,const char* const* names,std::size_t count,
     const char* const* fields,int continuous,void** output,const std::int64_t* ranges,std::size_t range_count)noexcept {
     return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,output,3,ranges,range_count);
+}
+
+int perfsage_sys_operation_scheduler_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* names,std::size_t count,
+    const char* const* fields,int continuous,void** output,const std::int64_t* ranges,std::size_t range_count)noexcept {
+    return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,output,4,ranges,range_count);
 }
 
 #endif // PERFSAGE_REFERENCE_PARSERS_ONLY

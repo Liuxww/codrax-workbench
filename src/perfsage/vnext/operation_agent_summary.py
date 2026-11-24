@@ -1,5 +1,6 @@
 """Bounded operation investigations followed by reuse-first version synthesis."""
 from concurrent.futures import ThreadPoolExecutor,as_completed
+import asyncio
 from collections import OrderedDict
 from contextlib import ExitStack
 from html.parser import HTMLParser
@@ -32,13 +33,19 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
     metric='frame_count_delta' if has_baseline else 'target_count'
     rows=comparison.get('rows',[])
     if not statistics_only:
-        rows=sorted((row for row in rows if (row.get(metric) or 0)>0),
+        def eligible(row):
+            if (row.get(metric) or 0)>0:return True
+            ledger=(row.get('operation_evidence') or {}).get('comparison_ledger') or {}
+            return has_baseline and row.get(metric)==0 and (
+                ledger.get('transitions',{}).get('target_only_jank') or any(
+                    item['direction']=='target' and item['kind']=='performance' for item in ledger.get('findings', ())))
+        rows=sorted((row for row in rows if eligible(row)),
             key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
         limit=len(rows) if intensity=='high' else min(5,len(rows))
         version_delta=(overview.get('version_comparison') or {}).get('frame_count_delta')
         if has_baseline and version_delta is not None and version_delta>0:
             cumulative=sum(row[metric] for row in rows[:limit])
-            while limit<len(rows) and cumulative<=version_delta:
+            while limit<len(rows) and rows[limit][metric]>0 and cumulative<=version_delta:
                 cumulative+=rows[limit][metric]
                 limit+=1
         rows=rows[:limit]
@@ -67,7 +74,7 @@ def _attach(result,selected,analyses,*,revise=False):
     overview=result['overview'];comparison=overview.get('operation_comparison')
     if not comparison:return result
     if revise:
-        from .operation_ledger import revise_summary
+        from .operation_ledger import revise_native_stage_observations, revise_summary
     ranks={row['operation_id']:row['rank'] for row in selected};rows=[]
     for row in comparison['rows']:
         key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
@@ -75,10 +82,23 @@ def _attach(result,selected,analyses,*,revise=False):
         if key in ranks:clean['agent_analysis']=dict(analyses.get(key) or dict(status='pending'),rank=ranks[key])
         analysis=clean.get('agent_analysis') or {}
         evidence=clean.get('operation_evidence')
+        if revision:=analysis.pop('operation_evidence_revision',None):
+            evidence=dict(evidence or {},**revision)
+            if 'comparison_ledger' in revision and 'targeted_resources_path' not in revision:
+                evidence.pop('targeted_resources_path',None)
+            if 'summary_html' in revision and (review:=evidence.get('application_name_inference')):
+                from .operation_behavior_report import render_application_review
+                heading='<h2>操作总结</h2>'
+                evidence['summary_html']=evidence['summary_html'].replace(
+                    heading,heading+render_application_review(review),1)
+            clean['operation_evidence']=evidence
         if revise and evidence and evidence.get('summary_html'):
-            summary=revise_summary(evidence['summary_html'],analysis.get('frame_comparisons') or ())
-            if summary!=evidence['summary_html']:
-                clean['operation_evidence']=dict(evidence,summary_html=summary,summary_revision=2)
+            if 'comparison_ledger' in evidence:
+                clean['operation_evidence']=revise_native_stage_observations(evidence,analysis.get('operation_observations'))
+            else:
+                summary=revise_summary(evidence['summary_html'],analysis.get('frame_comparisons') or ())
+                if summary!=evidence['summary_html']:
+                    clean['operation_evidence']=dict(evidence,summary_html=summary,summary_revision=2)
         if analysis.get('summary_architecture')=='langchain-framewise-codrax/1' and analysis.get('html'):
             clean.pop('operation_statistics',None)
         rows.append(clean)
@@ -204,6 +224,7 @@ def _analysis(report,directory):
         value.update(summary_architecture=report['summary_architecture'],frame_comparisons=report.get('frame_comparisons') or [])
         value['comparison_coverage']=report.get('comparison_coverage') or {}
         value['retained_statistics']=report.get('retained_statistics') or []
+        value['operation_observations']=report.get('operation_observations') or {}
         value['generation_in_progress']=report.get('generation_in_progress') is True
         frames=value['frame_comparisons']
         ready=sum(bool(row.get('answer_markdown')) for row in frames)
@@ -221,12 +242,35 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
-    from .summary_framewise import ARCHITECTURE,FRAME_PROMPT_VERSION
+    from .summary_framewise import ARCHITECTURE,FRAME_PROMPT_VERSION,OPERATION_EVIDENCE_VERSION
     framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
+    flow=operation.get('execution_flow')
+    resource_facts=operation.get('operation_resource_facts')
+    preanalysis_statistics=operation.get('operation_preanalysis_statistics',())
+    review_snapshot=operation.get('frame_review_snapshot')
+    operation_investigation=framewise and version_summary._version_scope(context.manifest)
+    review_candidates=bool(framewise and config and has_baseline and flow and flow.get('stages'))
+    if review_candidates:
+        from .operation_frame_review import REVIEW_POLICY
     strategy=dict(architecture=ARCHITECTURE,prompt_version=FRAME_PROMPT_VERSION,
-        matching_review='skipped_native/1',
+        matching_review=REVIEW_POLICY if review_candidates else 'skipped_native/1',
         guides=[digest(Path(__file__).with_name('guides')/name) for name in ('trace-difference-request.md','single-trace-interval-request.md')]) if framewise else None
-    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config) if config else None,policy=policy_identity(),
+    if operation_investigation:
+        strategy['operation_evidence']=OPERATION_EVIDENCE_VERSION
+    if framewise and flow is not None:
+        strategy['execution_flow']=dict(basis=flow.get('basis','operation_events/1'),windows=flow['windows'])
+        if review_candidates:
+            strategy['execution_flow']['stages']=flow['stages']
+            strategy['matching_guide']=digest(Path(__file__).with_name('guides')/'operation-comparison.md')
+    if framewise and review_snapshot is not None:
+        strategy['deterministic_review']=stable_id('operation-frame-review',review_snapshot)
+        strategy['operation_conclusion_projection']='verified-pair-summary/11'
+    if framewise and resource_facts:
+        strategy['operation_resources']=stable_id('operation-resources',resource_facts)
+    if framewise and preanalysis_statistics:
+        strategy['operation_root_statistics']=stable_id('operation-root-statistics',preanalysis_statistics)
+    identity=stable_id('operation-summary',dict(schema=SCHEMA,input_sha256=checksum,model=model_identity(config) if config else None,
+        policy=policy_identity(comparison=has_baseline and not framewise),
         **(dict(strategy=strategy) if strategy else {}),
         investigation=investigations.identity() if investigations is not None else None))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
@@ -252,20 +296,44 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
                 with tempfile.TemporaryDirectory(dir=directory,prefix='coverage-projection-') as projection:
                     return reproject_saved_operation(projection,context.manifest,analysis,cancelled=stopped)
             return analysis
+    packet_operation={key:value for key,value in operation.items()
+                      if key not in ('rank','operation_resource_facts','frame_review_snapshot',
+                                     'operation_comparison_coverage','operation_preanalysis_statistics')}
+    if flow is not None and flow.get('basis')=='operation_behavior/1':
+        packet_operation.pop('execution_flow')
     packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison' if has_baseline else 'operation_jank_summary',run_id=context.manifest['run_id'],
-        operation={key:value for key,value in operation.items() if key!='rank'},evidence_path=str(frozen),
+        operation=packet_operation,evidence_path=str(frozen),
         input_delivery='inline_jsonl',
         effective_timeout_seconds=REPORT_TIMEOUT_SECONDS,
         input_bytes=frozen.stat().st_size,input_record_count=count,input_sha256=checksum)
+    if resource_facts:
+        packet['operation_resources']=resource_facts
     report=None;error=None
     try:
         if framewise:
             from .summary_framewise import FramewisePlan
             from .codrax_runner import validate_config
-            endpoints=validate_config(dict(context.manifest['config'].get('codrax') or {},enabled=True))['executables']
-            investigations=FramewisePlan(directory,context.manifest,operation,frozen,endpoints)
+            codrax_config=context.manifest['config'].get('codrax') or {}
+            endpoints=validate_config(dict(codrax_config,
+                enabled=bool(codrax_config.get('executables')) or not (review_candidates or review_snapshot is not None)))['executables']
+            investigations=FramewisePlan(directory,context.manifest,packet_operation,frozen,endpoints)
             investigations.matching_review_enabled=False
+            if flow is not None:
+                from .operation_execution_flow import limit_to_comparable_flow
+                investigations=limit_to_comparable_flow(investigations,flow)
+                if review_candidates or review_snapshot is not None:
+                    investigations.candidate_review_enabled=True
+                    investigations.operation_configuration=context.manifest['config']
+                    investigations.deterministic_frame_review=review_snapshot
+            elif operation_investigation:
+                investigations.operation_configuration=context.manifest['config']
             investigations.source_inputs=getattr(scans,'source_inputs',None)
+            if resource_facts and scans is not None:
+                from .summary_scan import SummaryFrameScans
+                bounded_scans=SummaryFrameScans(context.manifest['sources'],context.manifest['config'],
+                                               admitted_ranges=flow['windows'])
+                bounded_scans.source_inputs=scans.source_inputs
+                scans=bounded_scans
             packet['summary_architecture']=ARCHITECTURE
             if on_progress is not None:
                 def observe(report):
@@ -284,6 +352,28 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             saved_input_path=str(frozen),saved_input_sha256=checksum)
         if report.get('synthesis_status','complete')!='complete':
             analysis['synthesis_status']=report['synthesis_status']
+        refined=report.get('refined_frame_review') if framewise else None
+        if refined and not refined.get('measurements_changed',True):
+            analysis['operation_evidence_revision']=dict(frame_review_snapshot=refined,summary_revision=2)
+        elif refined:
+            try:
+                from . import operation_ledger, operation_resources
+                updated=_measure_operation_comparison(context.run,investigations,packet_operation,
+                    flow,resource_facts,refined,check,strict=True)
+                summary,details=operation_ledger.render_sections(operation=packet_operation,
+                    coverage=operation.get('operation_comparison_coverage'),execution_flow=flow,
+                    ranked_evidence=updated['comparison_ledger'],resources=resource_facts,
+                    preanalysis_statistics=preanalysis_statistics)
+                if resource_facts:
+                    details+=operation_resources.render(resource_facts, execution_flow=flow)
+                details+=updated.pop('file_io_html','')+updated.pop('runnable_html','')
+                details+=updated.pop('resource_assessments_html','')
+                analysis['operation_evidence_revision']=dict(updated,
+                    summary_html=summary,details_html=details,summary_revision=2)
+            except native_unit.NativeUnitCancelled:
+                raise
+            except Exception:
+                check();LOG.exception('stage=operation_candidate_evidence_revision status=retained_first_summary')
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         check();analysis=dict(status='failed');error=dict(type=type(exc).__name__,message=str(exc))
@@ -300,12 +390,31 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
     def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
     try:
         check()
+        from .single_version_summary import add_summary as summarize_single, edit_summaries, eligible as single_version
+        if single_version(context.manifest,result):
+            result=summarize_single(context,result,check)
+            try:
+                result=attach_single_version_statistics(context,result,check)
+            except native_unit.NativeUnitCancelled:
+                raise
+            except (OSError,RuntimeError,ValueError):
+                check()
+                LOG.exception('stage=single_version_operation_statistics status=failed')
+            return edit_summaries(context,result,check,on_progress=on_progress)
         if statistics_only:
             base=dict(result,overview=_clean(result['overview']))
             operations=select(base['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
                 statistics_only=True)
             if not operations:return base
             return _attach_statistics(context,base,operations,_prepare(context,base,operations,check),check)
+        from .summary_framewise import ARCHITECTURE
+        if (context.manifest['config'].get('summary_architecture')==ARCHITECTURE and
+                (result.get('report_layout') or {}).get('has_baseline') is not False and
+                result.get('kind')!='fence-gap'):
+            from .summary_sources import SummarySourceInputs
+            inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+            with inputs.cached():
+                return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs)
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
@@ -322,38 +431,180 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
             error_type=type(error).__name__,error=str(error))))
 
 
-def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True):
+def attach_single_version_statistics(context,result,check):
+    from .summary_framewise import FramewisePlan,assemble_framewise
+
+    overview=result['overview']
+    comparison=overview['operation_comparison']
+    operations=select(overview,has_baseline=False,statistics_only=True)
+    paths=_prepare(context,result,operations,check)
+    rows=[]
+    for row,operation in zip(comparison['rows'],operations):
+        check()
+        path,_=paths[operation['operation_id']]
+        directory=path.parent/('statistics-'+operation['operation_id'])
+        directory.mkdir(exist_ok=True)
+        plan=FramewisePlan(directory,context.manifest,operation,path,[])
+        plan.investigation_scope='statistics_only'
+        report=assemble_framewise(directory,{},{},[],plan,True,None,'','',single_version_sections=True)
+        rows.append(dict(row,operation_statistics=dict(html=Path(report['html_path']).read_text('utf-8'),
+            comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])))
+    return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
+
+
+def _measure_operation_comparison(run,plan,operation,flow,resources,review,check,*,strict=False):
+    from . import operation_ledger, operation_radar_work, operation_resources
+    from .operation_frame_work import build_frame_work_comparison
+
+    work=build_frame_work_comparison(plan,check,frame_reviews=review['rows'])
+    frame_evidence=operation_ledger.frame_step_evidence(plan,work,check)
+    ledger=operation_ledger.comparison_ledger(operation,plan.rows,*frame_evidence,execution_flow=flow,work=work)
+    operation_ledger.supplement_render_waits(plan,work,ledger,check)
+    radar=operation_radar_work.collect(plan,work,review['rows'],check,ledger=ledger)
+    operation_ledger.handoff_dependency_resources(work,ledger,radar)
+    directory=plan.directory
+    work_path=directory/'operation-frame-work.json'
+    atomic_json(work_path,work,ensure_ascii=False,allow_nan=False)
+    saved=dict(frame_work_path=work_path.relative_to(run).as_posix(),frame_review_snapshot=review)
+    targeted=None
+    if any(row.get('candidates') or (row['side']=='target' and row.get('point_comparisons')) for row in work['rows']):
+        try:
+            targeted=operation_resources.collect_targeted(plan.source_inputs,plan,flow,work,check,background=resources)
+            path=directory/'operation-targeted-resources.json'
+            atomic_json(path,targeted,ensure_ascii=False,allow_nan=False)
+            saved.update(targeted_resources_path=path.relative_to(run).as_posix(),
+                         file_io_html=operation_resources.render_file_io(targeted),
+                         runnable_html=operation_resources.render_runnable(targeted),
+                         resource_assessments_html=operation_resources.render_resource_assessments(targeted))
+        except native_unit.NativeUnitCancelled:
+            raise
+        except (OSError, RuntimeError, ValueError):
+            check()
+            if strict:
+                raise
+            LOG.exception('stage=operation_targeted_resource_comparison operation_id=%s',operation['operation_id'])
+    pairs,findings=operation_ledger.step_evidence(plan,resources=resources,work=work,targeted=targeted,check=check,
+                                               frame_evidence=frame_evidence)
+    ledger=operation_ledger.comparison_ledger(operation,plan.rows,pairs,findings,
+        execution_flow=flow,work=work,targeted=targeted)
+    ledger['radar_before_frame']=radar
+    if targeted:
+        operation_ledger.attach_dependency_resources(ledger,targeted)
+    path=directory/'operation-comparison-ledger.json'
+    atomic_json(path,ledger,ensure_ascii=False,allow_nan=False)
+    return dict(saved,comparison_ledger=ledger,comparison_ledger_path=path.relative_to(run).as_posix())
+
+
+def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True,source_inputs=None):
     from .summary_framewise import FramewisePlan,assemble_framewise
     from .operation_evidence import compare
     from . import operation_ledger
+    from .operation_execution_flow import limit_to_comparable_flow, review_execution_flow
+    from .operation_radar import align_operation_events
+    from .summary_sources import SummarySourceInputs
+    from .summary_statistics import SavedStatistics
     if not operations:return result
+    if investigate:
+        from . import operation_resources
     statistics={}
     evidence={}
     ledgers={}
     summary_facts={}
+    sources = (source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+               if investigate else None)
+    source_summaries = result.get('sources', ())
+    catalog_status = (context.manifest.get('local_tool_status') or {}).get('scope_catalog')
+    depth_count=depth_delta=0
+    high=context.manifest.get('config',{}).get('analysis_intensity')=='high'
+    version_delta=(result['overview'].get('version_comparison') or {}).get('frame_count_delta') or 0
+    if investigate:
+        operations=sorted(operations,key=lambda row: (-(row.get('frame_count_delta') or 0),
+            row.get('baseline_count') or 0,row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
     for operation in operations:
         check()
         identity=operation['operation_id'];path,_=paths[identity]
         try:
             directory=path.parent/('statistics-'+identity);directory.mkdir(exist_ok=True)
             plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
+            def align(target, baseline, bounds, *, operation_boundaries):
+                try:
+                    return align_operation_events(sources, target, baseline, bounds, operation['app_name'], check,
+                                                  behavior=True, operation_boundaries=operation_boundaries)
+                except native_unit.NativeUnitCancelled:
+                    raise
+                except (OSError, RuntimeError, ValueError):
+                    check()
+                    LOG.exception('stage=operation_event_alignment operation_id=%s target=%s baseline=%s',
+                                  identity, target, baseline)
+                    return None
+
+            flow=(review_execution_flow(plan, align if sources is not None else None,
+                                        source_summaries=source_summaries, catalog_status=catalog_status,
+                                        high_level_behavior=sources is not None)
+                  if operation.get('has_baseline',True) else None)
             if operation.get('has_baseline',True):
                 plan.use_native_matching(persist=False)
             report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
             statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
                 comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])
+            summary_groups=report['retained_statistics']
+            if flow is not None:
+                evidence[identity]=dict(execution_flow=flow)
+                if not flow['windows']:
+                    summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
+                                                execution_flow=flow)
+                    continue
+                if investigate and flow.get('stages'):
+                    try:
+                        resources = operation_resources.collect(sources, plan, flow, check)
+                        if resources is not None:
+                            resource_path = directory/'operation-resource-evidence.json'
+                            check()
+                            atomic_json(resource_path,resources,ensure_ascii=False,allow_nan=False)
+                            evidence[identity].update(resources=resources, resource_ledger=dict(
+                                path=resource_path.relative_to(context.run).as_posix(),
+                                schema=resources.get('schema')))
+                    except native_unit.NativeUnitCancelled:
+                        raise
+                    except (OSError, RuntimeError, ValueError):
+                        check()
+                        LOG.exception('stage=operation_resource_comparison operation_id=%s', identity)
+                plan=limit_to_comparable_flow(plan,flow)
+                comparable=SavedStatistics()
+                comparable.set_baseline_scope(plan.operation)
+                for row in plan.rows.values():comparable.add(row)
+                summary_groups=comparable.display_groups(list(comparable.roots))
+                evidence[identity]['preanalysis_statistics']=summary_groups
             summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
-                saved_frames=operation_ledger.saved_summary_frames(plan))
-            if investigate and (operation.get('frame_count_delta') or 0)>0:
-                packet=operation_ledger.build(context,plan,operation,check)
+                saved_frames=operation_ledger.saved_summary_frames(plan),execution_flow=flow,
+                preanalysis_statistics=summary_groups)
+            raw_delta=operation.get('frame_count_delta')
+            modern=investigate and bool(getattr(plan,'admitted_stages',None))
+            within_budget=high or depth_count<5 or (version_delta>0 and depth_delta<=version_delta and (raw_delta or 0)>0)
+            if modern and within_budget and raw_delta is not None and raw_delta>=0 and plan.operation['target_count']:
+                depth_count+=1;depth_delta+=raw_delta
+                from .operation_frame_review import review_operation_frames
+                plan.operation_configuration=context.manifest['config']
+                plan.source_inputs=sources
+                before=set(plan.rows)
+                frame_reviews=review_operation_frames(plan,None,check)
+                snapshot=dict(reviews=plan.reviews, rows=frame_reviews,
+                    control_rows={key:row for key,row in plan.rows.items() if key not in before})
+                saved=evidence[identity]
+                saved.update(_measure_operation_comparison(context.run,plan,operation,flow,
+                    saved.get('resources'),snapshot,check))
+                summary_facts[identity].update(ranked_evidence=saved['comparison_ledger'], saved_frames=())
+            elif investigate and not modern and (raw_delta or 0)>0:
+                plan.source_inputs=sources
+                packet=operation_ledger.build(context,plan,plan.operation,check)
                 if packet is not None:
                     ledger_path=directory/'operation-evidence-ledger.json'
                     check()
                     atomic_json(ledger_path,packet,ensure_ascii=False,allow_nan=False)
                     ledgers[identity]=(ledger_path,packet['test'])
-            comparison=compare(context,plan,operation,check,allow_trace=allow_trace)
+            comparison=compare(context,plan,plan.operation,check,allow_trace=allow_trace)
             if comparison is not None:
-                evidence[identity]=comparison
+                evidence.setdefault(identity,{}).update(comparison)
         except native_unit.NativeUnitCancelled:raise
         except Exception:
             check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
@@ -367,16 +618,24 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             atomic_json(path,packet,ensure_ascii=False,allow_nan=False)
         saved=evidence.setdefault(identity,{})
         saved['summary_html'],saved['details_html']=operation_ledger.render_sections(
-            packet,preanalysis_statistics=statistics[identity]['retained_statistics'],**summary_facts[identity])
+            packet, **summary_facts[identity], resources=saved.get('resources'))
         saved['ledger']=dict(schema=packet['schema'],
                              path=path.relative_to(context.run).as_posix(),
                              reconciliation=packet['reconciliation'],test=packet['test'],
                              trace_reads=packet['trace_reads'])
-    for identity,statistic in statistics.items():
+    for identity in statistics:
+        saved=evidence.setdefault(identity,{})
         if identity not in ledgers:
-            saved=evidence.setdefault(identity,{})
             saved['summary_html'], saved['details_html']=operation_ledger.render_sections(
-                preanalysis_statistics=statistic['retained_statistics'],**summary_facts[identity])
+                **summary_facts[identity], resources=saved.get('resources'))
+        if resources := saved.get('resources'):
+            saved['details_html'] += operation_resources.render(resources, execution_flow=saved.get('execution_flow'))
+        if file_io := saved.pop('file_io_html', None):
+            saved['details_html'] += file_io
+        if runnable := saved.pop('runnable_html', None):
+            saved['details_html'] += runnable
+        if assessed := saved.pop('resource_assessments_html', None):
+            saved['details_html'] += assessed
     overview=result['overview'];comparison=overview['operation_comparison'];rows=[]
     for row in comparison['rows']:
         identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
@@ -386,10 +645,22 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
-def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
+def edit_operation_summary(row, settings, check):
+    from .summary_editor import edit
+
+    evidence=row.get('operation_evidence') or {}
+    if not settings or not (html := evidence.get('summary_html')):
+        return row
+    rendered,receipt=edit(settings,html,check)
+    return dict(row,operation_evidence=dict(evidence,summary_html=rendered,editor_receipt=receipt))
+
+
+def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,source_inputs=None):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
     has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+    if not has_baseline and not (result['overview'].get('operation_comparison') or {}).get('rows'):
+        return result
     selected=select(result['overview'],has_baseline=has_baseline,
         intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
     base=dict(result,overview=_clean(result['overview']))
@@ -417,7 +688,45 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         paths=_prepare(context,base,inputs.values(),check);version_facts=None
     initial_investigation=has_baseline and framewise
     base=_attach_statistics(context,base,operations,paths,check,
-        investigate=initial_investigation,allow_trace=not initial_investigation)
+        investigate=initial_investigation,allow_trace=not initial_investigation,source_inputs=source_inputs)
+    if initial_investigation:
+        comparison=base['overview']['operation_comparison']
+        admissible=[]
+        coverage_by_operation={}
+        resources_by_operation={}
+        review_by_operation={}
+        comparison_coverage_by_operation={}
+        root_statistics_by_operation={}
+        for row in comparison['rows']:
+            evidence=row.get('operation_evidence') or {}
+            flow=evidence.get('execution_flow')
+            if flow and flow['windows']:
+                admissible.append(row)
+                identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+                coverage_by_operation[identity]=flow
+                resources_by_operation[identity]=evidence.get('resources')
+                review_by_operation[identity]=evidence.get('frame_review_snapshot')
+                root_statistics_by_operation[identity]=evidence.get('preanalysis_statistics',())
+                comparison_coverage_by_operation[identity]=(row.get('operation_statistics') or {}).get('comparison_coverage')
+        admitted_overview=dict(base['overview'],operation_comparison=dict(comparison,rows=admissible))
+        selected=select(admitted_overview,has_baseline=True,
+            intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
+        selected=[dict(row,execution_flow=coverage_by_operation[row['operation_id']],
+                       operation_resource_facts=resources_by_operation[row['operation_id']],
+                       frame_review_snapshot=review_by_operation[row['operation_id']],
+                       operation_preanalysis_statistics=root_statistics_by_operation[row['operation_id']],
+                       operation_comparison_coverage=comparison_coverage_by_operation[row['operation_id']]) for row in selected]
+        if version_requested and on_progress is not None:
+            from .version_comparison_scope import account as account_scope
+            rows=comparison['rows']
+            by_id={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
+                   for row in rows}
+            account,_=account_scope(version_facts[0],context.manifest,by_id,
+                                    base['overview'].get('version_comparison') or {},check)
+            findings=[dict(operation=row,operation_findings=items) for row in rows
+                      if (items:=version_summary._saved_findings(row))]
+            base=dict(base,overview=dict(base['overview'],version_execution_account=account,
+                agent_version_summary=version_summary._deterministic_version_summary(account,rows,findings)))
     analyses={}
     publication_lock=RLock();completed_operations=set()
     def publish_progress(snapshot=None):
@@ -434,10 +743,17 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
             publish_progress()
     if framewise and not publish_progress() and initial_investigation:
         return base
+    application_reviews=[]
+    if initial_investigation and config:
+        from .operation_behavior_report import (application_mismatch_evidence,
+            render_application_review, review_application_name)
+        for row in base['overview']['operation_comparison']['rows']:
+            if evidence := tuple(application_mismatch_evidence(row)):
+                application_reviews.append((row,evidence))
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     from .summary_sources import SummarySourceInputs
-    scans.source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+    scans.source_inputs=source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
     from .summary_codrax import CodraxSummaryInvestigations
     investigations=None if framewise else CodraxSummaryInvestigations(context.run,context.manifest,version_facts[0],selected,
         result.get('sources') or [],stopped,has_baseline=has_baseline)
@@ -450,18 +766,40 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
         # Keep configuration failures inside the existing per-operation result
         # path so saved statistics and the version report can still publish.
         slots=0
-    concurrency=max(1,min(len(selected),slots))
+    concurrency=max(1,min(len(selected)+len(application_reviews),slots))
     LOG.info('stage=operation_summary_admission operations=%d codrax_slots=%d concurrency=%d',
         len(selected),slots,concurrency)
     pool=ThreadPoolExecutor(max_workers=concurrency,thread_name_prefix='report-summary')
     futures={}
     try:
+        for row,evidence in application_reviews:
+            future=pool.submit(lambda operation,executions: asyncio.run(
+                review_application_name(operation,executions,config,check)),row,evidence)
+            futures[future]=('application',row)
         for operation in selected:
             path,count=paths[operation['operation_id']]
             kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
-            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=operation
+            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=('investigation',operation)
         for future in as_completed(futures):
-            operation=futures[future]
+            kind,operation=futures[future]
+            if kind=='application':
+                try:
+                    review=future.result()
+                except native_unit.NativeUnitCancelled:
+                    stop.set();raise
+                except Exception as exc:
+                    check()
+                    LOG.warning('stage=operation_application_name_inference status=unavailable error_type=%s',
+                                type(exc).__name__)
+                    continue
+                if review:
+                    with publication_lock:
+                        saved=operation['operation_evidence']
+                        heading='<h2>操作总结</h2>'
+                        summary=saved['summary_html'].replace(heading,heading+render_application_review(review),1)
+                        operation['operation_evidence']=dict(saved,application_name_inference=review,summary_html=summary)
+                        publish_progress()
+                continue
             try:
                 analysis=future.result()
             except native_unit.NativeUnitCancelled:
@@ -474,6 +812,26 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None):
                 publish_progress()
         check()
         combined=_attach(base,selected,analyses,revise=framewise)
+        if initial_investigation and config and selected:
+            overview=combined['overview']
+            comparison=overview['operation_comparison']
+            selected_operations={item['operation_id']:item for item in selected}
+            def edit_selected(row):
+                from .operation_summary_followup import supplement
+                key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+                if key not in selected_operations:
+                    return row
+                evidence = row.get('operation_evidence') or {}
+                try:
+                    evidence = supplement(context,selected_operations[key],evidence,config,scans.source_inputs,check)
+                except native_unit.NativeUnitCancelled:
+                    raise
+                except (OSError, RuntimeError, ValueError) as error:
+                    check()
+                    LOG.warning('stage=operation_followup status=retained reason=%s',type(error).__name__)
+                return edit_operation_summary(dict(row,operation_evidence=evidence),config,check)
+            edited=list(pool.map(edit_selected,comparison['rows']))
+            combined=dict(combined,overview=dict(overview,operation_comparison=dict(comparison,rows=edited)))
         if not version_requested:return combined
         if any((row.get('operation_evidence') or {}).get('summary_revision')==2
                for row in combined['overview']['operation_comparison']['rows']):

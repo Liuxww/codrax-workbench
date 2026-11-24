@@ -53,6 +53,7 @@ PERFSAGE_KERNEL int perfsage_analysis_unit_stream_abi();
 PERFSAGE_KERNEL int perfsage_analysis_unit_stream64_abi();
 namespace perfsage::unit {
 struct OwnedUnitOutcome;
+class SummaryFactCache;
 using ResultProgressObserver=void (*)(void*,const char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,std::uint64_t) noexcept;
 // Internal C++ entry for the real execute/reduce boundary. Legacy C ABI callers
@@ -62,7 +63,8 @@ int bounded_analysis_unit_boundary(const char*,std::size_t,const std::uint32_t*,
     PerfsageAnalysisUnitResult*,bool reduce,std::size_t limit,
     ResultProgressObserver observer=nullptr,void* observer_context=nullptr,
     PerfsageResultWriter writer=nullptr,void* writer_context=nullptr,
-    OwnedUnitOutcome* borrowed=nullptr,OwnedUnitOutcome** retained=nullptr) noexcept;
+    OwnedUnitOutcome* borrowed=nullptr,OwnedUnitOutcome** retained=nullptr,
+    SummaryFactCache* summary_facts=nullptr) noexcept;
 } // namespace perfsage::unit
 
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit_stream64(const char*,std::size_t,

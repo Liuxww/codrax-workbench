@@ -132,6 +132,16 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         try:
             if summarize_version:
                 from .operation_agent_summary import add_summaries,select
+                from .single_version_summary import eligible as single_version
+                if single_version(context.manifest,result):
+                    from .summary_publication import SummaryPublication
+                    total=len(result['overview']['operation_comparison']['rows'])
+                    with SummaryPublication(context,result,rows,cancelled,total=total) as summaries:
+                        result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.refresh)
+                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+                        summaries.state.update(finished=total,report_available=True)
+                        summaries.published()
+                        return result
                 from .trace_frame_analysis import eligible as ordinary_trace,frame_groups,analyze,without_narratives
                 if ordinary_trace(context.manifest,result):
                     result=without_narratives(result)

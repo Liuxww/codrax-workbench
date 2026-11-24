@@ -39,6 +39,13 @@ const nativeEvidence=fixture([{...rows[0],operation_evidence:{html:'<section>操
 nativeEvidence.open(0);
 assert(nativeEvidence.answer.srcdoc.includes('<body><section>操作劣化证据</section><p>原分析</p>'));
 const summaryList='<section><h2>操作总结</h2><ol><li>甲</li><li>乙</li><li>丙</li><li>丁</li></ol></section>';
+const singleDrawer=fixture([{...rows[0],
+ agent_analysis:{status:'succeeded',html:'<p>旧版模型总结</p>',generation_in_progress:true},
+ operation_evidence:{schema:'single-version-summary/1',summary_html:summaryList}}],true,false);
+singleDrawer.open(0);
+assert(singleDrawer.answer.srcdoc.includes(summaryList));
+assert(!singleDrawer.answer.srcdoc.includes('旧版模型总结'));
+assert(!singleDrawer.body.innerHTML.includes('结论生成中'));
 const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
 for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
  const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';
@@ -57,6 +64,18 @@ countDrawer.open(0);
 assert(countDrawer.answer.srcdoc.includes('<h2>操作总结</h2>'+countLine+'<ol>'));
 assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
 assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
+const rankedSupplement=extraEvidence.replace('差异统计','逐帧对照');
+const rankedDrawer=fixture([{...rows[0],operation_statistics:{html:'<html><body>'+countLine+
+ '<section><details class="root-statistics-section"><summary>根因统计</summary></details>'+
+ '<!-- operation-difference-details --></section><p>逐帧分析</p></body></html>'},
+ operation_evidence:{summary_html:summaryList.replace('</h2>','</h2>'+countSlot),
+ details_html:rankedSupplement,comparison_ledger:{findings:[]}}}]);
+rankedDrawer.open(0);
+const rankedHtml=rankedDrawer.answer.srcdoc;
+assert(rankedHtml.includes('<h2>操作总结</h2>'+countLine+'<ol>'));
+assert(rankedHtml.endsWith('</ol></section></body></html>'));
+assert(!rankedHtml.includes('查看对照明细')&&!rankedHtml.includes(rankedSupplement));
+assert(!rankedHtml.includes('逐帧分析'));
 assert(analyzed.body.innerHTML.includes('查看分析'));
 assert(!analyzed.body.innerHTML.includes('evil()')&&!analyzed.body.innerHTML.includes('&lt;title&gt;'));
 assert(analyzed.body.innerHTML.includes('分析失败')&&!analyzed.body.innerHTML.includes('/srv/private'));
@@ -139,7 +158,10 @@ const singleAnalyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',htm
 assert(singleAnalyzed.body.innerHTML.includes('查看分析'));
 singleAnalyzed.open(0);assert(singleAnalyzed.dialog.open&&singleAnalyzed.answer.srcdoc.includes('当前操作根因'));
 singleAnalyzed.close.click();assert(!singleAnalyzed.dialog.open&&!singleAnalyzed.answer.srcdoc);
-assert(single.body.innerHTML.includes('未纳入 TOP5'));
+assert(single.body.innerHTML.includes('未生成分析'));
+const singleSummary=fixture([{...rows[0],operation_evidence:{summary_html:summaryList}}],true,false);
+singleSummary.open(0);
+assert(singleSummary.answer.srcdoc.includes('<h2>操作总结</h2>'));
 
 const linked=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<button data-codrax-frame="selected">原文</button>',frame_comparisons:[{comparison_id:'selected',target_frame:{observation_id:'exact-target'}}]}}]);
 linked.showPage('frame');

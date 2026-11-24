@@ -1349,7 +1349,7 @@ void compact_checkpoint(Value& value,const std::uint32_t* stop){
 int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
         PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
         ResultProgressObserver observer,void* observer_context,PerfsageResultWriter writer,void* writer_context,
-        OwnedUnitOutcome* borrowed,OwnedUnitOutcome** retained) noexcept {
+        OwnedUnitOutcome* borrowed,OwnedUnitOutcome** retained,SummaryFactCache* summary_facts) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
@@ -1412,6 +1412,12 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         ReductionProgress progress;progress.callback=observer;progress.context=observer_context;
         ControlView control{cancelled};control.progress=observer?&progress:nullptr;
         check(control);auto request=parse_json({bytes,size});check(control);
+        if(summary_facts) {
+            const auto schema=request.at("schema").text();
+            if(schema!="native-summary-frame-scan-request/1"&&schema!="native-analysis-unit-request/1")
+                throw std::invalid_argument("invalid summary fact query");
+            control.summary_facts=summary_facts;
+        }
         const auto& marker_transport=request.at("marker_learning_transport");
         if(!marker_transport.null()) {
             if(marker_transport.text()!="native-marker-learning-batches/1")throw std::invalid_argument("unsupported marker learning transport");
@@ -1602,6 +1608,20 @@ PERFSAGE_KERNEL int perfsage_native_outcome_checkpoint64(const char* bytes,std::
 PERFSAGE_KERNEL int perfsage_execute_analysis_unit(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
         perfsage::facts::result_transport_limit);
+}
+PERFSAGE_KERNEL void* perfsage_summary_fact_cache_open(const char* directory) {
+    if(!directory||!*directory)return nullptr;
+    try { return new perfsage::unit::SummaryFactCache(directory); }
+    catch(...) { return nullptr; }
+}
+PERFSAGE_KERNEL void perfsage_summary_fact_cache_close(void* cache) {
+    delete static_cast<perfsage::unit::SummaryFactCache*>(cache);
+}
+PERFSAGE_KERNEL int perfsage_execute_summary_fact_query(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void* cache) {
+    return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
+        static_cast<perfsage::unit::SummaryFactCache*>(cache));
 }
 PERFSAGE_KERNEL int perfsage_reduce_analysis_units(const char* bytes,std::size_t size,const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result){
     return perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,true,

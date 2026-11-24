@@ -64,6 +64,7 @@ def prepare(outcome,manifest):
     from ..report_frame_info import frame_information
     from .native_preview_projection import project_previews
     from .legacy_report_adapter import _project_frames,_report_profile,_saved_frame_explanations,_frame_members
+    from .summary_trace_intervals import _source_bounds
     from .trace_display_names import recover_application_labels
     analysis=outcome['analysis']
     if analysis.get('frame_card_schema')!=SCHEMA:
@@ -80,9 +81,10 @@ def prepare(outcome,manifest):
     members.update(row['observation_id'] for row in rows if row.get('native_frame_explanations'))
     audit={}
     mechanisms=_saved_frame_explanations(rows,eligible_ids=members,audit_out=audit)
-    unmatched={row['target_observation_id']:row.get('reason') for row in
+    matches={row['target_observation_id']:row for row in
         ((analysis.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows',[])
-        if row.get('target_observation_id') and row.get('status')=='unmatched'}
+        if row.get('target_observation_id')}
+    unmatched={identity:row.get('reason') for identity,row in matches.items() if row.get('status')=='unmatched'}
     fresh=[row for row in rows if 'frame_card' not in row]
     pages=_project_frames(fresh,by_id,display,profile,unmatched,mechanisms,audit)
     indexed={page['frame_key']:page for page in pages}
@@ -94,6 +96,9 @@ def prepare(outcome,manifest):
             continue
         identity=row['observation_id']
         page=row.get('frame_card') if 'frame_card' in row else indexed.get(identity)
+        candidates=matches.get(identity,{}).get('preanalysis_candidates')
+        if page and candidates:
+            page['preanalysis_candidates']=candidates
         if row.get('side')=='baseline' and 'frame_card' not in row:
             page=_baseline_page(row,profile,mechanisms,audit)
         if page and row.get('side')=='target':
@@ -145,13 +150,23 @@ def prepare(outcome,manifest):
                 'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform')}
         record['frame_card']=visible_card(page)
         records.append(record)
+    source_rows = []
+    for raw_source in analysis.get('sources', []):
+        source = {k: v for k, v in raw_source.items() if k in
+                  ('source_id', 'side', 'path', 'sha256', 'status', 'error_code', 'error',
+                   'target_detection_status', 'skipped_invalid', 'analysis_skipped', 'application_check',
+                   'archive_member', 'clock_alignment', 'trace_integrity')}
+        try:
+            first, last = _source_bounds(raw_source)
+        except ValueError:
+            pass  # Older or unavailable sources can have no saved Trace bounds.
+        else:
+            source.update(trace_start_ns=first, trace_end_ns=last)
+        source_rows.append(source)
     page_metadata=dict(status=analysis['status'],frame_result_schema='completed-frame-results/1',
         frame_card_schema=SCHEMA,frame_cards_prepared=True,run_id=manifest['run_id'],
         overview_conclusion_basis=analysis.get('overview_conclusion_basis'),
-        sources=[{k:v for k,v in source.items() if k in
-            ('source_id','side','path','sha256','status','error_code','error','target_detection_status',
-             'skipped_invalid','analysis_skipped','application_check')}
-            for source in analysis.get('sources',[])],findings=records)
+        sources=source_rows,findings=records)
     if 'frame_count_summary' in analysis:
         page_metadata['frame_count_summary']=analysis['frame_count_summary']
     if 'operation_startup_states' in analysis:

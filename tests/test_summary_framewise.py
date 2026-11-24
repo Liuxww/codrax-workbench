@@ -52,6 +52,41 @@ def test_native_matching_bypass_preserves_strict_reference_and_unmatched(tmp_pat
     assert json.loads((tmp_path/'frame-matching-review.json').read_text('utf8'))['review_status']=='skipped_native'
 
 
+@pytest.mark.parametrize('refine', [False, True])
+def test_verified_candidate_revision_after_deterministic_publication(tmp_path, monkeypatch, refine):
+    _, packet, owner = plan(tmp_path, baseline=True)
+    owner.matching_review_enabled = False
+    owner.candidate_review_enabled = True
+    previous = dict(frame_id=10, start_ns=10, end_ns=11, state=0)
+    revised = dict(frame_id=20, start_ns=20, end_ns=21, state=0)
+    previous_rows = [dict(observation_id='f0', decision='retain', admitted=[previous],
+        rejected=[], execution_id='exec', side='target', frame_id=1, previous_frame_id=10)]
+    owner.deterministic_frame_review = dict(rows=previous_rows, control_rows={}, reviews={})
+    settings = {'enabled': True} if refine else None
+    calls = []
+
+    def model_review(plan, config, check):
+        calls.append(config)
+        assert plan.candidate_review_rows == previous_rows
+        plan.rows['revised'] = dict(revised, observation_id='revised', vsync_id=20)
+        plan.reviews['f0'] = dict(decision='retain', candidate_observation_id='revised')
+        return [dict(previous_rows[0], admitted=[revised])]
+
+    monkeypatch.setattr('perfsage.vnext.operation_frame_review.review_operation_frames', model_review)
+    monkeypatch.setattr(owner, 'run', lambda *args: [])
+    result = module.invoke_framewise_summary(settings, tmp_path, packet, None, lambda: False,
+        task_name='verified candidate revision', scans=None, plan=owner)
+    if refine:
+        assert calls == [settings]
+        snapshot = result['refined_frame_review']
+        assert snapshot['rows'][0]['admitted'] == [revised]
+        assert snapshot['reviews']['f0']['candidate_observation_id'] == 'revised'
+        assert snapshot['control_rows']['revised']['vsync_id'] == 20
+    else:
+        assert not calls and 'refined_frame_review' not in result
+        assert owner.candidate_review_rows == previous_rows
+
+
 def test_matching_review_cannot_invent_candidates_or_drop_frames(tmp_path):
     rows,packet,owner=plan(tmp_path,baseline=True)
     owner.inventory()
@@ -137,21 +172,29 @@ def test_paired_scope_excludes_unpaired_targets(tmp_path,monkeypatch):
     assert calls==['f0'] and len(result)==1
 
 
-def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monkeypatch):
+@pytest.mark.parametrize('review_matching',[False,True])
+def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monkeypatch,review_matching):
     import langchain_openai
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-    from langchain_core.messages import AIMessage
+    from langchain_core.messages import AIMessage,SystemMessage
     from test_summary_investigation import answer
     from perfsage.vnext.summary_agent import invoke_summary
     rows,packet,owner=plan(tmp_path,baseline=True)
+    owner.matching_review_enabled=review_matching
+    packet['analysis_task']='operation_degradation_comparison'
     packet['summary_architecture']=module.ARCHITECTURE
     observed=[]
+    system_prompts=[]
     class Model(FakeMessagesListChatModel):
         def bind_tools(self,tools,**kwargs):
             observed.extend(t.name for t in tools);return self
+        def _generate(self,messages,*args,**kwargs):
+            system_prompts.extend(m.content for m in messages if isinstance(m,SystemMessage))
+            return super()._generate(messages,*args,**kwargs)
     responses=[AIMessage(content='',tool_calls=[dict(name='read_evidence',args=dict(observation_id='f'+str(i%3)),id=str(i))]) for i in range(4)]
-    responses.append(AIMessage(content=json.dumps(dict(frame_reviews=[dict(target_observation_id=r['observation_id'],
-        decision='insufficient',candidate_observation_id='',reason='no baseline') for r in rows]))))
+    if review_matching:
+        responses.append(AIMessage(content=json.dumps(dict(frame_reviews=[dict(target_observation_id=r['observation_id'],
+            decision='insufficient',candidate_observation_id='',reason='no baseline') for r in rows]))))
     responses.extend([AIMessage(content=json.dumps(answer(rows),ensure_ascii=False)),AIMessage(content='{"amendments":[]}')])
     monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model(responses=responses))
     monkeypatch.setattr(module,'export_window',fake_export)
@@ -165,7 +208,14 @@ def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monke
     result=invoke_summary(settings,tmp_path,packet,60,lambda:False,task_name='framewise test',investigations=owner)
     assert len(result['frame_comparisons'])==3 and result['frame_matching_review_complete']
     assert result['synthesis_status']=='complete'
-    assert 'investigate_operation' not in observed and 'review_frame_matches' in observed
+    assert 'investigate_operation' not in observed
+    assert ('review_frame_matches' in observed) is review_matching
+    if review_matching:
+        assert any('当前读取阶段已结束，只提交review_frame_matches' in prompt
+                   and '第三步 · 帧匹配复核' in prompt and '共有点位对照' in prompt
+                   for prompt in system_prompts)
+    else:
+        assert not system_prompts and not observed
     assert '逐帧原文 f0' in Path(result['markdown_path']).read_text('utf8')
     assert Path(result['markdown_path']).read_text('utf8').startswith('# 辅助统计与快速分析')
     assert Path(result['markdown_path']).read_text('utf8').index('逐帧原文 f0')<Path(result['markdown_path']).read_text('utf8').index('逐帧原文 f1')
@@ -383,7 +433,7 @@ def test_execution_delta_requires_a_shared_execution_and_displays_execution_ids(
     assert '<strong style="color:#b91c1c">同执行差值不可用</strong>' in text
     assert '<strong style="color:#b91c1c">原始差值 +1</strong>' in text
     assert '<th scope="col">一级分类</th><th scope="col">二级分类</th>' in text
-    assert '.root-cause-table .root-cause-category{background:transparent}' in text
+    assert '.root-cause-table tbody th{background:transparent}' in text
     assert text.count('<th scope="rowgroup" rowspan="2" class="root-cause-category">函数负载</th>')==1
     assert '<details class="root-cause-frames"><summary>查看帧</summary>' in text
     markdown=Path(result['markdown_path']).read_text('utf8')
@@ -527,6 +577,19 @@ def test_single_version_retains_execution_coverage_and_duration(tmp_path):
     assert '<td>exec</td><td>3</td><td>不适用</td><td>不适用</td><td>125.000</td><td>不适用</td>' in html
     assert '单版本；基线不适用' in html and '测试执行覆盖差异' not in html
     assert '测试任务执行与对照覆盖' in markdown
+    _,html,markdown=module.comparison_coverage(owner,single_version_view=True)
+    assert '<td>exec</td><td>3</td><td>125.000</td>' in html
+    assert '测试任务执行覆盖' in markdown and '基线' not in html
+    owner.operation.update(test_scene_name='Case',count_comparison_available=True)
+    owner.sources['zero-source']=dict(owner.sources['s'],source_id='zero-source',test_case_execution_id='zero-exec')
+    owner.operation_scopes.append(dict(source_id='zero-source',side='target',test_case_name='Case',
+        test_case_execution_id='zero-exec',operation_name='滚动',start_us=1000,end_us=201000))
+    value,html,_=module.comparison_coverage(owner,single_version_view=True)
+    assert [row['target_frames'] for row in value['executions']]==[3,0]
+    assert '<td>zero-exec</td><td>0</td><td>200.000</td>' in html
+    owner.operation['count_comparison_available']=False
+    _,html,_=module.comparison_coverage(owner,single_version_view=True)
+    assert 'zero-exec' not in html
 
     owner.investigation_scope='statistics_only'
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'','')

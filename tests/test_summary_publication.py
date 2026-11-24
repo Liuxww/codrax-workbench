@@ -461,7 +461,8 @@ def test_saved_summary_adapter_reads_metadata_and_bounds_terminal_marker(tmp_pat
     monkeypatch.setattr(ResultReader,'read',observed)
     monkeypatch.setattr(ResultReader,'iter_findings',forbidden)
     assert summary_run_pending(run) is pending
-    assert keys==[('kind','frame_card_schema','overview','run_id')]
+    # The bounded metadata read includes dataset layout for single-version eligibility.
+    assert keys==[('kind','frame_card_schema','overview','run_id','report_layout')]
 
 
 @pytest.mark.parametrize('damage',['missing_manifest','broken_manifest','missing_analysis','broken_analysis','different_analysis_run','different_directory'])
@@ -545,13 +546,13 @@ def test_saved_summary_resume_survives_report_replacement_without_native_continu
         assert list(result['findings'])==saved['findings']
         updated=dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='succeeded')))
         on_progress(updated,finished=1,total=1)
-        # Both previous publications replaced the reader's original file. The
-        # owned disk rows still contain the exact numeric/causal/matching facts.
+        # The progress publication replaced the reader's original file.
+        # The owned rows still contain the exact numeric/causal/matching facts.
         assert list(result['findings'])==saved['findings']
         return updated
     monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
     result=engine._analyze_run(run,resume=True)
-    assert publications==[False,False,True]
+    assert publications==[False,True]
     assert read_result(run/'analysis.json')['findings']==saved['findings']
     assert result['overview']['agent_version_summary']['status']=='succeeded'
     assert json.loads((run/'summary-progress.json').read_text('utf8'))['terminal_published'] is True

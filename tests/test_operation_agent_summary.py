@@ -124,13 +124,25 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
         return validated.result
     monkeypatch.setattr(run_publication,'persist_analysis',persist)
 
+    attach_statistics=ops._attach_statistics
+    def statistics(*args,**kwargs):
+        prepared=attach_statistics(*args,**kwargs)
+        for row in prepared['overview']['operation_comparison']['rows']:
+            # Test publication after the operation has passed the compare gate.
+            # The synthetic frame rows have no operation catalogue themselves.
+            evidence=row['operation_evidence']
+            evidence['execution_flow']['windows']={'source-target':[(0,1000)],'source-baseline':[(0,1000)]}
+            evidence['comparison_ledger']={'raw':{'target':row['target_count'],'baseline':row['baseline_count']}}
+        return prepared
+    monkeypatch.setattr(ops,'_attach_statistics',statistics)
+
     def run(context,operation,*args,**kwargs):
         first,terminal=publications[0]
         assert not terminal and all(row.get('operation_statistics') for row in first['overview']['operation_comparison']['rows'])
         investigated.append(operation['frame_count_delta'])
         if operation['frame_count_delta']==8:
-            finding=dict(status='succeeded',answer_markdown='## 结论\n- 本区间出现新增 & 等待，修正预分析判断。\n\n## 证据\n原始点位')
-            return dict(status='succeeded',frame_comparisons=[finding,finding])
+            return dict(status='succeeded',operation_evidence_revision=dict(
+                summary_html='<p>候选复核后重算了同一操作的比较证据。</p>',summary_revision=2))
         return dict(status='failed')
     monkeypatch.setattr(ops,'_run',run)
     def version(context,combined,*args,**kwargs):
@@ -146,13 +158,9 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
     first=next(row for row in publications[0][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
     revised=next(row for row in publications[-2][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
     assert first['operation_evidence'].get('summary_revision') is None
-    assert 'ledger' in first['operation_evidence']
     assert revised['operation_evidence']['summary_revision']==2
-    assert revised['operation_evidence']['ledger']==first['operation_evidence']['ledger']
-    assert revised['operation_evidence']['summary_html'].count('本区间出现新增 &amp; 等待，修正已有记录判断。')==1
-    assert '预分析' not in revised['operation_evidence']['summary_html']
-    assert 'codrax agent' not in revised['operation_evidence']['summary_html']
-    assert '原始点位' not in revised['operation_evidence']['summary_html']
+    assert revised['operation_evidence']['comparison_ledger']==first['operation_evidence']['comparison_ledger']
+    assert revised['operation_evidence']['summary_html']=='<p>候选复核后重算了同一操作的比较证据。</p>'
     pending=[row for row in publications[0][0]['overview']['operation_comparison']['rows'] if 'agent_analysis' in row]
     assert len(pending)==expected and all(row['agent_analysis']['status']=='pending' for row in pending)
     assert sorted(investigated,reverse=True)==[8,7,6,5,4,1][:expected]
@@ -160,12 +168,16 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
 
 def test_agent_starts_only_after_first_operation_report_is_published(tmp_path,monkeypatch):
     from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext import operation_execution_flow
 
     context,result=setup(tmp_path,[8])
     context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
     result['frame_card_schema']=SCHEMA
     publications=[]
     calls=[]
+    flow=dict(executions=[],windows={'trace':(0,1)})
+    monkeypatch.setattr(operation_execution_flow,'review_execution_flow',lambda *args,**kwargs:flow)
+    monkeypatch.setattr(operation_execution_flow,'limit_to_comparable_flow',lambda plan,flow:plan)
     monkeypatch.setattr(ops,'_run',lambda *args,**kwargs:calls.append(True))
     def reject(snapshot,**kwargs):
         publications.append(snapshot)
@@ -257,26 +269,253 @@ def test_operation_selection_extends_until_strictly_above_version_delta(version_
 
 
 @pytest.mark.parametrize('partial',[False,True])
-def test_single_version_summarizes_top_counts_and_composes_version(tmp_path,monkeypatch,partial):
+def test_single_version_covers_all_operations_without_model(tmp_path,monkeypatch,partial):
     context,result=setup(tmp_path,[1,6,3,5,4,2,0])
+    context.summary_model=None
     result['report_layout']=dict(has_baseline=False)
     result['findings'].rows=[row for row in result['findings'].rows if row['side']=='target']
     target=sum(row['count'] for row in result['findings'].rows)
     result['overview']['version_comparison']=dict(target_frame_count=target)
     result['overview']['operation_comparison']=operation_comparison(result['findings'].rows,target,0,complete=not partial)
-    calls,_=transport(monkeypatch)
+    def forbidden(*args,**kwargs):pytest.fail('single-version summary started the comparison workflow')
+    monkeypatch.setattr(ops,'_add_summaries',forbidden)
     output=ops.add_summaries(context,result)
-    assert len(calls)==6
     summary=output['overview']['agent_version_summary']
-    assert summary['operation_count']==7 and 'Overall' in summary['html']
+    assert summary['generation_mode']=='deterministic'
+    assert '分布在 7 项操作' in summary['html']
     assert '增量' not in summary['html'] and '基线影响' not in summary['html']
-    for path in (context.run/'operation-summaries').rglob('input.jsonl'):
-        header=json.loads(path.read_text('utf-8').splitlines()[0])
-        if 'operation' not in header:continue
-        assert header['operation']['has_baseline'] is False
-        assert 'baseline_count' not in header['operation'] and 'frame_count_delta' not in header['operation']
-    ops.add_summaries(context,output)
-    assert len(calls)==6
+    assert ('未完整对账' in summary['html']) is partial
+    for row in output['overview']['operation_comparison']['rows']:
+        html=row['operation_evidence']['summary_html']
+        assert html.startswith('<section><h2>操作总结</h2>')
+        assert f'共 {row["target_count"]} 帧丢帧' in html
+        statistics=row['operation_statistics']['html']
+        assert '测试任务执行覆盖' in statistics and '预分析根因统计' in statistics
+        assert '基线丢帧' not in statistics and '基线影响' not in statistics
+
+
+def test_single_version_impact_deduplicates_frames_and_separates_estimates(tmp_path):
+    context,result=setup(tmp_path,[0,0])
+    context.summary_model=None
+    result['report_layout']=dict(has_baseline=False)
+    records=result['findings']
+    records.rows=[row for row in records.rows if row['side']=='target']
+    for row in records.rows:
+        row['frame_card']['target']['analysis_results']=[
+            dict(root_cause='布局负载',root_cause_id='function_load',primary_function='layout',
+                 scheduler_state='running',status='supported',impact_duration_ns=9_000_000),
+            dict(root_cause='CPU 供给不足',root_cause_id='cpu_supply',scheduler_state='running',
+                 status='supported',impact_duration_ns=10_000_000),
+            dict(root_cause='只有唤醒',root_cause_id='sleep_dependency',scheduler_state='sleep',
+                 status='candidate',impact_duration_ns=11_000_000),
+        ]
+    duplicate=copy.deepcopy(records.rows[0]);duplicate['observation_id']='same-frame'
+    records.rows.append(duplicate)
+    result['overview']['version_comparison']=dict(target_frame_count=2)
+    result['overview']['operation_comparison']=operation_comparison(records.rows[:2],2,0)
+    output=ops.add_summaries(context,result)
+    html=output['overview']['agent_version_summary']['html']
+    assert 'layout 执行负载</strong><p>涉及 2 帧，函数独占 Running累计 18 ms' in html
+    assert 'CPU 供给不足（估算）</strong><p>涉及 2 帧，CPU 供给损失估算累计 20 ms' in html
+    assert html.index('layout 执行负载') < html.index('CPU 供给不足（估算）')
+    assert '只有唤醒' not in html
+
+
+def test_single_version_resources_are_visible_in_their_finding(monkeypatch):
+    from perfsage.vnext import single_version_summary as single
+
+    sample = dict(kind='io_blocking', impact_ns=1_000_000, start_ns=0, end_ns=10_000_000,
+                  scope=dict(operation_start_us=0, operation_end_us=10_000), point_intervals=[],
+                  previous_stage=None, stage=None,
+                  trace_observations=dict(layout_to_draw=dict(start_ns=1_000_000, end_ns=2_000_000,
+                                                              start_point='layout', end_point='draw-VRI[Test]')),
+                  resource_observations=dict(id='resource', status='observed',
+                      layer='host_or_guest_unresolved', covered_ns=8_000_000, running_ns=3_000_000,
+                      runnable_episode={'all_busy_ns': 2_000_000}, presentation=False,
+                      totals={'interrupts': [dict(relation='same_cpu_running_overlap',
+                                                  object='IRQ', duration_ns=50_000)],
+                              'storage_io': [dict(relation='thread_io_wait', object='I/O wait', duration_ns=1_000_000)]}))
+    item = dict(title='主线程 I/O', frames=1, impact_ns=1_000_000, measured_frames=1,
+                caliber='阻塞时长', sample=sample)
+    monkeypatch.setattr(single, '_sample_text', lambda sample: '代表帧 Vsync ID 7')
+    html = single._render(dict(total_frames=1, complete=True, unexplained_frames=0,
+                               findings=[item, dict(item, title='另一问题')]),focus=[])
+    assert '<details' not in html and html.count('同帧资源证据') == 1
+    assert '发生阶段（代表帧）' in html and '操作开始后 0 ms 至 10 ms' in html
+    assert '具体阶段待定位' in html and '布局完成' not in html
+    assert html.index('主线程 I/O') < html.index('同帧资源证据') < html.index('另一问题')
+    assert '可运行核均忙 2 ms' in html and '中断与同核关键线程 Running 重叠 IRQ 0.05 ms' in html
+    assert '宿主与客体的资源归属未核实' in html and '帧线程调度仅覆盖 8 ms' in html
+    assert 'I/O wait' not in html and '丢帧归因待核实' in html
+
+
+def test_single_version_phase_uses_the_bound_work_or_wait_interval():
+    from perfsage.vnext.single_version_summary import _operation_stage
+
+    sample = dict(kind='function_load', state='running', cause_tid=7, thread_id=7, function='measure',
+                  start_ns=2_000_000, end_ns=8_000_000,
+                  scope=dict(operation_start_us=1_000, operation_end_us=9_000),
+                  stage=None, previous_stage='activityResume', point_intervals=[(3_000_000,4_000_000)],
+                  trace_observations=dict(layout_to_draw=dict(start_ns=5_000_000, end_ns=7_000_000,
+                                                              start_point='layout', end_point='draw-VRI[Test]')))
+    assert _operation_stage(sample).startswith('界面测量（measure）')
+    assert '操作开始后 1 ms 至 7 ms' in _operation_stage(sample)
+    assert 'activityResume' in _operation_stage(sample)
+    wait = dict(sample, kind='io_blocking', point_intervals=[])
+    wait['trace_observations'] = dict(sample['trace_observations'],
+        io_caller=dict(evidence=[dict(start_ns=5_500_000, end_ns=6_000_000)]))
+    assert _operation_stage(wait).startswith('布局完成（layout）到开始绘制（draw-VRI[Test]）')
+    wait['trace_observations']['io_caller']['evidence'].append(dict(start_ns=3_000_000, end_ns=3_500_000))
+    wait['work_stages']={'measure': [(2_000_000, 4_000_000)]}
+    assert '1/2 段发生在界面测量（measure），其余等待阶段待定位' in _operation_stage(wait)
+
+
+def test_single_version_trace_conclusion_does_not_require_saved_io_root():
+    from perfsage.vnext.single_version_summary import _observed_io, _render_observed_io
+
+    sample = dict(kind='function_load', frame_id=7, start_ns=0, end_ns=10_000_000,
+                  scope=dict(operation_start_us=0, operation_end_us=10_000),
+                  previous_stage=None, stage=None,
+                  resource_observations=dict(id='physical-frame', status='observed', io_wait_ns=3_000_000,
+                      io_caller=dict(caller='page_load', module='[kernel]', duration_ns=2_000_000,
+                                     evidence=[dict(start_ns=1_000_000, end_ns=3_000_000)])))
+    packet = dict(operation=['App', 'Case', 'Op'], findings=[{'sample': sample}, {'sample': sample}])
+    observed = _observed_io(packet)
+    assert observed['count']==1 and observed['bound_stage'] is None
+    html = _render_observed_io(observed, version=False)
+    assert '1 个已查代表帧中，有 1 个' in html
+    assert 'Vsync 7' in html and '3 ms I/O 等待，其中 2 ms 可定位到 page_load[kernel]' in html
+
+
+@pytest.mark.parametrize('rewrite',[False,True])
+def test_single_version_model_groups_references_without_rewriting_evidence(tmp_path,monkeypatch,rewrite):
+    context,result=setup(tmp_path,[0])
+    result['report_layout']=dict(has_baseline=False)
+    row=result['findings'].rows[0]
+    result['findings'].rows=[row]
+    result['overview']['operation_comparison']=operation_comparison([row],1,0)
+    row['frame_card']['target']['analysis_results']=[
+        dict(root_cause='布局负载',root_cause_id='function_load',primary_function='layout',
+             scheduler_state='running',status='supported',impact_duration_ns=9_000_000)]
+    attempts=[]
+    previews=[]
+    def publish(result, *, finished):
+        assert not attempts and finished==0
+        assert result['overview']['agent_version_summary']['generation_mode']=='deterministic'
+        previews.append(result)
+    async def compose(settings,prompt,evidence,check,**kwargs):
+        section, = evidence['sections']
+        attempts.append(section['section'])
+        assert '流程从第 2 步开始' in prompt
+        assert kwargs['request_seconds']==1200
+        item, = section['facts']
+        assert item['frames']==1 and 'layout' in item['points']
+        topic, = section['topics']
+        focus=dict(topic=topic['topic'],title='',text=topic['draft'])
+        if rewrite:
+            focus['text']+='影响 9 帧'
+        return dict(sections=[dict(section=section['section'],paragraphs=[focus])])
+    monkeypatch.setattr(summary_agent,'request_operation_json',compose)
+    summary=ops.add_summaries(context,result,on_progress=publish)['overview']['agent_version_summary']
+    assert len(previews)==1
+    assert '涉及 1 帧，函数独占 Running累计 9 ms' in summary['html']
+    assert '影响 9 帧' not in summary['html']
+    assert '<ol class="summary-problems">' in summary['html']
+    assert '</strong><p>' in summary['html']
+    assert '<strong>关键证据</strong>' not in summary['html'] and '<strong>查证断点</strong>' not in summary['html']
+    assert summary['generation_mode']==('deterministic' if rewrite else 'langchain')
+    assert attempts.count('frames')==attempts.count('version')==(3 if rewrite else 1)
+
+
+def test_shared_editor_retries_timeout_and_bad_json_and_recovers(monkeypatch):
+    from perfsage.vnext import summary_editor as model
+
+    html = model.section_html('version',[model.fact_html('<li>证据。</li>','single-problem-0')])
+    plan = dict(sections=[dict(section='version',paragraphs=[dict(topic='f1',title='',text='{{f1}}')])])
+    outcomes=iter([TimeoutError(),json.JSONDecodeError('bad response','',0),plan])
+    calls=[]
+    async def request(settings,prompt,evidence,check,**options):
+        calls.append(options['request_seconds'])
+        value=next(outcomes)
+        if isinstance(value,Exception):
+            raise value
+        return value
+    monkeypatch.setattr(summary_agent,'request_operation_json',request)
+    assert model.edit({'enabled':True},html,lambda:None)[1]==dict(status='langchain_verified',plan=plan)
+    assert calls==[1200,1200,1200]
+
+
+def test_shared_editor_does_not_retry_authentication_failure(monkeypatch):
+    import httpx
+    from openai import AuthenticationError
+    from perfsage.vnext import summary_editor as model
+
+    html = model.section_html('version',[model.fact_html('<li>证据。</li>','single-problem-0')])
+    calls=[]
+    async def request(*args,**kwargs):
+        calls.append(True)
+        raise AuthenticationError('denied',response=httpx.Response(401,request=httpx.Request('POST','https://invalid.test')),
+                                  body=None)
+    monkeypatch.setattr(summary_agent,'request_operation_json',request)
+    assert model.edit({'enabled':True},html,lambda:None)[1]==dict(
+        status='deterministic_fallback',reason='AuthenticationError')
+    assert calls==[True]
+
+
+def test_single_version_themes_keep_resource_context_on_its_own_frame():
+    from perfsage.vnext.single_version_themes import validate_themes
+
+    evidence=dict(A1=dict(kind='aggregate',topic='io',frame_ref='frame-a'),
+                  A2=dict(kind='aggregate',topic='scheduling',frame_ref='frame-b'),
+                  T1=dict(kind='trace_wait',topic='io',frame_ref='frame-b',point='page_load'),
+                  R1=dict(kind='same_frame_observation',frame_ref='frame-b',fully_occupied_runnable_ns=20),
+                  R2=dict(kind='same_frame_observation',frame_ref='frame-c',fully_occupied_runnable_ns=20),
+                  R3=dict(kind='same_frame_observation',frame_ref='frame-b',fully_occupied_runnable_ns=None))
+    io=dict(topic='io',relation='single_topic',evidence=['A1','T1'],context=[])
+    scheduling=dict(topic='scheduling',relation='single_topic',evidence=['A2'],context=['R1'])
+    assert validate_themes(dict(themes=[io,scheduling]),evidence,version=False)==[io,scheduling]
+    with pytest.raises(ValueError,match='across frame boundaries'):
+        validate_themes(dict(themes=[io,dict(scheduling,context=['R2'])]),evidence,version=False)
+    with pytest.raises(ValueError,match='does not change'):
+        validate_themes(dict(themes=[io,dict(scheduling,context=['R3'])]),evidence,version=False)
+    with pytest.raises(ValueError,match='does not change'):
+        validate_themes(dict(themes=[dict(io,context=['R1'])]),evidence,version=False)
+    with pytest.raises(ValueError,match='omitted verified'):
+        validate_themes(dict(themes=[dict(io,evidence=['A1'])]),evidence,version=False)
+
+
+def test_single_version_parallel_theme_requires_the_same_physical_frame():
+    from perfsage.vnext.single_version_themes import _physical_frame, validate_themes
+
+    sample=dict(source_id='capture',thread_id=4,start_ns=100,end_ns=200)
+    frame=_physical_frame(sample)
+    work=dict(kind='aggregate',topic='application_work',frame_ref=frame,estimated=False,
+              representative=dict(wait_context=True,known_ns=10))
+    lock=dict(kind='aggregate',topic='locks',frame_ref=frame,estimated=False,
+              representative=dict(known_ns=8))
+    theme=dict(topic='parallel',relation='parallel_frame',evidence=['A1','A2'],context=[])
+    response=dict(themes=[theme])
+    assert validate_themes(response,dict(A1=work,A2=lock),version=False)==[theme]
+    for alternative in (dict(sample,source_id='another'),dict(sample,thread_id=5),dict(sample,end_ns=199)):
+        with pytest.raises(ValueError,match='same frame'):
+            validate_themes(response,dict(A1=work,A2=dict(lock,frame_ref=_physical_frame(alternative))),version=False)
+    split=dict(themes=[dict(topic='application_work',relation='single_topic',evidence=['A1'],context=[]),
+                       dict(topic='locks',relation='single_topic',evidence=['A2'],context=[])])
+    with pytest.raises(ValueError,match='split verified'):
+        validate_themes(split,dict(A1=work,A2=lock),version=False)
+
+
+def test_single_version_cross_operation_blocking_points_require_shared_identity():
+    from perfsage.vnext.single_version_themes import validate_themes
+
+    wait=dict(kind='trace_wait',topic='io',point='page_load',operation='restart A',frame_ref=None)
+    theme=dict(topic='io',relation='same_blocking_point',evidence=['T1','T2'],context=[])
+    response=dict(themes=[theme])
+    assert validate_themes(response,dict(T1=wait,T2=dict(wait,operation='restart B')),version=True)==[theme]
+    with pytest.raises(ValueError,match='different blocking points'):
+        validate_themes(response,dict(T1=wait,T2=dict(wait,point='another',operation='restart B')),version=True)
+    with pytest.raises(ValueError,match='across operations'):
+        validate_themes(response,dict(T1=wait,T2=wait),version=True)
 
 
 @pytest.mark.parametrize('baseline_status',['normal','jank'])
@@ -367,6 +606,9 @@ def test_optional_summary_failure_still_publishes_base_report(tmp_path,monkeypat
     monkeypatch.setattr(result['findings'],'close',lambda:state.update(closed=True),raising=False)
     def persist(context,validated,**kwargs):
         output=validated.result
+        if not kwargs.get('terminal',True) and 'agent_version_summary' not in output['overview']:
+            assert output['overview']['version_comparison']==original['version_comparison']
+            return output
         summary=output['overview']['agent_version_summary']
         assert summary['status']==('failed' if failure=='prepare' else 'succeeded')
         if failure!='prepare':
@@ -383,7 +625,7 @@ def test_optional_summary_failure_still_publishes_base_report(tmp_path,monkeypat
             totals=ReportTotals(1,1,1,0),frames=[],group_cases=GroupCases([],{}),roots=FrameCauseSummary([],[]),accounting=ReportAccounting([]))
         data['overview']['agent_version_summary']=output['overview']['agent_version_summary']
         html=ReportRenderer().render(data)
-        assert ('总结未生成' in html if failure=='prepare' else '版本总结（部分结果）' in html)
+        assert ('版本总结生成失败' in html if failure=='prepare' else '版本总结（部分结果）' in html)
         assert 'injected optional' not in html
         (tmp_path/'base-report.html').write_text(html,'utf-8')
         return output
@@ -548,6 +790,16 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         id='fixture',url='https://model.invalid/chat/completions',model='fixture')]) if version_scope else None)
     assert completed['status']=='completed',completed
     result=read_result(completed['artifacts']['analysis.json'])
+    if has_baseline:
+        # Loose captures have no verified common execution or operation window.
+        # Preserve the native statistics and stop before interval investigation.
+        summary=result['overview']['agent_version_summary']
+        assert summary['transport']=='saved-operation-statistics/1'
+        assert summary['investigated_operation_count']==0 and not calls
+        row,=result['overview']['operation_comparison']['rows']
+        assert row['operation_evidence']['execution_flow']['executions'][0]['reason']=='execution_identity_unavailable'
+        assert 'agent_analysis' not in row
+        return
     if not version_scope and level!='high':
         assert not calls
         assert 'trace_frame_analysis' not in result['overview'] and 'agent_version_summary' not in result['overview']
@@ -567,10 +819,14 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         frames=[frame for group in ordinary['groups'] for frame in group['agent_analysis']['frame_comparisons']]
     else:
         summary=result['overview']['agent_version_summary']
-        assert summary['transport']==summary_agent.SCHEMA and summary['operation_count']==1
-        analysis=result['overview']['operation_comparison']['rows'][0]['agent_analysis']
-        frames=analysis['frame_comparisons']
-        assert analysis['status']=='succeeded'
+        assert summary['schema']=='single-version-summary/1' and not calls
+        assert '共 3 帧丢帧' in summary['html']
+        row,=result['overview']['operation_comparison']['rows']
+        assert row['operation_evidence']['summary_html'].startswith('<section><h2>操作总结</h2>')
+        progress=Path(completed['artifacts']['analysis.json']).with_name('summary-progress.json')
+        state=json.loads(progress.read_text('utf-8'))
+        assert state['terminal_published'] and state['report_available'] and state['finished']==state['total']==1
+        return
     assert len(frames)==3
     if not version_scope:
         cards={row['observation_id']:row['frame_card'] for row in result['findings'] if row.get('side')=='target'}
@@ -585,11 +841,7 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     assert all(frame['status']=='succeeded' and frame['report']['html_path'] for frame in frames)
     for investigation in {frame['investigation_id'] for frame in frames}:
         assert len({frame['report']['html_path'] for frame in frames if frame['investigation_id']==investigation})==1
-    if version_scope:
-        assert original in unescape(analysis['html']) and '版本综合摘要' in summary['html']
-        assert analysis['retained_statistics'] and not analysis['issues']
     published=Path(completed['artifacts']['report.html']).read_text('utf-8')
-    if version_scope:assert '预分析根因统计' in unescape(published)
     assert 'Codrax 原始逐帧结论' in unescape(published)
 
 

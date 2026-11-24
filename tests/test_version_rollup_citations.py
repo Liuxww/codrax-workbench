@@ -66,7 +66,7 @@ def test_empty_model_json_uses_existing_bounded_retry(monkeypatch,failures):
     else:
         with pytest.raises(llm.RetryableSummaryError,match='malformed answer JSON'):
             asyncio.run(llm._request(settings()['endpoints'][0],[],time.monotonic()+5,lambda:False))
-    assert len(calls)==min(failures+1,llm.MAX_RETRIES+1)
+    assert len(calls)==min(failures+1,llm.MODEL_RETRIES+1)
 
 
 def test_completed_parts_reused_without_accepting_changed_receipts(tmp_path):

@@ -178,6 +178,14 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
         context.summary_model=dict(enabled=True,endpoints=[dict(id='console',
             url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions',model='synthetic-summary',api_key='synthetic')])
         output=ops.add_summaries(context,result)
+    if not has_baseline:
+        from perfsage.vnext.single_version_summary import SCHEMA
+        summary=output['overview']['agent_version_summary']
+        row,=output['overview']['operation_comparison']['rows']
+        assert summary['status']=='succeeded' and summary['schema']==SCHEMA
+        assert row['target_count']==3 and row['operation_evidence']['schema']==SCHEMA
+        assert not any(item['action']=='summary_model' for item in calls)
+        return
     analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
     assert analysis['status']=='succeeded'
     assert len(analysis['issues'])==1
@@ -313,7 +321,7 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     scenarios={row['name']:row for row in report['scenarios']}
     for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
-                       ('fence_window',[]),('version_target',['frame_standard','frame_standard']),('version_comparison',[])):
+                       ('fence_window',[]),('version_target',[]),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
     # Equal counts select no operation. Saved-only version rollup has no

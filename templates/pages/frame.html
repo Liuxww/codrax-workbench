@@ -14,19 +14,21 @@
       {% if report_data.frame.overview.observed_jank_count | default(none) is not none %}<div class="metric-footnote" id="frameObservedCount">检测记录 {{ report_data.frame.overview.observed_jank_count | int }} 帧；此处为已定位的逐帧记录，包含原因未明确的帧。</div>{% endif %}
     </article>
     {% if layout.has_baseline | default(true) %}<article class="metric-card" data-target-frame-only>
-      <div class="metric-label">{{ '预分析匹配基线' if report_data.frame.matching_review_applied | default(false) else '成功匹配基线' }}</div>
-      {% set paired_count = report_data.frame.overview.matched_frame_count + (report_data.frame.overview.reference_frame_count | default(0)) %}
-      {% set target_count = report_data.frame.overview.target_frame_count %}
+      <div class="metric-label">已匹配基线</div>
+      {% set match_counts = report_data.frame.reviewed_match_counts | default({}) %}
+      {% set paired_count = match_counts.matched | default(report_data.frame.overview.matched_frame_count) %}
+      {% set unmatched_count = match_counts.unmatched | default(report_data.frame.overview.target_frame_count - paired_count) %}
+      {% set target_count = paired_count + unmatched_count %}
       <div class="metric-value">{{ paired_count }}</div>
-      <div class="metric-footnote">{{ "%.1f%%"|format(paired_count / target_count * 100 if target_count else 0) }}；含同操作参考</div>
+      <div class="metric-footnote">{{ "%.1f%%"|format(paired_count / target_count * 100 if target_count else 0) }}</div>
     </article>
     <article class="metric-card" data-target-frame-only>
-      <div class="metric-label">{{ '预分析未匹配' if report_data.frame.matching_review_applied | default(false) else '未匹配' }}</div>
-      <div class="metric-value">{{ report_data.frame.overview.unmatched_frame_count }}</div>
-      <div class="metric-footnote">{{ "%.1f%%"|format(report_data.frame.overview.unmatched_ratio) }}</div>
+      <div class="metric-label">未匹配</div>
+      <div class="metric-value">{{ unmatched_count }}</div>
+      <div class="metric-footnote">{{ "%.1f%%"|format(unmatched_count / target_count * 100 if target_count else 0) }}</div>
     </article>{% endif %}
   </section>
-  {% if report_data.frame.matching_review_applied | default(false) %}<p class="muted">匹配计数沿用原生预分析。已复核帧的卡片与筛选使用复核结果；匹配依据不足时保留原基线作为参考，不再展示原双帧差异结论。</p>{% endif %}
+  {% if report_data.frame.operation_matching_applied | default(false) %}<p class="muted">已完成操作总结复核的帧使用复核结果，一对多按一个目标帧计数。</p>{% endif %}
 
   <section class="panel filters-panel">
     <div class="filters frame-filters">

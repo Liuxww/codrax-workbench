@@ -16,6 +16,7 @@ class IntervalInputs:
     reviews: Mapping
     operation: Mapping
     operation_scopes: Sequence
+    operation_catalogue: bool = False
     admitted_ranges: Mapping | None = None
     admitted_stages: Sequence | None = None
 
@@ -121,10 +122,29 @@ def _window(plan,value,side,row=None):
         trace_start_ns=first,trace_end_ns=last,export_start_ns=lo,export_end_ns=hi,
         interval_complete=first<=start and end<=last)
 
+def _operation_catalogue_windows(plan,windows,rows,basis):
+    if not getattr(plan,'operation_catalogue',False) or basis=='original_traces':
+        return None
+    if basis=='same_execution_operation':
+        return windows if all(window['interval_complete'] for window in windows) else None
+    complete=[]
+    try:
+        for window,row in zip(windows,rows):
+            source=plan.sources[window['source_id']]
+            bounds=_operation_bounds(plan,row or {},source)
+            if bounds is None:return None
+            start,end=bounds
+            if not (window['trace_start_ns']<=start<=window['start_ns']<window['end_ns']<=end<=window['trace_end_ns']):
+                return None
+            complete.append(_window(plan,dict(window,start_ns=start,end_ns=end),window['side'],row))
+    except (TypeError,ValueError,OverflowError):
+        return None
+    return complete
+
 
 def plan_interval_groups(plan:IntervalInputs,targets):
     """Use native aligned ranges first; source/operation identities bound groups."""
-    grouped={};errors={}
+    grouped={};operation_segments={};errors={}
     admitted=getattr(plan,'admitted_ranges',None)
     stages=getattr(plan,'admitted_stages',None)
     stages_by_source={}
@@ -137,7 +157,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
         try:
             row=plan.rows[identity];review=plan.reviews[identity]
             candidate=review.get('candidate_observation_id')
-            base=plan.rows.get(candidate) if candidate else None
+            controls=review.get('candidate_observation_ids') or ([candidate] if candidate else [])
+            base=plan.rows.get(controls[0]) if controls else None
             comparison=row.get('comparison') or {}
             if not isinstance(comparison,dict):raise ValueError('saved frame comparison must be an object')
             context=comparison['codrax_context'] if 'codrax_context' in comparison else row.get('codrax_context')
@@ -210,25 +231,45 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     raise ValueError('unknown execution identity requires explicit original Trace inputs')
                 if a.get('test_case_name') is not None and b.get('test_case_name') is not None and a['test_case_name']!=b['test_case_name']:
                     raise ValueError('Trace comparison cannot cross test cases')
+            anchors=[[window['start_ns'],window['end_ns']] for window in windows] if basis=='paired_key_events' else []
+            operation_windows=_operation_catalogue_windows(plan,windows,(row,base),basis) if stages is None else None
             if baseline is None or basis!='paired_key_events':
                 windows=[_window(plan,dict(target,start_ns=row['start_ns'],end_ns=row['end_ns'],
                     thread_id=row['thread_id']),'target',row)]
                 basis='frame'
-                candidate=None
+                controls=[]
             elif stages is not None:
                 basis='comparable_stage'
             material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]
             key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
                 execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),
-                case=a.get('test_case_name'),windows=material_windows))
+                case=a.get('test_case_name'),windows=material_windows,operation_windows=operation_windows))
             group=grouped.setdefault(key,dict(target_ids=[],frame_ids=[],windows=windows,basis=basis))
+            if stages is not None:
+                group['comparable_stage']=True
+                group['aligned_segments']=[anchors]
+            if operation_windows:
+                group['operation_windows']=operation_windows
+                operation_id=stable_id('operation-observation',operation_windows)
+                group['operation_observation_id']=operation_id
+                if anchors:operation_segments.setdefault(operation_id,anchors)
+            if operation_windows and baseline is not None:
+                group['comparable_stage']=bool(native_identity or (
+                    x and x==y and a.get('test_case_name') and a['test_case_name']==b.get('test_case_name')))
+            if operation_windows and anchors:
+                aligned=group.setdefault('aligned_segments',[])
+                if anchors not in aligned:
+                    if len(aligned)<8:aligned.append(anchors)
+                    else:group['aligned_segments_truncated']=True
             group['target_ids'].append(identity)
-            for item in (identity,candidate):
+            for item in (identity,*controls):
                 if item and item not in group['frame_ids']:group['frame_ids'].append(item)
         except (KeyError,ValueError,TypeError,OverflowError) as error:
             errors[identity]=dict(error_type=type(error).__name__,error=str(error))
     groups=[]
     for key,group in grouped.items():
+        segment=operation_segments.get(group.get('operation_observation_id'))
+        if segment:group['operation_timing_segment']=segment
         group['id']=stable_id('trace-interval-request',dict(materials=key,members=group['target_ids'],frames=group['frame_ids']))
         groups.append(group)
     return groups,errors

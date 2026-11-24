@@ -50,7 +50,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_population='application-only-no-independent-rs/1',
             frame_investigation='all-detected-jank/1',
             case_execution_pipeline='local-working-set/1',
-            operation_startup_states='main-thread-bindApplication/1',
+            operation_startup_states='platform-main-thread-lifecycle/2',
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,

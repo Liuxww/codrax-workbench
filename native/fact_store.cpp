@@ -591,6 +591,12 @@ void Builder::event(Event& e){
             count=std::int64_t(current?*current+1:1);
         }
         if(!known_state)throw std::runtime_error("unknown prev_state");
+        if(operation_preemption&&flag=="R+"&&prev>0&&nxt>0&&retains(t,t+1)) {
+            auto& switches=store.metadata["operation_preemption_switches"];
+            if(switches.null())switches=Value::array();
+            switches.push(Object{{"source_line",l},{"timestamp_ns",t},{"cpu",cpu},
+                {"prev_tid",prev},{"next_tid",nxt},{"next_comm",field(f,"next_comm")}});
+        }
         if(running_cpu.count(cpu)&&running_cpu[cpu]!=prev)scheduler_damage(l,"CPU_switch_discontinuity",{prev,running_cpu[cpu]},cpu);
         if(nxt&&active.count(nxt)&&active[nxt].state==1&&(!running_cpu.count(cpu)||running_cpu[cpu]!=nxt))
             scheduler_damage(l,"thread_running_on_multiple_CPUs",{nxt},cpu);

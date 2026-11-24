@@ -24,12 +24,24 @@ def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
     def span(t, end, label, tid=100, pid=100, app='com.example.app'):
         event(t,tid,pid,app,f'B|{pid}|{label}')
         event(end,tid,pid,app,'E')
-    if not truncated:span(0,.001,'captureStart')
-    if bind=='main':span(bind_time,bind_time+.01,'bindApplication')
-    if bind=='worker':span(.1,.11,'bindApplication',101)
-    if bind=='other':span(.1,.11,'bindApplication',200,200,'com.other.app')
-    if not truncated:span(.3,.31,'activityStart')
-    span(1,1.01 if normal else 1.1,'Choreographer#doFrame 42')
+    if not truncated:
+        if platform=='harmony':span(0,.001,'captureStart',tid=9,pid=9,app='init')
+        else:span(0,.001,'captureStart')
+    if platform=='harmony':
+        if bind in ('main','existing'):
+            birth=.08 if bind=='main' else .02
+            rows.append((birth,f'init-9 (9) [000] .... {birth:.9f}: sched_process_fork: comm=init pid=9 child_comm=com.example.app child_pid=100\n'))
+        if bind=='main':
+            span(.1,.11,'H:MainThread::HandleLaunchApplication')
+            span(.2,.21,'H:JsUIAbility::OnStart')
+        span(.3,.31,'H:JsUIAbility::OnForeground')
+        span(1,1.1,'H:OnVsyncEvent now:1000000000 vsyncId:42')
+    else:
+        if bind=='main':span(bind_time,bind_time+.01,'bindApplication')
+        if bind=='worker':span(.1,.11,'bindApplication',101)
+        if bind=='other':span(.1,.11,'bindApplication',200,200,'com.other.app')
+        if not truncated:span(.3,.31,'activityStart')
+        span(1,1.01 if normal else 1.1,'Choreographer#doFrame 42')
     if duplicate_main:span(1,1.1,'Choreographer#doFrame 42',200,200)
     if worker_frame:span(1,1.1,'Choreographer#doFrame 42',101)
     span(1.3,1.31,'captureEnd')
@@ -78,6 +90,15 @@ def test_bind_before_200ms_window_is_saved_with_exact_main_thread(tmp_path,platf
 def test_bind_uses_half_open_operation_bounds(tmp_path,bind_time,state):
     result,_=run_startup(tmp_path,bind_time=bind_time)
     assert result['analysis']['operation_startup_states'][0]['state']==state
+
+
+@pytest.mark.parametrize('bind,state',[('main','cold'),('existing','hot'),('none','unknown')])
+def test_harmony_operation_startup_uses_lifecycle_and_process_birth(tmp_path,bind,state):
+    result,_=run_startup(tmp_path,platform='harmony',bind=bind)
+    row,=result['analysis']['operation_startup_states']
+    assert row['platform']=='harmony' and row['main_thread_id']==100
+    assert row['state']==state and row['bind_application_ns'] is None
+    assert row['startup_evidence']['activation_marker'].startswith('H:JsUIAbility::')
 
 
 def test_two_main_processes_with_same_application_name_remain_unknown(tmp_path):
@@ -223,6 +244,10 @@ def test_saved_states_reach_checkpoint_summary_packet_and_render(tmp_path):
     (tmp_path/'render').mkdir()
     report=render_saved_summary(tmp_path/'render',display,{})
     assert comparison['text'] in Path(report['html_path']).read_text('utf-8')
+    single=dict(operation,has_baseline=False,
+        startup_state_comparison=compare(raw['analysis']['operation_startup_states']))
+    display=project_answer(answer,evidence,dict(operation=single))
+    assert display['startup_state_comparison']['text']=='启动条件 · 目标 冷启动 1 次'
 
 
 @pytest.mark.parametrize('conflict',[False,True])

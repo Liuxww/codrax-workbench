@@ -38,6 +38,35 @@ ConstraintFactsSource::ConstraintFactsSource(const facts::Store& store,const Con
     }
     for(auto& cpu:idle_)std::stable_sort(cpu.second.begin(),cpu.second.end(),[](const auto& a,const auto& b){return a.at("start_ns").integer()<b.at("start_ns").integer();});
 }
+const std::vector<ConstraintFactsSource::Running>& ConstraintFactsSource::running_on(I cpu) const {
+    static const std::vector<Running> empty;
+    const auto found=running_.find(cpu);
+    return found==running_.end()?empty:found->second;
+}
+
+const std::vector<facts::MetadataRow>& ConstraintFactsSource::scheduler_idle_on(I cpu) const {
+    static const std::vector<facts::MetadataRow> empty;
+    const auto found=idle_.find({cpu,1});
+    return found==idle_.end()?empty:found->second;
+}
+
+Value ConstraintFactsSource::bracketed_cpu_mask(I tid,I start,I end) const {
+    const auto* family=store_->metadata_family("next_info");
+    if(!family)return {};
+    const auto& points=rows(field(*family,std::to_string(tid)));
+    const auto after=std::upper_bound(points.begin(),points.end(),start,
+        [](I stamp,const auto& point){return stamp<rows(point)[0].integer();});
+    if(after==points.begin()||after==points.end()||rows(*after)[0].integer()!=end)return {};
+    const auto& before=rows(*std::prev(after));
+    const auto& resume=rows(*after);
+    auto initial=snapshot(before[1].text());
+    const auto last=snapshot(resume[1].text());
+    if(initial.null()||last.null()||initial.at("format").text()!=last.at("format").text()||
+       initial.at("allowed_cpus").json()!=last.at("allowed_cpus").json())return {};
+    initial["source_lines"]=Array{before[2],resume[2]};
+    return initial;
+}
+
 Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
                                  const Value& ranked_topology,const ControlView& control) const{
     const auto* family=store_->metadata_family("next_info");if(!family)return Object{};

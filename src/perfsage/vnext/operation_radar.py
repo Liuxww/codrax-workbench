@@ -3,7 +3,60 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from perfsage import native_unit
-from perfsage.native_trace_text import export_frame_window
+from perfsage.native_trace_text import TraceWindowEmpty, export_frame_window, export_window
+
+
+def _export_operation_window(inputs, source, output, start, end, *, bounded, cancelled):
+    try:
+        if (shared_export := getattr(inputs, 'export', None)) is not None:
+            return shared_export(source,output,start,end,bounded=bounded,cancelled=cancelled)
+        export=export_window if bounded else export_frame_window
+        return export(source,output,start,end,cancelled=cancelled)
+    except TraceWindowEmpty:
+        return None
+
+
+def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
+                           operation_boundaries=None):
+    """Query only the operation's event landmarks on both sides."""
+    cancelled = lambda: (check() or False)
+    captures, observed = [], {}
+    with inputs.borrow([target, baseline], check) as sources, TemporaryDirectory(dir=inputs.run) as scratch:
+        for identity in (target, baseline):
+            check()
+            source = sources[identity]
+            start, end = bounds[identity]
+            if source['format'] in ('text_ftrace', 'openharmony_sys'):
+                clip = Path(scratch) / (source['side'] + '.ftrace')
+                exported = _export_operation_window(inputs,source,clip,start,end,bounded=True,cancelled=cancelled)
+                if exported is None:
+                    return dict(schema='operation-event-alignment-gap/1',source_id=identity,
+                                reason='operation_window_no_trace_events') if behavior else None
+                if not exported['complete']:
+                    return None
+                source = dict(source, path=str(clip), format='text_ftrace')
+            request = dict(schema='native-summary-frame-scan-request/1', source=source,
+                           configuration=inputs.configuration, start_ns=start, end_ns=end, thread_id=0)
+            if behavior:
+                request['operation_behavior_only'] = True
+            else:
+                request.update(catalogue_application=application, operation_landmarks_only=True)
+            result = native_unit.execute(request, cancelled=cancelled)
+            if behavior:
+                captures.append(dict(result, source_id=identity, side=source['side']))
+                if operation_boundaries is not None:
+                    captures[-1]['operation_boundaries'] = operation_boundaries[identity]
+                continue
+            if (result.get('trace_integrity') or {}).get('status') == 'loss_observed':
+                return None
+            captures.append(result['landmarks'])
+            observed[source['side']] = result['application_observed']
+    if behavior:
+        return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+            operation_behavior=captures, operation_application=application), cancelled=cancelled)
+    comparison = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        operation_landmarks=captures), cancelled=cancelled)
+    return dict(comparison, application_observed=observed)
 
 
 def catalogue(source, configuration, application, start_ns, end_ns, cancelled=lambda: False):
@@ -13,7 +66,9 @@ def catalogue(source, configuration, application, start_ns, end_ns, cancelled=la
 
 
 def investigate_capture(source, configuration, application, start_ns, end_ns, scratch,
-                        *, frames=None, windows=None, cancelled=lambda: False):
+                        *, frames=None, windows=None, work_frames=None, binder_requests=None,
+                        defer_binder_downstream=False, bounded=False, cancelled=lambda: False,
+                        source_inputs=None):
     """Load the relevant source once and let the kernel query all requested frames."""
     request = dict(schema='native-summary-frame-scan-request/1',
         source=source, configuration=configuration, catalogue_application=application,
@@ -22,20 +77,39 @@ def investigate_capture(source, configuration, application, start_ns, end_ns, sc
         request['operation_frame_requests'] = frames
     if windows is not None:
         request['operation_reference_windows'] = windows
+    if work_frames is not None:
+        request['operation_work_frames'] = work_frames
+        if defer_binder_downstream:
+            request['defer_binder_downstream'] = True
+    if binder_requests is not None:
+        del request['exhaustive_operation'], request['catalogue_application']
+        request['operation_binder_downstream_requests'] = binder_requests
     if source['format'] in ('openharmony_sys_export', 'trace_streamer_db', 'perfetto_sqlite_export'):
         result = native_unit.execute(request, cancelled=cancelled)
     else:
         with TemporaryDirectory(dir=scratch) as directory:
             clip = Path(directory) / 'operation.ftrace'
-            exported = export_frame_window(source, clip, start_ns, end_ns, cancelled=cancelled)
+            exported = _export_operation_window(source_inputs,source,clip,start_ns,end_ns,
+                                                bounded=bounded,cancelled=cancelled)
+            if exported is None:
+                return dict(status='investigation_incomplete',reason='operation_window_no_trace_events')
             if not exported['complete']:
                 return dict(status='investigation_incomplete', reason='incomplete_export')
             request['source'] = dict(source, path=str(clip), format='text_ftrace')
+            if work_frames is not None or binder_requests is not None:
+                for key in ('sha256', 'size_bytes', 'file_identity', 'cache_directory', 'fact_path'):
+                    request['source'].pop(key, None)
             result = native_unit.execute(request, cancelled=cancelled)
+    if binder_requests is not None:
+        if result.get('schema') != 'native-operation-binder-downstream/1':
+            raise native_unit.NativeUnitUnavailable('native library does not support Binder downstream queries')
+        return dict(result, status='measured')
     if any('investigations' not in sequence or
-           ((frames or windows is None) and 'detector_rows' not in sequence)
+           ((frames or windows is None and work_frames is None) and 'detector_rows' not in sequence)
            for sequence in result['sequences']):
         raise native_unit.NativeUnitUnavailable('native library does not support operation investigations')
+    if work_frames is not None and 'frame_work' not in result:
+        raise native_unit.NativeUnitUnavailable('native library does not support operation frame work windows')
     return dict(result, status='measured')
 
 

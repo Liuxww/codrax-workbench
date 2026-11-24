@@ -49,7 +49,7 @@ def isolated_marker_history(tmp_path, monkeypatch):
 
 
 def run_raw(tmp_path, populations, *, operations=False, reverse_sources=False,
-            overrides=None, wrapped=False, unavailable_baseline=False, save=False):
+            overrides=None, wrapped=False, unavailable_baseline=False, save=False, frame_cards=False):
     """Each tuple is (source identity, side, frames); all facts originate in ftrace."""
     sources = []
     for sid, side, frames in populations:
@@ -84,7 +84,11 @@ def run_raw(tmp_path, populations, *, operations=False, reverse_sources=False,
         request['manifest']['manifest'] = copy.deepcopy(manifest)
     request['input_assets'] = [dict(source, cache_directory=str(tmp_path / 'facts' / source['source_id']))
                                for source in sources if source['status'] == 'observed']
+    if frame_cards:
+        request.update(output_profile='report', final_frame_results=True, frame_cards_only=True)
     outcome = native_unit.execute(request)
+    if frame_cards:
+        return outcome, manifest, request
     analysis = trace_result(outcome['analysis'], manifest)
     document = analysis['comparison_contract']['frame_matching']
     assert document['matching_audit']['revision'] == REVISION
@@ -215,6 +219,11 @@ def test_main_thread_near_candidates_lower_quality_without_adding_pairs(tmp_path
 
 
 def test_alternative_lists_are_bounded_and_omissions_are_explicit(tmp_path):
+    from perfsage.vnext import completed_frames
+    from perfsage.vnext.frame_card_records import prepare
+    from perfsage.vnext.summary_framewise import FramewisePlan
+    from perfsage.vnext.version_summary import _frame
+
     _, _, document = run_raw(tmp_path, operation_candidates(9), operations=True)
     row, = document['rows']
     assert row['status'] == 'baseline_normal' and document['counts']['baseline_normal'] == 1
@@ -225,6 +234,24 @@ def test_alternative_lists_are_bounded_and_omissions_are_explicit(tmp_path):
     assert row['quality'] == 'low'
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 18
     assert len(document['baseline_references']) == 1
+
+    ranked = row['preanalysis_candidates']
+    assert 1 < len(ranked) <= 5
+    assert [item['rank'] for item in ranked] == list(range(1, len(ranked) + 1))
+    assert len({(item['source_id'], item['thread_id'], item['start_ns'], item['end_ns']) for item in ranked}) == len(ranked)
+    assert all(item['side'] == 'baseline' and item['execution_id'] == 'A' and item['thread_id'] == 100 and
+               item['start_ns'] < item['end_ns'] for item in ranked)
+    outcome, manifest, request = run_raw(tmp_path, operation_candidates(9), operations=True, frame_cards=True)
+    prepared = prepare(outcome, manifest)
+    completed_frames.save(tmp_path, request, prepared, nullcontext, lambda: False)
+    saved, _ = completed_frames.load(tmp_path, request)
+    records = saved['analysis']['findings']
+    target = next(item for item in records if item['observation_id'] == row['target_observation_id'])
+    assert target['frame_card']['preanalysis_candidates'] == ranked
+    facts = tmp_path / 'summary-facts.jsonl'
+    facts.write_text(json.dumps(_frame(target)) + chr(10), encoding='utf8')
+    plan = FramewisePlan(tmp_path, manifest, {'operation_id': 'open'}, facts, [])
+    assert plan.rows[target['observation_id']]['preanalysis_candidates'] == ranked
 
 
 def test_anchor_cap_keeps_real_refs_and_explicit_omission_count(tmp_path):

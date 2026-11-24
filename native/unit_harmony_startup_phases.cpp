@@ -3,8 +3,10 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <optional>
 #include <string_view>
 #include "marker_semantics.h"
+#include "trace_source_metadata.h"
 
 namespace perfsage::unit {
 namespace {
@@ -100,20 +102,26 @@ struct Index {
 };
 // Only explicit birth evidence permits reaching outside the original scope.
 // Thread first-observed time is not a process creation witness.
-bool same_incarnation(const Store& store,I tid,I a,I b) {
+std::optional<I> incarnation_birth(const Store& store,I tid,I a,I b) {
     const auto& table=at(store.metadata,"thread_lifecycles");
-    const auto* map=std::get_if<Object>(&table.data);if(!map)return false;
-    const auto found=map->find(std::to_string(tid));if(found==map->end())return false;
-    const auto* rows=std::get_if<Array>(&found->second.data);if(!rows)return false;
-    std::size_t matches=0;
+    const auto* map=std::get_if<Object>(&table.data);if(!map)return {};
+    const auto found=map->find(std::to_string(tid));if(found==map->end())return {};
+    const auto* rows=std::get_if<Array>(&found->second.data);if(!rows)return {};
+    std::optional<I> birth;
     for(const auto& row:*rows) {
         const auto authority=str(at(row,"start_authority"));
         if(authority!="sched_process_fork"&&authority!="task_newtask")continue;
         const I begin=num(at(row,"start_ns")),end=num(at(row,"end_ns"),store.last);
         const bool open=at(row,"end_ns").null();
-        if(begin>=0&&a>=begin&&b>=begin&&(open?a<=end&&b<=end:a<end&&b<end))++matches;
+        if(begin>=0&&a>=begin&&b>=begin&&(open?a<=end&&b<=end:a<end&&b<end)) {
+            if(birth)return {};
+            birth=begin;
+        }
     }
-    return matches==1;
+    return birth;
+}
+bool same_incarnation(const Store& store,I tid,I a,I b) {
+    return incarnation_birth(store,tid,a,b).has_value();
 }
 Value proof(const Ref& r){return Array{r.tid,r.line,r.end_line,r.start,r.end};}
 Value scheduler_measurement(const Store& store,I tid,I a,I b,const ControlView& c) {
@@ -316,6 +324,47 @@ Value resolve(const Store& store,const Index& index,const Value& row,const Array
         {"duration_ns",end-start},{"causal_claim",false},{"changes_legacy_measurements",false}};
 }
 }
+Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I end,const ControlView& control) {
+    using facts::Object;
+    const facts::Function* launch=nullptr;
+    const facts::Function* activation=nullptr;
+    bool observed_on_start=false;
+    const auto& rows=store.function_rows(tid);
+    auto cursor=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I point){return row.start<point;});
+    for(;cursor!=rows.end()&&cursor->start<end;++cursor) {
+        check(control);
+        if(!cursor->closed||cursor->asynchronous||cursor->end>end)continue;
+        const bool on_start=cursor->name.find("JsUIAbility::OnStart")!=std::string::npos;
+        const bool foreground=cursor->name.find("JsUIAbility::OnForeground")!=std::string::npos;
+        if(kind(cursor->name)==application&&!launch)launch=&*cursor;
+        if((on_start||foreground)&&!activation)activation=&*cursor;
+        observed_on_start=observed_on_start||on_start;
+    }
+    Value result=Object{{"state","unknown"},{"reason","harmony_startup_lifecycle_unobserved"},
+        {"basis","harmony_application_lifecycle_and_process_birth"}};
+    if(!activation)return result;
+    result["activation_marker"]=activation->name;
+    result["activation_ns"]=activation->start;
+    result["activation_source_line"]=activation->line;
+    const auto birth=incarnation_birth(store,tid,launch?launch->start:activation->start,activation->start);
+    if(!birth) {
+        result["reason"]="harmony_process_incarnation_unverified";
+        return result;
+    }
+    result["process_start_ns"]=*birth;
+    if(launch&&launch->start<=activation->start&&*birth>=start) {
+        result["state"]="cold";result["reason"]="harmony_new_process_with_application_launch";
+        result["application_launch_ns"]=launch->start;
+        result["application_launch_source_line"]=launch->line;
+    } else if(!launch&&!observed_on_start&&*birth<start&&store.first<=start&&store.last>=end&&
+              facts::trace_integrity_complete(store)&&store.open_markers==0) {
+        result["state"]="hot";result["reason"]="harmony_existing_process_foreground";
+    } else {
+        result["reason"]="harmony_startup_coverage_or_lifecycle_unverified";
+    }
+    return result;
+}
+
 StartupEvidenceOutput append_harmony_startup_process(const SourceSet& sources,Value& calculations,
     const EvidenceMemoryReservation& completed,const ControlView& control) {
     check(control);StartupEvidenceOutput out;

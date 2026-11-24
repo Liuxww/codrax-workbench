@@ -315,7 +315,7 @@ def test_agent_timeout_or_cancel_cleans_process_tree(tmp_path,agent_config,mode)
             except psutil.NoSuchProcess:pass
 
 
-def test_startup_sys_text_export_uses_actual_native_decoder(tmp_path):
+def test_startup_sys_text_export_uses_actual_native_decoder(tmp_path,capfd):
     from test_sys_native_facts import capture
     source=capture(tmp_path/'source.sys',[(t,'print',1,dict(buf='B|1|draw-%d'%t)) for t in (1,10,20)],
         names={1:'app'},processes={1:1})
@@ -326,6 +326,15 @@ def test_startup_sys_text_export_uses_actual_native_decoder(tmp_path):
     assert text.startswith('# tracer: nop\n')
     assert 'B|1|draw-1' in text and 'B|1|draw-10' in text and 'B|1|draw-20' not in text
     assert source.read_bytes()==before
+    asset=dict(path=str(source),format='openharmony_sys')
+    with native_unit.summary_fact_cache(tmp_path) as query:
+        for index,bounds in enumerate(((1_000_000_001,1_000_000_020),(1_000_000_010,1_000_000_021))):
+            reference=tmp_path/f'reference-{index}.ftrace'
+            shared=tmp_path/f'shared-{index}.ftrace'
+            expected=export_window(asset,reference,*bounds)
+            assert export_window(asset,shared,*bounds,native_export=query.export_source)==expected
+            assert reference.read_bytes()==shared.read_bytes()
+    assert capfd.readouterr().err.count('[native_summary_input] status=opened')==1
     with pytest.raises(RuntimeError,match='budget'):
         export_window(dict(path=str(source),format='openharmony_sys'),tmp_path/'too-small.ftrace',
             1_000_000_001,1_000_000_020,max_output_bytes=1)

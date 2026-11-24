@@ -253,7 +253,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 by_id.values(),target,baseline,complete=not excluded and
                 all(state in ('succeeded','completed','pass') for state in states) and
                 not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
-            if startup_states and has_baseline:
+            if startup_states:
                 progress.observe(dict(phase='startup_state_comparison'))
                 from perfsage import native_unit
                 startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
@@ -283,6 +283,15 @@ class FrameReportScan:
         self.evidence_details=PreanalysisDetails(result['overview'])
         self.positions={'target':[],'baseline':[]}
         self.baseline_summaries={}
+        from .summary_frame_review import review_index
+        self.candidates={}
+        for match in review_index(result['overview']).values():
+            if match and (candidates:=(match.get('operation_match') or {}).get('candidates')) and len(candidates)>1:
+                for candidate in candidates:
+                    if candidate.get('detail_key'):
+                        key=(candidate['source_id'],candidate['thread_id'],candidate['frame_id'],candidate['end_ns'])
+                        self.candidates.setdefault(key,{})[candidate['detail_key']]=candidate
+        self.candidate_positions={}
         self.include_baseline=result.get('baseline_frame_cards_available')
         records=result.get('findings')
         self.case_summaries=records.baseline_summaries if isinstance(records,CardRecords) else {}
@@ -293,6 +302,15 @@ class FrameReportScan:
         # Pair references may have count=1 for an already detected baseline
         # jank. Only the detected inventory belongs in the baseline list.
         card=row.get('frame_card')
+        if card and (original:=card.get('target' if side=='baseline' else 'baseline')):
+            baseline_row = row if side=='baseline' else original
+            key=(baseline_row.get('source_id'),baseline_row.get('thread_id'),original.get('vsync_id'),
+                 baseline_row.get('end_ns'))
+            for identity,candidate in self.candidates.get(key,{}).items():
+                if baseline_row['start_ns']<=candidate['start_ns']<candidate['end_ns']:
+                    priority = (side=='baseline', baseline_row['start_ns']==candidate['start_ns'], _baseline_jank(row))
+                    if identity not in self.candidate_positions or priority>self.candidate_positions[identity][1]:
+                        self.candidate_positions[identity]=(index,priority,'target' if side=='baseline' else 'baseline')
         if card is None or (side!='target' and not _baseline_jank(row)):return
         self.positions[side].append(index)
         if side=='baseline' and self.include_baseline:
@@ -303,6 +321,32 @@ class FrameReportScan:
                 summary=_frame_summary(card)
             self.baseline_summaries[identity]=dict(observation_id=identity,side=side,
                 metric_kind=row['metric_kind'],count=row.get('count',1),frame_card=summary)
+
+
+    def candidate_details(self,reader,sources):
+        from .legacy_report_adapter import _trace_url
+        descriptions={row['source_id']:row for row in sources}
+        details={}
+        for candidates in self.candidates.values():
+            for identity,candidate in candidates.items():
+                start,end=candidate['start_ns'],candidate['end_ns']
+                entry=dict(vsync_id=candidate['frame_id'],thread_id=candidate['thread_id'],
+                           start_ns=start,end_ns=end,frame_duration_ms=(end-start)/1e6,
+                           frame_status=candidate['status'])
+                reference=descriptions.get(candidate['source_id']) or {}
+                if path:=reference.get('path'):
+                    entry['trace_url']=_trace_url(dict(evidence_refs=[path]))
+                detail=dict(baseline=entry)
+                if choice:=self.candidate_positions.get(identity):
+                    page=reader.finding_at(choice[0])['frame_card']
+                    field=choice[2]
+                    detail['baseline']={**entry,**page[field],'frame_status':candidate['status']}
+                    if trace:=(page.get('trace_evidence') or {}).get(field):
+                        detail['trace_evidence']=dict(baseline=trace)
+                    if field=='target' and page.get('key_evidence'):
+                        detail['key_evidence']=page['key_evidence']
+                details[identity]=detail
+        return details
 
 
 def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None):
@@ -332,6 +376,8 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         from .operation_count_projection import restore_count_deltas
         data['overview']=dict(data['overview'],operation_comparison=restore_count_deltas(data['overview']['operation_comparison']))
         data['overview']=frame_scan.evidence_details.project(data['overview'])
+    if frame_scan.candidates:
+        data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])
     if projection:
         data=projection(data)
         meta=projection(meta)

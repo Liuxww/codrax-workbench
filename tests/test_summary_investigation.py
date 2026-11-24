@@ -12,6 +12,25 @@ from perfsage.vnext.summary_evidence import SummaryEvidence
 from perfsage.vnext.version_summary import _frame
 
 
+def test_operation_json_request_hard_deadline_cancels_inflight_response(monkeypatch):
+    import asyncio
+    import langchain_openai
+
+    cancelled=[]
+    class Model:
+        async def ainvoke(self,messages):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(True)
+
+    monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model())
+    settings=dict(endpoints=[dict(url='https://invalid.test/v1/chat/completions',api_key='fake',model='fake')])
+    with pytest.raises(TimeoutError,match='deadline exceeded'):
+        asyncio.run(agent.request_operation_json(settings,'test',{},lambda:None,max_tokens=8,request_seconds=.02))
+    assert cancelled==[True]
+
+
 def facts(tmp_path, *, large=False):
     rows=[]
     for i, name in enumerate(('布局高负载', '布局高负载', 'GC执行')):
@@ -265,12 +284,16 @@ def test_large_coverage_header_is_losslessly_paged_and_does_not_admit_frame_cita
 
 
 @pytest.mark.parametrize('invalid', ['citation','length','limitations'])
-def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,monkeypatch,invalid):
+@pytest.mark.parametrize('comparison', [False,True])
+def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,monkeypatch,invalid,comparison):
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatGeneration,ChatResult
     import langchain_openai
     rows,packet=facts(tmp_path)
+    if comparison:
+        packet['analysis_task']='operation_degradation_comparison'
+        packet['operation'].update(has_baseline=True,baseline_count=0)
     valid=answer(rows)
     wrong=copy.deepcopy(valid)
     if invalid=='citation':wrong['summary_evidence_refs']=['invented']
@@ -281,17 +304,22 @@ def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,
         AIMessage(content='',tool_calls=[dict(name='read_evidence',args={'observation_id':ref},id=ref) for ref in ('f0','f1')]),
         AIMessage(content=json.dumps(wrong)),AIMessage(content=json.dumps(candidate)),AIMessage(content=json.dumps(valid))]
     if invalid=='limitations':messages.pop(3)  # Valid prose needs review, no correction call.
-    requests=[]
+    requests=[]; system_prompts=[]
     class Model(BaseChatModel):
         @property
         def _llm_type(self):return 'summary-test'
         def bind_tools(self,tools,**kwargs):return self
         def _generate(self,*args,**kwargs):
             requests.append(args[0][-1].content)
+            system_prompts.append(args[0][0].content)
             return ChatResult(generations=[ChatGeneration(message=messages.pop(0))])
     monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model())
     settings=dict(endpoints=[dict(id='fixture',url='https://model.invalid/v1/chat/completions',model='fixture',api_key='private')])
     result=agent.invoke_summary(settings,tmp_path,packet,30,lambda:False,task_name='loop-test')
+    assert ('# 双版本操作总结技能' in system_prompts[0]) == comparison
+    if comparison:
+        assert '同一用例和相同执行 ID' in system_prompts[0]
+        assert '保留每个已确认的可比阶段' in system_prompts[0]
     assert result['answer']==valid and result['display_answer']['summary']==valid['summary']
     receipt=json.loads((tmp_path/'response.json').read_text('utf-8'))
     count=4 if invalid=='limitations' else 5

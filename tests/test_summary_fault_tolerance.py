@@ -24,42 +24,42 @@ def no_backoff(monkeypatch):
 
 @pytest.mark.parametrize('status',[408,429,500,502,503])
 def test_retry_only_failed_request_then_succeed(no_backoff,status):
-    calls=[];receipt={};budget=[4]
+    calls=[];receipt={}
     async def invoke():
         calls.append(1)
         if len(calls)==1:raise api_error(status)
         return 'valid response'
-    assert asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,receipt,budget))=='valid response'
-    assert len(calls)==2 and budget==[3]
+    assert asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,receipt))=='valid response'
+    assert len(calls)==2
     assert receipt['attempts']==2 and receipt['retries'][0]['status_code']==status
 
 
-def test_transport_retries_and_shared_operation_allowance_is_not_reset(no_backoff):
-    calls=[];budget=[1]
+def test_transport_retries_do_not_consume_the_next_request_allowance(no_backoff):
+    calls=[]
     async def invoke():
         calls.append(1)
         raise APIConnectionError(request=httpx.Request('POST','https://model.invalid'))
     for _ in range(2):
         with pytest.raises(APIConnectionError):
-            asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,{},budget))
-    assert len(calls)==3 and budget==[0]
+            asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,{}))
+    assert len(calls)==6
 
 
 @pytest.mark.parametrize('status',[400,401,403,422])
 def test_auth_and_invalid_requests_are_not_retried(no_backoff,status):
-    receipt={};budget=[4]
+    receipt={}
     async def invoke():raise api_error(status)
     with pytest.raises(APIStatusError):
-        asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,receipt,budget))
-    assert receipt['attempts']==1 and budget==[4]
+        asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,receipt))
+    assert receipt['attempts']==1 and 'retries' not in receipt
 
 
 def test_retry_exhaustion_is_bounded(no_backoff):
-    receipt={};budget=[4]
+    receipt={}
     async def invoke():raise api_error(502)
     with pytest.raises(APIStatusError):
-        asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,receipt,budget))
-    assert receipt['attempts']==3 and budget==[2]
+        asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()+10,receipt))
+    assert receipt['attempts']==3 and len(receipt['retries'])==2
 
 
 def test_deadline_and_cancellation_never_receive_fresh_budget(no_backoff):
@@ -67,11 +67,27 @@ def test_deadline_and_cancellation_never_receive_fresh_budget(no_backoff):
     calls=[]
     async def invoke():calls.append(1)
     with pytest.raises(TimeoutError):
-        asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()-1,{},[4]))
+        asyncio.run(runtime.retry_model_call(invoke,lambda:None,monotonic()-1,{}))
     def cancelled():raise NativeUnitCancelled('cancelled')
     with pytest.raises(NativeUnitCancelled):
-        asyncio.run(runtime.retry_model_call(invoke,cancelled,monotonic()+10,{},[4]))
+        asyncio.run(runtime.retry_model_call(invoke,cancelled,monotonic()+10,{}))
     assert not calls
+
+
+def test_each_model_request_gets_its_own_timeout_and_retry_budget(no_backoff,monkeypatch):
+    monkeypatch.setattr(runtime,'MODEL_REQUEST_SECONDS',.01)
+    for _ in range(2):
+        cancelled=[]
+        async def invoke():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(True)
+        receipt={}
+        with pytest.raises(TimeoutError):
+            asyncio.run(runtime.retry_model_call(invoke,lambda:None,float('inf'),receipt))
+        assert cancelled==[True,True,True]
+        assert receipt['attempts']==3
 
 
 def test_failed_final_model_request_retains_validated_draft(tmp_path,monkeypatch):

@@ -450,6 +450,7 @@
       "members": [
         "probe(source): CapabilitySet",
         "parse(source, options): ParsedArtifactRef",
+        "text ftrace: observed TGID takes precedence over the existing fork-parent fallback; conflicting observed TGIDs remain ambiguous",
         "catalogue/window SYS and text keep declared PresentFence adapter events; source/phase thread CPU and Linux fault/block-read stderr diagnostics; no inferred CPU leases or new analysis facts"
       ]
     },
@@ -612,7 +613,7 @@
       "kind": "cpp",
       "members": [
         "view(scope, families): FactView",
-        "resource_windows(requests): ResourceTimelineBatch",
+        "resource_windows(admitted stages, contained saved frames): ResourceTimelineBatch with frame-thread intervals, evidence references and presentation identity",
         "register_state_source(state_axes): StateSourceView",
         "extend_state_source(previous, state_axes): StateSourceView",
         "prepare_state_axes(columns): PreparedStateColumns",
@@ -2672,10 +2673,16 @@
         "native-summary-frame-scan-request/1 via existing coarse ABI: reuse catalogue-only load_sources and plan_scopes; same native detector; no root investigation or recovery persistence",
         "one source/thread/half-open window; <=5000 ordered frames, whole-window observed counts/run, <=8 jank gap samples and selected-thread coverage; explicit truncation/integrity, paged rows do not limit aggregate scope; no report count replacement",
         "operation_context_only: read only a streamed operation clip; omit frame rows and include first/last known marker positions and counts by event family",
+        "operation_landmarks_only: query ordered application lifecycle, navigation and input events inside a half-open operation window without building a frame directory",
+        "operation landmark comparison returns observed event count differences and unambiguous shared anchors even without an admissible same-stage interval",
+        "operation_behavior_only: extract actual application candidates, source-local lifecycle and high-level app events, observation phases, coverage and raw references without a catalogue application",
+        "operation_behavior: ordered event comparison yields divergent evidence, matched boundaries, measured durations and all confirmed half-open paired stages",
         "timing_segment?: summarize complete normal-frame count, median and P90 for aligned relative phase buckets without rescanning the clip",
         "operation_evidence?: exact-window scheduler totals and non-overlapping exclusive slice states from the same bounded clip",
         "catalogue_application?: return native detector rows and predecessor anchors for the named application; retain distinct thread lifetimes",
         "exhaustive_operation?: query explicit missing frames for an application with one fact-store load and separate preframe, callback-to-frame and in-frame windows",
+        "operation_work_frames?: closed Binder calls include service-window scheduler partitions and scoped downstream IPC wait receipts with reply and wake references",
+        "operation_binder_downstream_requests?: revalidate the caller and query selected service windows with the same downstream rules; defer_binder_downstream affects only frame-work lookup timing",
         "native-operation-evidence-comparison-request/1: independent execution summaries, radar rate screening, optional same-offset reference selection and same-name slice state deltas",
         "operation_reference_windows?: measure multiple bounded reference windows per source",
         "phase_observations?: preserve measured class-work increases and unresolved pre-callback timing with frame identities",
@@ -2692,9 +2699,35 @@
         "Publish structured conclusions and scope evidence to the operation details dialog",
         "Operation radar batch uses the native application catalogue and execution screening before borrowing bounded source windows",
         "Project saved root counts, strict pairs and execution coverage into the operation summary after preanalysis",
+        "Validate execution identity, startup evidence and native key-event windows before dispatch; pass admitted ranges to the evidence ledger and interval planner",
+        "Send the report operation application with native behavior receipts; retain full-window observations for actual application evidence, and align stages on each side's verified application main thread and explicitly bound input",
+        "Attach operation-list boundary provenance, clock and capture coverage; use verified start and end as native anchors and hand off focus-to-end as an independent candidate interval",
+        "Keep each native paired stage independent through frame admission, evidence queries and clips",
+        "Reuse temporary native facts within comparison summary publication when capture identity, parser policy and retained coverage agree",
+        "Admit bounded same-stage controls when strict frame correspondence is unavailable; record behavior differences without promoting controls to unique matches",
+        "Attach LangChain application-name review after deterministic publication when native receipts confirm a difference; transfer only the authorized semantic fields to the bound endpoint",
         "Query uncovered frames and measure same-offset reference windows in independent captures before publishing the first report",
         "Project confirmed strict-pair crossings and per-stage missing evidence from native receipts",
-        "Revise the published operation summary from available agent interval findings with their original scope"
+        "Compose operation-frame-work-comparison/1 and operation-targeted-resources/1 after deterministic frame review",
+        "On changed model-assisted native-verified candidates, rebuild only the operation work/resource receipts and ledger; keep the deterministic first publication on failure",
+        "Preserve unique closed shared-point timings on rejected whole-frame candidates as reference-only evidence, with no detector pairing",
+        "Measure matched layout-end to draw-start milestones with native frame bounds and exact per-thread scheduler coverage; preserve report frame identities",
+        "Project both sides of native milestone cpu_work as observed exclusive Running by marker; retain unmarked time and keep the scheduler lower bound separate",
+        "Project frame_cpu for all target janks using native frame work or shared_cpu point windows; preserve full candidate-group means and scheduler coverage gaps",
+        "Request native file I/O evidence on comparable frames and resolve source-qualified inode paths for step-five comparison",
+        "Request thresholded Runnable preemption and occupancy evidence with comparable-frame duration deltas",
+        "Compare short Runnable counts and cumulative waits and account overlapping dependency waits on the frame thread once",
+        "Project native short-wait origins and representative wakeup witnesses for exact frame pairs, preserving unknown origins and lock ownership",
+        "Project aligned native I/O wait caller counts, totals and longest waits for exact frame pairs, preserving raw iowait and file identity gaps",
+        "Compare observed thread-local I/O wait, reclaim and IRQ overlaps in same-scope targeted windows; keep unverified layers and causes out of attribution",
+        "Compare closed Binder lifecycles by caller interface and keep request, receive, service, reply, wake, resume and wait measurements separate",
+        "Track eight per-window resource assessments with coverage, phase or dependency binding and observation/reference status",
+        "Group exact normal-to-jank frame milestone comparisons by window and milestone; project measured timing differences separately from attributable jank counts",
+        "operation-comparison-ledger/1 keeps raw counts, comparable jank, unique transitions, admitted causes and gaps",
+        "Closed IPC pairs preserve call-site matches and worker CPU or reply blockers per admitted candidate",
+        "Frame work completes bound render and Sleep worker investigation before passing exact dependency windows into resource queries",
+        "Merge verified mechanism evidence by frame and half-open interval, then rank verified frame deltas and measured time",
+        "Publish the deterministic result before interval investigation and keep agent prose on the original investigation scope"
       ],
       "implementation": "src/perfsage/vnext/operation_evidence.py; src/perfsage/vnext/operation_radar.py; src/perfsage/vnext/operation_ledger.py"
     },
@@ -2726,9 +2759,19 @@
       "members": [
         "new Trace default route remains langchain-framewise-codrax/1; saved identities and original candidate review",
         "review and execution-coverage exclusion -> aligned source-pair intervals; all eligible frame records retained",
+        "native ranked preanalysis_candidates -> saved frame cards -> summary facts -> target_preanalysis -> native stage verification -> reviewed match and per-candidate receipt",
+        "native adjacent frame gaps and landmark facts -> anonymized proposal -> checked group preference -> operation and frame report projection; reuse measurements on preference-only changes",
+        "verified candidate physical identity -> shared saved baseline detail and offline Trace window -> right-side candidate tabs",
+        "deterministic summary fact gap -> opaque model selection -> verified bounded native follow-up -> final operation/version composition",
+        "confirmed operation stages -> native application-thread profiles and baseline candidate groups -> LangChain supplements and counterevidence claims -> native verification and operation report projection",
+        "summary-only frozen input identity -> shared raw file handle for native queries and ftrace/SYS exports; mappings scoped to a query, fact windows and evidence references preserved",
+        "summary ftrace raw input -> disk-backed physical-line index shared by the window builder and clip export; bounded scratch, original offsets retained",
+        "summary full frame profile and compatible Sleep queries -> verified preanalysis Store when raw identity and parser match; other scopes keep their original source view",
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
         "borrowed IntervalInputs -> TraceIntervalPlan; native export_window -> natural-language preanalysis and standard Trace-vs-Trace/single-Trace request",
         "frame requests read preanalysis first and default to 20 pipeline steps; SYS export receipt aggregates escaped events",
+        "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
+        "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",
         "least occupied live OS slots first; three per program with shared cross-process admission",
         "no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report",
         "one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once"
@@ -2750,8 +2793,16 @@
         "medium default; low: deterministic auxiliary statistics, no Agent and no version summary",
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
         "complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged",
-        "reuse each unit existing light scan and saved facts; no new scan or whole-Trace fact construction",
-        "current admission bypasses model matching review; preserve saved native pairs, strict/reference status and pair evidence; retain review implementation; skipped policy participates in operation cache identity",
+        "reuse saved facts; selected operations use catalogue-only scans on streamed clips rather than constructing extra full Trace facts",
+        "first publication projects native startup counts: AOSP/guest bindApplication and Harmony process birth plus application lifecycle evidence",
+        "review_execution_flow verifies the same named operation and execution ID from saved catalog and capture coverage. It retains frame references and gaps and prioritizes complete windows with a duration difference of at least 2 s and 25% of baseline.",
+        "first publication bounds comparable operation ranges from ordered pairs of native operation events; saved frame matching stays independent",
+        "Native FrameWork radar_before_frame evidence binds the detector window to the app callback and projects CPU work and wait endpoints for unique, candidate-group and point-reference rows without changing frame admission",
+        "Operation resources consumes admitted two-sided stages and batches native resource queries per source. The first publication retains measured metrics and coverage in operation details.",
+        "single-version operation resources batch clock-bound whole-operation windows with TOP frame requests; a same-operation I/O outlier is investigated with native application landmarks and main-thread scheduler windows",
+        "current version comparison invokes native candidate verification with model proposals for configured operations with confirmed stages; the no-model path uses saved native matching",
+        "target six-step flow: execution differences -> application behavior and comparable stages -> comparable frames -> frame work and dependencies -> targeted resource evidence plus stage background -> ranked operation conclusions and reconciliation",
+        "current resource background precedes candidate review; candidate-driven work and resource stages and unified ranking remain planned integrations",
         "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds",
         "explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls",
         "version rollup: saved operation results only; Codrax frame answers primary; complete paging and retained guide in final/review; superseded policy requires explicit retry",
@@ -2778,9 +2829,11 @@
     },
     "VersionOperationSummary": {
       "kind": "service",
+      "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/version_comparison_scope.py",
       "members": [
-        "LangChain reads saved operation auxiliary statistics and original Codrax frame answers only; low intensity skips",
-        "no new Trace extraction or deep investigation; explain problem, measured impact and evidence limits",
+        "Step 1 reconciles saved execution IDs, ordered script steps and Trace coverage against raw counts; publishes overview.version_execution_account",
+        "Step 2 uses saved operation findings and their evidence; bounded fact-only scans in admitted stages are optional on the interactive path",
+        "large inputs and explicit version-only retry use saved evidence; low intensity skips version synthesis",
         "descending impact; distinguish regression, common issues, execution differences and unknowns",
         "no summary wall deadline; cancellation and bounded model/tool-call limits remain"
       ]
@@ -2809,7 +2862,8 @@
       "members": [
         "plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors",
         "single actual frame or paired native key events / admitted behavior stage; one attachment per side; +/-200ms intersect original source bounds",
-        "FramewisePlan expands a reported attachment boundary gap once; analytical scope stays fixed",
+        "operation windows for native frame catalogue are independent of attachment windows and frame review",
+        "FramewisePlan retries a reported attachment boundary gap once with +/-200ms of additional source context; analytical scope stays fixed",
         "saved source fallback only; invalid/missing bounds fail closed without new scans",
         "version_frame_results: each shared answer once, exact per-frame identity and readable shared references retained"
       ]
@@ -5012,7 +5066,7 @@
           "CurrentOperationSummary",
           "VersionOperationSummary",
           "dependency",
-          "saved statistics and original frame answers only"
+          "saved execution flow, operation findings and evidence"
         ],
         [
           "FramewisePlan",

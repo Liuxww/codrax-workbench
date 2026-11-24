@@ -22,6 +22,7 @@
 using PerfsageReduceProgressCallback=void (*)(void*,const char*,std::uint64_t,
     std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t) noexcept;
 
+namespace perfsage { class OpenTraceFile; class MappedInput; }
 namespace perfsage::unit {
 
 class ExecutionProgress;
@@ -41,11 +42,13 @@ struct ReductionProgress {
     void enter(const char* value){phase=value;notify();}
 };
 
+class SummaryFactCache;
 struct ControlView {
     const std::uint32_t* cancelled=nullptr;
     std::size_t workers=1; // Already leased from the configured shared worker capacity.
     ReductionProgress* progress=nullptr; // Optional, caller-owned and never used by receipt reader threads.
     ExecutionProgress* execution_progress=nullptr; // Borrowed diagnostic state; never serialized.
+    SummaryFactCache* summary_facts=nullptr; // Only the summary query boundary supplies this owner.
 };
 
 // Neither descriptors nor diagnostic documents contain the Trace event set.
@@ -57,6 +60,28 @@ struct SourceEntry {
     const facts::Store* store=nullptr;
     Value recovery_asset=Value::object(); // Stable native fact asset, never a raw working-copy pointer.
     std::size_t residency_index=std::size_t(-1); // Internal cache slot, never serialized.
+};
+class SummaryFactCache {
+    struct Saved {
+        SourceEntry entry;
+        Value decode_statistics;
+        std::string path;
+        std::uintmax_t bytes;
+    };
+    std::string directory_;
+    std::map<std::string,Saved> entries_;
+    std::map<std::string,std::shared_ptr<const OpenTraceFile>> raw_inputs_;
+    std::map<std::string,std::string> text_indexes_;
+    std::uintmax_t index_bytes_=0;
+    std::uintmax_t bytes_=0;
+    std::size_t next_=0;
+public:
+    explicit SummaryFactCache(std::string directory):directory_(std::move(directory)) {}
+    std::shared_ptr<const OpenTraceFile> open_input(const std::string& path,const Value& identity);
+    std::string text_index(const std::string& path,const Value& identity,
+        const MappedInput&,const std::uint32_t* cancelled);
+    bool restore(const std::string&,SourceEntry&,const ControlView&);
+    void save(const std::string&,const SourceEntry&,const ControlView&);
 };
 struct SourceLease {
     const SourceEntry* entry;

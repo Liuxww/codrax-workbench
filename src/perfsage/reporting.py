@@ -156,15 +156,31 @@ class ReportRenderer:
                 if result is evidence:result=dict(evidence)
                 result[side]={'_codrax_lazy_window':identity}
             return result
+        if candidate_details := (report_data.get('frame') or {}).get('candidate_details'):
+            details={}
+            for identity,item in candidate_details.items():
+                item=_compact_frame_item(item)
+                if evidence:=shared_evidence(item.get('trace_evidence')):
+                    item=dict(item,trace_evidence=evidence)
+                details[identity]=item
+            report_data=dict(report_data,frame=dict(report_data['frame'],candidate_details=details))
         # Both versions use the same bounded compaction and evidence sidecars.
         for field in ('items','baseline_items'):
             items=(report_data.get('frame') or {}).get(field) or []
             if lazy_evidence and items:
+                count_matching = field=='items' and report_data['frame'].get('operation_matching_applied')
+                matched = unmatched = 0
                 from .vnext.external_rows import JsonRows
                 projected=resources.enter_context(JsonRows(directory=scratch_dir))
                 if not isinstance(sidecars,JsonRows):
                     sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
                 for position,item in enumerate(items):
+                    if count_matching:
+                        match = item.get('baseline_match') or {}
+                        if match.get('matched'):
+                            matched += item.get('frame_count',1)
+                        elif not match.get('not_applicable'):
+                            unmatched += item.get('frame_count',1)
                     item=_compact_frame_item(item)
                     evidence=shared_evidence(item.get('trace_evidence'))
                     if evidence and len(items)>=256:
@@ -175,6 +191,8 @@ class ReportRenderer:
                         item=dict(item,trace_evidence=evidence)
                     projected.append_row(item)
                 report_data=dict(report_data,frame=dict(report_data['frame'],**{field:projected}))
+                if count_matching:
+                    report_data['frame']['reviewed_match_counts'] = dict(matched=matched,unmatched=unmatched)
             elif items:
                 from .vnext.external_rows import JsonRows
                 if not isinstance(items,JsonRows):

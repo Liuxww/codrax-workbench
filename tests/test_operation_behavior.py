@@ -1,0 +1,446 @@
+"""Behavior receipts drive operation summaries and bounded downstream clips."""
+from pathlib import Path
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.native_trace_text import export_window
+from perfsage.vnext.operation_behavior_report import actual_applications, render_behavior
+from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow, review_execution_flow
+from perfsage.vnext.operation_ledger import render_sections
+from perfsage.vnext.summary_trace_intervals import IntervalInputs, plan_interval_groups
+
+from test_operation_execution_flow import make_plan
+
+
+def _native(request):
+    if not native_unit.available_library():
+        pytest.skip('native analysis library required')
+    return native_unit.execute(request)
+
+
+def _capture(side, start, markers, app='com.example.app'):
+    events = []
+    for offset, kind, name, category in markers:
+        point = dict(trace_point=kind, timestamp_ns=start + offset*1000, line=offset, thread_id=1)
+        events.append(dict(point, application=app, layer='android', kind=kind, name=name,
+                           category=category, phase='callback', activation=kind=='resume', evidence=[point]))
+    applications = [dict(application=app, layer='android', role='foreground_candidate',
+                         evidence=events[0]['evidence'][0])] if events else []
+    return dict(side=side, events=events, start_ns=start, end_ns=start+30_000,
+                applications=applications, coverage=[], unattributed=[], trace_integrity={},
+                host_guest_association='not_applicable')
+
+
+def _compare(*captures, application=''):
+    return _native(dict(schema='native-operation-evidence-comparison-request/1',
+                        operation_behavior=captures, operation_application=application))
+
+
+def _app_capture(side, start, layer, *participants):
+    capture = _capture(side, start, [])
+    for app, pid, markers in participants:
+        observed = _capture(side, start, markers, app)
+        for event in observed['events']:
+            event.update(layer=layer, pid=pid, thread_id=pid)
+            event['evidence'][0]['thread_id'] = pid
+        if observed['applications']:
+            identity = observed['applications'][0]
+            identity.update(layer=layer, pid=pid, main_thread=dict(thread_id=pid, name=app))
+            capture['applications'].append(identity)
+        capture['events'].extend(observed['events'])
+    capture['events'].sort(key=lambda event: event['timestamp_ns'])
+    return capture
+
+
+@pytest.mark.parametrize('layer', ['guest', 'android', 'harmony'])
+def test_application_stage_excludes_background_stop_and_keeps_raw_evidence(layer):
+    app = 'com.example.harmony' if layer=='harmony' else 'com.ss.android.ugc.aweme.lite'
+    comm = app if layer=='harmony' else '.ugc.aweme.lite'
+    resume = (1,'resume','Main','lifecycle')
+    focus = (12,'focus_change','','window')
+    desktop = [(0,'resume','Home','lifecycle'), (6,'stop','Home','lifecycle')]
+    target = _app_capture('target',1000,layer,(app,10,[resume,focus]),('desktop',11,desktop))
+    baseline = _app_capture('baseline',101000,layer,(comm,20,[resume,focus]),('desktop',21,desktop))
+    if layer=='guest':
+        host = _app_capture('target',1000,'host',(app,30,[(5,'resume','','lifecycle')]))
+        target['applications'].extend(host['applications'])
+        target['events'].insert(2,host['events'][0])
+    result = _compare(target,baseline,application=comm)
+    [stage] = result['segments']
+    assert stage['target']==[2000,13000] and stage['baseline']==[102000,113000]
+    assert stage['application']==app and result['application_scope']['status']=='confirmed'
+    assert [e['target']['kind'] for e in result['matched_events']]==['resume','focus_change']
+    assert result['captures']==[target,baseline]
+    assert not result['application_difference'] and not result['event_differences']
+
+
+def test_app_scope_rejects_ambiguous_process_and_keeps_actual_mismatch():
+    app='com.example.abcdefghijklmn'
+    comm='.abcdefghijklmn'
+    markers=[(1,'resume','Main','lifecycle'),(8,'focus_gain','Main','window')]
+    target=_app_capture('target',1000,'android',(app,10,markers))
+    baseline=_app_capture('baseline',101000,'android',(comm,20,markers),(comm,21,markers))
+    result=_compare(target,baseline,application=app)
+    assert result['application_scope']['baseline']['status']=='ambiguous'
+    assert not result['matched_events'] and not result['segments']
+    baseline=_app_capture('baseline',101000,'android',('com.example.chat',20,markers))
+    result=_compare(target,baseline,application=app)
+    assert result['application_difference'] and not result['segments']
+    assert result['event_differences'][0]['actual_applications']==dict(target=app,baseline='com.example.chat')
+    baseline=_app_capture('baseline',101000,'android',('org.example.abcdefghijklmn',20,markers))
+    result=_compare(target,baseline,application=comm)
+    assert result['application_scope']['status']=='different_identity'
+    assert result['application_difference'] and not result['segments']
+
+
+def test_scoped_input_uses_explicit_recipient_without_admitting_other_apps():
+    app='com.ss.android.ugc.aweme.lite'
+    comm='.ugc.aweme.lite'
+    markers=[(1,'resume','Main','lifecycle'),(12,'focus_gain','Main','window')]
+    captures=[_app_capture('target',1000,'guest',(app,10,markers)),
+              _app_capture('baseline',101000,'guest',(comm,20,markers))]
+    for capture in captures:
+        start=capture['start_ns']
+        dispatcher=_app_capture(capture['side'],start,'guest',
+                                (app,0,[(4,'touch','Main','input')]),
+                                ('org.example.ugc.aweme.lite',0,[(8,'touch','Other','input')]))
+        for event in dispatcher['events']:
+            event.update(phase='dispatch',thread_id=99)
+        capture['events'][1:1]=dispatcher['events']
+    result=_compare(*captures,application=comm)
+    [stage]=result['segments']
+    assert stage['target']==[2000,13000]
+    bound=[event['target'] for event in result['matched_events'] if event['target']['phase']=='dispatch']
+    assert [event['application'] for event in bound]==[app]
+
+
+def test_scoped_stage_keeps_app_divergence_and_confirmed_replacement():
+    resume=(1,'resume','Main','lifecycle')
+    focus=(3,'focus_gain','Main','window')
+    touch=(16,'touch','Main','input')
+    stop=(20,'stop','Main','lifecycle')
+    app='com.example.app'
+    common=[resume,focus,touch,stop]
+    for replacement in (False,True):
+        if replacement:
+            target=_app_capture('target',1000,'guest',(app,10,common),
+                                ('com.example.video',11,[(8,'resume','','lifecycle')]))
+            baseline=_app_capture('baseline',101000,'guest',(app,20,common),
+                                  ('com.example.chat',21,[(8,'resume','','lifecycle')]))
+        else:
+            target=_app_capture('target',1000,'guest',(app,10,[resume,focus,(8,'focus_loss','Main','window'),touch,stop]))
+            baseline=_app_capture('baseline',101000,'guest',(app,20,common))
+        result=_compare(target,baseline,application=app)
+        assert [row['target'] for row in result['segments']]==[[2000,4000],[17000,21000]]
+        [gap]=result['event_differences']
+        if replacement:
+            assert gap['actual_applications']==dict(target='com.example.video',baseline='com.example.chat')
+        else:
+            assert gap['target'][0]['kind']=='focus_loss'
+
+
+def test_split_opening_middle_and_closing_and_clip_without_crossing(tmp_path):
+    plan = make_plan()
+    common_start = [(1,'resume','Main','lifecycle'), (6,'focus_gain','Main','window')]
+    common_end = [(16,'touch','Main','input'), (25,'focus_gain','Main','window')]
+    targets = [(0,'start','','lifecycle'), *common_start, (9,'focus_loss','Main','window'), *common_end]
+    baselines = [*common_start, *common_end, (28,'stop','','lifecycle')]
+    plan.operation['startup_state_comparison'] = dict(executions=[
+        dict(source_id=f'shared-{side}', side=side, state=state, scope=dict(test_case_execution_id='shared'))
+        for side,state in (('target','cold'), ('baseline','hot'))])
+
+    def align(a,b,bounds,*,operation_boundaries):
+        assert bounds=={a:(1000,31000),b:(101000,131000)}
+        return _compare(_capture('target',bounds[a][0],targets), _capture('baseline',bounds[b][0],baselines))
+
+    flow = review_execution_flow(plan, align, high_level_behavior=True)
+    execution = flow['executions'][0]
+    assert execution['status']=='comparable'
+    assert [x['position'] for x in execution['behavior']['event_differences']]==['opening','between','closing']
+    assert flow['windows']=={'shared-target':[[2000,7000],[17000,26000]],
+                            'shared-baseline':[[102000,107000],[117000,126000]]}
+    for side, start in (('target',1000),('baseline',101000)):
+        source = f'shared-{side}'
+        for label, offset in (('late',18_000),('gap',8_000)):
+            identity=f'{side}-{label}'
+            plan.rows[identity]=dict(plan.rows[source],observation_id=identity,
+                start_ns=start+offset,end_ns=start+offset+1000)
+            if side=='target':
+                plan.targets.append(identity)
+    plan.candidates['target-late']='shared-baseline'
+    scoped = limit_to_comparable_flow(plan,flow)
+    assert 'target-gap' not in scoped.rows and 'target-late' not in scoped.candidates
+    scoped.reviews['shared-target']=dict(candidate_observation_id='shared-baseline')
+    inputs = IntervalInputs(scoped.rows,scoped.sources,scoped.reviews,scoped.operation,scoped.operation_scopes,
+                            admitted_ranges=scoped.admitted_ranges,admitted_stages=scoped.admitted_stages)
+    groups, errors = plan_interval_groups(inputs,scoped.targets)
+    assert not errors
+    assert [[(w['export_start_ns'],w['export_end_ns']) for w in group['windows']] for group in groups]==[
+        [(2000,7000),(102000,107000)], [(17000,26000),(117000,126000)]]
+    for side, offsets in (('target',(3,9,19)),('baseline',(103,109,119))):
+        source = tmp_path/f'{side}.ftrace'
+        source.write_text(''.join(f' app-1 ( 1) [000] .... 0.{offset:06d}: tracing_mark_write: I|1|{marker}\n'
+            for offset,marker in zip(offsets,('opening_marker','excluded_marker','closing_marker'))), encoding='utf8')
+        for group, marker in zip(groups,('opening_marker','closing_marker')):
+            window = next(w for w in group['windows'] if w['side']==side)
+            clip = tmp_path/f'{side}-{marker}.ftrace'
+            export_window(dict(path=str(source),format='text_ftrace'),clip,
+                          window['export_start_ns'],window['export_end_ns'])
+            text = clip.read_text('utf8')
+            assert marker in text and 'excluded_marker' not in text
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert all(text in summary+details for text in ('开头','中段','收尾','采集证据不足','可比段 2'))
+
+
+@pytest.mark.parametrize(('basis','truncated','divergence','has_tail'), [
+    ('operation_list',False,False,True),
+    ('capture_envelope',False,False,False),
+    ('operation_list',True,False,False),
+    ('operation_list',False,True,False),
+])
+def test_verified_operation_boundaries_handoff_tail_only_without_gap(basis,truncated,divergence,has_tail):
+    plan = make_plan()
+    app = 'com.example.app'
+    plan.operation['app_name'] = app
+    for scope in plan.operation_scopes:
+        scope['application_name'] = app
+        scope['operation_window_basis'] = basis
+    if truncated:
+        plan.sources['shared-target']['trace_end_ns'] = 24_000
+    tail = dict(plan.rows['shared-target'],observation_id='tail',start_ns=20000,end_ns=22000)
+    plan.rows['tail'] = tail
+    plan.targets.append('tail')
+    plan.rows['crossing'] = dict(tail,observation_id='crossing',start_ns=12000,end_ns=14000)
+    common = [(1,'resume','Main','lifecycle'),(12,'focus_change','','window')]
+
+    def align(a,b,bounds,*,operation_boundaries):
+        captures = []
+        for side, sid in (('target',a),('baseline',b)):
+            start, end = bounds[sid]
+            markers = [*common,(17,'pause','','lifecycle')] if side=='target' and divergence else common
+            capture = _app_capture(side,start,'android',(app,1,markers))
+            captures.append(dict(capture,source_id=sid,end_ns=end,operation_boundaries=operation_boundaries[sid]))
+        return _compare(*captures,application=app)
+
+    flow = review_execution_flow(plan,align,high_level_behavior=True)
+    execution = flow['executions'][0]
+    scoped = limit_to_comparable_flow(plan,flow)
+    assert ('tail' in scoped.rows)==has_tail
+    assert 'crossing' not in scoped.rows
+    stages = [(row['start']['target']['kind'],row['end']['target']['kind']) for row in flow['stages']]
+    assert (('focus_change','operation_end') in stages)==has_tail
+    expected = [('operation_start','resume'),('resume','focus_change')] if basis=='operation_list' and not truncated else [
+        ('resume','focus_change')]
+    assert stages==expected+([('focus_change','operation_end')] if has_tail else [])
+    if has_tail:
+        assert flow['stages'][-1]['windows']['shared-target']==[13000,31000]
+        assert execution['comparable_counts']==dict(target=2,baseline=1)
+        assert flow['stages'][-1]['end']['target']['evidence'][0]['boundary']['basis']=='operation_list'
+    if truncated:
+        assert execution['operation_boundaries']['shared-target']['reason']=='operation_trace_truncated'
+    if basis=='capture_envelope':
+        assert execution['operation_boundaries']['shared-target']['reason']=='operation_list_boundary_unavailable'
+
+
+def test_actual_app_mismatch_and_incomplete_capture():
+    markers = [(1,'resume','Main','lifecycle'), (2,'focus_gain','Main','window')]
+    target = _capture('target',1000,markers,'com.example.video')
+    baseline = _capture('baseline',101000,markers,'com.example.chat')
+    comparison = _compare(target,baseline)
+    assert comparison['application_difference'] and not comparison['segments']
+    notes, details = render_behavior([dict(execution_id='test01',behavior=comparison)])
+    assert '两侧实际运行的应用不同' in ''.join(notes)
+    assert 'com.example.video' in details and 'com.example.chat' in details
+    assert '疑似跑错应用' not in ''.join(notes)
+    comparison = _compare(target,_capture('baseline',101000,[]))
+    assert not comparison['application_difference'] and not comparison['segments']
+
+
+def test_reordered_events_and_single_anchor():
+    resume=(1,'resume','Main','lifecycle')
+    first = [(2,'focus_gain','Main','window'),(3,'touch','Main','input')]
+    second = [(2,'touch','Main','input'),(3,'focus_gain','Main','window')]
+    result = _compare(_capture('target',1000,[resume,*first]), _capture('baseline',101000,[resume,*second]))
+    assert result['order_difference']
+    result = _compare(_capture('target',1000,[resume,*first,(5,'pause','','lifecycle')]),
+                      _capture('baseline',101000,[resume,*second]))
+    assert result['order_difference'] and len(result['order_changes'])==1
+    result = _compare(_capture('target',1000,[resume]), _capture('baseline',101000,[resume]))
+    assert len(result['matched_events'])==1 and not result['segments']
+
+
+def test_ambiguous_repeat_does_not_create_a_stage():
+    resume = (1,'resume','Main','lifecycle')
+    end = (12,'stop','Main','lifecycle')
+    repeated = [(offset,'focus_gain','Main','window') for offset in (4,6)]
+    target = _capture('target',1000,[resume,*repeated,end])
+    baseline = _capture('baseline',101000,[resume,(5,'focus_gain','Main','window'),end])
+    result = _compare(target,baseline)
+    assert not result['segments']
+    assert result['event_differences'][0]['status']=='ambiguous_alignment'
+
+
+def test_event_absence_requires_coverage_of_its_own_category():
+    resume = (1,'resume','Main','lifecycle')
+    target = _capture('target',1000,[resume,(2,'focus_gain','Main','window')])
+    baseline = _capture('baseline',101000,[resume])
+    baseline['coverage']=[dict(layer='android',category='lifecycle',status='complete',
+                               start_ns=101000,end_ns=131000)]
+    [difference] = _compare(target,baseline)['event_differences']
+    [count] = difference['counts']
+    assert count['target']==1 and count['baseline']==0 and not count['baseline_coverage_complete']
+    baseline['coverage'].append(dict(baseline['coverage'][0],category='window'))
+    [difference] = _compare(target,baseline)['event_differences']
+    assert difference['counts'][0]['baseline_coverage_complete']
+
+
+def test_coarse_and_named_resume_confirm_presence_without_mixing_time_boundaries():
+    target = _capture('target',1000,[(1,'resume','Main','lifecycle'),(2,'stop','Main','lifecycle')])
+    baseline = _capture('baseline',101000,[(1,'resume','','lifecycle'),(2,'stop','Main','lifecycle')])
+    result = _compare(target,baseline)
+    assert len(result['matched_events'])==2
+    assert not result['event_differences'] and not result['segments'] and not result['milestones']
+    baseline['events'][0].update(name='Main', trace_point='performResume:Main')
+    target['events'][0]['trace_point']='activityResume'
+    result = _compare(target,baseline)
+    assert len(result['matched_events'])==2 and not result['segments']
+
+
+def test_android_input_and_nested_resume_deduplicate(tmp_path: Path):
+    trace = tmp_path/'input.ftrace'
+    marks = ['B|100|activityStart','E|100','B|100|performStart:com.example.app.MainActivity','E|100',
+             'B|100|activityResume','B|100|performResume:com.example.app.MainActivity','E|100','E|100',
+             'B|100|receive ACTION_DOWN pointerId=0','E|100','B|100|receive ACTION_MOVE pointerId=0',
+             'E|100','B|100|receive ACTION_CANCEL pointerId=0','E|100','B|100|MSG_WINDOW_FOCUS_CHANGED','E|100',
+             'B|100|receive ACTION_DOWN pointerId=1','E|100','B|100|receive ACTION_UP pointerId=1','E|100']
+    trace.write_text(''.join(f' com.example.app-100 (  100) [000] .... 1.{i:06d}: tracing_mark_write: {mark}\n'
+                             for i,mark in enumerate(marks,1)), encoding='utf8')
+    result = _native(dict(schema='native-summary-frame-scan-request/1',
+        source=dict(path=str(trace), format='text_ftrace', source_id='source', platform='android'),
+        configuration={}, start_ns=1_000_000_000, end_ns=1_001_000_000, thread_id=0, operation_behavior_only=True))
+    start, resume, cancelled, focus, touch = result['events']
+    assert start['name']=='com.example.app.MainActivity' and len(start['evidence'])==2
+    assert resume['name']=='com.example.app.MainActivity' and len(resume['evidence'])==2
+    assert cancelled['kind']=='touch_cancelled' and len(cancelled['evidence'])==3
+    assert focus['kind']=='focus_change' and not focus['activation']
+    assert touch['kind']=='touch' and len(touch['evidence'])==2
+    assert all(row['status'] in ('partial','unknown') for row in result['coverage'])
+
+
+@pytest.mark.parametrize(('platform','focus','resume'), [
+    ('android','MSG_WINDOW_FOCUS_CHANGED','activityResume'),
+    ('guest','MSG_WINDOW_FOCUS_CHANGED','activityResume'),
+    ('harmony','H:onWindowFocusChanged','H:JsUIAbility::OnForeground()'),
+])
+def test_directionless_focus_stays_observation_until_app_has_positive_evidence(tmp_path, platform, focus, resume):
+    def capture(side, app, callbacks):
+        trace = tmp_path/f'{side}.ftrace'
+        marks = [mark for point in callbacks for mark in (f'B|100|{point}','E|100')]
+        trace.write_text(''.join(f' {app}-100 ( 100) [000] .... 1.{i:06d}: tracing_mark_write: {mark}\n'
+                                 for i,mark in enumerate(marks,1)), encoding='utf8')
+        return dict(_native(dict(schema='native-summary-frame-scan-request/1',
+            source=dict(path=str(trace),format='text_ftrace',source_id=side,platform=platform),
+            configuration={},start_ns=1_000_000_000,end_ns=1_001_000_000,thread_id=0,
+            operation_behavior_only=True)),side=side)
+
+    target = capture('target','com.example.one',[focus,focus])
+    baseline = capture('baseline','com.example.two',[focus,focus])
+    for result in (target,baseline):
+        assert [(event['kind'], event['activation']) for event in result['events']]==[('focus_change',False)]*2
+        assert result['applications'][0]['role']=='observed_activity'
+        assert not actual_applications(result)
+    result = _compare(target,baseline,application='com.example.one')
+    assert not result['application_difference']
+    assert all('actual_applications' not in gap for gap in result['event_differences'])
+    text = ''.join(render_behavior([dict(execution_id='E1',behavior=result)])[0])
+    assert '实际运行的应用待核实' in text
+    assert '两侧实际运行的应用不同' not in text
+
+    baseline = capture('baseline','com.example.one',[focus,focus])
+    for side in (target,baseline):
+        side['operation_boundaries'] = dict(status='verified',start_ns=side['start_ns'],end_ns=side['end_ns'])
+    result = _compare(target,baseline,application='com.example.one')
+    assert result['application_scope']['status']=='unverified'
+    assert not result['segments'] and not result['matched_events']
+
+    target = capture('target','com.example.one',[resume,focus])
+    result = _compare(target,baseline,application='com.example.one')
+    assert not result['application_difference'] and not result['segments']
+    assert actual_applications(result['captures'][0])==['com.example.one']
+    assert not actual_applications(result['captures'][1])
+
+    baseline = capture('baseline','com.example.one',[resume,focus])
+    result = _compare(target,baseline,application='com.example.one')
+    [stage] = result['segments']
+    assert stage['start']['target']['activation']
+    assert stage['end']['target']['kind']=='focus_change' and not stage['end']['target']['activation']
+
+    baseline = capture('baseline','com.example.two',[resume,focus])
+    assert _compare(target,baseline,application='com.example.one')['application_difference']
+
+
+def test_focus_gain_and_loss_keep_their_direction(tmp_path):
+    trace = tmp_path/'focus.ftrace'
+    marks = ['B|100|onWindowFocusChanged: true','E|100',
+             'B|100|onWindowFocusChanged: false','E|100']
+    trace.write_text(''.join(f' com.example.app-100 ( 100) [000] .... 1.{i:06d}: tracing_mark_write: {mark}\n'
+                             for i,mark in enumerate(marks,1)), encoding='utf8')
+    capture = _native(dict(schema='native-summary-frame-scan-request/1',
+        source=dict(path=str(trace),format='text_ftrace',source_id='target',platform='android'),
+        configuration={},start_ns=1_000_000_000,end_ns=1_001_000_000,thread_id=0,operation_behavior_only=True))
+    assert [(event['kind'],event['activation']) for event in capture['events']]==[('focus_gain',True),('focus_loss',False)]
+    assert actual_applications(capture)==['com.example.app']
+
+
+def test_saved_focus_activation_is_reinterpreted_without_losing_independent_app_evidence():
+    focus = (12,'focus_change','','window')
+    target = _app_capture('target',1000,'guest',('com.example.one',10,[focus]))
+    baseline = _app_capture('baseline',101000,'guest',('com.example.two',20,[(1,'resume','','lifecycle'),focus]))
+    for capture in (target,baseline):
+        capture['events'][-1]['activation'] = True
+    result = _compare(target,baseline,application='com.example.one')
+    saved_target,saved_baseline = result['captures']
+    assert not result['application_difference'] and not result['segments']
+    assert not actual_applications(saved_target)
+    assert actual_applications(saved_baseline)==['com.example.two']
+    assert all(not capture['events'][-1]['activation'] for capture in result['captures'])
+
+
+def test_harmony_nested_window_stage_alias(tmp_path):
+    trace = tmp_path/'harmony.ftrace'
+    marks = ['B|100|H:virtual void OHOS::AbilityRuntime::JsUIAbility::OnForeground()','E|100',
+             'B|100|H:onWindowStageCreate','B|100|H:CallObjectMethod:onWindowStageCreate','E|100','E|100']
+    trace.write_text(''.join(f' app-100 (  100) [000] .... 1.{i:06d}: tracing_mark_write: {mark}\n'
+                             for i,mark in enumerate(marks,1)), encoding='utf8')
+    result = _native(dict(schema='native-summary-frame-scan-request/1',
+        source=dict(path=str(trace), format='text_ftrace', source_id='source', platform='harmony'),
+        configuration={}, start_ns=1_000_000_000, end_ns=1_001_000_000, thread_id=0, operation_behavior_only=True))
+    resume, stage = result['events']
+    assert resume['kind']=='resume' and stage['kind']=='onWindowStageCreate'
+    assert len(stage['evidence'])==2
+
+
+@pytest.mark.parametrize(('platform', 'callback', 'conflicting_tgid'), [
+    ('android', 'activityResume', 0),
+    ('guest', 'activityResume', 0),
+    ('harmony', 'H:virtual void OHOS::AbilityRuntime::JsUIAbility::OnForeground()', 0),
+    ('guest', 'activityResume', 200),
+])
+def test_explicit_tgid_takes_precedence_over_fork_parent(tmp_path, platform, callback, conflicting_tgid):
+    trace = tmp_path/'fork.ftrace'
+    end_tgid = conflicting_tgid or 101
+    trace.write_text(
+        ' zygote-999 (999) [000] .... 1.000001: sched_process_fork: '
+        'parent_comm=zygote parent_pid=999 child_comm=app child_pid=101\n'
+        f' app-101 (101) [000] .... 1.000002: tracing_mark_write: B|101|{callback}\n'
+        f' app-101 ({end_tgid}) [000] .... 1.000003: tracing_mark_write: E|101\n',
+        encoding='utf8')
+    result = _native(dict(schema='native-summary-frame-scan-request/1',
+        source=dict(path=str(trace), format='text_ftrace', source_id='source', platform=platform),
+        configuration={}, start_ns=1_000_000_000, end_ns=1_001_000_000, thread_id=0, operation_behavior_only=True))
+    if conflicting_tgid:
+        assert not result['applications'] and not result['events']
+    else:
+        assert [event['kind'] for event in result['events']]==['process_start','resume']
+        assert result['applications'][0]['main_thread']['thread_id']==101

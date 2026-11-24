@@ -19,6 +19,7 @@ def test_default_and_unconfigured_service():
     assert apply_intensity({})['analysis_intensity']=='medium'
     from perfsage.analysis_execution_policy import deterministic_configuration
     assert deterministic_configuration({})['analysis_intensity']=='medium'
+    assert deterministic_configuration({})['summary_architecture']=='langchain-framewise-codrax/1'
     assert not runner.validate_config(apply_intensity({})['codrax'])['enabled']
 
 

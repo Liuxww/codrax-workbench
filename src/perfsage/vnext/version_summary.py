@@ -13,9 +13,429 @@ from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
 from .summary_statistics import cause_ref,root_group_ref
+from . import summary_editor
 
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
+TWO_STEP_GUIDES=('version-execution-comparison.md','version-findings-summary.md')
+TWO_STEP_POLICY='version-execution-and-operation-findings/7'
+
+
+def _two_step_enabled(result):
+    rows=(result['overview'].get('operation_comparison') or {}).get('rows') or ()
+    return ((result.get('report_layout') or {}).get('has_baseline') is not False and
+            any((row.get('operation_evidence') or {}).get('execution_flow') for row in rows))
+
+
+def _version_guides():
+    root=Path(__file__).with_name('guides')
+    return {name:digest(root/name) for name in TWO_STEP_GUIDES}
+
+
+def _saved_findings(row):
+    from collections import defaultdict
+    from .operation_behavior_report import frame_scope_label
+    from .operation_ledger import (_difference_category, _frame_cpu_highlights, _MEASUREMENT_TOPICS,
+                                   _paired_ipc_highlights, _saved_sleep_highlights,
+                                   _shared_render_highlights, _sleep_root_detail, milestone_state_range,
+                                   MILESTONE_SCOPE_LABELS)
+
+    evidence=row.get('operation_evidence') or {}
+    ledger=evidence.get('comparison_ledger') or {}
+    findings = [dict(title=item['title'], mechanism=item['mechanism'], direction=item['direction'],
+                 target_frames=len(item['target_frames']), baseline_frames=item['baseline_affected_count'],
+                 verified_delta=item['verified_delta'], duration_ns=item['delta_ns'],
+                 metric='measured_delta',category=_difference_category(item['mechanism']),
+                 topic=_MEASUREMENT_TOPICS.get(_difference_category(item['mechanism']),'other'),
+                 frame_refs=(item['attributed_frames'] or item['target_frames'] or item['baseline_frames'])[:3])
+            for item in ledger.get('findings',()) if item['direction']=='target']
+    for group in evidence.get('preanalysis_statistics', ()):
+        stats=group['statistics']
+        baseline=stats.get('baseline_comparison') or {}
+        delta=baseline.get('frame_delta')
+        t,b=stats.get('target_ns'),baseline.get('target_ns')
+        longer=(t is not None and b is not None and t>b and len(stats.get('roots',()))==1
+                and not (stats.get('unquantified_roots') or baseline.get('unquantified_roots')))
+        if (group.get('root_cause_id') in ('unknown','content_submission_observed')
+                or delta is None or (delta<=0 and not longer)):
+            continue
+        title=group.get('display_title') or group['title']
+        findings.append(dict(title=title,mechanism='root-statistics:'+group['root_group_ref'],
+            direction='target',target_frames=stats['target_frames'],baseline_frames=baseline['target_frames'],
+            verified_delta=None,duration_ns=None,frame_refs=[],metric='root_occurrence',
+            target_impact_ns=t,baseline_impact_ns=b,root_type=group.get('root_cause_id')))
+    if ledger.get('transitions'):
+        for item in [*_paired_ipc_highlights(ledger),*_shared_render_highlights(ledger)]:
+            findings.append(dict(title=item.label,mechanism=item.source+':'+item.label,
+                direction='target',target_frames=item.target_count,baseline_frames=item.baseline_count,
+                verified_delta=None,duration_ns=item.delta_ns,frame_refs=sorted(item.frames)[:3],
+                evidence_detail=item.evidence_note,metric='closed_dependency'))
+        for sleep in _saved_sleep_highlights(ledger):
+            root=sleep['saved_sleep_root']
+            findings.append(dict(title=root['title'],mechanism='supported-sleep-root:'+root['title'],
+                direction='target',target_frames=1,baseline_frames=None,verified_delta=None,
+                duration_ns=None,frame_refs=[],evidence_detail=_sleep_root_detail(sleep,include_title=False),
+                metric='closed_dependency'))
+    for item in _frame_cpu_highlights(ledger.get('frame_cpu', ())):
+        scope = {
+            'frame-cpu-candidate-group': '已核验绘帧区间，基线候选组均值',
+            'frame-cpu-unique-point': '一对一配对中的同名点位',
+            'frame-cpu-shared-point': '仅共有点位，逐帧采用所有参考中的最小差额，整帧待核实',
+        }[item.source]
+        findings.append(dict(title=item.label,mechanism=item.source+(':'+item.metric if item.metric else ''),
+            direction='target',target_frames=item.target_count,baseline_frames=None,
+            verified_delta=None,duration_ns=round(item.delta_ns),frame_refs=sorted(item.frames)[:3],
+            evidence_scope=scope,evidence_detail=item.evidence_note,metric='cpu_running'))
+    for group in ledger.get('frame_milestones', ()):
+        scope=group.get('scope','target_only_jank')
+        by_points=defaultdict(list)
+        for item in group['rows']:
+            focal=item['focal']
+            by_points[focal.get('start_point'),focal.get('end_point')].append(item)
+        for (start,end),items in by_points.items():
+            slower=[item for item in items if item['duration']['delta_ns']>0]
+            if not slower:
+                continue
+            faster=[-item['duration']['delta_ns'] for item in items if item['duration']['delta_ns']<0]
+            cpu=[milestone_state_range(item,'running_ns') for item in slower]
+            phase_name=('布局完成到开始绘制' if group['id']=='layout_to_draw'
+                        else frame_scope_label(group['id']))
+            phase=(f'布局完成（{start}）到开始绘制（{end}）' if group['id']=='layout_to_draw' and start and end
+                   else phase_name)
+            findings.append(dict(title=f'{phase}耗时增加',phase=phase,
+                phase_name=phase_name,mechanism=f'frame-milestone:{group["id"]}:{start}:{end}:{scope}',
+                direction='target',target_frames=len(slower),
+                baseline_frames=None,verified_delta=None,measured_frames=len(items),
+                faster_frames=len(faster),saved_ns=sum(faster),
+                duration_ns=round(sum(item['duration']['delta_ns'] for item in slower)),
+                frame_refs=[item['target_frame'] for item in slower[:3]],
+                supporting_frames=[item['target_frame'] for item in slower],
+                cpu_increase_floor_ns=sum(bounds[0] for bounds in cpu) if all(cpu) else None,
+                phase_points=(start,end),milestone_scope=scope,
+                evidence_scope=MILESTONE_SCOPE_LABELS[scope],
+                evidence_detail=_milestone_version_detail(slower),metric='phase_elapsed'))
+    return findings
+
+
+def _milestone_version_detail(rows):
+    from collections import Counter
+    from .operation_ledger import milestone_cpu_pairs
+
+    pairs = list(milestone_cpu_pairs(rows))
+    if not pairs:
+        return ''
+    observed = [sum(pair[side]['operation_scheduler']['running_ns'] for pair in pairs) for side in (0,1)]
+    totals = (Counter(),Counter())
+    classes = Counter()
+    call_count = 0
+    for pair in pairs:
+        for side, window in enumerate(pair):
+            for point in window['cpu_work']['points']:
+                totals[side][point['category']] += point['running_ns']
+                if side==0 and point['category']=='class_definition':
+                    classes[point['name']] += point['running_ns']
+                    call_count += point['closed_count']
+    text = (f'{len(pairs)} 对帧的主线程 CPU 已观测为目标 {observed[0]/1e6:.3f} ms、'
+            f'基线 {observed[1]/1e6:.3f} ms。')
+    baseline_gap = sum(base['end_ns']-base['start_ns']-base['operation_scheduler']['covered_ns']
+                       for _,base in pairs)
+    lower = observed[0]-observed[1]-baseline_gap
+    if baseline_gap and lower>0:
+        text += f'计入基线 {baseline_gap/1e6:.3f} ms 的调度覆盖缺口后，目标至少多执行 {lower/1e6:.3f} ms。'
+    if classes and totals[0]['class_definition']>totals[1]['class_definition']:
+        name, ns = classes.most_common(1)[0]
+        name = name.removeprefix('L').removesuffix(';').rsplit('/',1)[-1]
+        text += f'目标记录到 {call_count} 次类定义相关点位，CPU {totals[0]["class_definition"]/1e6:.3f} ms'
+        text += (f'，基线已观测 {totals[1]["class_definition"]/1e6:.3f} ms。'
+                 if totals[1]['class_definition'] else '，基线未观测到该类点位。')
+        text += f'其中 {name} 占 {ns/1e6:.3f} ms。'
+    traversal = totals[0]['traversal']-totals[1]['traversal']
+    if traversal>0:
+        text += f'traversal 内没有更细点位的 CPU 时间多 {traversal/1e6:.3f} ms，现有 Trace 无法定位具体方法。'
+    return text
+
+
+def _version_conclusions(operations, summaries, totals):
+    """Fold verified operation evidence into a version-wide narrative."""
+    from collections import Counter, defaultdict
+    from html import escape
+    from .operation_behavior_report import concentrated_jank_stage, jank_stage_totals
+    from .operation_radar_work import crossing_delays
+
+    if not operations or not totals:
+        return ''
+    stages_by_operation = []
+    ledgers = []
+    for operation in operations:
+        evidence = operation.get('operation_evidence') or {}
+        ledger = evidence.get('comparison_ledger') or {}
+        stages = jank_stage_totals(evidence.get('execution_flow'),ledger.get('raw'))
+        if not ledger.get('frames') or ledger.get('raw')!=ledger.get('comparable'):
+            return ''
+        stages_by_operation.append(stages)
+        ledgers.append(ledger)
+    identities = [frame['identity'] for ledger in ledgers for frame in ledger['frames'] if frame['jank']]
+    if len(identities)!=len(set(identities)) or any(
+            sum(ledger['raw'][side] for ledger in ledgers)!=totals[side] for side in ('target','baseline')):
+        return ''
+    combined = {}
+    if all(stages.keys()==stages_by_operation[0].keys() for stages in stages_by_operation):
+        combined = {label:dict(
+            counts=sum((Counter(stages[label]['counts']) for stages in stages_by_operation),Counter()),
+            executions=sum(stages[label]['executions'] for stages in stages_by_operation))
+            for label in stages_by_operation[0]}
+    stage = concentrated_jank_stage(combined)
+    top = ''
+    if stage:
+        target,baseline = (stage['counts'][side] for side in ('target','baseline'))
+        top = (f'<p><strong>净增丢帧集中在{stage["label"]}。</strong>该段丢帧 {target} 比 {baseline}，'
+               f'其余区间两侧各 {totals["target"]-target} 帧。{stage["executions"]} 对执行均有对应记录。</p>')
+    findings = [f for item in summaries for f in item['operation_findings']]
+    points = defaultdict(list)
+    for f in findings:
+        if f.get('metric')=='phase_elapsed' and f['milestone_scope']=='target_only_jank':
+            points[f['phase']].append(f)
+    phase, samples = max(points.items(),key=lambda pair:sum(f['target_frames'] for f in pair[1]),default=(None,[]))
+    frames = [frame for f in samples for frame in f['supporting_frames']]
+    items = []
+    if frames and len(set(frames))==len(frames):
+        ms = sum(f['duration_ns'] for f in samples)
+        items.append(summary_editor.fact_html(
+            f'<li><strong>{escape(phase)}变长</strong>{len(frames)} 对由正常转为丢帧的样本，'
+            f'该阶段累计多 {ms/1e6:.3f} ms。</li>', 'problem-drawing',len(frames),ms))
+    delays = [record for ledger in ledgers for record in crossing_delays(
+        ledger,[row for row in ledger.get('radar_before_frame', ())
+                if row['side']=='target' and row['focal']['status']=='measured'])]
+    if delays:
+        ns = sum(delta for delta,_,_ in delays)
+        items.append(summary_editor.fact_html(
+            f'<li><strong>进入绘帧回调更晚</strong>有同口径雷达窗的 {len(delays)} 对样本累计多 '
+            f'{ns/1e6:.3f} ms。</li>', 'problem-before-drawing',len(delays),ns))
+    work_prefix = 'exclusive-work:in_frame:running_ns:'
+    by_point = defaultdict(list)
+    for ledger in ledgers:
+        for finding in ledger['findings']:
+            key = finding['mechanism']
+            if key.startswith(work_prefix) and finding['direction']=='target' and (finding['delta_ns'] or 0)>0:
+                by_point[key.removeprefix(work_prefix)].append(finding)
+    candidates = []
+    for point,entries in by_point.items():
+        measured = [ref for f in entries for ref in f['target_frames']]
+        if len(entries)>=2 and measured and len(measured)==len(set(measured)):
+            candidates.append((len(measured),sum(f['delta_ns'] for f in entries),point))
+    if candidates:
+        count, measured_ns, point = max(candidates)
+        items.append(summary_editor.fact_html(
+            f'<li><strong>主线程 <code>{escape(point)}</code> 更耗 CPU</strong>{count} 个目标丢帧样本'
+            f'累计多占 {measured_ns/1e6:.3f} ms CPU。</li>', 'problem-frame-work',count,measured_ns))
+    if ipc := max((f for f in findings if f['mechanism'].startswith('paired-ipc:') and f.get('duration_ns')),
+                  key=lambda f:f['duration_ns'],default=None):
+        overview, *branches = ipc['evidence_detail'].splitlines()
+        body = escape(overview)
+        for branch in branches:
+            heading, _, detail = branch.partition('。')
+            body += f'<div class="summary-subproblem"><strong>{escape(heading)}</strong><p>{escape(detail)}</p></div>'
+        items.append(summary_editor.fact_html(f'<li><strong>{escape(ipc["title"])}</strong>{body}</li>',
+                                              'paired-ipc',ipc['target_frames'],ipc['duration_ns']))
+    for root_type, label in (('io_blocking','I/O 阻塞'),('art_runtime_lock','ART 运行时锁竞争')):
+        candidates = [(item['operation'],f) for item in summaries for f in item['operation_findings']
+                      if f.get('root_type')==root_type and f['target_frames']>f['baseline_frames']]
+        if candidates:
+            op,f = max(candidates,key=lambda pair:pair[1]['target_frames']-pair[1]['baseline_frames'])
+            text = (f'{escape(op["atom_scene_operation"])}的{label}从 {f["baseline_frames"]} 帧增至 {f["target_frames"]} 帧')
+            a,b = f.get('baseline_impact_ns'),f.get('target_impact_ns')
+            if a is not None and b is not None:
+                text += f'，记录影响时长从 {a/1e6:.2f} ms 增至 {b/1e6:.2f} ms'
+            items.append(summary_editor.fact_html(f'<li><strong>{label}增加</strong>{text}。</li>',
+                                                  root_type.replace('_','-'),f['target_frames']))
+    if not items:
+        return ''
+    pending = sum(len(ledger['gaps']['target_transitions_without_causal_attribution']) for ledger in ledgers)
+    gap = f'<p>{pending} 对由正常转为丢帧的样本仍缺少完整触发链。</p>' if pending else ''
+    return top+summary_editor.section_html('version',items)+gap
+
+
+def _deterministic_version_summary(account, operations, summaries):
+    """Render operation evidence when the model is disabled or unconfigured."""
+    from collections import defaultdict
+    from html import escape
+    from .operation_conclusion_policy import worth_highlight
+
+    comparable=account.get('comparable')
+    if comparable is None:
+        verdict='已确认可比范围待核实。'
+    else:
+        delta=comparable['delta']
+        change=f'净多丢 {delta} 帧' if delta>0 else f'净少丢 {-delta} 帧' if delta<0 else '丢帧净差为 0'
+        verdict=f'已确认可比范围内，目标 {comparable["target"]} 帧、基线 {comparable["baseline"]} 帧，{change}。'
+    counts=sorted(((index,row) for index,row in enumerate(operations) if row.get('frame_count_delta') is not None),
+                  key=lambda item: -item[1]['frame_count_delta'])
+    labels=[]
+    for index,row in counts:
+        label=escape(row['atom_scene_operation'])
+        if row.get('operation_evidence') or row.get('agent_analysis'):
+            label=f'<a href="#overview" data-version-operation-row="{index}">{label}</a>'
+        labels.append(f'{label} {row["target_count"]} / {row["baseline_count"]} 帧'
+                      f'（原始差值 {row["frame_count_delta"]:+d}）')
+    changes='<p>各操作 '+ '；'.join(labels)+'。</p>' if labels else ''
+    concise = _version_conclusions(operations,summaries,comparable)
+    if concise:
+        return dict(status='succeeded',schema=SCHEMA,transport='saved-operation-findings/1',
+                    generation_mode='deterministic_saved_operations',operation_rollup_policy=TWO_STEP_POLICY,
+                    operation_count=len(operations),investigated_operation_count=len(summaries),
+                    input_coverage='saved_operation_findings',
+                    html=f'<section lang="zh-CN"><p><strong>{verdict}</strong></p>{changes}{concise}</section>')
+    groups=defaultdict(list)
+    measurements=defaultdict(list)
+    for item in summaries:
+        for finding in item['operation_findings']:
+            metric=finding.get('metric')
+            frames=finding['target_frames']
+            delta_ns=finding.get('duration_ns')
+            root_delta=None
+            if metric=='root_occurrence':
+                baseline=finding['baseline_frames']
+                root_delta=frames-baseline
+                t,b=finding.get('target_impact_ns'),finding.get('baseline_impact_ns')
+                delta_ns=t-b if t is not None and b is not None else t if baseline==0 else None
+            if (not finding['mechanism'].startswith('supported-sleep-root:')
+                    and not worth_highlight(frames,delta_ns,root_frame_delta=root_delta,
+                                            verified_delta=finding.get('verified_delta'))):
+                continue
+            if metric=='measured_delta' and not finding.get('verified_delta'):
+                measurements[finding['category'],finding['topic']].append((item['operation'],finding))
+            elif finding.get('verified_delta') or finding.get('metric') in (
+                    'cpu_running','phase_elapsed','root_occurrence','closed_dependency'):
+                groups[finding['direction'], finding['mechanism']].append((item['operation'],finding))
+    def root_increase(entries):
+        return sum(f['target_frames']-f['baseline_frames'] for _,f in entries)
+
+    phases, roots, dependencies, other = [], [], [], []
+    for entries in groups.values():
+        metric = entries[0][1].get('metric')
+        {'phase_elapsed':phases,'root_occurrence':roots,'closed_dependency':dependencies}.get(metric,other).append(entries)
+    phases.sort(key=lambda group:-len(group))
+    roots.sort(key=lambda group:(-len(group),-root_increase(group)))
+    dependencies.sort(key=lambda group:-max(f['target_frames'] for _,f in group))
+    headline=''
+    for group in phases:
+        selected=[f for op,f in group if f['milestone_scope']=='target_only_jank'
+                  and (op.get('frame_count_delta') or 0)>0]
+        refs=[ref for f in selected for ref in f.get('supporting_frames',())]
+        if not refs or len(refs)!=len(set(refs)) or len(refs)!=sum(f['target_frames'] for f in selected):
+            continue
+        elapsed=sum(f['duration_ns'] for f in selected)
+        estimates=[f.get('cpu_increase_floor_ns') for f in selected]
+        scope=escape(selected[0]['phase'])
+        headline=(f'<p class="summary-primary"><strong>净增丢帧的操作，主要慢在{escape(selected[0]["phase_name"])}。</strong>'
+                  f'{len(refs)} 对由正常转为丢帧的样本，{scope}累计多 <strong>{elapsed/1e6:.3f} ms</strong>。')
+        if all(value is not None for value in estimates) and sum(estimates)>0:
+            headline+=f'其中主线程至少多执行 <strong>{sum(estimates)/1e6:.3f} ms</strong>。'
+        traversal=max((sum(f['target_frames']>f['baseline_frames'] for _,f in group)
+                       for group in roots if any('视图树遍历' in f['title'] for _,f in group)),default=0)
+        if traversal>=2:
+            headline+=f'{traversal} 个操作的视图树遍历高负载记录都增加了。'
+        headline+='</p>'
+        break
+    for group in phases:
+        if group[0][1]['milestone_scope']=='target_only_jank':
+            continue
+        frames=[ref for _,f in group for ref in f['supporting_frames']]
+        if len(frames)!=len(set(frames)):
+            continue
+        f=group[0][1]
+        duration=sum(row['duration_ns'] for _,row in group)
+        headline+=(f'<p class="summary-reference">{escape(f["evidence_scope"])}中，'
+                   f'{len(frames)} 个目标样本在{escape(f["phase"])}累计多 {duration/1e6:.3f} ms。</p>')
+    storage=max(((op,f) for group in roots for op,f in group if f.get('root_type')=='io_blocking'
+                 and f['target_frames']>f['baseline_frames']),
+                key=lambda item:item[1]['target_frames']-item[1]['baseline_frames'],default=None)
+    if storage:
+        op,f=storage
+        headline+=(f'<p class="summary-secondary"><strong>I/O 阻塞也增加。</strong>'
+                   f'{escape(op["atom_scene_operation"])}，记录到 I/O 阻塞的丢帧从 '
+                   f'{f["baseline_frames"]} 帧增至 {f["target_frames"]} 帧。</p>')
+    ordered = phases + roots + dependencies + other
+    findings=[]
+    for entries in ordered:
+        title=escape(entries[0][1]['title'])
+        phase_example=max((f for _,f in entries if f.get('metric')=='phase_elapsed' and f.get('evidence_detail')),
+                          key=lambda f:f['duration_ns'],default=None)
+        details=[]
+        if phase_example:
+            positive = [f for op,f in entries if f['milestone_scope']=='target_only_jank'
+                        and (op.get('frame_count_delta') or 0)>0]
+            refs = [frame for f in positive for frame in f.get('supporting_frames',())]
+            if positive and len(refs)==len(set(refs))==sum(f['target_frames'] for f in positive):
+                ns=sum(f['duration_ns'] for f in positive)
+                details.append(f'净增丢帧的操作中，{len(refs)} 对从正常变为丢帧的样本在这段累计多 {ns/1e6:.3f} ms。')
+        for operation,f in entries:
+            label=escape(operation['atom_scene_operation'])
+            if f.get('metric')=='phase_elapsed':
+                details.append(f'{label}（{escape(f["evidence_scope"])}）的 {f["target_frames"]}/{f["measured_frames"]} '
+                               f'个样本累计多 {f["duration_ns"]/1e6:.3f} ms。')
+                if f['faster_frames']:
+                    details.append(f'另有 {f["faster_frames"]} 个合计少 {f["saved_ns"]/1e6:.3f} ms。')
+                continue
+            if f.get('metric')=='root_occurrence':
+                target,baseline=f['target_frames'],f['baseline_frames']
+                text=f'{label}，目标 {target} 帧、基线 {baseline} 帧'
+                t,b=f.get('target_impact_ns'),f.get('baseline_impact_ns')
+                if t is not None and b is not None:
+                    text+=f'，记录影响时长从 {b/1e6:.2f} ms 增至 {t/1e6:.2f} ms' if t>b else ''
+                details.append(text+'。')
+                continue
+            if f.get('metric')=='closed_dependency':
+                details.append(f'{label}，{escape(f["evidence_detail"])}')
+                continue
+            impact=(f'已核实影响 {f["verified_delta"]} 帧' if f['verified_delta'] else
+                    f'涉及 {f["target_frames"]} 个目标丢帧样本')
+            elapsed=f'，差额 {f["duration_ns"]/1e6:+.3f} ms' if f['duration_ns'] is not None else ''
+            scope=f'（{escape(f["evidence_scope"])}）' if f.get('evidence_scope') else ''
+            evidence=f.get('evidence_detail') or ''
+            details.append(f'{label}，{impact}{elapsed}{scope}。{escape(evidence)}')
+        if phase_example:
+            example_op=next(op['atom_scene_operation'] for op,f in entries if f is phase_example)
+            details.append(f'以{escape(example_op)}为例。{escape(phase_example["evidence_detail"])}')
+        kind=entries[0][1].get('metric') or 'verified-impact'
+        if kind=='root_occurrence' and len(entries)>1:
+            kind='root-repeated'
+        elif kind=='closed_dependency':
+            prefix=entries[0][1]['mechanism'].partition(':')[0]
+            kind='saved-sleep-root' if prefix=='supported-sleep-root' else prefix
+        highest=max((f for _,f in entries),key=lambda f:f['target_frames'])
+        findings.append(summary_editor.fact_html(f'<li><strong>{title}。</strong>'+''.join(details)+'</li>',
+            kind.replace('_','-'),highest['target_frames'],highest['duration_ns']))
+    for (category,topic),entries in measurements.items():
+        by_mechanism=defaultdict(list)
+        for op,f in entries:
+            duration=(f'多 {f["duration_ns"]/1e6:.3f} ms' if f['duration_ns'] is not None
+                      else '等待核实耗时')
+            by_mechanism[f['title']].append(
+                f'{escape(op["atom_scene_operation"])} {f["target_frames"]} 帧，{duration}')
+        text='<br>'.join(
+            f'<strong>{escape(name)}</strong>。{"。".join(values)}。' for name,values in by_mechanism.items())
+        highest=max((f for _,f in entries),key=lambda f:f['target_frames'])
+        findings.append(summary_editor.fact_html(
+            f'<li><strong>{escape(category)}的对照差异</strong><br>{text}</li>',
+            'measured-'+topic,highest['target_frames']))
+    investigated=sum(bool(item['operation_findings']) for item in summaries)
+    body=(summary_editor.section_html('version',findings) if findings else
+          '<p>已保存的操作结果中，缺少可确认的版本级根因或 CPU 差异。</p>')
+    html=f'<section lang="zh-CN"><p><strong>{verdict}</strong></p>{headline}{changes}{body}</section>'
+    return dict(status='succeeded',schema=SCHEMA,transport='saved-operation-findings/1',
+                generation_mode='deterministic_saved_operations',
+                operation_rollup_policy=TWO_STEP_POLICY,operation_count=len(operations),
+                investigated_operation_count=investigated,input_coverage='saved_operation_findings',html=html)
+
+
+def _operation_frame_handoff(analysis, findings):
+    from .summary_trace_intervals import version_frame_results
+    frames=analysis.get('frame_comparisons') or []
+    if findings:
+        refs={ref for finding in findings for ref in finding['frame_refs']}
+        frames=[frame for frame in frames if (frame.get('target_frame') or {}).get('observation_id') in refs]
+    return version_frame_results(frames)
 
 
 def _reuse_saved_rollup_parts(run,directory):
@@ -55,6 +475,9 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
             operation_coverage=[dict(operation_id=op['operation_id'],operation=op.get('operation'),
                 status=op.get('status'),statistics=op.get('auxiliary_statistics'),
                 execution_coverage=op.get('execution_coverage'),
+                operation_findings=op.get('operation_findings'),
+                operation_behavior=op.get('operation_behavior'),
+                frame_coverage=op.get('frame_coverage'),
                 successful_frames=sum(f.get('status')=='succeeded' for f in op.get('frame_results') or []),
                 unavailable_frames=sum(f.get('status')!='succeeded' for f in op.get('frame_results') or []))
                 for op in packet['operation_summaries']])
@@ -85,6 +508,7 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
                 stream.write(_json(row)+'\n');count+=1
     derived=dict(analysis_task='version_investigation_summary',summary_from_operations_only=True,
         run_id=packet['run_id'],has_baseline=packet['has_baseline'],evidence_path=str(path),
+        version_two_step=packet.get('version_two_step', False),
         input_sha256=digest(path),input_bytes=path.stat().st_size,input_record_count=count)
     _reuse_saved_rollup_parts(context.run,directory/'reduction')
     report=summary_llm.invoke_summary(settings,directory/'reduction',derived,REPORT_TIMEOUT_SECONDS,cancelled,
@@ -115,15 +539,21 @@ def saved_operation_rollup(result,error):
     sections=[];coverage=[]
     for row in rows:
         analysis=row.get('agent_analysis') or {}
-        if not analysis:continue
+        findings=_saved_findings(row)
+        if not analysis and not findings:continue
         label=' / '.join(str(row.get(key) or '') for key in ('app_name','test_scene_name','atom_scene_operation'))
         text=(analysis.get('synthesis') or {}).get('summary') or analysis.get('summary') or analysis.get('conclusion')
         if analysis.get('summary_architecture')=='langchain-framewise-codrax/1':text=analysis.get('conclusion')
         usable=analysis.get('status')=='succeeded' and analysis.get('synthesis_status')!='unavailable' and bool(text)
-        coverage.append(dict(operation=label,status='available' if usable else 'unavailable',
+        coverage.append(dict(operation=label,status='available' if usable or findings else 'unavailable',
             synthesis_status=analysis.get('synthesis_status','complete') if usable else 'unavailable'))
-        sections.append('<li><strong>'+escape(label)+'</strong><p>'+escape(str(text) if usable else
-            '本操作总结生成失败；已保存的逐帧调查与原生统计仍可查看。')+'</p></li>')
+        if findings:
+            detail='<ul>'+''.join('<li>'+escape(item['title'])+
+                (f'，已解释 {item["verified_delta"]} 帧' if item['verified_delta'] else
+                 f'，涉及目标 {item["target_frames"]} 帧')+'</li>' for item in findings)+'</ul>'
+        else:
+            detail='<p>'+escape(str(text) if usable else '操作调查结果暂不可用。')+'</p>'
+        sections.append('<li><strong>'+escape(label)+'</strong>'+detail+'</li>')
     available=sum(item['status']=='available' for item in coverage)
     if not available:
         return dict(status='failed',schema=SCHEMA,error='version_summary_investigation_failed',
@@ -134,11 +564,13 @@ def saved_operation_rollup(result,error):
         operation_coverage=coverage,available_operations=available,unavailable_operations=len(coverage)-available,
         error_type=type(error).__name__,html='<section><h3>版本总结（部分结果）</h3><p>'+notice+'</p><ul>'+''.join(sections)+'</ul></section>')
 
-def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None):
+def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
+                      allow_trace_supplement=True):
     """Keep completed operation summaries when version preparation/publication fails."""
     if not _version_scope(context.manifest):return result
     try:
-        return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations)
+        return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations,
+                                  allow_trace_supplement=allow_trace_supplement)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check_cancelled(cancelled)
@@ -146,8 +578,8 @@ def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sca
         return dict(result,overview=dict(result['overview'],agent_version_summary=saved_operation_rollup(result,error)))
 
 
-def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None):
-    from .summary_trace_intervals import version_frame_results
+def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
+                       allow_trace_supplement=True):
     """Synthesize across all saved operations, not only displayed TOP3 issues."""
     from . import summary_agent
     check_cancelled(cancelled)
@@ -155,15 +587,41 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     checksum=digest(path)
     overview=result['overview']
     operation_rows=(overview.get('operation_comparison') or {}).get('rows') or []
-    summaries=[dict(operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),
-        operation={key:row.get(key) for key in
-        ('app_name','test_scene_name','atom_scene_operation','target_count','baseline_count','frame_count_delta')},
-        status=(row.get('agent_analysis') or {}).get('status','not_selected'),
-                synthesis=(row.get('agent_analysis') or {}).get('synthesis'),
-                auxiliary_statistics=(row.get('agent_analysis') or {}).get('retained_statistics') or [],
-                execution_coverage=(row.get('agent_analysis') or {}).get('comparison_coverage') or {},
-                frame_results=version_frame_results((row.get('agent_analysis') or {}).get('frame_comparisons') or []),
-                codrax_investigations=(row.get('agent_analysis') or {}).get('codrax_investigations') or []) for row in operation_rows if row.get('agent_analysis')]
+    operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
+                for row in operation_rows}
+    has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+    two_step=_two_step_enabled(result)
+    unified = two_step or (has_baseline and context.manifest.get('config',{}).get('summary_architecture')
+                           == 'langchain-framewise-codrax/1')
+    account=None
+    if two_step:
+        from .version_comparison_scope import account as account_scope
+        account,_=account_scope(path,context.manifest,operations,overview.get('version_comparison') or {},
+                                              lambda:check_cancelled(cancelled))
+        overview=dict(overview,version_execution_account=account)
+        result=dict(result,overview=overview)
+    behavior_by_operation={}
+    for observation in (account or {}).get('operation_behavior', ()):
+        if observation['behavior_difference']:
+            behavior_by_operation.setdefault(observation['operation_id'],[]).append(observation)
+    summaries=[]
+    for identity,row in operations.items():
+        analysis=row.get('agent_analysis') or {}
+        findings=_saved_findings(row) if unified else []
+        behavior=behavior_by_operation.get(identity,[])
+        if not analysis and not findings and not behavior:
+            continue
+        frames=analysis.get('frame_comparisons') or ()
+        summaries.append(dict(operation_id=identity,operation={key:row.get(key) for key in
+            ('app_name','test_scene_name','atom_scene_operation','target_count','baseline_count','frame_count_delta')},
+            status='succeeded' if findings else analysis.get('status','not_selected'),
+            synthesis=analysis.get('synthesis'),auxiliary_statistics=analysis.get('retained_statistics') or [],
+            execution_coverage=analysis.get('comparison_coverage') or {},
+            **(dict(operation_findings=findings, operation_behavior=behavior,
+                    frame_coverage=dict(total=len(frames),succeeded=sum(frame.get('status')=='succeeded' for frame in frames),
+                                        delivery='supporting_examples' if findings else 'all_saved_results')) if unified else {}),
+            frame_results=_operation_frame_handoff(analysis,findings),
+            codrax_investigations=analysis.get('codrax_investigations') or []))
     summary_only=(context.manifest.get('config',{}).get('summary_architecture')=='langchain-framewise-codrax/1' or
         any((row.get('agent_analysis') or {}).get('summary_architecture')=='langchain-framewise-codrax/1' for row in operation_rows))
     if summary_only and not summaries:
@@ -181,7 +639,9 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         return dict(result,overview=dict(overview,agent_version_summary=summary))
     comparison={key:value for key,value in (overview.get('operation_comparison') or {}).items() if key!='rows'}
     global_overview=dict(version_comparison=overview.get('version_comparison'),operation_comparison=comparison)
-    has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+    if account is not None:
+        global_overview['execution_account']={key:value for key,value in account.items()
+                                            if key not in ('details','operation_behavior')}
     if investigations is not None and has_baseline:
         counts=investigations.execution_coverage()
         counts={k:v for k,v in counts.items() if k!='executions'}
@@ -192,7 +652,9 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     identity=stable_id('version-investigation',dict(schema=summary_agent.SCHEMA,input_sha256=checksum,
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
+        **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
         **(dict(rollup_guide_sha256=digest(Path(__file__).with_name('guides')/'version-operation-summary.md')) if summary_only else {}),
+        **(dict(version_guides=_version_guides()) if two_step else {}),
         investigation=investigations.identity() if investigations is not None else None))
     directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
@@ -204,20 +666,34 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         report=saved.get('report')
         if report and any(digest(report[key+'_path'])!=report[key+'_sha256'] for key in ('html','markdown')):
             raise ValueError('version saved report changed')
-        if saved['summary'].get('status')=='succeeded' and saved['summary'].get('synthesis_status','complete')=='complete':
+        if (saved['summary'].get('status')=='succeeded' and saved['summary'].get('synthesis_status','complete')=='complete'
+                and (saved['summary'].get('editor_receipt') or {}).get('status')!='deterministic_fallback'):
             return dict(result,overview=dict(overview,agent_version_summary=saved['summary']))
     packet=dict(schema=summary_agent.SCHEMA,analysis_task='version_investigation_summary',run_id=context.manifest['run_id'],
         evidence_path=str(frozen),input_sha256=checksum,input_bytes=frozen.stat().st_size,input_record_count=count,
         has_baseline=has_baseline,
-        version_overview=global_overview,operation_summaries=summaries,summary_from_operations_only=summary_only)
+        version_overview=global_overview,operation_summaries=summaries,summary_from_operations_only=summary_only,
+        version_two_step=two_step)
     report=None;error=None
     try:
+        if unified:
+            atomic_json(directory/'request.json',packet,ensure_ascii=False)
+            summary=_deterministic_version_summary(account or {},operation_rows,summaries)
+            summary['html'],summary['editor_receipt']=summary_editor.edit(
+                settings,summary['html'],lambda:check_cancelled(cancelled))
+            if summary['editor_receipt']['status']=='langchain_verified':
+                summary['generation_mode']='langchain_verified_operations'
+            with context.publication_guard():
+                check_cancelled(cancelled)
+                atomic_json(marker,dict(identity=identity,summary=summary,report=None,error=None),ensure_ascii=False)
+            return dict(result,overview=dict(overview,agent_version_summary=summary))
         if summary_only and len(summary_agent._json(summaries).encode('utf8'))>summary_agent.TOOL_BYTES:
             (directory/'reduction').mkdir(exist_ok=True)
             atomic_json(directory/'request.json',packet,ensure_ascii=False)
             report=_large_saved_rollup(context,directory,packet,settings,cancelled)
         else:
-            report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,task_name='version investigation',scans=scans,
+            report=summary_agent.invoke_summary(settings,directory,packet,REPORT_TIMEOUT_SECONDS,cancelled,
+                task_name='version investigation',scans=scans if allow_trace_supplement else None,
                 **({'investigations':investigations} if investigations is not None else {}))
         summary=dict(status='succeeded',schema=summary_agent.SCHEMA,transport=report['transport'],
             html=Path(report['html_path']).read_bytes().decode('utf-8'),synthesis=report['answer'],agent_status=report.get('agent_status'),
@@ -225,7 +701,10 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
             input_coverage='saved_operation_statistics_and_codrax_results' if summary_only else 'all_saved_frame_records',operation_count=len(operation_rows),
             investigated_operation_count=len(summaries),
             codrax_investigations=report.get('codrax_investigations') or [])
-        if summary_only:summary['operation_rollup_policy']=summary_agent.OPERATION_ROLLUP_POLICY
+        if summary_only:
+            summary['operation_rollup_policy']=TWO_STEP_POLICY if two_step else summary_agent.OPERATION_ROLLUP_POLICY
+        if report.get('version_trace_facts'):
+            summary['trace_facts']=report['version_trace_facts']
         if report.get('synthesis_status','complete')!='complete':
             summary['synthesis_status']=report['synthesis_status']
         if report.get('synthesis_status')=='unavailable':
@@ -268,6 +747,31 @@ def _summary_causes(causes):
             if scope:value['measurement_scope']=scope
         function=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
         if function:value['function']=function
+        sleep=cause.get('sleep_detail') or {}
+        root=sleep.get('root_cause') or {}
+        if (cause.get('status')=='supported' and sleep.get('status')=='supported'
+                and root.get('status')=='supported'):
+            local=root.get('local_root_cause') or root
+            subject=sleep.get('blocked_subject') or {}
+            value['saved_sleep_dependency']=dict(blocker_tid=sleep.get('blocker_thread_id'),
+                blocker_name=sleep.get('blocker_thread_name'),segments=sleep.get('sleep_segment_count'),
+                observed_wait_ns=sleep.get('observed_dependency_contribution_ns'),
+                waiting_thread_id=subject.get('thread_id'),source_id=subject.get('source_id'),
+                intervals=[(span['start_ns'],span['end_ns']) for span in subject.get('wait_scope_refs', ())],
+                function=root.get('function'),function_ns=(root.get('function_detail') or {}).get('exclusive_running_ns'),
+                runnable_ns=(local.get('priority_detail') or {}).get('runnable_observations',{}).get('measured_runnable_ns'),
+                mechanism=local.get('mechanism'))
+        if (cause.get('root_cause_id')=='sleep_dependency' and cause.get('status')=='supported'
+                and root.get('status')=='supported' and sleep.get('sleep_segment_count')==1):
+            priority=root.get('priority_relation') or {}
+            local=root.get('local_root_cause') or root
+            value['saved_sleep_root']=dict(blocker_tid=sleep.get('blocker_thread_id'),
+                blocker_name=sleep.get('blocker_thread_name'),
+                observed_wait_ns=sleep.get('observed_dependency_contribution_ns'),
+                impact_ns=sleep.get('contribution_ns'),title=cause['root_cause'],
+                waiting_priority=priority.get('waiting_priority'),blocker_priority=priority.get('blocker_priority'),
+                intervals=value.get('saved_sleep_dependency',{}).get('intervals',[]),
+                runnable_ns=(local.get('priority_detail') or {}).get('runnable_observations',{}).get('measured_runnable_ns'))
         if cause.get('root_cause_id')=='io_blocking':
             objects=saved_io_objects(cause)
             if objects:
@@ -294,7 +798,7 @@ def _frame(row):
     value['scope']={key:value for key,value in (row.get('scope') or {}).items() if key in (
         'test_case_execution_id','operation_index','operation_type','operation_start_us','operation_end_us',
         'page_name','platform','frame_type','frame_types')}
-    for key in ('operation_alignment','baseline_operation_alignment'):
+    for key in ('operation_alignment','baseline_operation_alignment','preanalysis_candidates'):
         if key in page:value[key]=page[key]
         elif key in row:value[key]=row[key]
     value['summary_context']=frame.get('summary_context') or dict(status='unavailable',input_coverage='unknown')

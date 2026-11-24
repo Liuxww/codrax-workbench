@@ -1,10 +1,25 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from perfsage.vnext import operation_evidence
-from perfsage.vnext import operation_radar
-from perfsage.vnext import operation_ledger
 from perfsage import native_unit
+from perfsage.vnext import operation_evidence, operation_ledger, operation_radar
+
+
+def test_operation_sleep_root_requires_exact_native_direct_dependency():
+    from perfsage.vnext.operation_sleep import _project
+
+    wake = dict(start_ns=10, end_ns=40, waker_tid=9)
+    segment = dict(start_ns=10, end_ns=40, contribution_ns=30)
+    blocker = dict(direct=True, thread_id=9, thread_name='worker', segment_contributions=[segment])
+    detail = dict(blocker_thread_id=9, observed_dependency_contribution_ns=30,
+                  root_cause=dict(status='supported', mechanism='cpu_supply'))
+    result = dict(sleep_investigation=dict(blocker_ranking=[blocker]),
+                  primary_conclusion=dict(sleep_detail=detail))
+    measured = _project(result, wake)
+    assert measured['status'] == 'root_verified' and measured['mechanism'] == 'cpu_supply'
+    assert _project(result, dict(wake, end_ns=41))['status'] == 'dependency_unresolved'
+    detail['observed_dependency_contribution_ns'] = 45
+    assert _project(result, wake)['status'] == 'blocker_verified'
 
 
 def test_saved_operation_evidence_uses_independent_executions_without_trace(tmp_path):
@@ -338,7 +353,7 @@ def test_operation_ledger_retains_original_marker_names():
 
 
 def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatch):
-    from perfsage.vnext import operation_agent_summary as summary, summary_framewise
+    from perfsage.vnext import operation_agent_summary as summary, operation_execution_flow, operation_resources, summary_framewise
     from perfsage.vnext.contracts import stable_id
 
     operation = dict(app_name='app', test_scene_name='case', atom_scene_operation='operation',
@@ -351,7 +366,7 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
     inputs = []
     def plan(*args):
         inputs.append(args[3])
-        return SimpleNamespace(use_native_matching=lambda **kwargs: None, rows={})
+        return SimpleNamespace(use_native_matching=lambda **kwargs: None, rows={}, operation=operation)
     monkeypatch.setattr(summary_framewise, 'FramewisePlan', plan)
     monkeypatch.setattr(summary_framewise, 'assemble_framewise',
                         lambda *args: dict(html_path=statistics, comparison_coverage={}, retained_statistics=[]))
@@ -363,17 +378,34 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
                     reconciliation=operation_ledger.reconciliation([]),
                     test=dict(status='insufficient_comparable_executions'))
     monkeypatch.setattr(operation_ledger, 'build', build)
-    context = SimpleNamespace(run=tmp_path, manifest=dict())
+    flow = dict(executions=[], windows={'trace': (1, 2)}, stages=[{'index':0}])
+    resource_calls = []
+    def collect(inputs, plan, saved_flow, check):
+        resource_calls.append(saved_flow['stages'])
+        return dict(stages=[dict(execution_id='r',index=0,
+            families={'system_cpu':dict(target=None, baseline=None, shared_metrics=[])})])
+    monkeypatch.setattr(operation_resources, 'collect', collect)
+    monkeypatch.setattr(operation_execution_flow, 'review_execution_flow', lambda *args, **kwargs: flow)
+    monkeypatch.setattr(operation_execution_flow, 'limit_to_comparable_flow', lambda plan, flow: plan)
+    context = SimpleNamespace(run=tmp_path, manifest=dict(sources=[],config={}))
     summary._attach_statistics(context, result, [operation], paths, lambda: None)
-    assert calls == []
+    assert calls == [] and resource_calls == []
     enriched = summary._attach_statistics(context, result, [operation], paths, lambda: None,
                                           investigate=True, allow_trace=False)
     evidence = enriched['overview']['operation_comparison']['rows'][0]['operation_evidence']
     assert calls == [True]
+    assert resource_calls == [flow['stages']] and '系统资源与运行背景' in evidence['details_html']
+    assert (tmp_path/evidence['resource_ledger']['path']).is_file()
     assert evidence['status']=='available' and 'html' not in evidence
     assert '查看双侧对照' not in evidence['details_html']
     assert inputs[-1] == paths[operation['operation_id']][0]
     assert (tmp_path/evidence['ledger']['path']).is_file()
+    flow['windows'] = {}
+    stopped = summary._attach_statistics(context, result, [operation], paths, lambda: None,
+                                         investigate=True, allow_trace=False)
+    evidence = stopped['overview']['operation_comparison']['rows'][0]['operation_evidence']
+    assert calls == [True] and resource_calls == [flow['stages']]
+    assert 'ledger' not in evidence and '没有可比区间' in evidence['summary_html']
 
 
 def test_operation_summary_distinguishes_counts_mechanism_and_missing_evidence():

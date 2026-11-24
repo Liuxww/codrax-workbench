@@ -80,6 +80,11 @@ def test_repeated_click_ambiguity_ends_at_next_paired_event(
     assert after_b['matching_route'] == after_c['matching_route'] == 'aligned'
     assert after_b['correspondence_use'] == 'reference_only'
     assert after_c['correspondence_use'] == 'matched'
+    for row in (after_b, after_c):
+        ranked = row['preanalysis_candidates']
+        assert 1 <= len(ranked) <= 5
+        assert [item['rank'] for item in ranked] == list(range(1, len(ranked) + 1))
+        assert all(item['side'] == 'baseline' and item['thread_id'] == 100 for item in ranked)
     for side in ('target', 'baseline'):
         field = side + '_event_position'
         assert after_b['selection_evidence'][field]['before_id'] == 2

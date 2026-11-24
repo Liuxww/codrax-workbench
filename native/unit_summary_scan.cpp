@@ -1,7 +1,10 @@
 #include "unit_summary_scan.h"
 #include "unit_frame_experience.h"
+#include "unit_frame_matching.h"
 #include "unit_content_paths.h"
 #include "unit_lifecycle_facts.h"
+#include "unit_operation_resources.h"
+#include "unit_operation_dependency_wait.h"
 #include "unit_presentation.h"
 #include "unit_window_submission.h"
 #include <algorithm>
@@ -11,6 +14,402 @@
 #include <tuple>
 
 namespace perfsage::unit {
+using facts::Array;
+using facts::Object;
+// Operation-summary only. These signatures carry the original application
+// points so a proposed match can be checked without trusting model prose.
+static const facts::Function* operation_frame_marker(const facts::Store& store,const FrameDirectoryRow& frame) {
+    const auto& calls=store.function_rows(frame.tid);
+    auto call=std::lower_bound(calls.begin(),calls.end(),frame.start_ns,
+        [](const auto& row,I time){return row.start<time;});
+    const facts::Function* root=nullptr;
+    for(;call!=calls.end()&&call->start==frame.start_ns;++call) {
+        const auto& name=call->name;
+        const auto prefix=[&](std::string_view value){return name.compare(0,value.size(),value)==0;};
+        const bool marker=frame.frame_platform==1?
+            prefix("Choreographer#doFrame ")||prefix("Choreographer::doFrame "):
+            prefix("H:ReceiveVsync ")||prefix("ReceiveVsync ");
+        if(marker&&call->closed&&!call->asynchronous) {if(root)return nullptr;root=&*call;}
+    }
+    return root;
+}
+
+static Value operation_match_profile(const facts::Store& store,const FrameDirectoryRow& frame) {
+    const auto* root=operation_frame_marker(store,frame);
+    if(!root)return {};
+    const auto& calls=store.function_rows(frame.tid);
+    auto call=std::lower_bound(calls.begin(),calls.end(),frame.start_ns,
+        [](const auto& row,I time){return row.start<time;});
+    std::set<std::string> windows,surfaces,drivers,ipc;
+    Array points,chain,updates;
+    std::set<std::string> kinds;
+    Object closed_work_points;
+    std::set<std::string> seen_work_points;
+    bool shared_chain_unambiguous=true;
+    for(;call!=calls.end()&&call->start<root->end;++call) {
+        const std::string& name=call->name;
+        const auto prefix=[&](std::string_view value){return name.compare(0,value.size(),value)==0;};
+        if(call->closed&&call->end>root->end)continue;
+        const auto keep=[&](const std::string& kind) {
+            if(kinds.insert(kind).second)
+                points.emplace_back(Object{{"name",name},{"line",call->line},{"start_ns",call->start}});
+        };
+        const auto scoped=[&](const std::string& role) {
+            if(!seen_work_points.insert(role).second) {
+                closed_work_points.erase(role);
+                if(role=="draw"||role=="submit")shared_chain_unambiguous=false;
+            } else if(call->closed&&!call->asynchronous&&call->start<call->end) {
+                closed_work_points[role]=Object{{"name",name},{"start_ns",call->start},{"end_ns",call->end},
+                    {"start_line",call->line},{"end_line",call->end_line},{"line_basis","measurement_input"}};
+            }
+        };
+        if(prefix("draw-VRI[")) {windows.insert(name.substr(9,name.find(']')-9));keep("draw");scoped("draw");}
+        else if(prefix("DrawFrames setSurfaceName ")) {surfaces.insert(name.substr(26));keep("surface");scoped("submit");}
+        else if(prefix("animation#action:")) {drivers.insert(name.substr(17,name.find('@')-17));keep("animation");}
+        else if(prefix("transact[android.view.IWindowSession:")) {ipc.insert(name);keep("ipc");}
+        else if(prefix("VRI[")&&name.find("relayoutWindow")!=std::string::npos) {
+            updates.emplace_back(name);keep("window_update");
+        }
+        else if(name=="traversal"||name=="Record View#draw()"||name=="postAndWait") {
+            if(!kinds.count(name))chain.emplace_back(name);
+            keep(name);scoped(name);
+        }
+        else if(&*call==root||name=="measure"||name=="layout"||name=="notifyAnimEnd-ValueAnimator")keep(name);
+    }
+    const auto values=[](const auto& set){return Array(set.begin(),set.end());};
+    return Object{{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"state",I(frame.detection_state)},
+        {"work_end_ns",root->end},{"thread_id",frame.tid},{"frame_platform",I(frame.frame_platform)},
+        {"frame_id",frame.frame_identity},{"role",windows.size()==1&&surfaces.size()==1&&
+            kinds.count("traversal")&&chain.size()>=2},{"draw",values(windows)},{"surface",values(surfaces)},
+        {"drivers",values(drivers)},{"chain",std::move(chain)},{"ipc",values(ipc)},
+        {"updates",std::move(updates)},{"points",std::move(points)},{"closed_work_points",std::move(closed_work_points)},
+        {"shared_chain_unambiguous",shared_chain_unambiguous}};
+}
+
+static Array operation_shared_points(const Value& source,const Value& candidate,Span focal_stage,Span control_stage) {
+    const auto* focal=std::get_if<Object>(&source.at("closed_work_points").data);
+    const auto* baseline=std::get_if<Object>(&candidate.at("closed_work_points").data);
+    if(!focal||!baseline)return {};
+    const auto start=[](const Value& point){return point.at("start_ns").integer();};
+    const auto end=[](const Value& point){return point.at("end_ns").integer();};
+    const auto bounded=[&](const Value& point,const Value& frame,Span stage) {
+        const I root_end=frame.at("work_end_ns").integer();
+        return std::max(stage.first,start(frame))<=start(point)&&start(point)<end(point)&&
+            end(point)<=std::min(stage.second,root_end?root_end:end(frame));
+    };
+    std::vector<std::pair<const Value*,const Value*>> pairs;
+    for(const auto& [role,point]:*focal) {
+        const auto found=baseline->find(role);
+        if(found!=baseline->end()&&point.at("name").text()==found->second.at("name").text()&&
+           bounded(point,source,focal_stage)&&bounded(found->second,candidate,control_stage))
+            pairs.emplace_back(&point,&found->second);
+    }
+    const auto signature=[&](const Value& a,const Value& b) {
+        const auto order=[](I x,I y){return (x>y)-(x<y);};
+        return std::pair(order(start(a),start(b)),order(end(a),end(b)));
+    };
+    for(std::size_t a=0;a<pairs.size();++a)
+        for(std::size_t b=a+1;b<pairs.size();++b)
+            if(signature(*pairs[a].first,*pairs[b].first)!=signature(*pairs[a].second,*pairs[b].second))
+                return {};
+    Array result;
+    for(const auto& [point,control]:pairs) {
+        const I focal_ns=end(*point)-start(*point),control_ns=end(*control)-start(*control);
+        result.emplace_back(Object{{"point",point->at("name")},{"focal",*point},{"control",*control},
+            {"focal_ns",focal_ns},{"control_ns",control_ns},{"delta_ns",focal_ns-control_ns}});
+    }
+    return result;
+}
+
+static Value operation_match_candidates(const Value& pairs,const ControlView& control) {
+    using facts::Array;using facts::Object;
+    Array result;
+    const auto equal=[](const Value& a,const Value& b,const char* key) {
+        const auto& x=a.at(key).items();const auto& y=b.at(key).items();
+        return x.size()==y.size()&&std::equal(x.begin(),x.end(),y.begin(),
+            [](const auto& l,const auto& r){return l.text()==r.text();});
+    };
+    const auto same=[&](const Value& a,const Value& b) {
+        return std::get<bool>(a.at("role").data)&&std::get<bool>(b.at("role").data)&&equal(a,b,"draw")&&
+            equal(a,b,"surface")&&equal(a,b,"chain");
+    };
+    const auto submission_order=[](const Value& frame) {
+        I draw=-1,submit=-1;
+        for(const auto& point:frame.at("points").items()) {
+            const auto name=point.at("name").text();
+            if(name.compare(0,9,"draw-VRI[")==0&&draw<0)draw=point.at("start_ns").integer();
+            if(name.compare(0,26,"DrawFrames setSurfaceName ")==0&&submit<0)submit=point.at("start_ns").integer();
+        }
+        return draw<0||submit<0||draw==submit?0:draw<submit?1:-1;
+    };
+    for(const auto& pair:pairs.items()) {
+        const Value* sides[]={&pair.at("target"),&pair.at("baseline")};
+        const Array* frames[]={&sides[0]->at("frames").items(),&sides[1]->at("frames").items()};
+        std::map<I,std::vector<const Value*>> saved_targets;
+        if(const auto* saved=std::get_if<Array>(&pair.at("target_preanalysis").data))
+            for(const auto& row:*saved)saved_targets[row.at("frame_id").integer()].push_back(&row);
+        std::vector<std::size_t> updates[2];
+        I cadence[2]{};
+        const auto stamp=[&](int side,std::size_t i){return frames[side]->at(i).at("start_ns").integer();};
+        for(int side=0;side<2;++side) {
+            std::vector<I> gaps;
+            for(std::size_t i=0;i<frames[side]->size();++i) {
+                if(!frames[side]->at(i).at("updates").items().empty())updates[side].push_back(i);
+                if(i) {const I gap=stamp(side,i)-stamp(side,i-1);if(gap>=5000000&&gap<=45000000)gaps.push_back(gap);}
+            }
+            if(!gaps.empty()){std::sort(gaps.begin(),gaps.end());cadence[side]=(gaps[gaps.size()/2]+gaps[(gaps.size()-1)/2])/2;}
+        }
+        std::vector<std::pair<I,std::string>> landmarks[2];
+        if(!saved_targets.empty())for(int s=0;s<2;++s)for(const auto& frame:*frames[s]) {
+            for(const auto& point:frame.at("points").items()) {
+                const auto name=point.at("name").text();
+                if(name=="notifyAnimEnd-ValueAnimator"||(!frame.at("updates").items().empty()&&
+                   name.compare(0,4,"VRI[")==0&&name.find("relayoutWindow")!=std::string::npos))
+                    landmarks[s].emplace_back(point.at("start_ns").integer(),
+                        name=="notifyAnimEnd-ValueAnimator"?name:"relayoutWindow");
+            }
+        }
+        for(auto& marks:landmarks)std::sort(marks.begin(),marks.end());
+        const auto neighborhood=[&](int s,std::size_t i) {
+            Array neighbors,events;
+            const I center=stamp(s,i);
+            for(I offset=-3;offset<=3;++offset) {
+                const I at=I(i)+offset;
+                if(!offset||at<0||std::size_t(at)>=frames[s]->size())continue;
+                const auto& frame=frames[s]->at(at);
+                Array points;
+                for(const auto& point:frame.at("points").items()) {
+                    const auto name=point.at("name").text();
+                    if(name=="measure"||name=="layout"||name=="notifyAnimEnd-ValueAnimator")
+                        points.emplace_back(name);
+                }
+                neighbors.emplace_back(Object{{"offset",offset},{"relative_ns",stamp(s,at)-center},
+                    {"drivers",frame.at("drivers")},{"draw",frame.at("draw")},
+                    {"chain",frame.at("chain")},{"points",std::move(points)}});
+            }
+            const auto& marks=landmarks[s];
+            const auto after=std::lower_bound(marks.begin(),marks.end(),center,
+                [](const auto& event,I time){return event.first<time;});
+            const auto append=[&](const auto& event){
+                events.emplace_back(Object{{"point",event.second},{"relative_ns",event.first-center}});
+            };
+            if(after!=marks.begin())append(*std::prev(after));
+            if(after!=marks.end())append(*after);
+            const Value before=i?Value(center-stamp(s,i-1)):Value();
+            const Value next=i+1<frames[s]->size()?Value(stamp(s,i+1)-center):Value();
+            return Value(Object{{"before_ns",before},{"after_ns",next},
+                {"neighbors",std::move(neighbors)},{"landmarks",std::move(events)}});
+        };
+        bool aligned=updates[0].size()==updates[1].size();
+        for(std::size_t i=0;aligned&&i<updates[0].size();++i)
+            aligned=frames[0]->at(updates[0][i]).at("updates").items().size()==1&&
+                equal(frames[0]->at(updates[0][i]),frames[1]->at(updates[1][i]),"updates");
+        const auto slot=[&](int side,std::size_t i) {
+            return std::upper_bound(updates[side].begin(),updates[side].end(),i)-updates[side].begin();
+        };
+        for(int side=0;side<2;++side) {
+            const int other=1-side;
+            for(std::size_t i=0;i<frames[side]->size();++i) {
+                if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation frame review cancelled");
+                const auto& source=frames[side]->at(i);
+                if(source.at("state").integer()!=1)continue;
+                const auto source_order=submission_order(source);
+                const Value* saved=nullptr;
+                if(side==0)if(const auto rows=saved_targets.find(source.at("frame_id").integer());rows!=saved_targets.end()) {
+                    for(const auto* row:rows->second) {
+                        const auto time=stamp(side,i);
+                        if(row->at("thread_id").integer()!=source.at("thread_id").integer()||
+                           time<row->at("start_ns").integer()||time>=row->at("end_ns").integer())continue;
+                        if(saved){saved=nullptr;break;}
+                        saved=row;
+                    }
+                }
+                std::map<std::size_t,I> supplied;
+                if(saved)for(const auto& row:saved->at("candidates").items()) {
+                    const auto begin=frames[other]->begin(),end=frames[other]->end();
+                    const auto found=std::lower_bound(begin,end,row.at("start_ns").integer(),
+                        [](const Value& frame,I time){return frame.at("start_ns").integer()<time;});
+                    for(auto it=found;it!=end&&it->at("start_ns").integer()==row.at("start_ns").integer();++it)
+                        if(it->at("frame_id").integer()==row.at("frame_id").integer()&&
+                           it->at("end_ns").integer()==row.at("end_ns").integer()&&
+                           it->at("thread_id").integer()==row.at("thread_id").integer()) {
+                            supplied.try_emplace(std::size_t(it-begin),row.at("rank").integer());
+                            break;
+                        }
+                }
+                Array proposals;
+                auto focal_neighborhood=saved?neighborhood(side,i):Value();
+                const auto segment=slot(side,i);
+                const auto bounds=[&](int s) {
+                    return Span{aligned&&segment?stamp(s,updates[s][segment-1]):sides[s]->at("start_ns").integer(),
+                        aligned&&std::size_t(segment)<updates[s].size()?stamp(s,updates[s][segment]):sides[s]->at("end_ns").integer()};
+                };
+                if(saved||(aligned&&cadence[0]&&cadence[1])) {
+                    const auto [x0,x1]=bounds(side);const auto [y0,y1]=bounds(other);
+                    const bool window=segment&&updates[side][segment-1]==i;
+                    if(x1>x0&&y1>y0) {
+                        const double ratio=double(y1-y0)/double(x1-x0);
+                        const double projected=(stamp(side,i)-x0)*ratio;
+                        auto supplied_it=supplied.begin();
+                        for(std::size_t next=0;saved?supplied_it!=supplied.end():next<frames[other]->size();) {
+                            const auto j=saved?supplied_it->first:next++;
+                            const auto rank=saved?(supplied_it++)->second:0;
+                            const double position=stamp(other,j)-y0;
+                            const auto other_segment=slot(other,j);
+                            const bool same_segment=aligned&&other_segment==segment;
+                            if(!saved) {
+                                if(position<projected-6*cadence[other])continue;
+                                if(position>projected+6*cadence[other])break;
+                                if(!same_segment)continue;
+                            }
+                            const auto& candidate=frames[other]->at(j);
+                            if(candidate.at("state").integer()<0)continue;
+                            const bool other_window=other_segment&&updates[other][other_segment-1]==j;
+                            const bool core=same(source,candidate);
+                            const bool unique=same_segment&&window&&other_window&&core&&!source.at("ipc").items().empty()&&
+                                equal(source,candidate,"ipc");
+                            const auto nearby=[&](int s,std::size_t origin,I offset) {
+                                const I next=I(origin)+offset;
+                                const auto own_segment=s==side?segment:other_segment;
+                                return next>=0&&std::size_t(next)<frames[s]->size()&&slot(s,next)==own_segment&&
+                                    std::abs(stamp(s,next)-stamp(s,origin))<=5*cadence[s];
+                            };
+                            const auto repeats=[&](const Value& center,const Value& near) {
+                                return same(center,near)&&equal(center,near,"drivers");
+                            };
+                            bool direct_neighbor=false, repeated_neighbor=false;
+                            for(I direction:{-1,1}) {
+                                if(nearby(side,i,direction)&&nearby(other,j,direction)) {
+                                    const auto& a=frames[side]->at(I(i)+direction);
+                                    const auto& b=frames[other]->at(I(j)+direction);
+                                    direct_neighbor|=repeats(a,b);
+                                }
+                                // Cadence and an intervening frame can shift the
+                                // ordinal neighbor. Require two repetitions on
+                                // each side before admitting that cohort.
+                                int source_repeats=0,candidate_repeats=0;
+                                for(I hop=direction;std::abs(hop)<=3;hop+=direction) {
+                                    if(nearby(side,i,hop)&&repeats(source,frames[side]->at(I(i)+hop)))++source_repeats;
+                                    if(nearby(other,j,hop)&&repeats(candidate,frames[other]->at(I(j)+hop)))++candidate_repeats;
+                                }
+                                repeated_neighbor|=source_repeats>=2&&candidate_repeats>=2;
+                            }
+                            const bool progress_measured=same_segment&&cadence[0]&&cadence[1];
+                            const bool local=progress_measured&&std::abs(position-projected)<=3*cadence[other]&&
+                                std::abs(position/ratio-(stamp(side,i)-x0))<=3*cadence[side];
+                            const bool neighbor=direct_neighbor||repeated_neighbor;
+                            const bool group_role=!window&&!other_window&&core&&(saved||local)&&equal(source,candidate,"drivers");
+                            const bool different_order=source_order&&submission_order(candidate)==-source_order;
+                            Array counter_evidence;
+                            if(!saved&&!local)counter_evidence.emplace_back("outside_progress_window");
+                            if(window!=other_window)counter_evidence.emplace_back("different_window_update");
+                            if(!source.at("draw").items().empty()&&!candidate.at("draw").items().empty()&&
+                               !equal(source,candidate,"draw"))counter_evidence.emplace_back("different_draw_window");
+                            if(!source.at("surface").items().empty()&&!candidate.at("surface").items().empty()&&
+                               !equal(source,candidate,"surface"))counter_evidence.emplace_back("different_surface");
+                            if(!source.at("drivers").items().empty()&&!candidate.at("drivers").items().empty()&&
+                               !equal(source,candidate,"drivers"))counter_evidence.emplace_back("different_animation_driver");
+                            if(different_order)counter_evidence.emplace_back("different_submission_order");
+                            Object proposal{{"frame",candidate},{"unique",unique},
+                                {"group",group_role&&neighbor&&!different_order},{"default_group",group_role&&direct_neighbor},
+                                {"counter_evidence",std::move(counter_evidence)},{"local",local},
+                                {"neighbor",neighbor},{"residual_ms",(position-projected)/1e6}};
+                            if(saved) {
+                                proposal["preanalysis_rank"]=rank;
+                                proposal["progress_measured"]=progress_measured;
+                                auto context=neighborhood(other,j);
+                                const auto& before=focal_neighborhood.at("before_ns");
+                                const auto& after=focal_neighborhood.at("after_ns");
+                                const auto& base_before=context.at("before_ns");
+                                const auto& base_after=context.at("after_ns");
+                                if(!before.null()&&!after.null()&&!base_before.null()&&!base_after.null()&&
+                                   before.integer()>0&&after.integer()>0&&base_before.integer()>0&&base_after.integer()>0) {
+                                    proposal["gap_distance_ns"]=std::abs(before.integer()-base_before.integer())+
+                                        std::abs(after.integer()-base_after.integer());
+                                }
+                                proposal["neighborhood"]=std::move(context);
+                            }
+                            const auto* focal_chain=std::get_if<bool>(&source.at("shared_chain_unambiguous").data);
+                            const auto* control_chain=std::get_if<bool>(&candidate.at("shared_chain_unambiguous").data);
+                            if((saved||local)&&window==other_window&&source_order!=0&&source_order==submission_order(candidate)&&
+                               focal_chain&&*focal_chain&&control_chain&&*control_chain&&
+                               source.at("frame_platform").integer()==1&&candidate.at("frame_platform").integer()==1&&
+                               source.at("draw").items().size()==1&&candidate.at("draw").items().size()==1&&
+                               source.at("surface").items().size()==1&&candidate.at("surface").items().size()==1&&
+                               equal(source,candidate,"draw")&&equal(source,candidate,"surface")&&
+                               !source.at("chain").items().empty()&&!candidate.at("chain").items().empty()) {
+                                auto shared=operation_shared_points(source,candidate,
+                                    {sides[side]->at("start_ns").integer(),sides[side]->at("end_ns").integer()},
+                                    {sides[other]->at("start_ns").integer(),sides[other]->at("end_ns").integer()});
+                                if(!shared.empty())
+                                    proposal["shared_points"]=std::move(shared);
+                            }
+                            proposals.emplace_back(std::move(proposal));
+                        }
+                    }
+                }
+                // Step two already established the common application stage. Keep
+                // same-stage controls even when the narrower frame signatures differ.
+                Array stage_candidates;
+                const auto strict_group_count=std::count_if(proposals.begin(),proposals.end(),[&](const auto& item) {
+                    return std::get<bool>(item.at(saved?"group":"default_group").data)&&
+                        item.at("counter_evidence").items().empty();
+                });
+                if(strict_group_count<(saved?1:2)) {
+                    const auto [x0,x1]=Span{sides[side]->at("start_ns").integer(),sides[side]->at("end_ns").integer()};
+                    const auto [y0,y1]=Span{sides[other]->at("start_ns").integer(),sides[other]->at("end_ns").integer()};
+                    const double projected=y0+(stamp(side,i)-x0)*double(y1-y0)/double(x1-x0);
+                    const bool window=segment&&updates[side][segment-1]==i;
+                    using Rank=std::tuple<bool,bool,bool,I,double,std::size_t>;
+                    std::vector<Rank> ranked;
+                    for(std::size_t j=0;j<frames[other]->size();++j) {
+                        const auto& candidate=frames[other]->at(j);
+                        if(candidate.at("state").integer()<0||
+                           candidate.at("frame_platform").integer()!=source.at("frame_platform").integer())continue;
+                        const auto peer_segment=slot(other,j);
+                        const bool peer_window=peer_segment&&updates[other][peer_segment-1]==j;
+                        const auto existing=supplied.find(j);
+                        const I rank=existing==supplied.end()?INT64_MAX:existing->second;
+                        ranked.emplace_back(window&&(!peer_window||segment!=peer_segment),
+                            !equal(source,candidate,"draw"),!equal(source,candidate,"surface"),
+                            rank,std::abs(stamp(other,j)-projected),j);
+                    }
+                    const auto accepted=std::min<std::size_t>(5,ranked.size());
+                    std::partial_sort(ranked.begin(),ranked.begin()+accepted,ranked.end());
+                    for(std::size_t k=0;k<accepted;++k) {
+                        const auto [other_update,other_draw,other_surface,rank,distance,j]=ranked[k];
+                        const auto& candidate=frames[other]->at(j);
+                        const auto peer_segment=slot(other,j);
+                        const bool peer_window=peer_segment&&updates[other][peer_segment-1]==j;
+                        const auto peer_order=submission_order(candidate);
+                        Array differences;
+                        if(other_update||window!=peer_window||
+                           (window&&peer_window&&!equal(source,candidate,"updates")))
+                            differences.emplace_back("different_window_update");
+                        if(other_draw&&!source.at("draw").items().empty()&&!candidate.at("draw").items().empty())
+                            differences.emplace_back("different_draw_window");
+                        if(other_surface&&!source.at("surface").items().empty()&&!candidate.at("surface").items().empty())
+                            differences.emplace_back("different_surface");
+                        if(!equal(source,candidate,"drivers")&&!source.at("drivers").items().empty()&&
+                           !candidate.at("drivers").items().empty())differences.emplace_back("different_animation_driver");
+                        if(source_order&&peer_order==-source_order)differences.emplace_back("different_submission_order");
+                        stage_candidates.emplace_back(Object{{"frame",candidate},{"behavior_differences",std::move(differences)}});
+                    }
+                }
+                Object row{{"frame",source},{"side",side==0?"target":"baseline"},
+                    {"segment",I(segment)},{"window_sequence_aligned",aligned},{"candidates",std::move(proposals)}};
+                if(!stage_candidates.empty())row["stage_candidates"]=std::move(stage_candidates);
+                if(saved) {
+                    row["preanalysis_review"]="verified_against_stage";
+                    row["neighborhood"]=std::move(focal_neighborhood);
+                }
+                result.emplace_back(std::move(row));
+            }
+        }
+    }
+    return Object{{"rows",std::move(result)}};
+}
+
 static Value phase_references(const facts::Array& rows,const ControlView& control) {
     using facts::Array;using facts::Object;
     struct Capture {const Value* record;std::vector<const Value*> frames;I start,end;};
@@ -92,8 +491,304 @@ static Value phase_references(const facts::Array& rows,const ControlView& contro
     return Object{{"schema","native-operation-phase-references/1"},{"references",std::move(selected)}};
 }
 
+static Value compare_frame_work(const Array& pairs,const ControlView& control) {
+    constexpr std::array<const char*,4> states{"running_ns","runnable_ns","sleep_ns","blocked_ns"};
+    const Value absent_milestone;
+    const auto layout_milestone=[&](const Value& frame)->const Value& {
+        const auto& milestones=frame.at("milestones");
+        return milestones.null()?absent_milestone:milestones.at("layout_to_draw");
+    };
+    const auto describe=[](I focal,const std::vector<I>& controls) {
+        if(controls.empty())return Value(Object{{"focal_ns",focal},{"sample_count",I(0)}});
+        const auto [least,most]=std::minmax_element(controls.begin(),controls.end());
+        double sum=0;for(const I value:controls)sum+=double(value);
+        const double mean=sum/double(controls.size());
+        return Value(Object{{"focal_ns",focal},{"sample_count",I(controls.size())},
+            {"mean_ns",mean},{"min_ns",*least},{"max_ns",*most},{"delta_ns",double(focal)-mean}});
+    };
+    Array results;
+    for(const auto& pair:pairs) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame work comparison cancelled");
+        const auto& focal=pair.at("focal");
+        const auto& candidates=pair.at("candidates").items();
+        Value row=Object{{"id",pair.at("id")}};
+        Array milestones;
+        const auto& draw=layout_milestone(focal);
+        if(!draw.null()) {
+            Value comparison=Object{{"id","layout_to_draw"},{"status",draw.at("status")}};
+            if(draw.at("status").text()=="observed") {
+                const auto width=[](const Value& window) {
+                    return window.at("end_ns").integer()-window.at("start_ns").integer();
+                };
+                Array controls;
+                std::vector<I> durations;
+                std::array<std::vector<I>,4> control_states;
+                std::array<std::vector<I>,4> control_upper;
+                bool covered=operation_dependency_wait::complete(draw);
+                bool aligned=!candidates.empty();
+                const auto omitted=[&](const Value& window) {
+                    const auto& integrity=window.at("trace_integrity");
+                    const I measured=window.at("operation_scheduler").at("covered_ns").integer();
+                    return measured>0&&measured<=width(window)&&
+                           (integrity.null()||integrity.at("status").text()!="loss_observed")?
+                           width(window)-measured:I(-1);
+                };
+                const I local_omitted=omitted(draw);
+                for(const auto& candidate:candidates) {
+                    const auto& peer=layout_milestone(candidate);
+                    controls.push_back(peer);
+                    if(peer.at("status").text()!="observed"||peer.at("window").text()!=draw.at("window").text()) {
+                        aligned=false;
+                        continue;
+                    }
+                    durations.push_back(width(peer));
+                    const I missing=omitted(peer);
+                    if(missing!=0)covered=false;
+                    if(missing<0)continue;
+                    for(std::size_t i=0;i<states.size();++i) {
+                        const I value=peer.at("operation_scheduler").at(states[i]).integer();
+                        control_states[i].push_back(value);
+                        control_upper[i].push_back(value+missing);
+                    }
+                }
+                comparison["status"]=!aligned?"candidate_milestone_unavailable":
+                    covered?"measured":"partial_scheduler";
+                comparison["window"]=draw.at("window");
+                comparison["focal"]=draw;
+                comparison["candidates"]=std::move(controls);
+                if(aligned)comparison["duration"]=describe(width(draw),durations);
+                if(aligned&&covered) {
+                    Object accounts;
+                    for(std::size_t i=0;i<states.size();++i)
+                        accounts.emplace(states[i],describe(draw.at("operation_scheduler").at(states[i]).integer(),
+                                                           control_states[i]));
+                    comparison["scheduler"]=std::move(accounts);
+                } else if(aligned&&local_omitted>=0&&control_states.front().size()==candidates.size()) {
+                    Object bounds;
+                    for(std::size_t i=0;i<states.size();++i) {
+                        const I value=draw.at("operation_scheduler").at(states[i]).integer();
+                        const I low=*std::min_element(control_states[i].begin(),control_states[i].end());
+                        const I high=*std::max_element(control_upper[i].begin(),control_upper[i].end());
+                        bounds.emplace(states[i],Object{{"focal_observed_ns",value},{"focal_uncovered_ns",local_omitted},
+                            {"candidate_lower_ns",low},{"candidate_upper_ns",high},
+                            {"delta_lower_ns",value-high},{"delta_upper_ns",value+local_omitted-low}});
+                    }
+                    comparison["scheduler_bounds"]=std::move(bounds);
+                }
+            }
+            milestones.push_back(std::move(comparison));
+        }
+        if(!milestones.empty())row["milestones"]=std::move(milestones);
+        const auto dependency=operation_dependency_wait::measure(pair,control);
+        if(!dependency.receipt.null())row["dependency_chain"]=dependency.receipt;
+        std::size_t phase_index=0;
+        for(const auto* phase:{"before_frame","in_frame"}) {
+            const auto& chain_scopes=dependency.scopes[phase_index++];
+            const auto& first=focal.at(phase);
+            if(first.null()) {row[phase]=Object{{"status","window_unavailable"}};continue;}
+            const auto width=[](const Value& item){return item.at("end_ns").integer()-item.at("start_ns").integer();};
+            const auto complete=operation_dependency_wait::complete;
+            std::vector<const Value*> measured;
+            std::vector<I> durations;
+            for(const auto& candidate:candidates) {
+                const auto& window=candidate.at(phase);
+                if(!window.null()){durations.push_back(width(window));measured.push_back(&window);}
+            }
+            const bool all_windows=!candidates.empty()&&measured.size()==candidates.size();
+            const bool fully_observed=all_windows&&complete(first)&&
+                std::all_of(measured.begin(),measured.end(),[&](const auto* item){return complete(*item);});
+            Value phase_result=Object{{"status",!all_windows?"candidate_window_missing":
+                fully_observed?"measured":"partial_scheduler"},
+                {"duration",describe(width(first),durations)},{"expected_sample_count",I(candidates.size())}};
+            Object accounts;
+            for(const auto* state:states) {
+                std::vector<I> values;
+                for(const auto* window:measured)if(window->at("operation_scheduler").at("covered_ns").integer()>0)
+                    values.push_back(window->at("operation_scheduler").at(state).integer());
+                const auto& scheduler=first.at("operation_scheduler");
+                if(scheduler.at("covered_ns").integer()>0)accounts[state]=describe(scheduler.at(state).integer(),values);
+            }
+            phase_result["scheduler"]=std::move(accounts);
+            const auto wake_intervals=[](const Value& item) {
+                std::vector<Span> spans;
+                const auto* edges=std::get_if<Array>(&item.at("wakeup_observations").data);
+                if(edges)for(const auto& edge:*edges) {
+                    const I left=edge.at("start_ns").integer(),right=edge.at("end_ns").integer();
+                    if(item.at("start_ns").integer()<=left&&left<right&&right<=item.at("end_ns").integer())
+                        spans.emplace_back(left,right);
+                }
+                return interval_union(std::move(spans));
+            };
+            const auto described_wait=[&](const Value& item) {
+                I total=0;
+                for(const auto& [lo,hi]:wake_intervals(item))total+=hi-lo;
+                return total;
+            };
+            const I wake_wait=described_wait(first);
+            std::vector<I> observed_waits;
+            for(const auto* window:measured) {
+                const I observed=described_wait(*window);
+                if(observed>0)observed_waits.push_back(observed);
+            }
+            if(wake_wait>0)
+                phase_result["wake_closed_wait"]=describe(wake_wait,observed_waits);
+            const auto dependency_totals=[](const Value& item) {
+                std::map<std::string,std::vector<Span>> families;
+                const auto* records=std::get_if<Array>(&item.at("dependency_records").data);
+                if(records)for(const auto& record:*records) {
+                    const auto* observational=std::get_if<bool>(&record.at("observation_only").data);
+                    if(observational&&*observational)continue;
+                    const auto& relationship=record.at("relationship");
+                    if(relationship.null())continue;
+                    const auto* intervals=std::get_if<Array>(&relationship.at("intervals").data);
+                    if(intervals)for(const auto& interval:*intervals) {
+                        const I lo=std::max(item.at("start_ns").integer(),interval.at("start_ns").integer());
+                        const I hi=std::min(item.at("end_ns").integer(),interval.at("end_ns").integer());
+                        if(lo<hi)families[record.at("family").text()].emplace_back(lo,hi);
+                    }
+                }
+                Object result;
+                for(auto& [family,spans]:families) {
+                    I total=0;for(const auto& [lo,hi]:interval_union(std::move(spans)))total+=hi-lo;
+                    result[family]=total;
+                }
+                return result;
+            };
+            std::map<std::string,std::vector<I>> candidate_dependencies;
+            for(const auto* window:measured)
+                for(const auto& [family,value]:dependency_totals(*window))
+                    candidate_dependencies[family].push_back(value.integer());
+            Object dependencies;
+            for(const auto& [family,value]:dependency_totals(first)) {
+                auto delta=describe(value.integer(),candidate_dependencies[family]);
+                delta["scope"]="observed_relationship_intervals";
+                dependencies[family]=std::move(delta);
+            }
+            phase_result["dependency_families"]=std::move(dependencies);
+            std::map<std::string,const Value*> focal_slices;
+            std::vector<std::map<std::string,const Value*>> control_slices(measured.size());
+            std::set<std::string> names;
+            const auto populate=[&](const Value& window,auto& output){
+                for(const auto& item:window.at("operation_state_slices").items()) {
+                    auto name=item.at("name").text();names.insert(name);output.emplace(std::move(name),&item);
+                }
+            };
+            populate(first,focal_slices);
+            for(std::size_t i=0;i<measured.size();++i)populate(*measured[i],control_slices[i]);
+            const auto observed_points=[](const Value& window,const char* field) {
+                std::set<std::string> result;
+                const auto* points=std::get_if<Array>(&window.at(field).data);
+                if(points)for(const auto& point:*points)result.insert(point.text());
+                return result;
+            };
+            const auto focal_capture=observed_points(first,"capture_points");
+            const auto focal_points=observed_points(first,"window_points");
+            std::vector<std::set<std::string>> control_captures,control_points;
+            std::vector<bool> control_complete;
+            for(const auto* window:measured) {
+                control_captures.push_back(observed_points(*window,"capture_points"));
+                control_points.push_back(observed_points(*window,"window_points"));
+                control_complete.push_back(complete(*window));
+            }
+            const auto* focal_counts=std::get_if<Object>(&first.at("operation_closed_calls").data);
+            if(focal_counts)for(const auto& [name,count]:*focal_counts)if(count.integer()>0)names.insert(name);
+            for(const auto* window:measured)
+                if(const auto* counts=std::get_if<Object>(&window->at("operation_closed_calls").data))
+                    for(const auto& [name,count]:*counts)if(count.integer()>0)names.insert(name);
+            Array changes,call_changes;
+            const bool has_dependency=std::any_of(chain_scopes.begin(),chain_scopes.end(),
+                [](const auto& scopes){return !scopes.empty();});
+            for(const auto& name:names) {
+                const auto local=focal_slices.find(name);
+                const bool local_seen=local!=focal_slices.end();
+                const bool local_absence=complete(first)&&!focal_points.count(name)&&focal_capture.count(name);
+                if(focal_counts&&(focal_counts->count(name)||local_absence)) {
+                    std::vector<I> values;
+                    for(std::size_t i=0;i<measured.size();++i) {
+                        const auto* counts=std::get_if<Object>(&measured[i]->at("operation_closed_calls").data);
+                        if(!counts)continue;
+                        const auto count=counts->find(name);
+                        if(count!=counts->end())values.push_back(count->second.integer());
+                        else if(control_complete[i]&&!control_points[i].count(name)&&control_captures[i].count(name))
+                            values.push_back(0);
+                    }
+                    const auto found=focal_counts->find(name);
+                    const I count=found==focal_counts->end()?0:found->second.integer();
+                    Value calls=Object{{"name",name},{"focal_count",count},{"sample_count",I(values.size())}};
+                    if(!values.empty()) {
+                        const auto [least,most]=std::minmax_element(values.begin(),values.end());
+                        double sum=0;for(const I v:values)sum+=double(v);
+                        const double mean=sum/double(values.size());
+                        calls["mean_count"]=mean;calls["min_count"]=*least;calls["max_count"]=*most;
+                        calls["delta_count"]=double(count)-mean;
+                    }
+                    call_changes.push_back(std::move(calls));
+                }
+                for(const auto* state:states) {
+                    std::vector<I> values;
+                    bool any_control_observed=false;
+                    for(std::size_t i=0;i<measured.size();++i) {
+                        const auto found=control_slices[i].find(name);
+                        if(found!=control_slices[i].end()) {
+                            any_control_observed=true;values.push_back(found->second->at(state).integer());
+                        } else if(control_complete[i]&&!control_points[i].count(name)&&
+                                  control_captures[i].count(name))values.push_back(0);
+                    }
+                    const I current=local_seen?local->second->at(state).integer():0;
+                    if(current==0&&std::none_of(values.begin(),values.end(),[](I v){return v>0;}))continue;
+                    Value change=local_seen||local_absence?describe(current,values):Value(Object{{"sample_count",I(values.size())}});
+                    const bool comparable=fully_observed&&(local_seen||local_absence)&&values.size()==candidates.size();
+                    const auto* delta=std::get_if<double>(&change.at("delta_ns").data);
+                    change["kind"]=!comparable||!delta?"observed_only":
+                        !any_control_observed&&local_seen?"new_in_window":
+                        !local_seen?"absent_in_window":*delta>0?"longer":*delta<0?"shorter":"same";
+                    change["name"]=name;change["state"]=state;
+                    if(local_seen&&!local->second->at("intervals").null())
+                        change["focal_intervals"]=local->second->at("intervals").at(state);
+                    if(has_dependency&&comparable&&(std::string_view(state)=="sleep_ns"||
+                                                    std::string_view(state)=="blocked_ns")) {
+                        const auto remainder=operation_dependency_wait::remainder(
+                            local_seen?local->second:nullptr,state,chain_scopes.front());
+                        std::vector<I> residual_controls;
+                        for(std::size_t i=0;i<control_slices.size();++i) {
+                            const auto match=control_slices[i].find(name);
+                            const auto residual=operation_dependency_wait::remainder(
+                                match==control_slices[i].end()?nullptr:match->second,state,chain_scopes[i+1]);
+                            if(!residual.null())residual_controls.push_back(residual.integer());
+                        }
+                        change["outside_dependency"]=!remainder.null()&&residual_controls.size()==candidates.size()?
+                            describe(remainder.integer(),residual_controls):Value(Object{{"status","intervals_unavailable"}});
+                    }
+                    changes.push_back(std::move(change));
+                }
+            }
+            phase_result["work"]=std::move(changes);
+            phase_result["closed_calls"]=std::move(call_changes);
+            row[phase]=std::move(phase_result);
+        }
+        results.push_back(std::move(row));
+    }
+    return Object{{"schema","native-operation-frame-work/1"},{"rows",std::move(results)}};
+}
+
 Value compare_operation_evidence(const Value& request,const ControlView& control) {
     using facts::Array;using facts::Object;
+    if(!request.at("operation_match_pairs").null())
+        return operation_match_candidates(request.at("operation_match_pairs"),control);
+    if(const auto* pairs=std::get_if<Array>(&request.at("operation_frame_work_pairs").data))
+        return compare_frame_work(*pairs,control);
+    if(!request.at("operation_resource_pairs").null())
+        return operation_resources::compare(request.at("operation_resource_pairs"),control);
+    if(!request.at("operation_local_resource_pairs").null())
+        return operation_resources::compare_local(request.at("operation_local_resource_pairs"),control);
+    if(!request.at("operation_file_io_pairs").null())
+        return operation_resources::compare_storage(request.at("operation_file_io_pairs"),control);
+    if(!request.at("operation_runnable_pairs").null())
+        return operation_resources::compare_runnable(request.at("operation_runnable_pairs"),control);
+    if(const auto* landmarks=std::get_if<Array>(&request.at("operation_landmarks").data))
+        return operation_analysis::compare_operation_landmarks(*landmarks,control);
+    if(const auto* behavior=std::get_if<Array>(&request.at("operation_behavior").data))
+        return operation_analysis::compare_operation_behavior(*behavior,request.at("operation_application").text(),control);
     if(const auto* captures=std::get_if<Array>(&request.at("phase_captures").data))
         return phase_references(*captures,control);
     if(const auto* observations=std::get_if<Array>(&request.at("phase_observations").data)) {
@@ -224,32 +919,120 @@ Value compare_operation_evidence(const Value& request,const ControlView& control
     return output;
 }
 
-static Value operation_window_evidence(const facts::Store& store,I tid,I start,I end,
-        bool aosp_scope,const ControlView& control,bool trace_waits=false) {
-    using facts::Array;using facts::Object;
-    const auto check=[&](){if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation evidence cancelled");};
-    Value result=Object{};
+static Value operation_scheduler_evidence(const facts::Store& store,I tid,I start,I end,
+        const ControlView& control,Object* intervals=nullptr) {
     const auto& states=store.state_rows(tid);
     std::array<I,5> totals{};
     I covered=0;
+    std::array<Array,5> scheduler_intervals;
     auto row=std::upper_bound(states.begin(),states.end(),start,[](I stamp,const auto& value){return stamp<value.end;});
     for(;row!=states.end()&&row->start<end;++row) {
-        check();
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation evidence cancelled");
         const I duration=std::min(end,row->end)-std::max(start,row->start);
         if(duration>0&&row->kind>=1&&row->kind<=4) {
             totals[std::size_t(row->kind)]+=duration;covered+=duration;
+            if(intervals)scheduler_intervals[std::size_t(row->kind)].emplace_back(
+                Array{std::max(start,row->start),std::min(end,row->end)});
         }
     }
-    result["operation_scheduler"]=Object{{"covered_ns",covered},{"running_ns",totals[1]},
+    if(intervals)*intervals=Object{{"running_ns",std::move(scheduler_intervals[1])},
+        {"runnable_ns",std::move(scheduler_intervals[2])},{"sleep_ns",std::move(scheduler_intervals[3])},
+        {"blocked_ns",std::move(scheduler_intervals[4])}};
+    return Object{{"covered_ns",covered},{"running_ns",totals[1]},
         {"runnable_ns",totals[2]},{"sleep_ns",totals[3]},{"blocked_ns",totals[4]}};
+}
+
+static Value operation_layout_to_draw(const facts::Store& store,I tid,const facts::Function& root,
+                                      const Value& frame_work,const ControlView& control) {
+    const auto& calls=store.function_rows(tid);
+    const auto first=std::lower_bound(calls.begin(),calls.end(),root.start,
+        [](const auto& call,I stamp){return call.start<stamp;});
+    const facts::Function* traversal=nullptr;
+    const facts::Function* layout=nullptr;
+    const facts::Function* draw=nullptr;
+    for(auto call=first;call!=calls.end()&&call->start<root.end;++call) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation milestone cancelled");
+        if(&*call==&root||call->asynchronous)continue;
+        const bool begin_traversal=call->name=="traversal";
+        const bool begin_layout=call->name=="layout";
+        const bool begin_draw=call->name.rfind("draw-VRI[",0)==0;
+        if(!begin_traversal&&!begin_layout&&!begin_draw)continue;
+        if(!call->closed||call->end<=call->start||call->end>root.end)
+            return Object{{"status","milestone_boundary_unavailable"}};
+        auto& point=begin_traversal?traversal:begin_layout?layout:draw;
+        if(point)return Object{{"status","milestone_identity_ambiguous"}};
+        point=&*call;
+    }
+    if(!traversal||!layout||!draw||layout->start<traversal->start||
+            layout->end>=draw->start||draw->end>traversal->end)
+        return Object{{"status","milestone_boundary_unavailable"}};
+    const auto bracket=draw->name.find(']',9);
+    if(bracket==std::string::npos||bracket==9)
+        return Object{{"status","milestone_identity_ambiguous"}};
+    const I start=layout->end,end=draw->start;
+    auto scheduler=operation_scheduler_evidence(store,tid,start,end,control);
+    const I running=scheduler.at("running_ns").integer();
+    Array points;
+    I attributed=0;
+    std::map<std::string_view,I> closed_calls;
+    for(auto call=std::lower_bound(first,calls.end(),start,
+            [](const auto& value,I stamp){return value.start<stamp;});
+            call!=calls.end()&&call->start<end;++call) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation milestone cancelled");
+        if(call->closed&&!call->asynchronous&&call->start<call->end&&call->end<=end)
+            ++closed_calls[call->name];
+    }
+    for(const auto& slice:frame_work.at("operation_state_slices").items()) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation milestone cancelled");
+        if(slice.at("running_ns").integer()==0||slice.at("end_ns").integer()<=start||
+                slice.at("start_ns").integer()>=end)continue;
+        I elapsed=0;
+        for(const auto& span:slice.at("intervals").at("running_ns").items()) {
+            const auto& bounds=span.items();
+            elapsed+=std::max(I(0),std::min(end,bounds[1].integer())-std::max(start,bounds[0].integer()));
+        }
+        if(!elapsed)continue;
+        const auto name=slice.at("name").text();
+        const auto* art_class=std::get_if<bool>(&slice.at("art_class_descriptor").data);
+        const char* category=name==traversal->name?"traversal":
+            art_class&&*art_class?"class_definition":
+            name.rfind("Lock contention on ",0)==0?"art_contention":"other";
+        const auto count=closed_calls.find(name);
+        points.emplace_back(Object{{"name",name},{"category",category},{"running_ns",elapsed},
+            {"closed_count",count==closed_calls.end()?I(0):count->second}});
+        attributed+=elapsed;
+    }
+    return Object{{"status","observed"},{"window",draw->name.substr(9,bracket-9)},
+        {"start_ns",start},{"end_ns",end},{"start_point",layout->name},{"end_point",draw->name},
+        {"start_line",layout->end_line},{"end_line",draw->line},{"line_basis","measurement_input"},
+        {"operation_scheduler",std::move(scheduler)},
+        {"cpu_work",Object{{"unmarked_running_ns",running-attributed},{"points",std::move(points)}}},
+        {"trace_integrity",store.metadata.at("trace_integrity")}};
+}
+
+static Value operation_window_evidence(const facts::Store& store,I tid,I start,I end,
+        bool aosp_scope,const ControlView& control,bool trace_waits=false,bool exact_work=false) {
+    const auto check=[&](){if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation evidence cancelled");};
+    Value result=Object{};
+    Object scheduler_intervals;
+    result["operation_scheduler"]=operation_scheduler_evidence(store,tid,start,end,control,
+                                                               exact_work?&scheduler_intervals:nullptr);
+    if(exact_work)result["operation_scheduler_intervals"]=std::move(scheduler_intervals);
+    const auto& states=store.state_rows(tid);
     // An interval contributes at most once, to the innermost synchronous
     // slice. Inclusive parents would count the same running time again.
     const auto& calls=store.function_rows(tid);
     struct Edge {I stamp; std::size_t call; bool begin;};
     std::vector<Edge> edges;
+    std::set<std::string> work_points;
+    std::map<std::string,I> closed_calls;
     for(std::size_t i=0;i<calls.size()&&calls[i].start<end;++i) {
         check();
         const auto& call=calls[i];
+        if(exact_work&&!call.asynchronous&&(call.start>=start||(call.closed&&call.end>start)))
+            work_points.insert(call.name);
+        if(exact_work&&!call.asynchronous&&call.closed&&start<=call.start&&call.start<call.end&&call.end<=end)
+            ++closed_calls[call.name];
         if(call.closed&&!call.asynchronous&&call.end>start&&call.end>call.start) {
             edges.push_back({std::max(start,call.start),i,true});
             edges.push_back({std::min(end,call.end),i,false});
@@ -257,7 +1040,7 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
     }
     std::sort(edges.begin(),edges.end(),[](const auto& a,const auto& b){return a.stamp<b.stamp;});
     std::set<std::pair<I,std::size_t>> active;
-    struct Slice {std::array<I,5> state{};I first=0,last=0;};
+    struct Slice {std::array<I,5> state{};std::array<std::vector<Span>,5> spans;I first=0,last=0;};
     std::map<std::string,Slice> slices;
     auto state=std::upper_bound(states.begin(),states.end(),start,[](I stamp,const auto& value){return stamp<value.end;});
     I previous=start;
@@ -272,6 +1055,11 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
                 auto& slice=slices[call.name];
                 if(slice.last==0)slice.first=lo;
                 slice.state[std::size_t(s->kind)]+=hi-lo;slice.last=hi;
+        if(exact_work) {
+                    auto& spans=slice.spans[std::size_t(s->kind)];
+                    if(!spans.empty()&&spans.back().second==lo)spans.back().second=hi;
+                    else spans.emplace_back(lo,hi);
+                }
             }
         }
         const auto key=std::make_pair(calls[edge.call].start,edge.call);
@@ -300,8 +1088,24 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
             {"runnable_ns",slice.state[2]},{"sleep_ns",slice.state[3]},{"blocked_ns",slice.state[4]},
             {"start_ns",slice.first},{"end_ns",slice.last}});
         if(trace_waits&&class_descriptor)details.back()["art_class_descriptor"]=true;
+        if(exact_work) {
+            constexpr std::array<const char*,4> names{"running_ns","runnable_ns","sleep_ns","blocked_ns"};
+            Object intervals;
+            for(std::size_t i=0;i<names.size();++i) {
+                Array bounds;
+                for(const auto& [lo,hi]:slice.spans[i+1])bounds.emplace_back(Array{lo,hi});
+                intervals.emplace(names[i],std::move(bounds));
+            }
+            details.back()["intervals"]=std::move(intervals);
+        }
     }
     result["operation_state_slices"]=std::move(details);
+    if(exact_work) {
+        result["window_points"]=Array(work_points.begin(),work_points.end());
+        Object counts;
+        for(const auto& [name,count]:closed_calls)counts[name]=count;
+        result["operation_closed_calls"]=std::move(counts);
+    }
     result["operation_callback_observations"]=std::move(callbacks);
     if(aosp_scope)
         result["operation_art_observations"]=Object{{"class_descriptor_exclusive_running_ns",art_class_running},
@@ -311,7 +1115,7 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
         const auto& wakes=store.wake_rows(tid);
         auto wake=std::lower_bound(wakes.begin(),wakes.end(),start,[](const auto& value,I time){
             return value.stamp<time;});
-        for(;wake!=wakes.end()&&wake->stamp<end;++wake) {
+        for(;wake!=wakes.end()&&(wake->stamp<end||(exact_work&&wake->stamp==end));++wake) {
             check();
             if(wake->wait_start<0||wake->wait_start>=wake->stamp)continue;
             const auto* name=store.thread_name(wake->waker);
@@ -323,6 +1127,30 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
         result["wakeup_observations"]=std::move(waits);
     }
     return result;
+}
+
+// The caller may be a normal control frame. Bind the worker to the exact
+// caller sleep, the enclosing point and the same process before reading it.
+static void attach_operation_render_wait(const facts::Store& store,I tid,Value& wake,
+                                         const ControlView& control,bool explicit_post_only) {
+    if(wake.at("waker_name").text()!="RenderThread")return;
+    const I worker=wake.at("waker_tid").integer(),a=wake.at("start_ns").integer(),b=wake.at("end_ns").integer();
+    const auto* main=store.process_id(tid);
+    const auto* render=store.process_id(worker);
+    if(!main||!render||*main!=*render)return;
+    const facts::Function* enclosing=nullptr;
+    for(const auto& call:store.function_rows(tid)) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation render wait cancelled");
+        if(call.start>a)break;
+        if(call.closed&&!call.asynchronous&&call.end>=b&&
+           (!enclosing||call.end-call.start<enclosing->end-enclosing->start))enclosing=&call;
+    }
+    if(!enclosing||(explicit_post_only&&enclosing->name!="postAndWait"))return;
+    wake["waiting_marker"]=Object{{"name",enclosing->name},{"source_line",enclosing->line},
+        {"start_ns",enclosing->start},{"end_ns",enclosing->end}};
+    auto work=operation_window_evidence(store,worker,a,b,true,control);
+    wake["waker_scheduler"]=std::move(work["operation_scheduler"]);
+    wake["waker_state_slices"]=std::move(work["operation_state_slices"]);
 }
 
 Value scan_summary_frames(const Value& request,const ControlView& control) {
@@ -343,22 +1171,77 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto* evidence_flag=std::get_if<bool>(&request.at("operation_evidence").data);
     const bool evidence=evidence_flag&&*evidence_flag;
     const auto application=request.at("catalogue_application").text();
-    const bool catalogue=!application.empty();
+    const auto& resource_windows=request.at("operation_resource_windows");
+    const bool resources=!resource_windows.null();
+    const auto& binder_requests=request.at("operation_binder_downstream_requests");
+    const bool binder=!binder_requests.null();
+    const auto* defer_binder_flag=std::get_if<bool>(&request.at("defer_binder_downstream").data);
+    const bool defer_binder=defer_binder_flag&&*defer_binder_flag;
+    const auto* behavior_flag=std::get_if<bool>(&request.at("operation_behavior_only").data);
+    const bool behavior=behavior_flag&&*behavior_flag;
+    const auto match_tid=request.at("operation_match_thread").integer();
+    const bool catalogue=!application.empty()||behavior||resources||binder||match_tid>0;
     const auto* exhaustive_flag=std::get_if<bool>(&request.at("exhaustive_operation").data);
     const bool exhaustive=exhaustive_flag&&*exhaustive_flag;
-    if(format!="text_ftrace"&&format!="openharmony_sys"&&!(exhaustive&&database))
+    const auto* landmarks_flag=std::get_if<bool>(&request.at("operation_landmarks_only").data);
+    const bool landmarks=behavior||(landmarks_flag&&*landmarks_flag);
+    if(format!="text_ftrace"&&format!="openharmony_sys"&&!((exhaustive||landmarks||resources||binder||match_tid>0)&&database))
         throw std::invalid_argument("summary frame scan requires native Trace input");
     const auto* requested=std::get_if<Array>(&request.at("operation_frame_requests").data);
     std::set<std::pair<I,I>> requested_frames;
     if(requested)for(const auto& frame:*requested)
         requested_frames.emplace(frame.at("thread_id").integer(-1),frame.at("frame_id").integer(-1));
     if(start<0||end<=start||(!compact&&!catalogue&&end-start>30000000000LL)||
-            (catalogue?tid!=0:tid<=0)||(catalogue&&evidence)||(exhaustive&&!catalogue))
+            (catalogue?tid!=0:tid<=0)||(catalogue&&evidence)||((exhaustive||landmarks)&&!catalogue))
         throw std::invalid_argument("summary scan requires one thread and a half-open window of at most 30 seconds");
     auto policy=request.at("configuration");
-    if(!evidence&&!exhaustive)policy["_frame_catalogue_only"]=I(1);
-    const bool read_detectors=exhaustive&&(requested==nullptr||!requested->empty()||
-        request.at("operation_reference_windows").null());
+    if(match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
+    if(binder) {
+        const auto* rows=std::get_if<Array>(&binder_requests.data);
+        if(!rows||rows->empty()||resources||exhaustive||landmarks||evidence||match_tid>0)
+            throw std::invalid_argument("Binder downstream query requires an independent batch");
+        std::set<std::string> ids;
+        for(const auto& row:*rows) {
+            const I first=row.at("start_ns").integer(-1),last=row.at("end_ns").integer(-1),
+                sent=row.at("request_ns").integer(-1);
+            const auto id=row.at("id").text();
+            if(row.at("caller_tid").integer()<=0||first<start||last>end||first>=last||
+               last-first>30000000000LL||sent<first||sent>=last||id.empty()||!ids.insert(id).second)
+                throw std::invalid_argument("invalid Binder downstream request identity or window");
+        }
+    }
+    if(resources) {
+        if(control.summary_facts&&request.at("reuse_source_only").integer()==1)
+            policy["_summary_open_only"]=I(1);
+        constexpr I context_ns=200000000;
+        std::vector<Span> context;
+        for(const auto& window:resource_windows.items()) {
+            const I first=window.at("start_ns").integer(-1),last=window.at("end_ns").integer(-1);
+            if(first<start||last>end||last<=first||last-first>30000000000LL)
+                throw std::invalid_argument("operation resource window is outside the request or exceeds 30 seconds");
+            // Reconstruct scheduler and resource endpoints around the stage.
+            // Aggregation still intersects only the admitted stage windows.
+            context.emplace_back(std::max<I>(0,first-context_ns),
+                std::min(last,(std::numeric_limits<I>::max)()-context_ns)+context_ns);
+            if(const auto* frames=std::get_if<Array>(&window.at("frames").data))
+                for(const auto& frame:*frames)if(frame.at("runnable_detail").integer()==1)
+                    policy["_operation_preemption"]=I(1);
+        }
+        if(context.empty())throw std::invalid_argument("operation resource query requires a stage window");
+        Array ranges;
+        for(const auto& [first,last]:interval_union(std::move(context)))ranges.emplace_back(Array{first,last});
+        policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),std::move(ranges)}};
+    }
+    const auto* work_frames=std::get_if<Array>(&request.at("operation_work_frames").data);
+    std::map<std::tuple<I,I,I>,const Value*> work_requests;
+    if(work_frames)for(const auto& work:*work_frames) {
+        const auto key=std::make_tuple(work.at("thread_id").integer(),work.at("start_ns").integer(-1),
+            work.at("frame_id").integer(-1));
+        if(!work_requests.emplace(key,&work).second)
+            throw std::invalid_argument("duplicate frame work request");
+    }
+    const bool read_detectors=exhaustive&&(work_frames||requested==nullptr||!requested->empty()||
+        (request.at("operation_reference_windows").null()&&!work_frames));
     if(read_detectors)policy["jank_detection"]["_summary_detector_facts"]=I(1);
     auto asset=source;
     // A caller cannot sneak a writable recovery path into this interface.
@@ -368,10 +1251,42 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(sources.entries.size()!=1)
         throw std::runtime_error("summary scan native source load failed");
     const auto source_view=sources.acquire(0);
-    if(!source_view.store)throw std::runtime_error("summary scan native source load failed: "+
-        source_view.diagnostics.at("error").text());
+    if(!source_view.store) {
+        if(resources&&source_view.descriptor.at("error_code").text()=="invalid_trace")
+            return Object{{"schema","native-operation-resource-windows/1"},{"source_id",source.at("source_id")},
+                {"status","unavailable"},{"reason","resource_trace_has_no_usable_events"},{"windows",Array{}}};
+        throw std::runtime_error("summary scan native source load failed: "+source_view.diagnostics.at("error").text());
+    }
+    if(binder)
+        return operation_dependency_wait::query_binder_downstream(*source_view.store,binder_requests.items(),policy,control);
+    if(resources)
+        return operation_resources::measure(*source_view.store,Object{{"application",application}},source,resource_windows,control);
+    if(landmarks) {
+        const auto& store=*source_view.store;
+        auto platform=source.at("analysis_platform").text();
+        if(platform.empty())platform=source.at("platform").text();
+        if(platform.empty())platform=policy.at("frame_platform").text();
+        auto result=behavior?operation_analysis::operation_behavior(store,platform,start,end,control):
+            operation_analysis::operation_landmarks(store,application,start,end);
+        result["trace_integrity"]=store.metadata.at("trace_integrity");
+        return result;
+    }
     const auto plan=plan_scopes(sources,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
     if(!plan.frames)throw std::runtime_error("summary scan native frame catalogue unavailable");
+    if(match_tid>0) {
+        Array profiles;
+        for(const auto& frame:plan.frames->rows) {
+            check();
+            if(frame.tid!=match_tid||frame.start_ns<start||frame.end_ns>end)continue;
+            auto profile=operation_match_profile(*source_view.store,frame);
+            if(!profile.null())profiles.emplace_back(std::move(profile));
+        }
+        std::stable_sort(profiles.begin(),profiles.end(),[](const auto& a,const auto& b){
+            return a.at("start_ns").integer()<b.at("start_ns").integer();
+        });
+        return Object{{"frames",std::move(profiles)},{"start_ns",start},{"end_ns",end},
+            {"trace_integrity",source_view.store->metadata.at("trace_integrity")}};
+    }
     if(catalogue) {
         const auto& store=*source_view.store;
         const auto& detector_facts=plan.frames->diagnostics.at("operation_detector_facts");
@@ -416,12 +1331,12 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         std::unique_ptr<LifecycleFactsSource> lifecycle_index;
         std::map<I,std::unique_ptr<ContentPathIndex>> submission_indices;
         const auto& coverage=plan.frames->diagnostics.at("source_frame_completeness").at("0");
-        Array sequences;
+        Array sequences,work_receipts;
         for(auto& [thread,indices]:threads) {
             std::stable_sort(indices.begin(),indices.end(),[&](auto a,auto b){
                 return plan.frames->rows[a].start_ns<plan.frames->rows[b].start_ns;});
             Array frames,investigations,detectors;
-            I previous_start=-1;
+            I previous_start=-1,previous_work_end=-1;
             std::uint8_t previous_platform=0;
             for(const auto index:indices) {
                 check();const auto& frame=plan.frames->rows[index];
@@ -432,6 +1347,92 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                     (window->second.basis==AospFrameWindowBasis::jank_counter||
                         window->second.basis==AospFrameWindowBasis::jank_and_actual_frame)
                         ?window->second.start_ns:I(-1),I(frame.frame_platform)});
+                if(work_frames) {
+                    const auto work=work_requests.find({thread,frame.start_ns,frame.frame_identity});
+                    const auto* marker=operation_frame_marker(store,frame);
+                    const I close=marker?marker->end:-1;
+                    if(work!=work_requests.end()) {
+                        const auto& item=*work->second;
+                        const I lo=item.at("stage_start_ns").integer(-1),hi=item.at("stage_end_ns").integer(-1);
+                        if(lo<start||hi>end||lo>frame.start_ns||hi<frame.end_ns)
+                            throw std::invalid_argument("frame work request outside its admitted stage");
+                        Value receipt=Object{{"id",item.at("id")},{"state",I(frame.detection_state)},
+                            {"frame_start_ns",frame.start_ns},{"frame_end_ns",frame.end_ns},
+                            {"status",close>frame.start_ns&&close<=hi?"measured":"frame_work_boundary_unavailable"}};
+                        const auto measure=[&](I left,I right,bool exact_work=true) {
+                            auto sample=operation_window_evidence(store,frame.tid,left,right,frame.frame_platform==1,control,true,exact_work);
+                            sample["start_ns"]=left;sample["end_ns"]=right;
+                            sample["trace_integrity"]=store.metadata.at("trace_integrity");
+                            if(frame.frame_platform==1&&exact_work)
+                                for(auto& wake:sample["wakeup_observations"].items())
+                                    if(wake.at("start_ns").integer()>=left)
+                                        attach_operation_render_wait(store,frame.tid,wake,control,true);
+                            std::set<std::string> recorded;
+                            const auto& calls=store.function_rows(frame.tid);
+                            auto first=std::lower_bound(calls.begin(),calls.end(),lo,
+                                [](const auto& call,I stamp){return call.start<stamp;});
+                            for(;first!=calls.end()&&first->start<hi;++first) {
+                                check();
+                                const auto& call=*first;
+                                if(call.asynchronous)continue;
+                                if(call.closed&&(call.end<=left||call.start>=right))recorded.insert(call.name);
+                            }
+                            const auto& integrity=sample.at("trace_integrity").at("status");
+                            if(exact_work&&integrity.text()!="loss_observed")
+                                sample["capture_points"]=Array(recorded.begin(),recorded.end());
+                            const auto sleep=sample.at("operation_scheduler").at("sleep_ns").integer();
+                            const auto blocked=sample.at("operation_scheduler").at("blocked_ns").integer();
+                            if(sleep||blocked) {
+                                if(!lifecycle_index) {
+                                    const auto& configured=policy.at("explanation_policy");
+                                    lifecycle_index=std::make_unique<LifecycleFactsSource>(store,
+                                        configured.null()?Value::object():configured,control);
+                                }
+                                auto lifecycle=lifecycle_index->query(frame.tid,{{frame.tid,left,right}},control);
+                                sample["dependency_records"]=lifecycle.at("records");
+                                sample["lock_owners"]=lifecycle.at("lock_owner_observations");
+                                sample["dependency_endpoints"]=lifecycle.at("endpoint_pairs");
+                                sample["dependency_async_observations"]=lifecycle.at("async_observations");
+                                sample["dependency_query_audit"]=lifecycle.at("audit");
+                                operation_dependency_wait::attach_ipc_lifecycles(sample,store,*lifecycle_index,
+                                    frame.tid,lo,control,!defer_binder);
+                            }
+                            return sample;
+                        };
+                        using operation_dependency_wait::field;
+                        const auto detector_key=std::to_string(thread)+":"+
+                            std::to_string(frame.start_ns)+":"+std::to_string(frame.end_ns);
+                        const auto& detector=field(detector_facts,detector_key.c_str());
+                        const auto& radar=field(detector,"observed_window");
+                        const I radar_start=field(radar,"start_ns").integer(-1);
+                        const I radar_end=field(radar,"end_ns").integer(-1);
+                        Value before=Object{{"status","detector_window_unavailable"}};
+                        if(radar_start>=0&&marker) {
+                            if(radar_start<lo||radar_end>hi)
+                                before["status"]="radar_window_crosses_stage";
+                            else if(radar_start<marker->start&&marker->start<radar_end) {
+                                before=measure(radar_start,marker->start,false);
+                                before["status"]="measured";
+                                before["basis"]=radar.at("basis");
+                                before["radar_end_ns"]=radar_end;
+                                before["detector_value"]=detector.at("value");
+                                before["detector_unit"]=detector.at("unit");
+                                before["callback"]=marker->name;
+                            }
+                        }
+                        receipt["radar_before_frame"]=std::move(before);
+                        if(close>frame.start_ns&&close<=hi) {
+                            receipt["in_frame"]=measure(frame.start_ns,close);
+                            receipt["milestones"]=Object{{"layout_to_draw",frame.frame_platform==1?
+                                operation_layout_to_draw(store,frame.tid,*marker,receipt.at("in_frame"),control):
+                                Value(Object{{"status","platform_milestone_not_defined"}})}};
+                        }
+                        if(previous_platform==frame.frame_platform&&lo<=previous_work_end&&previous_work_end<frame.start_ns)
+                            receipt["before_frame"]=measure(previous_work_end,frame.start_ns);
+                        work_receipts.push_back(std::move(receipt));
+                    }
+                    previous_work_end=close;
+                }
                 if(!detector_facts.null()) {
                     const auto& fact=detector_facts.at(std::to_string(thread)+":"+
                         std::to_string(frame.start_ns)+":"+std::to_string(frame.end_ns));
@@ -590,27 +1591,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                             if(wake.at("waker_tid").integer()<=0||wake.at("waker_tid").integer()==thread||
                                a<(phase=="in_frame"?frame.start_ns:left)||b<=a)continue;
                             auto edge=wake;edge["phase"]=phase;
-                            if(aosp&&wake.at("waker_name").text()=="RenderThread") {
-                                const I waker=wake.at("waker_tid").integer();
-                                const auto* main_process=store.process_id(thread);
-                                const auto* render_process=store.process_id(waker);
-                                if(main_process&&render_process&&*main_process==*render_process) {
-                                    const facts::Function* enclosing=nullptr;
-                                    for(const auto& call:calls) {
-                                        if(call.start>a)break;
-                                        if(call.closed&&!call.asynchronous&&call.end>=b&&
-                                           (!enclosing||call.end-call.start<enclosing->end-enclosing->start))
-                                            enclosing=&call;
-                                    }
-                                    if(enclosing) {
-                                        edge["waiting_marker"]=Object{{"name",enclosing->name},{"source_line",enclosing->line},
-                                            {"start_ns",enclosing->start},{"end_ns",enclosing->end}};
-                                        auto work=operation_window_evidence(store,waker,a,b,true,control);
-                                        edge["waker_scheduler"]=std::move(work["operation_scheduler"]);
-                                        edge["waker_state_slices"]=std::move(work["operation_state_slices"]);
-                                    }
-                                }
-                            }
+                            if(aosp)attach_operation_render_wait(store,thread,edge,control,false);
                             upstream.push_back(std::move(edge));
                         }
                     }
@@ -664,6 +1645,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         Object result{{"schema","native-operation-frame-catalogue/1"},{"sequences",std::move(sequences)},
             {"scan_complete",coverage.at("scan_complete")},
             {"trace_integrity",source_view.store->metadata.at("trace_integrity")}};
+        if(work_frames)result["frame_work"]=std::move(work_receipts);
         if(const auto* windows=std::get_if<Array>(&request.at("operation_reference_windows").data)) {
             Array measured;
             for(const auto& window:*windows) {
