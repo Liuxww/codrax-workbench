@@ -69,6 +69,7 @@ std::uint64_t sys_container_offset(const unsigned char* data,std::uint64_t size,
     throw std::runtime_error("invalid HiTrace file header or unsupported annotation prefix");
 }
 struct Field { std::string name; std::int64_t offset,size; std::uint32_t flags; };
+struct EventFieldDecodeError:std::runtime_error {using std::runtime_error::runtime_error;};
 struct Format { std::vector<Field> fields; bool marker,scheduler,filemap; };
 struct HeaderField {const Field* field=nullptr;bool identity=false,body=false;};
 struct EventDecodePlan {
@@ -125,7 +126,7 @@ struct Reader {
     std::uint64_t integer(std::uint64_t record,std::uint64_t length,const Field& f,bool string=false) {
         if(f.offset<0 || (f.size!=1 && f.size!=2 && f.size!=4 && f.size!=8) ||
            std::uint64_t(f.offset)>length || std::uint64_t(f.size)>length-std::uint64_t(f.offset))
-            throw std::runtime_error(std::string(string ? "event string field exceeds record: " : "event field exceeds record: ")+f.name);
+            throw EventFieldDecodeError(std::string(string ? "event string field exceeds record: " : "event field exceeds record: ")+f.name);
         auto value=number(record+std::uint64_t(f.offset),std::uint64_t(f.size));
         if((f.flags&1) && f.size<8 && (value&(std::uint64_t(1)<<(f.size*8-1))))
             value|=(~std::uint64_t(0))<<(f.size*8);
@@ -140,7 +141,7 @@ struct Reader {
     std::string_view string_field(std::uint64_t record,std::uint64_t length,const Field& f) {
             if(f.offset<0 || f.size<0 || std::uint64_t(f.offset)>length ||
                std::uint64_t(f.size)>length-std::uint64_t(f.offset))
-                throw std::runtime_error("event string field exceeds record: "+f.name);
+                throw EventFieldDecodeError("event string field exceeds record: "+f.name);
             auto offset=std::uint64_t(f.offset),size_=std::uint64_t(f.size);
             if(f.flags&4) {
                 auto location=integer(record,length,f,true);offset=location&65535;size_=(location>>16)&65535;
@@ -458,6 +459,7 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
             }
         }
         Cursor cursor;
+        std::string first_field_error;
         while(reader.next(cursor)) {
             if((stats[0]&4095u)==0)check();
             if(++stats[0]>max_events)throw FactsBudgetExceeded("SYS text export event budget exceeded");
@@ -476,7 +478,13 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
             const auto id=std::uint32_t(reader.number(record,2));
             if(!reader.formats.count(id)){++stats[3];continue;}
             ++stats[1];reader.text.clear();reader.scheduler_values.clear();SysRow row{};
-            reader.decode(cursor,id,row);
+            try {
+                reader.decode(cursor,id,row);
+            } catch(const EventFieldDecodeError& error) {
+                if(first_field_error.empty())
+                    first_field_error=event_names.at(id)+" at "+std::to_string(stamp)+" ns: "+error.what();
+                continue;
+            }
             if(reader.text.size()>max_line)throw FactsBudgetExceeded("SYS decoded payload exceeds line byte budget");
             const auto name=names.find(row.pid);
             const auto thread=row.pid==0?std::string("<idle>"):name==names.end()?std::string("<...>"):name->second;
@@ -495,6 +503,12 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
             write(rendered);++stats[2];
         }
         check();write("# selected_unknown_event_ids "+std::to_string(stats[3])+"\n");
+        if(!first_field_error.empty()) {
+            const auto skipped=std::to_string(stats[1]-stats[2]);
+            if(!stats[2])throw std::runtime_error("no decodable SYS events ("+skipped+" skipped); "+first_field_error);
+            write("# selected_malformed_event_payloads "+skipped+"\n");
+            write("# first_malformed_event_payload "+first_field_error+"\n");
+        }
         output.flush();if(!output)throw ExportIO("SYS text export: flush failed");
         output.close();if(output.fail())throw ExportIO("SYS text export: close failed");return 0;
     } catch(const ExportCancelled& error){sys_export_error=error.what();return 5;}

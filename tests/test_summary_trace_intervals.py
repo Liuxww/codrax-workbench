@@ -288,6 +288,30 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False):
     return exports,calls,commands
 
 
+def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,monkeypatch):
+    from test_sys_native_facts import capture
+    from perfsage.native_trace_text import export_window
+
+    plan=owner(tmp_path,paired=False)
+    source=capture(tmp_path/'target.sys',[
+        (100_000_000,'print',10,dict(buf='B|10|draw')),
+        (110_000_000,'custom_event',10,dict(value=7)),
+        (120_000_000,'print',10,dict(buf='E')),
+    ])
+    source.write_bytes(source.read_bytes().replace(b'value; offset:8;',b'value; offset:9;'))
+    plan.sources['s'].update(path=str(source),format='openharmony_sys')
+    _,calls,_=stub_codrax(monkeypatch)
+    monkeypatch.setattr(module,'export_window',export_window)
+
+    result=plan.run(None,lambda:False)
+    assert len(result)==2 and {row['status'] for row in result}=={'succeeded'}
+    packet,=calls
+    clip,=packet['clips']
+    assert clip['export_receipt']['malformed_events']==1
+    assert '跳过 1 条无法解码的事件' in packet['question']
+    assert 'B|10|draw' in Path(clip['path']).read_text('utf-8')
+
+
 def test_shared_interval_calls_once_and_preserves_each_frame_mapping(tmp_path,monkeypatch):
     plan=owner(tmp_path);exports,calls,commands=stub_codrax(monkeypatch)
     progress=[];plan.frame_observer=lambda rows:progress.append([r['target_observation_id'] for r in rows])

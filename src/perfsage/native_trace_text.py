@@ -54,8 +54,12 @@ def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_out
         if identity!=(after.st_size,after.st_mtime_ns,after.st_ino):raise ValueError('Trace changed during startup export')
         if not stats[2]:raise ValueError('startup context contains no Trace events')
         check();os.replace(name,_native_path(target))
-        return dict(start_ns=start_ns,end_ns=end_ns,event_count=stats[2],bytes=stats[4],
+        receipt=dict(start_ns=start_ns,end_ns=end_ns,event_count=stats[2],bytes=stats[4],
             unknown_events=stats[3],escaped_events=stats[5],complete=stats[3]==0 and stats[5]==0)
+        if family=='sys':
+            receipt['malformed_events']=stats[1]-stats[2]
+            receipt['complete']=receipt['complete'] and not receipt['malformed_events']
+        return receipt
     finally:
         stop.set()
         if thread.ident is not None:thread.join()

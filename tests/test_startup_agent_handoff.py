@@ -330,3 +330,27 @@ def test_startup_sys_text_export_uses_actual_native_decoder(tmp_path):
         export_window(dict(path=str(source),format='openharmony_sys'),tmp_path/'too-small.ftrace',
             1_000_000_001,1_000_000_020,max_output_bytes=1)
     assert not (tmp_path/'too-small.ftrace').exists()
+
+
+def test_sys_text_export_keeps_valid_events_when_one_payload_is_short(tmp_path):
+    from test_sys_native_facts import capture
+    source=capture(tmp_path/'short-event.sys',[
+        (10,'print',1,dict(buf='B|1|startup')),
+        (20,'custom_event',1,dict(value=7)),
+        (30,'print',1,dict(buf='E')),
+    ])
+    source.write_bytes(source.read_bytes().replace(b'value; offset:8;',b'value; offset:9;'))
+    output=tmp_path/'window.ftrace'
+    asset=dict(path=str(source),format='openharmony_sys')
+    result=export_window(asset,output,1_000_000_010,1_000_000_031)
+    assert result['event_count']==2
+    assert result['malformed_events']==1 and result['unknown_events']==0 and not result['complete']
+    text=output.read_text('utf-8')
+    assert 'B|1|startup' in text
+    assert ': print: E\n' in text and 'custom_event:' not in text
+    assert '# selected_malformed_event_payloads 1' in text
+
+    empty=tmp_path/'unusable.ftrace'
+    with pytest.raises(RuntimeError,match='event field exceeds record: value'):
+        export_window(asset,empty,1_000_000_020,1_000_000_021)
+    assert not empty.exists()

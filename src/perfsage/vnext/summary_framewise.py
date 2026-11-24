@@ -144,6 +144,8 @@ def _interval_question(plan,group,clips,prompt,readable):
                 seconds(clip['export_start_ns']),seconds(clip['export_end_ns'])),
             label+' Trace 路径：'+clip['path']+'。']
         if not clip['interval_complete']:lines.append(label+'原始 Trace 未覆盖完整调查区间。')
+        malformed=clip['export_receipt'].get('malformed_events',0)
+        if malformed:lines.append('%s Trace 导出跳过 %d 条无法解码的事件，裁片存在事件缺口。'%(label,malformed))
         if side=='baseline' and frames:baseline_references.append('基线参考匹配帧：'+frames+'。')
     lines+=['',prompt.strip(),'',*baseline_references]
     lines.append('预分析详细结果：'+str(readable.resolve())+'。')
