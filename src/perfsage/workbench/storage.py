@@ -208,6 +208,14 @@ class Store:
             initialize_upload_receipts(db)
             from .report_index import initialize as initialize_report_indexes
             initialize_report_indexes(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS analysis_requests(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                creator TEXT NOT NULL REFERENCES users(id), creator_revision INTEGER NOT NULL,
+                request_key TEXT NOT NULL, request_digest TEXT NOT NULL, parameters TEXT NOT NULL,
+                job_id TEXT, error_stage TEXT, error_code TEXT,
+                UNIQUE(creator, request_key))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS pending_analysis_requests ON analysis_requests(id)
+                WHERE job_id IS NULL AND error_code IS NULL""")
             if version<6:db.execute('PRAGMA user_version=6')
             from .version_trace_receipts import initialize as initialize_version_trace_receipts
             initialize_version_trace_receipts(db)

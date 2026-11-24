@@ -1937,6 +1937,16 @@
         "native source snapshot and reviewed route pins; no automatic strategy activation"
       ]
     },
+    "WorkbenchAnalysisRequests": {
+      "kind": "service",
+      "implementation": "workbench/analysis_requests.py and workbench/app.py",
+      "members": [
+        "create: authenticate and persist request with ordinary prepare jobs",
+        "run: advance ready requests through ordinary analysis submission",
+        "link_job: persist the queued or reused job identity in the submission transaction",
+        "report: project ordinary job status and serve the verified published HTML artifact"
+      ]
+    },
     "WorkbenchGapDelivery": {
       "kind": "service",
       "implementation": "E01 source wired and actual private wheel tested: same task/publication transaction, scheduler-owned pump, finite ordinary IO retry, authorized redacted GET and restore idempotence. No new DB table, default environment change or service deployment.",
@@ -2802,6 +2812,22 @@
     }
   },
   "views": [
+    {
+      "id": "workbench-analysis-requests",
+      "title": "后台分析请求编排",
+      "nodes": [
+        "WorkbenchAnalysisRequests",
+        "TaskRecord"
+      ],
+      "edges": [
+        [
+          "WorkbenchAnalysisRequests",
+          "TaskRecord",
+          "dependency",
+          "existing preparation and analysis task identity"
+        ]
+      ]
+    },
     {
       "id": "00-overview",
       "title": "模块服务与依赖总览",

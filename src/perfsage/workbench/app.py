@@ -21,6 +21,14 @@ from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .job_names import display_name, catalog_version_name
+from . import analysis_requests
+
+
+ANALYSIS_FIELDS = ('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows',
+                   'history_ids','history_comparison_pairs','application_name','frame_platform',
+                   'frame_platform_by_side','scheduled_at','duration_threshold_ms',
+                   'frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt',
+                   'analysis_intensity','test_case_name','test_case_names')
 
 
 def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix="", agent_chat=None, storage=None):
@@ -40,7 +48,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     result_archives=ResultArchives(store,result_archive_root)
     @asynccontextmanager
     async def lifespan(app):
-        try:yield
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(analysis_requests.run, store, submit_analysis_value)
+                try:yield
+                finally:tasks.cancel_scope.cancel()
         finally:await run_in_threadpool(result_archives.pool.shutdown,wait=True)
     app=FastAPI(title='codrax API',docs_url='/docs',redoc_url=None,openapi_url='/openapi.json',lifespan=lifespan)
     from .ui_assets import load_ui
@@ -1073,18 +1085,22 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             value['trace_selection']=validate(value['trace_selection'])
         if not isinstance(value['sources'],list) or not 1<=len(value['sources'])<=quota['max_files']:raise WorkbenchError('invalid_sources')
         with store.db(write=True) as db:
-            for source in value['sources']:
-                fields(source,('root_id','relative_path','side','kind'),('root_id','relative_path'))
-                if not isinstance(source['root_id'],str) or not source['root_id']:raise WorkbenchError('invalid_source_id')
-                if not isinstance(source['relative_path'],str):raise WorkbenchError('invalid_path')
-                from .inputs import relative_parts
-                relative_parts(source['relative_path'])
-                require_allowed(db,source['root_id'])
-                if not db.execute('SELECT 1 FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone():raise WorkbenchError('not_found',404)
-            dataset=identity('data');now=time.time()
-            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(dict(value,limits=quota)),now))
-            job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
+            dataset,job=register_shared_dataset(db,actor,project,value)
         return {'id':dataset,'status':'accepted','job':public_job(job)}
+
+    def register_shared_dataset(db,actor,project,value):
+        for source in value['sources']:
+            fields(source,('root_id','relative_path','side','kind'),('root_id','relative_path'))
+            if not isinstance(source['root_id'],str) or not source['root_id']:raise WorkbenchError('invalid_source_id')
+            if not isinstance(source['relative_path'],str):raise WorkbenchError('invalid_path')
+            from .inputs import relative_parts
+            relative_parts(source['relative_path'])
+            require_allowed(db,source['root_id'])
+            if not db.execute('SELECT 1 FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone():raise WorkbenchError('not_found',404)
+        dataset=identity('data');now=time.time()
+        db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(dict(value,limits=quota)),now))
+        job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
+        return dataset,job
 
     @app.post(API+'/projects/{project}/download-links',status_code=202)
     async def link_create(project:str,request:Request):
@@ -1271,7 +1287,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     async def submit_analysis(project,request,*,matching=False):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','history_comparison_pairs','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id') if matching else ('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,ANALYSIS_FIELDS,('request_key','dataset_ids','profile_id') if matching else ('request_key','dataset_ids','profile_id','kind'))
+        return await submit_analysis_value(project,actor,value,matching=matching)
+
+    async def submit_analysis_value(project,actor,value,*,matching=False,analysis_request_id=None):
+        if analysis_request_id:auth.authorize(actor,project,'task.submit')
         if matching:
             if value.get('kind','trace')!='trace':raise WorkbenchError('invalid_analysis_kind')
             value['kind']='trace'
@@ -1367,6 +1387,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             scheduled_at=execution_time(schedule_value,replay=bool(old))
             digest=request_digest(dict(frozen,scheduled_at=scheduled_at) if scheduled_at is not None else frozen)
             if old and old['request_digest']==digest:
+                if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,old['id'])
                 return public_job(old,job_actions(old,actions(actor,project),actor))
             alias_key='analysis-request:'+request_digest([project,actor['id'],key])
             alias=db.execute('SELECT value FROM settings WHERE key=?',(alias_key,)).fetchone()
@@ -1374,7 +1395,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 remembered=json.loads(alias['value'])
                 if remembered['digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
                 previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
-                if previous:return dict(public_job(previous,job_actions(previous,actions(actor,project),actor)),reused=True)
+                if previous:
+                    if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,previous['id'])
+                    return dict(public_job(previous,job_actions(previous,actions(actor,project),actor)),reused=True)
             case_groups=[]
             for dataset in value['dataset_ids']:
                 from .dataset_deletion import require_available
@@ -1418,7 +1441,32 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 remember_job(db,reuse_key,job)
                 audit(db,actor['id'],'job.reused',job['id'],project)
                 db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(alias_key,encode(dict(digest=digest,job=job['id']))))
+            if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,job['id'])
         return dict(public_job(job,job_actions(job,actions(actor,project),actor)),reused=reused)
+
+    @app.post(API+'/analysis-requests',status_code=202,summary='提交数据到报告的分析请求',
+              openapi_extra={'requestBody':{'required':True,'content':{'application/json':{
+                  'schema':{'type':'object','required':['request_key','source','analysis'],'additionalProperties':False,
+                            'properties':{'request_key':{'type':'string'},'source':{'type':'object'},
+                                          'analysis':{'type':'object'},'profile_id':{'type':'string'}}},
+                  'example':{'request_key':'perf-001','source':{'type':'shared','root_id':'root_perf',
+                                                              'target':'release-123/target'},
+                             'analysis':{'kind':'trace'}}}}}})
+    async def create_analysis_request(request:Request):
+        actor=user(request,True)
+        value=await body(request,('request_key','source','analysis','profile_id'),
+                         ('request_key','source','analysis'))
+        fields(value['analysis'],tuple(key for key in ANALYSIS_FIELDS
+                                       if key not in ('request_key','dataset_ids','dataset_roles','profile_id')),('kind',))
+        return await run_in_threadpool(analysis_requests.create,store,auth,actor,value,register_shared_dataset)
+
+    @app.get(API+'/analysis-requests/{request_id}/report',response_class=Response,summary='查询进度或下载报告',
+             responses={200:{'description':'HTML 报告附件','content':{'text/html':{'schema':{'type':'string'}}}},
+                        202:{'description':'分析或报告仍在准备','content':{'application/json':{}}},
+                        409:{'description':'当前请求无法交付报告','content':{'application/json':{}}}})
+    def get_analysis_request_report(request_id:str,request:Request):
+        actor,row=resource(request,'analysis_requests',request_id,'report.read')
+        return analysis_requests.report(store,actor,row)
 
     @app.get(API+'/jobs/{job_id}')
     def job_get(job_id:str,request:Request):
