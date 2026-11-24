@@ -62,6 +62,7 @@ using Fields=std::map<std::string,std::string>;
 class CompactRows {
     friend struct FactWireWriter;
     friend struct FactWireReader;
+    friend class Store;
     struct Cell {std::uint64_t bits=0;std::uint8_t type=0;};
     struct Row {std::size_t offset;std::uint32_t schema;};
     std::vector<std::uint64_t> cells_;
@@ -189,6 +190,7 @@ public:
     Value project(const std::vector<std::pair<std::int64_t,std::int64_t>>&) const;
     void save(const std::string&,const std::uint32_t* cancelled=nullptr)const;
     static Store load(const std::string&,const std::uint32_t* cancelled=nullptr);
+    std::uintmax_t estimated_resident_bytes()const;
 };
 bool valid_utf8(const std::string&) noexcept;
 std::string replace_invalid_utf8(const std::string&);

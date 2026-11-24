@@ -63,6 +63,7 @@ struct SourceEntry {
     const facts::Store* store=nullptr;
     Value recovery_asset=Value::object(); // Stable native fact asset, never a raw working-copy pointer.
     std::size_t residency_index=std::size_t(-1); // Internal cache slot, never serialized.
+    std::shared_ptr<void> summary_query_lease;
 };
 class SummaryFactCache {
     std::mutex input_mutex_,store_mutex_;
@@ -70,7 +71,10 @@ class SummaryFactCache {
         SourceEntry entry;
         Value decode_statistics;
         std::string path;
-        std::uintmax_t bytes;
+        std::uintmax_t bytes=0;
+        SourceEntry resident;
+        std::uintmax_t resident_bytes=0;
+        std::size_t last_used=0;
     };
     struct TextIndex {
         std::mutex mutex;
@@ -79,18 +83,23 @@ class SummaryFactCache {
     };
     std::string directory_;
     std::map<std::string,Saved> entries_;
+    std::map<std::string,std::timed_mutex> query_locks_;
     std::map<std::string,std::shared_ptr<const OpenTraceFile>> raw_inputs_;
     std::map<std::string,std::shared_ptr<TextIndex>> text_indexes_;
     std::uintmax_t index_bytes_=0;
     std::uintmax_t bytes_=0;
     std::size_t next_=0;
+    std::size_t access_=0;
+    std::uintmax_t resident_bytes_=0;
+    void retain(const std::string&,const SourceEntry&);
 public:
     explicit SummaryFactCache(std::string directory):directory_(std::move(directory)) {}
     std::shared_ptr<const OpenTraceFile> open_input(const std::string& path,const Value& identity);
     std::string text_index(const std::string& path,const Value& identity,
         const MappedInput&,const std::uint32_t* cancelled);
-    bool restore(const std::string&,SourceEntry&,const ControlView&);
-    void save(const std::string&,const SourceEntry&,const ControlView&);
+    std::shared_ptr<void> lock_query(const std::string&,const ControlView&);
+    bool restore(const std::string&,SourceEntry&,const ControlView&,bool resident);
+    void save(const std::string&,const SourceEntry&,const ControlView&,bool resident);
 };
 struct SourceLease {
     const SourceEntry* entry;

@@ -256,9 +256,11 @@ def test_native_resource_query_batches_stages_and_clips_scheduler_intervals(tmp_
     trace = tmp_path / 'system.ftrace'
     trace.write_text(
         'idle-0 (0) [000] .... 1.000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'
+        'app-12 (12) [000] .... 1.0005: tracing_mark_write: B|12|mm_vmscan_direct_reclaim\n'
         'app-12 (12) [000] .... 1.001: cpu_frequency: state=1000000 cpu_id=0\n'
         'app-12 (12) [000] .... 1.002: irq_handler_entry: irq=3 name=device\n'
         'app-12 (12) [000] .... 1.003: irq_handler_exit: irq=3 ret=handled\n'
+        'app-12 (12) [000] .... 1.0035: tracing_mark_write: E|12\n'
         'app-12 (12) [000] .... 1.004: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=R ==> next_comm=swapper next_pid=0 next_prio=120\n'
         'idle-0 (0) [000] .... 1.008: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'
         'app-12 (12) [000] .... 1.010: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120\n',
@@ -306,6 +308,16 @@ def test_native_resource_query_batches_stages_and_clips_scheduler_intervals(tmp_
     trace_log=capfd.readouterr().err
     assert trace_log.count('[native_summary_input] status=opened')==1
     assert trace_log.count('[native_summary_text_index] status=built')==1
+    resident_cache = tmp_path/'resident-cache'
+    resident_cache.mkdir()
+    resident_request = dict(request, source=dict(source, _summary_shared_store=1))
+    with native_unit.summary_fact_cache(resident_cache) as query, ThreadPoolExecutor(max_workers=2) as pool:
+        first_query, second_query = pool.map(lambda item: query(item, cancelled=lambda:False),
+                                             [resident_request, resident_request])
+    assert first_query['windows'] == second_query['windows'] == receipt['windows']
+    trace_log = capfd.readouterr().err
+    assert trace_log.count('[native_summary_shared_store_build]') == 1
+    assert trace_log.count('storage=memory') == 1
     assert receipt['schema'] == 'native-operation-resource-windows/1'
     assert receipt['layer'] == layer
     first, second, targeted = receipt['windows']
@@ -325,6 +337,8 @@ def test_native_resource_query_batches_stages_and_clips_scheduler_intervals(tmp_
     assert values(first, 'interrupts')['cpu_handler_ns','irq / CPU 0'] == 1_000_000
     measured = first['frames'][0]
     assert measured['observation_id'] == 'jank-1'
+    assert measured['totals']['memory'] == [
+        dict(relation='thread_reclaim_or_compaction', object='mm_vmscan_direct_reclaim', duration_ns=1_000_000)]
     assert measured['totals']['interrupts'] == [dict(relation='same_cpu_running_overlap', object='irq',
                                                    duration_ns=500_000)]
     assert measured['families']['interrupts'][0]['start_ns'] == 1_002_000_000

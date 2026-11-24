@@ -30,6 +30,7 @@ private:
     struct Axis {std::vector<Row> rows;std::vector<I> maximum_end;std::size_t leaves=1;};
     const facts::Store* store_;
     mutable std::array<std::unique_ptr<Axis>,family_count> axes_;
+    mutable std::map<I,Axis> function_axes_;
     static void poll(const std::uint32_t* stop,std::size_t position=0) {
         const volatile std::uint32_t* flag=stop;
         if((position&4095u)==0u&&flag&&*flag)throw std::runtime_error("native resource index cancelled");
@@ -67,19 +68,22 @@ private:
             for(std::size_t i=0;i<rows.size();++i)
                 append(rows[i].at("start_ns").integer(-1),rows[i].at("end_ns").integer(-1),i);
         }
+        build(*next,stop);
+        poll(stop);saved=std::move(next);return *saved;
+    }
+    static void build(Axis& axis,const std::uint32_t* stop) {
         std::size_t comparisons=0;
-        std::sort(next->rows.begin(),next->rows.end(),[&](const Row& a,const Row& b) {
+        std::sort(axis.rows.begin(),axis.rows.end(),[&](const Row& a,const Row& b) {
             poll(stop,comparisons++);return a.start!=b.start?a.start<b.start:a.position<b.position;
         });
-        while(next->leaves<next->rows.size())next->leaves*=2;
-        next->maximum_end.assign(next->leaves*2,-1);
-        for(std::size_t i=0;i<next->rows.size();++i) {
-            poll(stop,i);next->maximum_end[next->leaves+i]=next->rows[i].end;
+        while(axis.leaves<axis.rows.size())axis.leaves*=2;
+        axis.maximum_end.assign(axis.leaves*2,-1);
+        for(std::size_t i=0;i<axis.rows.size();++i) {
+            poll(stop,i);axis.maximum_end[axis.leaves+i]=axis.rows[i].end;
         }
-        for(std::size_t i=next->leaves;i-->1;) {
-            poll(stop,i);next->maximum_end[i]=std::max(next->maximum_end[i*2],next->maximum_end[i*2+1]);
+        for(std::size_t i=axis.leaves;i-->1;) {
+            poll(stop,i);axis.maximum_end[i]=std::max(axis.maximum_end[i*2],axis.maximum_end[i*2+1]);
         }
-        poll(stop);saved=std::move(next);return *saved;
     }
     static void visit(const Axis& axis,std::size_t node,std::size_t left,std::size_t right,
             std::size_t upper,I start,Selection& result,std::size_t& visited,const std::uint32_t* stop) {
@@ -90,12 +94,9 @@ private:
         visit(axis,node*2,left,middle,upper,start,result,visited,stop);
         visit(axis,node*2+1,middle,right,upper,start,result,visited,stop);
     }
-public:
-    explicit ResourceMeasurementIndex(const facts::Store& store):store_(&store){}
-    bool bound(const facts::Store& store)const noexcept{return store_==&store;}
-    static Selection all(std::size_t count){return {{},count,false};}
-    Selection select(Family family,const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* stop)const {
-        poll(stop);const auto& indexed=axis(family,stop);Selection result;result.indexed=true;
+    template<class Scopes>
+    static Selection select(const Axis& indexed,const Scopes& scopes,const std::uint32_t* stop) {
+        poll(stop);Selection result;result.indexed=true;
         std::size_t visited=0;
         for(const auto& scope:scopes) {
             const auto end=std::lower_bound(indexed.rows.begin(),indexed.rows.end(),scope.second,
@@ -106,6 +107,28 @@ public:
         std::sort(result.positions.begin(),result.positions.end(),[&](auto a,auto b){poll(stop,visited++);return a<b;});
         result.positions.erase(std::unique(result.positions.begin(),result.positions.end()),result.positions.end());
         result.count=result.positions.size();return result;
+    }
+public:
+    explicit ResourceMeasurementIndex(const facts::Store& store):store_(&store){}
+    bool bound(const facts::Store& store)const noexcept{return store_==&store;}
+    static Selection all(std::size_t count){return {{},count,false};}
+    Selection select(Family family,const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* stop)const {
+        return select(axis(family,stop),scopes,stop);
+    }
+    Selection select_functions(I tid,I start,I end,const std::uint32_t* stop)const {
+        auto saved=function_axes_.find(tid);
+        if(saved==function_axes_.end()) {
+            Axis next;
+            const auto& functions=store_->function_rows(tid);
+            for(std::size_t i=0;i<functions.size();++i) {
+                poll(stop,i);
+                const auto& row=functions[i];
+                if(row.closed&&!row.asynchronous&&row.end>row.start)next.rows.push_back({row.start,row.end,i});
+            }
+            build(next,stop);
+            saved=function_axes_.emplace(tid,std::move(next)).first;
+        }
+        return select(saved->second,std::array{std::pair{start,end}},stop);
     }
 };
 }

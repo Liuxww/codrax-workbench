@@ -2269,48 +2269,142 @@ std::string SummaryFactCache::text_index(const std::string& path,const Value& as
     }
 }
 
-bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const ControlView& control) {
+std::shared_ptr<void> SummaryFactCache::lock_query(const std::string& key,const ControlView& control) {
+    const auto started=std::chrono::steady_clock::now();
+    std::timed_mutex* slot;
+    {
+        std::lock_guard<std::mutex> guard(store_mutex_);
+        slot=&query_locks_[key];
+    }
+    auto lease=std::make_shared<std::unique_lock<std::timed_mutex>>(*slot,std::defer_lock);
+    while(!lease->try_lock_for(std::chrono::milliseconds(50)))check_cancelled(control);
+    check_cancelled(control);
+    const auto wait=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+    if(wait>=1)std::fprintf(stderr,"[native_summary_fact_cache] status=query_wait wall_ms=%.3f\n",wait);
+    return lease;
+}
+
+void SummaryFactCache::retain(const std::string& key,const SourceEntry& entry) {
+    constexpr std::uintmax_t budget=512ULL*1024*1024;
+    const auto bytes=entry.store->estimated_resident_bytes();
+    // Release evicted Stores after unlocking the cache directory.
+    std::vector<SourceEntry> evicted;
     std::lock_guard<std::mutex> guard(store_mutex_);
-    const auto saved=entries_.find(key);
-    if(saved==entries_.end())return false;
+    auto& saved=entries_.at(key);
+    resident_bytes_-=saved.resident_bytes;
+    if(saved.resident.store)evicted.push_back(std::exchange(saved.resident,SourceEntry{}));
+    saved.resident_bytes=0;
+    if(bytes>budget)return;
+    while(bytes>budget-resident_bytes_) {
+        auto oldest=entries_.end();
+        for(auto it=entries_.begin();it!=entries_.end();++it) {
+            if(!it->second.resident_bytes||it->second.resident.owner.use_count()!=1)continue;
+            if(oldest==entries_.end()||it->second.last_used<oldest->second.last_used)oldest=it;
+        }
+        if(oldest==entries_.end())return;
+        resident_bytes_-=oldest->second.resident_bytes;
+        evicted.push_back(std::exchange(oldest->second.resident,SourceEntry{}));
+        oldest->second.resident_bytes=0;
+    }
+    saved.resident=entry;
+    saved.resident.summary_query_lease.reset();
+    saved.resident_bytes=bytes;
+    saved.last_used=++access_;
+    resident_bytes_+=bytes;
+    std::fprintf(stderr,"[native_summary_fact_cache] status=resident source=%s bytes=%llu total_bytes=%llu\n",
+        entry.descriptor.at("source_id").text().c_str(),static_cast<unsigned long long>(bytes),
+        static_cast<unsigned long long>(resident_bytes_));
+}
+
+bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const ControlView& control,bool resident) {
+    std::string path;
+    SourceEntry saved_entry;
+    Value decode_statistics;
+    {
+        std::lock_guard<std::mutex> guard(store_mutex_);
+        const auto saved=entries_.find(key);
+        if(saved==entries_.end())return false;
+        if(resident&&saved->second.resident.store) {
+            entry=saved->second.resident;
+            saved->second.last_used=++access_;
+        } else {
+            path=saved->second.path;
+            if(path.empty())return false;
+            saved_entry=saved->second.entry;
+            decode_statistics=saved->second.decode_statistics;
+        }
+    }
+    if(path.empty()) {
+        std::fprintf(stderr,"[native_summary_fact_cache] status=hit source=%s storage=memory\n",
+            entry.descriptor.at("source_id").text().c_str());
+        return true;
+    }
+    const auto started=std::chrono::steady_clock::now();
     try {
-        auto store=std::make_shared<Store>(Store::load(saved->second.path,control.cancelled));
-        store->decode_statistics=saved->second.decode_statistics;
-        entry=saved->second.entry;
+        auto store=std::make_shared<Store>(Store::load(path,control.cancelled));
+        store->decode_statistics=std::move(decode_statistics);
+        entry=std::move(saved_entry);
         entry.store=store.get();
         entry.owner=std::move(store);
-        std::fprintf(stderr,"[native_summary_fact_cache] status=hit source=%s\n",entry.descriptor.at("source_id").text().c_str());
-        return true;
     } catch(const std::exception& error) {
         check_cancelled(control);
         std::fprintf(stderr,"[native_summary_fact_cache] status=read_failed reason=%s\n",error.what());
-        bytes_-=saved->second.bytes;
         std::error_code ignored;
-        std::filesystem::remove(perfsage::native_io_path(saved->second.path),ignored);
-        entries_.erase(saved);
+        std::filesystem::remove(perfsage::native_io_path(path),ignored);
+        {
+            std::lock_guard<std::mutex> guard(store_mutex_);
+            const auto saved=entries_.find(key);
+            bytes_-=saved->second.bytes;
+            resident_bytes_-=saved->second.resident_bytes;
+            entries_.erase(saved);
+        }
         return false;
     }
+    const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+    std::fprintf(stderr,"[native_summary_fact_cache] status=hit source=%s storage=disk wall_ms=%.3f\n",
+        entry.descriptor.at("source_id").text().c_str(),elapsed);
+    if(resident)retain(key,entry);
+    return true;
 }
 
-void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,const ControlView& control) {
-    std::lock_guard<std::mutex> guard(store_mutex_);
-    if(entries_.count(key))return;
+void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,const ControlView& control,bool resident) {
     constexpr std::uintmax_t budget=8ULL*1024*1024*1024;
-    if(bytes_>=budget)return;
-    const auto file=(std::filesystem::u8path(directory_)/("summary-"+std::to_string(next_++)+".psfacts")).u8string();
+    std::string file;
+    {
+        std::lock_guard<std::mutex> guard(store_mutex_);
+        if(bytes_<budget)
+            file=(std::filesystem::u8path(directory_)/("summary-"+std::to_string(next_++)+".psfacts")).u8string();
+        if(resident)entries_.try_emplace(key);
+    }
+    if(resident)retain(key,entry);
+    if(file.empty())return;
+    const auto started=std::chrono::steady_clock::now();
     try {
         entry.store->save(file,control.cancelled);
         const auto bytes=std::filesystem::file_size(perfsage::native_io_path(file));
-        if(bytes>budget-bytes_) {
+        bool accepted=false;
+        {
+            std::lock_guard<std::mutex> guard(store_mutex_);
+            if(bytes<=budget-bytes_) {
+                auto& saved=entries_[key];
+                saved.entry=entry;
+                saved.entry.owner.reset();
+                saved.entry.store=nullptr;
+                saved.entry.summary_query_lease.reset();
+                saved.decode_statistics=entry.store->decode_statistics;
+                saved.path=file;
+                saved.bytes=bytes;
+                bytes_+=bytes;
+                accepted=true;
+            }
+        }
+        if(!accepted) {
             std::filesystem::remove(perfsage::native_io_path(file));
             return;
         }
-        auto metadata=entry;
-        metadata.owner.reset();metadata.store=nullptr;
-        entries_.emplace(key,Saved{std::move(metadata),entry.store->decode_statistics,file,bytes});
-        bytes_+=bytes;
-        std::fprintf(stderr,"[native_summary_fact_cache] status=saved source=%s bytes=%llu\n",
-            entry.descriptor.at("source_id").text().c_str(),static_cast<unsigned long long>(bytes));
+        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        std::fprintf(stderr,"[native_summary_fact_cache] status=saved source=%s bytes=%llu wall_ms=%.3f\n",
+            entry.descriptor.at("source_id").text().c_str(),static_cast<unsigned long long>(bytes),elapsed);
     } catch(const std::exception& error) {
         std::error_code ignored;
         std::filesystem::remove(perfsage::native_io_path(file),ignored);
@@ -2399,14 +2493,19 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             return entry;
         }
         std::string summary_key;
+        std::shared_ptr<void> summary_query_lease;
+        // A summary query leases one source and its lazy projections at a time.
+        const bool retain_summary_store=shared&&rows->size()==1;
         if(shared) {
             const auto input=input_identity(*asset.value);
             const auto checksum=input.at("sha256").text();
             summary_key=Value(Array{"summary-shared-store/1",entry.descriptor.at("source_id"),
                 entry.descriptor.at("side"),format,parser_identity(entry.descriptor,parser_policy,input),I(max_bytes),
                 checksum.empty()?Value(Array{path,input}):Value(checksum)}).json();
-            if(control.summary_facts->restore(summary_key,entry,control)) {
+            summary_query_lease=control.summary_facts->lock_query(summary_key,control);
+            if(control.summary_facts->restore(summary_key,entry,control,retain_summary_store)) {
                 entry.descriptor["path"]=(*rows)[index].at("path");
+                if(retain_summary_store)entry.summary_query_lease=std::move(summary_query_lease);
                 return entry;
             }
         } else if(control.summary_facts&&!parser_policy.at("_summary_open_only").integer()&&
@@ -2420,7 +2519,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                                   "_frame_selected_windows","_operation_preemption"})
                 if(!parser_policy.at(field).null())identity_policy[field]=parser_policy.at(field);
             summary_key=Value(Array{entry.descriptor,*asset.value,Value(std::move(identity_policy)),I(index)}).json();
-            if(control.summary_facts->restore(summary_key,entry,control))return entry;
+            summary_query_lease=control.summary_facts->lock_query(summary_key,control);
+            if(control.summary_facts->restore(summary_key,entry,control,false))return entry;
         }
         struct LoadTiming {
             const ControlView& control;
@@ -2604,7 +2704,10 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             if(cancelled(control))throw;
             set_failure(entry,"failed",error.what());
         }
-        if(!summary_key.empty()&&entry.store)control.summary_facts->save(summary_key,entry,control);
+        if(!summary_key.empty()&&entry.store) {
+            control.summary_facts->save(summary_key,entry,control,retain_summary_store);
+            if(retain_summary_store)entry.summary_query_lease=std::move(summary_query_lease);
+        }
         return entry;
     };
     SourceSet result;result.entries.reserve(rows->size());

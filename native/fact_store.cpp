@@ -1631,6 +1631,66 @@ struct FactWireReader {
     }
 };
 
+std::uintmax_t Store::estimated_resident_bytes()const{
+    constexpr auto node_overhead=4*sizeof(void*);
+    const auto string_bytes=[](const std::string& text) {
+        return text.capacity()+1;
+    };
+    const auto value_bytes=[&](const auto& self,const Value& value)->std::uintmax_t {
+        if(const auto* text=std::get_if<std::string>(&value.data))return string_bytes(*text);
+        if(const auto* integer=std::get_if<IdentityInteger>(&value.data))return string_bytes(integer->decimal);
+        if(const auto* rows=std::get_if<Array>(&value.data)) {
+            std::uintmax_t size=rows->capacity()*sizeof(Value);
+            for(const auto& row:*rows)size+=self(self,row);
+            return size;
+        }
+        if(const auto* fields=std::get_if<Object>(&value.data)) {
+            std::uintmax_t size=fields->size()*(sizeof(Object::value_type)+node_overhead);
+            for(const auto& field:*fields)size+=string_bytes(field.first)+self(self,field.second);
+            return size;
+        }
+        return 0;
+    };
+    const auto vector_bytes=[](const auto& rows) {
+        return rows.capacity()*sizeof(typename std::decay_t<decltype(rows)>::value_type);
+    };
+    const auto map_bytes=[&](const auto& rows) {
+        return rows.size()*(sizeof(typename std::decay_t<decltype(rows)>::value_type)+node_overhead);
+    };
+    const auto strings_bytes=[&](const auto& rows) {
+        std::uintmax_t size=vector_bytes(rows);
+        for(const auto& text:rows)size+=string_bytes(text);
+        return size;
+    };
+    std::uintmax_t size=sizeof(Store)+value_bytes(value_bytes,metadata)+value_bytes(value_bytes,decode_statistics);
+    size+=map_bytes(states)+map_bytes(functions)+map_bytes(wakes)+map_bytes(timelines);
+    for(const auto& row:states)size+=vector_bytes(row.second);
+    for(const auto& row:wakes)size+=vector_bytes(row.second);
+    for(const auto& row:functions) {
+        size+=vector_bytes(row.second);
+        for(const auto& call:row.second)size+=string_bytes(call.name)+string_bytes(call.cookie);
+    }
+    for(const auto& family:timelines) {
+        size+=string_bytes(family.first)+map_bytes(family.second);
+        for(const auto& row:family.second)size+=vector_bytes(row.second);
+    }
+    size+=map_bytes(names)+map_bytes(processes)+map_bytes(resource_path_ids)+strings_bytes(resource_paths);
+    for(const auto& row:names)size+=string_bytes(row.second);
+    for(const auto& row:resource_path_ids)size+=string_bytes(row.first);
+    size+=vector_bytes(file_io_events)+vector_bytes(bio_latency_events)+map_bytes(compact_metadata_)+map_bytes(projected_metadata_);
+    for(const auto& row:projected_metadata_)size+=string_bytes(row.first)+value_bytes(value_bytes,row.second);
+    for(const auto& [family,rows]:compact_metadata_) {
+        size+=string_bytes(family)+vector_bytes(rows.cells_)+vector_bytes(rows.types_)+vector_bytes(rows.rows_);
+        size+=vector_bytes(rows.schemas_)+map_bytes(rows.schema_ids_)+strings_bytes(rows.strings_)+map_bytes(rows.string_ids_);
+        for(const auto& schema:rows.schemas_)size+=strings_bytes(schema);
+        for(const auto& schema:rows.schema_ids_)size+=strings_bytes(schema.first);
+        for(const auto& text:rows.string_ids_)size+=string_bytes(text.first);
+        size+=vector_bytes(rows.fallback_);
+        for(const auto& value:rows.fallback_)size+=value_bytes(value_bytes,value);
+    }
+    return size;
+}
+
 void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     if(cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
     validate_store(*this);

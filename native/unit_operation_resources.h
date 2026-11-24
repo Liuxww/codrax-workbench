@@ -242,9 +242,9 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             {"end_ns",end},{"scheduler",scheduler()},{"families",std::move(families)}};
     // Project only named workload already identified by the native frame finding.
     // Use the intersection with Running and merge nested calls before publication.
-    for(const auto& row:store.function_rows(tid)) {
-        if(row.start>=end)break;
-        if(!row.closed||row.asynchronous||row.end<=start)continue;
+    const auto& functions=store.function_rows(tid);
+    for(const auto position:index.select_functions(tid,start,end,control.cancelled)) {
+        const auto& row=functions[position];
         if(row.name=="mm_vmscan_direct_reclaim"||row.name=="mm_compaction")
             record("memory","thread_reclaim_or_compaction",row.name,std::max(start,row.start),
                 std::min(end,row.end),row.line,row.end_line);
