@@ -14,7 +14,7 @@ ACCESSIBILITY = 'android.view.accessibility.IAccessibilityManager'
 MS = 1_000_000
 
 
-def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed=False):
+def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed=False, radar=False):
     events = []
     threads = {
         100: ('com.example.app', 100, 0),
@@ -36,7 +36,8 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
                        f'{1+ms/1000:.9f}: {event}\n'))
 
     def span(start, end, tid, name):
-        emit(start, tid, f'print: B|{threads[tid][1]}|{name}')
+        marker_pid = 950 if scenario.startswith('background_guest_pid') else threads[tid][1]
+        emit(start, tid, f'print: B|{marker_pid}|{name}')
         emit(end, tid, 'print: E')
 
     def switch(ms, tid, before, after, state='S'):
@@ -49,22 +50,27 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
         span(-1, 0, 100, f'H:{marker} now:999000000 vsyncId:41')
         span(0, 100, 100, f'H:{marker} now:1000000000 vsyncId:42')
     else:
-        span(-1, 0, 100, 'Choreographer#doFrame 41')
+        previous = -500 if scenario == 'activity_resume_outside_window' else -1
+        span(previous, previous+1, 100, 'Choreographer#doFrame 41')
         span(0, 100, 100, 'Choreographer#doFrame 42')
 
     if scenario.startswith('background'):
         if platform == 'harmony':
-            span(-420, -419, 100, 'H:JsUIAbility::OnStart')
-            span(-410, -409, 100, 'H:JsUIAbility::OnForeground')
-            span(-400, -399, 100, 'H:JsUIAbility::OnBackground')
+            span(-420, -419, 100, 'H:void OHOS::AbilityRuntime::JsUIAbility::OnStart(const Want &)|I31')
+            span(-410, -409, 100, 'H:virtual void OHOS::AbilityRuntime::JsUIAbility::OnForeground(const Want &)|I31')
+            span(-400, -399, 100, 'H:virtual void OHOS::AbilityRuntime::JsUIAbility::OnBackground()|I31')
             if scenario == 'background_recovered':
                 span(45, 46, 100, 'H:JsUIAbility::OnForeground')
         else:
-            emit(-400, 100, 'print: I|100|VRI[Target] visibilityChanged oldVisibility=true newVisibility=false')
-            if scenario == 'background_recovered':
-                emit(45, 100, 'print: I|100|VRI[Target] visibilityChanged oldVisibility=false newVisibility=true')
-            window = 'Other' if scenario == 'background_unrelated' else 'Target'
-            span(50, 55, 100, f'draw-VRI[{window}]')
+            marker_pid = 950 if scenario.startswith('background_guest_pid') else 100
+            emit(-400, 100, f'print: I|{marker_pid}|VRI[Target] visibilityChanged oldVisibility=true newVisibility=false')
+            if scenario.endswith('recovered'):
+                emit(45, 100, f'print: I|{marker_pid}|VRI[Target] visibilityChanged oldVisibility=false newVisibility=true')
+            window = 'Other' if scenario.endswith('unrelated') else 'Target'
+            if scenario.startswith('background_guest_pid'):
+                span(50, 55, 100, f'VRI[{window}]-relayoutWindow#first=false/resize=false/vis=true/params=false/force=false')
+            else:
+                span(50, 55, 100, f'draw-VRI[{window}]')
     if scenario == 'dumper_call':
         span(10, 18, 100, 'prepare HiDuMpEr details')
     if scenario == 'dumper_instant':
@@ -74,6 +80,16 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
     if scenario == 'first_draw':
         span(11, 12, 100, 'H:UIVsyncTask[vsyncID:42][firstDrawFrame:1]' if platform == 'harmony'
              else 'FIRST_DRAW_FRAME')
+    if scenario == 'activity_resume':
+        span(-0.5, -0.25, 100, 'activityResume')
+    if scenario == 'activity_resume_normal_first':
+        span(-20, -10, 100, 'activityResume')
+    if scenario == 'activity_resume_other_thread':
+        span(-0.5, -0.25, 101, 'ActivityResume')
+    if scenario == 'activity_resume_outside_window':
+        span(-360, -350, 100, 'ActivityResume')
+    if radar:
+        span(96, 97, 100, 'jank_event_sync: jank_frames=8')
     if scenario == 'not_first_draw':
         span(11, 12, 100, 'H:UIVsyncTask[vsyncID:42][firstDrawFrame:0]')
         span(13, 14, 100, 'H:UIVsyncTask[vsyncID:41][firstDrawFrame:1]')
@@ -132,7 +148,7 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
     path = tmp_path / 'frame.ftrace'
     path.write_text(''.join(event for _, _, event in sorted(events)), encoding='utf8')
     source = _source('tags', path, platform='all', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-    config = _config()
+    config = _config('jank_event_sync') if radar else _config()
     config['frame_platform'] = platform
     config.setdefault('analysis_policy', {})['frame_context_tags'] = context_enabled
     manifest = dict(run_id='tags', config=config, sources=[source], metrics=[], local_scopes=[])
@@ -195,13 +211,12 @@ def test_binder_reply_duration_is_time_to_frame(tmp_path):
     assert frame['special_frame_tags'][0]['duration_ns'] == 67*MS
 
 
-@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
 @pytest.mark.parametrize('scenario,expected', [
     ('first_draw', {'first_frame': 'first_draw_marker'}),
     ('not_first_draw', {}),
 ])
-def test_first_draw_tag_requires_same_application_frame(tmp_path, platform, scenario, expected):
-    frame=tagged_frame(tmp_path, platform, scenario, windowed=True)
+def test_harmony_first_draw_tag_requires_same_application_frame(tmp_path, scenario, expected):
+    frame=tagged_frame(tmp_path, 'harmony', scenario, windowed=True)
     assert tags(frame) == expected
     assert all('duration_ns' not in row for row in frame.get('special_frame_tags', []))
 
@@ -232,6 +247,34 @@ def test_context_switch_and_unrelated_window(tmp_path):
     assert tags(tagged_frame(tmp_path, 'guest', 'background_unrelated')) == {}
     assert tags(tagged_frame(tmp_path, 'guest', 'dumper_call', context_enabled=False)) == {}
     assert 'shader_compile' in tags(tagged_frame(tmp_path, 'guest', 'markers', context_enabled=False))
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('scenario', ['activity_resume', 'activity_resume_outside_window',
+                                      'activity_resume_normal_first', 'activity_resume_other_thread', 'first_draw'])
+def test_activity_resume_tags_only_the_first_observed_application_frame(tmp_path, platform, scenario):
+    frame = tagged_frame(tmp_path, platform, scenario, windowed=True)
+    expected = {'first_frame': 'activity_resume_first_frame'} if scenario in (
+        'activity_resume', 'activity_resume_outside_window') else {}
+    assert tags(frame) == expected
+
+
+@pytest.mark.parametrize('scenario', ['activity_resume', 'activity_resume_normal_first', 'background_guest_pid'])
+def test_guest_radar_special_tags_use_the_application_frame(tmp_path, scenario):
+    frame = tagged_frame(tmp_path, 'guest', scenario, windowed=True, radar=True)
+    assert tags(frame) == {
+        'activity_resume': {'first_frame': 'activity_resume_first_frame'},
+        'activity_resume_normal_first': {},
+        'background_guest_pid': {'background_frame': 'window_hidden'},
+    }[scenario]
+
+
+@pytest.mark.parametrize('scenario', ['background_guest_pid', 'background_guest_pid_recovered',
+                                      'background_guest_pid_unrelated'])
+def test_guest_window_visibility_uses_trace_emitter(tmp_path, scenario):
+    frame = tagged_frame(tmp_path, 'guest', scenario, windowed=True)
+    expected = {'background_frame': 'window_hidden'} if scenario == 'background_guest_pid' else {}
+    assert tags(frame) == expected
 
 
 @pytest.mark.parametrize('platform', ['guest', 'harmony'])

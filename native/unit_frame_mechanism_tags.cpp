@@ -75,6 +75,16 @@ bool first_draw_marker(std::string_view raw,I& identity) {
     return parsed.ec==std::errc{}&&parsed.ptr==value.data()+end&&identity>=0;
 }
 
+std::string_view drawn_window(std::string_view name) {
+    return name.substr(0,9)=="draw-VRI["&&name.back()==']'?name.substr(5):std::string_view();
+}
+
+std::string_view relayout_window(std::string_view name) {
+    if(name.substr(0,4)!="VRI[")return {};
+    const auto end=name.find("]-relayoutWindow#");
+    return end==name.npos?std::string_view():name.substr(0,end+1);
+}
+
 Span span_of(const Value& row) {
     return {member(row,"start_ns").integer(-1),member(row,"end_ns").integer(-1)};
 }
@@ -131,6 +141,17 @@ const Value& metric_of(const ScopeDescriptor& scope) {
 }
 
 const FrameLink* application_frame(const ScopeDescriptor& scope) {
+    const auto& metadata=member(metric_of(scope),"scope");
+    const I start=member(metadata,"do_frame_start_ns").integer(-1);
+    const I end=member(metadata,"do_frame_end_ns").integer(-1);
+    const I identity=member(metadata,"do_frame_vsync_id").integer(-1);
+    if(start>=0&&end>start&&identity>=0) {
+        // The radar severity window may also overlap preceding callbacks.
+        const auto observed=std::find_if(scope.frame_links.begin(),scope.frame_links.end(),[&](const auto& link) {
+            return link.tid==scope.tid&&link.frame_identity==identity&&link.start_ns==start&&link.end_ns==end;
+        });
+        return observed==scope.frame_links.end()?nullptr:&*observed;
+    }
     const FrameLink* selected=nullptr;
     bool ambiguous=false;
     for(const auto& link:scope.frame_links) {
@@ -197,10 +218,16 @@ std::string mechanism_frame_platform(const ScopeDescriptor& scope,const Value& s
     return platform;
 }
 
-Value background_frame_evidence(const ScopePlan& plan,const SourceSet& sources,const ControlView& control) {
+Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,const ControlView& control) {
     std::map<std::size_t,std::map<I,std::vector<const ScopeDescriptor*>>> candidates;
     for(const auto& scope:plan.scopes)
         if(context_tag_frame(scope)&&application_frame(scope))candidates[scope.source_index][scope.tid].push_back(&scope);
+    std::map<std::pair<std::size_t,I>,std::vector<Span>> android_frames;
+    for(const auto& frame:plan.frames->rows) {
+        const auto source=candidates.find(frame.source_index);
+        if(frame.frame_platform==1&&source!=candidates.end()&&source->second.count(frame.tid))
+            android_frames[{frame.source_index,frame.tid}].emplace_back(frame.start_ns,frame.end_ns);
+    }
     Object result;
     for(const auto& [source_index,threads]:candidates) {
         poll(control);
@@ -225,28 +252,37 @@ Value background_frame_evidence(const ScopePlan& plan,const SourceSet& sources,c
         for(const auto& point:points?rows(*points):rows(Value())) {
             if((seen++&4095u)==0)poll(control);
             const I tid=member(point,"emitter_tid").integer(-1);
-            if(threads.count(tid)&&process_of(store,tid)==member(point,"process_id").integer(-2))
+            // ViewRootImpl logs on the window's owning thread. The marker
+            // payload PID can be guest-local while the emitter TID is in the capture namespace.
+            if(threads.count(tid))
                 record_window_visibility(visibility[tid],member(point,"name").text(),member(point,"timestamp_ns").integer(-1));
         }
         for(const auto& [tid,scopes]:threads) {
             const I pid=process_of(store,tid);
             if(pid<=0)continue;
             auto& windows=visibility[tid];
+            const auto observed=android_frames.find({source_index,tid});
+            std::vector<I> resumes;
             const auto* lifecycles=store.metadata_family("thread_lifecycles");
             const auto& lifetimes=lifecycles?rows(lifecycles->at(std::to_string(tid))):rows(Value());
-            std::vector<std::pair<I,std::string>> draws;
+            std::vector<std::pair<I,std::string>> window_work;
             Visibility ability;
             std::vector<std::pair<I,std::string_view>> lifecycle;
             for(const auto& call:store.function_rows(tid)) {
                 if((seen++&4095u)==0)poll(control);
-                if(!call.closed||call.asynchronous||(call.pid>0&&call.pid!=pid))continue;
-                const auto name=hitrace_name(call.name);
-                if(name.substr(0,9)=="draw-VRI["&&name.back()==']')
-                    draws.emplace_back(call.start,std::string(name.substr(5)));
+                if(!call.closed||call.asynchronous)continue;
+                auto name=hitrace_name(call.name);
+                if(const auto window=drawn_window(name);!window.empty())
+                    window_work.emplace_back(call.start,std::string(window));
+                else if(const auto layout=relayout_window(name);!layout.empty())
+                    window_work.emplace_back(call.start,std::string(layout));
                 else if(name.substr(0,4)=="VRI[")
                     record_window_visibility(windows,name,call.start);
-                else if(call.name.find("JsUIAbility::")!=std::string::npos) {
-                    const auto event=oh_frame_events::parse(call.name);
+                else if(observed!=android_frames.end()&&(name=="activityResume"||name=="ActivityResume"))
+                    resumes.push_back(call.end);
+                else if(name.find("JsUIAbility::")!=name.npos&&(call.pid<=0||call.pid==pid)) {
+                    if(name.substr(0,8)=="virtual ")name.remove_prefix(8);
+                    const auto event=oh_frame_events::parse(std::string(name));
                     if(*event.lifecycle_name)lifecycle.emplace_back(call.end,event.phase);
                 }
             }
@@ -260,6 +296,20 @@ Value background_frame_evidence(const ScopePlan& plan,const SourceSet& sources,c
                 const bool background=phase=="pause"&&foreground&&active==1;
                 if(phase=="pause")foreground=false;
                 ability.emplace_back(time,background);
+            }
+            // The directory includes normal frames, which also consume the
+            // first frame after resume even if they have no investigation card.
+            std::map<Span,I> first_after_resume;
+            if(!resumes.empty()) {
+                auto& frames=observed->second;
+                std::sort(frames.begin(),frames.end());
+                for(const auto resume:resumes) {
+                    const auto frame=std::lower_bound(frames.begin(),frames.end(),Span{resume,0});
+                    if(frame!=frames.end()) {
+                        auto& latest=first_after_resume[*frame];
+                        latest=std::max(latest,resume);
+                    }
+                }
             }
             for(auto& [window,states]:windows)std::sort(states.begin(),states.end());
             for(const auto* scope:scopes) {
@@ -287,14 +337,19 @@ Value background_frame_evidence(const ScopePlan& plan,const SourceSet& sources,c
                         result.try_emplace(id,Value::object()).first->second["background"]=
                             Object{{"id","background_frame"},{"evidence","ability_background"},
                             {"duration_ns",bounds.second-bounds.first}};
-                } else if(android_frame_platform(platform)&&!windows.empty()) {
-                    auto draw=std::lower_bound(draws.begin(),draws.end(),bounds.first,
+                } else if(android_frame_platform(platform)) {
+                    const auto resume=first_after_resume.find(bounds);
+                    if(resume!=first_after_resume.end()&&resume->second>=lifetime_start)
+                        result.try_emplace(id,Value::object()).first->second["first"]=
+                            Object{{"id","first_frame"},{"evidence","activity_resume_first_frame"}};
+                    if(windows.empty())continue;
+                    const auto work=std::lower_bound(window_work.begin(),window_work.end(),bounds.first,
                         [](const auto& entry,I stamp){return entry.first<stamp;});
-                    if(draw==draws.end()||draw->first>=bounds.second)continue;
-                    const auto& name=draw->second;
-                    const auto last=std::lower_bound(draw,draws.end(),bounds.second,
+                    if(work==window_work.end()||work->first>=bounds.second)continue;
+                    const auto& name=work->second;
+                    const auto last=std::lower_bound(work,window_work.end(),bounds.second,
                         [](const auto& entry,I stamp){return entry.first<stamp;});
-                    if(std::any_of(std::next(draw),last,[&](const auto& entry){return entry.second!=name;}))continue;
+                    if(std::any_of(std::next(work),last,[&](const auto& entry){return entry.second!=name;}))continue;
                     const auto window=windows.find(name);
                     if(window!=windows.end()&&hidden_during(window->second,bounds,lifetime_start))
                         result.try_emplace(id,Value::object()).first->second["background"]=
@@ -477,7 +532,7 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor&
         if(measured_ns>=0)tag["duration_ns"]=measured_ns;
         result.emplace_back(std::move(tag));
     };
-    if(context_tags)if(const auto* app=application_frame(scope)) {
+    if(context_tags&&!android_runtime)if(const auto* app=application_frame(scope)) {
         const auto thread=first_draw_points_.find(app->tid);
         if(thread!=first_draw_points_.end()) {
             const auto& points=thread->second;

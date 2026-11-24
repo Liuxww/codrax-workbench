@@ -555,7 +555,7 @@ public:
             const std::vector<std::uint8_t>* count_only_sources=nullptr)
         :sources_(&sources),control_(control),explanation_policy_(member(policy,"analysis_policy")) {
         context_tags_enabled_=frame_context_tags_enabled(policy);
-        background_frames_=member(policy,"_native_background_frames");
+        frame_context_=member(policy,"_native_frame_context");
         const auto platform=member(policy,"frame_platform").text();
         index_android_runtime_=platform!="harmony"&&platform!="openharmony"&&platform!="ohos";
         if(explanation_policy_.null())explanation_policy_=Object{};
@@ -629,7 +629,9 @@ public:
         auto tags=mechanisms->tags(store,scope,finding,android_runtime,context_tags);
         if(context_tags) {
             const auto id=member(finding,"observation_id").text();
-            const auto& context=member(background_frames_,id.c_str());
+            const auto& context=member(frame_context_,id.c_str());
+            const auto& first=member(context,"first");
+            if(!first.null())tags.push(first);
             const auto& background=member(context,"background");
             if(!background.null())tags.push(background);
             if(explicitly_dropped_frame(store,scope,finding))
@@ -701,7 +703,7 @@ private:
     I minimum_lock_wait_ns_=0;
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
     std::vector<std::unique_ptr<FrameMechanismIndex>> frame_mechanisms_;
-    Value background_frames_;
+    Value frame_context_;
     bool context_tags_enabled_=true,index_android_runtime_=true;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;

@@ -5974,6 +5974,10 @@ C++ 查询端按 source 建立一次紧凑时段索引，Binder reply 时间排�
 有明确 `DropBuffer` 点位的源复用 ContentPathIndex 的提交代次和同步 Binder 生产链；
 在裁窗前绑定到帧，允许丢弃终态发生在帧结束后。
 新增的可见性和 HiDumper 瞬时点写入独立 facts 元数据，原始 facts 的缓存身份同步更新。
+首帧和后台帧复用已保存的函数与窗口点位。Android/AOSP 及卓易通客体用完整帧目录关联
+同线程 `activityResume` 后的第一帧，并以采集线程和窗口名称关联可见性。鸿蒙及卓易通宿主
+使用各自的 ArkUI 和 Ability 点位。
+本次调整更新分析身份，已保存的原始 facts 可复用，已生成报告需用新内核重算。
 
 ### 操作双版本劣化证据第一版
 

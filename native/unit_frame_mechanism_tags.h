@@ -10,7 +10,7 @@ struct ScopeDescriptor;
 struct SourceSet;
 struct ControlView;
 bool frame_context_tags_enabled(const facts::Value& config);
-facts::Value background_frame_evidence(const ScopePlan&,const SourceSet&,const ControlView&);
+facts::Value frame_context_evidence(const ScopePlan&,const SourceSet&,const ControlView&);
 bool context_tag_frame(const ScopeDescriptor&);
 bool android_frame_platform(std::string_view platform);
 std::string mechanism_frame_platform(const ScopeDescriptor&,const facts::Value& descriptor);

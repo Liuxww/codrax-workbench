@@ -999,6 +999,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ['process_overlap','同进程 JIT 编译与帧时间重叠'], ['frame_gc','帧线程执行 GC'],
       ['gc_wait','帧线程等待 GC'], ['gc_dependency','帧依赖正在执行 GC 的线程'],
       ['first_draw_marker','同一帧的明确首绘点位'],
+      ['activity_resume_first_frame','同一应用线程 ActivityResume 完成后的第一帧'],
       ['ability_background','同一 Ability 已切换到后台'], ['window_hidden','同一窗口已变为不可见'],
       ['dropped_surface_frame','已关联图层的实际 FrameTimeline 记录明确标记丢弃'],
       ['dropped_buffer_generation','帧提交的 Buffer 在同一队列提交代次被明确丢弃'],
