@@ -217,6 +217,43 @@ def test_agent_starts_only_after_first_operation_report_is_published(tmp_path,mo
     assert output['overview']['operation_comparison']['rows'][0]['operation_evidence']['ledger']
 
 
+def test_medium_operation_work_and_model_review_follow_deep_investigation_scope(tmp_path,monkeypatch):
+    from perfsage.vnext import operation_behavior_report, operation_execution_flow, operation_ledger, operation_resources
+
+    context,result=setup(tmp_path,[9,8,7,6,5,4,3,2,-25])
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    compared=set();reviewed=set();investigated=set()
+
+    def flow(plan,*args,**kwargs):
+        windows={} if plan.operation['atom_scene_operation']=='Op0' else {'trace': (0,1)}
+        return dict(executions=[],windows=windows,stages=[{'index': 0}] if windows else [])
+
+    def collect(inputs,plan,*args):
+        compared.add(plan.operation['atom_scene_operation'])
+
+    async def review(operation,*args):
+        reviewed.add(operation['atom_scene_operation'])
+
+    def investigate(context,operation,*args,**kwargs):
+        investigated.add(operation['atom_scene_operation'])
+        return dict(status='failed')
+
+    monkeypatch.setattr(operation_execution_flow,'review_execution_flow',flow)
+    monkeypatch.setattr(operation_execution_flow,'limit_to_comparable_flow',lambda plan,flow:plan)
+    monkeypatch.setattr(operation_resources,'collect',collect)
+    monkeypatch.setattr(operation_ledger,'build',lambda *args:None)
+    monkeypatch.setattr(operation_behavior_report,'application_mismatch_evidence',lambda row:[{}])
+    monkeypatch.setattr(operation_behavior_report,'review_application_name',review)
+    monkeypatch.setattr(ops,'_run',investigate)
+    monkeypatch.setattr(ops,'edit_operation_summary',lambda row,*args:row)
+    monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
+
+    output=ops.add_summaries(context,result)
+    rows=output['overview']['operation_comparison']['rows']
+    assert len(rows)==9 and all(row.get('operation_statistics') for row in rows)
+    assert compared==reviewed==investigated=={'Op1','Op2','Op3','Op4','Op5'}
+
+
 @pytest.mark.parametrize('deltas,expected',[
     ([9,8,7,6,5,4,0,-1],6),([5,5,5,5,5,5,2,-1],7),
     ([3,2,1,0,-1],3),([0,-1],0)])

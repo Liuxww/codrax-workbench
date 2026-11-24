@@ -28,6 +28,11 @@ LOG=logging.getLogger(__name__)
 _OPERATION_CONCURRENCY=5
 
 
+def _within_operation_budget(intensity, count, cumulative, version_delta, delta):
+    return (intensity=='high' or count<5 or
+            (version_delta>0 and cumulative<=version_delta and delta>0))
+
+
 def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False):
     comparison=overview.get('operation_comparison') or {}
     if comparison.get('status')!='available':return []
@@ -42,14 +47,15 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
                     item['direction']=='target' and item['kind']=='performance' for item in ledger.get('findings', ())))
         rows=sorted((row for row in rows if eligible(row)),
             key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
-        limit=len(rows) if intensity=='high' else min(5,len(rows))
-        version_delta=(overview.get('version_comparison') or {}).get('frame_count_delta')
-        if has_baseline and version_delta is not None and version_delta>0:
-            cumulative=sum(row[metric] for row in rows[:limit])
-            while limit<len(rows) and rows[limit][metric]>0 and cumulative<=version_delta:
-                cumulative+=rows[limit][metric]
-                limit+=1
-        rows=rows[:limit]
+        version_delta=((overview.get('version_comparison') or {}).get('frame_count_delta') or 0) if has_baseline else 0
+        selected=[]
+        cumulative=0
+        for row in rows:
+            if not _within_operation_budget(intensity,len(selected),cumulative,version_delta,row[metric]):
+                break
+            selected.append(row)
+            cumulative+=row[metric]
+        rows=selected
     fields=('app_name','test_scene_name','atom_scene_operation','target_count')
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
@@ -539,7 +545,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     source_summaries = result.get('sources', ())
     catalog_status = (context.manifest.get('local_tool_status') or {}).get('scope_catalog')
     depth_count=depth_delta=0
-    high=context.manifest.get('config',{}).get('analysis_intensity')=='high'
+    intensity=context.manifest.get('config',{}).get('analysis_intensity','medium')
+    medium=investigate and intensity=='medium'
     version_delta=(result['overview'].get('version_comparison') or {}).get('frame_count_delta') or 0
     if investigate:
         operations=sorted(operations,key=lambda row: (-(row.get('frame_count_delta') or 0),
@@ -572,27 +579,13 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
                 comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])
             summary_groups=report['retained_statistics']
+            unscoped_plan=plan
             if flow is not None:
                 evidence[identity]=dict(execution_flow=flow)
                 if not flow['windows']:
                     summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
                                                 execution_flow=flow)
                     return None
-                if investigate and flow.get('stages'):
-                    try:
-                        resources = operation_resources.collect(sources, plan, flow, check)
-                        if resources is not None:
-                            resource_path = directory/'operation-resource-evidence.json'
-                            check()
-                            atomic_json(resource_path,resources,ensure_ascii=False,allow_nan=False)
-                            evidence[identity].update(resources=resources, resource_ledger=dict(
-                                path=resource_path.relative_to(context.run).as_posix(),
-                                schema=resources.get('schema')))
-                    except native_unit.NativeUnitCancelled:
-                        raise
-                    except (OSError, RuntimeError, ValueError):
-                        check()
-                        LOG.exception('stage=operation_resource_comparison operation_id=%s', identity)
                 plan=limit_to_comparable_flow(plan,flow)
                 comparable=SavedStatistics()
                 comparable.set_baseline_scope(plan.operation)
@@ -602,17 +595,32 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
                 saved_frames=operation_ledger.saved_summary_frames(plan),execution_flow=flow,
                 preanalysis_statistics=summary_groups)
-            return operation, plan, flow, directory
+            return operation, plan, flow, directory, unscoped_plan
         except native_unit.NativeUnitCancelled:raise
         except Exception:
             check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
 
     def finish_operation(item):
-        operation, plan, flow, directory, depth = item
+        operation, plan, flow, directory, unscoped_plan, selected_for_work, depth = item
         identity=operation['operation_id']
         raw_delta=operation.get('frame_count_delta')
         modern=investigate and bool(getattr(plan,'admitted_stages',None))
         try:
+            if selected_for_work and flow and flow.get('stages'):
+                try:
+                    resources = operation_resources.collect(sources, unscoped_plan, flow, check)
+                    if resources is not None:
+                        resource_path = directory/'operation-resource-evidence.json'
+                        check()
+                        atomic_json(resource_path,resources,ensure_ascii=False,allow_nan=False)
+                        evidence[identity].update(resources=resources, resource_ledger=dict(
+                            path=resource_path.relative_to(context.run).as_posix(),
+                            schema=resources.get('schema')))
+                except native_unit.NativeUnitCancelled:
+                    raise
+                except (OSError, RuntimeError, ValueError):
+                    check()
+                    LOG.exception('stage=operation_resource_comparison operation_id=%s', identity)
             if depth:
                 from .operation_frame_review import review_operation_frames
                 plan.operation_configuration=context.manifest['config']
@@ -625,7 +633,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 saved.update(_measure_operation_comparison(context.run,plan,operation,flow,
                     saved.get('resources'),snapshot,check))
                 summary_facts[identity].update(ranked_evidence=saved['comparison_ledger'], saved_frames=())
-            elif investigate and not modern and (raw_delta or 0)>0:
+            elif selected_for_work and not modern and (raw_delta or 0)>0:
                 plan.source_inputs=sources
                 packet=operation_ledger.build(context,plan,plan.operation,check)
                 if packet is not None:
@@ -645,15 +653,20 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         for item in prepared:
             if item is None:
                 continue
-            operation, plan, _, _ = item
+            operation, plan, flow, _, _ = item
             delta=operation.get('frame_count_delta')
-            within_budget=high or depth_count<5 or (version_delta>0 and depth_delta<=version_delta and (delta or 0)>0)
+            within_budget=_within_operation_budget(intensity,depth_count,depth_delta,version_delta,delta or 0)
             depth=bool(investigate and getattr(plan,'admitted_stages',None) and within_budget and
                        delta is not None and delta>=0 and plan.operation['target_count'])
-            if depth:
+            selected_for_work=investigate
+            if medium:
+                # Positive operations with a comparable window consume the same
+                # budget as select(), even when there is no finer frame evidence.
+                selected_for_work=bool(flow and ((within_budget and (delta or 0)>0) or depth))
+            if depth or (medium and selected_for_work):
                 depth_count+=1
                 depth_delta+=delta
-            yield (*item, depth)
+            yield (*item, selected_for_work, depth)
 
     if investigate and getattr(sources, 'query_pool', None) is not None:
         with ThreadPoolExecutor(max_workers=_OPERATION_CONCURRENCY, thread_name_prefix='summary-operation') as pool:
@@ -817,7 +830,12 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     if initial_investigation and config and not resume_investigation:
         from .operation_behavior_report import (application_mismatch_evidence,
             render_application_review, review_application_name)
+        selected_ids={item['operation_id'] for item in selected}
+        medium=context.manifest['config'].get('analysis_intensity','medium')=='medium'
         for row in base['overview']['operation_comparison']['rows']:
+            identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+            if medium and identity not in selected_ids:
+                continue
             if evidence := tuple(application_mismatch_evidence(row)):
                 application_reviews.append((row,evidence))
     from .summary_scan import SummaryFrameScans

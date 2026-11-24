@@ -2806,6 +2806,7 @@
       "members": [
         "medium default; low: deterministic auxiliary statistics, no Agent and no version summary",
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
+        "medium version comparison shares the selected operations between the LangChain six-step summary, including application identity review, and codrax agent investigations; saved statistics and execution coverage remain available for version accounting",
         "complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged",
         "reuse saved facts; selected operations use catalogue-only scans on streamed clips rather than constructing extra full Trace facts",
         "first publication projects native startup counts: AOSP/guest bindApplication and Harmony process birth plus application lifecycle evidence",
