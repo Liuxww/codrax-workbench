@@ -2748,7 +2748,7 @@
       "kind": "value",
       "implementation": "runtime_storage.py",
       "members": [
-        "operator traces/checkpoints/results roots; service workspace retains service DB and task lease catalog",
+        "operator traces/shared_traces/checkpoints/results roots; service workspace retains service DB and task lease catalog",
         "freeze layout in task payload and existing import/mode metadata; legacy tasks retain original locations",
         "same-filesystem staging and rename, no cross-device fallback copy",
         "read, publish, output sampling, deletion and archive restoration use owned namespaces; topology change requires explicit migration"

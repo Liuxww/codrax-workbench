@@ -37,7 +37,8 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
     from .input_capacity import key
     if compression not in ('deflated','stored'):raise ValueError('Unsupported backup compression')
     if (omit_completed_work or omit_raw_traces) and not full:raise ValueError('Work/input omission requires a managed-files backup')
-    if full and any(store.runtime_storage().get(key) for key in ('traces','checkpoints','results')):
+    from ..runtime_storage import ROOTS
+    if full and any(store.runtime_storage().get(key) for key in ROOTS):
         raise WorkbenchError('external_storage_backup_required',409,
             message='多盘存储须对控制目录和外置数据根做配套备份；单目录完整备份不能遗漏外置产物。')
     def notify(**event):

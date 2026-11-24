@@ -245,7 +245,7 @@ class Scheduler:
                 if run:
                     from ..runtime_storage import artifact_directory
                     execution=roots[1]
-                    for name in ('completed-frames','native-unit-checkpoints','native-planning-results'):
+                    for name in ('completed-frames','native-unit-checkpoints','native-planning-results','case-inputs'):
                         path=artifact_directory(execution,name)
                         if not any(root==path or root in path.parents for root in roots):roots.append(path)
                     roots=list(dict.fromkeys(roots))

@@ -27,6 +27,22 @@ def test_cleanup_only_removes_owned_work_and_preserves_results_and_other_tasks(t
     assert clean_completed_run(run,'completed')['removed_bytes']==16
 
 
+def test_completed_cleanup_releases_only_this_runs_external_copies(tmp_path):
+    from perfsage.runtime_storage import artifact_directory
+    run=tmp_path/'run';published(run)
+    storage={'shared_traces':str(tmp_path/'trace-disk')}
+    (run/'import.json').write_text(json.dumps({'_runtime_storage':storage}))
+    copies=artifact_directory(run,'case-inputs');copies.mkdir(parents=True)
+    (copies/'one.sys').write_bytes(b'copy')
+    other=artifact_directory(tmp_path/'other-run','case-inputs',storage=storage)
+    other.mkdir(parents=True);(other/'two.sys').write_bytes(b'keep')
+    assert clean_completed_run(run,'cancelled') is None
+    assert copies.is_dir()
+    receipt=clean_completed_run(run,'completed')
+    assert receipt['removed_bytes']==4 and receipt['removed']==['external-case-inputs']
+    assert not copies.exists() and (other/'two.sys').is_file() and (run/'report.html').is_file()
+
+
 @pytest.mark.parametrize('status',['failed','cancelled','partial','running'])
 def test_incomplete_tasks_preserve_recovery_data(tmp_path,status):
     run=tmp_path/'run';published(run)

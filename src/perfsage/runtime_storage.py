@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from functools import lru_cache
 
-ROOTS=('traces','checkpoints','results')
+ROOTS=('traces','shared_traces','checkpoints','results')
 
 
 def analysis_manifest(manifest):
@@ -67,10 +67,11 @@ def _read_storage(path,mtime_ns,size):
     return tuple(validate_storage(value.get('_runtime_storage',value.get('manifest',{}).get('_runtime_storage',{})),internal=True).items())
 
 
-def artifact_directory(run,name):
-    run=Path(run);storage=run_storage(run)
-    role='checkpoints' if name in ('native-unit-checkpoints','native-planning-results') else None
-    if name not in ('native-unit-checkpoints','native-planning-results','completed-frames'):
-        raise ValueError('unsupported storage artifact')
+def artifact_directory(run,name,*,storage=None):
+    run=Path(run);storage=run_storage(run) if storage is None else storage
+    roles={'native-unit-checkpoints':'checkpoints','native-planning-results':'checkpoints',
+           'case-inputs':'shared_traces','completed-frames':None}
+    if name not in roles:raise ValueError('unsupported storage artifact')
+    role=roles[name]
     root=storage.get(role) if role else None
     return Path(root)/namespace(run)/name if root else run/name

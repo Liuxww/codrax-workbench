@@ -64,8 +64,9 @@ def _plan(store,db,job,archives):
             raise WorkbenchError('task_data_in_use',409)
         for directory in (engine/run,engine/'e'/run):add(directory,engine)
         if execution not in (engine/run,engine/'e'/run):add(execution,execution.parent)
-        for name in ('native-unit-checkpoints','native-planning-results'):
-            directory=artifact_directory(execution,name)
+        storage=json.loads(job['projection'] or '{}').get('runtime_storage')
+        for name in ('native-unit-checkpoints','native-planning-results','case-inputs'):
+            directory=artifact_directory(execution,name,storage=storage if name=='case-inputs' else None)
             if execution not in directory.parents and directory.exists():add(directory,directory.parent)
     for row in db.execute('SELECT path FROM artifacts WHERE job_id=?',(job['id'],)).fetchall():
         if db.execute('SELECT 1 FROM artifacts WHERE path=? AND job_id!=?',(row['path'],job['id'])).fetchone():
@@ -131,6 +132,8 @@ def _validate_plan(store,job,archives,plan):
         run=execution_run(store,job)
         roots.add(run.parent)
         roots.update(artifact_directory(run,name).parent for name in ('native-unit-checkpoints','native-planning-results'))
+        storage=json.loads(job['projection'] or '{}').get('runtime_storage')
+        roots.add(artifact_directory(run,'case-inputs',storage=storage).parent)
     if archives.root is not None:roots.add(archives.root)
     from .version_trace_files import trace_project_directory
     roots.add(trace_project_directory(store,job['project_id']))

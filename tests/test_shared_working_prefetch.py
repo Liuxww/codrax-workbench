@@ -173,9 +173,21 @@ def test_cancel_drains_copy_workers_before_removing_unconsumed_data(tmp_path,mon
     assert not list((run/'case-inputs').glob('*/**/*.ftrace'))
 
 
-def test_production_scheduler_limits_serial_prefetch_and_deletes_completed_units(tmp_path,monkeypatch):
+@pytest.mark.parametrize('separate_disk',[False,True])
+def test_production_scheduler_limits_serial_prefetch_and_deletes_completed_units(tmp_path,monkeypatch,separate_disk):
+    import json
+    import shutil
     from perfsage import native_unit
     planned=jobs(tmp_path/'shared',3);run=tmp_path/'run';run.mkdir()
+    storage={'shared_traces':str(tmp_path/'copy-disk')} if separate_disk else {}
+    (run/'import.json').write_text(json.dumps({'_runtime_storage':storage}),encoding='utf-8')
+    directory=copies.artifact_directory(run,'case-inputs')
+    if separate_disk:assert tmp_path/'copy-disk' in directory.parents
+    disk_usage=shutil.disk_usage;measured=[]
+    def measure(path):
+        measured.append(Path(path))
+        return disk_usage(path)
+    monkeypatch.setattr(shutil,'disk_usage',measure)
     successor=Event();original=copies._stage_source
     def copied(*args):
         result=original(*args)
@@ -185,15 +197,18 @@ def test_production_scheduler_limits_serial_prefetch_and_deletes_completed_units
     def kernel(request,**kwargs):
         if request['unit_identity']=='u0':
             assert not successor.is_set()
-            assert not (run/'case-inputs/u1').exists()
-            assert not (run/'case-inputs/u2').exists()
+            assert not (directory/'u1').exists()
+            assert not (directory/'u2').exists()
+        assert all(directory in Path(asset['path']).parents for asset in request['input_assets'])
         assert request['execution_slots']==1
         return _outcome(request)
     monkeypatch.setattr(native_unit,'execute',kernel)
     result=execution._execute_jobs(run,planned,dict(budgets=dict(max_trace_bytes=1024*1024)),1,
         nullcontext,lambda:False,resume=False)
     assert len(result)==3
-    assert not list((run/'case-inputs').glob('*/**/*.ftrace'))
+    assert directory in measured
+    assert not list(directory.glob('*/**/*.ftrace'))
+    if separate_disk:assert not (run/'case-inputs').exists()
 
 
 def test_staged_window_read_does_not_wait_for_compute_admission(tmp_path,monkeypatch):
@@ -222,6 +237,16 @@ def test_staged_window_read_does_not_wait_for_compute_admission(tmp_path,monkeyp
     result=execution._execute_jobs(run,planned,dict(budgets=dict(max_trace_bytes=1024*1024),frame_fact_window_ms=200),
         2,nullcontext,lambda:False,resume=False)
     assert len(result)==2
+
+
+def test_reusable_units_do_not_create_an_external_copy_directory(tmp_path):
+    import json
+    planned=jobs(tmp_path/'shared',1);run=tmp_path/'run';run.mkdir()
+    external=tmp_path/'copy-disk'
+    (run/'import.json').write_text(json.dumps({'_runtime_storage':{'shared_traces':str(external)}}))
+    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:False) as owner:
+        assert owner.ready(planned[0])
+    assert not external.exists()
 
 
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
@@ -254,10 +279,15 @@ def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,
     assert semantic_analysis(native_unit.execute(value,window_inputs=buffers))==baseline
 
 
-def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monkeypatch):
+@pytest.mark.parametrize('separate_disk',[False,True])
+def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monkeypatch,separate_disk):
+    import json
     from perfsage import native_unit
     from perfsage.vnext.configuration import load_configuration
     planned=jobs(tmp_path/'shared',1);run=tmp_path/'run';run.mkdir();job=planned[0]
+    if separate_disk:
+        (run/'import.json').write_text(json.dumps({'_runtime_storage':{'shared_traces':str(tmp_path/'copy-disk')}}))
+    directory=copies.artifact_directory(run,'case-inputs')
     config=load_configuration();config['trace_streamer']={'enabled':False}
     from test_sys_native_facts import capture, events
     source=job['batch']['sources'][0]
@@ -272,7 +302,7 @@ def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monk
         return native_unit.execute(dict(job['request'],implementation=native_unit.implementation_identity(),input_assets=assets))['analysis']
     baseline=analyze()
     assert baseline['sources'][0]['status']=='observed'
-    copies.remove_owned(run,run/'case-inputs/u0')
+    copies.remove_owned(directory.parent,directory/'u0')
     import shutil
     cache=run/'native-facts'
     cache.resolve().relative_to(tmp_path.resolve())
@@ -280,6 +310,7 @@ def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monk
     with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
         wait_ready(owner,job)
         staged=owner.acquired_job(job)
+        assert directory in Path(staged[0]['path']).parents
         monkeypatch.setattr(copies,'_stage_source',lambda *args:pytest.fail('prefetched source copied twice'))
         assert analyze(staged)==baseline
 

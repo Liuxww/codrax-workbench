@@ -5,6 +5,7 @@ import logging
 
 from perfsage.source_identity import immutable_identity, fingerprint, KIND, LOCAL_KIND
 from perfsage.result_retention import _owned_files
+from perfsage.runtime_storage import artifact_directory
 from perfsage.stage_cache_vnext import _native_path
 from .source_prefetch import SourcePrefetch
 from .source_snapshot import _source_location_error
@@ -57,15 +58,15 @@ def _interleave_mounts(jobs, servers):
     return ordered
 
 
-def _stage_root(run, batch_id):
-    run_root = Path(run).resolve()
-    root = run_root / 'case-inputs' / batch_id
-    _owned_files(Path(_native_path(run_root)), Path(_native_path(root)))
-    return run_root, root
+def _stage_root(directory, batch_id):
+    owner = directory.parent
+    root = directory / batch_id
+    _owned_files(Path(_native_path(owner)), Path(_native_path(root)))
+    return owner, root
 
 
 def stage_sources(run, batch_id, sources, validate, cancelled):
-    run_root, root = _stage_root(run, batch_id)
+    run_root, root = _stage_root(artifact_directory(Path(run).resolve(),'case-inputs'), batch_id)
     return [_stage_source(run_root, root, batch_id, source, validate, cancelled) for source in sources]
 
 
@@ -150,13 +151,20 @@ class WorkingSetPrefetch(SourcePrefetch):
     """Shared-file acquisition using the version pipeline's bounded prefetch."""
     def __init__(self,run,jobs,lanes,check,needed,*,ordered=False):
         import shutil
-        self.run=Path(run);self.states={}
+        self.directory=artifact_directory(Path(run).resolve(),'case-inputs')
+        self.states={}
         self.servers = _cifs_servers()
         planned = [job for job in jobs if needed(job)]
         if not ordered:
             planned = _interleave_mounts(planned, self.servers)
         self.eligible={id(job) for job in planned}
-        super().__init__(planned,lanes,shutil.disk_usage(run).free,None,check,
+        capacity=0
+        if planned:
+            if self.directory.resolve()!=self.directory:
+                raise ValueError('working data contains an external link')
+            self.directory.mkdir(parents=True,exist_ok=True)
+            capacity=shutil.disk_usage(self.directory).free
+        super().__init__(planned,lanes,capacity,None,check,
                          lambda job:id(job) in self.eligible)
         self.max_pending = lanes
         logging.getLogger('perfsage.vnext').warning(
@@ -204,7 +212,7 @@ class WorkingSetPrefetch(SourcePrefetch):
     def _submit(self,job):
         from .source_snapshot import _source_snapshot_error
         sources=job['batch']['sources'];unit=job['request']['unit_identity']
-        root,batch=_stage_root(self.run,unit)
+        root,batch=_stage_root(self.directory,unit)
         futures=[];unique={}
         self.states[id(job)]=dict(unit=unit,sources=sources,futures=futures,claimed=False)
         for source in sources:
@@ -255,16 +263,16 @@ class WorkingSetPrefetch(SourcePrefetch):
                 future.cancel()
             from concurrent.futures import wait
             wait(state['futures'])
-            remove_owned(self.run,self.run/'case-inputs'/state['unit'])
+            remove_owned(self.directory.parent,self.directory/state['unit'])
         self.states.pop(id(job),None)
-        return weight if state and not (self.run/'case-inputs'/state['unit']).exists() else 0
+        return weight if state and not (self.directory/state['unit']).exists() else 0
 
     def _close_pending(self):
         from contextlib import ExitStack
         with ExitStack() as cleanup:
             for state in self.states.values():
                 if not state['claimed']:
-                    cleanup.callback(remove_owned,self.run,self.run/'case-inputs'/state['unit'])
+                    cleanup.callback(remove_owned,self.directory.parent,self.directory/state['unit'])
 
     def __exit__(self,*exc):
         if len(exc)>1 and exc[1] is not None:
@@ -274,7 +282,8 @@ class WorkingSetPrefetch(SourcePrefetch):
 
 
 def release_batch(run, batch_id, sources, manifest):
-    remove_owned(run, Path(run) / 'case-inputs' / batch_id)
+    directory=artifact_directory(Path(run).resolve(),'case-inputs')
+    remove_owned(directory.parent,directory/batch_id)
     # Old manifests may use shared caches. Never remove those.
     if manifest.get('cache_scope') != 'run':
         return

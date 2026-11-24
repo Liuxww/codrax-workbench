@@ -134,6 +134,13 @@ def test_queue_tuning_preserves_layout_writer_freeze_and_existing_run(tmp_path):
     with pytest.raises(ValueError,match='storage layout changed'):
         store.configure_storage(dict(new,results=str(tmp_path/'moved')))
 
+    separate=dict(new,shared_traces=str(tmp_path/'shared-copy-disk'))
+    store.configure_storage(separate)
+    assert store.runtime_storage()==separate
+    assert 'shared_traces' not in run_storage(run)
+    with pytest.raises(ValueError,match='storage layout changed'):
+        store.configure_storage(dict(separate,shared_traces=str(tmp_path/'moved')))
+
 
 @pytest.mark.parametrize('invalid',[True,0,-1,65,1.5])
 def test_prepare_limit_validation_and_private_runtime_boundary(invalid):

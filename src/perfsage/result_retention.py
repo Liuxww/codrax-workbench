@@ -106,7 +106,11 @@ def existing_working_targets(root):
         names.extend(item.name for item in entries.values() if fnmatch(item.name,'*'+suffix) and not item.is_dir())
     names.extend(name+suffix for name in WORK_FILES if name.endswith('.sqlite')
                  for suffix in ('-wal','-shm','-journal','.artifacts','.leases') if os.path.normcase(name+suffix) in entries)
-    return [root/name for name in dict.fromkeys(names)]
+    targets=[root/name for name in dict.fromkeys(names)]
+    from .runtime_storage import artifact_directory
+    copies=artifact_directory(root,'case-inputs')
+    if copies!=root/'case-inputs' and (copies.exists() or copies.is_symlink()):targets.append(copies)
+    return targets
 
 
 def clean_completed_run(run, status, *, protected_paths=()):
@@ -183,13 +187,14 @@ def _clean_completed_run(run, status, *, protected_paths=()):
     for target in dict.fromkeys(targets):
         if not target.exists() and not target.is_symlink():continue
         try:
-            paths=_owned_files(root,target)
+            owner=root if root in target.parents else target.parent
+            paths=_owned_files(owner,target)
             for path in sorted(paths,key=lambda p:len(p.parts),reverse=True):
                 if path.is_dir():path.rmdir()
                 else:
                     size=path.stat().st_size
                     path.unlink();removed_bytes+=size
-            removed.append(str(target.relative_to(root)).replace('\\','/'))
+            removed.append(str(target.relative_to(root)).replace('\\','/') if owner==root else 'external-case-inputs')
         except (OSError,ValueError) as exc:
             errors.append(dict(name=target.name,error_type=type(exc).__name__))
             LOG.warning('stage=result_retention status=cleanup_pending path=%s error=%s',target,exc)

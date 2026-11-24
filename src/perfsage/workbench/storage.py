@@ -160,9 +160,14 @@ class Store:
             # process-shared writer permits still require explicit migration.
             def layout(settings):
                 return {key:item for key,item in settings.items() if key not in ('queue_units','queue_bytes')}
-            if prior and layout(json.loads(prior[0]))!=layout(value):
+            previous=json.loads(prior[0]) if prior else {}
+            expected=layout(value)
+            # An initial opt-in affects new tasks only. Existing runs retain
+            # their frozen paths and do not need their working data moved.
+            if 'shared_traces' not in previous:expected.pop('shared_traces',None)
+            if prior and layout(previous)!=expected:
                 raise ValueError('storage layout changed; migrate the workspace explicitly')
-            if prior and json.loads(prior[0])!=value:
+            if prior and previous!=value:
                 db.execute("UPDATE settings SET value=? WHERE key='runtime-storage'",(encode(value),))
             if not prior and value:
                 db.execute("INSERT INTO settings(key,value) VALUES('runtime-storage',?)",(encode(value),))

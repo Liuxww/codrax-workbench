@@ -126,6 +126,33 @@ def test_failed_cleanup_retains_retry_plan_and_no_resumable_task(service,monkeyp
     assert not directory.exists() and not asset.exists()
 
 
+def test_external_trace_copy_deletion_can_retry_after_run_is_removed(service,tmp_path,monkeypatch):
+    from perfsage.runtime_storage import artifact_directory
+    import perfsage.workbench.job_deletion as deletion
+
+    app,client,headers,_,_=service
+    job,_,_,directory=task(service)
+    storage={'shared_traces':str(tmp_path/'trace-disk')}
+    projection=dict(json.loads(job['projection'] or '{}'),runtime_storage=storage)
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job['id']))
+    (directory/'import.json').write_text(encode({'_runtime_storage':storage}))
+    copies=artifact_directory(directory,'case-inputs');copies.mkdir(parents=True)
+    (copies/'retained.ftrace').write_bytes(CONTENT)
+    original=deletion.shutil.rmtree
+    def locked_copy(path):
+        if Path(path)==copies:raise PermissionError('synthetic locked copy')
+        return original(path)
+    monkeypatch.setattr(deletion.shutil,'rmtree',locked_copy)
+    route=API+'/jobs/'+job['id']
+    assert client.delete(route,headers=headers).status_code==409
+    assert not directory.exists() and copies.exists()
+    monkeypatch.setattr(deletion.shutil,'rmtree',original)
+    response=client.delete(route,headers=headers)
+    assert response.status_code==200,response.text
+    assert not copies.exists()
+
+
 def test_archive_copy_is_deleted_with_task(service,tmp_path):
     app,client,headers,project,_=service;job,_,_,_=task(service)
     remote=tmp_path.parent/(tmp_path.name+'-large-storage');remote.mkdir()

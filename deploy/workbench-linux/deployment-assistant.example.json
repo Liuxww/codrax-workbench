@@ -10,6 +10,7 @@
   },
   "storage": {
     "traces": "/data/codrax/traces",
+    "shared_traces": "/data/codrax/shared-traces",
     "checkpoints": "/data_ext/codrax/checkpoints",
     "results": "/data_ext2/codrax/results",
     "writers_per_disk": 1,
