@@ -17,7 +17,8 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/5'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/6'
+TRACE_CONTEXT_GAP_HEADING='## 裁切边界缺证'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -147,6 +148,10 @@ def _interval_question(plan,group,clips,prompt,readable):
         malformed=clip['export_receipt'].get('malformed_events',0)
         if malformed:lines.append('%s Trace 导出跳过 %d 条无法解码的事件，裁片存在事件缺口。'%(label,malformed))
         if side=='baseline' and frames:baseline_references.append('基线参考匹配帧：'+frames+'。')
+    if len(clips)==1 and plan.operation.get('has_baseline',True):
+        lines.append('本次缺少已对齐的双侧调查区间，仅调查目标帧。')
+    if group.get('context_gap_reason'):
+        lines.append('本次已扩大裁片上下文，请按原调查区间核验上一轮报告的缺证：'+group['context_gap_reason'])
     lines+=['',prompt.strip(),'',*baseline_references]
     lines.append('预分析详细结果：'+str(readable.resolve())+'。')
     return '\n'.join(lines)
@@ -367,7 +372,9 @@ class FramewisePlan:
 
     def _interval_inputs(self):
         from .summary_trace_intervals import IntervalInputs
-        return IntervalInputs(self.rows,self.sources,self.reviews,self.operation,self.operation_scopes)
+        return IntervalInputs(self.rows,self.sources,self.reviews,self.operation,self.operation_scopes,
+            admitted_ranges=getattr(self,'admitted_ranges',None),
+            admitted_stages=getattr(self,'admitted_stages',None))
 
     def investigate_frame(self,identity,deadline,cancelled):
         """Compatibility entry for a caller explicitly investigating one frame."""
@@ -377,6 +384,25 @@ class FramewisePlan:
         return self._frame_interval_result(identity,self.investigate_group(groups[0],deadline,cancelled))
 
     def investigate_group(self,group,deadline,cancelled):
+        from .summary_trace_intervals import PADDING_NS
+        first=self._investigate_interval(group,deadline,cancelled)
+        if not first.get('trace_context_gap'):return first
+        windows=[dict(window,
+            export_start_ns=max(window['trace_start_ns'],window['export_start_ns']-PADDING_NS),
+            export_end_ns=min(window['trace_end_ns'],window['export_end_ns']+PADDING_NS))
+            for window in group['windows']]
+        if windows==group['windows']:
+            return dict(first,status='partial')
+        expanded=dict(group,windows=windows,context_expansion=True,context_gap_reason=first['trace_context_gap'])
+        second=self._investigate_interval(expanded,deadline,cancelled)
+        selected=second if second.get('answer_markdown') else first
+        return dict(selected,status='partial' if second.get('trace_context_gap') or second['status']!='succeeded' else 'succeeded',
+            elapsed_seconds=first['elapsed_seconds']+second['elapsed_seconds'],
+            context_expansion=dict(first_clips=first['clips'],first_attempts=first['attempts'],first_report=first['report'],
+                status=second['status'],clips=second.get('clips',[]),attempts=second.get('attempts',[]),
+                error=second.get('error')))
+
+    def _investigate_interval(self,group,deadline,cancelled):
         from .agent_report import invoke_report
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
@@ -387,7 +413,7 @@ class FramewisePlan:
         request_mode='trace_difference' if len(windows)>1 else 'single_trace_interval'
         guide=Path(__file__).with_name('guides')/('trace-difference-request.md' if len(windows)>1 else 'single-trace-interval-request.md')
         prompt=guide.read_text('utf8');prompt_sha256=digest(guide)
-        directory=self.directory/'intervals'/stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256));directory.mkdir(parents=True,exist_ok=True)
+        directory=self.directory/'intervals'/stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256,group.get('context_expansion',False)));directory.mkdir(parents=True,exist_ok=True)
         marker=directory/'completed.json'
         source_ids=[window['source_id'] for window in windows]
         cache_identity=dict(facts=self.input_sha256,reviews=[self.reviews[i] for i in targets],
@@ -412,7 +438,7 @@ class FramewisePlan:
                         check();source=dict(actual_sources[window['source_id']])
                         if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
                         path=directory/(window['side']+'.ftrace')
-                        exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],cancelled=cancelled)
+                        exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],cancelled=check)
                         original=self.sources[window['source_id']]
                         clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
                             trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
@@ -479,6 +505,8 @@ class FramewisePlan:
                     atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                     if answer:
                         result=self._interval_record(group,'partial' if failure else 'succeeded',report=report,attempts=attempts,clips=clips)
+                        _,_,gap=('\n'+answer).partition('\n'+TRACE_CONTEXT_GAP_HEADING+'\n')
+                        if not failure and gap.strip():result['trace_context_gap']=gap.strip()[:512]
                         result['answer_markdown']=answer;break
                     if failure and failure['error_type']=='TimeoutError':
                         result=self._interval_record(group,'timed_out',error_type='TimeoutError',
