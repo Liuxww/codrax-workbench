@@ -299,7 +299,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             return analysis
     packet_operation={key:value for key,value in operation.items()
                       if key not in ('rank','operation_resource_facts','frame_review_snapshot',
-                                     'operation_comparison_coverage','operation_preanalysis_statistics')}
+                                     'operation_comparison_coverage','operation_preanalysis_statistics',
+                                     'operation_frame_work_path')}
     if flow is not None and flow.get('basis')=='operation_behavior/1':
         packet_operation.pop('execution_flow')
     packet=dict(schema=SCHEMA,analysis_task='operation_degradation_comparison' if has_baseline else 'operation_jank_summary',run_id=context.manifest['run_id'],
@@ -365,8 +366,16 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         elif refined:
             try:
                 from . import operation_ledger, operation_resources
+                previous_work=None
+                if work_path := operation.get('operation_frame_work_path'):
+                    previous_path=Path(context.run)/work_path
+                    if previous_path.is_file():
+                        try:
+                            previous_work=json.loads(previous_path.read_text('utf-8'))
+                        except (OSError,ValueError) as exc:
+                            LOG.warning('stage=operation_frame_work_reuse status=unavailable error_type=%s',type(exc).__name__)
                 updated=_measure_operation_comparison(context.run,investigations,packet_operation,
-                    flow,resource_facts,refined,check,strict=True)
+                    flow,resource_facts,refined,check,strict=True,previous_work=previous_work)
                 summary,details=operation_ledger.render_sections(operation=packet_operation,
                     coverage=operation.get('operation_comparison_coverage'),execution_flow=flow,
                     ranked_evidence=updated['comparison_ledger'],resources=resource_facts,
@@ -465,11 +474,12 @@ def attach_single_version_statistics(context,result,check):
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
-def _measure_operation_comparison(run,plan,operation,flow,resources,review,check,*,strict=False):
+def _measure_operation_comparison(run,plan,operation,flow,resources,review,check,*,strict=False,previous_work=None):
     from . import operation_ledger, operation_radar_work, operation_resources
     from .operation_frame_work import build_frame_work_comparison
 
-    work=build_frame_work_comparison(plan,check,frame_reviews=review['rows'])
+    reuse=dict(previous_work=previous_work) if previous_work is not None else {}
+    work=build_frame_work_comparison(plan,check,frame_reviews=review['rows'],**reuse)
     frame_evidence=operation_ledger.frame_step_evidence(plan,work,check)
     ledger=operation_ledger.comparison_ledger(operation,plan.rows,*frame_evidence,execution_flow=flow,work=work)
     operation_ledger.supplement_render_waits(plan,work,ledger,check)
@@ -751,6 +761,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         admissible=[]
         coverage_by_operation={}
         resources_by_operation={}
+        work_by_operation={}
         review_by_operation={}
         comparison_coverage_by_operation={}
         root_statistics_by_operation={}
@@ -762,6 +773,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
                 coverage_by_operation[identity]=flow
                 resources_by_operation[identity]=evidence.get('resources')
+                work_by_operation[identity]=evidence.get('frame_work_path')
                 review_by_operation[identity]=evidence.get('frame_review_snapshot')
                 root_statistics_by_operation[identity]=evidence.get('preanalysis_statistics',())
                 comparison_coverage_by_operation[identity]=(row.get('operation_statistics') or {}).get('comparison_coverage')
@@ -770,6 +782,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
         selected=[dict(row,execution_flow=coverage_by_operation[row['operation_id']],
                        operation_resource_facts=resources_by_operation[row['operation_id']],
+                       operation_frame_work_path=work_by_operation[row['operation_id']],
                        frame_review_snapshot=review_by_operation[row['operation_id']],
                        operation_preanalysis_statistics=root_statistics_by_operation[row['operation_id']],
                        operation_comparison_coverage=comparison_coverage_by_operation[row['operation_id']]) for row in selected]

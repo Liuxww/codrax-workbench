@@ -2102,12 +2102,15 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
     if(const auto* ranges=array(selected))for(const auto& range:*ranges) {
         bounds.push_back(range.items().at(0).integer());bounds.push_back(range.items().at(1).integer());
     }
+    const bool complete_summary=policy.at("_summary_shared_store").integer()==1;
+    if(complete_summary)bounds={0,(std::numeric_limits<std::int64_t>::max)()};
+    const bool window_decode=!selected.null()||complete_summary;
     const auto window_build=policy.at("_operation_preemption").integer()==1?
         perfsage_sys_operation_scheduler_build:perfsage_sys_window_facts_build;
     const auto rc=index?perfsage_sys_indexed_facts_build(mapped.data,mapped.size,max_bytes,max_events,max_line,
         control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle,
-        selected.null()?2:policy.at("_operation_preemption").integer()==1?4:3,
-        bounds.data(),bounds.size()/2,index->sys):!metadata_only&&!selected.null()?window_build(
+        !window_decode?2:policy.at("_operation_preemption").integer()==1?4:3,
+        bounds.data(),bounds.size()/2,index->sys):!metadata_only&&window_decode?window_build(
         mapped.data,mapped.size,max_bytes,max_events,max_line,control.cancelled,names,name_count,
         fields,assume_continuous?1:0,&handle,bounds.data(),bounds.size()/2):
         build(mapped.data,mapped.size,max_bytes,max_events,max_line,
@@ -2193,7 +2196,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
 namespace perfsage::unit {
 
 std::shared_ptr<const OpenTraceFile> SummaryFactCache::open_input(const std::string& path,const Value& asset) {
-    std::lock_guard<std::mutex> guard(mutex_);
+    std::lock_guard<std::mutex> guard(input_mutex_);
     const auto key=Value(Array{path,input_identity(asset)}).json();
     if(const auto found=raw_inputs_.find(key);found!=raw_inputs_.end())return found->second;
     auto opened=std::make_shared<OpenTraceFile>(path.c_str());
@@ -2208,46 +2211,66 @@ std::shared_ptr<const OpenTraceFile> SummaryFactCache::open_input(const std::str
 
 std::string SummaryFactCache::text_index(const std::string& path,const Value& asset,
         const MappedInput& mapped,const std::uint32_t* cancelled) {
-    std::lock_guard<std::mutex> guard(mutex_);
     constexpr std::uintmax_t budget=4ULL*1024*1024*1024;
     const auto key=Value(Array{path,input_identity(asset)}).json();
-    if(const auto found=text_indexes_.find(key);found!=text_indexes_.end())
-        return found->second;
-    if(index_bytes_>=budget)return {};
-    const auto file=(std::filesystem::u8path(directory_)/("text-"+std::to_string(text_indexes_.size())+".psindex")).u8string();
-    const auto output_path=native_io_path(file);
+    std::shared_ptr<TextIndex> index;
+    {
+        std::lock_guard<std::mutex> guard(input_mutex_);
+        auto& slot=text_indexes_[key];
+        if(!slot) {
+            slot=std::make_shared<TextIndex>();
+            slot->path=(std::filesystem::u8path(directory_)/
+                ("text-"+std::to_string(text_indexes_.size()-1)+".psindex")).u8string();
+        }
+        index=slot;
+    }
+    // Coalesce duplicate requests for this input without serializing other files.
+    std::lock_guard<std::mutex> index_guard(index->mutex);
+    if(index->ready)return index->path;
+    const auto output_path=native_io_path(index->path);
+    std::uintmax_t reserved=0;
+    const auto reserve=[&](std::uintmax_t bytes) {
+        std::lock_guard<std::mutex> guard(input_mutex_);
+        if(bytes>budget-index_bytes_)return false;
+        index_bytes_+=bytes;
+        reserved+=bytes;
+        return true;
+    };
+    const auto discard=[&] {
+        std::error_code ignored;
+        std::filesystem::remove(output_path,ignored);
+        std::lock_guard<std::mutex> guard(input_mutex_);
+        index_bytes_-=reserved;
+    };
     try {
         const auto start=std::chrono::steady_clock::now();
         std::ofstream output(output_path,std::ios::binary|std::ios::trunc);
         if(!output)throw std::runtime_error("cannot open summary ftrace index scratch file");
         const auto complete=write_summary_text_index(reinterpret_cast<const char*>(mapped.data),mapped.size,output,
-            budget-index_bytes_,cancelled);
+            reserve,cancelled);
         output.close();
         if(!output)throw std::runtime_error("cannot finish summary ftrace index scratch file");
         if(!complete) {
-            std::filesystem::remove(output_path);
-            text_indexes_.emplace(key,std::string());
+            discard();
+            index->path.clear();index->ready=true;
             return {};
         }
-        const auto bytes=std::filesystem::file_size(output_path);
-        text_indexes_.emplace(key,file);
-        index_bytes_+=bytes;
+        index->ready=true;
         std::fprintf(stderr,"[native_summary_text_index] status=built bytes=%llu wall_ms=%.3f\n",
-            static_cast<unsigned long long>(bytes),
+            static_cast<unsigned long long>(reserved),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
-        return file;
+        return index->path;
     } catch(const std::exception& error) {
-        std::error_code ignored;
-        std::filesystem::remove(output_path,ignored);
+        discard();
         check_cancelled(ControlView{cancelled});
-        text_indexes_.emplace(key,std::string());
+        index->path.clear();index->ready=true;
         std::fprintf(stderr,"[native_summary_text_index] status=unavailable reason=%s\n",error.what());
         return {};
     }
 }
 
 bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const ControlView& control) {
-    std::lock_guard<std::mutex> guard(mutex_);
+    std::lock_guard<std::mutex> guard(store_mutex_);
     const auto saved=entries_.find(key);
     if(saved==entries_.end())return false;
     try {
@@ -2270,7 +2293,7 @@ bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const C
 }
 
 void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,const ControlView& control) {
-    std::lock_guard<std::mutex> guard(mutex_);
+    std::lock_guard<std::mutex> guard(store_mutex_);
     if(entries_.count(key))return;
     constexpr std::uintmax_t budget=8ULL*1024*1024*1024;
     if(bytes_>=budget)return;
@@ -2297,11 +2320,24 @@ void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,cons
 }
 
 SourceSet load_sources(const Value& descriptors,const Value& input_assets,
-    const Value& parser_policy,const ControlView& control) {
+    const Value& requested_policy,const ControlView& control) {
     const auto* rows=array(descriptors);
     if(!rows)throw std::runtime_error("source descriptors must be an array");
-    if(!array(input_assets))throw std::runtime_error("prepared input assets must be an array");
-    if(!object(parser_policy))throw std::runtime_error("parser policy must be an object");
+    const auto* assets=array(input_assets);
+    if(!assets)throw std::runtime_error("prepared input assets must be an array");
+    if(!object(requested_policy))throw std::runtime_error("parser policy must be an object");
+    const bool shared=control.summary_facts&&assets->size()==1&&
+        assets->front().at("_summary_shared_store").integer()==1;
+    Value shared_policy;
+    if(shared) {
+        shared_policy=requested_policy;
+        auto& fields=std::get<Object>(shared_policy.data);
+        for(const auto* field:{"_frame_catalogue_only","_frame_fact_ranges","_frame_selected_windows","_summary_open_only"})
+            fields.erase(field);
+        fields["_operation_preemption"]=I(1);
+        fields["_summary_shared_store"]=I(1);
+    }
+    const auto& parser_policy=shared?shared_policy:requested_policy;
     ProgressItems progress(control.execution_progress,"trace_loading","traces",rows->size());
     const auto max_bytes=std::uint64_t(parser_limit(parser_policy,"max_bytes","max_trace_bytes",256LL*1024*1024));
     const auto max_events=std::uint64_t(parser_limit(parser_policy,"max_events","max_events_per_trace",1000000));
@@ -2363,7 +2399,17 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             return entry;
         }
         std::string summary_key;
-        if(control.summary_facts&&!parser_policy.at("_summary_open_only").integer()&&
+        if(shared) {
+            const auto input=input_identity(*asset.value);
+            const auto checksum=input.at("sha256").text();
+            summary_key=Value(Array{"summary-shared-store/1",entry.descriptor.at("source_id"),
+                entry.descriptor.at("side"),format,parser_identity(entry.descriptor,parser_policy,input),I(max_bytes),
+                checksum.empty()?Value(Array{path,input}):Value(checksum)}).json();
+            if(control.summary_facts->restore(summary_key,entry,control)) {
+                entry.descriptor["path"]=(*rows)[index].at("path");
+                return entry;
+            }
+        } else if(control.summary_facts&&!parser_policy.at("_summary_open_only").integer()&&
            !is_recovery_asset(asset)&&asset.value->at("cache_directory").null()&&
            (parser_policy.at("_native_execution").null()||asset.value->at("trace_streamer_identity").null())) {
             // Only settings consumed by this loader belong to the key.
@@ -2426,8 +2472,9 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     throw std::runtime_error("Trace Streamer preparation identity changed; create a new analysis");
             }
             std::shared_ptr<Store> published;
-            if(control.summary_facts&&!load_timing.windowed&&!parser_policy.at("_operation_preemption").integer()&&
-               (text_trace(format,path)||system_trace(format,path)))
+            if(control.summary_facts&&!load_timing.windowed&&
+               ((!parser_policy.at("_operation_preemption").integer()&&(text_trace(format,path)||system_trace(format,path)))||
+                (shared&&trace_streamer_db(format,path))))
                 published=load_summary_full_facts(path,asset,expected_identity,max_bytes,control);
             if(published) {
                 event_count=published->event_count;quality_count=published->quality_count;
@@ -2440,6 +2487,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 event_count=owned->event_count;quality_count=owned->quality_count;
                 mutable_store=owned.get();entry.store=mutable_store;entry.owner=owned;
             } else if(system_trace(format,path)||text_trace(format,path)) {
+                if(shared)load_timing.label="native_summary_shared_store_build";
                 if(window_index&&!window_index->raw)window_index->text.clear();
                 const auto mapped=window_index&&window_index->raw?window_index->raw:
                     std::make_shared<const perfsage::MappedInput>(control.summary_facts?
@@ -2453,7 +2501,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     if(object(parser_policy.at("_frame_fact_ranges")))
                         text_policy["_frame_selected_windows"]=parser_policy.at("_frame_fact_ranges").at(entry.descriptor.at("source_id").text());
                     std::unique_ptr<SummaryTextCursor> indexed;
-                    if(control.summary_facts&&!window_index) {
+                    if(control.summary_facts&&!shared&&!window_index) {
                         const auto raw_index=control.summary_facts->text_index(path,*asset.value,*mapped,control.cancelled);
                         if(!raw_index.empty())indexed=std::make_unique<SummaryTextCursor>(raw_index);
                     }

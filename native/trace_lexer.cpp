@@ -996,11 +996,20 @@ EXPORT int perfsage_decode_ftrace_payload(const char* data,std::size_t size,Perf
 }
 
 bool perfsage::unit::write_summary_text_index(const char* data,std::uint64_t size,std::ostream& output,
-        std::uintmax_t allowance,const std::uint32_t* cancelled) {
+        const std::function<bool(std::uintmax_t)>& reserve,const std::uint32_t* cancelled) {
     std::uint64_t start=0,number=0;
+    std::array<SummaryTextRow,1024> pending;
+    std::size_t used=0;
+    const auto flush=[&] {
+        const auto bytes=used*sizeof(SummaryTextRow);
+        if(!reserve(bytes))return false;
+        output.write(reinterpret_cast<const char*>(pending.data()),std::streamsize(bytes));
+        if(!output)throw std::runtime_error("summary ftrace index write failed");
+        used=0;
+        return true;
+    };
     while(start<size) {
         if((number++&4095u)==0&&cancelled&&*cancelled)throw std::runtime_error("summary ftrace index cancelled");
-        if(allowance<sizeof(SummaryTextRow))return false;
         const auto* line=data+start;
         const auto* newline=static_cast<const char*>(std::memchr(line,'\n',std::size_t(size-start)));
         const auto* end=newline?newline:data+size;
@@ -1027,12 +1036,11 @@ bool perfsage::unit::write_summary_text_index(const char* data,std::uint64_t siz
             record.scheduler_status=std::uint8_t(parsed.semantic_status);
             record.fully_invalid=record.fully_invalid||record.payload_invalid;
         }
-        output.write(reinterpret_cast<const char*>(&record),sizeof(record));
-        if(!output)throw std::runtime_error("summary ftrace index write failed");
-        allowance-=sizeof(record);
+        pending[used++]=record;
+        if(used==pending.size()&&!flush())return false;
         start=record.next_offset;
     }
-    return true;
+    return used==0||flush();
 }
 
 // Single-scan ownership-explicit form. Memory is released by perfsage_free,

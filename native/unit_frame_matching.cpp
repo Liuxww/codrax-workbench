@@ -2494,6 +2494,73 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     struct Signal {const facts::Function* call;std::string app,layer,category,phase,kind,object,stream;
                    I pid;bool activation;};
     std::vector<Signal> signals;
+    const auto classify=[&](const facts::Function* it,const auto owner) {
+        const auto tid=it->tid;
+        const auto& name=it->name;
+        if(name.empty())return;
+        std::smatch m,component;
+        if(guest&&name.find("startSceneFromIcon")!=std::string::npos&&std::regex_search(name,m,host_launch)) {
+            signals.push_back({it,m[1].str(),"host","window","request","launch_from_icon",{}, {},0,false});
+            return;
+        }
+        if(name.rfind("publishMotionEvent",0)==0&&std::regex_search(name,m,dispatch)&&
+                std::regex_search(m[1].first,m[1].second,component,channel_package)) {
+            const auto app=component[1].str();
+            signals.push_back({it,app,guest?"guest":"android","input","dispatch",
+                std::string(1,"DUMC"[m[2].str()[0]-'0']),component[2].str(),m[1].str(),0,false});
+            return;
+        }
+        if(owner==owners.end()||tid!=owner->second.pid)return;
+        const bool harmony=name.rfind("H:",0)==0;
+        const std::string layer=harmony?(guest?"host":"harmony"):(guest?"guest":"android");
+        if(!harmony&&(platform=="harmony"||platform=="openharmony"))return;
+        const auto& app=owner->second.app;
+        const auto append=[&](std::string category,std::string phase,std::string kind,
+                              std::string object={},bool activation=false,std::string stream={}) {
+            signals.push_back({it,app,layer,std::move(category),std::move(phase),std::move(kind),
+                std::move(object),std::move(stream),owner->second.pid,activation});
+        };
+        if(!harmony&&(name.rfind("activity",0)==0||name.rfind("perform",0)==0||
+                name.rfind("Activity",0)==0)&&std::regex_match(name,m,activity)) {
+            auto kind=(m[2].matched?m[2]:m[3]).str();
+            std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});
+            if(kind=="pasue")kind="pause";
+            append("lifecycle","callback",kind,m[4].str(),kind=="resume");
+        } else if(harmony&&name.find("JsUIAbility::On")!=std::string::npos&&std::regex_search(name,m,ability)) {
+            const auto action=m[1].str();
+            if(action=="SceneCreated"||action=="SceneDestroyed")
+                append("window","callback",action);
+            else append("lifecycle","callback",action=="Foreground"?"resume":action=="Background"?"pause":
+                action=="Start"?"start":"stop",{},action=="Foreground");
+        } else if(!harmony&&name=="bindApplication") {
+            append("lifecycle","callback","bind");
+        } else if(harmony&&name.find("WindowStage")!=std::string::npos&&std::regex_search(name,m,stage)) {
+            append("window","callback",m[1].str());
+        } else if((name.find("Focus")!=std::string::npos||name.find("FOCUS_CHANGED")!=std::string::npos)&&
+                   std::regex_search(name,m,focus)) {
+            const auto state=m[1].str();
+            append("window","callback",state.empty()?"focus_change":state=="true"||state=="1"?"focus_gain":"focus_loss",
+                {},state=="true"||state=="1");
+        } else if(!harmony&&name=="MSG_DISPATCH_APP_VISIBILITY") {
+            append("window","callback","visibility_change");
+        } else if(harmony&&(name.find("NavDestination")!=std::string::npos||
+                   name.find("loadContent")!=std::string::npos)&&std::regex_search(name,m,page)) {
+            append("page",m[1].str()=="loadContent"?"request":"callback",m[1].str(),m[2].str());
+        } else if(harmony&&name.find("Gesture::")!=std::string::npos&&std::regex_search(name,m,gesture)) {
+            append("input","recognition",m[1].str()=="ClickGesture"?"click":"pan",{},true);
+        } else if(!harmony&&name.find("ACTION_")!=std::string::npos&&std::regex_search(name,m,action)) {
+            std::string stream;
+            for(std::sregex_iterator id(name.begin(),name.end(),pointer),last;id!=last;++id)
+                stream+=id->str()+"\n";
+            append("input","receive",m[1].str().substr(0,1),{},false,stream);
+        } else if(harmony) {
+            using Touch=oh_frame_events::Touch;
+            const auto parsed=oh_frame_events::parse(name);
+            if(parsed.touch!=Touch::none)
+                append("input","receive",parsed.touch==Touch::down?"D":parsed.touch==Touch::move?"M":
+                    parsed.touch==Touch::up?"U":"C",{},false,parsed.pointer);
+        }
+    };
     for(const auto& [tid,calls]:store.function_threads()) {
         check_cancelled(control);
         const auto* pid=store.process_id(tid);
@@ -2501,71 +2568,24 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         std::size_t visited=0;
         for(auto it=first_in(calls);it!=calls.end()&&it->start<end;++it) {
             if((visited++&4095u)==0)check_cancelled(control);
-            const auto& name=it->name;
-            if(name.empty())continue;
-            std::smatch m,component;
-            if(guest&&name.find("startSceneFromIcon")!=std::string::npos&&std::regex_search(name,m,host_launch)) {
-                signals.push_back({&*it,m[1].str(),"host","window","request","launch_from_icon",{}, {},0,false});
-                continue;
-            }
-            if(name.rfind("publishMotionEvent",0)==0&&std::regex_search(name,m,dispatch)&&
-                    std::regex_search(m[1].first,m[1].second,component,channel_package)) {
-                const auto app=component[1].str();
-                signals.push_back({&*it,app,guest?"guest":"android","input","dispatch",
-                    std::string(1,"DUMC"[m[2].str()[0]-'0']),component[2].str(),m[1].str(),0,false});
-                continue;
-            }
-            if(owner==owners.end()||tid!=owner->second.pid)continue;
-            const bool harmony=name.rfind("H:",0)==0;
-            const std::string layer=harmony?(guest?"host":"harmony"):(guest?"guest":"android");
-            if(!harmony&&(platform=="harmony"||platform=="openharmony"))continue;
-            const auto& app=owner->second.app;
-            const auto append=[&](std::string category,std::string phase,std::string kind,
-                                  std::string object={},bool activation=false,std::string stream={}) {
-                signals.push_back({&*it,app,layer,std::move(category),std::move(phase),std::move(kind),
-                    std::move(object),std::move(stream),owner->second.pid,activation});
-            };
-            if(!harmony&&(name.rfind("activity",0)==0||name.rfind("perform",0)==0||
-                    name.rfind("Activity",0)==0)&&std::regex_match(name,m,activity)) {
-                auto kind=(m[2].matched?m[2]:m[3]).str();
-                std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});
-                if(kind=="pasue")kind="pause";
-                append("lifecycle","callback",kind,m[4].str(),kind=="resume");
-            } else if(harmony&&name.find("JsUIAbility::On")!=std::string::npos&&std::regex_search(name,m,ability)) {
-                const auto action=m[1].str();
-                if(action=="SceneCreated"||action=="SceneDestroyed")
-                    append("window","callback",action);
-                else append("lifecycle","callback",action=="Foreground"?"resume":action=="Background"?"pause":
-                    action=="Start"?"start":"stop",{},action=="Foreground");
-            } else if(!harmony&&name=="bindApplication") {
-                append("lifecycle","callback","bind");
-            } else if(harmony&&name.find("WindowStage")!=std::string::npos&&std::regex_search(name,m,stage)) {
-                append("window","callback",m[1].str());
-            } else if((name.find("Focus")!=std::string::npos||name.find("FOCUS_CHANGED")!=std::string::npos)&&
-                       std::regex_search(name,m,focus)) {
-                const auto state=m[1].str();
-                append("window","callback",state.empty()?"focus_change":state=="true"||state=="1"?"focus_gain":"focus_loss",
-                    {},state=="true"||state=="1");
-            } else if(!harmony&&name=="MSG_DISPATCH_APP_VISIBILITY") {
-                append("window","callback","visibility_change");
-            } else if(harmony&&(name.find("NavDestination")!=std::string::npos||
-                       name.find("loadContent")!=std::string::npos)&&std::regex_search(name,m,page)) {
-                append("page",m[1].str()=="loadContent"?"request":"callback",m[1].str(),m[2].str());
-            } else if(harmony&&name.find("Gesture::")!=std::string::npos&&std::regex_search(name,m,gesture)) {
-                append("input","recognition",m[1].str()=="ClickGesture"?"click":"pan",{},true);
-            } else if(!harmony&&name.find("ACTION_")!=std::string::npos&&std::regex_search(name,m,action)) {
-                std::string stream;
-                for(std::sregex_iterator id(name.begin(),name.end(),pointer),last;id!=last;++id)
-                    stream+=id->str()+"\n";
-                append("input","receive",m[1].str().substr(0,1),{},false,stream);
-            } else if(harmony) {
-                using Touch=oh_frame_events::Touch;
-                const auto parsed=oh_frame_events::parse(name);
-                if(parsed.touch!=Touch::none)
-                    append("input","receive",parsed.touch==Touch::down?"D":parsed.touch==Touch::move?"M":
-                        parsed.touch==Touch::up?"U":"C",{},false,parsed.pointer);
-            }
+            classify(&*it,owner);
         }
+    }
+    // Instant markers carry ordering and ownership, with no measured duration.
+    std::deque<facts::Function> point_refs;
+    if(const auto* points=std::get_if<A>(&store.metadata.at("instant_markers").data))for(const auto& point:*points) {
+        check_cancelled(control);
+        const I stamp=point.at("timestamp_ns").integer();
+        if(stamp<start||stamp>=end)continue;
+        const I tid=point.at("emitter_tid").integer(),pid=point.at("process_id").integer();
+        const auto* owner=store.process_id(tid);
+        if(owner&&pid>0&&*owner!=pid)continue;
+        auto& row=point_refs.emplace_back();
+        row.start=row.end=stamp;row.line=row.end_line=point.at("source_line").integer();
+        row.tid=tid;row.pid=pid;row.name=point.at("name").text();
+        const auto count=signals.size();
+        classify(&row,owners.find(owner?*owner:tid));
+        if(signals.size()==count)point_refs.pop_back();
     }
     std::stable_sort(signals.begin(),signals.end(),[](const auto& a,const auto& b) {
         return std::tie(a.call->start,a.call->line)<std::tie(b.call->start,b.call->line);

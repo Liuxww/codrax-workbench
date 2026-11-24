@@ -82,7 +82,7 @@ def test_execution_alignment_queries_two_shared_executions_concurrently():
 
 @pytest.mark.parametrize(('platform','format'), [('aosp','text_ftrace'),('guest','text_ftrace'),
                                                ('harmony','openharmony_sys')])
-def test_missing_trace_events_are_evidence_gaps_in_operation_queries(tmp_path,platform,format):
+def test_missing_trace_events_are_evidence_gaps_in_operation_queries(tmp_path,platform,format,capfd):
     from perfsage.vnext import operation_resources
     from test_native_parallel_1_sources_scopes import _config
     from test_sys_native_facts import capture
@@ -121,6 +121,27 @@ def test_missing_trace_events_are_evidence_gaps_in_operation_queries(tmp_path,pl
     assert 'error' not in coverage[side]
     assert measured[other][0]['families']['ipc']['status']=='unavailable'
     assert 'error' not in coverage[other]
+
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+
+    capfd.readouterr()
+    peer=dict(peer,status='observed')
+    shared_inputs = SummarySourceInputs(tmp_path,dict(sources=[peer],config=inputs.configuration))
+    start,end=1_000_000_000,1_000_000_300
+    with shared_inputs.cached():
+        summary = shared_inputs.execute(dict(schema='native-summary-frame-scan-request/1',source=peer,
+            configuration=inputs.configuration,thread_id=0,start_ns=start,end_ns=end,operation_behavior_only=True),
+            cancelled=lambda:False)
+        assert 'trace_integrity' in summary
+        work = investigate_capture(peer,inputs.configuration,'different app',start,end,tmp_path,
+                                    frames=[],work_frames=[],source_inputs=shared_inputs)
+        assert work['status']=='measured' and work['frame_work']==[]
+        _,coverage = operation_resources._measure_windows(shared_inputs,'app',
+            {other:[dict(id=0,start_ns=start,end_ns=end,frames=[])]},lambda:None)
+        assert 'error' not in coverage[other]
+    log=capfd.readouterr().err
+    assert log.count('[native_summary_shared_store_build]')==1
+    assert log.count('[native_summary_fact_cache] status=hit')==2
 
 
 def test_execution_flow_keeps_alignment_and_trace_padding_separate():

@@ -1,5 +1,6 @@
 """Deterministic operation radar screening and bounded evidence queries."""
 from pathlib import Path
+from contextlib import nullcontext
 from tempfile import TemporaryDirectory
 
 from perfsage import native_unit
@@ -22,12 +23,14 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
     """Query only the operation's event landmarks on both sides."""
     cancelled = lambda: (check() or False)
     captures, observed = [], {}
-    with inputs.borrow([target, baseline], check) as sources, TemporaryDirectory(dir=inputs.run) as scratch:
+    shared = behavior and getattr(inputs, 'shared_store', False)
+    scratch_context = nullcontext() if shared else TemporaryDirectory(dir=inputs.run)
+    with inputs.borrow([target, baseline], check) as sources, scratch_context as scratch:
         for identity in (target, baseline):
             check()
             source = sources[identity]
             start, end = bounds[identity]
-            if source['format'] in ('text_ftrace', 'openharmony_sys'):
+            if not shared and source['format'] in ('text_ftrace', 'openharmony_sys'):
                 clip = Path(scratch) / (source['side'] + '.ftrace')
                 exported = _export_operation_window(inputs,source,clip,start,end,bounded=True,cancelled=cancelled)
                 if exported is None:
@@ -42,7 +45,10 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
                 request['operation_behavior_only'] = True
             else:
                 request.update(catalogue_application=application, operation_landmarks_only=True)
-            result = uncached_summary_executor(inputs)(request, cancelled=cancelled)
+            execute = inputs.execute if shared else uncached_summary_executor(inputs)
+            result = execute(request, cancelled=cancelled)
+            if result.get('schema') == 'native-operation-trace-gap/1':
+                return dict(schema='operation-event-alignment-gap/1',source_id=identity,reason=result['reason'])
             if behavior:
                 captures.append(dict(result, source_id=identity, side=source['side']))
                 if operation_boundaries is not None:
@@ -85,7 +91,11 @@ def investigate_capture(source, configuration, application, start_ns, end_ns, sc
     if binder_requests is not None:
         del request['exhaustive_operation'], request['catalogue_application']
         request['operation_binder_downstream_requests'] = binder_requests
-    if source['format'] in ('openharmony_sys_export', 'trace_streamer_db', 'perfetto_sqlite_export'):
+    if getattr(source_inputs, 'shared_store', False):
+        result = source_inputs.execute(request, cancelled=cancelled)
+        if result.get('schema') == 'native-operation-trace-gap/1':
+            return dict(status='investigation_incomplete',reason=result['reason'])
+    elif source['format'] in ('openharmony_sys_export', 'trace_streamer_db', 'perfetto_sqlite_export'):
         result = uncached_summary_executor(source_inputs)(request, cancelled=cancelled)
     else:
         with TemporaryDirectory(dir=scratch) as directory:

@@ -1255,6 +1255,9 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         if(resources&&source_view.descriptor.at("error_code").text()=="invalid_trace")
             return Object{{"schema","native-operation-resource-windows/1"},{"source_id",source.at("source_id")},
                 {"status","unavailable"},{"reason","resource_trace_has_no_usable_events"},{"windows",Array{}}};
+        if(control.summary_facts&&source.at("_summary_shared_store").integer()==1&&
+           source_view.descriptor.at("error_code").text()=="invalid_trace")
+            return Object{{"schema","native-operation-trace-gap/1"},{"reason","operation_window_no_trace_events"}};
         throw std::runtime_error("summary scan native source load failed: "+source_view.diagnostics.at("error").text());
     }
     if(binder)
@@ -1312,7 +1315,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         static const std::regex send_vsync(R"(^(?:H:)?SendVsyncTo conn:\s*(WM_[^,]+),\s*now:\s*([0-9]+)\b)");
         static const std::regex receive_vsync(R"(^(?:H:)?ReceiveVsync name:\s*(WM_\S+)\s+.*?\bnow:\s*([0-9]+)\b.*?\bfd:\s*[0-9]+\b)");
         using Connection = std::pair<std::string,std::string>;
-        std::map<Connection,std::vector<const facts::Function*>> sends, receives;
+        std::map<Connection,std::vector<std::pair<I,I>>> sends;
+        std::map<Connection,std::size_t> receives;
         if(!harmony.empty())for(const auto& [thread,calls]:store.function_threads()) {
             for(const auto& call:calls) {
                 check();
@@ -1320,12 +1324,23 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                 std::smatch match;
                 if((call.name.rfind("H:SendVsyncTo",0)==0||call.name.rfind("SendVsyncTo",0)==0)&&
                     std::regex_search(call.name,match,send_vsync))
-                    sends[{match[1].str(),match[2].str()}].push_back(&call);
+                    sends[{match[1].str(),match[2].str()}].emplace_back(call.start,call.line);
                 if((call.name.rfind("H:ReceiveVsync",0)==0||call.name.rfind("ReceiveVsync",0)==0)&&
                     std::regex_search(call.name,match,receive_vsync))
-                    receives[{match[1].str(),match[2].str()}].push_back(&call);
+                    ++receives[{match[1].str(),match[2].str()}];
             }
         }
+        if(!harmony.empty())
+            if(const auto* points=std::get_if<Array>(&store.metadata.at("instant_markers").data))
+                for(const auto& point:*points) {
+                    check();
+                    const auto name=point.at("name").text();
+                    if(name.rfind("H:SendVsyncTo",0)!=0&&name.rfind("SendVsyncTo",0)!=0)continue;
+                    std::smatch match;
+                    if(std::regex_search(name,match,send_vsync))
+                        sends[{match[1].str(),match[2].str()}].emplace_back(
+                            point.at("timestamp_ns").integer(),point.at("source_line").integer());
+                }
         std::unique_ptr<WindowSubmissionIndex> render_index;
         std::unique_ptr<FramePresentationIndex> presentation_index;
         std::unique_ptr<LifecycleFactsSource> lifecycle_index;
@@ -1489,14 +1504,15 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                             delivery["source_line"]=call.line;
                             const Connection key{match[1].str(),match[2].str()};
                             const auto sent=sends.find(key);
-                            if(sent!=sends.end()&&sent->second.size()==1&&receives.at(key).size()==1) {
-                                const auto& sender=*sent->second.front();
-                                if(sender.start<=call.start) {
+                            const auto received=receives.find(key);
+                            if(sent!=sends.end()&&sent->second.size()==1&&received!=receives.end()&&received->second==1) {
+                                const auto [stamp,line]=sent->second.front();
+                                if(stamp<=call.start) {
                                     delivery["status"]="observed";delivery["reason"]=Value();
-                                    delivery["dispatch_call_start_ns"]=sender.start;
-                                    delivery["dispatch_source_line"]=sender.line;
+                                    delivery["dispatch_call_start_ns"]=stamp;
+                                    delivery["dispatch_source_line"]=line;
                                     delivery["connection_name"]=key.first;
-                                    delivery["dispatch_call_to_receive_ns"]=call.start-sender.start;
+                                    delivery["dispatch_call_to_receive_ns"]=call.start-stamp;
                                 }
                             }
                         }

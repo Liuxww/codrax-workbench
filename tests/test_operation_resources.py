@@ -33,11 +33,12 @@ def test_long_runnable_direct_switch_and_eligible_cpu_coverage(tmp_path):
     frame = dict(thread_id=12,start_ns=1_000_000_000,end_ns=1_007_000_000)
     frames = [dict(frame,observation_id='long',runnable_detail=1,resource_assessment=1),
               dict(frame,observation_id='control')]
-    receipt = native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
+    request = dict(schema='native-summary-frame-scan-request/1',
         source=dict(source_id='s',path=str(trace),format='text_ftrace',platform='harmony'),
         configuration=_config(),catalogue_application='app',thread_id=0,**{k:frame[k] for k in ('start_ns','end_ns')},
         operation_resource_windows=[dict(id='test',start_ns=frame['start_ns'],end_ns=frame['end_ns'],
-                                         evidence_only=1,frames=frames)]))
+                                         evidence_only=1,frames=frames)])
+    receipt = native_unit.execute(request)
     detailed, ordinary = receipt['windows'][0]['frames']
     assert detailed['scheduler']==ordinary['scheduler'] and 'runnable_detail' not in ordinary
     evidence = detailed['runnable_detail']
@@ -53,6 +54,11 @@ def test_long_runnable_direct_switch_and_eligible_cpu_coverage(tmp_path):
     assert scoped['system_cpu','direct_run_overlap','CPU 0 / urgent']==1_000_000
     assert scoped['system_cpu','eligible_cpus_busy','long_runnable']==3_000_000
     assert 'resource_scope_metrics' not in ordinary
+    source=dict(request['source'],_summary_shared_store=1)
+    with native_unit.summary_fact_cache(tmp_path) as query:
+        for _ in range(2):
+            shared = query(dict(request,source=source),cancelled=lambda:False)
+            assert shared['windows'][0]['frames'][0]['runnable_detail'] == evidence
     control = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
         operation_runnable_pairs=[dict(side='target',observation_id='long',focal_wait_ns=4_500_000,
                                        control_waits_ns=[500_000,1_000_000])]))['pairs'][0]
@@ -227,6 +233,18 @@ def test_file_request_separates_completion_wakeup_and_running(tmp_path):
     file, = frame['file_storage']['files']
     assert (file['request_bytes'],file['block_ns'],file['wait_ns'])==(4096,1_350_000,1_000_000)
     assert (file['completion_to_wake_ns'],file['wake_to_resume_ns'])==(250_000,20_000)
+    # Warm the shared Store with an application-behavior query before asking
+    # for file, block request and scheduler evidence over its own frame window.
+    cache = tmp_path/'shared'
+    cache.mkdir()
+    source = dict(request['source'],_summary_shared_store=1)
+    behavior = dict(schema=request['schema'],source=source,configuration=request['configuration'],
+                    thread_id=0,operation_behavior_only=True,**window)
+    with native_unit.summary_fact_cache(cache) as query:
+        query(behavior,cancelled=lambda:False)
+        shared = query(dict(request,source=source),cancelled=lambda:False)
+        assert shared['windows'] == original['windows']
+        assert len(list(cache.glob('summary-*.psfacts'))) == 1
 
 
 @pytest.mark.parametrize('platform,layer', [('aosp', 'native'), ('harmony', 'native'),

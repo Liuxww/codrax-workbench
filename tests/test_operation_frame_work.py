@@ -260,7 +260,7 @@ def test_native_compares_every_admitted_control_and_preserves_net_delta():
     assert all(p['kind'] == 'observed_only' for p in missing['work'])
 
 
-def test_work_stage_binds_both_directions_and_keeps_wakeup_gap(tmp_path):
+def test_work_stage_binds_both_directions_and_keeps_wakeup_gap(tmp_path,monkeypatch):
     sources = {'a': dict(side='target'), 'b': dict(side='baseline')}
     frames = {
         'a-observation': dict(source_id='a', thread_id=10, start_ns=300000000, end_ns=330000000, vsync_id=2236),
@@ -295,6 +295,29 @@ def test_work_stage_binds_both_directions_and_keeps_wakeup_gap(tmp_path):
     assert baseline['comparison']['before_frame']['wake_closed_wait']['focal_ns'] == 150204000
     wakes = [item for item in result['focus_windows'] if item['reason'] == 'closing_wakeup_origin_unconfirmed']
     assert len(wakes) == 1 and wakes[0]['evidence']['waker_tid'] == 23
+
+    from perfsage.vnext import operation_frame_work
+    sources['a']['source_id']='a'
+    sources['b']['source_id']='b'
+    plan.operation=dict(app_name='app')
+    plan.operation_configuration={}
+    calls=[]
+
+    def capture(source, configuration, application, start, end, scratch, *, work_frames, **options):
+        sid=source['source_id']
+        calls.append(sid)
+        return dict(status='measured',frame_work=[dict(saved[(sid,r['thread_id'],r['start_ns'],r['frame_id'],*bounds[sid])],
+            id=r['id']) for r in work_frames])
+
+    monkeypatch.setattr(operation_frame_work,'investigate_capture',capture)
+    first=build_frame_work_comparison(plan,lambda:None)
+    assert calls == ['a','b']
+    calls.clear()
+    assert build_frame_work_comparison(plan,lambda:None,previous_work=first) == first
+    assert calls == []
+    different=dict(first,source_windows=dict(first['source_windows'], b=[bounds['b'][0]+1,bounds['b'][1]]))
+    assert build_frame_work_comparison(plan,lambda:None,previous_work=different) == first
+    assert calls == ['b']
 
 
 def test_milestone_comparison_requires_same_window_and_full_scheduler_coverage():
@@ -365,7 +388,7 @@ def test_work_stage_uses_reviewed_marker_without_replacing_observation_span(tmp_
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
-def test_native_work_scan_preserves_raw_frame_endpoint(tmp_path, platform):
+def test_native_work_scan_preserves_raw_frame_endpoint(tmp_path, platform, capfd):
     from test_native_parallel_1_sources_scopes import _config
 
     marker = ('H:ReceiveVsync name:WM_app dataCount: 24bytes now:10101 vsyncId:4, fd:17'
@@ -416,6 +439,23 @@ def test_native_work_scan_preserves_raw_frame_endpoint(tmp_path, platform):
     with native_unit.summary_fact_cache(tmp_path) as execute:
         assert execute(request, cancelled=lambda: False) == output
         assert execute(request, cancelled=lambda: False) == output
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+
+    capfd.readouterr()
+    inputs = SummarySourceInputs(tmp_path, dict(sources=[request['source']], config=configuration))
+    base = {key:request[key] for key in ('schema','source','configuration','thread_id','start_ns','end_ns')}
+    stage = dict(id=1,start_ns=lo,end_ns=hi,frames=[])
+    with inputs.cached():
+        behavior = inputs.execute(dict(base,operation_behavior_only=True),cancelled=lambda:False)
+        assert behavior == native_unit.execute(dict(base,operation_behavior_only=True))
+        assert inputs.execute(request,cancelled=lambda:False) == output
+        resources = inputs.execute(dict(base,catalogue_application=app,operation_resource_windows=[stage]),
+                                   cancelled=lambda:False)
+        assert resources['windows'][0]['id'] == 1
+    log = capfd.readouterr().err
+    assert log.count('[native_summary_shared_store_build]') == 1
+    assert log.count('[native_summary_fact_cache] status=hit') == 2
+    assert '[native_summary_text_index] status=built' not in log
     receipt, = output['frame_work']
     assert receipt['status'] == 'measured'
     assert receipt['in_frame']['end_ns'] == 1_020_000_000

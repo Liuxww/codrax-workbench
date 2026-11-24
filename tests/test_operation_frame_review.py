@@ -9,7 +9,9 @@ from perfsage.vnext.operation_frame_work import build_frame_work_comparison
 from perfsage.vnext.summary_sources import SummarySourceInputs
 
 
-def test_summary_review_reuses_the_exact_profile_receipt(monkeypatch,tmp_path):
+@pytest.mark.parametrize('request_fields', [dict(operation_match_thread=2),
+    dict(operation_resource_windows=[dict(id='dependency', evidence_only=1)])])
+def test_summary_reuses_exact_profile_and_resource_receipts(monkeypatch,tmp_path,request_fields):
     calls=[]
     def execute(request,*,cancelled):
         calls.append(request['end_ns'])
@@ -22,7 +24,7 @@ def test_summary_review_reuses_the_exact_profile_receipt(monkeypatch,tmp_path):
     monkeypatch.delenv('PERFSAGE_SUMMARY_FACT_REUSE',raising=False)
     monkeypatch.setattr(native_unit,'summary_fact_cache',cache)
     inputs=SummarySourceInputs(tmp_path,{'sources':[],'config':{}})
-    request=dict(source={'source_id':'source'},operation_match_thread=2,start_ns=10,end_ns=20)
+    request=dict(source={'source_id':'source'},start_ns=10,end_ns=20,**request_fields)
     with inputs.cached():
         first=inputs.execute(request,cancelled=lambda:False)
         first['frames'].clear()

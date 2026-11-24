@@ -9,7 +9,7 @@ from .operation_radar import investigate_capture
 from .summary_sources import map_summary_queries
 
 
-def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None):
+def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None, previous_work=None):
     """Return step-four rows and bounded evidence locations for resource queries.
 
     `saved_work` maps (source, thread, frame start, frame ID, stage start,
@@ -100,8 +100,19 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                 by_source[source][key] = dict(id=frame['work_id'], thread_id=thread, start_ns=work_start,
                     frame_id=frame_id, stage_start_ns=lo, stage_end_ns=hi)
 
-    cancelled = lambda: (check() or False)
     measurements = {stable_id('operation-frame-work', key): value for key, value in saved.items()}
+    source_windows = {source: [min(key[-2] for key in items), max(key[-1] for key in items)]
+                      for source, items in by_source.items()}
+    if previous_work and previous_work.get('schema') == 'operation-frame-work-comparison/1':
+        previous_windows = previous_work.get('source_windows', {})
+        for row in previous_work['rows']:
+            for frame in (row['focal'], *row['candidates']):
+                source = frame['source_id']
+                if (source in source_windows and previous_windows.get(source) == source_windows[source]
+                        and (work := frame.get('work')) is not None):
+                    measurements.setdefault(frame['work_id'], work)
+
+    cancelled = lambda: (check() or False)
     source_gaps = {}
     inputs = getattr(plan, 'source_inputs', None)
     def measure(item):
@@ -111,8 +122,8 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
         try:
             with borrowed as sources:
                 result = investigate_capture(sources[source], plan.operation_configuration, plan.operation['app_name'],
-                    min(key[-2] for key in items), max(key[-1] for key in items), plan.directory,
-                    frames=[], work_frames=list(items.values()), bounded=True, cancelled=cancelled,
+                    *source_windows[source], plan.directory,
+                    frames=[], work_frames=items, bounded=True, cancelled=cancelled,
                     source_inputs=inputs)
         except native_unit.NativeUnitCancelled:
             raise
@@ -121,7 +132,9 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
             return source, None, str(error)
         return (source, result['frame_work'], None) if result['status'] == 'measured' else (source, None, result['reason'])
 
-    for source, measured, gap in map_summary_queries(inputs, measure, by_source.items()):
+    pending = ((source, missing) for source, items in by_source.items()
+               if (missing := [item for item in items.values() if item['id'] not in measurements]))
+    for source, measured, gap in map_summary_queries(inputs, measure, pending):
         if measured is not None:
             measurements.update((item['id'], item) for item in measured)
         else:
@@ -226,4 +239,5 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                             key = (frame['work_id'], phase, start, end, state)
                             focus[key] = dict(owner, start_ns=start, end_ns=end,
                                               reason='scheduler_delta', state=state)
-    return dict(schema='operation-frame-work-comparison/1', rows=rows, focus_windows=list(focus.values()))
+    return dict(schema='operation-frame-work-comparison/1', rows=rows, focus_windows=list(focus.values()),
+                source_windows=source_windows)

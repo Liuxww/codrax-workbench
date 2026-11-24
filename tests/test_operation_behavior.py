@@ -333,6 +333,35 @@ def test_android_input_and_nested_resume_deduplicate(tmp_path: Path):
     ('guest','MSG_WINDOW_FOCUS_CHANGED','activityResume'),
     ('harmony','H:onWindowFocusChanged','H:JsUIAbility::OnForeground()'),
 ])
+def test_summary_reads_instant_application_events_from_shared_store(tmp_path, platform, focus, resume):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+
+    trace = tmp_path/'instant.ftrace'
+    trace.write_text(
+        f'app-100 (100) [000] .... 1.000001: tracing_mark_write: B|100|{resume}\n'
+        'app-100 (100) [000] .... 1.000002: tracing_mark_write: E|100\n'
+        f'worker-101 (100) [000] .... 1.000003: tracing_mark_write: C|100|{focus}:false\n'
+        f'app-100 (100) [000] .... 1.000004: tracing_mark_write: C|200|{focus}:false\n'
+        f'app-100 (100) [000] .... 1.000005: tracing_mark_write: C|100|{focus}:true\n',
+        encoding='utf-8')
+    source = dict(source_id='source', path=str(trace), format='text_ftrace', platform=platform)
+    inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config={}))
+    request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration={},
+                   start_ns=1_000_000_000, end_ns=1_001_000_000, thread_id=0, operation_behavior_only=True)
+    with inputs.cached():
+        for _ in range(2):
+            result = inputs.execute(request, cancelled=lambda:False)
+            resume_event, focus_event = result['events']
+            assert (resume_event['kind'],focus_event['kind']) == ('resume','focus_gain')
+            point, = focus_event['evidence']
+            assert point['timestamp_ns'] == point['end_ns'] == 1_000_005_000
+
+
+@pytest.mark.parametrize(('platform','focus','resume'), [
+    ('android','MSG_WINDOW_FOCUS_CHANGED','activityResume'),
+    ('guest','MSG_WINDOW_FOCUS_CHANGED','activityResume'),
+    ('harmony','H:onWindowFocusChanged','H:JsUIAbility::OnForeground()'),
+])
 def test_directionless_focus_stays_observation_until_app_has_positive_evidence(tmp_path, platform, focus, resume):
     def capture(side, app, callbacks):
         trace = tmp_path/f'{side}.ftrace'

@@ -592,9 +592,7 @@ void Builder::event(Event& e){
         }
         if(!known_state)throw std::runtime_error("unknown prev_state");
         if(operation_preemption&&flag=="R+"&&prev>0&&nxt>0&&retains(t,t+1)) {
-            auto& switches=store.metadata["operation_preemption_switches"];
-            if(switches.null())switches=Value::array();
-            switches.push(Object{{"source_line",l},{"timestamp_ns",t},{"cpu",cpu},
+            store.append_event("operation_preemption_switches",Object{{"source_line",l},{"timestamp_ns",t},{"cpu",cpu},
                 {"prev_tid",prev},{"next_tid",nxt},{"next_comm",field(f,"next_comm")}});
         }
         if(running_cpu.count(cpu)&&running_cpu[cpu]!=prev)scheduler_damage(l,"CPU_switch_discontinuity",{prev,running_cpu[cpu]},cpu);
@@ -1135,7 +1133,8 @@ const Value* Store::metadata_family(const std::string& family)const{
 }
 bool Store::compact_family(const std::string& family)noexcept{
     return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="scheduler_idle_intervals"||family=="filemap_events"||family=="frame_timeline"||
-        family=="binder_events"||family=="binder_pairs"||family=="block_requests"||family=="io_intervals";
+        family=="binder_events"||family=="binder_pairs"||family=="block_requests"||family=="io_intervals"||
+        family=="operation_preemption_switches";
 }
 MetadataRows Store::event_rows(const std::string& family)const{
     const auto found=compact_metadata_.find(family);if(found!=compact_metadata_.end())return MetadataRows(&found->second);
@@ -1605,7 +1604,7 @@ struct FactWireReader {
                     // Recursive schema definitions can reallocate schemas.
                     auto key=schemas[id][i];
                     if(depth==0&&store&&(key=="interrupt_intervals"||key=="cpu_idle_intervals"||key=="scheduler_idle_intervals"||
-                            key=="filemap_events"||key=="frame_timeline")){
+                            key=="filemap_events"||key=="frame_timeline"||key=="operation_preemption_switches")){
                         if(in.peek()==7){get<std::uint8_t>(in);store->compact_metadata_.emplace(key,compact());o.emplace(std::move(key),Array{});continue;}
                     }
                     if(store&&((depth==0&&(key=="binder_events"||key=="block_requests"||key=="io_intervals"))||

@@ -2828,8 +2828,8 @@
       "members": [
         "borrow(source_ids, check): at most one target and one baseline from frozen manifest",
         "reuse acquisition owner and existing source preparation; raw text/SYS directly exported without per-frame full copies",
-        "temporary borrowing only for bounded clip export; release on success, failure and cancellation",
-        "no new scanner, whole-Trace facts or restored full historical cross-frame pipeline"
+        "borrow for bounded clip export or scoped comparison summary queries; release on success, failure and cancellation",
+        "comparison summary sends an internal shared Store marker; native cache keys use frozen source and parser identity independent of query windows"
       ]
     },
     "SummaryFrameReview": {
@@ -5081,7 +5081,7 @@
           "FramewisePlan",
           "SummarySourceInputs",
           "dependency",
-          "borrow only while bounded clip export"
+          "borrow for bounded export and source-scoped shared Store queries"
         ],
         [
           "CurrentOperationSummary",

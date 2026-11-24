@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from itertools import islice
 import json
+import logging
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,8 @@ from .source_snapshot import _source_location_error, _source_snapshot_error
 
 
 _TRACE_CONCURRENCY = 2
+_RECEIPT_CACHE_BYTES = 8 * 1024 * 1024
+LOG = logging.getLogger(__name__)
 
 
 def execute_summary_native(request, *, cancelled, admission=None):
@@ -54,11 +57,11 @@ class SummarySourceInputs:
                              for sid, row in self.sources.items()}
         self._source_locks = {key: Lock() for key in self._source_keys.values()}
         self._trace_slots = BoundedSemaphore(_TRACE_CONCURRENCY)
-        self._profile_lock = Lock()
+        self._receipt_lock = Lock()
         self.query_pool = None
         self._query = None
-        self._profiles = {}
-        self._profile_bytes = 0
+        self._receipts = {'frame_profile': {}, 'targeted_resource': {}}
+        self._receipt_bytes = dict.fromkeys(self._receipts, 0)
 
     @contextmanager
     def cached(self):
@@ -73,8 +76,13 @@ class SummarySourceInputs:
             finally:
                 self.query_pool.shutdown(wait=True, cancel_futures=True)
                 self.query_pool = self._query = None
-                self._profiles.clear()
-                self._profile_bytes = 0
+                for kind, receipts in self._receipts.items():
+                    receipts.clear()
+                    self._receipt_bytes[kind] = 0
+
+    @property
+    def shared_store(self):
+        return self._query is not None
 
     def execute(self, request, *, cancelled):
         if self._query is None:
@@ -84,32 +92,41 @@ class SummarySourceInputs:
                   if self.compute_admission is not None else nullcontext())
         assets = request.get('input_assets') or ()
         frame_profile = request.get('operation_match_thread',0)>0
-        source = request['source'] if frame_profile else (
-            assets[0] if len(assets)==1 else None)
-        if frame_profile:
+        windows = request.get('operation_resource_windows') or ()
+        receipt_kind = ('frame_profile' if frame_profile else 'targeted_resource'
+                        if windows and all(window.get('evidence_only') == 1 for window in windows) else None)
+        source = assets[0] if len(assets)==1 else request.get('source')
+        if receipt_kind:
+            receipts = self._receipts[receipt_kind]
             token = hashlib.sha256(json.dumps(request,sort_keys=True,ensure_ascii=False,
                 allow_nan=False,separators=(',',':')).encode('utf8')).digest()
-            with self._profile_lock:
-                previous = self._profiles.get(token)
+            with self._receipt_lock:
+                previous = receipts.get(token)
             if previous:
                 if cancelled():
-                    raise native_unit.NativeUnitCancelled('operation frame profile query cancelled')
+                    raise native_unit.NativeUnitCancelled('operation summary query cancelled')
+                LOG.info('stage=summary_query_receipt status=reused kind=%s',receipt_kind)
                 return json.loads(previous)
         if source is not None:
-            facts = self.run/'native-facts'/source['source_id']/'facts.psfacts'
-            if facts.is_file():
-                prepared=dict(source,_summary_full_fact_path=str(facts))
-                request=dict(request,input_assets=[prepared]) if assets else dict(request,source=prepared)
+            prepared=dict(source)
+            if self.shared_store:
+                prepared['_summary_shared_store']=1
+            if frame_profile or assets or self.shared_store:
+                facts = self.run/'native-facts'/source['source_id']/'facts.psfacts'
+                if facts.is_file():
+                    prepared['_summary_full_fact_path']=str(facts)
+            request=dict(request,input_assets=[prepared]) if assets else dict(request,source=prepared)
         with permit:
             receipt = self._query(request, cancelled=cancelled)
-        with self._profile_lock:
-            cache_profile = frame_profile and self._profile_bytes < 8*1024*1024
-        if cache_profile:
+        cacheable = receipt_kind and (frame_profile or receipt.get('status') != 'unavailable')
+        with self._receipt_lock:
+            cache_receipt = cacheable and self._receipt_bytes[receipt_kind] < _RECEIPT_CACHE_BYTES
+        if cache_receipt:
             packet=json.dumps(receipt,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf8')
-            with self._profile_lock:
-                if token not in self._profiles and len(packet) <= 8*1024*1024-self._profile_bytes:
-                    self._profiles[token]=packet
-                    self._profile_bytes+=len(packet)
+            with self._receipt_lock:
+                if token not in receipts and len(packet) <= _RECEIPT_CACHE_BYTES-self._receipt_bytes[receipt_kind]:
+                    receipts[token]=packet
+                    self._receipt_bytes[receipt_kind]+=len(packet)
         return receipt
 
     def execute_uncached(self, request, *, cancelled):

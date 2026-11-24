@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 
 namespace perfsage::unit {
@@ -20,7 +21,7 @@ struct SummaryTextRow {
 // Writes one fixed-size record per physical line, using the native ftrace
 // grammar. Returns false when the scratch allowance cannot hold the index.
 bool write_summary_text_index(const char* data,std::uint64_t size,std::ostream&,
-    std::uintmax_t allowance,const std::uint32_t* cancelled);
+    const std::function<bool(std::uintmax_t)>& reserve,const std::uint32_t* cancelled);
 
 class SummaryTextCursor {
     std::ifstream input_;

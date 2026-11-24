@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from perfsage import native_unit
 from perfsage.vnext import operation_evidence, operation_ledger, operation_radar
 
@@ -162,24 +164,29 @@ def test_operation_detector_preserves_native_threshold_and_queries_frame_stages(
     assert result['crossings'] == [dict(pair, adjacent_count_crossing=True)]
 
 
-def test_harmony_summary_links_vsync_by_connection_and_payload(tmp_path):
+@pytest.mark.parametrize('instant', [False, True])
+def test_harmony_summary_links_vsync_by_connection_and_payload(tmp_path, instant):
     from test_native_parallel_1_sources_scopes import _config
 
     trace = tmp_path / 'harmony.ftrace'
     trace.write_text(
         'rs-90 (90) [000] .... 1.009: tracing_mark_write: B|90|H:SendVsyncTo conn: WM_other, now:10101, refreshRate:60\n'
         'rs-90 (90) [000] .... 1.010: tracing_mark_write: E|90\n'
-        'rs-90 (90) [000] .... 1.011: tracing_mark_write: B|90|H:SendVsyncTo conn: WM_app, now:10101, refreshRate:60\n'
-        'rs-90 (90) [000] .... 1.012: tracing_mark_write: E|90\n'
+        f'rs-90 (90) [000] .... 1.011: tracing_mark_write: {"C" if instant else "B"}|90|H:SendVsyncTo conn: WM_app, now:10101, refreshRate:60\n'
+        + ('' if instant else 'rs-90 (90) [000] .... 1.012: tracing_mark_write: E|90\n') +
         'app-100 (100) [000] .... 1.015: tracing_mark_write: B|100|H:ReceiveVsync name:WM_app dataCount: 24bytes now:10101 vsyncId:4, fd:17\n'
         'app-100 (100) [000] .... 1.016: tracing_mark_write: B|100|H:JANK_FRAME_UNFILTERED: filterType=0,skipppedFrameTime=130(ms)\n'
         'app-100 (100) [000] .... 1.017: tracing_mark_write: E|100\n'
         'app-100 (100) [000] .... 1.020: tracing_mark_write: E|100\n',
         encoding='utf-8')
-    result = native_unit.execute(dict(schema='native-summary-frame-scan-request/1', catalogue_application='app',
-        source=dict(source_id='one', path=str(trace), platform='openharmony', format='text_ftrace', side='target'),
+    request = dict(schema='native-summary-frame-scan-request/1', catalogue_application='app',
+        source=dict(source_id='one', path=str(trace), platform='openharmony', format='text_ftrace', side='target',
+                    _summary_shared_store=1),
         configuration=_config('jank_event_sync'), thread_id=0, start_ns=1_000_000_000,
-        end_ns=1_030_000_000, exhaustive_operation=True))
+        end_ns=1_030_000_000, exhaustive_operation=True)
+    with native_unit.summary_fact_cache(tmp_path) as query:
+        result = query(request, cancelled=lambda:False)
+        assert query(request, cancelled=lambda:False) == result
     observation = result['sequences'][0]['investigations'][0]
     check = observation['investigation_checks']['per_connection_vsync_delivery']
     assert check['status'] == 'observed'

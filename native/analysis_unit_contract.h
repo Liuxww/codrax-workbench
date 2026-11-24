@@ -65,17 +65,22 @@ struct SourceEntry {
     std::size_t residency_index=std::size_t(-1); // Internal cache slot, never serialized.
 };
 class SummaryFactCache {
-    std::mutex mutex_;
+    std::mutex input_mutex_,store_mutex_;
     struct Saved {
         SourceEntry entry;
         Value decode_statistics;
         std::string path;
         std::uintmax_t bytes;
     };
+    struct TextIndex {
+        std::mutex mutex;
+        std::string path;
+        bool ready=false;
+    };
     std::string directory_;
     std::map<std::string,Saved> entries_;
     std::map<std::string,std::shared_ptr<const OpenTraceFile>> raw_inputs_;
-    std::map<std::string,std::string> text_indexes_;
+    std::map<std::string,std::shared_ptr<TextIndex>> text_indexes_;
     std::uintmax_t index_bytes_=0;
     std::uintmax_t bytes_=0;
     std::size_t next_=0;
