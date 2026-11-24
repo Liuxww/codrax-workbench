@@ -354,3 +354,22 @@ def test_sys_text_export_keeps_valid_events_when_one_payload_is_short(tmp_path):
     with pytest.raises(RuntimeError,match='event field exceeds record: value'):
         export_window(asset,empty,1_000_000_020,1_000_000_021)
     assert not empty.exists()
+
+
+def test_sys_text_export_counts_escaped_events_without_extra_event_comments(tmp_path):
+    from test_sys_native_facts import capture
+
+    source=capture(tmp_path/'escaped.sys',[
+        (10,'print',1,dict(buf='B|1|first\nsecond')),
+        (20,'print',1,dict(buf='E')),
+    ],names={1:'app'})
+    output=tmp_path/'window.ftrace'
+    asset=dict(path=str(source),format='openharmony_sys')
+    bounds=(1_000_000_010,1_000_000_021)
+    result=export_window(asset,output,*bounds)
+
+    text=output.read_text('utf-8')
+    assert result['event_count']==2 and result['escaped_events']==1
+    assert not result['complete'] and result['bytes']==output.stat().st_size
+    assert ': print: B|1|first\\nsecond\n' in text and ': print: E\n' in text
+    assert '# codrax_byte_escaped_event' not in text

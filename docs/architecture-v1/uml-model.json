@@ -2728,6 +2728,7 @@
         "review and execution-coverage exclusion -> aligned source-pair intervals; all eligible frame records retained",
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
         "borrowed IntervalInputs -> TraceIntervalPlan; native export_window -> natural-language preanalysis and standard Trace-vs-Trace/single-Trace request",
+        "frame requests read preanalysis first and default to 20 pipeline steps; SYS export receipt aggregates escaped events",
         "least occupied live OS slots first; three per program with shared cross-process admission",
         "no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report",
         "one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once"

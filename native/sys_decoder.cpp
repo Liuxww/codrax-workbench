@@ -489,11 +489,7 @@ int perfsage_sys_export_text(const char* source,const char* destination,const st
             const auto name=names.find(row.pid);
             const auto thread=row.pid==0?std::string("<idle>"):name==names.end()?std::string("<...>"):name->second;
             const auto body=export_single_line(reader.text),thread_text=export_single_line(thread);
-            if(body.second||thread_text.second) {
-                ++stats[5];
-                write("# codrax_byte_escaped_event ns="+std::to_string(stamp)+" id="+std::to_string(id)+
-                    " payload="+(body.second?"1":"0")+" thread="+(thread_text.second?"1":"0")+"\n");
-            }
+            if(body.second||thread_text.second)++stats[5];
             const auto process=processes.find(row.pid);std::ostringstream line;line.imbue(std::locale::classic());
             line<<thread_text.first<<'-'<<row.pid;
             if(process!=processes.end())line<<" ("<<process->second<<')';
