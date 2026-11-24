@@ -28,7 +28,7 @@ from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--request');p.add_argument('--request-json')
 p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-causes-out')
-p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log',action='append',default=[]);p.add_argument('--mode');p.add_argument('--calls',required=True);p.add_argument('--cache-dir')
+p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log',action='append',default=[]);p.add_argument('--mode');p.add_argument('--calls',required=True);p.add_argument('--cache-dir');p.add_argument('--pipeline-max-steps',type=int)
 a=p.parse_args();packet=json.loads(Path(a.request_json or 'request.json').read_text('utf-8'))
 kind=packet.get('analysis_task');mode='frame'
 if kind in ('frame_difference_analysis','single_frame_analysis','trace_difference_analysis','single_trace_interval_analysis'):
