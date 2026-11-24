@@ -236,7 +236,7 @@ def shared_cpu_intervals(row):
                 (focal, point['focal']), (control, point['control']))
 
 
-def collect_targeted(inputs, plan, flow, work, check, *, background=None):
+def measure_targeted(inputs, plan, flow, work, check, *, background=None):
     """Query the fourth-step handoff without assigning phase totals to frames.
 
     Accepts operation-frame-work-comparison/1 (rows and focus_windows).
@@ -261,6 +261,7 @@ def collect_targeted(inputs, plan, flow, work, check, *, background=None):
                     prior[(sid, frame['observation_id'], frame['thread_id'], frame['start_ns'], frame['end_ns'],
                            frame.get('frame_id'))] = (frame, source_receipt)
     grouped, samples, reused, pairs = defaultdict(dict), {}, {}, []
+    native_queries, aliases = {}, {}
     shared_cpu = {}
 
     def schedule(frame, region, stage_windows, *, dependency):
@@ -301,13 +302,20 @@ def collect_targeted(inputs, plan, flow, work, check, *, background=None):
         if recorded is not None:
             reused[query_id] = recorded
         else:
+            details=int(not dependency or aligned or verified_worker)
+            # Keep separate evidence IDs for separate comparisons. Share the
+            # native measurement only when all of its inputs are identical.
+            native_key=(sid,tid,start,end,token,workload,frame.get('frame_platform'),
+                        samples[query_id]['query_kind'],details,shared_point)
+            original=native_queries.setdefault(native_key,query_id)
+            if original!=query_id:
+                aliases[query_id]=original
+                return dict(ref,query_id=query_id)
             window = grouped[sid].setdefault((start, end), dict(id=query_id, start_ns=start, end_ns=end,
                                                                 evidence_only=1, frames=[]))
             window['frames'].append(dict(ref, observation_id=query_id, frame_id=token, workload=workload,
                  frame_platform=frame.get('frame_platform'), query_kind=samples[query_id]['query_kind'],
-                 file_storage=int(not dependency or aligned or verified_worker),
-                 runnable_detail=int(not dependency or aligned or verified_worker),
-                 resource_assessment=int(not dependency or aligned or verified_worker),
+                 file_storage=details, runnable_detail=details, resource_assessment=details,
                  scheduler_only=int(shared_point)))
         return dict(ref, query_id=query_id)
 
@@ -389,8 +397,14 @@ def collect_targeted(inputs, plan, flow, work, check, *, background=None):
 
     measured, sources = _measure_windows(inputs, plan.operation['app_name'],
         {sid: list(by_range.values()) for sid, by_range in grouped.items()}, check)
+    LOG.info('stage=operation_targeted_query_batch samples=%d native_measurements=%d shared_measurements=%d saved_samples=%d',
+             len(samples),len(native_queries),len(aliases),len(reused))
     indexed = {frame['observation_id']: (frame, sources[sid])
                for sid, windows in measured.items() for window in windows.values() for frame in window['frames']}
+    for query_id, original in aliases.items():
+        if original in indexed:
+            evidence, source = indexed[original]
+            indexed[query_id]=(dict(evidence,observation_id=query_id),source)
     indexed.update(reused)
     for query_id, sample in samples.items():
         sid = sample['source_id']
@@ -436,6 +450,11 @@ def collect_targeted(inputs, plan, flow, work, check, *, background=None):
         sample.update(status='observed' if covered or any(evidence['families'].values()) or
                       evidence.get('content_paths') or presented else 'unavailable', scheduler_coverage=scheduler,
                       gaps=gaps, evidence=evidence, origin='saved' if query_id in reused else 'targeted_query')
+    return dict(pairs=pairs, samples=samples, shared_cpu=shared_cpu)
+
+
+def compare_targeted(inputs, plan, work, measured, check):
+    pairs, samples, shared_cpu = (measured[key] for key in ('pairs','samples','shared_cpu'))
     execute = uncached_summary_executor(inputs)
     file_io = _compare_file_io(plan, pairs, samples, check, execute=execute)
     runnable = _compare_runnable(pairs, samples, check, execute=execute)
@@ -443,6 +462,34 @@ def collect_targeted(inputs, plan, flow, work, check, *, background=None):
     return dict(schema='operation-targeted-resources/1', pairs=pairs, samples=samples, shared_cpu=shared_cpu,
                 file_io=file_io, runnable=runnable, local_comparisons=local,
                 resource_assessments=_compare_resource_dimensions(pairs, samples, work, check, execute=execute), causal_claim=False)
+
+
+def collect_targeted(inputs, plan, flow, work, check, *, background=None):
+    measured = measure_targeted(inputs, plan, flow, work, check, background=background)
+    return compare_targeted(inputs, plan, work, measured, check)
+
+
+def targeted_resource_artifact(packet):
+    """Project source metadata once per distinct receipt; leave the live packet intact."""
+    sources, known, samples = [], {}, {}
+    by_source=defaultdict(list)
+    for query_id, sample in packet['samples'].items():
+        coverage, integrity = sample['coverage'], sample['trace_integrity']
+        source_id=sample['source_id']
+        key = (source_id, id(coverage), id(integrity))
+        if key not in known:
+            metadata=dict(source_id=source_id,coverage=coverage,trace_integrity=integrity)
+            matches=by_source[source_id]
+            position=next((index for index in matches if sources[index]==metadata),None)
+            if position is None:
+                position=len(sources)
+                sources.append(metadata)
+                matches.append(position)
+            known[key]=position
+        samples[query_id] = {field: value for field, value in sample.items()
+                             if field not in ('coverage', 'trace_integrity')}
+        samples[query_id]['source_metadata'] = known[key]
+    return dict(packet, schema='operation-targeted-resources/2', sources=sources, samples=samples)
 
 
 def aligned_trace_points(pair, query_ids):

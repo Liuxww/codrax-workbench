@@ -4,6 +4,7 @@ import asyncio
 from collections import OrderedDict
 from contextlib import ExitStack
 from html.parser import HTMLParser
+from itertools import groupby
 from pathlib import Path
 from threading import Event,RLock
 import json
@@ -487,22 +488,85 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
     from .operation_frame_work import build_frame_work_comparison
 
     reuse=dict(previous_work=previous_work) if previous_work is not None else {}
-    work=build_frame_work_comparison(plan,check,frame_reviews=review['rows'],**reuse)
-    frame_evidence=operation_ledger.frame_step_evidence(plan,work,check)
-    ledger=operation_ledger.comparison_ledger(operation,plan.rows,*frame_evidence,execution_flow=flow,work=work)
-    operation_ledger.supplement_render_waits(plan,work,ledger,check)
-    radar=operation_radar_work.collect(plan,work,review['rows'],check,ledger=ledger)
-    operation_ledger.handoff_dependency_resources(work,ledger,radar)
+    inputs=plan.source_inputs
+    stages=flow.get('stages', ())
+    groups=[(flow,review['rows'])]
+    if not strict and previous_work is None and getattr(inputs,'shared_store',False):
+        by_execution={}
+        source_execution={}
+        share_sources=False
+        for stage in stages:
+            execution=stage['execution_id']
+            by_execution.setdefault(execution,[]).append(stage)
+            for sid in stage['windows']:
+                share_sources |= source_execution.setdefault(sid,execution)!=execution
+        ordered=[(execution,list(rows)) for execution,rows in
+                 groupby(review['rows'],key=lambda row:row['execution_id'])]
+        # Keep per-source request bounds and the original verdict order. A Trace
+        # shared by several executions still goes through one source batch.
+        if (not share_sources and len(ordered)>1
+                and len({execution for execution,_ in ordered})==len(ordered)):
+            groups=[(dict(flow, stages=by_execution.get(execution,())),rows)
+                    for execution,rows in ordered]
+    work=dict(schema='operation-frame-work-comparison/1',rows=[],focus_windows=[],source_windows={})
+    radar=[]
+    frame_pairs,frame_findings=[],[]
+    measurements=dict(pairs=[],samples={},shared_cpu={})
+    measured=False
+    single_group=len(groups)==1
+    LOG.info('stage=operation_measurement_schedule operation_id=%s execution_batches=%d',operation.get('operation_id'),len(groups))
+    for scoped_flow,rows in groups:
+        local=build_frame_work_comparison(plan,check,frame_reviews=rows,**reuse)
+        pairs,findings=operation_ledger.frame_step_evidence(plan,local,check)
+        ledger_rows=plan.rows
+        if not single_group:
+            local_sources={sid for stage in scoped_flow['stages'] for sid in stage['windows']}
+            ledger_rows={identity:row for identity,row in plan.rows.items() if row['source_id'] in local_sources}
+        ledger=operation_ledger.comparison_ledger(operation,ledger_rows,pairs,findings,
+                                                  execution_flow=scoped_flow,work=local)
+        operation_ledger.supplement_render_waits(plan,local,ledger,check)
+        radar_rows=operation_radar_work.collect(plan,local,rows,check,ledger=ledger)
+        operation_ledger.handoff_dependency_resources(local,ledger,radar_rows)
+        radar.extend(radar_rows)
+        frame_pairs.extend(pairs)
+        frame_findings.extend(findings)
+        if single_group:
+            work=local
+        else:
+            work['rows'].extend(local['rows'])
+            work['focus_windows'].extend(local['focus_windows'])
+            work['source_windows'].update(local['source_windows'])
+        if not any(row.get('candidates') or (row['side']=='target' and row.get('point_comparisons'))
+                   for row in local['rows']):
+            continue
+        if single_group:
+            measured=True
+            continue
+        try:
+            result=operation_resources.measure_targeted(inputs,plan,scoped_flow,local,check,background=resources)
+        except native_unit.NativeUnitCancelled:
+            raise
+        except (OSError, RuntimeError, ValueError):
+            check()
+            if strict:
+                raise
+            LOG.exception('stage=operation_targeted_resource_comparison operation_id=%s',operation['operation_id'])
+            continue
+        measured=True
+        measurements['pairs'].extend(result['pairs'])
+        measurements['samples'].update(result['samples'])
+        measurements['shared_cpu'].update(result['shared_cpu'])
     directory=plan.directory
     work_path=directory/'operation-frame-work.json'
     atomic_json(work_path,work,ensure_ascii=False,allow_nan=False)
     saved=dict(frame_work_path=work_path.relative_to(run).as_posix(),frame_review_snapshot=review)
     targeted=None
-    if any(row.get('candidates') or (row['side']=='target' and row.get('point_comparisons')) for row in work['rows']):
+    if measured:
         try:
-            targeted=operation_resources.collect_targeted(plan.source_inputs,plan,flow,work,check,background=resources)
+            targeted=(operation_resources.collect_targeted(inputs,plan,flow,work,check,background=resources)
+                      if single_group else operation_resources.compare_targeted(inputs,plan,work,measurements,check))
             path=directory/'operation-targeted-resources.json'
-            atomic_json(path,targeted,ensure_ascii=False,allow_nan=False)
+            atomic_json(path,operation_resources.targeted_resource_artifact(targeted),ensure_ascii=False,allow_nan=False)
             saved.update(targeted_resources_path=path.relative_to(run).as_posix(),
                          file_io_html=operation_resources.render_file_io(targeted),
                          runnable_html=operation_resources.render_runnable(targeted),
@@ -515,7 +579,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
                 raise
             LOG.exception('stage=operation_targeted_resource_comparison operation_id=%s',operation['operation_id'])
     pairs,findings=operation_ledger.step_evidence(plan,resources=resources,work=work,targeted=targeted,check=check,
-                                               frame_evidence=frame_evidence)
+                                               frame_evidence=(frame_pairs,frame_findings))
     ledger=operation_ledger.comparison_ledger(operation,plan.rows,pairs,findings,
         execution_flow=flow,work=work,targeted=targeted)
     ledger['radar_before_frame']=radar
@@ -556,13 +620,18 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     def prepare_operation(operation):
         check()
         identity=operation['operation_id'];path,_=paths[identity]
+        # Medium never admits a negative or unknown operation delta for
+        # deterministic resource/frame-work collection.
+        delta=operation.get('frame_count_delta')
+        landmarks_only=medium and (delta is None or delta<0)
         try:
             directory=path.parent/('statistics-'+identity);directory.mkdir(exist_ok=True)
             plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
             def align(target, baseline, bounds, *, operation_boundaries):
                 try:
                     return align_operation_events(sources, target, baseline, bounds, operation['app_name'], check,
-                                                  behavior=True, operation_boundaries=operation_boundaries)
+                                                  behavior=True, operation_boundaries=operation_boundaries,
+                                                  landmarks_without_store=landmarks_only)
                 except native_unit.NativeUnitCancelled:
                     raise
                 except (OSError, RuntimeError, ValueError):

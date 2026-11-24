@@ -435,6 +435,8 @@ def test_targeted_uses_native_windows_only_for_admitted_frames_and_work(monkeypa
         focus_windows=[dict(owner,start_ns=12,end_ns=16,reason='work_delta',name='layout',state='running_ns'),
             dict(owner,caller_thread_id=12,start_ns=12,end_ns=16,reason='verified_dependency_worker',
                  thread_id=91,name='in_frame:render:postAndWait',evidence={'wakeup_source_line':8}),
+            dict(owner,caller_thread_id=12,start_ns=12,end_ns=16,reason='aligned_frame_milestone',
+                 thread_id=91,name='in_frame:render:postAndWait',evidence={'wakeup_source_line':8}),
             dict(owner,start_ns=3,end_ns=5,reason='dependency_interval',worker_tid=90,evidence_ref='link1'),
             dict(owner,start_ns=4,end_ns=7,reason='dependency_interval'),
             dict(owner,start_ns=15,end_ns=32,reason='dependency_interval',evidence_ref='crosses_stage')])
@@ -475,6 +477,18 @@ def test_targeted_uses_native_windows_only_for_admitted_frames_and_work(monkeypa
     worker_request = next(frame for window in requests[0][1] for frame in window['frames']
                           if frame['thread_id']==91)
     assert worker_request['file_storage']==worker_request['runnable_detail']==worker_request['resource_assessment']==1
+    same_measurement=[row for row in first['focal']['intervals']
+                      if row.get('thread_id')==91]
+    first_id,second_id=(row['query_id'] for row in same_measurement)
+    assert first_id!=second_id
+    assert sum(frame['thread_id']==91 for window in requests[0][1] for frame in window['frames'])==1
+    assert dict(packet['samples'][first_id]['evidence'],observation_id=second_id)==packet['samples'][second_id]['evidence']
+    artifact=operation_resources.targeted_resource_artifact(packet)
+    assert artifact['schema']=='operation-targeted-resources/2'
+    for query_id,sample in artifact['samples'].items():
+        metadata=artifact['sources'][sample['source_metadata']]
+        restored={key:value for key,value in sample.items() if key!='source_metadata'}
+        assert dict(restored,**metadata)==packet['samples'][query_id]
     control, = first['candidates']
     assert control['intervals'][0]['relation']=='counterpart_work'
     assert packet['samples'][control['frame']['query_id']]['reason']=='resource_query_failed'

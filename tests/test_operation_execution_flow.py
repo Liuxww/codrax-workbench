@@ -81,6 +81,34 @@ def test_execution_alignment_queries_two_shared_executions_concurrently():
     assert {row['execution_id'] for row in result['executions'] if row['status']=='comparable'} == {'shared', 'other'}
 
 
+@pytest.mark.parametrize('catalogue_rejected',[False,True])
+def test_landmark_only_alignment_defers_store_on_text_sources(catalogue_rejected):
+    sources={side:dict(source_id=side,side=side,format='text_ftrace',path=f'{side}.ftrace')
+             for side in ('target','baseline')}
+    calls=[]
+
+    def cached(request, **_):
+        calls.append(('store',request['source']['side']))
+        return dict(events=[])
+
+    def uncached(request, **_):
+        if 'operation_behavior' in request:
+            captures=request['operation_behavior']
+            assert [capture['source_id'] for capture in captures]==['target','baseline']
+            return captures
+        calls.append(('landmarks',request['source']['side']))
+        if catalogue_rejected:
+            raise native_unit.NativeUnitRejected('no catalogue')
+        return dict(events=[])
+
+    inputs=SimpleNamespace(shared_store=True,borrow=lambda *_:nullcontext(sources),configuration={},
+                           execute=cached,execute_uncached=uncached)
+    align_operation_events(inputs,'target','baseline',dict(target=(1,10),baseline=(11,20)),
+                           'app',lambda:None,behavior=True,landmarks_without_store=True)
+    assert calls==[(kind,side) for side in sources
+                   for kind in (('landmarks','store') if catalogue_rejected else ('landmarks',))]
+
+
 @pytest.mark.parametrize(('platform','format'), [('aosp','text_ftrace'),('guest','text_ftrace'),
                                                ('harmony','openharmony_sys')])
 def test_missing_trace_events_are_evidence_gaps_in_operation_queries(tmp_path,platform,format,capfd):

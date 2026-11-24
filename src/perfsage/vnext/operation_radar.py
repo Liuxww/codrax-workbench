@@ -19,7 +19,7 @@ def _export_operation_window(inputs, source, output, start, end, *, bounded, can
 
 
 def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
-                           operation_boundaries=None):
+                           operation_boundaries=None, landmarks_without_store=False):
     """Query only the operation's event landmarks on both sides."""
     cancelled = lambda: (check() or False)
     captures, observed = [], {}
@@ -30,6 +30,7 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
             check()
             source = sources[identity]
             start, end = bounds[identity]
+            lightweight = shared and landmarks_without_store and source['format']=='text_ftrace'
             if not shared and source['format'] in ('text_ftrace', 'openharmony_sys'):
                 clip = Path(scratch) / (source['side'] + '.ftrace')
                 exported = _export_operation_window(inputs,source,clip,start,end,bounded=True,cancelled=cancelled)
@@ -45,8 +46,15 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
                 request['operation_behavior_only'] = True
             else:
                 request.update(catalogue_application=application, operation_landmarks_only=True)
-            execute = inputs.execute if shared else uncached_summary_executor(inputs)
-            result = execute(request, cancelled=cancelled)
+            execute = inputs.execute if shared and not lightweight else uncached_summary_executor(inputs)
+            try:
+                result = execute(request, cancelled=cancelled)
+            except native_unit.NativeUnitRejected:
+                if not lightweight:
+                    raise
+                # Preserve the existing native evidence-gap response if the
+                # catalogue reader cannot produce a behavior receipt.
+                result = inputs.execute(request, cancelled=cancelled)
             if result.get('schema') == 'native-operation-trace-gap/1':
                 return dict(schema='operation-event-alignment-gap/1',source_id=identity,reason=result['reason'])
             if behavior:

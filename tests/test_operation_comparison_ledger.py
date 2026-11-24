@@ -329,6 +329,53 @@ def test_revised_comparison_replaces_first_summary_without_exposing_transport_fi
     assert row['operation_evidence']['summary_html']=='first'
 
 
+def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path, monkeypatch):
+    from perfsage.vnext import (operation_agent_summary, operation_frame_work, operation_ledger,
+                               operation_radar_work, operation_resources)
+
+    stages=[dict(execution_id=execution,windows={execution:(10,20)}) for execution in ('a','b')]
+    flow=dict(stages=stages)
+    reviews=[dict(execution_id=execution,observation_id=execution) for execution in ('a','b')]
+    plan=SimpleNamespace(source_inputs=SimpleNamespace(shared_store=True),directory=tmp_path,rows={})
+    calls=[]
+
+    def frame_work(plan,check,*,frame_reviews):
+        execution,=(row['execution_id'] for row in frame_reviews)
+        calls.append(('work',execution))
+        return dict(schema='operation-frame-work-comparison/1',
+                    rows=[dict(frame_reviews[0],candidates=[execution])],
+                    focus_windows=[execution],source_windows={execution:(10,20)})
+
+    def measure(inputs,plan,local_flow,work,check,*,background):
+        execution,=(stage['execution_id'] for stage in local_flow['stages'])
+        assert work['rows'][0]['execution_id']==execution
+        calls.append(('resource',execution))
+        return dict(pairs=[execution],samples={},shared_cpu={})
+
+    def compare(inputs,plan,work,measured,check):
+        assert [row['execution_id'] for row in work['rows']]==['a','b']
+        assert measured['pairs']==['a','b']
+        calls.append(('compare',None))
+        return dict(pairs=[],samples={})
+
+    monkeypatch.setattr(operation_frame_work,'build_frame_work_comparison',frame_work)
+    monkeypatch.setattr(operation_resources,'measure_targeted',measure)
+    monkeypatch.setattr(operation_resources,'compare_targeted',compare)
+    for renderer in ('render_file_io','render_runnable','render_resource_assessments'):
+        monkeypatch.setattr(operation_resources,renderer,lambda *args: '')
+    monkeypatch.setattr(operation_ledger,'frame_step_evidence',lambda *args: ([],[]))
+    monkeypatch.setattr(operation_ledger,'comparison_ledger',lambda *args,**kwargs: {})
+    monkeypatch.setattr(operation_ledger,'supplement_render_waits',lambda *args: None)
+    monkeypatch.setattr(operation_ledger,'handoff_dependency_resources',lambda *args: None)
+    monkeypatch.setattr(operation_ledger,'step_evidence',lambda *args,**kwargs: ([],[]))
+    monkeypatch.setattr(operation_ledger,'attach_dependency_resources',lambda *args: None)
+    monkeypatch.setattr(operation_radar_work,'collect',lambda *args,**kwargs: [])
+
+    operation_agent_summary._measure_operation_comparison(tmp_path,plan,{},flow,None,
+                                                          dict(rows=reviews),lambda:None)
+    assert calls==[('work','a'),('resource','a'),('work','b'),('resource','b'),('compare',None)]
+
+
 def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_path, monkeypatch):
     from perfsage.vnext import (operation_agent_summary, operation_evidence, operation_execution_flow, operation_ledger,
                                operation_frame_review, operation_frame_work, operation_radar_work, operation_resources)
