@@ -197,6 +197,8 @@ def render_behavior(executions):
         if behavior is None:
             continue
         execution = escape(item['execution_id'])
+        if occurrence := item.get('occurrence'):
+            execution += f' · 第 {occurrence} 次同名操作'
         captures = {capture['side']: capture for capture in behavior['captures']}
         application_scope = behavior.get('application_scope', {})
         detail = []

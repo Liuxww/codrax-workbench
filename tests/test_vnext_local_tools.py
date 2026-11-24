@@ -26,6 +26,40 @@ def test_scope_rows_preserve_explicit_source_id(tmp_path):
     assert not _source_matches(rows[0],dict(source_id='one',side='target',data_directory=str(tmp_path)))
 
 
+def test_shared_stepinfo_keeps_88_operations_in_their_own_executions(tmp_path, monkeypatch):
+    from perfsage.vnext import local_tools
+
+    shared = tmp_path/'case_stepinfo.txt'
+    start = 1_700_000_000_000_000
+    original = [dict(test_case_name='case', execution_id=str(execution), operation_name=f'op-{index}',
+                     start_us=start+execution*3_600_000_000+index*1000,
+                     end_us=start+execution*3_600_000_000+index*1000+500)
+                for execution in range(8) for index in range(11)]
+    shared.write_text(json.dumps(original), encoding='utf8')
+    sources = [dict(source_id=str(i), side='target', path=str(tmp_path/f'case_{i}'/'hitrace'/'trace.sys'),
+                    operation_files=[str(shared)]) for i in range(8)]
+
+    def copied_adapter(name, directory, request, *args):
+        source, = json.loads(request.read_text('utf8'))['sources']
+        execution = source['execution_id']
+        assert source['source_id'] == execution and source['test_case_name'] == 'case'
+        return [dict(row, execution_id=execution) for row in original], dict(status='succeeded', records=88)
+
+    monkeypatch.setattr(local_tools, '_run_one', copied_adapter)
+    result = collect(tmp_path/'run', sources, 'frame_duration')
+    status = result['status']['scope_catalog']
+    assert status['raw_records'] == 704 and status['records'] == 88 and status['status'] == 'succeeded'
+    assert [(row['test_case_execution_id'], row['start_us']) for row in result['scopes']] == [
+        (row['execution_id'], row['start_us']) for row in original]
+    assert [row['operation_index'] for row in result['scopes']] == list(range(1, 12))*8
+
+    shared.write_text('unstructured step times without execution IDs', encoding='utf8')
+    unavailable = collect(tmp_path/'unverified', sources, 'frame_duration')
+    assert not unavailable['scopes']
+    assert all(row['reason'] == 'shared_stepinfo_copied_across_executions'
+               for row in unavailable['status']['scope_catalog']['sources'])
+
+
 def _source(tmp_path):
     return dict(source_id='source-1', side='target', path=str(tmp_path / 'a.ftrace'), sha256='abc')
 

@@ -2088,7 +2088,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     execution_details = ''
     formatted_titles = {}
     if execution_flow is not None:
-        behavior_notes, behavior_details = render_behavior(execution_flow['executions'])
+        behavior_executions = (item for row in execution_flow['executions']
+                               for item in (row, *row.get('fragment_comparisons', ())))
+        behavior_notes, behavior_details = render_behavior(behavior_executions)
         missing_by_side = defaultdict(list)
         coverage_pending = []
         duration_differences = defaultdict(list)
@@ -2103,6 +2105,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        operation_occurrence_unmatched='两侧同名操作的步骤序号未能确认对应',
                        other_operation_windows_uncovered='其余同名操作窗口的采集覆盖待核实',
                        operation_clock_unbound='操作列表与 Trace 的时钟无法绑定',
+                       operation_clock_uncertain='时钟对齐精度不足，无法确认操作与 Trace 的交集',
                        operation_window_unavailable='缺少可核实的操作窗口',
                        operation_timing_basis_mismatch='两侧操作计时口径不同',
                        trace_missing='缺少对应 Trace',
@@ -2110,6 +2113,10 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        trace_loss_observed='Trace 有采集丢失记录',
                        operation_outside_trace='操作窗口在 Trace 覆盖范围之外',
                        operation_trace_truncated='Trace 未完整覆盖操作窗口',
+                       operation_fragments_combined='多段 Trace 合计覆盖完整',
+                       fragment_stage_unverified='已录制区间的共同阶段待核实',
+                       operation_fragment_recording_gap='Trace 分段之间有录制间隙，操作窗口部分覆盖',
+                       operation_fragment_coverage_incomplete='分段 Trace 未覆盖操作的完整起止范围',
                        identical_capture='两侧使用了相同的 Trace 内容，缺少独立采集',
                        operation_trace_coverage='操作窗口或 Trace 覆盖未核实',
                        operation_window_no_trace_events='操作窗口内未采到可用的 Trace 事件',
@@ -2120,26 +2127,38 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         for item in execution_flow['executions']:
             execution = item['execution_id']
             name = f'执行 <code>{escape(execution)}</code>' if execution else '部分执行'
+            if occurrence := item.get('occurrence'):
+                name += f'，第 {occurrence} 次同名操作'
             impact = f'目标 {item["counts"]["target"]} 帧丢帧，基线 {item["counts"]["baseline"]} 帧。'
             gap_notes = []
+            fragment_notes = []
             for side, gaps in item.get('coverage_gaps', {}).items():
                 label = '目标' if side == 'target' else '基线'
-                gap_notes.extend(f'{label}侧{reasons[gap]}' for gap in dict.fromkeys(gaps.values()))
+                for gap in dict.fromkeys(gaps.values()):
+                    note = f'{label}侧{reasons[gap]}'
+                    gap_notes.append(note)
+                    if gap in ('operation_fragments_combined', 'operation_fragment_recording_gap'):
+                        fragment_notes.append(note)
             if gap := item.get('duration_comparison_gap'):
                 gap_notes.append(reasons[gap])
             if item.get('reason') == 'operation_occurrence_unmatched' or (
                     item.get('reason') in ('operation_trace_coverage', 'operation_window_unavailable',
                                            'execution_identity_unavailable', 'identical_capture') and not gap_notes):
                 gap_notes.append(reasons[item['reason']])
-            coverage_pending.extend(f'{name}，{note}' for note in gap_notes)
+            coverage_pending.extend(f'{name}，{note}' for note in gap_notes if note not in fragment_notes)
+            if fragment_notes:
+                flow_notes.append(f'<li>{name}，{"。".join(fragment_notes)}。</li>')
             duration_detail = ''
             if duration := item.get('duration_comparison'):
                 duration_checked += 1
                 if duration['suspected']:
                     duration_differences[duration['delta_ns'] > 0].append(item)
+                if duration['suspected'] or duration.get('trace_coverage_complete') is False:
                     duration_detail = (f'操作时长目标 {duration["target_ns"]/1e9:.3f} 秒、'
                                        f'基线 {duration["baseline_ns"]/1e9:.3f} 秒，'
                                        f'相差 {duration["delta_ns"]/1e9:+.3f} 秒。')
+                    if duration.get('trace_coverage_complete') is False:
+                        duration_detail += '时长按操作列表起止计算，包含分段录制间隙。'
             for difference in item.get('event_differences', ()):
                 occurrence = (difference['target'] or difference['baseline'])[0]
                 label = event_label(occurrence) or escape(difference['name'] or difference['kind'])
@@ -2202,6 +2221,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             if item['status'] != 'different' or item.get('behavior'):
                 reason = reasons.get(item.get('reason'), '其余区间的应用行为待核实')
                 stage, stage_counts, durations = '—', '—', '—'
+                if item['status'] == 'timing_comparable':
+                    stage = '已核对操作时长'
                 if item['status'] == 'comparable':
                     admitted = item['comparable_counts']
                     stage_counts = f'{admitted["target"]} / {admitted["baseline"]}'
@@ -2224,6 +2245,22 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     reason = '，'.join(gap_notes)
                 elif gap_notes and reason not in gap_notes:
                     reason += '。' + '，'.join(gap_notes)
+                for side, gaps in item.get('coverage_gaps', {}).items():
+                    for sid in gaps:
+                        if trace := item.get('trace_windows', {}).get(sid):
+                            start, end = item['operation_windows'][sid]
+                            label = '目标' if side == 'target' else '基线'
+                            reason += (f'<br>{label}侧操作 [{start}, {end}) ns，'
+                                       f'Trace [{trace[0]}, {trace[1]}) ns')
+                for side, fragment in item.get('fragment_coverage', {}).items():
+                    label = '目标' if side == 'target' else '基线'
+                    intervals = '、'.join(f'[{lo}, {hi})' for lo, hi in fragment['ranges_ns'])
+                    reason += (f'<br>{label}侧 {len(fragment["sources"])} 段 Trace 覆盖操作相对区间 '
+                               f'{intervals} ns，操作时长 {fragment["duration_ns"]/1e9:.9g} 秒，'
+                               f'已录制 {fragment["recorded_duration_ns"]/1e9:.9g} 秒')
+                    if recording_gaps := fragment.get('recording_gaps_ns'):
+                        durations_text = '、'.join(f'{(hi-lo)/1e9:.9g} 秒' for lo, hi in recording_gaps)
+                        reason += f'，分段间隙 {durations_text}'
                 reason = duration_detail + reason
                 whole_counts = ' / '.join(
                     str(item['counts'][side]) if side != item.get('missing_side') and (
@@ -2268,7 +2305,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             direction = '多' if delta > 0 else '少'
             sample = '各取等长区间' if basis == 'relative' else '按对应事件比较同一阶段'
             stage_notes.append(f'<li><strong>{title}比基线{direction} {abs(delta)} 帧</strong>。'
-                               f'{aggregate["executions"]} 对执行{sample}，目标 {counts["target"]} 帧、'
+                               f'{aggregate["executions"]} 组区间{sample}，目标 {counts["target"]} 帧、'
                                f'基线 {counts["baseline"]} 帧。</li>')
         execution_notes = []
         if coverage_notes:
@@ -2284,18 +2321,22 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             frame_delta = f'目标{"多" if delta > 0 else "少"} {abs(delta)} 帧' if delta else '两侧相同'
             title = ('疑似测试执行差异' if execution_flow.get('basis')=='operation_behavior/1'
                      else '测试执行有差异')
+            repeated = any('occurrence' in item for item in items)
+            unit = '组操作对照' if repeated else '对执行'
+            scope = '这些操作窗口' if repeated else '这些执行'
             execution_notes.append(
                 f'<li data-conclusion-kind="execution-variation"><strong>{title}</strong>。'
-                f'{len(items)} 对执行中，目标操作用时比基线{direction} {span} 秒。'
-                f'这些执行的整段丢帧为目标 {counts["target"]} 帧、基线 {counts["baseline"]} 帧（{frame_delta}）。'
+                f'{len(items)} {unit}中，目标操作用时比基线{direction} {span} 秒。'
+                f'{scope}的整段丢帧为目标 {counts["target"]} 帧、基线 {counts["baseline"]} 帧（{frame_delta}）。'
                 '时长差的原因和它对丢帧的影响待核实。</li>')
         if coverage_pending:
             execution_notes.append('<li data-conclusion-kind="execution-variation"><strong>执行与采集覆盖待核实</strong>。'
                                    + '。'.join(coverage_pending) + '。</li>')
         if duration_checked and not duration_differences and not coverage_notes:
-            note = f'未发现明显操作时长差异。已核对 {duration_checked} 对执行。'
+            unit = '组操作对照' if any('occurrence' in item for item in execution_flow['executions']) else '对执行'
+            note = f'未发现明显操作时长差异。已核对 {duration_checked} {unit}。'
             if ranked_evidence is None:
-                execution_notes.append(f'<li><strong>未发现明显操作时长差异</strong>。已核对 {duration_checked} 对执行。</li>')
+                execution_notes.append(f'<li><strong>未发现明显操作时长差异</strong>。已核对 {duration_checked} {unit}。</li>')
             else:
                 execution_details += f'<details><summary>操作时长核对</summary><p>{note}</p></details>'
         if execution_notes:

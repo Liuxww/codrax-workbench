@@ -67,7 +67,9 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
         if other is None:
             row['gaps'].append('opposite_stage_source_unavailable')
             continue
-        controls = [(other, candidate.get('thread_id') or plan.application_review_threads.get(other),
+        stage_threads = getattr(plan, 'stage_application_review_threads', {})
+        control_thread = stage_threads.get((stage['execution_id'], stage['index'], other))
+        controls = [(other, candidate.get('thread_id') or control_thread or plan.application_review_threads.get(other),
                      candidate['start_ns'], candidate['end_ns'], candidate['frame_id'], candidate.get('state'),
                      None) for candidate in review['admitted']]
         members = [(sid, focal['thread_id'], focal['start_ns'], focal['end_ns'], review['frame_id'], 1, identity)]

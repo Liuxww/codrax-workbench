@@ -13,6 +13,55 @@ _DURATION_DIFFERENCE_NS = 2_000_000_000
 _DURATION_DIFFERENCE_PERCENT = 25
 
 
+def _ordered_operation_windows(records):
+    windows = defaultdict(list)
+    for scope in records:
+        windows[scope.get('time_domain', 'trace'), scope['start_us'], scope['end_us']].append(scope)
+    keys = sorted(windows)
+    if len({domain for domain, _, _ in keys}) > 1 or any(
+            end > start for (_, _, end), (_, start, _) in zip(keys, keys[1:])):
+        return []
+    return [windows[key] for key in keys]
+
+
+def _fragment_queries(decision, selected):
+    """Choose bounded per-file searches; relative offset only limits the query."""
+    coverage = decision['fragment_coverage']
+    by_side = {}
+    for side in _SIDES:
+        if side in coverage:
+            by_side[side] = coverage[side]['sources']
+        elif side in selected:
+            sid = selected[side]
+            start = decision['operation_windows'][sid][0]
+            lo, hi = decision['observed_windows'][sid]
+            by_side[side] = {sid: (lo-start, hi-start)}
+        else:
+            return
+    cuts = sorted({point for spans in by_side.values() for span in spans.values() for point in span})
+    for start, end in zip(cuts, cuts[1:]):
+        owners = [[sid for sid, (lo, hi) in by_side[side].items() if lo <= start < end <= hi] for side in _SIDES]
+        if not all(len(side) == 1 for side in owners):
+            continue
+        a, b = (side[0] for side in owners)
+        operation = {sid: decision['operation_windows'][sid] for sid in (a, b)}
+        observed, boundaries = {}, {}
+        for sid, (begin, _) in operation.items():
+            lo, hi = decision['observed_windows'][sid]
+            lo, hi = max(lo, begin+start), min(hi, begin+end)
+            if lo >= hi:
+                break
+            observed[sid] = (lo, hi)
+            boundary = decision['operation_boundaries'][sid]
+            boundaries[sid] = dict(boundary, observed_start_ns=lo, observed_end_ns=hi)
+            if observed[sid] != operation[sid]:
+                boundaries[sid].update(status='unverified', reason='operation_trace_truncated')
+        if len(observed) == 2:
+            yield dict(execution_id=decision['execution_id'], status='unverified', operation_windows=operation,
+                       observed_windows=observed, operation_boundaries=boundaries, coverage_gaps={},
+                       **({'occurrence': decision['occurrence']} if 'occurrence' in decision else {})), a, b
+
+
 def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None,
                           high_level_behavior=False, source_inputs=None):
     operation = plan.operation
@@ -79,36 +128,48 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     pending = []
     name = operation['atom_scene_operation']
     app = operation.get('app_name')
-    for execution, sides in runs.items():
-        target, baseline = sides['target'], sides['baseline']
-        ids = target + baseline
-        records = {side: [scope for scope in catalog[execution, side] if
-                          scope['operation_name'] == name and
-                          (scope.get('application_name') or scope.get('application')) in (None, app)]
-                   for side in _SIDES}
+    def operation_instances():
+        for execution, sides in runs.items():
+            records = {side: [scope for scope in catalog[execution, side] if
+                              scope['operation_name'] == name and
+                              (scope.get('application_name') or scope.get('application')) in (None, app)]
+                       for side in _SIDES}
+            target, baseline = (_ordered_operation_windows(records[side]) for side in _SIDES)
+            if len(target) == len(baseline) and len(target) > 1:
+                for order, (a, b) in enumerate(zip(target, baseline), 1):
+                    yield execution, sides, dict(target=a, baseline=b), order
+            else:
+                yield execution, sides, records, None
+
+    for execution, sides, records, occurrence in operation_instances():
         present = {side: bool(records[side] or any(rows[sid] or startup[sid] for sid in sides[side]))
                    for side in _SIDES}
         if not any(present.values()):
             continue
-        used.update(ids)
-        observed = {side: frame_counts(sides[side]) for side in _SIDES}
-        decision = dict(execution_id=execution, counts={side: observed[side][0] for side in _SIDES},
-                        frame_refs={side: observed[side][1] for side in _SIDES}, status='unverified',
-                        source_ids={side: list(sides[side]) for side in _SIDES},
-                        operation_records=records, coverage_gaps={})
+        used.update(sides['target'] + sides['baseline'])
+        decision = dict(execution_id=execution, status='unverified',
+                        source_ids={side: list(sides[side]) for side in _SIDES}, operation_records=records,
+                        coverage_gaps={})
+        if occurrence is not None:
+            decision['occurrence'] = occurrence
         decisions.append(decision)
         operation_bounds, capture_bounds, boundaries, durations, selected = {}, {}, {}, {}, {}
+        trace_windows = {}
+        duration_by_side = {}
         repeated = False
         selected_indexes = {}
         for side in _SIDES:
             gaps = {}
             candidates = {}
+            coverage_fragments = {}
             declared_windows = {(scope['start_us'], scope['end_us'], scope.get('time_domain', 'trace'))
                                 for scope in records[side]}
             repeated |= len(declared_windows) > 1
             for sid in sides[side]:
                 source = sources[sid]
                 declared = [scope for scope in records[side] if scope in scopes_by_source[sid]]
+                if occurrence is not None and not declared:
+                    continue
                 spans = defaultdict(set)
                 for scope in declared:
                     start, end = (int(value) * 1000 if value == int(value) else round(value * 1000)
@@ -133,7 +194,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                             offset = uncertainty = 0
                         else:
                             continue
-                        if end - offset + uncertainty <= first or last <= start - offset - uncertainty:
+                        if end - offset <= first or last <= start - offset - uncertainty:
                             del spans[span]
                     if len(spans) != 1:
                         gaps[sid] = 'ambiguous_operation_window' if spans else 'operation_outside_trace'
@@ -176,16 +237,31 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                     continue
                 lo, hi = max(first, start), min(last, end - uncertainty)
                 if lo >= hi:
-                    gaps[sid] = 'operation_outside_trace'
+                    trace_windows[sid] = (first, last)
+                    gaps[sid] = ('operation_outside_trace' if end <= first or last <= start - uncertainty
+                                 else 'operation_clock_uncertain')
                     continue
                 capture_bounds[sid] = (lo, hi)
                 if (source.get('trace_integrity') or {}).get('status') == 'loss_observed':
                     gaps[sid] = 'trace_loss_observed'
                 elif first > start - uncertainty or last < end:
                     gaps[sid] = 'operation_trace_truncated'
+                    trace_windows[sid] = (first, last)
                 elif duration is not None:
                     durations[sid] = (duration, 'unix' if domain == 'unix' else 'trace', window_basis)
                 basis = (window_basis or 'operation_list') if duration is not None else 'saved_frame_scope'
+                platforms = (source.get('frame_platform'), source.get('analysis_platform'), source.get('platform'))
+                platform = next((value for value in platforms if value in ('guest', 'host')), None)
+                platform = platform or next((value for value in platforms if value not in (None, '', 'all')), None)
+                if (duration is not None and basis != 'capture_envelope' and platform
+                        and gaps.get(sid) != 'trace_loss_observed' and clock.get('status') == 'aligned'):
+                    # The offset is its lower bound. In the common wall clock,
+                    # all allowed offsets cover only the intersection below.
+                    lo_relative, hi_relative = max(0, first-start+uncertainty), min(duration, last-start)
+                    if lo_relative < hi_relative:
+                        coverage_fragments[sid] = (duration, domain, window_basis, platform,
+                            None if domain == 'unix' else (clock['offset_ns'], clock['uncertainty_ns']),
+                            lo_relative, hi_relative)
                 boundary_gap = gaps.get(sid)
                 if boundary_gap is None:
                     if duration is None or basis == 'capture_envelope':
@@ -211,16 +287,54 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 gaps['operation'] = 'ambiguous_operation_window'
             if len(viable) == 1 and 'ambiguous_operation_window' not in gaps.values():
                 selected[side] = viable[0]
+                if viable[0] in durations:
+                    duration_by_side[side] = durations[viable[0]]
                 if len(declared_windows) > 1:
                     gaps['operation'] = 'other_operation_windows_uncovered'
             if len(viable) > 1:
                 gaps['operation'] = 'ambiguous_capture'
-            if not sides[side] and present[side]:
+                if not complete and len(declared_windows) == 1 and all(sid in coverage_fragments for sid in viable):
+                    fragments = {sid: coverage_fragments[sid] for sid in viable}
+                    keys = {fragment[:5] for fragment in fragments.values()}
+                    if len(keys) == 1:
+                        duration, domain, basis, _, clock_identity = next(iter(keys))
+                        if domain == 'unix' or (domain in ('trace', 'absolute') and clock_identity[1] == 0):
+                            intervals = sorted(fragment[5:] for fragment in fragments.values())
+                            merged = []
+                            for lo, hi in intervals:
+                                if merged and lo <= merged[-1][1]:
+                                    merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+                                else:
+                                    merged.append((lo, hi))
+                            full = merged == [(0, duration)]
+                            recording_gaps = [(left[1], right[0]) for left, right in zip(merged, merged[1:])]
+                            edges_covered = merged[0][0] == 0 and merged[-1][1] == duration
+                            decision.setdefault('fragment_coverage', {})[side] = dict(
+                                complete=full, duration_ns=duration, ranges_ns=merged, recording_gaps_ns=recording_gaps,
+                                recorded_duration_ns=sum(hi-lo for lo, hi in merged),
+                                sources={sid: fragment[5:] for sid, fragment in fragments.items()})
+                            for sid in fragments:
+                                gaps.pop(sid, None)
+                            if edges_covered:
+                                duration_by_side[side] = (duration, 'unix' if domain == 'unix' else 'trace', basis)
+                            if full:
+                                gaps['operation'] = 'operation_fragments_combined'
+                            elif edges_covered:
+                                gaps['operation'] = 'operation_fragment_recording_gap'
+                            else:
+                                gaps['operation'] = 'operation_fragment_coverage_incomplete'
+            if (not sides[side] and present[side]) or (occurrence is not None and not candidates and not gaps):
                 gaps['operation'] = 'trace_missing'
             if gaps:
                 decision['coverage_gaps'][side] = gaps
         decision.update(operation_windows=operation_bounds, observed_windows=capture_bounds,
                         operation_boundaries=boundaries)
+        if trace_windows:
+            decision['trace_windows'] = trace_windows
+        ranges = None if occurrence is None else {sid: [span] for sid, span in operation_bounds.items()}
+        observed = {side: frame_counts(sides[side], ranges) for side in _SIDES}
+        decision.update(counts={side: observed[side][0] for side in _SIDES},
+                        frame_refs={side: observed[side][1] for side in _SIDES})
         if not all(present.values()):
             missing = 'baseline' if present['target'] else 'target'
             if all(catalog_complete.values()):
@@ -232,32 +346,46 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             else:
                 decision.update(missing_side=missing, reason='operation_window_unavailable')
             continue
-        if len(selected) != 2:
-            decision['reason'] = 'operation_trace_coverage'
-            continue
-        a, b = selected['target'], selected['baseline']
-        if repeated:
+        if len(selected) == 2:
+            a, b = selected['target'], selected['baseline']
             indexes = selected_indexes.get(a)
-            if not indexes or len(indexes) != 1 or None in indexes or indexes != selected_indexes.get(b):
+            if repeated and (not indexes or len(indexes) != 1 or None in indexes or indexes != selected_indexes.get(b)):
                 decision['reason'] = 'operation_occurrence_unmatched'
                 continue
-        decision['paired_sources'] = selected
-        if sources[a].get('sha256') and (sources[a]['sha256'], sources[a].get('archive_member')) == (
-                sources[b].get('sha256'), sources[b].get('archive_member')):
-            decision['reason'] = 'identical_capture'
-            continue
-        if a in durations and b in durations:
-            target_ns, target_basis, target_window_basis = durations[a]
-            baseline_ns, baseline_basis, baseline_window_basis = durations[b]
+            decision['paired_sources'] = selected
+            if sources[a].get('sha256') and (sources[a]['sha256'], sources[a].get('archive_member')) == (
+                    sources[b].get('sha256'), sources[b].get('archive_member')):
+                decision['reason'] = 'identical_capture'
+                continue
+        if len(duration_by_side) == 2 and (len(selected) == 2 or not repeated):
+            target_ns, target_basis, target_window_basis = duration_by_side['target']
+            baseline_ns, baseline_basis, baseline_window_basis = duration_by_side['baseline']
             if (target_basis, target_window_basis) == (baseline_basis, baseline_window_basis):
                 delta = target_ns - baseline_ns
                 suspected = (abs(delta) >= _DURATION_DIFFERENCE_NS and
                              abs(delta) * 100 >= baseline_ns * _DURATION_DIFFERENCE_PERCENT)
                 decision['duration_comparison'] = dict(target_ns=target_ns, baseline_ns=baseline_ns,
                     delta_ns=delta, suspected=suspected, basis=target_basis)
+                if any(not coverage['complete'] for coverage in decision.get('fragment_coverage', {}).values()):
+                    decision['duration_comparison']['trace_coverage_complete'] = False
             else:
                 decision['duration_comparison_gap'] = 'operation_timing_basis_mismatch'
-        pending.append((decision, a, b, repeated))
+        if len(selected) != 2:
+            if decision.get('fragment_coverage') and not repeated:
+                decision['reason'] = 'fragment_stage_unverified'
+                if decision.get('duration_comparison'):
+                    decision['status'] = 'timing_comparable'
+                if high_level_behavior and align_events is not None:
+                    fragments = list(_fragment_queries(decision, selected))
+                    decision['fragment_comparisons'] = [part for part, _, _ in fragments]
+                    pending.extend((part, a, b, True) for part, a, b in fragments
+                                   if not sources[a].get('sha256') or (
+                                       sources[a]['sha256'], sources[a].get('archive_member')) != (
+                                       sources[b].get('sha256'), sources[b].get('archive_member')))
+            else:
+                decision['reason'] = 'operation_trace_coverage'
+            continue
+        pending.append((decision, a, b, repeated or occurrence is not None))
 
     # Give the existing event query the verified range from each operation's
     # own start, checking suspected differences before other shared executions.
@@ -291,7 +419,9 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                       if high_level_behavior else align_events(a, b, capture_bounds))
         return decision, a, b, capture_bounds, comparison
 
+    aligned = []
     for decision, a, b, capture_bounds, comparison in map_summary_queries(source_inputs, read_alignment, alignments):
+        aligned.append(decision)
         execution = decision['execution_id']
         operation_bounds = {sid: decision['operation_windows'][sid] for sid in (a, b)}
         if comparison is None:
@@ -316,8 +446,6 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                                        counts=counts_between({sid: [span] for sid, span in bounds.items()})))
             if compatible:
                 spans = {sid: [segment['windows'][sid] for segment in compatible] for sid in (a, b)}
-                windows.update(spans)
-                stages.extend(compatible)
                 decision.update(status='comparable', stages=compatible, complete=False,
                                 comparable_counts=counts_between(spans))
             elif comparison['application_difference']:
@@ -356,7 +484,6 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             continue
         admitted = {sid: (anchors[0][side]['timestamp_ns'], anchors[-1][side]['timestamp_ns'])
                     for side, sid in (('target', a), ('baseline', b))}
-        windows.update(admitted)
         decision.update(status='comparable', windows=admitted, aligned_events=anchors,
                         complete=admitted == operation_bounds,
                         comparable_counts=counts_between({sid: [span] for sid, span in admitted.items()}))
@@ -366,9 +493,36 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         decisions.append(dict(execution_id=None, status='unverified', reason='execution_identity_unavailable',
                               counts={side: sum(row.get('count', 1) for _, row in unresolved if row['side'] == side)
                                       for side in ('target', 'baseline')}))
+    multiple = any('occurrence' in item or 'fragment_comparisons' in item for item in decisions)
+    stage_indexes = defaultdict(int)
+    for item in decisions if multiple else aligned:
+        execution = item['execution_id']
+        if fragments := item.get('fragment_comparisons'):
+            compatible = [stage for fragment in fragments for stage in fragment.get('stages', ())]
+            if compatible:
+                admitted_ranges = defaultdict(list)
+                for stage in compatible:
+                    for sid, span in stage['windows'].items():
+                        admitted_ranges[sid].append(span)
+                item.update(status='comparable', stages=compatible, complete=False,
+                            comparable_counts=counts_between(admitted_ranges))
+                item.pop('reason', None)
+        if (multiple or high_level_behavior) and 'windows' in item:
+            start, end = item['aligned_events'][0], item['aligned_events'][-1]
+            item['stages'] = [dict(execution_id=execution, windows=item['windows'], counts=item['comparable_counts'],
+                                   start=start, end=end, target_ns=end['target']['timestamp_ns']-start['target']['timestamp_ns'],
+                                   baseline_ns=end['baseline']['timestamp_ns']-start['baseline']['timestamp_ns'])]
+        for stage in item.get('stages', ()):
+            stage['index'] = stage_indexes[execution]
+            stage_indexes[execution] += 1
+            stages.append(stage)
+            for sid, span in stage['windows'].items():
+                windows.setdefault(sid, []).append(span)
+        if not (high_level_behavior or multiple):
+            windows.update(item.get('windows', {}))
     result = dict(executions=decisions, windows=windows, catalog_coverage=catalog_complete)
-    if high_level_behavior:
-        result.update(basis='operation_behavior/1', stages=stages)
+    if high_level_behavior or multiple:
+        result.update(basis='operation_behavior/1' if high_level_behavior else 'operation_events/1', stages=stages)
     return result
 
 
@@ -376,15 +530,22 @@ def limit_to_comparable_flow(plan, flow):
     """Project a report-only plan onto the confirmed Trace ranges."""
     scoped = copy(plan)
     scoped.admitted_stages = flow.get('stages')
-    scoped.application_review_threads = {}
-    for execution in flow.get('executions', ()):
+    scoped.stage_application_review_threads = {}
+    review_threads = defaultdict(set)
+    executions = (item for row in flow.get('executions', ()) for item in (row, *row.get('fragment_comparisons', ())))
+    for execution in executions:
         behavior = execution.get('behavior') or {}
         scope = behavior.get('application_scope') or {}
         if scope.get('status')!='confirmed':
             continue
         for capture in behavior['captures']:
             main = scope[capture['side']]['main_thread']
-            scoped.application_review_threads[capture['source_id']] = main['thread_id']
+            sid, thread = capture['source_id'], main['thread_id']
+            review_threads[sid].add(thread)
+            for stage in execution.get('stages', ()):
+                scoped.stage_application_review_threads[stage['execution_id'], stage['index'], sid] = thread
+    scoped.application_review_threads = {sid: next(iter(threads)) for sid, threads in review_threads.items()
+                                         if len(threads) == 1}
     modern = scoped.admitted_stages is not None
     scoped.admitted_ranges = flow['windows']
     scoped.sources = {sid: plan.sources[sid] for sid in scoped.admitted_ranges}

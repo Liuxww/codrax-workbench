@@ -155,7 +155,8 @@ def prepare(outcome,manifest):
         source = {k: v for k, v in raw_source.items() if k in
                   ('source_id', 'side', 'path', 'sha256', 'status', 'error_code', 'error',
                    'target_detection_status', 'skipped_invalid', 'analysis_skipped', 'application_check',
-                   'archive_member', 'clock_alignment', 'trace_integrity')}
+                   'archive_member', 'clock_alignment', 'trace_integrity',
+                   'platform', 'frame_platform', 'analysis_platform')}
         try:
             first, last = _source_bounds(raw_source)
         except ValueError:

@@ -152,7 +152,7 @@ def plan_interval_groups(plan:IntervalInputs,targets):
         for sid,span in stage['windows'].items():
             stages_by_source.setdefault(sid,[]).append((span,stage))
     baseline_by_execution = ({source['test_case_execution_id']: sid for sid,source in plan.sources.items()
-                              if source['side']=='baseline'} if admitted is not None else {})
+                              if source['side']=='baseline'} if admitted is not None and stages is None else {})
     for identity in targets:
         try:
             row=plan.rows[identity];review=plan.reviews[identity]
@@ -171,7 +171,9 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     if lo<=row['start_ns']<row['end_ns']<=hi),None)
                 if stages is not None and segment is None:
                     raise ValueError('saved frame is outside the comparable behavior stages')
-                for side,source_id in (('target',sid),('baseline',baseline_by_execution[execution])):
+                pair = ((plan.sources[source_id]['side'], source_id) for source_id in segment['windows']) if segment is not None else (
+                    ('target', sid), ('baseline', baseline_by_execution[execution]))
+                for side,source_id in pair:
                     start,end=segment['windows'][source_id] if segment is not None else admitted[source_id]
                     try:
                         first,last=_source_bounds(plan.sources[source_id])

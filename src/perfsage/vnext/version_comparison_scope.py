@@ -52,7 +52,7 @@ def account(path, manifest, operations, overview, check):
             script[key] = next(iter(variants))
     step_differences = {}
 
-    states = {}
+    states = defaultdict(list)
     sources = {source['source_id']:source for source in manifest.get('sources', ())}
     observations = []
     ranges = defaultdict(set)
@@ -120,12 +120,13 @@ def account(path, manifest, operations, overview, check):
                             any(gap.get('actual_applications') for gap in differences) or confirmed)
             if behavior:
                 observations.append(dict(operation_id=identity, execution_id=exec_id,
+                    **({'occurrence': execution['occurrence']} if 'occurrence' in execution else {}),
                     application_difference=behavior.get('application_difference'),
                     status=execution['status'], reason=execution.get('reason'),
                     comparable_stages=len(execution.get('stages', ())), differences=confirmed,
                     behavior_difference=diverged))
-            states[identity, str(exec_id)] = (category, missing, missing_steps, execution, windows, trace_missing,
-                                             behavior_windows)
+            states[identity, str(exec_id)].append((category, missing, missing_steps, execution, windows,
+                                                  trace_missing, behavior_windows))
 
     grouped = defaultdict(lambda: dict(target=0, baseline=0))
     platform_coverage = defaultdict(lambda: defaultdict(lambda: dict(target=0, baseline=0)))
@@ -147,9 +148,24 @@ def account(path, manifest, operations, overview, check):
             scope = frame.get('scope') or {}
             execution_id = str(scope.get('test_case_execution_id') or source_info.get('test_case_execution_id') or '')
             reason = 'unverified'
-            if state := states.get((identity, execution_id)):
+            start, end = frame['start_ns'], frame['end_ns']
+            execution_states = states.get((identity, execution_id), ())
+            candidates = []
+            for state in execution_states:
+                occurrence = state[3]
+                if 'occurrence' not in occurrence:
+                    candidates.append(state)
+                    continue
+                bounds = occurrence['operation_windows'].get(source)
+                if bounds and bounds[0] <= start < end <= bounds[1]:
+                    candidates.append(state)
+                elif not bounds and scope.get('operation_index') is not None and any(
+                        record.get('operation_index') == scope['operation_index'] and
+                        record.get('source_id') in (None, source) for record in occurrence['operation_records'][side]):
+                    candidates.append(state)
+            if len(candidates) == 1:
+                state = candidates[0]
                 category, missing, missing_steps, execution, windows, trace_missing, behavior_windows = state
-                start, end = frame['start_ns'], frame['end_ns']
                 if side in missing:
                     reason = category
                 elif scope.get('operation_index') in missing_steps.get(side, ()):
@@ -169,7 +185,7 @@ def account(path, manifest, operations, overview, check):
             layer = next((key for key in declared if key in ('guest','host')),None)
             platform_key = layer or scope.get('platform') or next((key for key in declared if key in PLATFORMS),None)
             platform = PLATFORMS.get(platform_key,'平台待核实')
-            window = tuple(execution.get('operation_windows', {}).get(source) or ()) if state else ()
+            window = tuple(execution.get('operation_windows', {}).get(source) or ()) if len(candidates) == 1 else ()
             detail = (identity, execution_id, scope.get('operation_index'), platform, source, window
                       ) if reason in LABELS else (None, '', None, None, None, ())
             count = frame.get('count', 1)
@@ -197,7 +213,8 @@ def account(path, manifest, operations, overview, check):
     return dict(status='verified' if matched else 'unverified', original=raw,
         removed={key: dict(label=label, **totals[key]) for key, label in LABELS.items()} if matched else {},
         remaining=raw-sum(totals[key]['delta'] for key in LABELS) if matched else None,
-        comparable=totals['comparable'] if matched and any(state[4] for state in states.values()) else None,
+        comparable=totals['comparable'] if matched and any(state[4] for entries in states.values()
+                                                          for state in entries) else None,
         behavior=totals['behavior'] if matched else None, unverified=totals['unverified'] if matched else None,
         details=details if matched else [], platform_coverage={platform:dict(counts)
             for platform,counts in platform_coverage.items()} if matched else {},

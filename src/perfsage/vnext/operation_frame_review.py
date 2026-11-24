@@ -35,38 +35,48 @@ def _stage_profiles(plan, check):
                 saved_by_source[row['source_id']].append((plan.frame(identity)['vsync_id'], row))
     for sid, thread in plan.application_review_threads.items():
         selected[sid] = {thread}
-    stages = [stage for stage in plan.admitted_stages
-              if all(len(selected[sid]) == 1 for sid in stage['windows']) and any(
-                  lo <= row['start_ns'] < row['end_ns'] <= hi
-                  for sid, (lo, hi) in stage['windows'].items() for row in jank[sid])]
+    stage_threads = getattr(plan, 'stage_application_review_threads', {})
+    stages = []
     by_source = defaultdict(list)
-    for stage in stages:
+    for stage in plan.admitted_stages:
+        threads = {}
+        for sid in stage['windows']:
+            thread = stage_threads.get((stage['execution_id'], stage.get('index'), sid))
+            if thread is None and len(selected[sid]) == 1:
+                thread = next(iter(selected[sid]))
+            if thread is not None:
+                threads[sid] = thread
+        if len(threads) != len(stage['windows']) or not any(
+                lo <= row['start_ns'] < row['end_ns'] <= hi
+                for sid, (lo, hi) in stage['windows'].items() for row in jank[sid]):
+            continue
+        stages.append((stage, threads))
         for sid, span in stage['windows'].items():
-            by_source[sid].append(span)
+            by_source[sid, threads[sid]].append(span)
     catalogues = {}
     def read_source(item):
-        sid, ranges = item
+        (sid, thread), ranges = item
         borrowed = plan.source_inputs.borrow([sid], check) if plan.source_inputs is not None else nullcontext(plan.sources)
         with borrowed as sources:
             execute = getattr(plan.source_inputs,'execute',native_unit.execute)
             catalogue = execute(dict(schema='native-summary-frame-scan-request/1',
                 source=sources[sid], configuration=plan.operation_configuration,
-                thread_id=0, operation_match_thread=next(iter(selected[sid])),
+                thread_id=0, operation_match_thread=thread,
                 start_ns=min(lo for lo, _ in ranges), end_ns=max(hi for _, hi in ranges)),
                 cancelled=lambda: (check() or False))
-        return sid, catalogue
+        return (sid, thread), catalogue
 
     for sid, catalogue in map_summary_queries(plan.source_inputs, read_source, by_source.items()):
         if (catalogue.get('trace_integrity') or {}).get('status') != 'loss_observed':
             catalogues[sid] = catalogue['frames']
-    for stage in stages:
-        if any(sid not in catalogues for sid in stage['windows']):
+    for stage, threads in stages:
+        if any((sid, thread) not in catalogues for sid, thread in threads.items()):
             continue
         captures = {}
         for sid, (lo, hi) in stage['windows'].items():
             side = plan.sources[sid]['side']
             captures[side] = (sid, dict(start_ns=lo, end_ns=hi, frames=[
-                f for f in catalogues[sid] if lo <= f['start_ns'] < f['end_ns'] <= hi]))
+                f for f in catalogues[sid, threads[sid]] if lo <= f['start_ns'] < f['end_ns'] <= hi]))
         target_sid, target = captures['target']
         baseline_sid, baseline = captures['baseline']
         saved = [dict(frame_id=frame_id, thread_id=row['thread_id'],
@@ -75,13 +85,13 @@ def _stage_profiles(plan, check):
                                   if candidate['source_id']==baseline_sid and
                                   candidate['execution_id']==stage['execution_id']])
                  for frame_id, row in saved_by_source[target_sid]
-                 if row['thread_id']==next(iter(selected[target_sid])) and
+                 if row['thread_id']==threads[target_sid] and
                  target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']]
         pairs = uncached_summary_executor(plan.source_inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_match_pairs=[dict(target=target, baseline=baseline,
                                         target_preanalysis=saved)]),
             cancelled=lambda: (check() or False))
-        yield stage, captures, pairs['rows'], {sid: next(iter(selected[sid])) for sid in stage['windows']}
+        yield stage, captures, pairs['rows'], threads
 
 
 def _neighbor_input(context):

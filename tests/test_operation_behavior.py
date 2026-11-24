@@ -53,6 +53,54 @@ def _app_capture(side, start, layer, *participants):
     return capture
 
 
+@pytest.mark.parametrize(('platform', 'layer'), [('aosp', 'android'), ('guest', 'guest'), ('harmony', 'harmony')])
+def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(platform, layer):
+    plan = make_plan()
+    app = 'com.example.app'
+    plan.operation['app_name'] = app
+    for scope in plan.operation_scopes[:2]:
+        scope['end_us'] = scope['start_us'] + (3_080_000 if scope['side'] == 'baseline' else 3_000_000)
+        first = plan.sources[scope.pop('source_id')]
+        start = first['trace_start_ns']
+        clock = dict(status='aligned', offset_ns=1_700_000_000_000_000_000, uncertainty_ns=0)
+        first.update(trace_end_ns=start+1_000_000_000, clock_alignment=clock, platform=platform)
+        tail = scope['side']+'-tail'
+        plan.sources[tail] = dict(first, source_id=tail, trace_start_ns=start+2_000_000_000,
+                                  trace_end_ns=scope['end_us']*1000)
+    plan.rows['target-tail'] = dict(plan.rows['shared-target'], observation_id='target-tail', source_id='target-tail',
+                                   start_ns=2_000_003_000, end_ns=2_000_005_000)
+    plan.targets.append('target-tail')
+    plan.reviews['shared-target'] = dict(candidate_observation_id='shared-baseline')
+    seen = []
+
+    def align(a, b, bounds, *, operation_boundaries):
+        seen.append(bounds)
+        captures = []
+        for side, sid, offsets in (('target', a, (1, 12)), ('baseline', b, (2, 14))):
+            lo, hi = bounds[sid]
+            markers = [(offsets[0], 'resume', 'Main', 'lifecycle'),
+                       (offsets[1], 'focus_change', '', 'window')]
+            capture = _app_capture(side, lo, layer, (app, 1, markers))
+            captures.append(dict(capture, source_id=sid, end_ns=hi, operation_boundaries=operation_boundaries[sid]))
+        return _compare(*captures, application=app)
+
+    flow = review_execution_flow(plan, align, high_level_behavior=True)
+    execution = flow['executions'][0]
+    assert execution['status'] == 'comparable' and not execution['fragment_coverage']['target']['complete']
+    assert execution['duration_comparison']['delta_ns'] == -80_000_000
+    assert [stage['index'] for stage in flow['stages']] == [0, 1]
+    assert flow['windows'] == {'shared-target': [[2000, 13000]], 'target-tail': [[2_000_002_000, 2_000_013_000]],
+                               'shared-baseline': [[103000, 115000]], 'baseline-tail': [[2_000_103_000, 2_000_115_000]]}
+    assert [bounds[next(sid for sid in bounds if 'baseline' in sid)] for bounds in seen] == [
+        (101000, 1_000_101_000), (2_000_101_000, 3_000_101_000)]
+    scoped = limit_to_comparable_flow(plan, flow)
+    groups, gaps = plan_interval_groups(IntervalInputs(scoped.rows, scoped.sources, scoped.reviews, scoped.operation,
+        scoped.operation_scopes, admitted_ranges=scoped.admitted_ranges, admitted_stages=scoped.admitted_stages), scoped.targets)
+    assert not gaps
+    assert [[window['source_id'] for window in group['windows']] for group in groups] == [
+        ['shared-target', 'shared-baseline'], ['target-tail', 'baseline-tail']]
+
+
 @pytest.mark.parametrize('layer', ['guest', 'android', 'harmony'])
 def test_application_stage_excludes_background_stop_and_keeps_raw_evidence(layer):
     app = 'com.example.harmony' if layer=='harmony' else 'com.ss.android.ugc.aweme.lite'

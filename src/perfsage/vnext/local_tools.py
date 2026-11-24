@@ -14,7 +14,7 @@ import hashlib
 
 import math
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 from time import perf_counter
 
@@ -133,6 +133,47 @@ def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem
     return rows,status
 
 
+def _copied_catalogs(rows, operation_files):
+    """Detect a shared file's absolute timeline returned verbatim for multiple executions."""
+    timelines = defaultdict(set)
+    for row in rows:
+        key = row['side'], row['data_directory'], row['test_case_name'], row['test_case_execution_id']
+        if operation_files.get(key):
+            timelines[key].add((row.get('time_domain', 'trace'), row['start_us'], row['end_us'], row['operation_name']))
+    claims = defaultdict(set)
+    for key, timeline in timelines.items():
+        if len(timeline) > 1 and all(row[0] == 'unix' for row in timeline):
+            for path in operation_files[key]:
+                claims[(key[0], key[2], path, frozenset(timeline))].add(key)
+    copied = defaultdict(set)
+    for (_, _, path, _), copies in claims.items():
+        if len({key[3] for key in copies}) > 1:
+            for key in copies:
+                copied[key].add(path)
+    return copied
+
+
+def _recover_copied_catalogs(copied):
+    """Recover only original JSON records that carry their own execution ID."""
+    by_file = defaultdict(list)
+    for key, paths in copied.items():
+        if len(paths) == 1:
+            by_file[next(iter(paths))].append(key)
+    recovered = {}
+    for path, keys in by_file.items():
+        try:
+            records = _records(json.loads(Path(path).read_text(encoding='utf-8-sig')), 'scope_catalog')
+            for side, directory, case, execution in keys:
+                owned = [row for row in records if str(row.get('test_case_name', '')).strip() == case
+                         and str(row.get('execution_id', '')).strip() == execution]
+                if owned:
+                    recovered[side, directory, case, execution] = _scope_rows(owned,
+                        dict(side=side, data_directory=directory))
+        except (OSError, ValueError) as error:
+            LOG.info('stage=operation_catalog status=original_execution_records_unavailable error_type=%s', type(error).__name__)
+    return recovered
+
+
 def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None,workers=None,on_progress=None):
     """Run installed import tools; return validated optional facts and status."""
     directory = (Path(tool_dir) if tool_dir else
@@ -147,10 +188,17 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     facts = dict(scopes=[], jank=[], status={})
     scope_sources=[source for source in sources if source.get('status','observed') in ('observed','discovered')]
     scope_groups={}
+    operation_files = defaultdict(set)
+    scope_locators = {}
     for source in scope_sources:
         root=str(Path((source.get('data_directory') if source.get('prepared_source_id') or source.get('business_identity_required') else None) or
                       source.get('case_directory') or source.get('data_directory') or Path(source['path']).parent).resolve())
         scope_groups.setdefault((source['side'],root),[]).append(source)
+        identity = from_source(source)
+        if identity:
+            case, execution = identity['test_case_name'], identity['test_case_execution_id']
+            scope_locators[source['source_id']] = dict(test_case_name=case, execution_id=execution)
+            operation_files[source['side'], root, case, execution].update(source.get('operation_files', ()))
     scope_jobs=[]
     reused=[]
     ready={(row['side'],str(Path(row['data_directory']).resolve())) for row in
@@ -181,7 +229,8 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
             **({'operation_files':list(dict.fromkeys(path for source in group for path in source.get('operation_files',[])))} if any('operation_files' in source for source in group) else {}),
             sources=[dict(source_id=source['source_id'],side=source['side'],
                           trace_path=source['path'],trace_id=Path(source['path']).name,
-                          sha256=source.get('sha256')) for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')
+                          sha256=source.get('sha256'), **scope_locators.get(source['source_id'], {}))
+                     for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')
         scope_jobs.append((context,scope_request,'scope_catalog-%d' % index))
     sequence_started=perf_counter()
     LOG.warning('stage=operation_sequence tool=scope_catalog status=running jobs=%d sources=%d message=从stepinfo生成操作序列',
@@ -209,12 +258,33 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     for (source,_,_), (rows,status) in zip(scope_jobs,scope_results):
         facts['scopes'].extend(rows)
         per_source.append(dict(data_directory=source['data_directory'],side=source['side'],**status))
+    raw_count=len(facts['scopes'])
+    copied = _copied_catalogs(facts['scopes'], operation_files)
+    if copied:
+        facts['scopes'] = [row for row in facts['scopes'] if (
+            row['side'], row['data_directory'], row['test_case_name'], row['test_case_execution_id']) not in copied]
+        recovered = _recover_copied_catalogs(copied)
+        # The original catalogue also needs to distinguish the executions.
+        invalid = _copied_catalogs([row for group in recovered.values() for row in group], operation_files)
+        retained_keys = recovered.keys() - invalid.keys()
+        facts['scopes'].extend(row for key in sorted(retained_keys) for row in recovered[key])
+        affected = {(side, directory) for side, directory, _, _ in copied.keys() - retained_keys}
+        recovered_directories = {(side, directory) for side, directory, _, _ in retained_keys}
+        retained = Counter((row['side'], row['data_directory']) for row in facts['scopes'])
+        for item in per_source:
+            key = item['side'], item['data_directory']
+            if key in affected:
+                item.update(status='partial' if retained[key] else 'failed', records=retained[key],
+                            reason='shared_stepinfo_copied_across_executions')
+            elif key in recovered_directories:
+                item.update(records=retained[key])
+        LOG.warning('stage=operation_catalog status=shared_stepinfo_copied_across_executions executions=%d recovered=%d records=%d',
+                    len(copied), len(retained_keys), raw_count-len(facts['scopes']))
     states={item['status'] for item in per_source}
     aggregate=('not_installed' if not per_source or states=={'not_installed'} else
                'succeeded' if states=={'succeeded'} else
                'failed' if states=={'failed'} else 'partial')
     facts['scopes']=_ordered_scopes(facts['scopes'])
-    raw_count=len(facts['scopes'])
     if scope_sources and all(source.get('business_identity_required') for source in scope_sources):
         facts['scopes']=directory_scopes(facts['scopes'],scope_sources)
     facts['status']['scope_catalog']=dict(status=aggregate,records=len(facts['scopes']),

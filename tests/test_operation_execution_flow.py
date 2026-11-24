@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
@@ -201,7 +202,7 @@ def test_repeated_name_keeps_one_execution_with_ambiguous_window():
 
 
 @pytest.mark.parametrize(('target_domain', 'baseline_domain'), [('trace', 'trace'), ('unix', 'trace')])
-def test_repeated_name_resolves_the_only_captured_step(target_domain, baseline_domain):
+def test_repeated_name_keeps_uncovered_occurrence_separate(target_domain, baseline_domain):
     plan = make_plan()
     for scope, domain in zip(plan.operation_scopes[:2], (target_domain, baseline_domain)):
         offset_us = 1_700_000_000_000_000 if domain == 'unix' else 0
@@ -214,12 +215,17 @@ def test_repeated_name_resolves_the_only_captured_step(target_domain, baseline_d
                                           start_us=scope['end_us'], end_us=scope['end_us']+30))
 
     flow = review_execution_flow(plan, aligned_events)
-    shared = flow['executions'][0]
+    shared, missing = flow['executions'][:2]
     assert shared['status'] == 'comparable'
-    assert shared['coverage_gaps'] == {side: {'operation': 'other_operation_windows_uncovered'}
-                                       for side in ('target', 'baseline')}
+    assert shared['occurrence'] == 1 and not shared['coverage_gaps']
     assert shared['operation_windows'] == {'shared-target': (1000, 31000), 'shared-baseline': (101000, 131000)}
     assert shared['counts'] == {'target': 1, 'baseline': 1}
+    assert missing['occurrence'] == 2 and missing['status'] == 'unverified'
+    assert missing['coverage_gaps'] == {side: {f'shared-{side}': 'operation_outside_trace'}
+                                       for side in ('target', 'baseline')}
+    _, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '第 1 次同名操作' in details and '第 2 次同名操作' in details
+    assert '同名操作有多个窗口，归属待核实' not in details
 
     if target_domain == 'unix':
         source = plan.sources['shared-target']
@@ -228,9 +234,53 @@ def test_repeated_name_resolves_the_only_captured_step(target_domain, baseline_d
         assert shared['status'] == 'unverified'
         source['clock_alignment'] = clock
 
-    plan.operation_scopes[1]['operation_index'] = 3
-    shared = review_execution_flow(plan, aligned_events)['executions'][0]
-    assert shared['status'] == 'unverified' and shared['reason'] == 'operation_occurrence_unmatched'
+
+def test_repeated_name_admits_each_occurrence_and_rejects_cross_occurrence_frames(tmp_path):
+    from perfsage.vnext.version_comparison_scope import account
+
+    plan = make_plan()
+    for scope in plan.operation_scopes[:2]:
+        sid = scope['source_id']
+        offset = 50 if sid.endswith('target') else 80
+        start, end = scope['start_us'] + offset, scope['end_us'] + offset
+        plan.operation_scopes.insert(0, dict(scope, start_us=start, end_us=end))
+        plan.sources[sid]['trace_end_ns'] = end * 1000
+        row = plan.rows[sid]
+        plan.rows[sid + '-second'] = dict(row, observation_id=sid + '-second',
+                                         start_ns=(start+2)*1000, end_ns=(start+4)*1000)
+    plan.targets.append('shared-target-second')
+    plan.candidates['shared-target-second'] = 'shared-baseline'
+
+    def align(a, b, bounds, **kwargs):
+        result = aligned_events(a, b, bounds)
+        thread = 1 if bounds[a][0] == 1000 else 2
+        return dict(schema='native-operation-behavior-comparison/1', segments=[dict(
+            target=(bounds[a][0], bounds[a][0]+10_000), baseline=(bounds[b][0], bounds[b][0]+10_000))],
+            captures=[dict(source_id=sid, side=side, trace_integrity=None) for side, sid in
+                      (('target', a), ('baseline', b))], application_difference=False, matched_events=result['anchors'],
+            application_scope=dict(status='confirmed', target=dict(main_thread=dict(thread_id=thread)),
+                                   baseline=dict(main_thread=dict(thread_id=thread+10))))
+
+    flow = review_execution_flow(plan, align, high_level_behavior=True)
+    first, second = flow['executions'][:2]
+    assert [row['occurrence'] for row in (first, second)] == [1, 2]
+    assert [row['counts'] for row in (first, second)] == [dict(target=1, baseline=1)]*2
+    assert [stage['index'] for stage in flow['stages']] == [0, 1]
+    assert flow['windows'] == {'shared-target': [(1000, 11000), (51000, 61000)],
+                               'shared-baseline': [(101000, 111000), (181000, 191000)]}
+    scoped = limit_to_comparable_flow(plan, flow)
+    assert scoped.candidates == {'shared-target': 'shared-baseline'}
+    assert scoped.operation['target_count'] == scoped.operation['baseline_count'] == 2
+    assert scoped.stage_application_review_threads == {('shared', 0, 'shared-target'): 1,
+        ('shared', 0, 'shared-baseline'): 11, ('shared', 1, 'shared-target'): 2, ('shared', 1, 'shared-baseline'): 12}
+
+    frames = tmp_path/'frames.jsonl'
+    frames.write_text('{}\n' + '\n'.join(json.dumps(dict(row, operation_id='op')) for row in plan.rows.values()), 'utf8')
+    operation = dict(plan.operation, operation_evidence=dict(execution_flow=flow))
+    receipt, _ = account(frames, dict(sources=list(plan.sources.values()), local_scopes=plan.operation_scopes),
+                         {'op': operation}, dict(target_frame_count=3, baseline_frame_count=2,
+                                                 frame_count_delta=1), lambda: None)
+    assert receipt['comparable'] == dict(target=2, baseline=2, delta=0)
 
 
 def test_duplicate_capture_counts_each_saved_jank_frame_once():
@@ -283,6 +333,73 @@ def test_unix_window_needs_trace_clock_and_matching_duration_basis():
     execution = review_execution_flow(plan, aligned_events)['executions'][0]
     assert execution['status'] == 'comparable'
     assert execution['duration_comparison_gap'] == 'operation_timing_basis_mismatch'
+
+
+@pytest.mark.parametrize(('trace_bounds', 'reason'), [
+    ((100, 900), 'operation_clock_uncertain'),
+    ((31000, 40000), 'operation_outside_trace'),
+])
+def test_trace_outside_operation_requires_disjoint_windows_for_every_clock_offset(trace_bounds, reason):
+    plan = make_plan()
+    scope = plan.operation_scopes[0]
+    offset_us = 1_700_000_000_000_000
+    scope.update(start_us=scope['start_us']+offset_us, end_us=scope['end_us']+offset_us, time_domain='unix')
+    plan.sources['shared-target'].update(trace_start_ns=trace_bounds[0], trace_end_ns=trace_bounds[1],
+        clock_alignment=dict(status='aligned', offset_ns=offset_us*1000, uncertainty_ns=20_000))
+    flow = review_execution_flow(plan, lambda *args: pytest.fail('unverified overlap must not be queried'))
+    execution = flow['executions'][0]
+    assert execution['coverage_gaps']['target'] == {'shared-target': reason}
+    assert execution['trace_windows']['shared-target'] == trace_bounds
+    assert not flow['windows']
+    _, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert f'目标侧操作 [1000, 31000) ns，Trace [{trace_bounds[0]}, {trace_bounds[1]}) ns' in details
+
+
+@pytest.mark.parametrize(('gap_ns', 'platform', 'complete'), [(0, 'aosp', True), (1_000_000_000, 'aosp', False),
+                                                            (0, 'guest', None)])
+def test_fragmented_coverage_preserves_source_gaps_and_platform(gap_ns, platform, complete):
+    plan = make_plan()
+    clock = dict(status='aligned', offset_ns=1_700_000_000_000_000_000, uncertainty_ns=0)
+    for scope in plan.operation_scopes[:2]:
+        scope['end_us'] = scope['start_us'] + 3_000_000
+        plan.sources[scope['source_id']]['trace_end_ns'] = scope['end_us']*1000
+    split = 1_000_001_000
+    plan.sources['shared-target'].update(trace_end_ns=split, clock_alignment=clock, platform='aosp')
+    plan.sources['target-tail'] = dict(plan.sources['shared-target'], source_id='target-tail',
+                                       trace_start_ns=split+gap_ns, trace_end_ns=3_000_001_000, platform=platform)
+    plan.operation_scopes[0].pop('source_id')
+    flow = review_execution_flow(plan, lambda *args: pytest.fail('fragment coverage does not prove event continuity'))
+    execution = flow['executions'][0]
+    assert not flow['windows']
+    if complete is None:
+        assert 'fragment_coverage' not in execution
+        return
+    coverage = execution['fragment_coverage']['target']
+    assert coverage['complete'] is complete
+    assert coverage['ranges_ns'] == ([(0, 3_000_000_000)] if complete else
+                                    [(0, 1_000_000_000), (2_000_000_000, 3_000_000_000)])
+    comparison = execution['duration_comparison']
+    assert comparison['target_ns'] == comparison['baseline_ns'] == 3_000_000_000
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    note = '多段 Trace 合计覆盖完整' if complete else 'Trace 分段之间有录制间隙'
+    assert note in summary and note in details
+    if not complete:
+        assert coverage['recording_gaps_ns'] == [(1_000_000_000, 2_000_000_000)]
+        assert comparison['trace_coverage_complete'] is False
+        assert '操作时长 3 秒，已录制 2 秒，分段间隙 1 秒' in details
+
+
+def test_saved_frame_card_sources_keep_platform_for_fragment_coverage():
+    from perfsage.vnext.frame_card_records import SCHEMA, prepare
+
+    source = dict(source_id='trace', side='target', platform='host', frame_platform='guest',
+                  analysis_platform='guest', first_ns=1000, last_ns=3000)
+    outcome = dict(schema='native-analysis-unit-result/1', unit_identity='unit', analysis_fingerprint='fingerprint',
+                   analysis=dict(status='completed', frame_card_schema=SCHEMA, sources=[source], findings=[]),
+                   receipt=dict(source_identities=[]))
+    saved, = prepare(outcome, dict(run_id='run'))['analysis']['sources']
+    assert saved == dict(source_id='trace', side='target', platform='host', frame_platform='guest',
+                         analysis_platform='guest', trace_start_ns=1000, trace_end_ns=3001)
 
 
 def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
@@ -402,14 +519,14 @@ def test_operation_landmarks_read_both_traces_without_frames(tmp_path, platform,
         resume = markers[1] if side == 'baseline' or target_resume else 'unrelated app work'
         path.write_text(''.join(
             f'app-100 (100) [000] .... {origin}.{offset:03d}: tracing_mark_write: {event}\n'
-            for offset, event in ((10, f'B|100|{markers[0]}'), (11, 'E|100'),
-                                  (20, f'B|100|{resume}'), (21, 'E|100'))),
+            for offset, event in ((10, f'B|100|{markers[0]}'), (11, 'E|100'), (20, f'B|100|{resume}'), (21, 'E|100'),
+                                  (40, f'B|100|{markers[0]}'), (41, 'E|100'), (50, f'B|100|{resume}'), (51, 'E|100'))),
             encoding='utf-8')
         start_us = origin * 10**6
         sources[side] = dict(source_id=side, side=side, platform=platform,
                              path=str(path), format='text_ftrace', test_case_name='case',
                              test_case_execution_id='shared', trace_start_ns=start_us*1000,
-                             trace_end_ns=(start_us+30_000)*1000)
+                             trace_end_ns=(start_us+60_000)*1000)
         scope = dict(source_id=side, side=side, test_case_name='case', test_case_execution_id='shared',
                      operation_name='launch', operation_index=1, start_us=start_us, end_us=start_us+30_000)
         scopes.extend((scope, dict(scope, operation_index=2, start_us=start_us+30_000, end_us=start_us+60_000)))
@@ -419,7 +536,8 @@ def test_operation_landmarks_read_both_traces_without_frames(tmp_path, platform,
                            sources=sources, rows={}, operation_scopes=scopes)
     flow = review_execution_flow(plan, lambda a, b, bounds:
                                  align_operation_events(inputs, a, b, bounds, 'app', lambda: None))
-    result, = flow['executions']
+    result, second = flow['executions']
+    assert second['occurrence'] == 2 and second['status'] == result['status']
     assert result['application_observed'] == {'target': True, 'baseline': True}
     if target_resume:
         assert result['status'] == 'comparable'
@@ -427,6 +545,7 @@ def test_operation_landmarks_read_both_traces_without_frames(tmp_path, platform,
                 for p in result['aligned_events']] == [('start', 1_010_000_000, 2_010_000_000),
                                                        ('resume', 1_020_000_000, 2_020_000_000)]
         assert not result['event_differences']
+        assert flow['windows']['target'] == [(1_010_000_000, 1_020_000_000), (1_040_000_000, 1_050_000_000)]
     else:
         assert result['reason'] == 'aligned_stage_unavailable'
         diff, = result['event_differences']

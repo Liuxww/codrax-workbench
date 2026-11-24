@@ -202,7 +202,8 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     identity=request_digest(dict(auxiliary=[(row['asset_id'],row['sha256']) for row in entries
         if row['kind'] in ('operations','io_map')],
         contexts=sorted({(source['side'],source['data_directory'],source.get('test_case_name') or '',
-                         source.get('test_case_execution_id') or '') for source in sources}),tools=tools,inode_mode='deferred-paths/1'))
+                         source.get('test_case_execution_id') or '') for source in sources}),tools=tools,
+        scope_contract='execution-bound-stepinfo/1',inode_mode='deferred-paths/1'))
     old=manifest.get('prepared_metadata')
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
