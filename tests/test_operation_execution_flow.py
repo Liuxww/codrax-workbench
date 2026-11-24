@@ -123,7 +123,7 @@ def test_missing_trace_events_are_evidence_gaps_in_operation_queries(tmp_path,pl
     assert 'error' not in coverage[other]
 
 
-def test_execution_flow_retains_only_aligned_range_and_clips_agent_padding():
+def test_execution_flow_keeps_alignment_and_trace_padding_separate():
     plan = make_plan()
     catalog = {'sources': [dict(side=side, data_directory=side, status='succeeded')
                            for side in ('target', 'baseline')]}
@@ -137,7 +137,9 @@ def test_execution_flow_retains_only_aligned_range_and_clips_agent_padding():
                             scoped.operation_scopes,admitted_ranges=scoped.admitted_ranges)
     groups, errors = plan_interval_groups(inputs, scoped.targets)
     assert not errors
-    assert [(w['export_start_ns'], w['export_end_ns']) for w in groups[0]['windows']] == [(1000,11000),(101000,111000)]
+    windows = groups[0]['windows']
+    assert [(w['start_ns'], w['end_ns']) for w in windows] == [(1000,11000),(101000,111000)]
+    assert [(w['export_start_ns'], w['export_end_ns']) for w in windows] == [(1000,31000),(101000,131000)]
     assert len(plan.rows)==3
 
 

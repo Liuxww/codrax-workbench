@@ -103,16 +103,17 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
     cancelled = lambda: (check() or False)
     measurements = {stable_id('operation-frame-work', key): value for key, value in saved.items()}
     source_gaps = {}
+    inputs = getattr(plan, 'source_inputs', None)
     def measure(item):
         source, items = item
         check()
-        borrowed = plan.source_inputs.borrow([source], check) if plan.source_inputs is not None else nullcontext(plan.sources)
+        borrowed = inputs.borrow([source], check) if inputs is not None else nullcontext(plan.sources)
         try:
             with borrowed as sources:
                 result = investigate_capture(sources[source], plan.operation_configuration, plan.operation['app_name'],
                     min(key[-2] for key in items), max(key[-1] for key in items), plan.directory,
                     frames=[], work_frames=list(items.values()), bounded=True, cancelled=cancelled,
-                    source_inputs=plan.source_inputs)
+                    source_inputs=inputs)
         except native_unit.NativeUnitCancelled:
             raise
         except (OSError, ValueError, RuntimeError) as error:
@@ -120,7 +121,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
             return source, None, str(error)
         return (source, result['frame_work'], None) if result['status'] == 'measured' else (source, None, result['reason'])
 
-    for source, measured, gap in map_summary_queries(plan.source_inputs, measure, by_source.items()):
+    for source, measured, gap in map_summary_queries(inputs, measure, by_source.items()):
         if measured is not None:
             measurements.update((item['id'], item) for item in measured)
         else:
