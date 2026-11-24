@@ -2805,7 +2805,8 @@
       "implementation": "vnext/summary_trace_intervals.py",
       "members": [
         "plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors",
-        "source pair + operation/execution + native interval key; one Trace per side; +/-200ms intersect original source bounds",
+        "single actual frame or paired native key events / admitted behavior stage; one attachment per side; +/-200ms intersect original source bounds",
+        "FramewisePlan expands a reported attachment boundary gap once; analytical scope stays fixed",
         "saved source fallback only; invalid/missing bounds fail closed without new scans",
         "version_frame_results: each shared answer once, exact per-frame identity and readable shared references retained"
       ]

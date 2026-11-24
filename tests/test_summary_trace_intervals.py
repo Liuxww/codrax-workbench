@@ -120,27 +120,29 @@ def test_context_cannot_borrow_another_trace_as_the_frame_source(tmp_path):
     assert all('f0' not in group['target_ids'] for group in selected)
 
 
-def test_whole_trace_is_last_resort_when_no_interval_or_operation_is_available(tmp_path):
+def test_single_trace_uses_actual_frames_without_aligned_or_operation_bounds(tmp_path):
     plan=owner(tmp_path,paired=False)
     for row in plan.rows.values():
         row.pop('comparison',None);row['scope'].pop('operation_start_us');row['scope'].pop('operation_end_us')
     selected,errors=groups(plan)
-    assert not errors and len(selected)==1
-    assert selected[0]['basis']=='original_traces'
-    window,=selected[0]['windows']
-    assert (window['start_ns'],window['end_ns'])==(0,10*SECOND)
-    assert (window['export_start_ns'],window['export_end_ns'])==(0,10*SECOND)
+    assert not errors and len(selected)==2
+    for group in selected:
+        assert group['basis']=='frame'
+        window,=group['windows']
+        row=plan.rows[group['target_ids'][0]]
+        assert (window['start_ns'],window['end_ns'])==(row['start_ns'],row['end_ns'])
+        assert (window['export_start_ns'],window['export_end_ns'])==(row['start_ns']-200_000_000,row['end_ns']+200_000_000)
 
 
-def test_unknown_execution_allows_only_explicit_original_trace_pair(tmp_path):
+def test_explicit_original_trace_pair_without_alignment_uses_target_frames(tmp_path):
     plan=owner(tmp_path)
     for source in plan.sources.values():source.pop('test_case_execution_id')
     for identity in plan.targets:
         value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
         for side in ('target','baseline'):value[side].update(start_ns=0,end_ns=10*SECOND)
     selected,errors=groups(plan)
-    assert not errors and len(selected)==1
-    assert selected[0]['basis']=='original_traces' and len(selected[0]['windows'])==2
+    assert not errors and len(selected)==2
+    assert all(group['basis']=='frame' and len(group['windows'])==1 for group in selected)
 
 
 def test_original_trace_basis_cannot_claim_full_capture_for_partial_materials(tmp_path):
@@ -171,7 +173,11 @@ def test_native_verified_identity_is_usable_when_source_descriptors_lack_executi
         plan.rows[identity]['comparison']['codrax_context'].update(
             basis=basis,execution_id='native-verified-execution',operation_key='native-operation-key')
     selected,errors=groups(plan)
-    assert not errors and len(selected)==1 and selected[0]['basis']==basis
+    assert not errors
+    if basis=='paired_key_events':
+        assert len(selected)==1 and selected[0]['basis']==basis
+    else:
+        assert len(selected)==2 and {group['basis'] for group in selected}=={'frame'}
 
 
 @pytest.mark.parametrize('side',['s','b'])
@@ -209,15 +215,12 @@ def test_malformed_canonical_context_is_not_hidden_by_legacy_fallback(tmp_path,i
     assert not selected and set(errors)=={'f0','f1'}
 
 
-def test_saved_operation_bounds_are_last_resort_when_event_context_is_absent(tmp_path):
+def test_saved_operation_bounds_alone_do_not_make_a_comparable_stage(tmp_path):
     plan=owner(tmp_path)
     for identity in plan.targets:plan.rows[identity]['comparison'].pop('codrax_context')
     selected,errors=groups(plan)
-    assert not errors and len(selected)==1
-    group,=selected
-    assert group['basis']=='same_execution_operation'
-    assert [(w['side'],w['start_ns'],w['end_ns']) for w in group['windows']]==[
-        ('target',500_000_000,5_000_000_000),('baseline',2_500_000_000,6_000_000_000)]
+    assert not errors and len(selected)==2
+    assert all(group['basis']=='frame' and len(group['windows'])==1 for group in selected)
 
 
 def test_missing_original_trace_bounds_rejects_legacy_operation_fallback(tmp_path):
@@ -266,7 +269,7 @@ def test_padding_cannot_make_a_foreign_event_interval_own_the_frame(tmp_path):
     assert all('f0' not in group['target_ids'] for group in selected)
 
 
-def stub_codrax(monkeypatch,*,missing=0,fail_export=False):
+def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
     exports=[];calls=[];commands=[]
     def export(source,path,start_ns,end_ns,**options):
         exports.append((source['source_id'],start_ns,end_ns))
@@ -280,7 +283,8 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False):
         assert options['endpoint_admitted'] is True
         if len(calls)<=missing:raise RuntimeError('no answer')
         md=directory/'report.md';html=directory/'report.html'
-        md.write_text('# 回答\n\nUnique shared interval explanation',encoding='utf-8')
+        answer=answers[len(calls)-1] if len(calls)<=len(answers) else 'Unique shared interval explanation'
+        md.write_text('# 回答\n\n'+answer,encoding='utf-8')
         html.write_text('<body><h1>回答</h1><p>Unique shared interval explanation</p></body>',encoding='utf-8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
     monkeypatch.setattr(module,'export_window',export)
@@ -292,7 +296,7 @@ def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,mo
     from test_sys_native_facts import capture
     from perfsage.native_trace_text import export_window
 
-    plan=owner(tmp_path,paired=False)
+    plan=owner(tmp_path,paired=False,count=1)
     source=capture(tmp_path/'target.sys',[
         (100_000_000,'print',10,dict(buf='B|10|draw')),
         (110_000_000,'custom_event',10,dict(value=7)),
@@ -304,7 +308,7 @@ def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,mo
     monkeypatch.setattr(module,'export_window',export_window)
 
     result=plan.run(None,lambda:False)
-    assert len(result)==2 and {row['status'] for row in result}=={'succeeded'}
+    assert len(result)==1 and {row['status'] for row in result}=={'succeeded'}
     packet,=calls
     clip,=packet['clips']
     assert clip['export_receipt']['malformed_events']==1
@@ -376,10 +380,9 @@ def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_
         value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
         for side in ('target','baseline'):value[side].update(start_ns=0,end_ns=10*SECOND)
     plan.run(None,lambda:False)
-    packet,=calls
-    assert packet['request_mode']=='trace_difference'
-    assert '根据实际事件选择可比范围' in packet['question']
-    assert '调查区间依据' not in packet['question'] and '已对齐区间' not in packet['question']
+    assert len(calls)==2
+    assert all(packet['request_mode']=='single_trace_interval' for packet in calls)
+    assert all('缺少已对齐的双侧调查区间' in packet['question'] for packet in calls)
 
 
 def test_original_trace_prompt_without_baseline_observation_never_claims_alignment(tmp_path,monkeypatch):
@@ -390,11 +393,8 @@ def test_original_trace_prompt_without_baseline_observation_never_claims_alignme
         value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
         for side in ('target','baseline'):value[side].update(start_ns=0,end_ns=10*SECOND)
     result=plan.run(None,lambda:False)
-    packet,=calls
-    assert len(packet['clips'])==2 and not any(row['baseline_frames'] for row in result)
-    assert '基线 Trace：b.ftrace；未建立逐帧对应。' in packet['question']
-    assert '按本次 Trace 范围提供材料' in packet['question']
-    assert '按已对齐区间提供材料' not in packet['question']
+    assert len(calls)==2 and not any(row['baseline_frames'] for row in result)
+    assert all(len(packet['clips'])==1 and '基线 Trace 路径' not in packet['question'] for packet in calls)
 
 
 def test_version_projection_keeps_frame_members_and_writes_shared_answer_once(tmp_path,monkeypatch):
@@ -462,3 +462,43 @@ def test_cancelled_interval_does_not_become_failed_or_start_codrax(tmp_path,monk
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     with pytest.raises(native_unit.NativeUnitCancelled):plan.run(None,lambda:True)
     assert not calls
+
+
+def test_aligned_behavior_stage_keeps_comparison_and_attachment_ranges_separate(tmp_path):
+    plan=owner(tmp_path)
+    ranges={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
+    plan.admitted_ranges={source:[span] for source,span in ranges.items()}
+    plan.admitted_stages=[dict(windows=ranges)]
+    selected,errors=groups(plan)
+    group,=selected
+    assert not errors and group['basis']=='comparable_stage'
+    for window in group['windows']:
+        start,end=ranges[window['source_id']]
+        assert (window['start_ns'],window['end_ns'])==(start,end)
+        assert (window['export_start_ns'],window['export_end_ns'])==(start-200_000_000,end+200_000_000)
+
+
+@pytest.mark.parametrize('expanded_has_gap',[False,True])
+def test_explicit_boundary_gap_expands_once_and_reuses_both_attempts(tmp_path,monkeypatch,expanded_has_gap):
+    plan=owner(tmp_path)
+    gap='已有等待证据。\n\n## 裁切边界缺证\n\n基线 TID 20 在 4.2 秒处仍未收到回复。'
+    exports,calls,_=stub_codrax(monkeypatch,answers=(gap,gap if expanded_has_gap else '已找到回复端点。'))
+    result=plan.run(None,lambda:False)
+    assert len(calls)==2 and len(exports)==4
+    assert {r['status'] for r in result}=={'partial' if expanded_has_gap else 'succeeded'}
+    first,second=calls
+    assert '基线 TID 20 在 4.2 秒处仍未收到回复' in second['question']
+    for narrow,expanded in zip(first['clips'],second['clips']):
+        assert (narrow['start_ns'],narrow['end_ns'])==(expanded['start_ns'],expanded['end_ns'])
+        assert expanded['export_start_ns']==narrow['export_start_ns']-200_000_000
+        assert expanded['export_end_ns']==narrow['export_end_ns']+200_000_000
+        assert expanded['path']!=narrow['path']
+    assert result[0]['context_expansion']['first_clips']==first['clips']
+    assert plan.run(None,lambda:False)==result and len(calls)==2
+
+
+def test_generic_inconclusive_answer_does_not_expand(tmp_path,monkeypatch):
+    plan=owner(tmp_path)
+    _,calls,_=stub_codrax(monkeypatch,answers=('## 结论\n\n证据不足，保留未知。',))
+    plan.run(None,lambda:False)
+    assert len(calls)==1

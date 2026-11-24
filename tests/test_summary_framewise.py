@@ -583,6 +583,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     owner.reviews['f0'].update(decision='reference_only',candidate_observation_id='b0')
     calls=[]
     saved=owner.rows['f0']['comparison']['codrax_context']
+    saved['basis']='paired_key_events'
     saved['baseline']=dict(saved['target'],source_id='bs')
     monkeypatch.setattr(module,'export_window',fake_export)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
@@ -602,7 +603,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert packet['question'].count(label)==1 and '帧号：'+label in text
         assert '调查区间依据' not in packet['question']
         assert '已保存的操作窗口' not in packet['question'] and '同执行、同操作窗口' not in packet['question']
-        assert '裁片' not in packet['question']
+        assert '## 裁切边界缺证' in packet['question']
         if packet['request_mode']=='trace_difference':
             assert '基线 Trace：baseline-original.ftrace' in packet['question']
             assert '基线参考匹配帧：ReceiveVsync 898' in packet['question'] and '帧号：ReceiveVsync 898' in text

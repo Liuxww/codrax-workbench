@@ -16,6 +16,8 @@ class IntervalInputs:
     reviews: Mapping
     operation: Mapping
     operation_scopes: Sequence
+    admitted_ranges: Mapping | None = None
+    admitted_stages: Sequence | None = None
 
 
 def _bounds(start,end,label):
@@ -96,7 +98,15 @@ def _window(plan,value,side,row=None):
     if row is not None and source_id!=row.get('source_id'):raise ValueError(side+' context selects a Trace that does not contain its frame')
     start,end=_bounds(value.get('start_ns'),value.get('end_ns'),side+' interval')
     first,last=_bounds(value.get('trace_start_ns'),value.get('trace_end_ns'),side+' original Trace')
-    lo=max(first,start-PADDING_NS);hi=min(last,end+PADDING_NS)
+    admitted=getattr(plan,'admitted_ranges',None)
+    if admitted is not None:
+        spans=admitted[source_id]
+        stage=next(((lo,hi) for lo,hi in spans if lo<=start<end<=hi),None) if (
+            getattr(plan,'admitted_stages',None) is not None) else spans
+        if stage is None:raise ValueError(side+' aligned interval is outside its comparable behavior stage')
+        stage_start,stage_end=stage
+        start,end=_bounds(max(start,stage_start),min(end,stage_end),side+' comparable interval')
+    lo,hi=max(first,start-PADDING_NS),min(last,end+PADDING_NS)
     _bounds(lo,hi,side+' clipped interval')
     if row is not None:
         if end<=row['start_ns'] or start>=row['end_ns']:
@@ -115,6 +125,14 @@ def _window(plan,value,side,row=None):
 def plan_interval_groups(plan:IntervalInputs,targets):
     """Use native aligned ranges first; source/operation identities bound groups."""
     grouped={};errors={}
+    admitted=getattr(plan,'admitted_ranges',None)
+    stages=getattr(plan,'admitted_stages',None)
+    stages_by_source={}
+    for stage in stages or ():
+        for sid,span in stage['windows'].items():
+            stages_by_source.setdefault(sid,[]).append((span,stage))
+    baseline_by_execution = ({source['test_case_execution_id']: sid for sid,source in plan.sources.items()
+                              if source['side']=='baseline'} if admitted is not None else {})
     for identity in targets:
         try:
             row=plan.rows[identity];review=plan.reviews[identity]
@@ -123,6 +141,23 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             comparison=row.get('comparison') or {}
             if not isinstance(comparison,dict):raise ValueError('saved frame comparison must be an object')
             context=comparison['codrax_context'] if 'codrax_context' in comparison else row.get('codrax_context')
+            if admitted is not None:
+                sid=row['source_id']
+                execution=plan.sources[sid]['test_case_execution_id']
+                context=dict(schema=SCHEMA,basis='paired_key_events',execution_id=execution,
+                             operation_key=plan.operation['operation_id'])
+                segment=next((stage for (lo,hi),stage in stages_by_source.get(sid,())
+                    if lo<=row['start_ns']<row['end_ns']<=hi),None)
+                if stages is not None and segment is None:
+                    raise ValueError('saved frame is outside the comparable behavior stages')
+                for side,source_id in (('target',sid),('baseline',baseline_by_execution[execution])):
+                    start,end=segment['windows'][source_id] if segment is not None else admitted[source_id]
+                    try:
+                        first,last=_source_bounds(plan.sources[source_id])
+                    except ValueError:
+                        first,last=start,end
+                    context[side]=dict(source_id=source_id,start_ns=start,end_ns=end,
+                                       trace_start_ns=first,trace_end_ns=last)
             if context is not None:
                 if not isinstance(context,dict) or context.get('schema')!=SCHEMA:
                     raise ValueError('unsupported saved native Trace context schema')
@@ -175,6 +210,13 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     raise ValueError('unknown execution identity requires explicit original Trace inputs')
                 if a.get('test_case_name') is not None and b.get('test_case_name') is not None and a['test_case_name']!=b['test_case_name']:
                     raise ValueError('Trace comparison cannot cross test cases')
+            if baseline is None or basis!='paired_key_events':
+                windows=[_window(plan,dict(target,start_ns=row['start_ns'],end_ns=row['end_ns'],
+                    thread_id=row['thread_id']),'target',row)]
+                basis='frame'
+                candidate=None
+            elif stages is not None:
+                basis='comparable_stage'
             material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]
             key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
                 execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),
