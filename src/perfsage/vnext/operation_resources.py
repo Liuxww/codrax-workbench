@@ -8,6 +8,7 @@ from ..analysis.result_formatting import io_object_label
 from .contracts import stable_id
 from .operation_behavior_report import frame_scope_label, stage_interval_label, trace_endpoint_label
 from .platform_scope import source_platform
+from .summary_sources import map_summary_queries
 
 LOG = logging.getLogger(__name__)
 DIMENSIONS = {
@@ -105,14 +106,15 @@ _MISSING_FAMILY = {
 
 def _measure_windows(inputs, application, by_source, check):
     measured, coverage = {}, {}
-    for sid, windows in by_source.items():
+    def measure(item):
+        sid, windows = item
         check()
         accepted = [window for window in windows if window['end_ns']-window['start_ns'] <= _WINDOW_LIMIT_NS]
-        coverage[sid] = dict(outside_budget=[window['id'] for window in windows
-                                             if window['end_ns']-window['start_ns'] > _WINDOW_LIMIT_NS])
+        source_coverage = dict(outside_budget=[window['id'] for window in windows
+                                              if window['end_ns']-window['start_ns'] > _WINDOW_LIMIT_NS])
         if not accepted:
-            coverage[sid]['reason'] = 'stage_window_exceeds_native_query_budget'
-            continue
+            source_coverage['reason'] = 'stage_window_exceeds_native_query_budget'
+            return sid, None, source_coverage
         try:
             with inputs.borrow([sid], check) as sources:
                 source = sources[sid]
@@ -137,10 +139,15 @@ def _measure_windows(inputs, application, by_source, check):
         except (OSError, RuntimeError, ValueError) as exc:
             check()
             LOG.warning('stage=operation_resource_query source=%s error=%s', sid, exc)
-            coverage[sid].update(reason='resource_query_failed', error=str(exc))
-            continue
-        coverage[sid].update({key: value for key, value in result.items() if key != 'windows'})
-        measured[sid] = {window['id']: window for window in result['windows']}
+            source_coverage.update(reason='resource_query_failed', error=str(exc))
+            return sid, None, source_coverage
+        source_coverage.update({key: value for key, value in result.items() if key != 'windows'})
+        return sid, {window['id']: window for window in result['windows']}, source_coverage
+
+    for sid, windows, source_coverage in map_summary_queries(inputs, measure, by_source.items()):
+        coverage[sid] = source_coverage
+        if windows is not None:
+            measured[sid] = windows
     return measured, coverage
 
 

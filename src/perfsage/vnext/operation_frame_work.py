@@ -6,6 +6,7 @@ import json
 from perfsage import native_unit
 from .contracts import stable_id
 from .operation_radar import investigate_capture
+from .summary_sources import map_summary_queries
 
 
 def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None):
@@ -102,7 +103,8 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
     cancelled = lambda: (check() or False)
     measurements = {stable_id('operation-frame-work', key): value for key, value in saved.items()}
     source_gaps = {}
-    for source, items in by_source.items():
+    def measure(item):
+        source, items = item
         check()
         borrowed = plan.source_inputs.borrow([source], check) if plan.source_inputs is not None else nullcontext(plan.sources)
         try:
@@ -115,12 +117,14 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
             raise
         except (OSError, ValueError, RuntimeError) as error:
             check()
-            source_gaps[source] = str(error)
-            continue
-        if result['status'] != 'measured':
-            source_gaps[source] = result['reason']
-            continue
-        measurements.update((item['id'], item) for item in result['frame_work'])
+            return source, None, str(error)
+        return (source, result['frame_work'], None) if result['status'] == 'measured' else (source, None, result['reason'])
+
+    for source, measured, gap in map_summary_queries(plan.source_inputs, measure, by_source.items()):
+        if measured is not None:
+            measurements.update((item['id'], item) for item in measured)
+        else:
+            source_gaps[source] = gap
 
     pairs = []
     for row in rows:

@@ -1,11 +1,13 @@
 """Borrow bounded prepared inputs while exporting summary evidence, then release."""
 from contextlib import contextmanager, ExitStack
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from itertools import islice
 import json
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from uuid import uuid4
 from perfsage import native_unit
 from perfsage.native_trace_text import export_frame_window, export_window
@@ -15,37 +17,54 @@ from .source_preparation import prepare_sources, native_raw_format
 from .source_snapshot import _source_location_error, _source_snapshot_error
 
 
+_TRACE_CONCURRENCY = 2
+
+
+def map_summary_queries(inputs, query, items):
+    pool = getattr(inputs, 'query_pool', None)
+    if pool is None:
+        yield from map(query, items)
+        return
+    items = iter(items)
+    while batch := tuple(islice(items, _TRACE_CONCURRENCY)):
+        yield from pool.map(query, batch)
+
+
 class SummarySourceInputs:
     def __init__(self, run, manifest, lifecycle=None):
         self.run = Path(run)
         self.sources = {row['source_id']: row for row in manifest['sources']}
         self.configuration = manifest['config']
         self.lifecycle = lifecycle
-        # The existing acquisition owner releases source directories by identity,
-        # not by lease. Share one guard across all operation/frame exporters.
-        self.lock = Lock()
+        # Acquisition releases by identity. Hold the corresponding guard until
+        # the query returns, including when a second capture shares that identity.
+        self._source_keys = {sid: row.get('acquisition_ref') or row.get('acquired_ref') or row.get('path') or sid
+                             for sid, row in self.sources.items()}
+        self._source_locks = {key: Lock() for key in self._source_keys.values()}
+        self._trace_slots = BoundedSemaphore(_TRACE_CONCURRENCY)
+        self._profile_lock = Lock()
+        self.query_pool = None
         self._query = None
         self._profiles = {}
         self._profile_bytes = 0
 
     @contextmanager
     def cached(self):
-        if environ.get('PERFSAGE_SUMMARY_FACT_REUSE') == '0':
-            yield self
-            return
-        with TemporaryDirectory(prefix='summary-facts-', dir=self.run) as directory:
-            with native_unit.summary_fact_cache(directory) as query:
-                self._query = query
-                try:
-                    yield self
-                finally:
-                    self._query = None
-                    self._profiles.clear()
-                    self._profile_bytes = 0
+        with ExitStack() as stack:
+            if environ.get('PERFSAGE_SUMMARY_FACT_REUSE') != '0':
+                directory = stack.enter_context(TemporaryDirectory(prefix='summary-facts-', dir=self.run))
+                self._query = stack.enter_context(native_unit.summary_fact_cache(directory))
+            # Bound the number of resident native queries across all operations.
+            self.query_pool = ThreadPoolExecutor(max_workers=_TRACE_CONCURRENCY, thread_name_prefix='summary-trace')
+            try:
+                yield self
+            finally:
+                self.query_pool.shutdown(wait=True, cancel_futures=True)
+                self.query_pool = self._query = None
+                self._profiles.clear()
+                self._profile_bytes = 0
 
     def execute(self, request, *, cancelled):
-        # Source queries are called inside borrow(), which also owns access
-        # to the native summary cache throughout the call.
         if self._query is None:
             return native_unit.execute(request, cancelled=cancelled)
         assets = request.get('input_assets') or ()
@@ -55,7 +74,9 @@ class SummarySourceInputs:
         if frame_profile:
             token = hashlib.sha256(json.dumps(request,sort_keys=True,ensure_ascii=False,
                 allow_nan=False,separators=(',',':')).encode('utf8')).digest()
-            if previous := self._profiles.get(token):
+            with self._profile_lock:
+                previous = self._profiles.get(token)
+            if previous:
                 if cancelled():
                     raise native_unit.NativeUnitCancelled('operation frame profile query cancelled')
                 return json.loads(previous)
@@ -65,11 +86,14 @@ class SummarySourceInputs:
                 prepared=dict(source,_summary_full_fact_path=str(facts))
                 request=dict(request,input_assets=[prepared]) if assets else dict(request,source=prepared)
         receipt = self._query(request, cancelled=cancelled)
-        if frame_profile and self._profile_bytes < 8*1024*1024:
+        with self._profile_lock:
+            cache_profile = frame_profile and self._profile_bytes < 8*1024*1024
+        if cache_profile:
             packet=json.dumps(receipt,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf8')
-            if len(packet) <= 8*1024*1024-self._profile_bytes:
-                self._profiles[token]=packet
-                self._profile_bytes+=len(packet)
+            with self._profile_lock:
+                if token not in self._profiles and len(packet) <= 8*1024*1024-self._profile_bytes:
+                    self._profiles[token]=packet
+                    self._profile_bytes+=len(packet)
         return receipt
 
     def export(self, source, output, start, end, *, bounded, cancelled):
@@ -85,11 +109,14 @@ class SummarySourceInputs:
         if any(identity not in self.sources for identity in identities):
             raise ValueError('summary export source is outside the frozen manifest')
         planned = [self.sources[identity] for identity in identities]
-        while True:
-            check()
-            if self.lock.acquire(timeout=.1):
-                break
-        try:
+        with ExitStack() as guards:
+            locks = [self._source_locks[key] for key in sorted({self._source_keys[identity] for identity in identities})]
+            for lock in (*locks, self._trace_slots):
+                while True:
+                    check()
+                    if lock.acquire(timeout=.1):
+                        guards.callback(lock.release)
+                        break
             check()
             working = self.run / 'summary-inputs' / uuid4().hex
             unit = 'summary-export'
@@ -148,5 +175,3 @@ class SummarySourceInputs:
                             ' reason=' + str(source.get('error') or source.get('status')))
                 prepared_by_id = {row['source_id']: row for row in assets}
                 yield {identity: prepared_by_id[identity] for identity in identities}
-        finally:
-            self.lock.release()

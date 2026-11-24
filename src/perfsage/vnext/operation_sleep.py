@@ -7,6 +7,7 @@ import logging
 from perfsage import native_unit
 from .contracts import stable_id
 from .native_execution import _request
+from .summary_sources import map_summary_queries
 
 
 LOG = logging.getLogger(__name__)
@@ -23,7 +24,8 @@ def investigate(plan, waits, check):
             continue
         by_source[source][thread, start, end] = wake
     measured = {}
-    for source_id, windows in by_source.items():
+    def read_source(item):
+        source_id, windows = item
         check()
         borrow = (plan.source_inputs.borrow([source_id], check) if plan.source_inputs is not None
                   else nullcontext(plan.sources))
@@ -50,17 +52,18 @@ def investigate(plan, waits, check):
         except (OSError, RuntimeError, ValueError):
             check()
             LOG.exception('stage=operation_sleep_investigation source_id=%s', source_id)
-            for key in windows:
-                measured[(source_id, *key)] = dict(status='source_investigation_failed')
-            continue
-        for key in windows:
-            measured[(source_id, *key)] = dict(status='dependency_unresolved')
+            return {(source_id, *key): dict(status='source_investigation_failed') for key in windows}
+        receipts = {(source_id, *key): dict(status='dependency_unresolved') for key in windows}
         for row in result['analysis']['findings']:
             if row.get('analysis_purpose') != 'explicit_window' or row.get('observation_id') not in scopes:
                 continue
             key = row['thread_id'], row['start_ns'], row['end_ns']
             if key in windows:
-                measured[(source_id, *key)] = _project(row['result'], windows[key])
+                receipts[(source_id, *key)] = _project(row['result'], windows[key])
+        return receipts
+
+    for receipts in map_summary_queries(plan.source_inputs, read_source, by_source.items()):
+        measured.update(receipts)
     return measured
 
 

@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -55,6 +57,27 @@ def aligned_events(target, baseline, bounds):
     ]
     return dict(anchors=anchors, matched_events=anchors, event_differences=[],
                 application_observed={'target': True, 'baseline': True})
+
+
+def test_execution_alignment_queries_two_shared_executions_concurrently():
+    plan = make_plan()
+    for side in ('target', 'baseline'):
+        first, second = f'shared-{side}', f'other-{side}'
+        plan.sources[second] = dict(plan.sources[first], source_id=second, test_case_execution_id='other')
+        plan.rows[second] = dict(plan.rows[first], source_id=second, observation_id=second)
+        scope = next(row for row in plan.operation_scopes if row['source_id'] == first)
+        plan.operation_scopes.append(dict(scope, source_id=second, test_case_execution_id='other'))
+
+    ready = Barrier(2, timeout=10)
+    def align(target, baseline, bounds):
+        ready.wait()
+        return aligned_events(target, baseline, bounds)
+
+    expected = review_execution_flow(plan, aligned_events)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        result = review_execution_flow(plan, align, source_inputs=SimpleNamespace(query_pool=pool))
+    assert result == expected
+    assert {row['execution_id'] for row in result['executions'] if row['status']=='comparable'} == {'shared', 'other'}
 
 
 @pytest.mark.parametrize(('platform','format'), [('aosp','text_ftrace'),('guest','text_ftrace'),

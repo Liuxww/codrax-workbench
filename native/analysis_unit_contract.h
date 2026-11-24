@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 
 // Complete-unit boundary, 2026-10-16. ABI presence is not behavioral acceptance.
 // Ownership and responsibilities: docs/native-analysis-completion-plan.md.
@@ -64,6 +65,7 @@ struct SourceEntry {
     std::size_t residency_index=std::size_t(-1); // Internal cache slot, never serialized.
 };
 class SummaryFactCache {
+    std::mutex mutex_;
     struct Saved {
         SourceEntry entry;
         Value decode_statistics;

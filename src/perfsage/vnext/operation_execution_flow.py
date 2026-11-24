@@ -3,6 +3,7 @@ from collections import defaultdict
 from copy import copy
 
 from .local_tools import _source_matches
+from .summary_sources import map_summary_queries
 from .summary_trace_intervals import _bounds, _operation_bounds, _source_bounds
 
 
@@ -13,7 +14,7 @@ _DURATION_DIFFERENCE_PERCENT = 25
 
 
 def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None,
-                          high_level_behavior=False):
+                          high_level_behavior=False, source_inputs=None):
     operation = plan.operation
     case = operation['test_scene_name']
     summaries = {source['source_id']: source for source in source_summaries}
@@ -230,10 +231,9 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     # Give the existing event query the verified range from each operation's
     # own start, checking suspected differences before other shared executions.
     pending.sort(key=lambda item: not item[0].get('duration_comparison', {}).get('suspected', False))
+    alignments = []
     for decision, a, b in pending:
         execution = decision['execution_id']
-        operation_bounds = {sid: decision['operation_windows'][sid] for sid in (a, b)}
-        capture_bounds = {sid: decision['observed_windows'][sid] for sid in (a, b)}
         initial = []
         for sid in (a, b):
             valid = [item for item in startup[sid] if item.get('state') in ('cold','hot')
@@ -249,8 +249,18 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if align_events is None:
             decision['reason'] = 'operation_events_unchecked'
             continue
+        alignments.append((decision, a, b))
+
+    def read_alignment(item):
+        decision, a, b = item
+        capture_bounds = {sid: decision['observed_windows'][sid] for sid in (a, b)}
         comparison = (align_events(a, b, capture_bounds, operation_boundaries=decision['operation_boundaries'])
                       if high_level_behavior else align_events(a, b, capture_bounds))
+        return decision, a, b, capture_bounds, comparison
+
+    for decision, a, b, capture_bounds, comparison in map_summary_queries(source_inputs, read_alignment, alignments):
+        execution = decision['execution_id']
+        operation_bounds = {sid: decision['operation_windows'][sid] for sid in (a, b)}
         if comparison is None:
             decision['reason'] = 'operation_trace_coverage'
             continue

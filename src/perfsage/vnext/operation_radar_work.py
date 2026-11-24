@@ -8,6 +8,7 @@ from perfsage import native_unit
 from .contracts import stable_id
 from .operation_conclusion_policy import Candidate, worth_highlight
 from .operation_radar import investigate_capture
+from .summary_sources import map_summary_queries
 from . import operation_sleep
 
 _MISSING = {
@@ -62,10 +63,11 @@ def collect(plan, work, reviews, check, *, ledger=None):
                 by_source[source][token] = dict(id=token,thread_id=thread,start_ns=start,
                     frame_id=frame['frame_id'],stage_start_ns=lo,stage_end_ns=hi)
         scopes.append((row,members))
-    for source,items in by_source.items():
-        requests = [item for token,item in items.items() if token not in samples]
-        if not requests:
-            continue
+    source_requests = {source: [item for token,item in items.items() if token not in samples]
+                       for source,items in by_source.items()}
+
+    def read_source(item):
+        source, requests = item
         check()
         borrow = plan.source_inputs.borrow([source],check) if plan.source_inputs is not None else nullcontext(plan.sources)
         try:
@@ -79,6 +81,10 @@ def collect(plan, work, reviews, check, *, ledger=None):
         except (OSError,RuntimeError,ValueError):
             check()
             result = dict(status='source_investigation_failed')
+        return requests, result
+
+    active = ((source, requests) for source, requests in source_requests.items() if requests)
+    for requests, result in map_summary_queries(plan.source_inputs, read_source, active):
         for receipt in result.get('frame_work', ()):
             samples[receipt['id']] = receipt.get('radar_before_frame',dict(status='native_radar_window_unavailable'))
         for item in requests:

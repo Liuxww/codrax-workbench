@@ -111,6 +111,7 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
 
 @pytest.mark.parametrize('level,expected',[('medium',5),('high',6)])
 def test_framewise_statistics_are_available_during_and_after_failed_investigation(tmp_path,monkeypatch,level,expected):
+    from threading import Barrier
     from perfsage.vnext import run_publication
     from perfsage.vnext.frame_card_records import SCHEMA
 
@@ -119,6 +120,7 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
     result['frame_card_schema']=SCHEMA
     monkeypatch.setattr(result['findings'],'close',lambda:None,raising=False)
     publications=[];investigated=[]
+    five_operations=Barrier(5,timeout=10)
     def persist(context,validated,*,terminal=True,**kwargs):
         publications.append((validated.result,terminal))
         return validated.result
@@ -139,6 +141,8 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
     def run(context,operation,*args,**kwargs):
         first,terminal=publications[0]
         assert not terminal and all(row.get('operation_statistics') for row in first['overview']['operation_comparison']['rows'])
+        if operation['frame_count_delta']>=4:
+            five_operations.wait()
         investigated.append(operation['frame_count_delta'])
         if operation['frame_count_delta']==8:
             return dict(status='succeeded',operation_evidence_revision=dict(

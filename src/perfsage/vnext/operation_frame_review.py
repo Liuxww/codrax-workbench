@@ -9,6 +9,7 @@ from perfsage.codrax_capacity import SUMMARY_ENDPOINT_CONCURRENCY
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
+from .summary_sources import map_summary_queries
 
 REVIEW_POLICY = 'native-verified-frame-proposals/8'
 COUNTER_EVIDENCE_LABELS = {
@@ -43,7 +44,8 @@ def _stage_profiles(plan, check):
         for sid, span in stage['windows'].items():
             by_source[sid].append(span)
     catalogues = {}
-    for sid, ranges in by_source.items():
+    def read_source(item):
+        sid, ranges = item
         borrowed = plan.source_inputs.borrow([sid], check) if plan.source_inputs is not None else nullcontext(plan.sources)
         with borrowed as sources:
             execute = getattr(plan.source_inputs,'execute',native_unit.execute)
@@ -52,6 +54,9 @@ def _stage_profiles(plan, check):
                 thread_id=0, operation_match_thread=next(iter(selected[sid])),
                 start_ns=min(lo for lo, _ in ranges), end_ns=max(hi for _, hi in ranges)),
                 cancelled=lambda: (check() or False))
+        return sid, catalogue
+
+    for sid, catalogue in map_summary_queries(plan.source_inputs, read_source, by_source.items()):
         if (catalogue.get('trace_integrity') or {}).get('status') != 'loss_observed':
             catalogues[sid] = catalogue['frames']
     for stage in stages:

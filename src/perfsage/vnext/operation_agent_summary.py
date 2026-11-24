@@ -25,6 +25,7 @@ from .operation_count_projection import operation_key
 
 SCHEMA='operation-agent-summary/21-strict-correspondence'
 LOG=logging.getLogger(__name__)
+_OPERATION_CONCURRENCY=5
 
 
 def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False):
@@ -520,7 +521,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     if investigate:
         operations=sorted(operations,key=lambda row: (-(row.get('frame_count_delta') or 0),
             row.get('baseline_count') or 0,row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-    for operation in operations:
+    def prepare_operation(operation):
         check()
         identity=operation['operation_id'];path,_=paths[identity]
         try:
@@ -540,7 +541,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
 
             flow=(review_execution_flow(plan, align if sources is not None else None,
                                         source_summaries=source_summaries, catalog_status=catalog_status,
-                                        high_level_behavior=sources is not None)
+                                        high_level_behavior=sources is not None, source_inputs=sources)
                   if operation.get('has_baseline',True) else None)
             if operation.get('has_baseline',True):
                 plan.use_native_matching(persist=False)
@@ -553,7 +554,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 if not flow['windows']:
                     summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
                                                 execution_flow=flow)
-                    continue
+                    return None
                 if investigate and flow.get('stages'):
                     try:
                         resources = operation_resources.collect(sources, plan, flow, check)
@@ -578,11 +579,18 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
                 saved_frames=operation_ledger.saved_summary_frames(plan),execution_flow=flow,
                 preanalysis_statistics=summary_groups)
-            raw_delta=operation.get('frame_count_delta')
-            modern=investigate and bool(getattr(plan,'admitted_stages',None))
-            within_budget=high or depth_count<5 or (version_delta>0 and depth_delta<=version_delta and (raw_delta or 0)>0)
-            if modern and within_budget and raw_delta is not None and raw_delta>=0 and plan.operation['target_count']:
-                depth_count+=1;depth_delta+=raw_delta
+            return operation, plan, flow, directory
+        except native_unit.NativeUnitCancelled:raise
+        except Exception:
+            check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
+
+    def finish_operation(item):
+        operation, plan, flow, directory, depth = item
+        identity=operation['operation_id']
+        raw_delta=operation.get('frame_count_delta')
+        modern=investigate and bool(getattr(plan,'admitted_stages',None))
+        try:
+            if depth:
                 from .operation_frame_review import review_operation_frames
                 plan.operation_configuration=context.manifest['config']
                 plan.source_inputs=sources
@@ -608,6 +616,35 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         except native_unit.NativeUnitCancelled:raise
         except Exception:
             check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
+
+    def admitted(prepared):
+        nonlocal depth_count, depth_delta
+        for item in prepared:
+            if item is None:
+                continue
+            operation, plan, _, _ = item
+            delta=operation.get('frame_count_delta')
+            within_budget=high or depth_count<5 or (version_delta>0 and depth_delta<=version_delta and (delta or 0)>0)
+            depth=bool(investigate and getattr(plan,'admitted_stages',None) and within_budget and
+                       delta is not None and delta>=0 and plan.operation['target_count'])
+            if depth:
+                depth_count+=1
+                depth_delta+=delta
+            yield (*item, depth)
+
+    if investigate and getattr(sources, 'query_pool', None) is not None:
+        with ThreadPoolExecutor(max_workers=_OPERATION_CONCURRENCY, thread_name_prefix='summary-operation') as pool:
+            for start in range(0, len(operations), _OPERATION_CONCURRENCY):
+                prepared=pool.map(prepare_operation, operations[start:start+_OPERATION_CONCURRENCY])
+                for _ in pool.map(finish_operation, admitted(prepared)):
+                    pass
+        # Admission and output order are independent of worker completion.
+        order=[operation['operation_id'] for operation in operations]
+        statistics={identity:statistics[identity] for identity in order if identity in statistics}
+        ledgers={identity:ledgers[identity] for identity in order if identity in ledgers}
+    else:
+        for item in admitted(map(prepare_operation, operations)):
+            finish_operation(item)
     operation_ledger.adjust_tests([dict(test=test) for _,test in ledgers.values()])
     for identity,(path,test) in ledgers.items():
         check()
@@ -766,7 +803,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         # Keep configuration failures inside the existing per-operation result
         # path so saved statistics and the version report can still publish.
         slots=0
-    concurrency=max(1,min(len(selected)+len(application_reviews),slots))
+    concurrency=max(1,min(len(selected)+len(application_reviews),_OPERATION_CONCURRENCY if framewise else slots))
     LOG.info('stage=operation_summary_admission operations=%d codrax_slots=%d concurrency=%d',
         len(selected),slots,concurrency)
     pool=ThreadPoolExecutor(max_workers=concurrency,thread_name_prefix='report-summary')

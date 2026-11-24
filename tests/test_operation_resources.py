@@ -232,6 +232,7 @@ def test_file_request_separates_completion_wakeup_and_running(tmp_path):
 @pytest.mark.parametrize('platform,layer', [('aosp', 'native'), ('harmony', 'native'),
                                            ('guest', 'host_or_guest_unresolved')])
 def test_native_resource_query_batches_stages_and_clips_scheduler_intervals(tmp_path, platform, layer, capfd):
+    from concurrent.futures import ThreadPoolExecutor
     from perfsage.native_trace_text import export_window
 
     trace = tmp_path / 'system.ftrace'
@@ -258,6 +259,19 @@ def test_native_resource_query_batches_stages_and_clips_scheduler_intervals(tmp_
         configuration=_config(), catalogue_application='app', thread_id=0,
         start_ns=windows[0]['start_ns'], end_ns=windows[-1]['end_ns'], operation_resource_windows=windows)
     receipt = native_unit.execute(request)
+    other_trace = tmp_path / 'other.ftrace'
+    other_trace.write_bytes(trace.read_bytes())
+    other_request = dict(request, source=dict(source, source_id='other', path=str(other_trace)))
+    other_receipt = native_unit.execute(other_request)
+    scratch = tmp_path / 'concurrent-cache'
+    scratch.mkdir()
+    with native_unit.summary_fact_cache(scratch) as query, ThreadPoolExecutor(max_workers=2) as pool:
+        for _ in range(2):
+            receipts = pool.map(lambda item: query(item, cancelled=lambda:False), (request, other_request))
+            assert list(receipts) == [receipt, other_receipt]
+        assert len(list(scratch.glob('summary-*.psfacts'))) == 2
+        assert len(list(scratch.glob('text-*.psindex'))) == 2
+    capfd.readouterr()
     with native_unit.summary_fact_cache(tmp_path) as query:
         assert query(request,cancelled=lambda:False) == receipt
         assert query(request,cancelled=lambda:False) == receipt

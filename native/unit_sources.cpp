@@ -2193,6 +2193,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
 namespace perfsage::unit {
 
 std::shared_ptr<const OpenTraceFile> SummaryFactCache::open_input(const std::string& path,const Value& asset) {
+    std::lock_guard<std::mutex> guard(mutex_);
     const auto key=Value(Array{path,input_identity(asset)}).json();
     if(const auto found=raw_inputs_.find(key);found!=raw_inputs_.end())return found->second;
     auto opened=std::make_shared<OpenTraceFile>(path.c_str());
@@ -2207,6 +2208,7 @@ std::shared_ptr<const OpenTraceFile> SummaryFactCache::open_input(const std::str
 
 std::string SummaryFactCache::text_index(const std::string& path,const Value& asset,
         const MappedInput& mapped,const std::uint32_t* cancelled) {
+    std::lock_guard<std::mutex> guard(mutex_);
     constexpr std::uintmax_t budget=4ULL*1024*1024*1024;
     const auto key=Value(Array{path,input_identity(asset)}).json();
     if(const auto found=text_indexes_.find(key);found!=text_indexes_.end())
@@ -2245,6 +2247,7 @@ std::string SummaryFactCache::text_index(const std::string& path,const Value& as
 }
 
 bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const ControlView& control) {
+    std::lock_guard<std::mutex> guard(mutex_);
     const auto saved=entries_.find(key);
     if(saved==entries_.end())return false;
     try {
@@ -2267,6 +2270,8 @@ bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const C
 }
 
 void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,const ControlView& control) {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if(entries_.count(key))return;
     constexpr std::uintmax_t budget=8ULL*1024*1024*1024;
     if(bytes_>=budget)return;
     const auto file=(std::filesystem::u8path(directory_)/("summary-"+std::to_string(next_++)+".psfacts")).u8string();

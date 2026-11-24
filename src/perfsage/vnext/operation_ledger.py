@@ -9,7 +9,7 @@ from .contracts import stable_id
 from .operation_conclusion_policy import Candidate, merge_verified_findings, select_conclusions, worth_highlight
 from .operation_evidence import _platform
 from .operation_radar import compare_windows, investigate_capture, phase_references, window_measurement
-from .summary_sources import SummarySourceInputs
+from .summary_sources import SummarySourceInputs, map_summary_queries
 from .summary_editor import fact_content, fact_html, section_html
 
 
@@ -392,7 +392,8 @@ def supplement_render_waits(plan, work, ledger, check):
                 requests[source_id, tuple(row['stage_windows'][source_id])].append((frame, wake))
     if not requests:
         return
-    for (source_id, span), matches in requests.items():
+    def read_render_work(item):
+        (source_id, span), matches = item
         check()
         frames = [dict(thread_id=tid, frame_id=frame_id)
                   for tid, frame_id in dict.fromkeys((frame['thread_id'], frame['frame_id']) for frame, _ in matches)]
@@ -405,9 +406,9 @@ def supplement_render_waits(plan, work, ledger, check):
             raise
         except (OSError, RuntimeError, ValueError):
             check()
-            continue
+            return matches, {}
         if result['status'] != 'measured' or (result.get('trace_integrity') or {}).get('status') == 'loss_observed':
-            continue
+            return matches, {}
         verified = {}
         for sequence in result['sequences']:
             for frame in sequence['investigations']:
@@ -415,6 +416,9 @@ def supplement_render_waits(plan, work, ledger, check):
                     if edge.get('waker_scheduler'):
                         key = (sequence['thread_id'], frame['frame_id'], edge['start_ns'], edge['end_ns'], edge['waker_tid'])
                         verified[key] = edge
+        return matches, verified
+
+    for matches, verified in map_summary_queries(plan.source_inputs, read_render_work, requests.items()):
         for frame, wake in matches:
             key = (frame['thread_id'], frame['frame_id'], wake['start_ns'], wake['end_ns'], wake['waker_tid'])
             if edge := verified.get(key):
