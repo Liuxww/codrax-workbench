@@ -51,16 +51,16 @@ def investigate(plan, waits, check):
             check()
             LOG.exception('stage=operation_sleep_investigation source_id=%s', source_id)
             for key in windows:
-                measured[source_id, *key] = dict(status='source_investigation_failed')
+                measured[(source_id, *key)] = dict(status='source_investigation_failed')
             continue
         for key in windows:
-            measured[source_id, *key] = dict(status='dependency_unresolved')
+            measured[(source_id, *key)] = dict(status='dependency_unresolved')
         for row in result['analysis']['findings']:
             if row.get('analysis_purpose') != 'explicit_window' or row.get('observation_id') not in scopes:
                 continue
             key = row['thread_id'], row['start_ns'], row['end_ns']
             if key in windows:
-                measured[source_id, *key] = _project(row['result'], windows[key])
+                measured[(source_id, *key)] = _project(row['result'], windows[key])
     return measured
 
 
