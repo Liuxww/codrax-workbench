@@ -156,3 +156,35 @@ def release_sources(run, working, lifecycle):
         release_batch(run, working['unit_id'], working.get('sources', []), working['manifest'])
         if lifecycle is not None: lifecycle.release(working.get('sources', []))
     working['released']=True
+
+
+def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled):
+    """Read staged raw inputs before granting compute slots, in manifest order."""
+    from ctypes import c_ubyte
+    from os import fstat
+    from perfsage.stage_cache_vnext import _native_path
+
+    by_source={asset['source_id']:asset for asset in assets}
+    inputs=[]
+    for source in sources:
+        asset=by_source[source['source_id']]
+        inputs.append(None)
+        if asset.get('status') not in ('observed','discovered'):continue
+        _check(cancelled)
+        try:
+            with open(_native_path(asset['path']), 'rb', buffering=0) as stream:
+                size=fstat(stream.fileno()).st_size
+                if not size or size>min(reservation,max_trace_bytes):continue
+                buffer=(c_ubyte*size)()
+                view=memoryview(buffer).cast('B')
+                offset=0
+                while offset<size:
+                    _check(cancelled)
+                    length=stream.readinto(view[offset:offset+8*1024*1024])
+                    if not length:raise OSError('short staged Trace read')
+                    offset+=length
+                inputs[-1]=buffer
+                reservation-=size
+        except OSError as error:
+            asset.update(status='failed',error=f'staged Trace read failed: {error}')
+    return inputs

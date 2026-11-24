@@ -29,6 +29,7 @@
 #include "unit_memory_observation.h"
 #include "value_array.h"
 #include "unit_execution_progress.h"
+#include "window_source_index.h"
 #include <algorithm>
 #include <optional>
 #include <chrono>
@@ -612,12 +613,17 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value frame_context=Value::object();
     Value startup_states=Value::array();
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
+    std::vector<WindowSourceIndex> mapped_indexes;
     Value load_policy=config;
     if(windowed) {
         for(const auto& asset:request.at("input_assets").items())
             if(asset.at("format").text()!="openharmony_sys"&&asset.at("format").text()!="text_ftrace")
                 throw std::invalid_argument("frame windows require native SYS or text ftrace inputs");
         load_policy["_frame_catalogue_only"]=I(1);
+        if(!control.window_indexes) {
+            mapped_indexes.resize(manifest.at("sources").items().size());
+            control.window_indexes=&mapped_indexes;
+        }
     }
     enter(windowed?"frame_catalogue_scan":"load_sources");
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
@@ -675,6 +681,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         sources=SourceSet();memory.mark("frame_catalogue_released");
         enter("window_fact_load");
         sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
+        control.window_indexes->clear();control.window_indexes=nullptr;
     }
     memory.mark("trace_loaded");
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
@@ -1349,7 +1356,8 @@ void compact_checkpoint(Value& value,const std::uint32_t* stop){
 int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std::uint32_t* cancelled,
         PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
         ResultProgressObserver observer,void* observer_context,PerfsageResultWriter writer,void* writer_context,
-        OwnedUnitOutcome* borrowed,OwnedUnitOutcome** retained,SummaryFactCache* summary_facts) noexcept {
+        OwnedUnitOutcome* borrowed,OwnedUnitOutcome** retained,SummaryFactCache* summary_facts,
+        const WindowRawInput* window_inputs,std::size_t window_input_count) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
@@ -1412,6 +1420,17 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         ReductionProgress progress;progress.callback=observer;progress.context=observer_context;
         ControlView control{cancelled};control.progress=observer?&progress:nullptr;
         check(control);auto request=parse_json({bytes,size});check(control);
+        std::vector<WindowSourceIndex> window_indexes;
+        if(window_inputs) {
+            if(request.at("schema").text()!="native-analysis-unit-request/1"||request.at("frame_fact_window_ms").null()||
+               window_input_count!=request.at("manifest").at("sources").items().size())
+                throw std::invalid_argument("prepared window inputs require frame windows and manifest source order");
+            window_indexes.resize(window_input_count);
+            for(std::size_t i=0;i<window_input_count;++i)if(window_inputs[i].data)
+                window_indexes[i].raw=std::make_shared<const MappedInput>(window_inputs[i].data,
+                    window_inputs[i].size,(std::numeric_limits<std::uint64_t>::max)());
+            control.window_indexes=&window_indexes;
+        }
         if(summary_facts) {
             const auto schema=request.at("schema").text();
             if(schema!="native-summary-frame-scan-request/1"&&schema!="native-analysis-unit-request/1")
@@ -1555,6 +1574,16 @@ PERFSAGE_KERNEL int perfsage_execute_analysis_unit_owned(const char* bytes,std::
     const auto code=perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
         perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,nullptr,&retained);
     *outcome=retained;return code;
+}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_window_inputs(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void** outcome,
+        const perfsage::unit::WindowRawInput* inputs,std::size_t input_count){
+    perfsage::unit::OwnedUnitOutcome* retained=nullptr;
+    const auto code=perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
+        perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,nullptr,outcome?&retained:nullptr,
+        nullptr,inputs,input_count);
+    if(outcome)*outcome=retained;
+    return code;
 }
 PERFSAGE_KERNEL int perfsage_native_outcome_tools(const char* bytes,std::size_t size,
         const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void* outcome){

@@ -69,7 +69,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
                      minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
-                     input_prepare=None,input_workers=8,completion_slot_limit=8):
+                     input_prepare=None,input_workers=8,completion_slot_limit=8,
+                     prepared_weight=None):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -81,6 +82,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     argument. Raw bytes remain reserved through both phases until retirement.
     """
     capacity = max(1, capacity)
+    def weight_for(job):
+        return (prepared_weight(job) if prepared_weight is not None else
+                resident_batch_bytes(job['batch']['sources'],byte_capacity))
     if input_prepare is not None and (not callable(input_prepare) or completion_slots is None):
         raise ValueError('input_prepare requires a callable and phased completion')
     if type(input_workers) is not int or input_workers<1:
@@ -129,7 +133,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                     if job is not None:break
                     check();sleep(.05)
                 remaining.remove(job)
-                resident_batch_bytes(job['batch']['sources'],byte_capacity)
+                weight_for(job)
                 result=(prepare(job,limits[id(job)],lambda:None,input_prepare(job)) if input_prepare is not None else
                         prepare(job,limits[id(job)],lambda:None) if completion_slots is not None else
                         prepare(job,limits[id(job)]))
@@ -227,8 +231,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         room_threads=input_workers-sum(not f.done() for f,_ in inputs.values())-int(protect_input)
                         for index in raw_ready:
                             if room_units<=0 or room_threads<=0:break
-                            weight=resident_batch_bytes(jobs[index]['batch']['sources'],byte_capacity)
-                            head_weight=(resident_batch_bytes(jobs[waiting[0]]['batch']['sources'],byte_capacity)
+                            weight=weight_for(jobs[index])
+                            head_weight=(weight_for(jobs[waiting[0]])
                                          if protect_input else 0)
                             if byte_capacity is not None and resident_bytes+weight+head_weight>byte_capacity:break
                             future=input_pool.submit(input_prepare,jobs[index])
@@ -286,9 +290,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         if not can_admit():
                             record_wait('memory_headroom');break
                         weight=(inputs[candidate][1] if input_pool is not None else
-                                resident_batch_bytes(job['batch']['sources'],byte_capacity))
+                                weight_for(job))
                         if byte_capacity is not None and input_pool is None:
-                            head_weight=(resident_batch_bytes(jobs[cursor]['batch']['sources'],byte_capacity)
+                            head_weight=(weight_for(jobs[cursor])
                                          if protect_head else 0)
                             if resident_bytes+weight+head_weight>byte_capacity:
                                 record_wait('ordered_head' if protect_head else 'resident_storage');break

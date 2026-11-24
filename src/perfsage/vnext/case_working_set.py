@@ -10,22 +10,45 @@ from .source_prefetch import SourcePrefetch
 from .source_snapshot import _source_location_error
 
 
-def _mount_key(source):
-    """Discovery's device identity identifies mounts without another stat."""
+def _cifs_servers():
+    """Map Linux discovery device IDs to the backing CIFS server."""
+    if os.name != 'posix':
+        return {}
+    try:
+        mounts = Path('/proc/self/mountinfo').read_text(encoding='utf-8', errors='surrogateescape')
+    except FileNotFoundError:
+        return {}  # Non-Linux POSIX hosts use discovery's device identity.
+    servers = {}
+    for mount in mounts.splitlines():
+        fields, _, filesystem = mount.partition(' - ')
+        kind, source, options = filesystem.split(' ', 2)
+        if kind not in ('cifs', 'smb3'):
+            continue
+        host = next((option[5:] for option in options.split(',') if option.startswith('addr=')),
+                    source.lstrip('/').split('/', 1)[0].casefold())
+        major, minor = fields.split()[2].split(':')
+        servers[os.makedev(int(major), int(minor))] = host
+    return servers
+
+
+def _mount_key(source, servers):
+    """Group CIFS mounts by endpoint and other inputs by discovered device."""
     identity=source.get('file_identity') or {}
     observed=identity.get('fingerprint') or []
-    if observed and observed[0]:return ('device',observed[0])
+    if observed and observed[0]:
+        device = observed[0]
+        return ('cifs', servers[device]) if device in servers else ('device', device)
     # Legacy manifests without device observations keep one conservative pool.
     return ('legacy',Path(source['path']).anchor)
 
 
-def _interleave_mounts(jobs):
+def _interleave_mounts(jobs, servers):
     """Vary the acquisition frontier only; retain unit/source compute order."""
     from collections import deque
     groups={}
     for job in jobs:
         sources=job['batch']['sources']
-        key=_mount_key(sources[0]) if sources else ('empty',)
+        key=_mount_key(sources[0], servers) if sources else ('empty',)
         groups.setdefault(key,deque()).append(job)
     pending=deque(groups.values());ordered=[]
     while pending:
@@ -125,17 +148,24 @@ def remove_owned(run, target):
 
 class WorkingSetPrefetch(SourcePrefetch):
     """Shared-file acquisition using the version pipeline's bounded prefetch."""
-    def __init__(self,run,jobs,lanes,check,needed):
+    def __init__(self,run,jobs,lanes,check,needed,*,ordered=False):
         import shutil
         self.run=Path(run);self.states={}
-        planned=_interleave_mounts([job for job in jobs if needed(job)])
+        self.servers = _cifs_servers()
+        planned = [job for job in jobs if needed(job)]
+        if not ordered:
+            planned = _interleave_mounts(planned, self.servers)
         self.eligible={id(job) for job in planned}
         super().__init__(planned,lanes,shutil.disk_usage(run).free,None,check,
                          lambda job:id(job) in self.eligible)
+        self.max_pending = lanes
+        logging.getLogger('perfsage.vnext').warning(
+            'stage=shared_copy_admission resident_unit_limit=%d limit_bytes=%d',
+            self.max_pending,self.capacity)
 
     def _make_pool(self,workers):
         from concurrent.futures import ThreadPoolExecutor
-        mounts=dict.fromkeys(_mount_key(source) for job in self.jobs for source in job['batch']['sources'])
+        mounts=dict.fromkeys(_mount_key(source, self.servers) for job in self.jobs for source in job['batch']['sources'])
         # Separate executors prevent one slow mount from occupying another's
         # copy turns. At most eight per mount and 64 threads across this run.
         count=min(64,max(1,len(mounts)))
@@ -180,7 +210,7 @@ class WorkingSetPrefetch(SourcePrefetch):
         for source in sources:
             key=(source['source_id'],source['path'])
             if key not in unique:
-                unique[key]=self.copy_pools[_mount_key(source)].submit(
+                unique[key]=self.copy_pools[_mount_key(source, self.servers)].submit(
                     _stage_source,root,batch,unit,source,_source_snapshot_error,self._check)
             futures.append(unique[key])
         return futures

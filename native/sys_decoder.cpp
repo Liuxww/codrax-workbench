@@ -541,12 +541,29 @@ SYS_API int perfsage_summary_export_sys(void* owner,const char* source_json,cons
 }
 // The buffer is borrowed synchronously. No source event or Python callback crosses
 // the ABI; cancellation is a caller-owned flag checked between bounded batches.
-// The buffer is borrowed synchronously. No source event or Python callback crosses
-// the ABI; cancellation is a caller-owned flag checked between bounded batches.
+struct SysFactRecord {
+    std::uint64_t timestamp,offset;
+    std::uint32_t id;
+    std::uint16_t length,cpu;
+};
+struct SysFactIndex {
+    Reader reader;
+    std::unordered_map<std::uint32_t,std::string> event_names;
+    std::map<std::int64_t,std::string> names;
+    std::map<std::int64_t,std::int64_t> processes;
+    perfsage::facts::Store captured_metadata;
+    perfsage::facts::Array section_inventory;
+    std::unordered_map<std::uint32_t,EventDecodePlan> decode_plans;
+    std::vector<SysFactRecord> records;
+    std::uint64_t header_offset=0;
+    SysFactIndex(const unsigned char* data,std::uint64_t size,std::uint64_t max_events):reader(data,size,max_events){}
+};
+
 static int sys_facts_build(const unsigned char* data,std::uint64_t size,
     std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
     const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
-    const char* const* present_fields,int present_continuous,void** output,int metadata_only,const std::int64_t* ranges=nullptr,std::size_t range_count=0)noexcept{
+    const char* const* present_fields,int present_continuous,void** output,int metadata_only,
+    const std::int64_t* ranges=nullptr,std::size_t range_count=0,std::shared_ptr<void>* shared_index=nullptr)noexcept{
     if(output)*output=nullptr;sys_facts_error.clear();
     try{
         if(!output||!data)throw std::runtime_error("invalid HiTrace fact build input");
@@ -554,15 +571,14 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             throw FactsBudgetExceeded("trace byte budget exceeded");
         if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
             throw FactsBudgetExceeded("trace event budget exceeds signed 64-bit fact limits");
-        Reader reader(data,size,max_events);
-        std::unordered_map<std::uint32_t,std::string> event_names;
-        std::map<std::int64_t,std::string> names;std::map<std::int64_t,std::int64_t> processes;
+        const bool indexed=shared_index&&*shared_index;
+        auto index=indexed?std::static_pointer_cast<SysFactIndex>(*shared_index):
+            std::make_shared<SysFactIndex>(data,size,max_events);
+        auto& [reader,event_names,names,processes,captured_metadata,section_inventory,decode_plans,records,header_offset]=*index;
+        if(!indexed) {
         std::vector<SysSegment> segments;
-        perfsage::facts::Store captured_metadata;
-        perfsage::facts::Array section_inventory;
-        const auto header_offset=load_sys_metadata(reader,max_bytes,max_events,cancelled,event_names,
+        header_offset=load_sys_metadata(reader,max_bytes,max_events,cancelled,event_names,
             names,processes,segments,captured_metadata,section_inventory);
-        std::unordered_map<std::uint32_t,EventDecodePlan> decode_plans;
         decode_plans.reserve(reader.formats.size());
         for(const auto& item:reader.formats) {
             const auto& name=event_names.at(item.first);const auto uses=perfsage::facts::event_uses(name);
@@ -594,12 +610,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             if(length)reader.pages.push_back({checked_stamp(base,delta),p,base,cpu});
         }
         std::sort(reader.pages.begin(),reader.pages.end(),[](const Page& a,const Page& b){return std::tie(a.stamp,a.offset,a.base,a.cpu)<std::tie(b.stamp,b.offset,b.base,b.cpu);});
-        perfsage::facts::Builder builder;
         for(const auto& segment:segments)if(segment.size%4096)
             perfsage::facts::note_trace_loss(captured_metadata,"sys_partial_raw_page",1);
+        }
+        perfsage::facts::Builder builder;
         for(const auto& item:std::get<perfsage::facts::Object>(captured_metadata.metadata.data))
             builder.store.metadata[item.first]=item.second;
-        builder.store.metadata["sys_sections"]=std::move(section_inventory);
+        builder.store.metadata["sys_sections"]=shared_index?section_inventory:std::move(section_inventory);
         std::int64_t first_observed=-1,last_observed=0;
         for(std::size_t i=0;i<present_count;++i){if(!present_names||!present_names[i])throw std::runtime_error("invalid present adapter");builder.present_names.emplace_back(present_names[i]);}
         if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";
@@ -612,14 +629,23 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         std::uint64_t payload_attempts=0,header_attempts=0;
         std::uint64_t skipped_outside_windows=0;
         perfsage::facts::Object header_counts;
-        while(reader.next(cursor)){
-            const auto record=std::get<1>(cursor),length=std::get<2>(cursor);if(length<2)continue;
-            const auto id=std::uint32_t(reader.number(record,2));const auto found=reader.formats.find(id);if(found==reader.formats.end())continue;
+        reader.line=0;
+        while(indexed?reader.line<records.size():reader.next(cursor)){
+            SysFactRecord item;
+            if(indexed)item=records[reader.line];
+            else {
+                const auto record=std::get<1>(cursor),length=std::get<2>(cursor);if(length<2)continue;
+                const auto id=std::uint32_t(reader.number(record,2));
+                if(!reader.formats.count(id))continue;
+                item={std::get<0>(cursor),record,id,static_cast<std::uint16_t>(length),
+                    static_cast<std::uint16_t>(std::get<5>(cursor))};
+                if(shared_index)records.push_back(item);
+            }
+            const auto [timestamp,record,id,length,cpu]=item;
             if(++reader.line>max_events)throw FactsBudgetExceeded("trace event budget exceeded");
             if((reader.line&4095)==1&&cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
-            const auto& format=found->second;
+            const auto& format=reader.formats.at(id);
             const auto& decode_plan=decode_plans.at(id);
-            const auto timestamp=std::get<0>(cursor);
             if(timestamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
             // Outside-window markers supply compact identity pairs only;
@@ -672,7 +698,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 if(body_fields)body_size+=body_fields-1;
                 if(body_size>max_line)throw FactsBudgetExceeded("decoded event exceeds record budget");
                 const auto name=names.find(tid);
-                builder.consume({std::int64_t(timestamp),tid,std::int64_t(std::get<5>(cursor)),std::int64_t(reader.line),
+                builder.consume({std::int64_t(timestamp),tid,std::int64_t(cpu),std::int64_t(reader.line),
                     event_names.at(id),tid==0?"<idle>":name==names.end()?"<...>":name->second,"",{}});
                 if(first_observed<0)first_observed=std::int64_t(timestamp);
                 last_observed=std::int64_t(timestamp);continue;
@@ -682,7 +708,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                     !(filemap_plan(format).dev->flags&2)) {
                 const auto plan=filemap_plan(format); // invalid schema fails explicitly
                 try {
-                    const auto row=filemap_row(reader,plan,record,length,timestamp,std::get<5>(cursor));
+                    const auto row=filemap_row(reader,plan,record,length,timestamp,cpu);
                     std::ostringstream ino;ino<<"0x"<<std::hex<<row.ino;
                     const auto name=names.find(row.tid);
                     perfsage::facts::Event event{static_cast<std::int64_t>(row.stamp),row.tid,row.cpu,
@@ -703,7 +729,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 last_observed=static_cast<std::int64_t>(timestamp);
                 continue;
             }
-            perfsage::facts::Event e{std::int64_t(timestamp),0,std::int64_t(std::get<5>(cursor)),std::int64_t(reader.line),event_names.at(id),"","",{}};
+            perfsage::facts::Event e{std::int64_t(timestamp),0,std::int64_t(cpu),std::int64_t(reader.line),event_names.at(id),"","",{}};
             std::vector<std::pair<std::string,std::string>> values;
             try{
                 for(const auto& field:format.fields){
@@ -774,7 +800,12 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             builder.store.metadata["fact_windows"]=std::move(selected);
             builder.store.metadata["fact_selection_policy"]="event-time-with-source-resource-state/2";
         }
-        *output=perfsage::facts::own(std::move(builder.store));return 0;
+        *output=perfsage::facts::own(std::move(builder.store));
+        if(shared_index&&!indexed) {
+            std::vector<Page>().swap(reader.pages);
+            *shared_index=std::move(index);
+        }
+        return 0;
     }catch(const FactsBudgetExceeded& e){sys_facts_error=e.what();return 3;}
      catch(const std::exception& e){sys_facts_error=e.what();return 1;}catch(...){sys_facts_error="native SYS fact allocation failed";return 1;}
 }
@@ -807,6 +838,15 @@ SYS_API int perfsage_sys_window_facts_build(const unsigned char* data,std::uint6
     const std::uint32_t* cancelled,const char* const* names,std::size_t count,
     const char* const* fields,int continuous,void** output,const std::int64_t* ranges,std::size_t range_count)noexcept {
     return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,output,3,ranges,range_count);
+}
+
+int perfsage_sys_indexed_facts_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* names,std::size_t count,
+    const char* const* fields,int continuous,void** output,int mode,
+    const std::int64_t* ranges,std::size_t range_count,std::shared_ptr<void>& index)noexcept {
+    return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,
+        output,mode,ranges,range_count,&index);
 }
 
 int perfsage_sys_operation_scheduler_build(const unsigned char* data,std::uint64_t size,

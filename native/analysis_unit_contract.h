@@ -43,12 +43,14 @@ struct ReductionProgress {
 };
 
 class SummaryFactCache;
+struct WindowSourceIndex;
 struct ControlView {
     const std::uint32_t* cancelled=nullptr;
     std::size_t workers=1; // Already leased from the configured shared worker capacity.
     ReductionProgress* progress=nullptr; // Optional, caller-owned and never used by receipt reader threads.
     ExecutionProgress* execution_progress=nullptr; // Borrowed diagnostic state; never serialized.
     SummaryFactCache* summary_facts=nullptr; // Only the summary query boundary supplies this owner.
+    std::vector<WindowSourceIndex>* window_indexes=nullptr; // Per-unit raw parse indexes, in manifest order.
 };
 
 // Neither descriptors nor diagnostic documents contain the Trace event set.

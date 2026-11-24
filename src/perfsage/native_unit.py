@@ -25,6 +25,10 @@ class _Result(ctypes.Structure):
     _fields_ = [('data', ctypes.c_void_p), ('size', ctypes.c_size_t), ('owner', ctypes.c_void_p)]
 
 
+class _WindowInput(ctypes.Structure):
+    _fields_ = [('data', ctypes.c_void_p), ('size', ctypes.c_uint64)]
+
+
 # ctypes.string_at has used a signed C int/long length on supported Python
 # builds, even when size_t and Py_ssize_t are 64-bit. Contiguous results and
 # stream receipt headers retain this bound; stream bodies use bounded chunks.
@@ -77,7 +81,7 @@ def implementation_identity():
 
 
 def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
-            owned=None,retained=None,summary_cache=None):
+            owned=None,retained=None,summary_cache=None,window_inputs=None):
     request_metadata = request if isinstance(request, dict) else {}
     metadata_only=(request_metadata.get('schema')=='native-analysis-tools-request/1' and
                    request_metadata.get('action') in ('prepare','reserve','io_plan'))
@@ -182,6 +186,15 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
         call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),
             ctypes.POINTER(_Result))+((ctypes.c_void_p,) if owned is not None else ())+(writer_type,ctypes.c_void_p)+((ctypes.c_void_p,ctypes.c_void_p) if reducing else ())
         call.restype=ctypes.c_int
+    elif window_inputs is not None:
+        call=getattr(library,'perfsage_execute_analysis_unit_window_inputs',None)
+        if call is None:raise NativeUnitUnavailable('原生窗口输入能力未编入运行库；需要配套构建')
+        call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(_Result),
+                       ctypes.POINTER(ctypes.c_void_p),ctypes.POINTER(_WindowInput),ctypes.c_size_t)
+        call.restype=ctypes.c_int
+        raw_inputs=(_WindowInput*len(window_inputs))(*(
+            _WindowInput(ctypes.addressof(raw),len(raw)) if raw is not None else _WindowInput()
+            for raw in window_inputs))
     elif owned is not None or retained is not None:
         name='perfsage_native_outcome_tools' if owned is not None else 'perfsage_execute_analysis_unit_owned'
         if not hasattr(library,name):raise NativeUnitUnavailable('原生结果所有权能力未编入运行库；需要配套构建')
@@ -200,6 +213,9 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
                 completed['code']=call(*args,*owner_arg,writer,None,*extra)
             elif summary_cache is not None:completed['code']=call(*args,summary_cache)
             elif owned is not None:completed['code']=call(*args,owned._pointer())
+            elif window_inputs is not None:
+                completed['code']=call(*args,ctypes.byref(retained) if retained is not None else None,
+                                       raw_inputs,len(raw_inputs))
             elif retained is not None:completed['code']=call(*args,ctypes.byref(retained))
             else:completed['code']=call(*args,observer,None) if observer is not None else call(*args)
             completed['elapsed_s']=perf_counter()-started
@@ -275,8 +291,8 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
         memory.mark("request_buffer_released_result_retained")
 
 
-def execute(request, *, cancelled=lambda: False):
-    return _invoke(request, 'perfsage_execute_analysis_unit', cancelled)
+def execute(request, *, cancelled=lambda: False,window_inputs=None):
+    return _invoke(request, 'perfsage_execute_analysis_unit', cancelled,window_inputs=window_inputs)
 
 
 def reduce(request, *, cancelled=lambda: False, progress=None):
@@ -399,14 +415,14 @@ class NativeOwnedOutcome:
         return self.header
 
 
-def execute_owned(request,*,cancelled=lambda:False):
+def execute_owned(request,*,cancelled=lambda:False,window_inputs=None):
     pointer=ctypes.c_void_p();library=available_library()
     required=('perfsage_execute_analysis_unit_owned','perfsage_native_outcome_tools',
               'perfsage_native_outcome_checkpoint','perfsage_native_outcome_free')
     if any(not hasattr(library,name) for name in required):
         raise NativeUnitUnavailable('原生结果所有权能力未编入运行库；需要配套构建')
     try:
-        header=_invoke(request,'perfsage_execute_analysis_unit',cancelled,retained=pointer)
+        header=_invoke(request,'perfsage_execute_analysis_unit',cancelled,retained=pointer,window_inputs=window_inputs)
         if not pointer.value:raise NativeUnitRejected('native outcome owner is missing')
         return NativeOwnedOutcome(pointer,header,library)
     except BaseException:

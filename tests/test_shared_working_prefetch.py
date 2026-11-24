@@ -50,7 +50,7 @@ def test_prefetch_interleaves_mounts_across_units_without_reordering_compute(tmp
         assert release.wait(8)
         return source
     monkeypatch.setattr(copies,'_stage_source',blocked)
-    with copies.WorkingSetPrefetch(run,planned,2,lambda:None,lambda job:True) as owner:
+    with copies.WorkingSetPrefetch(run,planned,4,lambda:None,lambda job:True) as owner:
         try:
             assert full.wait(3),'the four-unit prefetch window must reach all four mounts'
             assert id(planned[0]) in owner.states,'keep the ordered head in the prefetch frontier'
@@ -79,14 +79,14 @@ def test_multiple_mounts_copy_concurrently_with_eight_turns_each(tmp_path,monkey
         finally:
             with lock:active[device]-=1
     monkeypatch.setattr(copies,'_stage_source',blocked)
-    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
+    with copies.WorkingSetPrefetch(run,planned,2,lambda:None,lambda job:True) as owner:
         try:assert full.wait(4),'multiple mounts must provide more than eight copy turns'
         finally:release.set()
         for job in planned:wait_ready(owner,job)
     assert peaks=={100+i:8 for i in range(mounts)}
 
 
-@pytest.mark.parametrize('lanes,files',[(1,8),(4,1)])
+@pytest.mark.parametrize('lanes,files',[(1,8),(8,1)])
 def test_eight_real_copy_workers_with_bounded_lookahead(tmp_path,monkeypatch,lanes,files):
     planned=jobs(tmp_path/'shared',4*lanes,files);run=tmp_path/'run';run.mkdir()
     original=copies._stage_source;barrier=Barrier(8);lock=Lock();active=peak=started=0
@@ -99,7 +99,7 @@ def test_eight_real_copy_workers_with_bounded_lookahead(tmp_path,monkeypatch,lan
         finally:
             with lock:active-=1
     monkeypatch.setattr(copies,'_stage_source',observed)
-    width=2*lanes
+    width=lanes
     with copies.WorkingSetPrefetch(run,planned,lanes,lambda:None,lambda job:True) as owner:
         for job in planned[:width]:wait_ready(owner,job)
         assert peak==8 and len(owner.states)==width
@@ -115,9 +115,40 @@ def test_eight_real_copy_workers_with_bounded_lookahead(tmp_path,monkeypatch,lan
     assert len(list((tmp_path/'shared').glob('*.ftrace')))==4*lanes*files
 
 
+def test_cifs_aliases_use_the_same_pool(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    mountinfo = (
+        '22 1 0:71 / /mnt/203 rw - cifs //203/traces rw,addr=7.1.2.203\n'
+        '23 1 0:72 / /mnt/7.1.2.203 rw - smb3 //7.1.2.203/traces rw,addr=7.1.2.203\n'
+        '24 1 0:73 / /mnt/204 rw - cifs //204/traces rw,addr=7.1.2.204\n'
+        '25 1 0:74 / /data rw - ext4 /dev/data rw\n'
+    )
+    planned=jobs(tmp_path/'shared',1,4);run=tmp_path/'run';run.mkdir()
+    monkeypatch.setattr(copies, 'os', SimpleNamespace(name='posix', makedev=lambda major, minor: minor))
+    monkeypatch.setattr(Path, 'read_text', lambda *args, **kwargs: mountinfo)
+    for device, source in zip((71,72,73,74),planned[0]['batch']['sources']):
+        source['file_identity']['fingerprint'][0]=device
+    monkeypatch.setattr(copies, '_stage_source', lambda root,batch,unit,source,*args: source)
+    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
+        keys=[copies._mount_key(source,owner.servers) for source in planned[0]['batch']['sources']]
+        assert keys==[('cifs','7.1.2.203'),('cifs','7.1.2.203'),('cifs','7.1.2.204'),('device',74)]
+        assert len(owner.copy_pools)==3
+        wait_ready(owner,planned[0])
+
+
+def test_ordered_consumers_keep_the_next_unit_in_the_copy_frontier(tmp_path):
+    planned=jobs(tmp_path/'shared',4);run=tmp_path/'run';run.mkdir()
+    for device,job in zip((17,17,18,19),planned):
+        job['batch']['sources'][0]['file_identity']['fingerprint'][0]=device
+    with copies.WorkingSetPrefetch(run,planned,2,lambda:None,lambda job:True,ordered=True) as owner:
+        wait_ready(owner,planned[0]);wait_ready(owner,planned[1])
+        assert not owner.ready(planned[2])
+        owner.release(planned[0]);wait_ready(owner,planned[2])
+
+
 def test_prefetched_copy_is_reused_without_comparing_original_contents(tmp_path):
     planned=jobs(tmp_path/'shared',2);run=tmp_path/'run';run.mkdir()
-    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
+    with copies.WorkingSetPrefetch(run,planned,2,lambda:None,lambda job:True) as owner:
         wait_ready(owner,planned[0]);wait_ready(owner,planned[1])
         Path(planned[0]['batch']['sources'][0]['path']).write_bytes(b'changed')
         acquired=owner.acquired_job(planned[0])[0]
@@ -142,7 +173,7 @@ def test_cancel_drains_copy_workers_before_removing_unconsumed_data(tmp_path,mon
     assert not list((run/'case-inputs').glob('*/**/*.ftrace'))
 
 
-def test_production_scheduler_prefetches_successor_during_compute_and_deletes_completed_units(tmp_path,monkeypatch):
+def test_production_scheduler_limits_serial_prefetch_and_deletes_completed_units(tmp_path,monkeypatch):
     from perfsage import native_unit
     planned=jobs(tmp_path/'shared',3);run=tmp_path/'run';run.mkdir()
     successor=Event();original=copies._stage_source
@@ -153,8 +184,8 @@ def test_production_scheduler_prefetches_successor_during_compute_and_deletes_co
     monkeypatch.setattr(copies,'_stage_source',copied)
     def kernel(request,**kwargs):
         if request['unit_identity']=='u0':
-            assert successor.wait(5)
-            assert list((run/'case-inputs/u1').glob('**/*.ftrace'))
+            assert not successor.is_set()
+            assert not (run/'case-inputs/u1').exists()
             assert not (run/'case-inputs/u2').exists()
         assert request['execution_slots']==1
         return _outcome(request)
@@ -163,6 +194,64 @@ def test_production_scheduler_prefetches_successor_during_compute_and_deletes_co
         nullcontext,lambda:False,resume=False)
     assert len(result)==3
     assert not list((run/'case-inputs').glob('*/**/*.ftrace'))
+
+
+def test_staged_window_read_does_not_wait_for_compute_admission(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.vnext import source_preparation
+
+    planned=jobs(tmp_path/'shared',2);run=tmp_path/'run';run.mkdir()
+    read_started=Event();successor_entered_compute=Event()
+    read=source_preparation.read_window_inputs
+
+    def delayed(sources,assets,**options):
+        if sources[0]['source_id']=='s0-0':
+            read_started.set()
+            assert successor_entered_compute.wait(10)
+        return read(sources,assets,**options)
+
+    def compute(request,*,cancelled,window_inputs):
+        assert window_inputs[0] is not None
+        if request['unit_identity']=='u1':
+            assert read_started.wait(10)
+            successor_entered_compute.set()
+        return _outcome(request)
+
+    monkeypatch.setattr(source_preparation,'read_window_inputs',delayed)
+    monkeypatch.setattr(native_unit,'execute',compute)
+    result=execution._execute_jobs(run,planned,dict(budgets=dict(max_trace_bytes=1024*1024),frame_fact_window_ms=200),
+        2,nullcontext,lambda:False,resume=False)
+    assert len(result)==2
+
+
+@pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
+def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,format):
+    from perfsage import native_unit
+    from perfsage.vnext.source_preparation import read_window_inputs
+
+    if format=='text_ftrace':
+        from test_native_text_window_facts import request
+        value=request(tmp_path,True,False)
+    else:
+        from test_native_window_facts import request
+        value=request(tmp_path,True)
+    value.update(frame_fact_window_ms=200,execution_slots=2)
+    def semantic_analysis(result):
+        analysis=result['analysis']
+        for finding in analysis['findings']:
+            for record in (finding,finding.get('result',{})):
+                measurements=record.get('resource_context',{}).get('resource_measurements',{})
+                measurements.get('runnable_contention',{}).pop('elapsed_ns',None)
+        return analysis
+
+    baseline=semantic_analysis(native_unit.execute(value))
+    assert baseline['status']=='succeeded'
+    assets=value['input_assets']
+    buffers=read_window_inputs(value['manifest']['sources'],assets,reservation=1024*1024,
+                               max_trace_bytes=1024*1024,cancelled=lambda:False)
+    assert all(buffer is not None for buffer in buffers)
+    for asset in assets:Path(asset['path']).unlink()
+    assert semantic_analysis(native_unit.execute(value,window_inputs=buffers))==baseline
 
 
 def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monkeypatch):
@@ -232,7 +321,7 @@ def test_retained_failed_units_do_not_refund_storage_or_deadlock_next_copy(tmp_p
     planned=jobs(tmp_path/'shared',3);run=tmp_path/'run';run.mkdir()
     size=planned[0]['batch']['sources'][0]['size_bytes']
     monkeypatch.setattr(shutil,'disk_usage',lambda path:SimpleNamespace(free=2*size))
-    with copies.WorkingSetPrefetch(run,planned,1,lambda:None,lambda job:True) as owner:
+    with copies.WorkingSetPrefetch(run,planned,2,lambda:None,lambda job:True) as owner:
         for job in planned[:2]:
             wait_ready(owner,job);owner.acquired_job(job);owner.release(job)
         assert owner.resident==2*size

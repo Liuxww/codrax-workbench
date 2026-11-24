@@ -59,6 +59,7 @@ class KernelSession <<C++>> {
   +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained
   +associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional
   +frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs
+  +Running preview events: source/thread-scoped priority_segments from Store; clipped half-open ranges, raw values and observation refs; projection converts endpoints for hover/click detail
   +wake relation root_decision_ids: union native owner identities across shared and nested paths; saved final conclusion identities or exact same-source relation refs project arrows after report folding; retain tracks and old unowned previews
   +conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy
   +startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions
@@ -92,7 +93,7 @@ class KernelSession <<C++>> {
 }
 class FactIndex <<C++>> {
   +view(scope, families): FactView
-  +resource_windows(requests): ResourceTimelineBatch
+  +resource_windows(admitted stages, contained saved frames): ResourceTimelineBatch with frame-thread intervals, evidence references and presentation identity
   +register_state_source(state_axes): StateSourceView
   +extend_state_source(previous, state_axes): StateSourceView
   +prepare_state_axes(columns): PreparedStateColumns
@@ -181,6 +182,7 @@ class ContentPathIndex <<C++>> {
   +request_vsync_paths(start, end, control): exact main/render frame + complete IPC services or continuous observed wakes; scheduling witness, never presentation
   +match_fence_window(frames, start, end, harmony, control): strict predecessor Fence bracket through final Fence.end; exact identities and typed frame bounds; read-only endpoint_facts (adjacent, serial-continuous, both serials) admits a single wait-return gap only for a proven adjacent pair; explicit gaps
   +flush_candidates(queue, sequence, start, end, limit, control): exact source-wide flush count plus bounded earliest rows; a submit candidate proof, never a window-local uniqueness or display verdict
+  +application_buffer_dropped(tid,start,end,control): optional source-wide DropBuffer/FlushBuffer generation join, with exact producer ownership and consumption/conflicting submission checks
   +commit_facts(start, end, limit, control): lazy start+max-end interval index over collected CommitLayers; batch/vsync/now/size/Names/zorder, scan receipt rows_examined/index_rows; names are candidates, layer_identity_complete stays false; truncation or missing fields never prove a layer unchanged
   +window_preview_seeds(app, decision, half-open range, limit, control): reuse semantic start/prefix-end rows; same-process renderer and proven boundary identities; temporal observation only
   +collect_content_preview_seeds(Store, native_paths, source, requested range, 80, seeds, control): source-owned original calls; display only; 8 threads and explicit gaps
@@ -236,9 +238,14 @@ class MatchingEngine <<C++>> {
   +perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity
   +candidate scope: application + case + execution + operation; source is provenance
   +plan_frame_matches(compact frame directory, frozen marker counts/batches): References
-  +frame matching routing /8: existing key-event positions or bracketed semantic boundaries determine strict/reference semantics; both share exclusive baseline capacity; execution ID is mandatory for operation pairing and never relaxed for references; no extraction expansion; report reference coverage separately
+  +unified operation frame matching: ordered event alignment permits gaps; track repeat ambiguity until the next independent anchor; shared local-behavior ranking and exclusive ordered capacity; selected-pair evidence controls formal use; no extraction expansion
+  +operation frame matching: derive bounded preceding point groups from existing application-thread function facts; paired group similarity supplements ranking; selected pairs expose shared points and both group intervals
+  +operation frame matching: prefer a timed or progress-based reference among scene-compatible candidates with similar behavior and insufficient semantic calibration; preserve ordered capacity and expose position evidence
+  +operation frame matching: reuse point-group offsets to refine uncalibrated references within ordered capacity; retain candidate background and time/progress fallback
   +OH shared marker parser: JsUIAbility lifecycle -> existing phases; application DispatchTouchEvent DOWN/MOVE/UP/CANCEL -> per-thread/pointer interaction anchors; provider precedence unchanged
-  +cleanup observed-operation matching: target TID -> exact baseline thread name/type; event first > vicinity 1s > trusted > longest; ordered one-to-one
+  +cleanup scene correspondence /13: maximum ordered count then scene consistency; strict bounded behavior/position, references observed same-window phase support then position-equivalence band before behavior; shared candidate/global preference vector; fixed baseline logical thread and unique capacity; bounded selection_evidence with private compact candidate phase support
+  +event applicability: participant process lifecycle only; explicit app dispatcher recipient preserved; existing VRI marker map provides first_layout/relayout/redraw soft conflict and positive same-window phase support for references; unknown is neutral; global count precedes stage consistency; capture_envelope bounds are not business endpoints; no scan or fact-query expansion
+  +scene events reuse existing lightweight iteration: window focus/visibility and package-owned service component; SDK service delivery is not a scene boundary; radar overlap links resolve by original VSYNC
   +trace_frame_jank_features(selected source/TID): bilateral count x period including subthreshold; actual bounds and independent anomaly population preserved
   +longest fallback is reference_only; no confirmed-equivalence work deltas
   +complete_frame_comparisons(measured references): CoverageCheckedDeltas
@@ -573,6 +580,8 @@ class CpuFrequencyDomains <<native index>> {
   +compute_ratio combines domain frequency ratio and cluster scale; compute/cluster savings and heuristic provenance projected to Running verdict
   +equivalent_running(tid, half-open ranges): compact shared supply integration; sum Running * compute_ratio, same supply policy for uncovered time; no interval receipt materialization
   +half-open carried cap states and disjoint cap/ramp/unknown Running savings
+  +join sparse text IPA evidence by effective cap timestamp and source line; append origin only on matching cap intervals
+  +project text thermal/IPA cap provenance and in-scope temperature/SocPerf request context without changing savings
   +normalized bounded frequency columns reuse the existing Running numeric ABI
 }
 class TraceSourceMetadata <<native functions>> {
@@ -698,11 +707,11 @@ class NativeOwnedOutcome <<adapter>> {
   +write_checkpoint: bounded stream consumes owner; close on success/cancel/error
   +Python retains validation header, not the complete result
   +finalize_frames: finish shared native explanations after tools, then transfer compact final results
-  +execute_owned: non-planning trace/fence-gap/startup share execute_unit validation; same checkpoint codec and single-owner close; deployment fence_window exercises actual mode path
+  +execute_owned: non-planning trace/fence-gap/startup share execute_unit validation; same checkpoint codec and single-owner close; window-input entry optionally borrows read-only source spans for mapped or owned outcomes
 }
 class SourceSet <<C++>> {
   +entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate
-  +explicit SYS window experiment releases catalogue Stores before strict window hydration; FrameDirectory/FrameMatchPlan keep value identities; outside-window queries unavailable without expansion
+  +windowed SYS/text releases catalogue Stores before strict window hydration; source-local record/line index and read-only raw view survive to the end of hydration; FrameDirectory/FrameMatchPlan keep value identities
   +acquire(index): SourceLease through borrowed fact consumption
   +scope measurement and initial root investigation: source-local lanes within min(8, leased workers), sequential per-source scopes, isolated query ledgers/cache locks, original scope-order merge after future drain; no new persistence
   +loaded(): ordered source lease range

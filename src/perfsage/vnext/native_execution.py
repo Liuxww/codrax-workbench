@@ -90,6 +90,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
     shared_prefetch=None
+    window_reservations={};window_capacity=None
     def prepare_input_state(job):
         started=perf_counter()
         check();request=job['request']
@@ -119,7 +120,19 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                                 if shared_prefetch is not None and shared_prefetch.contains_job(job) else {})
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
-        return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome)
+        window_inputs=None
+        reservation=window_reservations.get(id(job),0)
+        if reservation and _supports_frame_fact_windows(request,assets):
+            from .source_preparation import read_window_inputs
+            with timing.phase('window_input_read',request['unit_identity'],0,len(assets)):
+                buffers=read_window_inputs(request['manifest']['sources'],assets,reservation=reservation,
+                    max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+            if any(buffer is not None for buffer in buffers):window_inputs=buffers
+            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d',
+                request['unit_identity'],sum(buffer is not None for buffer in buffers),len(assets),
+                sum(len(buffer) for buffer in buffers if buffer is not None))
+        return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome,
+                    window_inputs=window_inputs)
     def prepare_input(job):
         try:return prepare_input_state(job)
         except BaseException:
@@ -161,18 +174,20 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
             request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
         streamed_reference=None
+        window_inputs=prepared.pop('window_inputs',None)
+        native_options={'window_inputs':window_inputs} if window_inputs is not None else {}
         try:
             with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
                 if direct:
                     if postprocess:
                         deferred=dict(request,defer_frame_explanations=True)
-                        outcome=resources.enter_context(native_unit.execute_owned(deferred,cancelled=stopped))
-                    else:outcome=native_unit.execute(request,cancelled=stopped)
+                        outcome=resources.enter_context(native_unit.execute_owned(deferred,cancelled=stopped,**native_options))
+                    else:outcome=native_unit.execute(request,cancelled=stopped,**native_options)
                 elif checkpoint_stream and not postprocess and not request.get('planning_mode'):
-                    outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
+                    outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped,**native_options))
                 elif checkpoint_stream and postprocess and not request.get('planning_mode'):
-                    outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped))
-                else:outcome=native_unit.execute(request,cancelled=stopped)
+                    outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped,**native_options))
+                else:outcome=native_unit.execute(request,cancelled=stopped,**native_options)
         except native_unit.NativeUnitCancelled:
             raise
         except Exception as exc:
@@ -183,6 +198,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             LOG.exception('run_id=%s stage=native_unit status=failed unit=%s sources=%d source_ids=%s error_type=%s',
                 request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
             raise
+        finally:
+            native_options.clear();window_inputs=None
         complete_compute()
         io_plan=None;io_replies=None;pending_io=[]
         if deferred_io and request['kind']=='trace' and not request.get('planning_mode'):
@@ -363,6 +380,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         acquisition_needed={id(job):any(row.get('acquisition_ref') for row in job['request']['manifest']['sources']) and needs_preparation(job) for job in jobs} if prefetch_factory else {}
         prefetch=(stack.enter_context(prefetch_factory(jobs,workers,check,lambda job:acquisition_needed[id(job)]))
                   if prefetch_factory is not None else None)
+        ordered_followup=tools is not None or on_unit is not None or on_checkpoint is not None
         if lifecycle is None and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1'
                                      for job in jobs for row in job['batch']['sources']):
             from .case_working_set import WorkingSetPrefetch
@@ -371,7 +389,24 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 return (not any(row.get('acquisition_ref') for row in sources)
                     and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1' for row in sources)
                     and needs_preparation(job))
-            shared_prefetch=stack.enter_context(WorkingSetPrefetch(run,jobs,workers if parallel else 1,check,needs_shared_copy))
+            shared_prefetch=stack.enter_context(WorkingSetPrefetch(
+                run,jobs,workers if parallel else 1,check,needs_shared_copy,
+                ordered=not parallel or workers==1 or ordered_followup))
+            window_jobs=[job for job in jobs if job['request'].get('frame_fact_window_ms') and shared_prefetch.contains_job(job)]
+            if window_jobs:
+                observed=admission_memory_status(run,workers)
+                available=observed['available_bytes']
+                if observed['budget_bytes'] is not None and observed['memory_sample_complete']:
+                    available=min(available,observed['budget_bytes']-observed['uss_bytes'])
+                # Reserve half the observed headroom for indexes, facts and computation.
+                window_capacity=max(0,available//2)
+                maximum=config['budgets']['max_trace_bytes']
+                for job in window_jobs:
+                    sizes=[row.get('size_bytes') for row in job['batch']['sources']]
+                    weight=sum(size for size in sizes if size is not None and 0<size<=maximum)
+                    if 0<weight<=window_capacity:window_reservations[id(job)]=weight
+                LOG.warning('stage=window_input_admission capacity_bytes=%d buffered_units=%d mapped_units=%d',
+                    window_capacity,len(window_reservations),len(window_jobs)-len(window_reservations))
         def sources_ready(job):
             return ((prefetch is None or prefetch.ready(job))
                     and (shared_prefetch is None or shared_prefetch.ready(job)))
@@ -392,7 +427,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         slot_limits={id(job):min(workers,8,max(1,len(job['batch']['sources']))) if parallel else min(workers,8) for job in jobs}
         job_slots=max(slot_limits.values(),default=1 if parallel else 4)
         completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
-            parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else None,
+            parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else window_capacity,
+            prepared_weight=(lambda job:window_reservations.get(id(job),0)) if window_capacity is not None else None,
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
             completion_slot_limit=completion_limit,
             memory_status=lambda:admission_memory_status(run,workers),
@@ -403,7 +439,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             # Computing ready successors does not reorder tool budget grants.
             # Reserve the missing head's permits, prepare thread and raw bytes.
             ready_bypass=parallel and workers>1,
-            ordered_followup=tools is not None or on_unit is not None or on_checkpoint is not None,
+            ordered_followup=ordered_followup,
             ready=sources_ready,retire=retire_sources,ordered=False))
         completed_references={};completed_metrics={}
         try:

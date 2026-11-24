@@ -15,6 +15,7 @@ class ClusterMonitor <<service>> {
 }
 class AnalysisWorkflow <<service>> {
   +run(task, manifest): ResultSetRef
+  +completed-frame reacquisition: optional completed_frame_workers=2..8, default 8; prepared_batches completion_slot_limit bounds only reacquired compute, within original grant; no new pool/lock/IO; source order and finalization evidence unchanged
   +on_cancel(reason): void
   +resume(checkpoint): void
   +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
@@ -33,6 +34,8 @@ class AnalysisWorkflow <<service>> {
   +native admission minimum min(workers,4,ceil(source_count/4)); wait for compute slots before admission; spare granted in levels 2/3/4 within source/task budget; restore input order; no running-unit or tail resize
   +native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence
   +prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary.
+  +ordinary Trace windows: all detector modes; registered raw hints normalized once at source preparation and early admission; configured 200/500ms only, preserve null/startup/explicit Fence/planning boundaries
+  +serial frame-card projection reacquires maximum=1 outside disk writer; completed frame/checkpoint writes own zero compute slots; result residency and ordered callbacks remain bounded until durable consume
 }
 class WorkPlanner <<service>> {
   +plan(manifest, scope): WorkUnitStream
@@ -70,6 +73,7 @@ class ResourceScheduler <<service>> {
   +shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk
   +Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain
   +Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof
+  +Workbench summary handoff returns active compute/download grants; zero-worker owners bypass worker count ceiling but retain tree monitoring, memory admission, cancellation and publication; frozen allocation and unadopted recovery reservations preserved
   +Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution
   +explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate
 }
@@ -118,7 +122,7 @@ class AnalysisWorker <<service>> {
   +committed-reference callback -> Fence progress and native recovery; no full result reread or duplicate legacy checkpoint; old full-batch callback remains explicit
   +ready(raw acquisition) -> compute admission; run capacity/parallel/peak units/slots and wait reasons logged; memory_status() supplies USS/budget for each 60s unchanged-reason wait alongside resident bytes
   +Ready-source admission: source-weighted minima first, then round-robin spare slots among currently ready units; per-unit ceiling min(8, source_count, task lease); fixed grants until compute completes; reserve missing ordered head minimum/thread/raw bytes.
-  +source_prepare holds zero native compute slots; at most min(workers,8) preparations and twice that many unclaimed inputs; raw-byte ownership transfers into native pending state until consumer release. Native readiness/grants use one prepared-future snapshot, with ordered-head preparation/thread/byte reserves; native unit cap is 8.
+  +source_prepare holds zero native compute slots; preparations use the frozen input worker lease and twice that many unclaimed inputs. Eligible staged SYS/text bytes are read here and retained through native execution. Native readiness uses one prepared-future snapshot with ordered-head thread and byte reserves; native unit cap is 8.
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: Optional[int]; demo version inputs use None (worker-bounded, no disk quota)
@@ -291,12 +295,13 @@ class InputCapacityLedger <<module>> {
 }
 class WorkingSetPrefetch <<service>> {
   +SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned
-  +per-mount ThreadPoolExecutor: discovery st_dev groups, up to 8 copies per mount and 64 threads per run; legacy anchor fallback; no mount stat; existing 8 MiB copy / identity / rename protocol
+  +ThreadPoolExecutor: Linux CIFS/SMB3 server address or discovery st_dev, up to 8 copies per pool and 64 threads per run; legacy anchor fallback; existing 8 MiB copy / identity / rename protocol
   +weight reuses size_bytes including zero, then discovery fingerprint size; stat only legacy sources without either; source pool shutdown hook drains every mount before cleanup
   +ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged
-  +lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes
+  +lookahead: at most one unit per compute worker, bounded by initial free local bytes
   +drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes
-  +prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged
+  +prepare_sources(staged_sources?): consume validated copy; windowed raw bytes may be read into bounded input buffers before compute
+  +acquisition-only round-robin by first source mount; ordered tools/callbacks keep original acquisition order; caller jobs, source lists and final references keep their order
 }
 class TraceFileSink <<service>> {
   +write(block): stream bytes and SHA256; no SQL
@@ -310,6 +315,7 @@ class CompletionWriters <<service>> {
   +drain all queued actions on failure/cancel; action finally closes native owner before retire
   +ordered callbacks wait on case threads after writer/device release; drain transferred writes before cancellation returns; callback time remains unit time
   +submit(outcome, action, unit=None): existing writer/queue limits unchanged; completion_queue records result estimate, admission wait, executor dispatch wait, action duration and unit/byte backpressure reason outside queue lock.
+  +Python frame-card projection leaves disk_writer, reacquires one existing compute permit, then returns it before result save; preserve queue count/byte backpressure and deferred cleanup ownership
 }
 class RuntimeStorage <<value>> {
   +operator traces/checkpoints/results roots; service workspace retains service DB and task lease catalog

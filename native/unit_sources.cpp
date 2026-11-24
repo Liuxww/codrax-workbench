@@ -5,6 +5,7 @@
 #include "priority_semantics.h"
 #include "mapped_input.h"
 #include "summary_text_index.h"
+#include "window_source_index.h"
 #include "lock_owner_resolution.h"
 #include "state_queries.h"
 #include "unit_clock.h"
@@ -47,6 +48,9 @@
 int perfsage_sys_operation_scheduler_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**,const std::int64_t*,std::size_t)noexcept;
+int perfsage_sys_indexed_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**,int,const std::int64_t*,std::size_t,std::shared_ptr<void>&)noexcept;
 
 namespace {
 using perfsage::facts::Array;
@@ -799,7 +803,7 @@ perfsage::facts::Fields parse_fields(const Event& event,bool names_only=false) {
 template<bool Indexed>
 std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std::uint64_t max_bytes,
     std::uint64_t max_events,std::uint64_t max_line,const Value& policy,const perfsage::unit::ControlView& control,
-    perfsage::unit::SummaryTextCursor* indexed=nullptr) {
+    perfsage::unit::SummaryTextCursor* indexed=nullptr,perfsage::unit::WindowSourceIndex* window_index=nullptr) {
     if(perfsage_trace_lexer_abi()!=3)throw std::runtime_error("native text trace lexer ABI mismatch");
     const auto size=bounded_size(mapped,max_bytes);
     Builder builder;
@@ -810,6 +814,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     if(builder.selected_windows)for(const auto& range:selected.items())
         builder.windows.emplace_back(range.items().at(0).integer(),range.items().at(1).integer());
     const bool header_only=builder.catalogue_only||builder.selected_windows;
+    auto* record_lines=builder.catalogue_only&&window_index?&window_index->text:nullptr;
+    const auto* indexed_lines=builder.selected_windows&&window_index&&window_index->text_complete?&window_index->text:nullptr;
     // The text header name table is a container/tool-side label. A kernel
     // scheduler comm for the same TID is stronger evidence of what the trace
     // viewer shows and what actually ran.
@@ -849,8 +855,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     while(line_start<size) {
         if((physical_line&4095u)==1u)check_cancelled(control);
         auto line_end=line_start;
+        const auto* saved_line=indexed_lines?&indexed_lines->at(physical_line-1):nullptr;
         perfsage::unit::SummaryTextRow saved{};
-        if constexpr(Indexed) {
+        if(saved_line)line_end=std::size_t(saved_line->end);
+        else if constexpr(Indexed) {
             saved=indexed->next();
             line_end=std::size_t(saved.next_offset)-(mapped.data[saved.next_offset-1]=='\n');
         } else while(line_end<size&&mapped.data[line_end]!='\n')++line_end;
@@ -863,10 +871,16 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         // existing malformed-line integrity gate, including these same texts.
         const bool atrace_preamble=event_count==0&&
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
+        if(record_lines)record_lines->push_back({line_end,0,0,0,{},false,false});
         if(line_size&&!atrace_preamble) {
             NativeTraceLine row{};std::size_t required=0;
             int rc=0;
-            if constexpr(Indexed) {
+            if(saved_line) {
+                required=saved_line->reported;row.valid=saved_line->valid;
+                row.timestamp_ns=saved_line->timestamp;row.tid=saved_line->tid;row.cpu=saved_line->cpu;
+                std::tie(row.name_start,row.name_length,row.kind_start,row.kind_length,row.body_start,row.body_length)=
+                    std::tie(saved_line->spans[0],saved_line->spans[1],saved_line->spans[2],saved_line->spans[3],saved_line->spans[4],saved_line->spans[5]);
+            } else if constexpr(Indexed) {
                 rc=(header_only?saved.header_invalid:saved.fully_invalid)?5:0;
                 required=saved.reported;row.valid=saved.event;
                 row.timestamp_ns=saved.timestamp_ns;row.tid=saved.tid;row.cpu=saved.cpu;
@@ -880,6 +894,9 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
                 throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
             }
+            if(record_lines)record_lines->back()={line_end,row.timestamp_ns,row.tid,row.cpu,
+                {row.name_start,row.name_length,row.kind_start,row.kind_length,row.body_start,row.body_length},
+                required!=0,row.valid!=0};
             if(!required) {
                 perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             } else {
@@ -1076,6 +1093,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     }
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
+    if(record_lines)window_index->text_complete=true;
     return result;
 }
 
@@ -2055,7 +2073,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
 
 std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,const Value& descriptor,
     const Value& policy,std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
-    const perfsage::unit::ControlView& control,bool metadata_only) {
+    const perfsage::unit::ControlView& control,bool metadata_only,perfsage::unit::WindowSourceIndex* index=nullptr) {
     const auto build=metadata_only?perfsage_sys_metadata_build:
         policy.at("_frame_catalogue_only").integer()?perfsage_sys_catalogue_build:perfsage_sys_facts_build;
     const char* const* names=nullptr;std::size_t name_count=0;const char* fields[6]{};
@@ -2086,7 +2104,10 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
     }
     const auto window_build=policy.at("_operation_preemption").integer()==1?
         perfsage_sys_operation_scheduler_build:perfsage_sys_window_facts_build;
-    const auto rc=!metadata_only&&!selected.null()?window_build(
+    const auto rc=index?perfsage_sys_indexed_facts_build(mapped.data,mapped.size,max_bytes,max_events,max_line,
+        control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle,
+        selected.null()?2:policy.at("_operation_preemption").integer()==1?4:3,
+        bounds.data(),bounds.size()/2,index->sys):!metadata_only&&!selected.null()?window_build(
         mapped.data,mapped.size,max_bytes,max_events,max_line,control.cancelled,names,name_count,
         fields,assume_continuous?1:0,&handle,bounds.data(),bounds.size()/2):
         build(mapped.data,mapped.size,max_bytes,max_events,max_line,
@@ -2369,6 +2390,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 std::fflush(stderr);
             }
         };
+        auto* window_index=control.window_indexes?&control.window_indexes->at(index):nullptr;
         try {
             LoadTiming load_timing{control,entry.descriptor,parser_policy.at("_frame_catalogue_only").integer()!=0||
                 !parser_policy.at("_frame_fact_ranges").null(),!asset.value->at("local_copy_identity").null()};
@@ -2412,29 +2434,31 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 validate_recovery_asset(asset,*owned,expected_identity);
                 event_count=owned->event_count;quality_count=owned->quality_count;
                 mutable_store=owned.get();entry.store=mutable_store;entry.owner=owned;
-            } else if(system_trace(format,path)) {
-                perfsage::MappedInput mapped(control.summary_facts?
+            } else if(system_trace(format,path)||text_trace(format,path)) {
+                if(window_index&&!window_index->raw)window_index->text.clear();
+                const auto mapped=window_index&&window_index->raw?window_index->raw:
+                    std::make_shared<const perfsage::MappedInput>(control.summary_facts?
                     control.summary_facts->open_input(path,*asset.value):
                     std::make_shared<perfsage::OpenTraceFile>(path.c_str()),max_bytes);
-                entry.owner=build_system_store(mapped,entry.descriptor,parser_policy,max_bytes,max_events,max_record,control,false);
-                mutable_store=&perfsage::facts::mutable_view(entry.owner.get());entry.store=mutable_store;
-                event_count=entry.store->event_count;quality_count=entry.store->quality_count;
-            } else if(text_trace(format,path)) {
-                perfsage::MappedInput mapped(control.summary_facts?
-                    control.summary_facts->open_input(path,*asset.value):
-                    std::make_shared<perfsage::OpenTraceFile>(path.c_str()),max_bytes);
-                Value text_policy=parser_policy;
-                if(object(parser_policy.at("_frame_fact_ranges")))
-                    text_policy["_frame_selected_windows"]=parser_policy.at("_frame_fact_ranges").at(entry.descriptor.at("source_id").text());
-                std::unique_ptr<SummaryTextCursor> indexed;
-                if(control.summary_facts) {
-                    const auto raw_index=control.summary_facts->text_index(path,*asset.value,mapped,control.cancelled);
-                    if(!raw_index.empty())indexed=std::make_unique<SummaryTextCursor>(raw_index);
+                if(system_trace(format,path)) {
+                    entry.owner=build_system_store(*mapped,entry.descriptor,parser_policy,max_bytes,max_events,max_record,control,false,window_index);
+                    mutable_store=&perfsage::facts::mutable_view(entry.owner.get());
+                } else {
+                    Value text_policy=parser_policy;
+                    if(object(parser_policy.at("_frame_fact_ranges")))
+                        text_policy["_frame_selected_windows"]=parser_policy.at("_frame_fact_ranges").at(entry.descriptor.at("source_id").text());
+                    std::unique_ptr<SummaryTextCursor> indexed;
+                    if(control.summary_facts&&!window_index) {
+                        const auto raw_index=control.summary_facts->text_index(path,*asset.value,*mapped,control.cancelled);
+                        if(!raw_index.empty())indexed=std::make_unique<SummaryTextCursor>(raw_index);
+                    }
+                    auto owned=indexed?build_text_facts<true>(*mapped,max_bytes,max_events,max_record,text_policy,control,indexed.get()):
+                        build_text_facts<false>(*mapped,max_bytes,max_events,max_record,text_policy,control,nullptr,window_index);
+                    mutable_store=owned.get();entry.owner=std::move(owned);
                 }
-                auto owned=indexed?build_text_facts<true>(mapped,max_bytes,max_events,max_record,text_policy,control,indexed.get()):
-                    build_text_facts<false>(mapped,max_bytes,max_events,max_record,text_policy,control);
-                event_count=owned->event_count;quality_count=owned->quality_count;
-                mutable_store=owned.get();entry.store=mutable_store;entry.owner=std::move(owned);
+                if(window_index)window_index->raw=mapped;
+                entry.store=mutable_store;
+                event_count=entry.store->event_count;quality_count=entry.store->quality_count;
             } else if(trace_streamer_db(format,path)) {
                 auto owned=build_trace_streamer_facts(path,max_bytes,max_events,max_record,control);
                 supplement_export_metadata(*owned,entry.descriptor,*asset.value,parser_policy,max_bytes,max_events,max_record,control);
@@ -2566,6 +2590,11 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         // SQLite export ownership/runtime mode is outside this parser change.
         if(!fact_store(asset.format,asset.path)&&!system_trace(asset.format,asset.path)&&
            !text_trace(asset.format,asset.path))return resource;
+        if(control.window_indexes&&control.window_indexes->at(index).raw) {
+            // Both passes are read-only here and already own the source view.
+            resource.read=asset.path;resource.independent=true;
+            return resource;
+        }
         resource.read=normalized_path(asset.path);
         if(resource.read.empty())return resource;
         std::error_code error;

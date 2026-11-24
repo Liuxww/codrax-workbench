@@ -31,13 +31,13 @@ class AnalysisWorkflow <<service>> {
 }
 class WorkingSetPrefetch <<service>> {
   +SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned
-  +per-mount ThreadPoolExecutor: discovery st_dev groups, up to 8 copies per mount and 64 threads per run; legacy anchor fallback; no mount stat; existing 8 MiB copy / identity / rename protocol
+  +ThreadPoolExecutor: Linux CIFS/SMB3 server address or discovery st_dev, up to 8 copies per pool and 64 threads per run; legacy anchor fallback; existing 8 MiB copy / identity / rename protocol
   +weight reuses size_bytes including zero, then discovery fingerprint size; stat only legacy sources without either; source pool shutdown hook drains every mount before cleanup
   +ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged
-  +lookahead: current plus one successor per compute lane; max 2 * workers units; bounded by initial free local bytes
+  +lookahead: at most one unit per compute worker, bounded by initial free local bytes
   +drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes
-  +prepare_sources(staged_sources?): consume validated copy without a second copy; compute slots and native analysis unchanged
-  +acquisition-only round-robin by first source mount; keep the ordered head and within-mount order; never reorder caller jobs, source lists or final references; existing lookahead/byte limits remain
+  +prepare_sources(staged_sources?): consume validated copy; windowed raw bytes may be read into bounded input buffers before compute
+  +acquisition-only round-robin by first source mount; ordered tools/callbacks keep original acquisition order; caller jobs, source lists and final references keep their order
 }
 class SourcePrefetch <<service>> {
   +ready(job): bool; acquired(sources): ordered source descriptors
@@ -60,6 +60,7 @@ class CompletionWriters <<service>> {
 class NativeTraceAdapter <<adapter>> {
   +probe(source): CapabilitySet
   +parse(source, options): ParsedArtifactRef
+  +text ftrace: observed TGID takes precedence over the existing fork-parent fallback; conflicting observed TGIDs remain ambiguous
   +catalogue/window SYS and text keep declared PresentFence adapter events; source/phase thread CPU and Linux fault/block-read stderr diagnostics; no inferred CPU leases or new analysis facts
 }
 class ResourceScheduler <<service>> {
@@ -72,6 +73,7 @@ class ResourceScheduler <<service>> {
   +shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk
   +Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain
   +Workbench stop timer armed before catalog IO; retain observed descendant identities until exit proof
+  +Workbench summary handoff returns active compute/download grants; zero-worker owners bypass worker count ceiling but retain tree monitoring, memory admission, cancellation and publication; frozen allocation and unadopted recovery reservations preserved
   +Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution
   +explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate
 }
