@@ -64,9 +64,9 @@ def without_narratives(result):
     return dict(result,overview=overview)
 
 
-def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None):
+def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resume_investigation=False):
     """Reuse standard interval requests and their cache, retries and slot admission."""
-    if context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
+    if not resume_investigation and context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
         return without_narratives(result)
     from .operation_agent_summary import _prepare
     from .summary_framewise import FramewisePlan
@@ -78,7 +78,15 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None):
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     def check():check_cancelled(stopped)
     total=sum(len(g['target_ids']) for g in groups)
-    base_overview=without_narratives(result)['overview']
+    base_overview=result['overview'] if resume_investigation else without_narratives(result)['overview']
+    prior_frames={}
+    if resume_investigation:
+        comparison=base_overview.get('operation_comparison') or {}
+        previous=base_overview.get('trace_frame_analysis') or {}
+        for row in [*comparison.get('rows',()),*previous.get('groups',())]:
+            for frame in (row.get('agent_analysis') or {}).get('frame_comparisons',()):
+                if (frame.get('report') or {}).get('html_path'):
+                    prior_frames[frame['target_observation_id']]=frame
     def snapshot(final=False):
         ordered=[saved[g['operation_id']] for g in groups if g['operation_id'] in saved]
         frames=[f for g in ordered for f in g['agent_analysis']['frame_comparisons']]
@@ -107,7 +115,8 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None):
         check()
         contexts=[{k:v for k,v in g.items() if k not in ('target_ids','target_frames')} for g in groups]
         paths=_prepare(context,result,contexts,check,root=root)
-        endpoints=validate_config(dict(context.manifest['config'].get('codrax') or {},enabled=True))['executables']
+        codrax=context.manifest['config'].get('codrax') or {}
+        endpoints=validate_config(dict(codrax,enabled=not resume_investigation or bool(codrax.get('executables'))))['executables']
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:preparation_error=error
     source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
@@ -123,10 +132,13 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None):
             plan.targets=[i for i in plan.targets if i in admitted]
             if set(plan.targets)!=admitted:raise ValueError('saved Trace frame identities changed during preparation')
             plan.investigation_scope='all'
-            plan.matching_review_enabled=False;plan.use_native_matching()
+            plan.resume_investigation=resume_investigation
+            plan.matching_review_enabled=False;plan.use_native_matching(persist=not resume_investigation)
             plan.source_inputs=source_inputs
             pending={i:plan.record(i,'pending',in_progress=True) for i in plan.targets}
-            update(group,list(pending.values()))
+            if resume_investigation:plan.restore_frame_reports(prior_frames,cancelled=stopped)
+            pending.update(plan.completed_frames)
+            update(group,[pending[i] for i in plan.targets])
             def observe(frames):
                 current=dict(pending);current.update({f['target_observation_id']:f for f in frames})
                 update(group,[current[i] for i in plan.targets])
@@ -135,7 +147,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None):
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
             if plan is not None and all(i in plan.rows for i in group['target_ids']):
-                frames=[plan.record(i,'failed',error=str(error)) for i in group['target_ids']]
+                frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error=str(error)) for i in group['target_ids']]
             else:
                 frames=[dict(target_observation_id=i,target_frame=group['target_frames'][i],baseline_frames=[],
                     comparison_id=stable_id('trace-frame-failure',i),method='standard_request',

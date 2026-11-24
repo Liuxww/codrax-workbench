@@ -10027,6 +10027,8 @@ JSON、SHA256、token、指纹、预算准入与证据检查完全沿用原规�
 
 `regenerate-version-summary` 仅对已完成、版本汇总失败或部分可用且保存输入证明有效的任务开放。它经既有 `job_authority.request_resume` CAS、`job_intents` outbox 和新 attempt 运行；`projection.resume_stage=version_summary_only` 逐级传给 worker、`execute_window_task` 与 `analyze_run`，可选参数默认 `None`，不进入冻结分析配置或原生缓存身份。取消后恢复同一重试阶段。
 
+已发布帧卡 Trace 报告的任务显式恢复时使用 `published_frame_investigation`。Workbench 核对报告登记及原 run，执行入口核对本地报告、可读取的帧卡分析结果和 run ID。原分析指纹随保存的预分析事实继续使用；允许当前内核身份变化，无需重新执行原生预分析或匹配复核。已有操作对齐范围和候选复核沿用已发布数据。按目标帧 ID 从原报告、进度快照或区间完成收据复用非空且 SHA-256 一致的 HTML，然后只对其余帧规划调查区间并按需获取原 Trace。沿用原任务所有权、取消及渐进发布。此 Python 编排共用于鸿蒙、卓易通与安卓，缺源的待调查帧通过既有调查错误路径呈现。
+
 `version_summary_retry_input` 检查实际 run 目录身份、保存版本输入 SHA、分析指纹、操作集合、逐帧答案/配对/边界及辅助统计一致性。engine 另保留源快照、kernel、成功状态和帧卡 schema 校验；任一不符应拒绝该阶段，不能退回 native 或操作/逐帧调查。保存 findings 经既有 `JsonRows` 流式保留，旧版本输入与失败 receipt 不覆盖，新独立目录承载本次重试材料。
 
 仅允许纯宿主 HTML 重投影和版本 LangChain 汇总，不重做匹配，不调用 Codrax，不修改原始 findings 或 Codrax 原文。结果经既有 `SummaryPublication`、publication fence 和 running attempt 的渐进发布生成新 immutable revision，原 artifact ID 更新到新版本；中间失败保留旧可下载报告。终态发布证明与版本汇总完整性分别记录，partial 汇总不能被当作完整生成成功。

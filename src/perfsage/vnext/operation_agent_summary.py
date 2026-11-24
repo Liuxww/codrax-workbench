@@ -239,7 +239,7 @@ def _analysis(report,directory):
     return value
 
 
-def _run(context,operation,path,count,config,stopped,scans=None,investigations=None,on_progress=None):
+def _run(context,operation,path,count,config,stopped,scans=None,investigations=None,on_progress=None,saved_investigation=None):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
@@ -278,7 +278,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')
     os.replace(str(path),str(frozen))
-    if marker.is_file():
+    if saved_investigation is None and marker.is_file():
         saved=json.loads(marker.read_text('utf-8'))
         if saved['identity']!=identity:raise ValueError('operation summary identity changed')
         report=saved.get('report')
@@ -316,7 +316,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             from .codrax_runner import validate_config
             codrax_config=context.manifest['config'].get('codrax') or {}
             endpoints=validate_config(dict(codrax_config,
-                enabled=bool(codrax_config.get('executables')) or not (review_candidates or review_snapshot is not None)))['executables']
+                enabled=bool(codrax_config.get('executables')) or
+                (saved_investigation is None and not (review_candidates or review_snapshot is not None))))['executables']
             investigations=FramewisePlan(directory,context.manifest,packet_operation,frozen,endpoints)
             investigations.matching_review_enabled=False
             if flow is not None:
@@ -329,6 +330,11 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             elif operation_investigation:
                 investigations.operation_configuration=context.manifest['config']
             investigations.source_inputs=getattr(scans,'source_inputs',None)
+            if saved_investigation is not None:
+                investigations.resume_investigation=True
+                investigations.published_frames={frame['target_observation_id']:frame
+                    for frame in saved_investigation.get('frame_comparisons',())}
+                investigations.operation_observations=dict(saved_investigation.get('operation_observations') or {})
             if resource_facts and scans is not None:
                 from .summary_scan import SummaryFrameScans
                 bounded_scans=SummaryFrameScans(context.manifest['sources'],context.manifest['config'],
@@ -378,19 +384,23 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         check();analysis=dict(status='failed');error=dict(type=type(exc).__name__,message=str(exc))
+        if saved_investigation:
+            analysis=dict(saved_investigation,investigation_resume_error=error)
         LOG.warning('operation summary failed: %s',exc)
     with context.publication_guard():
         check();atomic_json(marker,dict(identity=identity,report=report,analysis=analysis,error=error),ensure_ascii=False,allow_nan=False)
     return analysis
 
 
-def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,statistics_only=False):
+def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,statistics_only=False,resume_investigation=False):
     """Optional narratives cannot prevent publication of the native report."""
     from .run_control import cancellation_requested
     statistics_only=statistics_only or context.manifest.get('config',{}).get('analysis_intensity')=='low'
     def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
     try:
         check()
+        if resume_investigation:
+            return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,resume_investigation=True)
         from .single_version_summary import add_summary as summarize_single, edit_summaries, eligible as single_version
         if single_version(context.manifest,result):
             result=summarize_single(context,result,check)
@@ -420,6 +430,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check()
+        if resume_investigation:raise
         LOG.exception('stage=report_summary status=failed phase=prepare_or_publish')
         overview=_clean(result['overview'])
         if statistics_only:return dict(result,overview=overview)
@@ -692,7 +703,7 @@ def edit_operation_summary(row, settings, check):
     return dict(row,operation_evidence=dict(evidence,summary_html=rendered,editor_receipt=receipt))
 
 
-def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,source_inputs=None):
+def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,source_inputs=None,resume_investigation=False):
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
         return version_summary.add_summary(context,result,cancelled=cancelled)
     has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
@@ -724,8 +735,15 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     else:
         paths=_prepare(context,base,inputs.values(),check);version_facts=None
     initial_investigation=has_baseline and framewise
-    base=_attach_statistics(context,base,operations,paths,check,
-        investigate=initial_investigation,allow_trace=not initial_investigation,source_inputs=source_inputs)
+    saved_analyses={}
+    if resume_investigation:
+        base=result
+        for row in result['overview']['operation_comparison']['rows']:
+            identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+            saved_analyses[identity]=row.get('agent_analysis') or {}
+    else:
+        base=_attach_statistics(context,base,operations,paths,check,
+            investigate=initial_investigation,allow_trace=not initial_investigation,source_inputs=source_inputs)
     if initial_investigation:
         comparison=base['overview']['operation_comparison']
         admissible=[]
@@ -753,7 +771,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                        frame_review_snapshot=review_by_operation[row['operation_id']],
                        operation_preanalysis_statistics=root_statistics_by_operation[row['operation_id']],
                        operation_comparison_coverage=comparison_coverage_by_operation[row['operation_id']]) for row in selected]
-        if version_requested and on_progress is not None:
+        if version_requested and on_progress is not None and not resume_investigation:
             from .version_comparison_scope import account as account_scope
             rows=comparison['rows']
             by_id={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
@@ -764,7 +782,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                       if (items:=version_summary._saved_findings(row))]
             base=dict(base,overview=dict(base['overview'],version_execution_account=account,
                 agent_version_summary=version_summary._deterministic_version_summary(account,rows,findings)))
-    analyses={}
+    analyses={op['operation_id']:saved_analyses[op['operation_id']] for op in selected} if resume_investigation else {}
     publication_lock=RLock();completed_operations=set()
     def publish_progress(snapshot=None):
         if on_progress is None:return True
@@ -778,10 +796,10 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         with publication_lock:
             analyses[operation['operation_id']]=analysis
             publish_progress()
-    if framewise and not publish_progress() and initial_investigation:
+    if framewise and not resume_investigation and not publish_progress() and initial_investigation:
         return base
     application_reviews=[]
-    if initial_investigation and config:
+    if initial_investigation and config and not resume_investigation:
         from .operation_behavior_report import (application_mismatch_evidence,
             render_application_review, review_application_name)
         for row in base['overview']['operation_comparison']['rows']:
@@ -816,6 +834,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         for operation in selected:
             path,count=paths[operation['operation_id']]
             kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
+            if resume_investigation:kwargs['saved_investigation']=saved_analyses[operation['operation_id']]
             futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=('investigation',operation)
         for future in as_completed(futures):
             kind,operation=futures[future]
@@ -849,7 +868,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 publish_progress()
         check()
         combined=_attach(base,selected,analyses,revise=framewise)
-        if initial_investigation and config and selected:
+        if initial_investigation and config and selected and not resume_investigation:
             overview=combined['overview']
             comparison=overview['operation_comparison']
             selected_operations={item['operation_id']:item for item in selected}

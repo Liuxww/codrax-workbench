@@ -1253,22 +1253,31 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         deletion=['delete'] if deletable(row,saved['state']) else []
         if row['error_code'] in ('task_deletion_pending','task_deletion_failed'):return deletion
         archive_actions=result_archives.actions(row)
+        from .analysis_reuse import published_frame_resume_run
+        published_run=(published_frame_resume_run(store,row) if row['status'] in ('completed','partial')
+                       or row['error_code']=='analysis_engine_changed' else None)
         from .version_lifecycle import version_datasets
-        with store.db() as db:
-            try:
+        try:
+            with store.db() as db:
                 from .dataset_deletion import require_available
                 require_available(db,json.loads(row['request']),row['dataset_id'])
                 version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
-            except WorkbenchError:return archive_actions+deletion
+        except WorkbenchError as error:
+            if error.code=='input_missing' and (published_run or row['status'] in ('failed','cancelled','recovery_required')
+                                                and published_frame_resume_run(store,row)):
+                return ['resume']+archive_actions+deletion
+            return archive_actions+deletion
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
         if row['status'] in ('failed','cancelled','recovery_required'):
             from .analysis_reuse import compatible_resume_run
-            incompatible=(row['error_code']=='analysis_engine_changed' and not compatible_resume_run(store,row))
+            incompatible=(row['error_code']=='analysis_engine_changed' and
+                          not (published_run or compatible_resume_run(store,row)))
             return (['rerun'] if incompatible else ['resume','rerun'])+deletion
         if row['status'] in ('completed','partial'):
             from .analysis_reuse import incomplete_summary
-            resume=['resume'] if row['status']=='completed' and incomplete_summary(store,row) else []
+            resume=['resume'] if (published_run or
+                                  row['status']=='completed' and incomplete_summary(store,row)) else []
             from .analysis_reuse import retryable_version_summary
             retry=['regenerate-version-summary'] if row['status']=='completed' and retryable_version_summary(store,row) else []
             return resume+retry+['rerun']+archive_actions+deletion
@@ -1514,24 +1523,28 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             return {'id':job_id,'accepted':True}
         rerun=await body(request,('request_key',),('request_key',)) if action=='rerun' else None
         if rerun and (not isinstance(rerun['request_key'],str) or not 1<=len(rerun['request_key'])<=128):raise WorkbenchError('invalid_request_key')
-        compatible_run=None
-        if action=='resume' and row['error_code']=='analysis_engine_changed':
-            from .analysis_reuse import compatible_resume_run
-            compatible_run=compatible_resume_run(store,row)
         allow_incomplete_summary=False
+        compatible_run=None
         resume_stage=None
+        from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
         if action=='regenerate-version-summary':
             from .analysis_reuse import retryable_version_summary
             if not retryable_version_summary(store,row):raise WorkbenchError('action_unavailable',409)
             allow_incomplete_summary=True
             resume_stage='version_summary_only'
-        if action=='resume' and row['status']=='completed':
-            from .analysis_reuse import incomplete_summary
-            allow_incomplete_summary=incomplete_summary(store,row)
+        if action=='resume':
+            from .analysis_reuse import compatible_resume_run,incomplete_summary,published_frame_resume_run
+            if compatible_run:=published_frame_resume_run(store,row):
+                resume_stage=PUBLISHED_FRAME_RESUME
+            elif row['status'] in ('completed','partial'):
+                allow_incomplete_summary=row['status']=='completed' and incomplete_summary(store,row)
+                if not allow_incomplete_summary:raise WorkbenchError('action_unavailable',409)
+            elif row['error_code']=='analysis_engine_changed':
+                compatible_run=compatible_resume_run(store,row)
         with store.db(write=True) as db:
             current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             if current['status']!=row['status']:raise WorkbenchError('state_conflict',409)
-            if allow_incomplete_summary and (current['attempt']!=row['attempt'] or current['engine_run_id']!=row['engine_run_id']):
+            if (allow_incomplete_summary or compatible_run) and (current['attempt']!=row['attempt'] or current['engine_run_id']!=row['engine_run_id']):
                 raise WorkbenchError('state_conflict',409)
             if action=='rerun':result=queued(db,actor,row['project_id'],row['kind'],json.loads(row['request']),rerun['request_key'],row['dataset_id'])
             elif action=='cancel':
@@ -1539,7 +1552,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 result=request_cancel(db,job_id,expected_attempt=current['attempt'])
             else:
                 from .version_lifecycle import check_job
-                check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id)
+                check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id,
+                          allow_missing_inputs=resume_stage==PUBLISHED_FRAME_RESUME)
                 from .job_authority import request_resume
                 result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'],
                                       compatible_engine_run_id=compatible_run,allow_incomplete_summary=allow_incomplete_summary,resume_stage=resume_stage)

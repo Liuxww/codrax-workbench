@@ -810,7 +810,6 @@ async function loadJobs(more = false, generation = state.generation, poll = fals
   $('jobs-more').hidden = !state.jobCursor; renderJobs();updateAssistantJobs();
 }
 async function submitJobAction(job,action) {
-  if(action==='resume' && job.error_code==='analysis_engine_changed') throw new Error(errors.analysis_engine_changed);
   if(action==='rerun' && !state.reruns.has(job.id)) state.reruns.set(job.id,randomId());
   return request(`/jobs/${encodeURIComponent(job.id)}/${action}`,{method:'POST',body:action==='rerun' ? {request_key:state.reruns.get(job.id)} : {}});
 }
@@ -827,8 +826,8 @@ function jobActions(job, only) {
   }
   if (actions.includes('regenerate-version-summary')) row.append(button('重新生成版本总结',async () => {await submitJobAction(job,'regenerate-version-summary');await loadJobs();}));
   if (actions.includes('cancel')) row.append(button('请求取消',async () => {await submitJobAction(job,'cancel'); await loadJobs();}));
-  if(job.kind==='analysis' && job.error_code==='analysis_engine_changed' && (actions.includes('rerun') || only==='resume')) row.append(button('恢复原任务',() => notice(errors.analysis_engine_changed)));
-  if (actions.includes('resume') && job.error_code!=='analysis_engine_changed') row.append(button('恢复原任务',async () => {await submitJobAction(job,'resume'); await loadJobs();}));
+  if (actions.includes('resume')) row.append(button('恢复原任务',async () => {await submitJobAction(job,'resume'); await loadJobs();}));
+  else if(job.kind==='analysis' && job.error_code==='analysis_engine_changed' && (actions.includes('rerun') || only==='resume')) row.append(button('恢复原任务',() => notice(errors.analysis_engine_changed)));
   if (actions.includes('rerun')) row.append(button('重新分析（新任务）',async () => {
     const result = await submitJobAction(job,'rerun');
     await loadJobs();if(state.detailJob===job.id && !$('job-detail').hidden) await showJob(job.id,{refresh:true});

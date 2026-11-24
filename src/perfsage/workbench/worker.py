@@ -616,7 +616,8 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
                 outcome=dict(read_progress(store.root,job_id,attempt),execution_progress=done)
                 # A resumed, already-finalized engine run may not invoke this
                 # attempt's observer, but must still advance its stable report id.
-                summary_flow=uses_summary_publication(request)
+                from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
+                summary_flow=resume_stage==PUBLISHED_FRAME_RESUME or uses_summary_publication(request)
                 published=publish_job(store,job_id,result,attempt=attempt,outcome_status=status,
                     outcome_progress=outcome,**(dict(progressive=True) if summary_revisions[0]>=0 or summary_flow else {}))
                 if not published:raise WorkbenchError('publication_rejected')

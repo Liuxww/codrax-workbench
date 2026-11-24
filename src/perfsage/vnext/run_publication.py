@@ -124,6 +124,27 @@ def _render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
     return path
 
+def resume_frame_investigation(context,result,rows,*,cancelled):
+    from .operation_agent_summary import add_summaries
+    from .summary_framewise import ARCHITECTURE
+    from .summary_publication import SummaryPublication
+    from .trace_frame_analysis import analyze,frame_groups
+    operations=result['overview'].get('operation_comparison') or {}
+    aligned=(context.config.get('summary_architecture')==ARCHITECTURE
+             and any('execution_flow' in (row.get('operation_evidence') or {}) for row in operations.get('rows',())))
+    groups=[] if aligned else frame_groups(result,lambda:check_cancelled(cancelled))
+    publication=SummaryPublication(context,result,rows,cancelled,total=sum(len(group['target_ids']) for group in groups))
+    if not aligned:publication.state['unit']='frames'
+    with publication:
+        if aligned:
+            result=add_summaries(context,result,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
+        else:
+            result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
+        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+        publication.published()
+        return result
+
+
 def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_version=True):
     """Persist native review receipts and publish; never recompute a review."""
     from .frame_card_records import SCHEMA

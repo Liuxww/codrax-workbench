@@ -12,6 +12,27 @@ from .execution_control import check_cancelled
 
 LOG=logging.getLogger(__name__)
 NAME='summary-progress.json'
+PUBLISHED_FRAME_RESUME='published_frame_investigation'
+
+
+def published_frame_input(run):
+    """Read the saved frame report input without consulting the current native kernel."""
+    from perfsage.output_branding import report_path
+    from .frame_card_records import SCHEMA
+    from .result_store import ResultReader
+    from .run_store import read_json
+    from ijson.common import JSONError
+    run=Path(run)
+    try:
+        if not report_path(run).is_file():return None
+        result=ResultReader(run/'analysis.json').read(
+            ('kind','run_id','status','frame_card_schema','analysis_fingerprint'))
+        if (result.get('run_id')==run.name and read_json(run/'import.json').get('run_id')==run.name
+                and result.get('status') in ('succeeded','partial') and result.get('frame_card_schema')==SCHEMA
+                and result.get('kind') not in ('startup','fence-gap') and result.get('analysis_fingerprint')):
+            return result
+    except (OSError,ValueError,TypeError,AttributeError,JSONError):return None
+    return None
 
 
 def _summary_requested(manifest,capture_case_receipt):

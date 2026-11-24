@@ -109,10 +109,15 @@ def recover_attempt(db,job_id,attempt,status,progress,*,owner_alive,now=None):
 
 
 def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,compatible_engine_run_id=None,allow_incomplete_summary=False,resume_stage=None):
-    if resume_stage not in (None,'version_summary_only'):raise ValueError('unknown summary resume stage')
+    from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
+    if resume_stage not in (None,'version_summary_only',PUBLISHED_FRAME_RESUME):raise ValueError('unknown summary resume stage')
     row=db.execute('SELECT * FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
+    published=(row and resume_stage==PUBLISHED_FRAME_RESUME and row['kind']=='analysis'
+               and compatible_engine_run_id and row['engine_run_id']==compatible_engine_run_id)
     if (not row or row['status']!=expected_status or not (row['status'] in ('failed','cancelled','recovery_required')
-                or row['status']=='completed' and row['kind']=='analysis' and allow_incomplete_summary is True)
+                or row['status']=='completed' and row['kind']=='analysis' and allow_incomplete_summary is True
+                or published and row['status'] in ('completed','partial'))
+            or resume_stage==PUBLISHED_FRAME_RESUME and not published
             or (row['error_code']=='analysis_engine_changed' and
                 (not compatible_engine_run_id or row['engine_run_id']!=compatible_engine_run_id))):
         return None

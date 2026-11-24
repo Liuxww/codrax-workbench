@@ -81,6 +81,31 @@ def test_high_selects_every_positive_operation_medium_retains_existing_selection
     assert len(single)==12 and all(row['target_count']>0 for row in single)
 
 
+def test_published_comparison_resumes_with_saved_flow_and_frame_review(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[3])
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    row=result['overview']['operation_comparison']['rows'][0]
+    flow=dict(windows={'source-target':[0,500],'source-baseline':[0,500]})
+    review=dict(rows=[],reviews={},control_rows={})
+    frame=dict(target_observation_id='target-0',status='succeeded')
+    row['operation_evidence']=dict(execution_flow=flow,frame_review_snapshot=review)
+    row['agent_analysis']=dict(frame_comparisons=[frame])
+    def forbidden(*args,**kwargs):pytest.fail('resume repeated operation preanalysis')
+    monkeypatch.setattr(ops,'_attach_statistics',forbidden)
+    monkeypatch.setattr(ops,'model_settings',lambda context:None)
+    monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
+    calls=[]
+    def investigate(context,operation,*args,saved_investigation,**kwargs):
+        assert operation['execution_flow']==flow and operation['frame_review_snapshot']==review
+        assert saved_investigation['frame_comparisons']==[frame]
+        calls.append(operation['operation_id'])
+        return saved_investigation
+    monkeypatch.setattr(ops,'_run',investigate)
+    output=ops.add_summaries(context,result,resume_investigation=True,on_progress=lambda *a,**k:None)
+    assert len(calls)==1
+    assert output['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons']==[frame]
+
+
 def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3,0,-1,-2])
     result['findings'].rows=[row for row in result['findings'].rows if row['observation_id']!='target-3']

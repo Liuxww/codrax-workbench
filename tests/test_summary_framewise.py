@@ -31,6 +31,32 @@ def fake_export(source,path,start_ns,end_ns,**kwargs):
     return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
 
 
+def test_published_frame_resume_dispatches_only_frames_without_valid_html(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path)
+    first,second,third=owner.targets
+    html=tmp_path/'investigation.html';html.write_text('<p>saved answer</p>',encoding='utf8')
+    report=dict(html_path=str(html),html_sha256=module.digest(html))
+    saved=owner.record(first,'partial',report=report)
+    receipt_dir=tmp_path/'intervals'/'saved';receipt_dir.mkdir(parents=True)
+    shared=dict(investigation_target_ids=[second],status='succeeded',report=report)
+    (receipt_dir/'completed.json').write_text(json.dumps(shared),encoding='utf8')
+    owner.restore_frame_reports({first:saved,third:owner.record(third,'succeeded',report=dict(report,html_sha256='changed'))},
+                                cancelled=lambda:False)
+    calls=[]
+    def plan_groups(inputs,targets):
+        assert targets==[third]
+        return [dict(id='new',target_ids=targets)],{}
+    def investigate(group,*args):
+        calls.extend(group['target_ids'])
+        return dict(status='succeeded')
+    monkeypatch.setattr('perfsage.vnext.summary_trace_intervals.plan_interval_groups',plan_groups)
+    monkeypatch.setattr(owner,'investigate_group',investigate)
+    frames=owner.run(float('inf'),lambda:False)
+    assert calls==[third]
+    assert [row['target_observation_id'] for row in frames]==owner.targets
+    assert frames[0]==saved and frames[1]['report']==report
+
+
 def test_native_matching_bypass_preserves_strict_reference_and_unmatched(tmp_path,monkeypatch):
     _,packet,owner=plan(tmp_path,baseline=True)
     for target,base,strict in [('f0','b0',True),('f1','b1',False)]:

@@ -47,6 +47,19 @@ def compatible_resume_run(store,job):
     return None
 
 
+def published_frame_resume_run(store,job):
+    if job['kind']!='analysis' or not job['engine_run_id']:return None
+    if json.loads(job['request']).get('kind','trace')!='trace':return None
+    with store.db() as db:
+        report=db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",
+                          (job['id'],)).fetchone()
+    if not report or not Path(report['path']).is_file():return None
+    from .worker import execution_run
+    from ..vnext.summary_publication import published_frame_input
+    if published_frame_input(execution_run(store,job)):return job['engine_run_id']
+    return None
+
+
 def defer_shared_identity(store, project, dataset_ids):
     """Classify registered selections using service metadata only."""
     with store.db() as db:

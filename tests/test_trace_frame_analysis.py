@@ -7,8 +7,8 @@ from perfsage.vnext import run_publication,operation_agent_summary,version_summa
 from test_operation_agent_summary import setup
 
 
-def ordinary(tmp_path,level='high'):
-    context,result=setup(tmp_path,[8,7,6,5,4,3,2,1,-1,0])
+def ordinary(tmp_path,level='high',deltas=None):
+    context,result=setup(tmp_path,[8,7,6,5,4,3,2,1,-1,0] if deltas is None else deltas)
     context.manifest['config'].pop('report_summary_scope')
     context.manifest['config'].update(summary_architecture='langchain-framewise-codrax/1',analysis_intensity=level)
     result['report_layout']=dict(has_baseline=False)
@@ -62,6 +62,34 @@ def test_frame_selection_uses_saved_frames_when_operation_statistics_are_missing
     result['overview'].pop('operation_comparison')
     groups=trace.frame_groups(result)
     assert sum(len(g['target_ids']) for g in groups)==10
+
+
+def test_published_preanalysis_continues_directly_into_missing_frame_investigation(tmp_path,monkeypatch):
+    context,result=ordinary(tmp_path,'medium',deltas=[3,2])
+    context.config=context.manifest['config']
+    html=tmp_path/'codrax-frame.html';html.write_text('<p>existing Codrax answer</p>',encoding='utf8')
+    report=dict(html_path=str(html),html_sha256=summary_framewise.digest(html))
+    saved=dict(target_observation_id='target-0',status='succeeded',report=report)
+    result['overview']['trace_frame_analysis']=dict(groups=[dict(agent_analysis=dict(frame_comparisons=[saved]))])
+    result['overview']['agent_version_summary']=dict(html='<p>published summary</p>')
+    def forbidden(*args,**kwargs):pytest.fail('resume reran operation statistics or version synthesis')
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',forbidden)
+    monkeypatch.setattr(version_summary,'add_investigation',forbidden)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
+    calls=[]
+    def plan_groups(inputs,targets):
+        return [dict(target_ids=[identity]) for identity in targets],{}
+    def investigate(plan,group,*args):
+        calls.extend(group['target_ids'])
+        return dict(status='succeeded')
+    monkeypatch.setattr('perfsage.vnext.summary_trace_intervals.plan_interval_groups',plan_groups)
+    monkeypatch.setattr(summary_framewise.FramewisePlan,'investigate_group',investigate)
+    output=run_publication.resume_frame_investigation(context,result,result['findings'],cancelled=lambda:False)
+    assert calls==['target-1']
+    assert output['overview']['trace_frame_analysis']['finished']==2
+    assert output['overview']['agent_version_summary']==result['overview']['agent_version_summary']
+    frames=[f for g in output['overview']['trace_frame_analysis']['groups'] for f in g['agent_analysis']['frame_comparisons']]
+    assert next(frame for frame in frames if frame['target_observation_id']=='target-0')['report']==report
 
 
 def test_missing_operation_statistics_still_requires_frame_completion_receipt(tmp_path):

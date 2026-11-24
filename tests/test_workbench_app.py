@@ -892,6 +892,29 @@ def test_completed_job_can_resume_only_proven_unfinished_summary(service,marker)
     assert bool(after['explicit_resume'])==pending
 
 
+@pytest.mark.parametrize('status,error',[('completed',None),('partial',None),('failed','analysis_engine_changed')])
+def test_published_report_enables_agent_only_resume(service,status,error):
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.summary_publication import PUBLISHED_FRAME_RESUME
+    from perfsage.workbench.artifacts import publish_job
+    _,client,headers,_,_=service
+    store,run,result=saved_completed_summary(service,marker='terminal')
+    write_result(run/'analysis.json',dict(run_id=run.name,kind='trace',frame_card_schema=SCHEMA,
+        status='partial' if status=='partial' else 'succeeded',analysis_fingerprint='frozen',findings=[]))
+    (run/'report.html').write_text('saved report',encoding='utf8')
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id='job'")
+    publish_job(store,'job',result,attempt=1)
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status=?,error_code=? WHERE id='job'",(status,error))
+    route='/api/workbench/v1/jobs/job'
+    assert 'resume' in client.get(route).json()['allowed_actions']
+    response=client.post(route+'/resume',headers=headers)
+    assert response.status_code==202,response.text
+    with store.db() as db:row=db.execute("SELECT * FROM jobs WHERE id='job'").fetchone()
+    assert row['status']=='queued' and row['engine_run_id']==run.name
+    assert json.loads(row['projection'])['resume_stage']==PUBLISHED_FRAME_RESUME
+
+
 def test_version_summary_regeneration_is_explicit_and_preserves_frozen_job(service,monkeypatch):
     from perfsage.workbench import analysis_reuse
     _,client,headers,_,_=service

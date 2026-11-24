@@ -53,6 +53,39 @@ def test_completed_trace_facade_resumes_only_unfinished_summary(tmp_path,monkeyp
     if calls:assert calls[0]['resume'] is True
 
 
+def test_published_frame_resume_accepts_a_replaced_kernel_and_keeps_run(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from perfsage.runtime_storage import execution_directory
+    from perfsage.vnext import engine,summary_publication
+    from perfsage.vnext.catalog import Catalog
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext import task_heartbeat
+    trace=tmp_path/'input.ftrace';trace.write_text('# saved trace',encoding='utf8')
+    workspace=tmp_path/'tasks'
+    monkeypatch.setattr(tasks,'_engine_revision',lambda:'window-engine-old')
+    task=tasks.submit_trace_task(workspace,'published-frame-resume',[str(trace)],configuration={})
+    run_id=task['run_id']
+    run=execution_directory(workspace,run_id,'trace',None);run.mkdir(parents=True,exist_ok=True)
+    (run/'import.json').write_text(json.dumps(dict(run_id=run_id,config={})),encoding='utf8')
+    (run/'report.html').write_text('published report',encoding='utf8')
+    write_result(run/'analysis.json',dict(run_id=run_id,kind='trace',status='succeeded',
+        frame_card_schema=SCHEMA,analysis_fingerprint='frozen',findings=[]))
+    with Catalog(workspace/'catalog.sqlite').db() as db:
+        db.execute("UPDATE window_task SET status='completed' WHERE run_id=?",(run_id,))
+    monkeypatch.setattr(tasks,'_engine_revision',lambda:'window-engine-new')
+    monkeypatch.setattr(tasks,'_engine_revisions',lambda **kwargs:())
+    monkeypatch.setattr(task_heartbeat,'TaskHeartbeat',lambda:nullcontext(Mock()))
+    stage=summary_publication.PUBLISHED_FRAME_RESUME
+    def analyze(execution,**kwargs):
+        assert execution==run and kwargs['resume_stage']==stage and kwargs['resume']
+        return dict(status='succeeded')
+    monkeypatch.setattr(engine,'analyze_run',analyze)
+    result=tasks.execute_window_task(workspace,run_id,resume=True,resume_stage=stage,defer_retention=True)
+    assert result['run_id']==run_id and result['status']=='completed'
+
+
 def test_submission_idempotence_is_concurrent_and_configuration_frozen(tmp_path):
     rows=request(tmp_path);workspace=tmp_path/'tasks'
     def submit(_):return tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})

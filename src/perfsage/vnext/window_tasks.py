@@ -402,7 +402,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             request,status,cancelled,_=_task(db,run_id)
             lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
         if capture_case_receipt and request['kind']!='trace':raise ValueError('derived case receipt is only supported for Trace tasks')
-        if (resume_stage not in (None,'version_summary_only') or
+        from .summary_publication import PUBLISHED_FRAME_RESUME
+        if (resume_stage not in (None,'version_summary_only',PUBLISHED_FRAME_RESUME) or
                 resume_stage and (not resume or capture_case_receipt or request['kind']!='trace')):raise ValueError('invalid summary resume stage')
         pending_summary=False
         if status=='completed' and resume:
@@ -415,6 +416,12 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             from .summary_publication import version_summary_retry_input
             if not version_summary_retry_input(execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))):
                 raise ValueError('saved version summary retry proof is unavailable')
+            pending_summary=True
+        if resume_stage==PUBLISHED_FRAME_RESUME:
+            from ..runtime_storage import execution_directory
+            from .summary_publication import published_frame_input
+            if not published_frame_input(execution_directory(workspace,run_id,'trace',request.get('runtime_storage'))):
+                raise ValueError('published frame investigation input is unavailable')
             pending_summary=True
         if (status=='completed' and not pending_summary) or (status=='running' and lease>time()):
             return dict(run_id=run_id,status=status)
@@ -488,10 +495,11 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         heartbeat.activate(catalog.path,run_id,owner,lease_until,lease_seconds=TASK_LEASE_SECONDS,
             interval=HEARTBEAT_INTERVAL_SECONDS,retry=HEARTBEAT_RETRY_SECONDS,
             lock_wait=LOCK_WAIT_SECONDS,on_error=fail_heartbeat)
-        revision=_engine_revision()
-        if revision!=request['engine_revision'] and not _engine_revisions(expected=request['engine_revision']):
-            raise EngineChangedError('engine changed; submit a new task')
-        _verify_task_inputs(request)
+        if resume_stage!=PUBLISHED_FRAME_RESUME:
+            revision=_engine_revision()
+            if revision!=request['engine_revision'] and not _engine_revisions(expected=request['engine_revision']):
+                raise EngineChangedError('engine changed; submit a new task')
+            _verify_task_inputs(request)
         if request['kind']=='trace':
             from .engine import create_run,analyze_run
             from ..runtime_storage import execution_directory

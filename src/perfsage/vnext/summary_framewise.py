@@ -308,6 +308,8 @@ class FramewisePlan:
         self.candidate_review_enabled=False
         self.candidate_review_rows=[]
         self.deterministic_frame_review=None
+        self.completed_frames={}
+        self.resume_investigation=False
         self.frame_observer=None
         self.operation_observations={}
         self._operation_observation_queue=SimpleQueue()
@@ -683,11 +685,15 @@ class FramewisePlan:
     def run(self,deadline,cancelled):
         from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
-        if self.candidate_review_enabled and not self.endpoints:return []
+        targets=list(self.dispatch_targets)
+        remaining=[i for i in targets if i not in self.completed_frames]
+        if not remaining:return [self.completed_frames[i] for i in targets]
+        if self.candidate_review_enabled and not self.endpoints and not self.resume_investigation:return []
         if not self.endpoints:raise ValueError('no configured Codrax executables')
-        targets=list(self.dispatch_targets);groups,errors=plan_interval_groups(self._interval_inputs(),targets)
+        groups,errors=plan_interval_groups(self._interval_inputs(),remaining)
         investigation_count=len(groups)
-        results={identity:self.record(identity,'failed',**error) for identity,error in errors.items()}
+        results=dict(self.completed_frames)
+        results.update({identity:self.record(identity,'failed',**error) for identity,error in errors.items()})
         def publish():
             progress=dict(completed=len(results),total=len(targets),frames=[results[i] for i in targets if i in results],
                 investigation_count=investigation_count,scope='aligned_trace_intervals')
@@ -725,6 +731,35 @@ class FramewisePlan:
                 publish()
         return [results[i] for i in targets]
 
+    def restore_frame_reports(self,published,*,cancelled):
+        """Recover durable frame HTML before interval grouping or Trace acquisition."""
+        progress=self.directory/'frame-progress.json'
+        checked={}
+        targets=set(self.dispatch_targets)
+        def available(frame):
+            saved=frame.get('report') or {};expected=saved.get('html_sha256')
+            if not saved.get('html_path') or not expected:return False
+            path=Path(saved['html_path']);key=(path,expected)
+            if key not in checked:
+                try:checked[key]=path.stat().st_size>0 and digest(path)==expected
+                except OSError:checked[key]=False
+            return checked[key]
+        candidates=[[published[i] for i in self.dispatch_targets if i in published]]
+        if progress.is_file():candidates.append(json.loads(progress.read_text('utf8'))['frames'])
+        for frame in (frame for batch in candidates for frame in batch):
+            check_cancelled(cancelled)
+            identity=frame['target_observation_id']
+            if identity in targets and identity not in self.completed_frames and available(frame):
+                self.completed_frames[identity]=frame
+        # The interval receipt commits before the frame progress snapshot.
+        for marker in (self.directory/'intervals').glob('*/completed.json'):
+            if targets<=self.completed_frames.keys():break
+            check_cancelled(cancelled)
+            shared=json.loads(marker.read_text('utf8'))
+            missing=[i for i in shared.get('investigation_target_ids',()) if i in targets and i not in self.completed_frames]
+            if missing and available(shared):
+                for identity in missing:self.completed_frames[identity]=self._frame_interval_result(identity,shared)
+
 
 def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_name,scans,plan):
     from .summary_agent import invoke_summary
@@ -739,15 +774,22 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
         if monotonic()>=deadline:raise TimeoutError('operation summary deadline exceeded')
     try:
         reused=getattr(plan,'reuse_operation',None)
-        if not plan.matching_review_enabled:
-            plan.use_native_matching()
+        if plan.resume_investigation or not plan.matching_review_enabled:
+            plan.use_native_matching(persist=not plan.resume_investigation)
             receipt=dict(matching_review_status='skipped_native',model_calls=0)
             frozen=plan.deterministic_frame_review
             if frozen is not None:
                 plan.rows.update(frozen['control_rows'])
                 plan.reviews.update(frozen['reviews'])
                 plan.candidate_review_rows=frozen['rows']
-            if plan.candidate_review_enabled and settings:
+            elif plan.resume_investigation:
+                matching=directory/'frame-matching-review.json'
+                if matching.is_file():
+                    saved=json.loads(matching.read_text('utf8'))
+                    if saved['input_sha256']==plan.input_sha256:
+                        plan.reviews.update((r['target_observation_id'],r) for r in saved['reviews']
+                                            if r['target_observation_id'] in plan.reviews)
+            if not plan.resume_investigation and plan.candidate_review_enabled and settings:
                 from .operation_frame_review import review_operation_frames, verified_candidate_signature
                 before=set(plan.rows)
                 plan.candidate_review_rows=review_operation_frames(plan,settings,check)
@@ -790,6 +832,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     check_cancelled(cancelled)
     matching_complete=plan.ready
     if not matching_complete:plan.finish_unconfirmed('匹配复核未完成；已有基线保留作参考，原本无基线的帧按单帧调查。')
+    if plan.resume_investigation:
+        plan.restore_frame_reports(plan.published_frames,cancelled=cancelled)
     if plan.report_observer is not None:
         def observe_frames(completed):
             by_id={frame['target_observation_id']:frame for frame in completed}
@@ -801,7 +845,7 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     try:frames=plan.run(deadline,cancelled)
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
-        frames=[plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
+        frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
     if report is None:
         summary=('候选帧核验和逐帧调查状态见下文。' if plan.candidate_review_enabled else
                  '已跳过模型匹配复核，沿用内核匹配；逐帧调查状态见下文。' if not plan.matching_review_enabled else

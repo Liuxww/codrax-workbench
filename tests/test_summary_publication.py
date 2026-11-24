@@ -522,6 +522,25 @@ def _saved_summary_fixture(tmp_path):
     return run,saved
 
 
+def test_published_frame_resume_uses_frozen_facts_after_kernel_change(tmp_path,monkeypatch):
+    from perfsage.vnext import engine,native_checkpoints,native_execution,run_publication
+    from perfsage.vnext.summary_publication import PUBLISHED_FRAME_RESUME
+    run,saved=_saved_summary_fixture(tmp_path)
+    def forbidden(*a,**k):pytest.fail('published resume must bypass native preanalysis and identity checks')
+    monkeypatch.setattr(engine,'_analysis_fingerprint',forbidden)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',forbidden)
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
+    def investigate(context,result,rows,**kwargs):
+        assert context.analysis_fingerprint==result['analysis_fingerprint']=='frozen'
+        assert [row['observation_id'] for row in rows]==[row['observation_id'] for row in saved['findings']]
+        return dict(status='succeeded')
+    monkeypatch.setattr(run_publication,'resume_frame_investigation',investigate)
+    assert engine._analyze_run(run,resume=True,resume_stage=PUBLISHED_FRAME_RESUME)['status']=='succeeded'
+    (run/'report.html').unlink()
+    with pytest.raises(ValueError,match='published frame investigation input'):
+        engine._analyze_run(run,resume=True,resume_stage=PUBLISHED_FRAME_RESUME)
+
+
 def test_saved_summary_resume_survives_report_replacement_without_native_continuation(tmp_path,monkeypatch):
     from perfsage.vnext import engine,native_checkpoints,native_execution,run_publication,operation_agent_summary
     from perfsage.vnext.result_store import write_result,read_result

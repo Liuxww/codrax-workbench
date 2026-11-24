@@ -60,9 +60,11 @@ def _resume_sources_available(run,manifest,workers,cancelled):
 
 
 def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None):
+    from .summary_publication import PUBLISHED_FRAME_RESUME,published_frame_input
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
-    if resume_stage not in (None,'version_summary_only'):raise ValueError('unknown summary resume stage')
-    if resume_stage and (not resume or capture_case_receipt):raise ValueError('version summary retry requires explicit non-capture resume')
+    if resume_stage not in (None,'version_summary_only',PUBLISHED_FRAME_RESUME):raise ValueError('unknown summary resume stage')
+    if resume_stage and (not resume or capture_case_receipt):raise ValueError('summary resume requires explicit non-capture resume')
+    resume_published=resume_stage==PUBLISHED_FRAME_RESUME
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
     if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
@@ -80,16 +82,26 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         with publication_guard():
             _raise_if_cancelled(run,'summary_resume')
             if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
-            write_json(summary_path,dict(summary,stage='native_resume',summary_unbounded=False))
+            stage='frame_investigation_resume' if resume_published else 'native_resume'
+            write_json(summary_path,dict(summary,stage=stage,summary_unbounded=False))
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
     if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
-    if any(row.get('acquisition_ref') for row in manifest['sources']):
+    if not resume_published and any(row.get('acquisition_ref') for row in manifest['sources']):
         if source_lifecycle is None:raise ValueError('deferred sources require their acquisition owner')
         source_lifecycle.validate(manifest['sources'])
-    analysis_fingerprint=_analysis_fingerprint(manifest,backend)
+    if resume_published:
+        existing=published_frame_input(run)
+        if existing is None:raise ValueError('published frame investigation input is unavailable')
+        analysis_fingerprint=existing['analysis_fingerprint']
+    else:
+        analysis_fingerprint=_analysis_fingerprint(manifest,backend)
     existing_path=run/'analysis.json'
     summary_resume=None
-    if resume and existing_path.is_file():
+    if resume_published:
+        from .result_store import ResultReader
+        saved_reader=ResultReader(existing_path)
+        summary_resume=(saved_reader.read_metadata(),saved_reader)
+    elif resume and existing_path.is_file():
         from .result_store import ResultReader
         saved_reader=ResultReader(existing_path)
         existing=saved_reader.read_metadata()
@@ -156,11 +168,15 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     _raise_if_cancelled(run,'summary_resume')
                     if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
                     rows.append_row(row)
-                LOG.warning('run_id=%s stage=resume status=reused reason=saved_native_summary_pending',manifest['run_id'])
-                append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='saved_native_summary_pending')
+                reason=PUBLISHED_FRAME_RESUME if resume_published else 'saved_native_summary_pending'
+                LOG.warning('run_id=%s stage=resume status=reused reason=%s',manifest['run_id'],reason)
+                append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason=reason)
                 if resume_stage=='version_summary_only':
                     from .summary_publication import retry_version_summary
                     return retry_version_summary(context,dict(existing,findings=rows),rows,cancelled=cancelled or (lambda:False))
+                if resume_published:
+                    from .run_publication import resume_frame_investigation
+                    return resume_frame_investigation(context,dict(existing,findings=rows),rows,cancelled=cancelled or (lambda:False))
                 return publish_trace(context,dict(existing,findings=rows),[],cancelled=cancelled or (lambda:False))
         return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,cancelled=cancelled,
             load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
