@@ -2100,6 +2100,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        execution_coverage_unverified='操作列表或执行覆盖不完整',
                        ambiguous_capture='有多份候选 Trace，采集归属待核实',
                        ambiguous_operation_window='同名操作有多个窗口，归属待核实',
+                       operation_occurrence_unmatched='两侧同名操作的步骤序号未能确认对应',
+                       other_operation_windows_uncovered='其余同名操作窗口的采集覆盖待核实',
                        operation_clock_unbound='操作列表与 Trace 的时钟无法绑定',
                        operation_window_unavailable='缺少可核实的操作窗口',
                        operation_timing_basis_mismatch='两侧操作计时口径不同',
@@ -2125,8 +2127,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 gap_notes.extend(f'{label}侧{reasons[gap]}' for gap in dict.fromkeys(gaps.values()))
             if gap := item.get('duration_comparison_gap'):
                 gap_notes.append(reasons[gap])
-            if item.get('reason') in ('operation_trace_coverage', 'operation_window_unavailable',
-                                      'execution_identity_unavailable', 'identical_capture') and not gap_notes:
+            if item.get('reason') == 'operation_occurrence_unmatched' or (
+                    item.get('reason') in ('operation_trace_coverage', 'operation_window_unavailable',
+                                           'execution_identity_unavailable', 'identical_capture') and not gap_notes):
                 gap_notes.append(reasons[item['reason']])
             coverage_pending.extend(f'{name}，{note}' for note in gap_notes)
             duration_detail = ''
@@ -2217,7 +2220,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                         aggregate['executions'] += 1
                     if item['complete']:
                         reason = '操作区间已核对'
-                if gap_notes and reason not in gap_notes:
+                if gap_notes and item.get('reason') == 'operation_trace_coverage':
+                    reason = '，'.join(gap_notes)
+                elif gap_notes and reason not in gap_notes:
                     reason += '。' + '，'.join(gap_notes)
                 reason = duration_detail + reason
                 whole_counts = ' / '.join(

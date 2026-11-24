@@ -98,30 +98,53 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                         operation_records=records, coverage_gaps={})
         decisions.append(decision)
         operation_bounds, capture_bounds, boundaries, durations, selected = {}, {}, {}, {}, {}
+        repeated = False
+        selected_indexes = {}
         for side in _SIDES:
             gaps = {}
             candidates = {}
             declared_windows = {(scope['start_us'], scope['end_us'], scope.get('time_domain', 'trace'))
                                 for scope in records[side]}
+            repeated |= len(declared_windows) > 1
             for sid in sides[side]:
                 source = sources[sid]
                 declared = [scope for scope in records[side] if scope in scopes_by_source[sid]]
-                spans = {(scope['start_us'], scope['end_us'], scope.get('time_domain', 'trace'),
-                          scope.get('operation_window_basis'))
-                         for scope in declared}
+                spans = defaultdict(set)
+                for scope in declared:
+                    start, end = (int(value) * 1000 if value == int(value) else round(value * 1000)
+                                  for value in (scope['start_us'], scope['end_us']))
+                    span = (start, end, scope.get('time_domain', 'trace'), scope.get('operation_window_basis'))
+                    spans[span].add(scope.get('operation_index'))
+                clock = source.get('clock_alignment') or {}
                 if len(spans) > 1:
-                    gaps[sid] = 'ambiguous_operation_window'
-                    continue
+                    try:
+                        first, last = _source_bounds(source)
+                    except ValueError:
+                        gaps[sid] = 'ambiguous_operation_window'
+                        continue
+                    # Preserve every candidate whose clock is unknown or whose
+                    # possible extent intersects this capture.
+                    for span in tuple(spans):
+                        start, end, domain, _ = span
+                        if domain == 'unix' and clock.get('status') == 'aligned':
+                            offset = clock['offset_ns']
+                            uncertainty = clock['uncertainty_ns']
+                        elif domain in ('trace', 'absolute'):
+                            offset = uncertainty = 0
+                        else:
+                            continue
+                        if end - offset + uncertainty <= first or last <= start - offset - uncertainty:
+                            del spans[span]
+                    if len(spans) != 1:
+                        gaps[sid] = 'ambiguous_operation_window' if spans else 'operation_outside_trace'
+                        continue
                 duration = None
                 try:
                     if spans:
-                        start_us, end_us, domain, window_basis = spans.pop()
-                        start, end = (int(value) * 1000 if value == int(value) else round(value * 1000)
-                                      for value in (start_us, end_us))
+                        (start, end, domain, window_basis), indexes = next(iter(spans.items()))
                         duration = end - start
                         uncertainty = 0
                         if domain == 'unix':
-                            clock = source.get('clock_alignment') or {}
                             if clock.get('status') != 'aligned':
                                 gaps[sid] = 'operation_clock_unbound'
                                 continue
@@ -129,6 +152,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                             end -= clock['offset_ns']
                             uncertainty = clock['uncertainty_ns']
                         start, end = _bounds(start, end, 'saved operation')
+                        selected_indexes[sid] = indexes
                     else:
                         annotated = {_operation_bounds(plan, row, source) for row in rows[sid]
                                      if (row.get('scope') or {}).get('operation_start_us') is not None}
@@ -183,10 +207,12 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             viable = list(candidates.values())
             complete = [sid for sid in viable if sid not in gaps]
             viable = complete or viable
-            if len(declared_windows) > 1:
+            if len(declared_windows) > 1 and len(candidates) > 1:
                 gaps['operation'] = 'ambiguous_operation_window'
             if len(viable) == 1 and 'ambiguous_operation_window' not in gaps.values():
                 selected[side] = viable[0]
+                if len(declared_windows) > 1:
+                    gaps['operation'] = 'other_operation_windows_uncovered'
             if len(viable) > 1:
                 gaps['operation'] = 'ambiguous_capture'
             if not sides[side] and present[side]:
@@ -210,6 +236,11 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             decision['reason'] = 'operation_trace_coverage'
             continue
         a, b = selected['target'], selected['baseline']
+        if repeated:
+            indexes = selected_indexes.get(a)
+            if not indexes or len(indexes) != 1 or None in indexes or indexes != selected_indexes.get(b):
+                decision['reason'] = 'operation_occurrence_unmatched'
+                continue
         decision['paired_sources'] = selected
         if sources[a].get('sha256') and (sources[a]['sha256'], sources[a].get('archive_member')) == (
                 sources[b].get('sha256'), sources[b].get('archive_member')):
@@ -226,17 +257,19 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                     delta_ns=delta, suspected=suspected, basis=target_basis)
             else:
                 decision['duration_comparison_gap'] = 'operation_timing_basis_mismatch'
-        pending.append((decision, a, b))
+        pending.append((decision, a, b, repeated))
 
     # Give the existing event query the verified range from each operation's
     # own start, checking suspected differences before other shared executions.
     pending.sort(key=lambda item: not item[0].get('duration_comparison', {}).get('suspected', False))
     alignments = []
-    for decision, a, b in pending:
+    for decision, a, b, repeated in pending:
         execution = decision['execution_id']
         initial = []
         for sid in (a, b):
-            valid = [item for item in startup[sid] if item.get('state') in ('cold','hot')
+            # The saved startup shortcut is keyed to the execution, not the
+            # selected occurrence. Let the bounded event query handle repeats.
+            valid = [item for item in startup[sid] if not repeated and item.get('state') in ('cold','hot')
                      and item.get('side') == sources[sid]['side']
                      and str((item.get('scope') or {}).get('test_case_execution_id')) == execution]
             states = {record['state'] for record in valid}
