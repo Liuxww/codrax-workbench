@@ -17,7 +17,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/6'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/10'
 TRACE_CONTEXT_GAP_HEADING='## 裁切边界缺证'
 
 ROOT_STATISTIC_SECTIONS={
@@ -152,8 +152,18 @@ def _interval_question(plan,group,clips,prompt,readable):
         lines.append('本次缺少已对齐的双侧调查区间，仅调查目标帧。')
     if group.get('context_gap_reason'):
         lines.append('本次已扩大裁片上下文，请按原调查区间核验上一轮报告的缺证：'+group['context_gap_reason'])
-    lines+=['',prompt.strip(),'',*baseline_references]
     lines.append('预分析详细结果：'+str(readable.resolve())+'。')
+    lines.append('先读预分析。按指定目标帧和线程 ID 定位相关段落，用 read_file 分页读取需要的行。')
+    if len(clips)>1:
+        lines.append('同时读取相关基线参考帧，核对两侧的可比范围和统计口径。')
+    lines.extend([
+        '沿用范围明确、口径一致的已有测量，将预分析首因作为待核实的线索。',
+        '只对影响结论的证据缺口、矛盾或未解释耗时，按 Trace 侧、线程和时间窗定点查询。'
+        '原始事件与预分析冲突时，说明修正依据。证据足以回答任务时结束调查，无法补齐的证据保留为未知。',
+        '优先用聚合视图，查具体事件时用窄时间窗、小行数和明确的线程或事件类型。'
+        '已有查询结果可回答同一问题时直接复用。',
+        '',prompt.strip(),'',*baseline_references,
+    ])
     return '\n'.join(lines)
 
 
@@ -471,7 +481,6 @@ class FramewisePlan:
                             if len(roots)==3:break
                     side='目标' if clip['side']=='target' else '基线'
                     question+='\n'+side+'：'+('、'.join(roots) or '未提供')+'。'
-                question+='\n先调查 Trace。需要查看具体测量或证据时，按帧号、线程 ID 或根因定位预分析文件中的相关段落，用 read_file 分页读取需要的行。'
                 packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
                     request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                     operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
@@ -479,6 +488,8 @@ class FramewisePlan:
                 def arguments(endpoint,packet,html,md,request):
                     args=list(endpoint.get('runtime_args') or [])+['--request',question]
                     if len(clips)==1:args+=['--htrace',clips[0]['path']]
+                    if not any(arg.split('=',1)[0]=='--pipeline-max-steps' for arg in args):
+                        args+=['--pipeline-max-steps','20']
                     if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
                         args+=['--cache-dir',str(html.parent/'cache')]
                     return args+['--report-html',str(html),'--report-md',str(md)]

@@ -1692,6 +1692,16 @@ ToolAdmissionInput.codrax 新增可选 analysis_intensity，reserve 在 high 时
 按原生预分析的启动里程碑组织分阶段提示词，展示 agent 回答 HTML。
 已有 `startup-codrax-agent/1` 引擎快照按历史直连策略读取。
 
+## 2026-11-24 逐帧调查预算与 SYS 导出诊断
+
+逐帧单侧和双侧请求先读取可读预分析。
+逐帧调用默认传 `--pipeline-max-steps 20`，部署显式传入的值优先。启动与通用交接沿用各自策略。
+
+SYS 文本导出继续以转义后的单行写入事件。`escaped_events` 在导出 receipt 汇总，
+文本不再另外写逐事件转义注释。事件选择、半开时间窗、事件顺序、聚合收据和 ABI 保持一致。
+鸿蒙或其他采集方提供的 SYS 文件使用该路径，卓易通及 Android 已有文本裁切路径不变。
+部署 SYS 导出变更需更新原生库。逐帧请求版本用于区分旧缓存。
+
 ## 2026-10-30 应用启动交给 codrax agent（有意业务变化）
 
 当时的启动任务使用 `startup-codrax-agent/1`。C++ `startup_ranges` 模式复用已有

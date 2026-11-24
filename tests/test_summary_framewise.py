@@ -620,9 +620,14 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert ('--htrace' in arguments)==(packet['request_mode']=='single_trace_interval')
         assert '--log' not in arguments
         question=arguments[arguments.index('--request')+1]
+        assert arguments[arguments.index('--pipeline-max-steps')+1]=='20'
+        assert '--frame-investigation-budget' not in arguments
         assert all(clip['path'] in question for clip in packet['clips'])
         assert '目标：布局高负载。' in question
         assert str(material.resolve()) in question and '分页读取需要的行' in question and text not in question
+        assert question.index('先读预分析') < question.index('定点查询')
+        assert '先调查 Trace' not in question
+        assert ('同时读取相关基线参考帧' in question) == (len(packet['clips']) > 1)
         assert not any(arg.endswith('.jsonl') for arg in arguments)
         md=directory/'report.md';html=directory/'report.html'
         md.write_text('# 回答\n\nSaved '+packet['frame'],encoding='utf8');html.write_text('<p>Saved answer</p>',encoding='utf8')
