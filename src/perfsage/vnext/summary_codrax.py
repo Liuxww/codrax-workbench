@@ -111,12 +111,13 @@ def _arguments(endpoint, packet, html_path, md_path, request_path):
 
 class CodraxSummaryInvestigations:
     """One run's shared investigations and source export ownership."""
-    def __init__(self, run, manifest, facts_path, operations, sources, cancelled, *, has_baseline=True):
+    def __init__(self, run, manifest, facts_path, operations, sources, cancelled, *, has_baseline=True,compute_admission=None):
         from .codrax_runner import validate_config
         self.run = Path(run)
         self.root = self.run / 'summary-investigations'
         self.root.mkdir(parents=True, exist_ok=True)
         self.cancelled = cancelled
+        self.compute_admission = compute_admission
         self.configuration = manifest['config']
         self.has_baseline=has_baseline
         self.config=None; self.configuration_error=None; self.agent_identity=[]
@@ -215,7 +216,8 @@ class CodraxSummaryInvestigations:
                         saved['delivered_sha256'] = digest(path, check=check)
                         atomic_json(marker, saved, ensure_ascii=False)
                     return saved
-            exported = export_window(value, path, start, end, cancelled=lambda: (check() or False))
+            options=dict(compute_admission=self.compute_admission) if self.compute_admission is not None else {}
+            exported = export_window(value, path, start, end, cancelled=lambda: (check() or False),**options)
             result = dict(exported, path=str(path), source_id=source['source_id'], source_identity=source.get('sha256'),
                 delivered_sha256=digest(path, check=check))
             atomic_json(marker, result, ensure_ascii=False)

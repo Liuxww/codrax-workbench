@@ -42,7 +42,7 @@ def _window_source_aliases(input_rows, prepared):
 def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda: False,
              publication_guard=nullcontext, resume=True, on_batch=None, on_batch_checkpoint=None,on_result=None,
              completed_batches=None, completed_records=None, on_record=None, on_progress=None,
-             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False,registered_digests=None,runtime_storage=None):
+             download_workers=None, allow_partial=False,summary_model=None,legacy_startup_agent=False,registered_digests=None,runtime_storage=None,compute_admission=None):
     """Acquire and freeze inputs before running the selected analysis policy."""
     from .window_inputs import validate_window_rows, acquire_traces
     from .importer import scan
@@ -112,12 +112,12 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
             freeze_inputs()
             from .startup_agent import analyze
             result=analyze(manifest,run,workers=workers,cancelled=cancelled,
-                publication_guard=publication_guard,resume=resume,legacy=legacy_startup_agent)
+                publication_guard=publication_guard,resume=resume,legacy=legacy_startup_agent,compute_admission=compute_admission)
         else:
             result=_run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancelled,
                 publication_guard,resume,on_batch=on_batch,on_batch_checkpoint=on_batch_checkpoint,
                 completed_batches=completed_batches,completed_records=completed_records,
-                on_record=on_record,on_progress=on_progress,summary_model=summary_model,freeze_inputs=freeze_inputs)
+                on_record=on_record,on_progress=on_progress,summary_model=summary_model,freeze_inputs=freeze_inputs,compute_admission=compute_admission)
         publish_mode_result(run,result,kind,publication_guard,cancelled,
             result_names=('analysis.json','result.json') if kind=='startup' else ('result.json',))
         if on_result is not None:on_result(result)
@@ -126,7 +126,7 @@ def run_rows(rows, workspace, *, kind, configuration, workers, cancelled=lambda:
 
 def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancelled,publication_guard,resume,
                      *,on_batch=None,on_batch_checkpoint=None,completed_batches=None,completed_records=None,
-                     on_record=None,on_progress=None,summary_model=None,freeze_inputs=None):
+                     on_record=None,on_progress=None,summary_model=None,freeze_inputs=None,compute_admission=None):
     followup_manifest=None
     if kind=='startup' and manifest['config'].get('analysis_intensity')=='medium':
         from ..analysis_intensity import apply_intensity
@@ -188,7 +188,7 @@ def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancel
     try:
         references=_execute_jobs(run,jobs,config,workers,publication_guard,compute_cancelled,
             resume=resume,on_unit=committed if on_record is not None or (on_batch is not None and on_batch_checkpoint is None) else None,
-            on_checkpoint=committed_checkpoint,checkpoint_stream=True)
+            on_checkpoint=committed_checkpoint,checkpoint_stream=True,compute_admission=compute_admission)
     except DeliveryCutoffReached as stop:
         _check(cancelled)
         references,delivery_excluded=recover_committed(root,jobs,manifest['sources'],reason=stop.reason)
@@ -196,21 +196,21 @@ def _run_native_mode(run,manifest,fingerprint,implementation,kind,workers,cancel
         analysis_fingerprint=fingerprint,implementation=implementation,receipts=references,
         **history_order_identity(history_input)),publication_guard,lambda:_check(cancelled),ensure_ascii=False)
     result=_reduce(manifest, references, fingerprint, implementation, kind=kind, cancelled=cancelled,workers=workers,workspace=run,streamed=True,excluded=delivery_excluded,
-        **({'history_summary':history_input['history_summary_input']} if history_input else {}))
+        compute_admission=compute_admission,**({'history_summary':history_input['history_summary_input']} if history_input else {}))
     if followup_manifest is not None:
         from .startup_agent import supplement
-        result=supplement(result,followup_manifest,run,cancelled,publication_guard,resume,workers)
+        result=supplement(result,followup_manifest,run,cancelled,publication_guard,resume,workers,compute_admission=compute_admission)
     if kind=='fence-gap':
         from types import SimpleNamespace
         from .version_summary import add_summary
         result=add_summary(SimpleNamespace(run=run,manifest=manifest,analysis_fingerprint=fingerprint,
-            publication_guard=publication_guard,summary_model=summary_model),result,cancelled=cancelled)
+            publication_guard=publication_guard,summary_model=summary_model,compute_admission=compute_admission),result,cancelled=cancelled)
     return result
 
 
 def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,workers=4,
                        cancelled=lambda:False,publication_guard=nullcontext,resume=True,
-                       completed_records=None,on_record=None,legacy_startup_agent=False,registered_digests=None,runtime_storage=None):
+                       completed_records=None,on_record=None,legacy_startup_agent=False,registered_digests=None,runtime_storage=None,compute_admission=None):
     """Run startup analysis on Trace files with frozen source identities."""
     from .configuration import load_configuration
     from .startup_agent import analyze_inputs
@@ -218,7 +218,7 @@ def run_startup_inputs(inputs,workspace,*,baselines=(),configuration=None,worker
         configuration=configuration if configuration is not None else load_configuration(),workers=workers,
         cancelled=cancelled,publication_guard=publication_guard,resume=resume,
         completed_records=completed_records,on_record=on_record,legacy=legacy_startup_agent,
-        registered_digests=registered_digests,runtime_storage=runtime_storage)
+        registered_digests=registered_digests,runtime_storage=runtime_storage,compute_admission=compute_admission)
     return result
 
 

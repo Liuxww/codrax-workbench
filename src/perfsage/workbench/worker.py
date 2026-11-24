@@ -258,10 +258,13 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         config['report_version_names']=report_version_names(db,job['project_id'],request)
     config.pop('report_summary_scope',None)
     if cases and request.get('kind','trace')=='trace':config['report_summary_scope']='version'
-    allocation=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}').get('allocated_workers')
+    projection=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}')
+    allocation=projection.get('allocated_workers')
     if allocation is not None:
         config['workers']=int(allocation)
-        print('分析并发：当前分配 %s 个 Trace workers' % allocation,flush=True)
+        if projection.get('shared_compute'):
+            print('分析并发：分批使用 %s 个 Trace workers 的计划，计算额度由工作台动态分配' % allocation,flush=True)
+        else:print('分析并发：当前分配 %s 个 Trace workers' % allocation,flush=True)
     if 'frame_platform' in request:config['frame_platform']=request['frame_platform']
     if 'frame_platform_by_side' in request:config['frame_platform_by_side']=request['frame_platform_by_side']
     auxiliary={}
@@ -471,7 +474,7 @@ def application_check_summary(store,job,result):
     return application_checks(read_result(_controlled(store,job['project_id'],artifacts[name]),('frame_inventory',)))
 
 
-def execute_job(store,job_id,attempt,*,summary_model=None):
+def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
     from .input_capacity import recover_stopped_writers
@@ -581,6 +584,7 @@ def execute_job(store,job_id,attempt,*,summary_model=None):
             options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
             if summary_model is not None:options['summary_model']=summary_model
             options['summary_observer']=summary_observer
+            if compute_admission is not None:options['compute_admission']=compute_admission
             resume_stage=json.loads(job['projection'] or '{}').get('resume_stage')
             if resume_stage is not None:options['resume_stage']=resume_stage
             result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
@@ -678,7 +682,12 @@ def main():
     if projection.get('delivery_policy'):
         os.environ['CODRAX_DELIVERY_POLICY']=json.dumps(projection['delivery_policy'])
     else:os.environ.pop('CODRAX_DELIVERY_POLICY',None)
-    execute_job(store,job_id,int(number),summary_model=gate.get('summary_model'))
+    options={}
+    if 'compute_pool' in gate:
+        from .compute_pool import ComputeClient
+        address,capacity=gate['compute_pool']
+        options['compute_admission']=ComputeClient(address,token,capacity)
+    execute_job(store,job_id,int(number),summary_model=gate.get('summary_model'),**options)
 
 
 if __name__=='__main__':main()

@@ -10,7 +10,7 @@ from .storage import encode,identity
 from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
 from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,optional_input_summary
 from ..vnext import tasks
-from .worker_capacity import allocated_workers,worker_demand,preparation_demand
+from .worker_capacity import allocated_workers,unowned_workers,worker_demand,preparation_demand
 from .job_authority import (TERMINAL,request_cancel,begin_attempt,bind_process,
     record_process_exit,record_launch_failure,reject_queued,recover_attempt,prepare_recovery_publication)
 
@@ -26,6 +26,12 @@ def _output_size(roots):
     return total
 
 
+def _tree_stopped(tree):
+    if tree.process.poll() is None:return False
+    if hasattr(tree,'poll_stopped'):return tree.poll_stopped()
+    return not hasattr(tree,'stopped') or tree.stopped()
+
+
 class Scheduler:
     def __init__(self,store,limits=None,*,summary_model=None):
         self.store=store;self.limits=runtime_limits(limits);self.active={}
@@ -36,9 +42,12 @@ class Scheduler:
         self.tick_guard=Lock()
         self.observed_memory=0
         self.memory_sample_complete=True
-        self.last_analysis_lane=None
+        self.compute_pool=None
         from .output_sampler import OutputSizeSampler
         self.output_sampler=OutputSizeSampler(self.limits['workers'],lambda roots:_output_size(roots))
+        self.progress_sampler=OutputSizeSampler(2,
+            lambda args:tasks.task_progress(execution_workspace(self.store,args[0]),args[0]['engine_run_id']),
+            interval=.5,stage='job_progress')
         # Parser workers do not bound Agent/tool subprocesses. Only an explicit
         # operator limit restricts the owned tree; zero retains lifecycle ownership.
         self.process_limit=self.limits.get('max_task_processes',0)
@@ -46,6 +55,10 @@ class Scheduler:
         self.result_cleanup=ResultCleanup(store)
         from .job_intents import ControlIntentDelivery
         self.control_intents=ControlIntentDelivery(store.db,self._send_cancel_intent)
+        self.cancel_sampler=OutputSizeSampler(1,lambda _:self.control_intents.deliver_cancellations(),
+            interval=.5,stage='engine_cancel')
+        self.mapping_sampler=OutputSizeSampler(2,lambda args:(reconcile_mapping(self.store,args[0]),),
+            interval=.5,stage='engine_mapping')
         from .evolution_collection import GapCollectionPump
         self.gap_collection=GapCollectionPump(store)
     def start(self,background=True):
@@ -58,6 +71,11 @@ class Scheduler:
                 self._recover()
                 from .version_lifecycle import mark_unmarked
                 mark_unmarked(self.store)
+                from .compute_pool import ComputePool
+                from .memory_budget import available_memory
+                input_capacity=min(self.limits['max_tree_rss_bytes'],available_memory())//2
+                self.compute_pool=ComputePool(self.limits['workers'],input_capacity=input_capacity)
+                self.compute_pool.start()
             except BaseException:self.lock.close();raise
             self.started=True
             if background:
@@ -134,24 +152,31 @@ class Scheduler:
         if status['status'] in ('completed','partial') or status.get('cancel_requested'):return True
         outcome=tasks.cancel_task(workspace,status['run_id'])
         return bool(outcome and (outcome.get('cancel_requested') or outcome.get('status') in ('completed','partial')))
-    def _arm_stop(self,item,job_id,*,diagnostic=None):
+    def _arm_stop(self,item,job_id,*,diagnostic=None,immediate=False):
         """The OS stop must not wait behind catalog commits or engine cancellation."""
         if diagnostic:item.setdefault('resource_diagnostic',diagnostic)
-        if item.get('cancel_begin') is not None:return
-        item['cancel_begin']=time.monotonic();owner=weakref.ref(item['tree'])
+        retry=item.get('stop_failed')
+        if item.get('cancel_begin') is not None and (retry is None or not retry.is_set()):return
+        failed=Event();item['stop_failed']=failed
+        item.setdefault('cancel_begin',time.monotonic())
+        owner=weakref.ref(item['tree'])
+        grace=0 if immediate or retry is not None else self.limits['stop_grace_seconds']
         import logging
         logging.getLogger(__name__).warning('Task %s OS stop armed grace_seconds=%s diagnostic=%s',
-            job_id,self.limits['stop_grace_seconds'],diagnostic or {})
+            job_id,grace,diagnostic or {})
         def stop():
             tree=owner()
             if tree is None:return
             try:
                 if tree.process.poll() is not None and (not hasattr(tree,'stopped') or tree.stopped()):return
                 tree.terminate()
+                if hasattr(tree,'stopped') and not tree.stopped():
+                    raise RuntimeError('owned worker tree exit is not confirmed')
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception('owned worker stop failed job=%s',job_id)
-        timer=Timer(self.limits['stop_grace_seconds'],stop);timer.daemon=True
+                failed.set()
+        timer=Timer(grace,stop);timer.daemon=True
         item['stop_timer']=timer;timer.start()
     def _resource_diagnostic(self,item,sample,total_uss):
         """Evaluate the owned tree before any catalog or telemetry operation."""
@@ -182,15 +207,26 @@ class Scheduler:
     def _release_summary_capacity(self,job_id,item):
         """Return admission grants, retaining the owned tree and frozen allocation."""
         if not item.get('summary_unbounded') or item.get('kind')!='analysis':return
-        workers=item.get('workers',0);downloads=item.get('download_workers',0)
-        item['workers']=0;item['download_workers']=0
-        if workers or downloads:
+        workers=item.get('workers',0)
+        item['workers']=0
+        if workers:
             import logging
             logging.getLogger(__name__).info(
-                'stage=summary_capacity_release job=%s attempt=%s workers=%s download_workers=%s',
-                job_id,item.get('attempt'),workers,downloads)
+                'stage=summary_capacity_release job=%s attempt=%s workers=%s',
+                job_id,item.get('attempt'),workers)
+
+    def _release_tree_capacity(self,item):
+        token=item.pop('compute_token',None)
+        if token is not None:self.compute_pool.retire(token)
+        item['download_workers']=0
 
     def _poll(self):
+        # Confirm and return all exited owners' grants before unrelated progress
+        # reads, telemetry writes or terminal-state commits.
+        stopped={job_id:_tree_stopped(item['tree']) for job_id,item in self.active.items()}
+        for job_id,item in self.active.items():
+            if stopped[job_id]:
+                self._release_tree_capacity(item)
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
         total_uss=sum(sample['uss_bytes'] for sample in samples.values())
         self.observed_memory=total_uss
@@ -227,10 +263,12 @@ class Scheduler:
             if job is None or job['attempt']!=owner_attempt:
                 # This tree remains ours, but no longer owns the row. Stop only
                 # that registered tree; never project its exit onto a new owner.
-                tree.terminate()
-                if hasattr(tree,'stopped') and not tree.stopped():
-                    raise RuntimeError('superseded worker tree exit is not confirmed')
+                if not stopped[job_id]:
+                    self._arm_stop(item,job_id,immediate=True)
+                    continue
                 if item.get('stop_timer'):item['stop_timer'].cancel()
+                self._release_tree_capacity(item)
+                self.progress_sampler.discard((job_id,owner_attempt))
                 tree.close();self.output_sampler.discard((job_id,owner_attempt))
                 del self.active[job_id];continue
             sample=samples[job_id];sample['global_tree_uss_bytes']=total_uss
@@ -262,14 +300,8 @@ class Scheduler:
             if diagnostic:self._arm_stop(item,job_id,diagnostic=diagnostic)
             progress_values={}
             if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL and phase!='publication':
-                from ..vnext.tasks import task_progress
-                try:progress=task_progress(execution_workspace(self.store,job),job['engine_run_id'])
-                except Exception:
-                    progress=None
-                    if time.monotonic()-item.get('progress_warning_at',0)>=60:
-                        import logging
-                        logging.getLogger(__name__).warning('stage=job_progress status=read_deferred')
-                        item['progress_warning_at']=time.monotonic()
+                progress=self.progress_sampler.sample((job_id,job['attempt']),
+                    (job,))
                 if progress:
                     progress_values['execution_progress']=progress
                     if progress.get('summary_unbounded'):item['summary_unbounded']=True
@@ -301,22 +333,20 @@ class Scheduler:
                         current=request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True,
                             error_code='resource_limit' if exceeded else None)
                         if current is None or current['status'] in TERMINAL:continue
-                with self.store.db() as db:
-                    current=db.execute('SELECT status,attempt FROM jobs WHERE id=?',(job_id,)).fetchone()
-                if not current or current['attempt']!=job['attempt'] or current['status'] in TERMINAL:continue
-                self._cancel_engine(job)
-                if tree.process.poll() is None and time.monotonic()-item['cancel_begin']>=self.limits['stop_grace_seconds']:
-                    tree.terminate()
             code=tree.process.poll()
             if code is not None:
-                if hasattr(tree,'stopped') and not tree.stopped():
-                    tree.terminate()
-                    if not tree.stopped():raise RuntimeError('worker tree exit is not confirmed')
+                if not stopped[job_id]:
+                    confirmed=_tree_stopped(tree)
+                    if not confirmed:
+                        if confirmed is False:self._arm_stop(item,job_id,immediate=True)
+                        continue
+                self._release_tree_capacity(item)
                 telemetry.flush()
                 progress=read_progress(self.store.root,job_id,job['attempt'])
                 with self.store.db(write=True) as db:
                     record_process_exit(db,job_id,job['attempt'],code,progress)
                 self.output_sampler.discard((job_id,job['attempt']))
+                self.progress_sampler.discard((job_id,job['attempt']))
                 if item.get('stop_timer'):item['stop_timer'].cancel()
                 tree.close();del self.active[job_id]
     def _free_download_workers(self,live=None):
@@ -337,6 +367,10 @@ class Scheduler:
         capacity=self.limits['prepare_workers'] if kind=='prepare' else self.limits['workers']
         with self.store.db() as db:
             rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
+            if kind=='analysis':
+                keys={(row['id'],row['attempt'],row['control_revision']) for row in rows}
+                for key in self.mapping_sampler.last.keys()-keys:self.mapping_sampler.discard(key)
+            if not rows:return []
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
         live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
         download_free=self._free_download_workers(live) if kind=='analysis' else 0
@@ -361,17 +395,18 @@ class Scheduler:
                     keys=resources(row['dataset_id'],frozen,roots)
                     preparation_keys[row['id']]=keys
                     if row['id'] in running_ids:occupied_preparation.update(keys)
-        reserved=sum(allocated_workers(row,capacity) for row in live if row['kind']==kind)
-        free=capacity-reserved-sum(item.get('workers',0) for item in self.active.values() if item['kind']==kind)
-        if free<=0:return []
+        if kind=='prepare':
+            reserved=sum(allocated_workers(row,capacity) for row in live if row['kind']=='prepare')
+            used=sum(item['workers'] for item in self.active.values() if item['kind']=='prepare')
+            if reserved+used>=capacity:return []
         if kind=='analysis' and self.observed_memory>=self.limits['max_tree_rss_bytes']:return []
         eligible=[];queued_preparation=set()
         for job in rows:
+            if job['id'] in self.active:continue
             with self.store.db() as db:permitted=authorized(db,job)
             if job['cancel_requested'] or not permitted:
                 with self.store.db(write=True) as db:
-                    rejected=reject_queued(db,job['id'],job['attempt'],'cancelled')
-                if rejected:self._cancel_engine(job)
+                    reject_queued(db,job['id'],job['attempt'],'cancelled')
                 continue
             if job['scheduled_at'] is not None and job['scheduled_at']>time.time():continue
             if job['pid'] and process_alive(job['pid'],job['start_identity']):continue
@@ -399,7 +434,6 @@ class Scheduler:
                 continue
             if version_ids and occupied:continue
             if job['kind']=='analysis':
-                if job['engine_run_id'] and allocated_workers(job,self.limits['workers'])>free:continue
                 with self.store.db() as db:
                     datasets=[db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
                               for value in request['dataset_ids']]
@@ -412,10 +446,17 @@ class Scheduler:
                     with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'failed','dataset_unavailable')
                     continue
                 if any(row['status']!='ready' for row in eager):continue
-                status=reconcile_mapping(self.store,job)
+                # Only an earlier attempt can have submitted an engine request.
+                status=None
+                if job['attempt'] or job['engine_run_id'] or job['explicit_resume']:
+                    key=(job['id'],job['attempt'],job['control_revision'])
+                    observed=self.mapping_sampler.sample(key,(job,))
+                    if observed is None:continue
+                    status=observed[0]
                 if status and status.get('lease_active'):continue
                 if status and status['status'] not in ('queued','completed') and not job['explicit_resume']:
                     with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'recovery_required')
+                    self.mapping_sampler.discard(key)
                     continue
             eligible.append(job)
             if kind=='prepare':queued_preparation.update(preparation_keys.get(job['id'],()))
@@ -431,6 +472,7 @@ class Scheduler:
         job=next(row for row in members if row['creator']==users[0])
         self.last_project=project;self.last_user[project]=job['creator'];return job
     def _launch(self,job,workers=None):
+        self.mapping_sampler.discard((job['id'],job['attempt'],job['control_revision']))
         workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
         queue_projection={};download_workers=0
         storage=self.store.runtime_storage()
@@ -439,6 +481,7 @@ class Scheduler:
             dict(storage,control=str(self.store.root),
                  unit_prepare_workers=min(workers,self.limits.get('unit_prepare_workers',16))))
         if job['kind']=='analysis':
+            if self.compute_pool:queue_projection['shared_compute']=True
             from .version_source_lifecycle import owns_versions
             if owns_versions(self.store,validate_request(job)):
                 free=self._free_download_workers()
@@ -446,9 +489,6 @@ class Scheduler:
                 share=max(1,self.limits['download_workers']*workers//self.limits['workers'])
                 download_workers=min(free,share)
             queue_projection['allocated_download_workers']=download_workers
-            from .analysis_queues import classify
-            lane,count=classify(self.store,validate_request(job),self.limits['workers'])
-            queue_projection.update(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
             queue_projection['input_limits']={key:self.limits[key] for key in ('max_project_bytes','max_upload_bytes','max_files')}
             budget=self.limits['task_timeout_seconds']
             queue_projection['delivery_policy']=None
@@ -458,20 +498,24 @@ class Scheduler:
                 queue_projection['delivery_policy']=dict(deadline=accepted+budget,accepted_at=accepted,
                     reserve_seconds=report_reserve_seconds(budget))
         token=identity('gate')
-        with self.store.db(write=True) as db:
-            admission=dict(directory=str(self.store.root/'parse-admission'),
-                slots=self.limits['max_parse_workers'],memory_bytes=self.limits['max_tree_rss_bytes'],
-                root_pid=os.getpid())
-            attempt=begin_attempt(db,job['id'],job['attempt'],authorized=authorized,workers=workers,parse_admission=admission)
-            if attempt is None:return
-            if queue_projection:
-                row=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job['id'],attempt)).fetchone()
-                if row:
+        compute_owner=self.compute_pool is not None and job['kind']=='analysis'
+        if compute_owner:self.compute_pool.register(token,(job['created'],job['id']))
+        attempt=None
+        try:
+            with self.store.db(write=True) as db:
+                admission=dict(directory=str(self.store.root/'parse-admission'),
+                    slots=self.limits['max_parse_workers'],memory_bytes=self.limits['max_tree_rss_bytes'],
+                    root_pid=os.getpid())
+                attempt=begin_attempt(db,job['id'],job['attempt'],authorized=authorized,workers=workers,parse_admission=admission)
+                if attempt is not None:
+                    row=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job['id'],attempt)).fetchone()
                     projection=json.loads(row['projection'] or '{}')
                     projection.update(queue_projection)
                     db.execute('UPDATE jobs SET projection=? WHERE id=? AND attempt=?',(encode(projection),job['id'],attempt))
-        log=self.store.root/'logs';log.mkdir(exist_ok=True)
-        try:
+            if attempt is None:
+                if compute_owner:self.compute_pool.retire(token)
+                return
+            log=self.store.root/'logs';log.mkdir(exist_ok=True)
             tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
                              log_path=log/(job['id']+'-'+str(attempt)+'.log'),memory_bytes=self.limits['max_tree_rss_bytes'],
                              process_limit=self.process_limit)
@@ -481,15 +525,21 @@ class Scheduler:
             workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
             with self.guard:
                 if self.stop_event.is_set():raise RuntimeError('dispatcher stopped before worker launch')
-                self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt,
+                self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=0 if compute_owner else workers,attempt=attempt,
                                            download_workers=download_workers,
                                            delivery_policy=queue_projection.get('delivery_policy'))
-                if self.summary_model is None:tree.release(token)
-                else:tree.release(token,summary_model=self.summary_model)
+                options={}
+                if compute_owner:
+                    self.active[job['id']]['compute_token']=token
+                    options['compute_pool']=(self.compute_pool.address,min(64,self.compute_pool.capacity))
+                if self.summary_model is not None:options['summary_model']=self.summary_model
+                tree.release(token,**options)
         except Exception:
             if 'tree' in locals():tree.terminate();tree.close();self.active.pop(job['id'],None)
-            with self.store.db(write=True) as db:
-                record_launch_failure(db,job['id'],attempt)
+            if compute_owner:self.compute_pool.retire(token)
+            if attempt is not None:
+                with self.store.db(write=True) as db:
+                    record_launch_failure(db,job['id'],attempt)
             raise
     def tick(self):
         # Only dispatcher turns serialize here. Control/OS-stop callbacks use
@@ -499,60 +549,36 @@ class Scheduler:
             self.gap_collection.kick()
             self._poll()
             if not self.stop_event.is_set():self.result_cleanup.tick()
-            self.control_intents.deliver_cancellations()
+            self.cancel_sampler.sample('cancel',())
             if self.stop_event.is_set():return
-            for kind,capacity in (('prepare',self.limits['prepare_workers']),('analysis',self.limits['workers'])):
-                while sum(item['kind']==kind and item.get('workers',0)>0 for item in self.active.values())<capacity:
-                    rows=self._queue(kind)
-                    if not rows:break
-                    with self.store.db() as db:
-                        recovery=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
-                    reserved=sum(allocated_workers(row,capacity) for row in recovery
-                                 if row['kind']==kind and process_alive(row['pid'],row['start_identity']))
-                    free=capacity-reserved-sum(item.get('workers',0) for item in self.active.values() if item['kind']==kind)
-                    if free<=0:break
-                    lane=None
-                    if kind=='analysis':
-                        from .analysis_queues import classify,available
-                        used={'bulk':0,'small':0}
-                        for item in self.active.values():
-                            if item['kind']=='analysis':used[item.get('analysis_lane','bulk')]+=item['workers']
-                        # Unknown recovery owners reserve this kind's budget above;
-                        # classify them conservatively without changing frozen grants.
-                        used['bulk']+=reserved
-                        grouped={'small':[],'bulk':[]};classified={}
-                        for row in rows:
-                            queue,count=classify(self.store,validate_request(row),self.limits['workers'])
-                            classified[row['id']]=(queue,count)
-                            room=min(free,available(queue,self.limits['workers'],used))
-                            if row['engine_run_id']:
-                                # A frozen resumed engine may exceed the new lane
-                                # quota. Preserve its grant, but require free capacity.
-                                room=free
-                            need=allocated_workers(row,self.limits['workers']) if row['engine_run_id'] else 1
-                            if room>=need:grouped[queue].append(row)
-                        order=['small','bulk']
-                        if self.limits['workers']==1 and self.last_analysis_lane=='small':order.reverse()
-                        lane=next((key for key in order if grouped[key]),None)
-                        if lane is None:break
-                        chosen=self._fair(grouped[lane]);_,trace_count=classified[chosen['id']]
-                        share=min(free,available(lane,self.limits['workers'],used))
-                    else:
-                        chosen=self._fair(rows)
-                        share=max(1,free//len(rows))
-                    demand=(preparation_demand(self.store,chosen,capacity) if kind=='prepare' else
-                            worker_demand(self.store,chosen,validate_request(chosen),self.limits['workers']))
-                    # Preparation includes slow directory/metadata IO. Share
-                    # its capacity across independent paths; analysis uses
-                    # the remaining capacity of its logical queue.
-                    allocation=demand if chosen['engine_run_id'] else min(demand,free,share)
-                    if self._launch(chosen,allocation) is False:break
-                    if lane and chosen['id'] in self.active:
-                        self.active[chosen['id']]['analysis_lane']=lane
-                        self.last_analysis_lane=lane
-                        import logging
-                        logging.getLogger(__name__).info('stage=analysis_admission job=%s queue=%s trace_count=%s threshold=%s allocated_workers=%s',
-                            chosen['id'],lane,trace_count,2*self.limits['workers'],allocation)
+            prepare_capacity=self.limits['prepare_workers']
+            while True:
+                rows=self._queue('prepare')
+                if not rows:break
+                with self.store.db() as db:
+                    recovery=db.execute("SELECT * FROM jobs WHERE kind='prepare' AND status='recovery_required' AND pid IS NOT NULL").fetchall()
+                reserved=sum(allocated_workers(row,prepare_capacity) for row in recovery
+                             if process_alive(row['pid'],row['start_identity']))
+                used=sum(item['workers'] for item in self.active.values() if item['kind']=='prepare')
+                free=prepare_capacity-reserved-used
+                if free<=0:break
+                chosen=self._fair(rows)
+                demand=preparation_demand(self.store,chosen,prepare_capacity)
+                if self._launch(chosen,min(demand,free,max(1,free//len(rows)))) is False:break
+
+            capacity=self.limits['workers']
+            if self.compute_pool:
+                with self.store.db() as db:
+                    recovery=db.execute("SELECT * FROM jobs WHERE kind='analysis' AND status='recovery_required' AND pid IS NOT NULL").fetchall()
+                self.compute_pool.update_unowned(sum(unowned_workers(row,capacity) for row in recovery
+                                                    if process_alive(row['pid'],row['start_identity'])))
+            # Refresh process memory on the next turn before starting another
+            # analysis process. Running processes do not reserve compute here.
+            rows=self._queue('analysis')
+            if rows:
+                chosen=rows[0]
+                workers=worker_demand(self.store,chosen,json.loads(chosen['request']),capacity)
+                self._launch(chosen,workers if chosen['engine_run_id'] else min(workers,64))
     def stop(self):
         self.stop_event.set()
         self.wake_event.set()
@@ -571,4 +597,7 @@ class Scheduler:
         while self.active and time.monotonic()<deadline:self.tick();time.sleep(.1)
         with self.tick_guard:
             for item in self.active.values():item['tree'].terminate()
-            self._poll();self.result_cleanup.close();self.output_sampler.close();self.gap_collection.close();self.lock.close();self.started=False
+            self._poll();self.result_cleanup.close();self.output_sampler.close();self.progress_sampler.close();self.gap_collection.close()
+            self.cancel_sampler.close();self.mapping_sampler.close()
+            if self.compute_pool:self.compute_pool.close()
+            self.lock.close();self.started=False

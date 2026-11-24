@@ -133,7 +133,7 @@ def _case_projections(source,references,workers,cancelled,validate):
         for reader in owned:reader.__exit__(None,None,None)
 
 
-def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1):
+def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1,compute_admission=None):
     from .problem_overview import aggregate,with_baseline_counts
     from .legacy_report_adapter import _assemble_report
     from .report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
@@ -256,8 +256,11 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             if startup_states:
                 progress.observe(dict(phase='startup_state_comparison'))
                 from perfsage import native_unit
-                startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
-                    records=startup_states),cancelled=cancelled)
+                from contextlib import nullcontext
+                permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
+                with permit:
+                    startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
+                        records=startup_states),cancelled=cancelled)
                 by_operation={(row['app_name'],row['test_scene_name'],row['atom_scene_operation']):row
                     for row in startup['rows']}
                 for row in data['overview']['operation_comparison']['rows']:

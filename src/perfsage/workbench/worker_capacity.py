@@ -17,6 +17,14 @@ def allocated_workers(job, deployment_workers=None):
     return max(1,int(deployment_workers if deployment_workers is not None else runtime_limits()['workers']))
 
 
+def unowned_workers(job, capacity):
+    # A surviving shared worker can have received any part of the former
+    # pool. Scheduler recovery has no receipt for its last live grant.
+    if job['kind']=='analysis' and json.loads(job['projection'] or '{}').get('shared_compute'):
+        return capacity
+    return allocated_workers(job,capacity)
+
+
 def analysis_trace_count(store,request,*,only_side=None):
     """Frozen input observations, not unique content; None means incomplete discovery."""
     cases=selected_cases(request)

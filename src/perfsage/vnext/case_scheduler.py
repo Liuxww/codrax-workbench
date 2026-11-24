@@ -70,7 +70,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
                      minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
                      input_prepare=None,input_workers=8,completion_slot_limit=8,
-                     prepared_weight=None):
+                     prepared_weight=None, discard_input=None):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -437,6 +437,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
             cleanup('release',release_pending,job)
             cleanup('retire',lambda job=job:retire(job),job)
         for index in inputs:
+            future,_=inputs[index]
+            if discard_input is not None and not future.cancelled() and future.exception() is None:
+                cleanup('discard_prepared',lambda future=future:discard_input(future.result()),jobs[index])
             cleanup('retire_prepared',lambda index=index:retire(jobs[index]),jobs[index])
         inputs.clear()
         try:

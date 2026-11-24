@@ -163,9 +163,10 @@ class ProcessTree:
             self.close();raise
     @property
     def pid(self):return self.process.pid
-    def release(self,token,*,summary_model=None):
+    def release(self,token,*,summary_model=None,compute_pool=None):
         payload={'gate':token}
         if summary_model is not None:payload['summary_model']=summary_model
+        if compute_pool is not None:payload['compute_pool']=compute_pool
         self.process.stdin.write((json.dumps(payload)+'\n').encode());self.process.stdin.flush()
         self.process.stdin.close()
     def sample(self):
@@ -186,7 +187,7 @@ class ProcessTree:
         return sample
     def terminate(self):
         with self.stop_lock:
-            if self.closed:return
+            if self.closed or self.stopped():return
             if self.job:self.job.terminate()
             elif process_alive(self.pid,self.identity):os.killpg(self.pid,signal.SIGKILL)
             if not self.job and self.members:
@@ -208,6 +209,12 @@ class ProcessTree:
                     if time.monotonic()>=deadline:
                         raise RuntimeError('owned Windows Job descendants did not exit after termination')
                     time.sleep(.01)
+    def poll_stopped(self):
+        """Observe exit without waiting for another thread to finish termination."""
+        if not self.stop_lock.acquire(blocking=False):return None
+        try:return self.stopped()
+        finally:self.stop_lock.release()
+
     def stopped(self):
         with self.stop_lock:
             if self.closed:return self.exit_confirmed

@@ -6,7 +6,8 @@ import logging
 
 from perfsage import native_unit
 from perfsage.native_trace_text import export_frame_window
-from .summary_sources import SummarySourceInputs
+from functools import partial
+from .summary_sources import SummarySourceInputs, execute_summary_native
 
 
 _STATE_LABELS = {
@@ -141,10 +142,12 @@ def compare(context, plan, operation, check, *, allow_trace=True):
     result = dict(schema='operation-evidence/1', cohorts=[], trace_queries=0)
     configuration = context.manifest['config']
     source_inputs = None
+    admission = getattr(context,'compute_admission',None)
+    execute = partial(execute_summary_native,admission=admission)
     aligned = getattr(plan, 'admitted_ranges', None) is not None
 
     def native_metrics(records):
-        return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        return execute(dict(schema='native-operation-evidence-comparison-request/1',
             records=records), cancelled=lambda: (check() or False))['metrics']
 
     def state_increase(refs):
@@ -209,7 +212,7 @@ def compare(context, plan, operation, check, *, allow_trace=True):
                                             and ref['frame_ns'] <= 30_000_000_000 for ref in missing):
             if source_inputs is None:
                 source_inputs = SummarySourceInputs(context.run, context.manifest,
-                    getattr(context, 'source_lifecycle', None))
+                    getattr(context, 'source_lifecycle', None), compute_admission=getattr(context, 'compute_admission', None))
             try:
                 with source_inputs.borrow([row['source_id'] for row in missing], check) as sources, \
                         TemporaryDirectory(dir=context.run) as scratch:
@@ -221,12 +224,13 @@ def compare(context, plan, operation, check, *, allow_trace=True):
                         path = Path(scratch) / (evidence['side'] + '.ftrace')
                         start, end = evidence['start_ns'], evidence['end_ns']
                         result['trace_queries'] += 1
+                        options=dict(compute_admission=admission) if admission is not None else {}
                         export = export_frame_window(source, path, start, end,
-                                                     cancelled=lambda: (check() or False))
+                                                     cancelled=lambda: (check() or False),**options)
                         if not export['complete']:
                             evidence['query_status'] = 'incomplete_export'
                             continue
-                        receipt = native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
+                        receipt = execute(dict(schema='native-summary-frame-scan-request/1',
                             source=dict(source, path=str(path), format='text_ftrace'),
                             configuration=configuration, thread_id=evidence['thread_id'],
                             start_ns=start, end_ns=end,
@@ -260,7 +264,7 @@ def compare(context, plan, operation, check, *, allow_trace=True):
             # Compare the same slice name and account for missing baseline
             # state time in the same way as the enclosing frame.
             if 'state_slices' in target and 'state_slices' in baseline:
-                cohort['conclusions'][-1]['slices'] = native_unit.execute(
+                cohort['conclusions'][-1]['slices'] = execute(
                     dict(schema='native-operation-evidence-comparison-request/1',
                          records=[], state_metric=top['metric'], baseline_unmeasured_ns=baseline['unmeasured_ns'],
                          state_slices=[target['state_slices'], baseline['state_slices']]),

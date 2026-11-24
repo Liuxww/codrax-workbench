@@ -279,6 +279,56 @@ def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,
     assert semantic_analysis(native_unit.execute(value,window_inputs=buffers))==baseline
 
 
+def test_shared_input_budget_covers_reads_and_native_borrowing(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.vnext import source_preparation
+    from perfsage.workbench.compute_pool import ComputeClient, ComputePool
+
+    planned=jobs(tmp_path/'shared',1)
+    run=tmp_path/'run'
+    run.mkdir()
+    weight=planned[0]['batch']['sources'][0]['size_bytes']
+    pool=ComputePool(1,input_capacity=weight)
+    pool.start()
+    pool.register('analysis',(1,'analysis'))
+    pool.register('other',(2,'other'))
+    analysis=ComputeClient(pool.address,'analysis',1)
+    other=ComputeClient(pool.address,'other',1)
+    read=source_preparation.read_window_inputs
+    observed=[]
+
+    def checked_read(*args,**kwargs):
+        assert pool._call(lambda:pool.input_used)==weight
+        assert pool._call(lambda:pool.used)==0
+        observed.append('read')
+        return read(*args,**kwargs)
+
+    def kernel(request,*,cancelled,window_inputs=None):
+        observed.append('buffer' if window_inputs else 'mapping')
+        if window_inputs:
+            assert window_inputs[0] is not None
+            with other.reserve_input(weight,lambda:None) as free:
+                assert free==0
+        return _outcome(request)
+
+    def execute():
+        return execution._execute_jobs(run,planned,dict(budgets=dict(max_trace_bytes=1024*1024),
+            frame_fact_window_ms=200),1,nullcontext,lambda:False,resume=False,compute_admission=analysis)
+
+    monkeypatch.setattr(source_preparation,'read_window_inputs',checked_read)
+    monkeypatch.setattr(native_unit,'execute',kernel)
+    try:
+        assert len(execute())==1
+        assert pool._call(lambda:pool.input_used)==0
+        with other.reserve_input(weight,lambda:None) as retained:
+            assert retained==weight
+            assert len(execute())==1
+        assert observed==['read','buffer','mapping']
+        assert pool._call(lambda:pool.input_used)==0
+    finally:
+        pool.close()
+
+
 @pytest.mark.parametrize('separate_disk',[False,True])
 def test_real_native_analysis_matches_existing_serial_working_copy(tmp_path,monkeypatch,separate_disk):
     import json

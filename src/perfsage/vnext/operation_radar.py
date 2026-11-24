@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 
 from perfsage import native_unit
 from perfsage.native_trace_text import TraceWindowEmpty, export_frame_window, export_window
+from .summary_sources import uncached_summary_executor
 
 
 def _export_operation_window(inputs, source, output, start, end, *, bounded, cancelled):
@@ -41,7 +42,7 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
                 request['operation_behavior_only'] = True
             else:
                 request.update(catalogue_application=application, operation_landmarks_only=True)
-            result = native_unit.execute(request, cancelled=cancelled)
+            result = uncached_summary_executor(inputs)(request, cancelled=cancelled)
             if behavior:
                 captures.append(dict(result, source_id=identity, side=source['side']))
                 if operation_boundaries is not None:
@@ -52,9 +53,9 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
             captures.append(result['landmarks'])
             observed[source['side']] = result['application_observed']
     if behavior:
-        return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        return uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_behavior=captures, operation_application=application), cancelled=cancelled)
-    comparison = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    comparison = uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
         operation_landmarks=captures), cancelled=cancelled)
     return dict(comparison, application_observed=observed)
 
@@ -85,7 +86,7 @@ def investigate_capture(source, configuration, application, start_ns, end_ns, sc
         del request['exhaustive_operation'], request['catalogue_application']
         request['operation_binder_downstream_requests'] = binder_requests
     if source['format'] in ('openharmony_sys_export', 'trace_streamer_db', 'perfetto_sqlite_export'):
-        result = native_unit.execute(request, cancelled=cancelled)
+        result = uncached_summary_executor(source_inputs)(request, cancelled=cancelled)
     else:
         with TemporaryDirectory(dir=scratch) as directory:
             clip = Path(directory) / 'operation.ftrace'
@@ -99,7 +100,7 @@ def investigate_capture(source, configuration, application, start_ns, end_ns, sc
             if work_frames is not None or binder_requests is not None:
                 for key in ('sha256', 'size_bytes', 'file_identity', 'cache_directory', 'fact_path'):
                     request['source'].pop(key, None)
-            result = native_unit.execute(request, cancelled=cancelled)
+            result = uncached_summary_executor(source_inputs)(request, cancelled=cancelled)
     if binder_requests is not None:
         if result.get('schema') != 'native-operation-binder-downstream/1':
             raise native_unit.NativeUnitUnavailable('native library does not support Binder downstream queries')
@@ -121,14 +122,14 @@ def operation_frames(catalogue_result, start_ns, end_ns):
             for sequence in catalogue_result['sequences']]
 
 
-def candidates(samples, cancelled=lambda: False):
+def candidates(samples, cancelled=lambda: False, *, inputs=None):
     """Compare execution rates, so more executions do not imply a regression."""
-    return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    return uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
         radar_samples=samples), cancelled=cancelled)['candidates']
 
 
-def phase_references(captures, cancelled=lambda: False):
-    return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+def phase_references(captures, cancelled=lambda: False, *, inputs=None):
+    return uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
         phase_captures=captures), cancelled=cancelled)['references']
 
 
@@ -165,16 +166,17 @@ def inspect_pair(target, baseline, configuration, scratch, cancelled=lambda: Fal
     return compare_windows(*results, cancelled=cancelled)
 
 
-def compare_windows(target, baseline, cancelled=lambda: False):
+def compare_windows(target, baseline, cancelled=lambda: False, *, inputs=None):
     results = (target, baseline)
-    comparison = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    execute = uncached_summary_executor(inputs)
+    comparison = execute(dict(schema='native-operation-evidence-comparison-request/1',
         records=[dict(row, side=side, id=row['source_id']) for side, row in
                  zip(('target', 'baseline'), results)]), cancelled=cancelled)
     states = [row for row in comparison['metrics'] if row['delta_ns'] > baseline['unmeasured_ns']]
     state = max(states, key=lambda row: row['delta_ns'], default=None)
     slices = []
     if state:
-        slices = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        slices = execute(dict(schema='native-operation-evidence-comparison-request/1',
             records=[], state_metric=state['metric'], baseline_unmeasured_ns=baseline['unmeasured_ns'],
             state_slices=[row['slices'] for row in results]), cancelled=cancelled)['state_slices']
     return dict(status='measured', target=target, baseline=baseline, state=state, increases=slices)

@@ -135,10 +135,17 @@ def test_real_fence_stream_v2_and_explicit_v1_preserve_full_result(tmp_path):
     from io import BytesIO
     from test_native_window_direct import saved_unit,reduce_request
     from perfsage.vnext.checkpoint_codec import _restore_subtrees
+    from perfsage.workbench.compute_pool import ComputeClient, ComputePool
     data,_,reference=saved_unit(tmp_path/'input')
     request=reduce_request(data,[reference])
     original=native_unit.reduce(request)
-    streamed=native_unit.reduce_streamed(request,workspace=tmp_path)
+    pool=ComputePool(1)
+    pool.start()
+    try:
+        pool.register('attempt',(1,'attempt'))
+        client=ComputeClient(pool.address,'attempt',1)
+        streamed=native_unit.reduce_streamed(request,workspace=tmp_path,compute=lambda:client.acquire(1,lambda:None))
+    finally:pool.close()
     assert streamed==original
     with BytesIO() as stream:
         header=native_unit._invoke(dict(request,result_subtree_codec='native-result-shared-subtrees/1'),

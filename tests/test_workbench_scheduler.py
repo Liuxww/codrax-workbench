@@ -112,12 +112,16 @@ def test_lease_blocks_resume_and_identity_blocks_reuse(store,monkeypatch):
     job(store,'a',explicit_resume=1)
     monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(run_id='r',status='running',lease_active=True,cancel_requested=False))
     scheduler=Scheduler(store)
-    assert scheduler._queue('analysis')==[]
-    assert get_job(store,'a')['engine_run_id'] is None
-    monkeypatch.setattr(tasks,'lookup_task',lambda *args:None)
-    with store.db(write=True) as db:db.execute("UPDATE jobs SET pid=123,start_identity='old' WHERE id='a'")
-    monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda pid,identity:identity=='old')
-    assert scheduler._queue('analysis')==[]
+    try:
+        assert scheduler._queue('analysis')==[]
+        next(iter(scheduler.mapping_sampler.pending.values())).result(timeout=5)
+        assert scheduler._queue('analysis')==[]
+        assert get_job(store,'a')['engine_run_id'] is None
+        monkeypatch.setattr(tasks,'lookup_task',lambda *args:None)
+        with store.db(write=True) as db:db.execute("UPDATE jobs SET pid=123,start_identity='old' WHERE id='a'")
+        monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda pid,identity:identity=='old')
+        assert scheduler._queue('analysis')==[]
+    finally:scheduler.mapping_sampler.close()
 
 
 def test_late_submission_mapping_is_cancelled(store,monkeypatch):
@@ -126,7 +130,11 @@ def test_late_submission_mapping_is_cancelled(store,monkeypatch):
     monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(status))
     called=[]
     monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run) or dict(status,cancel_requested=True))
-    scheduler=Scheduler(store).start(background=False);scheduler.tick();scheduler.stop()
+    scheduler=Scheduler(store).start(background=False)
+    try:
+        scheduler.tick()
+        scheduler.cancel_sampler.pending['cancel'].result(timeout=5)
+    finally:scheduler.stop()
     assert called==['late']
     assert get_job(store,'a')['engine_run_id'] is None
     assert get_job(store,'a')['status']=='cancelled'
@@ -218,7 +226,7 @@ def test_worker_demand_uses_deployment_not_profile(store,configured):
     assert allocated_workers(row,16)==16
 
 
-def test_old_small_profile_uses_deployment_bulk_share(store,monkeypatch):
+def test_old_small_profile_uses_deployment_width_without_reserving_it(store,monkeypatch):
     request=dict(dataset_ids=['fixture-p1'],kind='trace',configuration=dict(workers=1))
     job(store,'a',request=encode(request))
     with store.db(write=True) as db:
@@ -233,18 +241,17 @@ def test_old_small_profile_uses_deployment_bulk_share(store,monkeypatch):
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     scheduler.tick()
-    assert allocations==[14]  # Bulk reserves ceil(16 * 10%) = two workers for small jobs.
+    assert allocations==[16]
     job(store,'b',request=encode(request))
     scheduler.tick()
-    assert allocations==[14]
+    assert allocations==[16,16]
 
 
 def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
-    from perfsage.workbench.worker_capacity import worker_demand
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
                    (encode(dict(complete=True,entries=[dict(kind='trace',asset_id='trace-1',path='case_01/hitrace/trace.sys')])),))
-    for index in range(18):
+    for index in range(4):
         job(store,'small-'+str(index),request=encode(dict(dataset_ids=['fixture-p1'],kind='trace',configuration={'workers':16})))
     scheduler=Scheduler(store,dict(workers=16,max_tasks=1));scheduler.started=True
     monkeypatch.setattr(scheduler,'_poll',lambda:None)
@@ -254,13 +261,8 @@ def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
         scheduler.active[row['id']]=dict(kind='analysis',workers=workers,project='p1',user='u1')
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
-    scheduler.tick()
-    assert allocations==[1]*15  # Small jobs leave one worker for bulk progress.
-    scheduler.tick()
-    assert allocations==[1]*15
-    scheduler.active.pop(next(iter(scheduler.active)))
-    scheduler.tick()
-    assert allocations==[1]*16
+    for _ in range(4):scheduler.tick()
+    assert allocations==[1]*4
 
 
 def test_recovery_reserves_persisted_allocation(store,monkeypatch):
@@ -282,7 +284,7 @@ def test_window_demand_and_resumed_demand(store):
     assert worker_demand(store,get_job(store,'a'),request)==4
 
 
-def test_resume_reserves_frozen_allocation_even_after_limit_is_lowered(store):
+def test_resume_preserves_frozen_plan_even_after_runtime_capacity_is_lowered(store):
     from perfsage.workbench.worker_capacity import allocated_workers,worker_demand
     request=dict(dataset_ids=['fixture-p1'],configuration=dict(workers=24))
     job(store,'old',engine_run_id='r',request=encode(request))
@@ -290,7 +292,11 @@ def test_resume_reserves_frozen_allocation_even_after_limit_is_lowered(store):
     assert allocated_workers(row,16)==24
     assert worker_demand(store,row,request,16)==24
     scheduler=Scheduler(store,dict(workers=16))
-    assert scheduler._queue('analysis')==[]
+    try:
+        assert scheduler._queue('analysis')==[]
+        next(iter(scheduler.mapping_sampler.pending.values())).result(timeout=5)
+        assert [row['id'] for row in scheduler._queue('analysis')]==['old']
+    finally:scheduler.mapping_sampler.close()
 
 
 def test_server_default_capacity_and_explicit_override(monkeypatch):
@@ -387,16 +393,21 @@ def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(stor
         def close(self):self.closed=True
     tree=Tree();scheduler=Scheduler(store,dict(max_tree_rss_bytes=50,task_cpu_seconds=.5,stop_grace_seconds=0))
     scheduler.active['a']=dict(tree=tree,kind='analysis',project='p1',user='u1',workers=2)
-    called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
+    monkeypatch.setattr(tasks,'cancel_task',lambda *args:pytest.fail('engine cancellation ran on the dispatcher'))
     scheduler._poll()
-    assert called==['r'] and tree.killed and tree.closed and scheduler.active=={}
+    if scheduler.active:
+        scheduler.active['a']['stop_timer'].join(5)
+        scheduler._poll()
+    assert tree.killed and tree.closed and scheduler.active=={}
     row=get_job(store,'a')
     assert row['cancel_requested']==1 and row['status']=='cancelled'
     assert json.loads(row['projection'])['resources']['peak_rss_bytes']==100
     diagnostic=json.loads(row['projection'])
     assert diagnostic['resource_limit_kind']=='cpu_time'
     assert diagnostic['resource_limit_value']==.5 and diagnostic['resource_observed_value']==1
-    with store.db() as db:assert db.execute("SELECT status FROM attempts WHERE id='attempt-a'").fetchone()[0]=='cancelled'
+    with store.db() as db:
+        assert db.execute("SELECT status FROM attempts WHERE id='attempt-a'").fetchone()[0]=='cancelled'
+        assert db.execute("SELECT action FROM job_intents WHERE job_id='a'").fetchone()[0]=='cancel'
 
 
 @pytest.mark.parametrize('timeout,cancelled',[(None,False),(3600,True)])
@@ -411,11 +422,12 @@ def test_explicit_timeout_override_can_disable_delivery_limit(store,monkeypatch,
     limits=dict(max_tree_rss_bytes=1000,task_timeout_seconds=timeout)
     scheduler=Scheduler(store,limits)
     scheduler.active['long']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=2)
-    called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
+    monkeypatch.setattr(tasks,'cancel_task',lambda *args:pytest.fail('engine cancellation ran on the dispatcher'))
     scheduler._poll()
     row=get_job(store,'long')
     assert bool(row['cancel_requested'])==cancelled
-    assert called==(['r'] if cancelled else [])
+    with store.db() as db:
+        assert bool(db.execute("SELECT 1 FROM job_intents WHERE job_id='long' AND action='cancel'").fetchone())==cancelled
     if cancelled:
         diagnostic=json.loads(row['projection'])
         assert diagnostic['resource_limit_kind']=='wall_time'
@@ -478,8 +490,6 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
         if progress_source=='worker':
             ProgressWriter(store.root,name,1)('summarizing',execution_progress=dict(summary_unbounded=True))
     monkeypatch.setattr(tasks,'task_progress',lambda *a:dict(stage='summarizing',summary_unbounded=True))
-    cancellations=[]
-    monkeypatch.setattr(tasks,'cancel_task',lambda *a:cancellations.append(a[-1]))
     job(store,'next',project='p2')
     launched=[]
     def launch(row,workers):
@@ -488,13 +498,17 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     try:
+        if progress_source=='engine':
+            scheduler._poll()
+            for future in scheduler.progress_sampler.pending.values():future.result(timeout=5)
         scheduler.tick()
         assert launched==[('next',1)]
         assert scheduler.observed_memory==200  # Summary trees still count towards admission memory.
         assert len(scheduler.active)==3
+        assert scheduler._free_download_workers(live=[])==0
         for index in range(2):
             item=scheduler.active['summary-'+str(index)]
-            assert item['workers']==item['download_workers']==0
+            assert item['workers']==0 and item['download_workers']==1
             assert not trees[index].closed
             assert json.loads(get_job(store,'summary-'+str(index))['projection'])['allocated_workers']==1
         del scheduler.active['next']  # Fake launch has no owned process to poll.
@@ -506,12 +520,18 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
                 if exit_status!='worker_lost':worker.finish(store,name,1,exit_status)
                 tree.code=1 if exit_status in ('failed','worker_lost') else 0
         scheduler._poll()
+        if exit_status=='cancelled':
+            with store.db() as db:
+                assert db.execute("SELECT count(*) FROM job_intents WHERE action='cancel'").fetchone()[0]==2
+            for tree in trees:tree.terminate()
+            scheduler._poll()
         assert not scheduler.active and all(tree.closed for tree in trees)
+        assert scheduler._free_download_workers(live=[])==1
         expected='recovery_required' if exit_status=='worker_lost' else exit_status
         assert all(get_job(store,'summary-'+str(index))['status']==expected for index in range(2))
-        assert len(cancellations)==(2 if exit_status=='cancelled' else 0)
     finally:
-        scheduler.output_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
+        scheduler.output_sampler.close();scheduler.progress_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
+        scheduler.cancel_sampler.close();scheduler.mapping_sampler.close()
 
 
 def test_unconfirmed_written_report_is_not_published_on_recovery(store,monkeypatch):

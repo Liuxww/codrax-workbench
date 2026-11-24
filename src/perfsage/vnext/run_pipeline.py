@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass,field
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Protocol, TYPE_CHECKING
 if TYPE_CHECKING:
     from .source_lifecycle import BatchSourceLifecycle
 
@@ -27,6 +27,16 @@ class RunCatalog(Protocol):
         """Commit a native review under revision/idempotency storage guards."""
 
 
+class ComputeAdmission(Protocol):
+    capacity: int
+
+    def acquire(self, required: int, check: Callable) -> ContextManager[int]:
+        """Borrow the full compute width for an already-ready stage."""
+
+    def reserve_input(self, required: int, check: Callable) -> ContextManager[int]:
+        """Try to account for prepared input bytes before allocating the buffer."""
+
+
 
 @dataclass(frozen=True)
 class AnalysisContext:
@@ -43,11 +53,12 @@ class AnalysisContext:
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
     summary_model: Optional[Dict[str, Any]] = field(default=None,repr=False,compare=False)
     summary_observer: Optional[Callable] = field(default=None,repr=False,compare=False)
+    compute_admission: Optional[ComputeAdmission] = field(default=None,repr=False,compare=False)
 
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""
         return NativeRun(self.run,self.manifest,self.workers,self.analysis_fingerprint,
-                         self.started,self.publication_guard,self.source_lifecycle)
+                         self.started,self.publication_guard,self.source_lifecycle,self.compute_admission)
 
 
 @dataclass(frozen=True)
@@ -60,6 +71,7 @@ class NativeRun:
     started: float
     publication_guard: Callable = nullcontext
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
+    compute_admission: Optional[ComputeAdmission] = None
 
     @property
     def config(self):

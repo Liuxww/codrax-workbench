@@ -81,7 +81,10 @@ def _operation_clip_markdown(clips,sources,configuration,cancelled,observations,
             continue
         try:
             source=sources[clip['source_id']]
-            options={'execute':source_inputs.execute} if source_inputs is not None and clip['path']==source['path'] else {}
+            from .summary_sources import uncached_summary_executor
+            execute=(source_inputs.execute if source_inputs is not None and clip['path']==source['path']
+                     else uncached_summary_executor(source_inputs))
+            options=dict(execute=execute)
             facts=scan_operation_clip(clip,source,configuration,cancelled,**options)
         except (native_unit.NativeUnitCancelled,TimeoutError):
             raise
@@ -567,8 +570,10 @@ class FramewisePlan:
                     for window in windows:
                         check();source=sources[window['source_id']]
                         path=directory/(window['side']+'.ftrace')
+                        admission=getattr(self.source_inputs,'compute_admission',None)
+                        options=dict(compute_admission=admission) if admission is not None else {}
                         exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],
-                            cancelled=check)
+                            cancelled=check,**options)
                         original=self.sources[window['source_id']]
                         clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
                             trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))

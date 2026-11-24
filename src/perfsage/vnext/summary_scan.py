@@ -5,6 +5,7 @@ from pathlib import Path
 
 from perfsage import native_unit
 from .importer import detect
+from .summary_sources import uncached_summary_executor
 
 
 def scan_operation_clip(clip,source,configuration,cancelled,*,execute=None):
@@ -71,7 +72,7 @@ class SummaryFrameScans:
             if source['format'] not in ('text_ftrace','openharmony_sys'):
                 return dict(status='unavailable',reason='light scan requires native SYS or plain ftrace')
             check()
-            result=native_unit.execute(dict(schema='native-summary-frame-scan-request/1',source=source,
+            result=uncached_summary_executor(self.source_inputs)(dict(schema='native-summary-frame-scan-request/1',source=source,
                 configuration=self.configuration,thread_id=tid,start_ns=begin,end_ns=finish),
                 cancelled=lambda:(check() or False))
         check()

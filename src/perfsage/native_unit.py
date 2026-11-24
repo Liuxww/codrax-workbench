@@ -430,7 +430,7 @@ def execute_owned(request,*,cancelled=lambda:False,window_inputs=None):
         raise
 
 
-def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None,findings=None):
+def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None,findings=None,compute=None):
     """Decode a reduction; an optional internal row sink remains caller-owned."""
     from tempfile import TemporaryFile
     from .json_stream import read_json_chunks
@@ -438,7 +438,28 @@ def reduce_streamed(request, *, workspace,cancelled=lambda:False,progress=None,f
     subtree_codec='native-result-shared-subtrees/2' if isinstance(frozen,dict) and frozen.get('kind')=='fence-gap' and findings is None else None
     if subtree_codec:request=dict(request,result_subtree_codec=subtree_codec)
     with TemporaryFile(mode='w+b',dir=workspace) as stream:
-        metadata=_invoke(request,'perfsage_reduce_analysis_units',cancelled,progress,stream=stream.write)
+        if compute is None:
+            metadata=_invoke(request,'perfsage_reduce_analysis_units',cancelled,progress,stream=stream.write)
+        else:
+            from contextlib import ExitStack
+            pending=bytearray()
+            def write_pending():
+                if stream.write(pending)!=len(pending):
+                    raise OSError('short write of native reduction output')
+                pending.clear()
+            with ExitStack() as grant:
+                request=dict(request,execution_slots=grant.enter_context(compute()))
+                def write(chunk):
+                    pending.extend(chunk)
+                    if len(pending)>=1024*1024:
+                        # The synchronous native writer callback has paused encoding.
+                        # Coalesce chunks to avoid a worker round trip on every callback.
+                        grant.close()
+                        write_pending()
+                        grant.enter_context(compute())
+                    return len(chunk)
+                metadata=_invoke(request,'perfsage_reduce_analysis_units',cancelled,progress,stream=write)
+            if pending:write_pending()
         if metadata.get('schema')!='native-stream-result/1':raise NativeUnitRejected('invalid native stream receipt')
         if subtree_codec and (metadata.get('subtree_codec')!=subtree_codec or metadata.get('subtree_aliases_field')!='_native_subtree_aliases'):
             raise NativeUnitRejected('native subtree transport codec unavailable; rebuild the paired native library')

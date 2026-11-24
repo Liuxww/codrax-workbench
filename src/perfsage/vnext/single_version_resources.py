@@ -1,5 +1,6 @@
 """Whole-operation resource screening and single-side follow-up."""
 from collections import defaultdict
+from contextlib import nullcontext
 from html import escape
 from statistics import quantiles
 
@@ -87,7 +88,9 @@ def _phase_ranges(receipt, events):
 def _follow_io(inputs, app, receipt, saved_frames, check):
     sid, window, pid = (receipt[key] for key in ('source_id', 'window', 'application_pid'))
     lo, hi = window['start_ns'], window['end_ns']
-    with inputs.borrow([sid], check) as sources:
+    admission=getattr(inputs,'compute_admission',None)
+    permit=admission.acquire(1,check) if admission is not None else nullcontext()
+    with inputs.borrow([sid], check) as sources,permit:
         behavior = native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
             source=dict(sources[sid], platform=receipt['platform'], analysis_platform=receipt['platform']),
             configuration=inputs.configuration, catalogue_application=app, operation_behavior_only=True,

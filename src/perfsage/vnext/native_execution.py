@@ -4,7 +4,7 @@ This module does not parse Trace events, find frames, query facts, match
 operations, decide causes, validate mechanisms or calculate population impacts.
 """
 from pathlib import Path
-from contextlib import ExitStack
+from contextlib import ExitStack,nullcontext
 from threading import Event,Lock
 from time import perf_counter
 from uuid import uuid4
@@ -51,7 +51,8 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
-                  parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None):
+                  parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None,
+                  compute_admission=None):
     from .case_scheduler import prepared_batches
     from ..runtime_storage import run_storage
     # Operator-owned IO concurrency, independent of CPU/download leases.
@@ -82,7 +83,17 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     deferred_io=any(source.get('io_map_deferred') or source.get('io_map_prepared') for job in trace_jobs for source in job['request']['manifest']['sources'])
     directory_io=not deferred_io and bool(trace_jobs and io_config.get('enabled') and io_config.get('mode')=='directory_map')
     maps=None
-    tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=({} if deferred_io else config.get('io_conversion',{})),cancelled=stopped,guard=guard) if
+    def check_compute_wait():
+        if not parallel:
+            check()
+        elif abort.is_set():
+            raise native_unit.NativeUnitCancelled('analysis stopped while waiting for compute')
+    def compute(required):
+        # The parallel case consumer already checks deadlines and task
+        # authority. Waiting unit threads observe its abort without polling SQL.
+        return compute_admission.acquire(required,check_compute_wait) if compute_admission is not None else nullcontext(required)
+    compute_workers=compute_admission.capacity if compute_admission is not None else workers
+    tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=({} if deferred_io else config.get('io_conversion',{})),cancelled=stopped,guard=guard,compute=compute) if
            trace_jobs and (config.get('codrax',{}).get('enabled') or
                           (io_config.get('enabled') and not directory_io and not deferred_io)) else None)
     postprocess=bool(tools is not None or directory_io)
@@ -91,6 +102,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
     shared_prefetch=None
     window_reservations={};window_capacity=None
+    def discard_input(prepared):
+        prepared.pop('window_inputs',None)
+        lease=prepared.pop('window_lease',None)
+        if lease is not None:lease.close()
+
     def prepare_input_state(job):
         started=perf_counter()
         check();request=job['request']
@@ -121,18 +137,28 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
         window_inputs=None
+        window_lease=None
         reservation=window_reservations.get(id(job),0)
         if reservation and _supports_frame_fact_windows(request,assets):
             from .source_preparation import read_window_inputs
-            with timing.phase('window_input_read',request['unit_identity'],0,len(assets)):
-                buffers=read_window_inputs(request['manifest']['sources'],assets,reservation=reservation,
-                    max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
-            if any(buffer is not None for buffer in buffers):window_inputs=buffers
-            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d',
-                request['unit_identity'],sum(buffer is not None for buffer in buffers),len(assets),
-                sum(len(buffer) for buffer in buffers if buffer is not None))
+            with ExitStack() as input_resources:
+                admitted=(input_resources.enter_context(compute_admission.reserve_input(reservation,check))
+                          if compute_admission is not None else reservation)
+                if admitted:
+                    with timing.phase('window_input_read',request['unit_identity'],0,len(assets)):
+                        buffers=read_window_inputs(request['manifest']['sources'],assets,reservation=reservation,
+                            max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+                    if any(buffer is not None for buffer in buffers):
+                        window_inputs=buffers
+                        window_lease=input_resources.pop_all()
+                    LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d',
+                        request['unit_identity'],sum(buffer is not None for buffer in buffers),len(assets),
+                        sum(len(buffer) for buffer in buffers if buffer is not None))
+                else:
+                    LOG.info('stage=window_input_read status=mapped_fallback unit=%s reason=shared_input_budget requested_bytes=%d',
+                        request['unit_identity'],reservation)
         return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome,
-                    window_inputs=window_inputs)
+                    window_inputs=window_inputs,window_lease=window_lease)
     def prepare_input(job):
         try:return prepare_input_state(job)
         except BaseException:
@@ -142,7 +168,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         check()
         started=prepared['started'];request=prepared['request'];working=prepared['working']
         saved=prepared['saved'];cached_outcome=prepared['cached']
-        completion_workers=1 if parallel and workers>1 else slots
+        completion_workers=1 if parallel and compute_workers>1 else slots
         if saved and saved.get('reusable'):
             # The prepared header may wait for a compute turn. Revalidate its
             # frozen source before reuse; never publish a stale queued replay.
@@ -160,7 +186,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                         stage_metric=dict(stage=stage,cache_hit=True,cache_reason='completed_frames' if direct else 'completed_unit_checkpoint',
                             elapsed_ms=round((perf_counter()-started)*1000,3)))
         assets=prepared['assets']
-        request=dict(request,input_assets=assets,execution_slots=slots)
+        request=dict(request,input_assets=assets)
         if direct and request.get('frame_cards_only'):
             native_unit.require_marker_learning_transport()
             request['marker_learning_transport']='native-marker-learning-batches/1'
@@ -171,13 +197,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             request.get('frame_fact_window_ms'),len(assets),sum(bool(row.get('local_copy_identity')) for row in assets),
             ','.join(sorted({str(row.get('format') or 'unknown') for row in assets})))
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
-        LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
-            request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),slots)
         streamed_reference=None
         window_inputs=prepared.pop('window_inputs',None)
         native_options={'window_inputs':window_inputs} if window_inputs is not None else {}
         try:
-            with timing.phase('native_execute',request['unit_identity'],slots,len(request['manifest']['sources'])):
+            with compute(slots) as active_slots, timing.phase('native_execute',request['unit_identity'],active_slots,len(request['manifest']['sources'])):
+                request['execution_slots']=active_slots
+                LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
+                    request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),active_slots)
                 if direct:
                     if postprocess:
                         deferred=dict(request,defer_frame_explanations=True)
@@ -200,15 +227,17 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             raise
         finally:
             native_options.clear();window_inputs=None
+            discard_input(prepared)
         complete_compute()
         io_plan=None;io_replies=None;pending_io=[]
         if deferred_io and request['kind']=='trace' and not request.get('planning_mode'):
             from .native_tools import _native
-            pending_io=_native('io_plan',outcome,stopped)['io']['records']
+            with compute(1):
+                pending_io=_native('io_plan',outcome,stopped)['io']['records']
         if maps is not None and request['kind']=='trace' and not request.get('planning_mode'):
             from .native_io_mapping import resolve
             with timing.phase('io_mapping',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
-                io_plan,io_replies=resolve(outcome,maps,stopped)
+                io_plan,io_replies=resolve(outcome,maps,stopped,compute=compute)
         if tools is not None and request['kind']=='trace' and not request.get('planning_mode'):
             def resolve_tool_asset(source_id):
                 source=next((row for row in request['manifest']['sources'] if row['source_id']==source_id),None)
@@ -225,17 +254,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         elif tools is not None:tools.skip(order[id(job)])
         elif io_plan is not None:
             from .native_tools import _native
-            with timing.phase('io_mapping_apply',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
+            with compute(1), timing.phase('io_mapping_apply',request['unit_identity'],completion_workers,len(request['manifest']['sources'])):
                 outcome=_native('apply',outcome,stopped,plan=io_plan,
                     replies=dict(plan_identity=io_plan['plan_identity'],codrax=[],io=io_replies))
         # The durable result owns the applied fields; do not retain a second
         # IO occurrence plan while writing a potentially large checkpoint.
         io_plan=None;io_replies=None
         if direct and isinstance(outcome,native_unit.NativeOwnedOutcome):
-            from contextlib import nullcontext
             reacquire=getattr(complete_compute,'reacquire',None)
-            with reacquire() if reacquire is not None else nullcontext(min(completion_workers,completion_limit)) as final_slots:
-                with timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
+            with reacquire() if reacquire is not None else nullcontext(min(completion_workers,completion_limit)) as local_slots:
+                with compute(local_slots) as final_slots, timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
                     outcome=outcome.finalize_frames(request['manifest'],stopped,
                         marker_learning=bool(request.get('frame_cards_only')),execution_slots=final_slots)
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,(dict,native_unit.NativeOwnedOutcome)) else None
@@ -256,7 +284,6 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 target=run if direct else root
                 if direct and request.get('frame_cards_only'):
                     from .frame_card_records import prepare
-                    from contextlib import nullcontext
                     if '_native_marker_learning' not in outcome:
                         raise native_unit.NativeUnitRejected('native marker learning transport missing from completed unit')
                     prepared=outcome.pop('_native_marker_learning')
@@ -266,7 +293,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     # Python projection is serial. It must neither hold a disk
                     # writer turn nor reserve the unit's original source grant.
                     with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as projection_slots:
-                        with timing.phase('frame_card_projection',request['unit_identity'],projection_slots,len(request['manifest']['sources'])):
+                        with compute(projection_slots), timing.phase('frame_card_projection',request['unit_identity'],projection_slots,len(request['manifest']['sources'])):
                             outcome=prepare(outcome,request['manifest'])
                 with disk_writer(run,target,stopped):
                     if direct:
@@ -334,6 +361,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             timing.finish_unit(job,failed=True)
             memory.mark('job_scope_failed')
             raise
+        finally:
+            discard_input(prepared)
         memory.mark('job_locals_released')
         def completed(future):
             timing.finish_unit(job,failed=future.exception() is not None)
@@ -422,11 +451,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # units without flattening large and small units to the same minimum.
         # The existing ready-first allocator still fills up to eight slots
         # when the tail has room. Running grants never change or exceed the lease.
-        minimums={id(job):min(workers,4,max(1,(len(job['batch']['sources'])+7)//8))
+        minimums={id(job):min(compute_workers,4,max(1,(len(job['batch']['sources'])+7)//8))
                   if parallel else 1 for job in jobs}
-        slot_limits={id(job):min(workers,8,max(1,len(job['batch']['sources']))) if parallel else min(workers,8) for job in jobs}
+        slot_limits={id(job):min(compute_workers,8,max(1,len(job['batch']['sources']))) if parallel else min(compute_workers,8) for job in jobs}
         job_slots=max(slot_limits.values(),default=1 if parallel else 4)
-        completed=stack.enter_context(prepared_batches(jobs,workers,prepare,release,check,
+        completed=stack.enter_context(prepared_batches(jobs,compute_workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else window_capacity,
             prepared_weight=(lambda job:window_reservations.get(id(job),0)) if window_capacity is not None else None,
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
@@ -434,11 +463,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             memory_status=lambda:admission_memory_status(run,workers),
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
-            input_prepare=prepare_input,input_workers=input_workers,
+            input_prepare=prepare_input,input_workers=input_workers,discard_input=discard_input,
             ready_slots=parallel,
             # Computing ready successors does not reorder tool budget grants.
             # Reserve the missing head's permits, prepare thread and raw bytes.
-            ready_bypass=parallel and workers>1,
+            ready_bypass=parallel and compute_workers>1,
             ordered_followup=ordered_followup,
             ready=sources_ready,retire=retire_sources,ordered=False))
         completed_references={};completed_metrics={}
@@ -460,7 +489,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     return references
 
 
-def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None,streamed=False,output_profile=None):
+def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kind='trace', excluded=(), extra=None, history_summary=None, workers=1, workspace=None,streamed=False,output_profile=None,compute_admission=None):
     from ..runtime_storage import analysis_manifest
     manifest=analysis_manifest(manifest)
     from ..memory_observation import MemoryObservation
@@ -469,6 +498,7 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
     # Runtime stage allocation, within the existing lease. Preserve invalid
     # values for the native lease validator rather than silently accepting them.
     slots=min(workers,2) if type(workers) is int and 0<workers<2**63 else workers
+    if compute_admission is not None:slots=min(slots,compute_admission.capacity)
     request=dict(schema='native-analysis-unit-reduce/1', receipts=references, execution_slots=slots,
                  frozen_input=dict(manifest=manifest, kind=kind, analysis_fingerprint=fingerprint,
                                    implementation=implementation, excluded_sources=list(excluded)))
@@ -487,9 +517,16 @@ def _reduce(manifest, references, fingerprint, implementation, *, cancelled, kin
                 stage_index=2,stage_total=3,units=len(references),checkpoint_bytes=checkpoint_bytes,
                 completed_units=len(references),completed_traces=completed_traces,total_traces=total_traces,
                 verified_units=0,reduced_units=0,total_units=len(references)) as progress:
-            result=(native_unit.reduce_streamed(request,workspace=workspace,cancelled=cancelled,progress=progress.observe,
-                        **({'findings':rows} if rows is not None else {}))
-                    if streamed else native_unit.reduce(request, cancelled=cancelled,progress=progress.observe))
+            def permit():
+                return compute_admission.acquire(slots,lambda:_check(cancelled)) if compute_admission is not None else nullcontext(slots)
+            if streamed:
+                options={'findings':rows} if rows is not None else {}
+                if compute_admission is not None:options['compute']=permit
+                result=native_unit.reduce_streamed(request,workspace=workspace,cancelled=cancelled,progress=progress.observe,**options)
+            else:
+                with permit() as granted:
+                    request['execution_slots']=granted
+                    result=native_unit.reduce(request,cancelled=cancelled,progress=progress.observe)
         memory.mark('reduction_returned')
         if not isinstance(result,dict):raise native_unit.NativeUnitRejected('native reduction returned a non-object calculation')
         if rows is not None and result.get('findings') is not rows:rows.close()
@@ -552,6 +589,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             raise native_unit.NativeUnitCancelled('task cancelled or lease no longer owned')
         _raise_if_cancelled(run, 'native_unit')
     check_compute=computation_check(check,run,context.workers,policy)
+    admission=getattr(context,'compute_admission',None)
+    compute_options=dict(compute_admission=admission) if admission is not None else {}
     if context.source_lifecycle is not None:
         from .case_scheduler import resident_batch_bytes
         for batch in batches:
@@ -578,12 +617,13 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                     inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
                 catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
                     context.publication_guard,lambda:(check_compute() or False),resume=resume,
-                    lifecycle=context.source_lifecycle,can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=planning_metrics)
+                    lifecycle=context.source_lifecycle,can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=planning_metrics,**compute_options)
                 check_compute()
                 planning_started=perf_counter()
-                fragment_plan=native_unit.plan_fragments(dict(schema='native-fragment-plan-request/1',
-                    catalog_refs=catalogues,budgets=context.config['budgets'],
-                    work_directory=str(run/'native-fragment-planning')),cancelled=lambda:(check_compute() or False))
+                with admission.acquire(1,check_compute) if admission is not None else nullcontext():
+                    fragment_plan=native_unit.plan_fragments(dict(schema='native-fragment-plan-request/1',
+                        catalog_refs=catalogues,budgets=context.config['budgets'],
+                        work_directory=str(run/'native-fragment-planning')),cancelled=lambda:(check_compute() or False))
                 planning_metrics.append(dict(stage='fragment_global_plan',
                     elapsed_ms=round((perf_counter()-planning_started)*1000,3),cache_hit=False))
                 if fragment_plan.get('schema')!='native-fragment-plan/1':
@@ -610,7 +650,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             stage_metrics=list(planning_metrics)
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
                 lambda: (check_compute() or False),resume=resume,lifecycle=context.source_lifecycle,
-                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers)
+                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers,**compute_options)
             check_compute.finish()
         except DeliveryCutoffReached as stop:
             check()
@@ -644,7 +684,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,frame_card_schema=SCHEMA,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=compose_frame_report(reduction_manifest, references, fingerprint, implementation,
-                       cancelled=lambda: (check() or False), excluded=excluded,workers=context.workers)
+                       cancelled=lambda: (check() or False), excluded=excluded,workers=context.workers,**compute_options)
         try:
             result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)
             result['stage_metrics']=stage_metrics

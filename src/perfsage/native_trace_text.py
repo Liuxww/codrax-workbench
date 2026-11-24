@@ -1,5 +1,6 @@
 """Bounded native text export; Python owns cancellation and atomic publication."""
 import ctypes
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import tempfile
@@ -13,15 +14,15 @@ class TraceWindowEmpty(ValueError):
     """The export completed without any decodable events in the requested window."""
 
 
-def export_frame_window(source, output, start_ns, end_ns, *, cancelled=lambda: False, native_export=None):
+def export_frame_window(source, output, start_ns, end_ns, *, cancelled=lambda: False, native_export=None,compute_admission=None):
     """Export the shared 200 ms context on either side of a saved frame."""
     return export_window(source, output, max(0, start_ns - 200_000_000),
                          min(2**63 - 1, end_ns + 200_000_000), cancelled=cancelled,
-                         native_export=native_export)
+                         native_export=native_export,compute_admission=compute_admission)
 
 
 def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_output_bytes=512*1024*1024,
-                  native_export=None):
+                  native_export=None,compute_admission=None):
     """Stream a window; max_output_bytes=None disables the output byte budget."""
     path=Path(source['path']);target=Path(output)
     if path.resolve()==target.resolve():raise ValueError('Trace export cannot overwrite its source')
@@ -50,10 +51,12 @@ def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_out
             except BaseException as exc:errors.append(exc);flag.value=1;return
     thread=Thread(target=watch,daemon=True)
     try:
-        check();thread.start();stats=(ctypes.c_uint64*6)();window=(ctypes.c_int64*2)(start_ns,end_ns)
+        check();stats=(ctypes.c_uint64*6)();window=(ctypes.c_int64*2)(start_ns,end_ns)
         export_call,source_argument=(native_export,source) if native_export is not None else (
             call,_native_path(path).encode())
-        code=export_call(source_argument,name.encode(),window,1,max(1,before.st_size),
+        with compute_admission.acquire(1,check) if compute_admission is not None else nullcontext():
+            thread.start()
+            code=export_call(source_argument,name.encode(),window,1,max(1,before.st_size),
                   20_000_000,1024*1024,0 if max_output_bytes is None else max_output_bytes,ctypes.byref(flag),stats)
         if errors:raise errors[0]
         if code==5:raise NativeUnitCancelled('startup Trace export cancelled')

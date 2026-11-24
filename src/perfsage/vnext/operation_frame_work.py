@@ -158,8 +158,10 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                        for frame in (focal, row['candidates'][0])))
     comparisons = {}
     if pairs:
-        result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
-            operation_frame_work_pairs=pairs), cancelled=cancelled)
+        admission = getattr(getattr(plan, 'source_inputs', None), 'compute_admission', None)
+        with admission.acquire(1,check) if admission is not None else nullcontext():
+            result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                operation_frame_work_pairs=pairs), cancelled=cancelled)
         comparisons = {item['id']: item for item in result['rows']}
     focus = {}
     for row in rows:

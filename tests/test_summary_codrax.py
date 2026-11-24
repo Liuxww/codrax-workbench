@@ -24,7 +24,7 @@ def test_delivered_clip_hash_is_created_once_and_backfilled_once_for_legacy_cach
     monkeypatch.setattr(module,'export_window',export);monkeypatch.setattr(module,'digest',hashed)
     def owner():
         value=object.__new__(module.CodraxSummaryInvestigations)
-        value.root=tmp_path/'investigations';value.exports={};value.lock=Lock()
+        value.root=tmp_path/'investigations';value.exports={};value.lock=Lock();value.compute_admission=None
         return value
     first=owner()._text(source,1,20,lambda:None)
     assert first['delivered_sha256']==digest(first['path']) and first['source_identity']=='original-identity'
@@ -48,7 +48,7 @@ def test_clip_hashing_preserves_cancellation_before_cache_receipt(tmp_path, monk
         return dict(start_ns=start,end_ns=end,bytes=14,complete=True)
     monkeypatch.setattr(module,'export_window',export)
     owner=object.__new__(module.CodraxSummaryInvestigations)
-    owner.root=tmp_path/'investigations';owner.exports={};owner.lock=Lock()
+    owner.root=tmp_path/'investigations';owner.exports={};owner.lock=Lock();owner.compute_admission=None
     with pytest.raises(native_unit.NativeUnitCancelled,match='hashing'):
         owner._text(source,1,20,check)
     assert not list(owner.root.rglob('*.json'))

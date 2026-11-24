@@ -39,7 +39,6 @@ def test_slow_release_does_not_block_queue_admission(store,monkeypatch):
     # projections or an actual worker launch against a blocked filesystem.
     monkeypatch.setattr(scheduler.gap_collection,'kick',lambda:None)
     monkeypatch.setattr(scheduler,'_queue',lambda kind:[queued] if kind=='analysis' and not launched.is_set() else [])
-    monkeypatch.setattr('perfsage.workbench.analysis_queues.classify',lambda *args:('small',1))
     monkeypatch.setattr('perfsage.workbench.scheduler.worker_demand',lambda *args:1)
     original=Path.unlink
     def slow(target,*args,**kwargs):

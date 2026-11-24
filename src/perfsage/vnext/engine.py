@@ -59,7 +59,7 @@ def _resume_sources_available(run,manifest,workers,cancelled):
     return not failed
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None):
     from .summary_publication import PUBLISHED_FRAME_RESUME,published_frame_input
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     if resume_stage not in (None,'version_summary_only',PUBLISHED_FRAME_RESUME):raise ValueError('unknown summary resume stage')
@@ -151,6 +151,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         source_lifecycle=source_lifecycle,
         summary_model=summary_model,
         summary_observer=summary_observer,
+        compute_admission=compute_admission,
     )
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
@@ -201,7 +202,7 @@ def _has_single_case_receipt(run,fingerprint):
     return False
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
@@ -209,7 +210,7 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
         result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
-            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage)
+            capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage,compute_admission=compute_admission)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:

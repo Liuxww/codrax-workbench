@@ -50,10 +50,11 @@ def _native(action,outcome,cancelled,**fields):
 
 
 class ToolSession:
-    def __init__(self,run,*,codrax,io_conversion,cancelled,guard=nullcontext):
+    def __init__(self,run,*,codrax,io_conversion,cancelled,guard=nullcontext,compute=nullcontext):
         self.root=Path(run)/'native-tool-checkpoints'
         self.codrax=codrax;self.io_conversion=io_conversion
         self.cancelled=cancelled;self.guard=guard
+        self.compute=compute
         self.condition=Condition();self.next=0
         self.state={}
         self.admission=Path(run)/'native-tool-admission.json'
@@ -78,7 +79,8 @@ class ToolSession:
 
     def run(self,index,outcome,assets,*,resolve_asset=None,io_replies=None):
         self._check()
-        prepared=_native('prepare',outcome,self.cancelled)
+        with self.compute(1):
+            prepared=_native('prepare',outcome,self.cancelled)
         started=monotonic();last_log=started;unit=outcome.get('unit_identity','unknown')
         LOG.warning('stage=tool_admission status=started run_id=%s unit=%s index=%d',
                     self.root.parent.name,unit,index)
@@ -94,12 +96,17 @@ class ToolSession:
             self._check()
             LOG.warning('stage=tool_admission status=acquired run_id=%s unit=%s index=%d elapsed_s=%.6f',
                         self.root.parent.name,unit,index,monotonic()-started)
+        # Only the current index can advance admission. Drop the ordering
+        # condition before waiting for compute or for the checkpoint writer.
+        with self.compute(1):
             planned=_native('reserve',outcome,self.cancelled,prepared=prepared,state=self.state)
-            self._save(self.admission,planned['state'])
+        self._save(self.admission,planned['state'])
+        with self.condition:
             self.state=planned['state']
             self.next+=1;self.condition.notify_all()
         self._check()
-        plan=_native('materialize',outcome,self.cancelled,reservation=planned['reservation'])
+        with self.compute(1):
+            plan=_native('materialize',outcome,self.cancelled,reservation=planned['reservation'])
         dispatched=monotonic()
         LOG.warning('stage=tool_dispatch status=running unit=%s codrax_requests=%d io_records=%d',
                     unit,len(plan['codrax']),len(plan['io']['records']))
@@ -166,4 +173,5 @@ class ToolSession:
             replies['io']=list(converted.values())
         self._check()
         LOG.warning('stage=tool_dispatch status=completed unit=%s elapsed_s=%.6f',unit,monotonic()-dispatched)
-        return _native('apply',outcome,self.cancelled,plan=plan,replies=replies)
+        with self.compute(1):
+            return _native('apply',outcome,self.cancelled,plan=plan,replies=replies)

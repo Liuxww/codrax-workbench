@@ -194,7 +194,8 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
     from .operation_resources import _measure_windows
     from .single_version_resources import investigate_resources, operation_windows, record_window
 
-    inputs = SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None))
+    inputs = SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
+                                 compute_admission=getattr(context, 'compute_admission', None))
     grouped = defaultdict(dict)
     resource_windows = (defaultdict(lambda: defaultdict(list)) if selected_only
                         else operation_windows(context.manifest, packets, saved_frames))

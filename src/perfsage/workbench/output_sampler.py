@@ -5,9 +5,10 @@ import logging
 
 
 class OutputSizeSampler:
-    def __init__(self,workers,measure):
-        self.pool=ThreadPoolExecutor(max_workers=workers,thread_name_prefix='output-size')
+    def __init__(self,workers,measure,*,interval=5,stage='output_size'):
+        self.pool=ThreadPoolExecutor(max_workers=workers,thread_name_prefix=stage.replace('_','-'))
         self.measure=measure;self.pending={};self.last={};self.values={}
+        self.interval=interval;self.stage=stage
 
     def sample(self,key,roots):
         future=self.pending.get(key)
@@ -15,9 +16,9 @@ class OutputSizeSampler:
             self.pending.pop(key)
             try:self.values[key]=future.result()
             except Exception:
-                logging.getLogger(__name__).warning('stage=output_size status=observation_unavailable')
+                logging.getLogger(__name__).warning('stage=%s status=observation_unavailable',self.stage,exc_info=True)
         now=monotonic()
-        if key not in self.pending and now-self.last.get(key,-5)>=5:
+        if key not in self.pending and now-self.last.get(key,-self.interval)>=self.interval:
             self.pending[key]=self.pool.submit(self.measure,tuple(roots));self.last[key]=now
         return self.values.get(key)
 

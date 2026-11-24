@@ -8,7 +8,7 @@ from ..analysis.result_formatting import io_object_label
 from .contracts import stable_id
 from .operation_behavior_report import frame_scope_label, stage_interval_label, trace_endpoint_label
 from .platform_scope import source_platform
-from .summary_sources import map_summary_queries
+from .summary_sources import map_summary_queries, uncached_summary_executor
 
 LOG = logging.getLogger(__name__)
 DIMENSIONS = {
@@ -194,7 +194,7 @@ def collect(inputs, plan, flow, check):
         pairs.append(dict(execution_id=stage['execution_id'], index=stage['index'],
             windows=stage['windows'], compatible_layer=int(compatible),
             target=measured.get(a, {}).get(stage_id), baseline=measured.get(b, {}).get(stage_id)))
-    result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    result = uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
                                      operation_resource_pairs=pairs), cancelled=lambda: (check() or False))
     if result.get('schema') != 'native-operation-resource-comparison/1':
         raise ValueError('native operation resource comparison receipt is unavailable')
@@ -436,12 +436,13 @@ def collect_targeted(inputs, plan, flow, work, check, *, background=None):
         sample.update(status='observed' if covered or any(evidence['families'].values()) or
                       evidence.get('content_paths') or presented else 'unavailable', scheduler_coverage=scheduler,
                       gaps=gaps, evidence=evidence, origin='saved' if query_id in reused else 'targeted_query')
-    file_io = _compare_file_io(plan, pairs, samples, check)
-    runnable = _compare_runnable(pairs, samples, check)
-    local = _compare_local_resources(pairs, samples, check)
+    execute = uncached_summary_executor(inputs)
+    file_io = _compare_file_io(plan, pairs, samples, check, execute=execute)
+    runnable = _compare_runnable(pairs, samples, check, execute=execute)
+    local = _compare_local_resources(pairs, samples, check, execute=execute)
     return dict(schema='operation-targeted-resources/1', pairs=pairs, samples=samples, shared_cpu=shared_cpu,
                 file_io=file_io, runnable=runnable, local_comparisons=local,
-                resource_assessments=_compare_resource_dimensions(pairs, samples, work, check), causal_claim=False)
+                resource_assessments=_compare_resource_dimensions(pairs, samples, work, check, execute=execute), causal_claim=False)
 
 
 def aligned_trace_points(pair, query_ids):
@@ -483,7 +484,7 @@ def _resource_comparison_scopes(frames):
         yield name, queries, True
 
 
-def _compare_local_resources(pairs, samples, check):
+def _compare_local_resources(pairs, samples, check, *, execute=None):
     requests, bindings = [], {}
     for pair in pairs:
         if pair['side']!='target' or not pair['focal'] or not pair['candidates']:
@@ -525,14 +526,14 @@ def _compare_local_resources(pairs, samples, check):
                 platform=platform, layer=layer)
     if not requests:
         return []
-    receipt = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    receipt = (execute or native_unit.execute)(dict(schema='native-operation-evidence-comparison-request/1',
         operation_local_resource_pairs=requests), cancelled=lambda: (check() or False))
     if receipt.get('schema')!='native-operation-local-resource-comparison/1':
         raise ValueError('native operation local resource comparison receipt is unavailable')
     return [dict(bindings[row['id']], differences=row['differences']) for row in receipt['pairs']]
 
 
-def _compare_resource_dimensions(pairs, samples, work, check):
+def _compare_resource_dimensions(pairs, samples, work, check, *, execute=None):
     """Keep matched observations and dimension-specific gaps on the same receipt."""
     requests, rows = [], []
     dependencies = {row['observation_id']: (row.get('comparison') or {}).get('dependency_chain') or {}
@@ -602,7 +603,7 @@ def _compare_resource_dimensions(pairs, samples, work, check):
                 target_frame=frames[0]['frame_id'],candidate_frames=[f['frame_id'] for f in frames[1:]],
                 dimensions={'ipc':dict(status='linked_wait',metrics=ipc)}))
     if requests:
-        receipt = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        receipt = (execute or native_unit.execute)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_local_resource_pairs=requests), cancelled=lambda: (check() or False))
         if receipt.get('schema')!='native-operation-local-resource-comparison/1':
             raise ValueError('native operation resource assessment is unavailable')
@@ -706,7 +707,7 @@ def targeted_findings(packet, admitted):
             control_frames=controls, targeted_resource_refs=row['query_ids'])
 
 
-def _compare_runnable(pairs, samples, check):
+def _compare_runnable(pairs, samples, check, *, execute=None):
     requests, bindings = [], {}
     for pair in pairs:
         if not pair['focal'] or not pair['candidates']:
@@ -738,7 +739,7 @@ def _compare_runnable(pairs, samples, check):
                                  focal_short=short[0], control_short=short[1:]))
     if not requests:
         return []
-    receipt = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    receipt = (execute or native_unit.execute)(dict(schema='native-operation-evidence-comparison-request/1',
         operation_runnable_pairs=requests), cancelled=lambda: (check() or False))
     if receipt.get('schema') != 'native-operation-runnable-comparison/1':
         raise ValueError('native operation Runnable comparison receipt is unavailable')
@@ -833,7 +834,7 @@ def render_runnable(packet):
             '</tr></thead><tbody>'+contents+'</tbody></table></div>')
 
 
-def _compare_file_io(plan, pairs, samples, check):
+def _compare_file_io(plan, pairs, samples, check, *, execute=None):
     from .inode_paths import InodePaths
 
     observed = {
@@ -886,7 +887,7 @@ def _compare_file_io(plan, pairs, samples, check):
                                      focal=evidence[0], candidates=evidence[1:]))
     if not eligible:
         return []
-    receipt = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    receipt = (execute or native_unit.execute)(dict(schema='native-operation-evidence-comparison-request/1',
         operation_file_io_pairs=eligible), cancelled=lambda: (check() or False))
     if receipt.get('schema') != 'native-operation-file-io-comparison/1':
         raise ValueError('native operation file I/O comparison receipt is unavailable')

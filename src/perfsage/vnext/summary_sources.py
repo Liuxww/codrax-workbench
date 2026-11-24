@@ -1,5 +1,5 @@
 """Borrow bounded prepared inputs while exporting summary evidence, then release."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from itertools import islice
@@ -20,6 +20,17 @@ from .source_snapshot import _source_location_error, _source_snapshot_error
 _TRACE_CONCURRENCY = 2
 
 
+def execute_summary_native(request, *, cancelled, admission=None):
+    from .execution_control import check_cancelled
+    permit = admission.acquire(1,lambda:check_cancelled(cancelled)) if admission is not None else nullcontext()
+    with permit:
+        return native_unit.execute(request,cancelled=cancelled)
+
+
+def uncached_summary_executor(inputs):
+    return getattr(inputs,'execute_uncached',native_unit.execute)
+
+
 def map_summary_queries(inputs, query, items):
     pool = getattr(inputs, 'query_pool', None)
     if pool is None:
@@ -31,11 +42,12 @@ def map_summary_queries(inputs, query, items):
 
 
 class SummarySourceInputs:
-    def __init__(self, run, manifest, lifecycle=None):
+    def __init__(self, run, manifest, lifecycle=None, *, compute_admission=None):
         self.run = Path(run)
         self.sources = {row['source_id']: row for row in manifest['sources']}
         self.configuration = manifest['config']
         self.lifecycle = lifecycle
+        self.compute_admission = compute_admission
         # Acquisition releases by identity. Hold the corresponding guard until
         # the query returns, including when a second capture shares that identity.
         self._source_keys = {sid: row.get('acquisition_ref') or row.get('acquired_ref') or row.get('path') or sid
@@ -66,7 +78,10 @@ class SummarySourceInputs:
 
     def execute(self, request, *, cancelled):
         if self._query is None:
-            return native_unit.execute(request, cancelled=cancelled)
+            return self.execute_uncached(request,cancelled=cancelled)
+        from .execution_control import check_cancelled
+        permit = (self.compute_admission.acquire(1,lambda:check_cancelled(cancelled))
+                  if self.compute_admission is not None else nullcontext())
         assets = request.get('input_assets') or ()
         frame_profile = request.get('operation_match_thread',0)>0
         source = request['source'] if frame_profile else (
@@ -85,7 +100,8 @@ class SummarySourceInputs:
             if facts.is_file():
                 prepared=dict(source,_summary_full_fact_path=str(facts))
                 request=dict(request,input_assets=[prepared]) if assets else dict(request,source=prepared)
-        receipt = self._query(request, cancelled=cancelled)
+        with permit:
+            receipt = self._query(request, cancelled=cancelled)
         with self._profile_lock:
             cache_profile = frame_profile and self._profile_bytes < 8*1024*1024
         if cache_profile:
@@ -96,10 +112,14 @@ class SummarySourceInputs:
                     self._profile_bytes+=len(packet)
         return receipt
 
+    def execute_uncached(self, request, *, cancelled):
+        return execute_summary_native(request,cancelled=cancelled,admission=self.compute_admission)
+
     def export(self, source, output, start, end, *, bounded, cancelled):
         export=export_window if bounded else export_frame_window
+        options=dict(compute_admission=self.compute_admission) if self.compute_admission is not None else {}
         return export(source,output,start,end,cancelled=cancelled,
-                      native_export=self._query.export_source if self._query is not None else None)
+                      native_export=self._query.export_source if self._query is not None else None,**options)
 
     @contextmanager
     def borrow(self, source_ids, check):

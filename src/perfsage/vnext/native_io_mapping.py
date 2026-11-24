@@ -3,11 +3,13 @@
 Plans and result validation stay native. No budget admission, executable
 dispatch, per-unit map reads or premature changes to model preanalysis.
 """
+from contextlib import nullcontext
 from .native_tools import _native
 
 
-def resolve(outcome,maps,cancelled):
-    plan=_native('io_plan',outcome,cancelled)
+def resolve(outcome,maps,cancelled,*,compute=nullcontext):
+    with compute(1):
+        plan=_native('io_plan',outcome,cancelled)
     records=[]
     for row in plan['io']['records']:
         if not row.get('data_directory') and row.get('trace_path'):

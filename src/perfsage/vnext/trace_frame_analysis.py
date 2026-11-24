@@ -119,7 +119,8 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
         endpoints=validate_config(dict(codrax,enabled=not resume_investigation or bool(codrax.get('executables'))))['executables']
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:preparation_error=error
-    source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+    source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
+        compute_admission=getattr(context,'compute_admission',None))
     def run(group):
         check();identity=group['operation_id'];plan=None
         try:

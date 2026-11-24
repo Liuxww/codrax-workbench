@@ -84,7 +84,7 @@ def _invoke(endpoint,directory,packet,timeout,cancelled):
             argument_builder=_arguments,task_name="startup",endpoint_admitted=True)
 
 
-def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy):
+def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy,compute_admission=None):
     from .native_execution import _request
     from .source_preparation import prepare_sources
     from .source_snapshot import _source_snapshot_error
@@ -108,7 +108,9 @@ def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy):
     request['planning_mode']='startup_ranges'
     assets,acquired=prepare_sources(run,unit_id,batch['sources'],max_trace_bytes=manifest['config']['budgets']['max_trace_bytes'],
         event_names=[],trace_conversion=manifest['config'].get('trace_conversion'),trace_streamer=None,cancelled=cancelled)
-    discovery=native_unit.execute(dict(request,input_assets=assets),cancelled=cancelled)['analysis']
+    if compute_admission is not None:request['execution_slots']=1
+    with compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission is not None else nullcontext():
+        discovery=native_unit.execute(dict(request,input_assets=assets),cancelled=cancelled)['analysis']
     if discovery.get('schema')!='native-startup-ranges/1' or discovery.get('root_analysis_executed') is not False:
         raise native_unit.NativeUnitRejected('native library lacks startup-only range handoff; rebuild the paired library')
     for source in discovery.get('sources',[]):
@@ -130,7 +132,8 @@ def _case(run,manifest,batch,config,index,cancelled,guard,resume,legacy):
             check_cancelled(cancelled)
             row=dict(raw);start=row['context_start_ns'];end=row['context_end_ns']
             path=Path(temporary)/('%04d.ftrace'%ordinal)
-            exported=export_window(by_id[row['source_id']],path,start,end,cancelled=cancelled,max_output_bytes=None)
+            exported=export_window(by_id[row['source_id']],path,start,end,cancelled=cancelled,max_output_bytes=None,
+                compute_admission=compute_admission)
             row.update(startup_id=stable_id('startup-range',[row['source_id'],row['thread_id'],row['start_ns'],row['end_ns']]),
                 duration_ns=row['end_ns']-row['start_ns'],context=exported,
                 trace_text_path=str(path),trace_text_sha256=digest(path))
@@ -180,7 +183,7 @@ def _questions(row, findings):
     return [dict(question,id=index) for index,question in enumerate(questions,1)]
 
 
-def supplement(result,manifest,run,cancelled,guard,resume,workers):
+def supplement(result,manifest,run,cancelled,guard,resume,workers,*,compute_admission=None):
     """Investigate saved unresolved startup evidence once per launch."""
     if manifest.get('config',{}).get('analysis_intensity')=='low':return result
     from perfsage.startup_native_report import _scope_key
@@ -239,7 +242,8 @@ def supplement(result,manifest,run,cancelled,guard,resume,workers):
                             raise ValueError(asset.get('error') or 'startup follow-up Trace unavailable')
                         with tempfile.TemporaryDirectory(prefix='trace-',dir=directory) as temporary:
                             path=Path(temporary)/'startup.ftrace'
-                            context=export_window(asset,path,start,end,cancelled=cancelled,max_output_bytes=None)
+                            context=export_window(asset,path,start,end,cancelled=cancelled,max_output_bytes=None,
+                                compute_admission=compute_admission)
                             packet=dict(schema='startup-followup/1',unit_id=unit,run_id=run.name,
                                 analysis_task='application_startup_followup',analysis_intensity='medium',
                                 clock_domain='trace_monotonic_ns',startups=[dict(startup,context=context,
@@ -265,7 +269,7 @@ def supplement(result,manifest,run,cancelled,guard,resume,workers):
     return result
 
 
-def analyze(manifest,run,*,workers,cancelled=lambda:False,publication_guard=nullcontext,resume=True,legacy=False):
+def analyze(manifest,run,*,workers,cancelled=lambda:False,publication_guard=nullcontext,resume=True,legacy=False,compute_admission=None):
     from .case_batches import source_batches
     config=_agent_config(manifest)
     for source in manifest['sources']:
@@ -278,7 +282,7 @@ def analyze(manifest,run,*,workers,cancelled=lambda:False,publication_guard=null
     def one(value):
         index,batch=value
         check_cancelled(cancelled)
-        return _case(Path(run),manifest,batch,config,index,cancelled,publication_guard,resume,legacy)
+        return _case(Path(run),manifest,batch,config,index,cancelled,publication_guard,resume,legacy,compute_admission)
     with ThreadPoolExecutor(max_workers=max(1,min(workers,len(batches)))) as pool:results=list(pool.map(one,enumerate(batches)))
     rows=[dict(row,agent_report_id=(result['report'] or {}).get('id')) for result in results for row in result['startups']]
     reports=[result['report'] for result in results if result['report']]
@@ -290,7 +294,7 @@ def analyze(manifest,run,*,workers,cancelled=lambda:False,publication_guard=null
 
 
 def analyze_inputs(inputs,workspace,*,baselines=(),configuration,workers,cancelled,publication_guard,resume,
-                   completed_records=None,on_record=None,legacy=False,registered_digests=None,runtime_storage=None):
+                   completed_records=None,on_record=None,legacy=False,registered_digests=None,runtime_storage=None,compute_admission=None):
     from .run_admission import create_run
     from .run_store import read_json
     from .run_publication import publish_mode_result
@@ -319,14 +323,15 @@ def analyze_inputs(inputs,workspace,*,baselines=(),configuration,workers,cancell
             if completed_records:
                 raise ValueError('legacy native startup decisions cannot resume an agent-owned startup task')
             result=analyze(manifest,run,workers=workers,cancelled=cancelled,
-                publication_guard=publication_guard,resume=resume,legacy=legacy)
+                publication_guard=publication_guard,resume=resume,legacy=legacy,compute_admission=compute_admission)
             if on_record is not None:
                 for row in result['startups']:on_record(row,{'agent_report_id':row.get('agent_report_id')})
         else:
             from .mode_execution import _run_native_mode
             fingerprint=stable_id('native-startup-input',manifest)
             result=_run_native_mode(run,manifest,fingerprint,native_unit.implementation_identity(),'startup',
-                workers,cancelled,publication_guard,resume,completed_records=completed_records,on_record=on_record)
+                workers,cancelled,publication_guard,resume,completed_records=completed_records,on_record=on_record,
+                compute_admission=compute_admission)
         return publish_mode_result(run,result,'startup',publication_guard,cancelled,result_names=('analysis.json','result.json'))
 
 

@@ -9,7 +9,7 @@ from .contracts import stable_id
 from .operation_conclusion_policy import Candidate, merge_verified_findings, select_conclusions, worth_highlight
 from .operation_evidence import _platform
 from .operation_radar import compare_windows, investigate_capture, phase_references, window_measurement
-from .summary_sources import SummarySourceInputs, map_summary_queries
+from .summary_sources import SummarySourceInputs, map_summary_queries, uncached_summary_executor
 from .summary_editor import fact_content, fact_html, section_html
 
 
@@ -589,7 +589,7 @@ def frame_step_evidence(plan, work, check):
                         measured.append(window_measurement(scope,receipt))
                 if len(measured)!=2 or None in measured:
                     continue
-                result = compare_windows(*measured,cancelled=lambda:(check() or False))
+                result = compare_windows(*measured,cancelled=lambda:(check() or False),inputs=getattr(plan,'source_inputs',None))
                 if not result['state']:
                     continue
                 metric = result['state']['metric']
@@ -847,7 +847,7 @@ def _measure_phase_references(context, operation, inputs, selected, check):
                 measured[window['id']] = window_measurement(window,observation)
     for index, reference in enumerate(selected):
         target, baseline = (measured.get(f'{index}-{side}') for side in _SIDES)
-        reference['evidence'] = (compare_windows(target,baseline,cancelled=lambda: (check() or False))
+        reference['evidence'] = (compare_windows(target,baseline,cancelled=lambda: (check() or False),inputs=inputs)
                                  if target is not None and baseline is not None else dict(status='incomplete_scheduler'))
     return reads
 
@@ -916,9 +916,10 @@ def build(context, plan, operation, check):
                  if sid in pending or sid in roster or sid in detector_sources]
     phase_captures = []
     reads = 0
+    inputs = getattr(plan,'source_inputs',None)
     if requested:
-        inputs = plan.source_inputs or SummarySourceInputs(context.run, context.manifest,
-            getattr(context, 'source_lifecycle', None))
+        inputs = inputs or SummarySourceInputs(context.run, context.manifest,
+            getattr(context, 'source_lifecycle', None), compute_admission=getattr(context, 'compute_admission', None))
         for source_id, span, stage_key, items in requested:
             check()
             try:
@@ -979,7 +980,7 @@ def build(context, plan, operation, check):
             cohorts[cohort].append(capture)
         references = ((stage_key, reference) for (_, stage_key), captures in cohorts.items()
                       if {capture['side'] for capture in captures}==set(_SIDES)
-                      for reference in phase_references(captures,cancelled=lambda: (check() or False)))
+                      for reference in phase_references(captures,cancelled=lambda: (check() or False),inputs=inputs))
         for stage_key, reference in references:
             target = reference['target']
             identity = fresh.get((target['source_id'],target['thread_id'],reference['frame_id'],reference['frame_start_ns']))
@@ -1010,7 +1011,8 @@ def build(context, plan, operation, check):
             drawing_gap_ns=reference['drawing_gap_ns'], baseline_gap_ns=reference['baseline_gap_ns'],
             has_state_increase=int(bool(evidence.get('state'))),
             has_named_increase=int(bool(evidence.get('increases')))))
-    phase_investigation = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    execute = uncached_summary_executor(inputs)
+    phase_investigation = execute(dict(schema='native-operation-evidence-comparison-request/1',
         phase_observations=phase_observations), cancelled=lambda: (check() or False)) if phase_observations else {}
     pair_facts = []
     for item in frame_rows:
@@ -1025,7 +1027,7 @@ def build(context, plan, operation, check):
             pair_facts.append(dict(observation_id=item['observation_id'], target=item['detector'],
                 baseline=prior[0], baseline_source_id=baseline['source_id'],
                 baseline_observation_id=baseline.get('observation_id')))
-    crossings = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+    crossings = execute(dict(schema='native-operation-evidence-comparison-request/1',
         threshold_pairs=pair_facts), cancelled=lambda: (check() or False))['crossings'] if pair_facts else []
     reported = dict(target=operation.get('target_count'), baseline=operation.get('baseline_count'))
     balance = reconciliation(frame_rows, reported)

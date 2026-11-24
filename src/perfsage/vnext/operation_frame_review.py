@@ -9,7 +9,7 @@ from perfsage.codrax_capacity import SUMMARY_ENDPOINT_CONCURRENCY
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
-from .summary_sources import map_summary_queries
+from .summary_sources import map_summary_queries, uncached_summary_executor
 
 REVIEW_POLICY = 'native-verified-frame-proposals/8'
 COUNTER_EVIDENCE_LABELS = {
@@ -77,7 +77,7 @@ def _stage_profiles(plan, check):
                  for frame_id, row in saved_by_source[target_sid]
                  if row['thread_id']==next(iter(selected[target_sid])) and
                  target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']]
-        pairs = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        pairs = uncached_summary_executor(plan.source_inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_match_pairs=[dict(target=target, baseline=baseline,
                                         target_preanalysis=saved)]),
             cancelled=lambda: (check() or False))

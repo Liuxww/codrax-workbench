@@ -194,7 +194,11 @@ def test_stale_active_tree_is_closed_without_projecting_new_owner(store):
         def close(self):self.closed=True
     tree=Tree();scheduler=Scheduler(store,dict(workers=1))
     scheduler.active['task']=dict(tree=tree,attempt=1)
-    try:scheduler._poll()
+    try:
+        scheduler._poll()
+        if scheduler.active:
+            scheduler.active['task']['stop_timer'].join(5)
+            scheduler._poll()
     finally:scheduler.output_sampler.close();scheduler.result_cleanup.close()
     assert tree.closed and tree.terminated and not scheduler.active
     assert get_job(store,'task')['status']=='running'

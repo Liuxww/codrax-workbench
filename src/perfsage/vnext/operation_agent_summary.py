@@ -423,7 +423,8 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
                 (result.get('report_layout') or {}).get('has_baseline') is not False and
                 result.get('kind')!='fence-gap'):
             from .summary_sources import SummarySourceInputs
-            inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+            inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
+                compute_admission=getattr(context,'compute_admission',None))
             with inputs.cached():
                 return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs)
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
@@ -522,7 +523,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     evidence={}
     ledgers={}
     summary_facts={}
-    sources = (source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+    sources = (source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
+                                                      compute_admission=getattr(context,'compute_admission',None))
                if investigate else None)
     source_summaries = result.get('sources', ())
     catalog_status = (context.manifest.get('local_tool_status') or {}).get('scope_catalog')
@@ -808,10 +810,11 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     from .summary_sources import SummarySourceInputs
-    scans.source_inputs=source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None))
+    scans.source_inputs=source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
+        compute_admission=getattr(context,'compute_admission',None))
     from .summary_codrax import CodraxSummaryInvestigations
     investigations=None if framewise else CodraxSummaryInvestigations(context.run,context.manifest,version_facts[0],selected,
-        result.get('sources') or [],stopped,has_baseline=has_baseline)
+        result.get('sources') or [],stopped,has_baseline=has_baseline,compute_admission=getattr(context,'compute_admission',None))
     from perfsage.codrax_capacity import endpoint_pool_capacity
     from .codrax_runner import validate_config
     try:

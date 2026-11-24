@@ -376,16 +376,16 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None,summary_observer=None,resume_stage=None):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None):
     """Execute a fenced task with lease renewal independent of analysis's GIL."""
     from .task_heartbeat import TaskHeartbeat
     with TaskHeartbeat() as heartbeat:
         return _execute_window_task(workspace,run_id,resume=resume,defer_retention=defer_retention,
             source_lifecycle=source_lifecycle,execution_workers=execution_workers,
-            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage)
+            capture_case_receipt=capture_case_receipt,heartbeat=heartbeat,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage,compute_admission=compute_admission)
 
 
-def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None,summary_observer=None,resume_stage=None):
+def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecycle,execution_workers,capture_case_receipt,heartbeat,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Complete native units commit ordered durable receipts. The cancellation
@@ -530,6 +530,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 if summary_model is not None:options['summary_model']=summary_model
                 if summary_observer is not None:options['summary_observer']=summary_observer
                 if resume_stage is not None:options['resume_stage']=resume_stage
+                if compute_admission is not None:options['compute_admission']=compute_admission
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs
@@ -539,10 +540,11 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
             startup_policy=({'legacy_startup_agent':True}
                 if request.get('execution_policy')=='startup-codrax-agent/1' else {})
+            runtime_options=dict(compute_admission=compute_admission) if compute_admission is not None else {}
             if request['kind']=='startup' and 'inputs' in request:
                 result=run_startup_inputs(request['inputs'],run,baselines=request.get('baseline',()),
                     configuration=config,workers=runtime_workers,cancelled=is_cancelled,
-                    publication_guard=publication_guard,resume=resume,registered_digests=request['sources'],runtime_storage=request.get('runtime_storage'),**startup_policy)
+                    publication_guard=publication_guard,resume=resume,registered_digests=request['sources'],runtime_storage=request.get('runtime_storage'),**startup_policy,**runtime_options)
             else:
                 legacy_path=run/'startup-checkpoints.json'
                 completed_records={}
@@ -558,7 +560,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                     resume=resume,completed_batches=completed,completed_records=completed_records,
                     on_batch=commit if request['kind']=='fence-gap' else None,
                     on_batch_checkpoint=commit_native if request['kind']=='fence-gap' else None,allow_partial=True,
-                    **startup_policy)
+                    **startup_policy,**runtime_options)
         check_heartbeat()
         final='cancelled' if is_cancelled() else _terminal_status(result,request['kind'])
     except Exception as exc:
