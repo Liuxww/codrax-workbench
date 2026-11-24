@@ -11,13 +11,13 @@ from threading import Lock
 
 # Two independent CLI calls per endpoint within one analysis run.
 ENDPOINT_CONCURRENCY = 2
-MAX_INVOCATION_TIMEOUT_SECONDS = 3600
+MAX_INVOCATION_TIMEOUT_SECONDS = 4500
 
 
 def invocation_timeout_seconds(limit=None):
     """Freeze one CLI budget in Beijing time; retain tighter caller deadlines."""
     hour = datetime.now(timezone(timedelta(hours=8))).hour
-    seconds = MAX_INVOCATION_TIMEOUT_SECONDS if 9 <= hour < 22 else 2700
+    seconds = MAX_INVOCATION_TIMEOUT_SECONDS if 9 <= hour < 22 else 3600
     return seconds if limit is None else min(seconds, limit)
 
 
