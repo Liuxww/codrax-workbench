@@ -194,35 +194,59 @@ def append_application_review(summary, review):
 def _application_comparisons(executions):
     scopes = {}
     for index,item in enumerate(executions):
-        behavior = item['behavior']
-        captures = {capture['side']:capture for capture in behavior['captures']}
+        behavior = item.get('behavior') or {}
+        fragments = item.get('fragment_comparisons', ())
+        segmented = 'operation_captures' in item or bool(fragments)
+        if 'operation_captures' in item:
+            captures = [(item,capture) for capture in item['operation_captures']]
+        else:
+            captures = [(part,capture) for part in (item,*fragments)
+                        for capture in (part.get('behavior') or {}).get('captures',())]
+        if not captures:
+            continue
         bounds = []
-        for side,_ in _SIDES:
-            capture = captures.get(side,{})
-            source = (item.get('paired_sources') or {}).get(side) or capture.get('source_id')
-            operation = (item.get('operation_windows') or {}).get(source)
-            observed = (item.get('observed_windows') or {}).get(source)
+        for part,capture in captures:
+            side = capture['side']
+            source = capture.get('source_id') or (part.get('paired_sources') or {}).get(side)
+            operation = (part.get('operation_windows') or {}).get(source)
+            observed = (part.get('observed_windows') or {}).get(source)
             if capture.get('start_ns') is not None and capture.get('end_ns') is not None:
                 observed = capture['start_ns'],capture['end_ns']
             if source:
                 bounds.append((source,tuple(operation or ()),tuple(observed or ())))
         execution, occurrence = item['execution_id'], item.get('occurrence')
         matched = execution and len(bounds)==2 and all(operation and observed for _,operation,observed in bounds)
-        key = (execution,occurrence,tuple(bounds)) if matched else (index,)
+        key = (execution,occurrence,tuple(bounds)) if matched and not segmented else (index,)
         scope = scopes.setdefault(key,dict(execution=execution,occurrence=occurrence,bounds=bounds,
-            apps={side:defaultdict(set) for side,_ in _SIDES},switches=set(),material=False))
-        for side,capture in captures.items():
+            apps={side:defaultdict(set) for side,_ in _SIDES},switches=set(),material=False,
+            segmented=segmented, capture_notes={}))
+        for part,capture in captures:
+            side = capture['side']
             apps = scope['apps'][side]
             for app in capture['applications']:
                 if app['role'] in ('foreground_candidate','dispatch_recipient'):
                     apps[app['layer']].add(app['application'])
+            if segmented:
+                source = capture.get('source_id') or (part.get('paired_sources') or {}).get(side)
+                start,end = capture.get('start_ns'),capture.get('end_ns')
+                span = f' [{start}, {end}) ns' if start is not None and end is not None else ''
+                names = sorted({f"{app['layer']} / {app['application']}" for app in capture['applications']
+                                if app['role'] in ('foreground_candidate','dispatch_recipient')})
+                note = f'{dict(_SIDES)[side]} {source or ""}{span}：'+('、'.join(names) or '无应用正向观测')
+                events = Counter((event.get('application'),event.get('kind'),event.get('name'))
+                                 for event in capture.get('events',()) if event.get('kind'))
+                if events:
+                    note += '；本段事件 '+ '、'.join(
+                        f'{app or ""} {EVENT_KIND_LABELS.get(kind,kind)} {name or ""}（{count} 次）'
+                        for (app,kind,name),count in events.items())
+                scope['capture_notes'][note] = None
             activations = defaultdict(dict)
             for event in capture.get('events',()):
                 if event.get('activation') and event['application'] in apps.get(event['layer'],()):
                     activations[event['layer']].setdefault(event['application'],event['timestamp_ns'])
             scope['switches'].update((side,layer) for layer,names in activations.items()
                                      if len(set(names.values()))>1)
-        scope['material'] |= (item.get('reason')=='actual_application_difference' or behavior['application_difference'])
+        scope['material'] |= (item.get('reason')=='actual_application_difference' or bool(behavior.get('application_difference')))
     return scopes.values()
 
 
@@ -230,7 +254,7 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
     notes = []
     differences = defaultdict(Counter)
     different_apps = defaultdict(set)
-    executions = [item for item in executions if item.get('behavior') is not None]
+    executions = list(executions)
     for scope in _application_comparisons(executions):
         execution = escape(scope['execution'] or '')
         if scope['occurrence'] is not None:
@@ -240,31 +264,46 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
             span = observed or operation
             source_spans.append(f'{source} [{span[0]}, {span[1]}) ns' if span else source)
         bounds = ' / '.join(source_spans)
+        if scope['segmented']:
+            bounds = '；'.join(scope['capture_notes'])
         layers = sorted(set().union(*scope['apps'].values()))
         for layer in layers or [None]:
             identities = {side:scope['apps'][side].get(layer,()) for side,_ in _SIDES}
             apps = {side:'、'.join(map(escape,sorted(names))) or '待核实' for side,names in identities.items()}
             single = all(len(names)==1 for names in identities.values())
             different = single and identities['target']!=identities['baseline']
+            if scope['segmented']:
+                different = all(identities.values()) and identities['target']!=identities['baseline']
             detail = f'执行 <code>{execution}</code>，目标 {apps["target"]}，基线 {apps["baseline"]}'
             if layer:
                 detail += f'（{escape(layer)}）'
             if bounds:
                 detail += ' · '+escape(bounds)
+            if scope['segmented']:
+                detail = '各已录片段的应用观测：'+detail
             if different and (comparison_details is not None or layer!='host'):
                 destination = notes if comparison_details is None else comparison_details
-                destination.append(f'<li><strong>两侧实际运行的应用不同</strong>。{detail}。</li>')
+                title = '两侧已录片段观测到的应用不同' if scope['segmented'] else '两侧实际运行的应用不同'
+                destination.append(f'<li><strong>{title}</strong>。{detail}。</li>')
                 if scope['material'] and layer!='host':
-                    different_apps[apps['target'],apps['baseline']].add((execution,bounds))
+                    if scope['segmented'] and destination is not notes:
+                        notes.append(f'<li><strong>{title}</strong>。目标 {apps["target"]}，基线 {apps["baseline"]}。</li>')
+                    elif not scope['segmented']:
+                        different_apps[apps['target'],apps['baseline']].add((execution,bounds))
             elif not single or application_checks is not None:
                 checks = notes if application_checks is None else application_checks
                 qualification = [label+('观测到应用切换' if (side,layer) in scope['switches'] else '应用归属不明确')
                                  for side,label in _SIDES if len(identities[side])>1]
                 prefix = '实际运行的应用待核实。' if not single else ''
+                if scope['segmented'] and all(identities.values()):
+                    prefix = ''
+                    qualification = []
                 suffix = '，'+'、'.join(qualification) if qualification else ''
                 checks.append(f'<li>{prefix}{detail}{suffix}。</li>')
     for item in executions:
-        behavior = item['behavior']
+        behavior = item.get('behavior')
+        if not behavior:
+            continue
         execution = escape(item['execution_id'] or '')
         if (occurrence := item.get('occurrence')) is not None:
             execution += f' · 第 {occurrence} 次同名操作'

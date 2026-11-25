@@ -2161,15 +2161,15 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     execution_details = ''
     formatted_titles = {}
     if execution_flow is not None:
-        behavior_executions = (item for row in execution_flow['executions']
-                               for item in (row, *row.get('fragment_comparisons', ())))
         application_checks = []
         comparison_details = []
-        behavior_notes = render_behavior(behavior_executions, application_checks=application_checks,
+        behavior_notes = render_behavior(execution_flow['executions'], application_checks=application_checks,
             comparison_details=comparison_details if comparison_prose else None)
         missing_by_side = defaultdict(list)
         coverage_reasons = {}
         partial_comparisons = set()
+        uncovered_sides = set()
+        recorded_on_both = False
         duration_differences = defaultdict(list)
         duration_checked = 0
         stage_comparisons = defaultdict(lambda: dict(counts=Counter(), executions=0))
@@ -2210,28 +2210,37 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 name += f'，第 {occurrence} 次同名操作'
             impact = f'目标 {item["counts"]["target"]} 帧丢帧，基线 {item["counts"]["baseline"]} 帧。'
             gap_notes = []
-            fragment_notes = []
+            missing_coverage = []
+            observed_sources = item.get('observed_windows', {})
+            recorded_sides = {side for side, ids in item.get('source_ids', {}).items()
+                              if any(sid in observed_sources for sid in ids)}
+            if item.get('status') == 'comparable' and (item.get('windows') or item.get('stages')):
+                recorded_sides.update(_SIDES)
+            both_recorded = all(side in recorded_sides for side in _SIDES)
+            recorded_on_both |= both_recorded
             for side, gaps in item.get('coverage_gaps', {}).items():
                 label = '目标' if side == 'target' else '基线'
                 for gap in dict.fromkeys(gaps.values()):
                     note = f'{label}侧{reasons[gap]}'
                     gap_notes.append(note)
-                    if gap in ('operation_fragments_combined', 'operation_fragment_recording_gap'):
-                        fragment_notes.append(note)
+                    if side not in recorded_sides and gap not in (
+                            'operation_fragments_combined', 'operation_fragment_recording_gap'):
+                        missing_coverage.append(note)
             if gap := item.get('duration_comparison_gap'):
                 gap_notes.append(reasons[gap])
             if item.get('reason') == 'operation_occurrence_unmatched' or (
                     item.get('reason') in ('operation_trace_coverage', 'operation_window_unavailable',
                                            'execution_identity_unavailable', 'identical_capture') and not gap_notes):
                 gap_notes.append(reasons[item['reason']])
+                if not both_recorded and item['reason'] != 'identical_capture':
+                    missing_coverage.append(reasons[item['reason']])
             if not execution_flow['windows']:
-                for note in gap_notes:
-                    if note not in fragment_notes and note!=reasons['identical_capture']:
-                        coverage_reasons[note] = None
-            if any(note not in fragment_notes and note!=reasons['identical_capture'] for note in gap_notes) or any(
-                    gap == 'operation_fragment_recording_gap' for gaps in item.get('coverage_gaps', {}).values()
-                    for gap in gaps.values()):
+                for note in missing_coverage:
+                    coverage_reasons[note] = None
+            if missing_coverage:
                 partial_comparisons.add((execution, item.get('occurrence')))
+                if 'observed_windows' in item:
+                    uncovered_sides.update(side for side in _SIDES if side not in recorded_sides)
             duration_detail = ''
             if duration := item.get('duration_comparison'):
                 duration_checked += 1
@@ -2345,7 +2354,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                             start, end = item['operation_windows'][sid]
                             label = '目标' if side == 'target' else '基线'
                             reason += (f'<br>{label}侧操作 [{start}, {end}) ns，'
-                                       f'Trace [{trace[0]}, {trace[1]}) ns')
+                                       f'Trace [{trace[0]}, {trace[1]}) ns（来源 <code>{escape(sid)}</code>）')
                 for side, fragment in item.get('fragment_coverage', {}).items():
                     label = '目标' if side == 'target' else '基线'
                     intervals = '、'.join(f'[{lo}, {hi})' for lo, hi in fragment['ranges_ns'])
@@ -2424,8 +2433,11 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 f'{scope}的整段丢帧为目标 {counts["target"]} 帧、基线 {counts["baseline"]} 帧（{frame_delta}）。'
                 '时长差的原因和它对丢帧的影响待核实。</li>')
         if partial_comparisons and execution_flow['windows']:
+            scope = '、'.join(label+'侧' for side,label in (('target','目标'),('baseline','基线'))
+                             if side in uncovered_sides)
+            limitation = f'涉及{scope}缺少可核实的操作覆盖。' if scope else ''
             flow_coverage_notes.append(f'<li>{len(partial_comparisons)} 组执行对照的计时或采集覆盖不完整，'
-                                       '逐帧比较仅覆盖已核实的区间。</li>')
+                                       f'逐帧比较仅覆盖已核实的区间。{limitation}</li>')
         if duration_checked and not duration_differences and not coverage_notes:
             unit = '组操作对照' if any('occurrence' in item for item in execution_flow['executions']) else '对执行'
             note = f'未发现明显操作时长差异。已核对 {duration_checked} {unit}。'
@@ -2463,10 +2475,16 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             if side_notes:
                 observations.append('；'.join(side_notes))
             reason = '、'.join(coverage_reasons)
-            if not reason and application_checks:
-                reason = '尚未确认两侧实际运行的应用'
             scope = '尚未确认可比区间' if execution_flow.get('behavior_followup_pending') else '当前没有可比区间'
-            observations.append((reason + '，' if reason else '') + scope + '，无法判断哪些丢帧由版本变化引起')
+            if any({capture['side'] for capture in item.get('operation_captures',())
+                      if capture.get('events') or capture.get('applications')} == set(_SIDES)
+                     for item in execution_flow['executions']):
+                scope = '同次操作两侧的已录观测可供对照，共同阶段和逐帧对应尚未核实'
+            elif recorded_on_both:
+                scope = '同次操作两侧均有录制覆盖，共同阶段和逐帧对应尚未核实'
+            else:
+                scope += '，无法判断哪些丢帧由版本变化引起'
+            observations.append((reason + '，' if reason else '') + scope)
             out.append('<p>' + '。'.join(observations) + '。</p>')
             out.append('</section>')
             return ''.join(out), execution_details

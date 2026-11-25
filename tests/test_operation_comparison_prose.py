@@ -60,6 +60,8 @@ def test_comparison_editor_uses_the_same_facts_for_model_and_deterministic_draft
             title='主线程负载',attribution_scope='frame_thread',frame_members=[dict(evidence=[proof,proof])])])
     monkeypatch.setattr(operation_mechanism_summary,'operation_mechanism_groups',groups)
     execution = _application_record(positive_side='target')
+    execution['observed_windows']={'trace-target':execution['observed_windows']['trace-target']}
+    execution['behavior']['captures']=[c for c in execution['behavior']['captures'] if c['side']=='target']
     execution.update(status='unverified',reason='operation_trace_coverage',counts=dict(target=2,baseline=1),
                      source_ids=dict(target=['trace-target'],baseline=['trace-baseline']),
                      coverage_gaps=dict(baseline={'trace-baseline':'operation_outside_trace'}))

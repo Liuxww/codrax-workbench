@@ -482,7 +482,7 @@ def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
     assert flow['executions'][0]['reason']=='startup_state'
     summary, table = render_sections(operation=plan.operation, execution_flow=flow)
     assert all(value in summary for value in ('从启动前段分叉','目标冷启动','基线热启动','0.00 ms','bindApplication',
-                                               '没有可比区间','基线侧执行记录不完整'))
+                                               '同次操作两侧均有录制覆盖','共同阶段和逐帧对应尚未核实','基线侧执行记录不完整'))
     assert 'target-only' in table and '1 / —' in table
     assert '<code>shared</code></td>' in table
     assert '操作时长目标 0.000 秒、基线 0.000 秒，相差 +0.000 秒。' in table

@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 from perfsage import native_unit
 from perfsage.native_trace_text import TraceWindowEmpty, export_frame_window, export_window
+from .execution_control import check_cancelled
 from .summary_sources import uncached_summary_executor
 
 
@@ -18,18 +19,17 @@ def _export_operation_window(inputs, source, output, start, end, *, bounded, can
         return None
 
 
-def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
-                           operation_boundaries=None, landmarks_without_store=False):
-    """Query only the operation's event landmarks on both sides."""
-    cancelled = lambda: (check() or False)
-    captures, observed = [], {}
+def collect_operation_captures(inputs, bounds, application, cancelled, *, operation_boundaries=None,
+                               landmarks_without_store=False, behavior=True):
+    """Read one covered interval per source in its native Trace clock."""
+    check = lambda: check_cancelled(cancelled)
+    captures = []
     shared = behavior and getattr(inputs, 'shared_store', False)
-    scratch_context = nullcontext() if shared or landmarks_without_store else TemporaryDirectory(dir=inputs.run)
-    with inputs.borrow([target, baseline], check) as sources, scratch_context as scratch:
-        for identity in (target, baseline):
+    for identity, (start, end) in bounds.items():
+        scratch_context = nullcontext() if shared or landmarks_without_store else TemporaryDirectory(dir=inputs.run)
+        with inputs.borrow([identity], check) as sources, scratch_context as scratch:
             check()
             source = sources[identity]
-            start, end = bounds[identity]
             native_landmarks = source['format'] in ('text_ftrace', 'openharmony_sys')
             if landmarks_without_store and not native_landmarks:
                 return dict(schema='operation-event-alignment-gap/1', source_id=identity,
@@ -66,14 +66,26 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
                 continue
             if (result.get('trace_integrity') or {}).get('status') == 'loss_observed':
                 return None
-            captures.append(result['landmarks'])
-            observed[source['side']] = result['application_observed']
+            captures.append(dict(result,source_id=identity,side=source['side']))
+    return captures
+
+
+def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
+                           operation_boundaries=None, landmarks_without_store=False):
+    """Query only the operation's event landmarks on both sides."""
+    cancelled = lambda: (check() or False)
+    captures = collect_operation_captures(inputs, {sid:bounds[sid] for sid in (target,baseline)},
+        application, cancelled, operation_boundaries=operation_boundaries,
+        landmarks_without_store=landmarks_without_store, behavior=behavior)
+    if not isinstance(captures,list):
+        return captures
     if behavior:
         return uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_behavior=captures, operation_application=application), cancelled=cancelled)
     comparison = uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
-        operation_landmarks=captures), cancelled=cancelled)
-    return dict(comparison, application_observed=observed)
+        operation_landmarks=[capture['landmarks'] for capture in captures]), cancelled=cancelled)
+    return dict(comparison, application_observed={capture['side']:capture['application_observed']
+                                                 for capture in captures})
 
 
 def catalogue(source, configuration, application, start_ns, end_ns, cancelled=lambda: False):

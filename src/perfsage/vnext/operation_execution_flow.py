@@ -63,7 +63,7 @@ def _fragment_queries(decision, selected):
 
 
 def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None,
-                          high_level_behavior=False, source_inputs=None):
+                          high_level_behavior=False, source_inputs=None, collect_captures=None):
     operation = plan.operation
     case = operation['test_scene_name']
     summaries = {source['source_id']: source for source in source_summaries}
@@ -127,12 +127,10 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     used = set()
     pending = []
     name = operation['atom_scene_operation']
-    app = operation.get('app_name')
     def operation_instances():
         for execution, sides in runs.items():
             records = {side: [scope for scope in catalog[execution, side] if
-                              scope['operation_name'] == name and
-                              (scope.get('application_name') or scope.get('application')) in (None, app)]
+                              scope['operation_name'] == name]
                        for side in _SIDES}
             target, baseline = (_ordered_operation_windows(records[side]) for side in _SIDES)
             if len(target) == len(baseline) and len(target) > 1:
@@ -378,13 +376,32 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 decision['reason'] = 'fragment_stage_unverified'
                 if decision.get('duration_comparison'):
                     decision['status'] = 'timing_comparable'
-                if high_level_behavior and align_events is not None:
+                if high_level_behavior:
                     fragments = list(_fragment_queries(decision, selected))
                     if decision.get('duration_comparison') and not decision['duration_comparison']['suspected']:
                         for part, a, b in fragments:
                             if not sources[a].get('sha256') or (sources[a]['sha256'], sources[a].get('archive_member')) != (
                                     sources[b]['sha256'], sources[b].get('archive_member')):
                                 part['reference_windows'] = part['observed_windows']
+                    if any(side['recording_gaps_ns'] for side in decision['fragment_coverage'].values()):
+                        # A recording gap splits source availability, not the execution.
+                        decision['fragment_reference_ranges'] = [
+                            part for part, _, _ in fragments if part.get('reference_windows')]
+                        if collect_captures is not None:
+                            ids = dict.fromkeys(selected.values())
+                            for side in decision['fragment_coverage'].values():
+                                ids.update(dict.fromkeys(side['sources']))
+                            bounds = {sid:capture_bounds[sid] for sid in ids}
+                            captures = collect_captures(bounds,operation_boundaries={sid:boundaries[sid] for sid in ids})
+                            decision['operation_captures'] = [capture for capture in captures if 'reason' not in capture]
+                            missed = {capture['source_id']:capture['reason'] for capture in captures if 'reason' in capture}
+                            if missed:
+                                decision['capture_gaps'] = missed
+                                if 'operation_behavior_followup_pending' in missed.values():
+                                    decision['reason'] = 'operation_behavior_followup_pending'
+                        continue
+                    if align_events is None:
+                        continue
                     decision['fragment_comparisons'] = [part for part, _, _ in fragments]
                     pending.extend((part, a, b, True) for part, a, b in fragments
                                    if not sources[a].get('sha256') or (
@@ -440,7 +457,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         execution = decision['execution_id']
         operation_bounds = {sid: decision['operation_windows'][sid] for sid in (a, b)}
         if comparison is None:
-            decision['reason'] = 'operation_trace_coverage'
+            decision['reason'] = 'operation_events_unchecked'
             continue
         if comparison.get('schema') == 'operation-event-alignment-gap/1':
             sid = comparison['source_id']
@@ -467,10 +484,6 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 spans = {sid: [segment['windows'][sid] for segment in compatible] for sid in (a, b)}
                 decision.update(status='comparable', stages=compatible, complete=False,
                                 comparable_counts=counts_between(spans))
-            elif comparison['application_difference']:
-                decision.update(status='different', reason='actual_application_difference')
-            elif comparison.get('application_scope', {}).get('status') in ('unverified', 'different_identity'):
-                decision['reason'] = 'operation_application_unverified'
             else:
                 decision['reason'] = 'aligned_stage_unavailable'
             matched = comparison['matched_events']
@@ -547,7 +560,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
 
 def has_reference_windows(flow):
     return any(item.get('reference_windows') for decision in flow.get('executions', ())
-               for item in (decision, *decision.get('fragment_comparisons', ())))
+               for item in (decision, *decision.get('fragment_comparisons', ()), *decision.get('fragment_reference_ranges', ())))
 
 
 def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
@@ -620,7 +633,7 @@ def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
         scopes = defaultdict(list)
         indexes = defaultdict(int)
         for decision in flow['executions']:
-            for item in (decision, *decision.get('fragment_comparisons', ())):
+            for item in (decision, *decision.get('fragment_comparisons', ()), *decision.get('fragment_reference_ranges', ())):
                 if not (windows := item.get('reference_windows')):
                     continue
                 execution = item['execution_id']

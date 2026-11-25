@@ -90,15 +90,20 @@ def account(path, manifest, operations, overview, check):
                 for source, span in execution.get('windows', {}).items():
                     windows[source].append(span)
             gaps = execution.get('coverage_gaps') or {}
+            observed = execution.get('observed_windows') or {}
+            source_ids = execution.get('source_ids') or {}
+            observed_sides = {sources[sid].get('side') for sid in observed if sid in sources}
+            observed_sides.update(side for side, ids in source_ids.items()
+                                  if any(sid in observed for sid in ids))
             trace_missing = not execution.get('paired_sources') and any(
-                side and set(side.values()) <= {'trace_missing','operation_outside_trace'}
-                for side in gaps.values())
+                side not in observed_sides and reasons and set(reasons.values()) <= {'trace_missing','operation_outside_trace'}
+                and ('operation' in reasons or not set(source_ids.get(side, ())).difference(reasons))
+                for side, reasons in gaps.items())
             behavior = execution.get('behavior') or {}
             differences = behavior.get('event_differences') or ()
             behavior_windows = defaultdict(list)
             confirmed = []
             paired = execution.get('paired_sources') or {}
-            observed = execution.get('observed_windows') or {}
             for gap in differences:
                 counts = [dict(position=gap['position'], target=count['target'], baseline=count['baseline'],
                                event=count['event'])

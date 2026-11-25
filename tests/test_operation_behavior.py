@@ -55,7 +55,7 @@ def _app_capture(side, start, layer, *participants):
 
 @pytest.mark.parametrize(('platform', 'layer'), [('aosp', 'android'), ('guest', 'guest'), ('harmony', 'harmony')])
 @pytest.mark.parametrize('missing_tail',[False,True])
-def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(platform, layer, missing_tail):
+def test_recording_gap_collects_whole_operation_observations(platform, layer, missing_tail):
     plan = make_plan()
     app = 'com.example.app'
     plan.operation['app_name'] = app
@@ -85,20 +85,23 @@ def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(p
     plan.reviews['shared-target'] = dict(candidate_observation_id='shared-baseline')
     seen = []
 
-    def align(a, b, bounds, *, operation_boundaries):
+    def collect(bounds, *, operation_boundaries):
         seen.append(bounds)
         captures = []
-        for side, sid, offsets in (('target', a, (1, 12)), ('baseline', b, (2, 14))):
-            lo, hi = bounds[sid]
+        for sid,(lo,hi) in bounds.items():
+            side = plan.sources[sid]['side']
+            offsets = (1,12) if side=='target' else (2,14)
             markers = [(offsets[0], 'resume', 'Main', 'lifecycle'),
                        (offsets[1], 'focus_change', '', 'window')]
             capture = _app_capture(side, lo, layer, (app, 1, markers))
             captures.append(dict(capture, source_id=sid, end_ns=hi, operation_boundaries=operation_boundaries[sid]))
-        return _compare(*captures, application=app)
+        return captures
 
-    flow = review_execution_flow(plan, align, high_level_behavior=True)
+    flow = review_execution_flow(plan, lambda *a, **kw: pytest.fail('分段不应单独对齐'),
+                                high_level_behavior=True, collect_captures=collect)
     execution = flow['executions'][0]
-    assert execution['status'] == 'comparable' and not execution['fragment_coverage']['target']['complete']
+    assert execution['status'] == ('unverified' if missing_tail else 'timing_comparable')
+    assert not execution['fragment_coverage']['target']['complete']
     assert execution['fragment_coverage']['target']['recording_gaps_ns'] == [(1_000_000_000,1_101_000_000)]
     assert execution['coverage_gaps']['target']['target-lost'] == 'trace_loss_observed'
     assert execution['coverage_gaps']['target']['target-outside'] == 'operation_outside_trace'
@@ -108,17 +111,16 @@ def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(p
     else:
         assert execution['duration_comparison']['delta_ns'] == -80_000_000
         assert execution['duration_comparison']['trace_coverage_complete'] is False
-    assert [stage['index'] for stage in flow['stages']] == [0, 1]
-    assert flow['windows'] == {'shared-target': [[2000, 13000]], 'target-tail': [[1_101_002_000, 1_101_013_000]],
-                               'shared-baseline': [[103000, 115000]], 'baseline-tail': [[1_101_103_000, 1_101_115_000]]}
-    assert [bounds[next(sid for sid in bounds if 'baseline' in sid)] for bounds in seen] == [
-        (101000, 1_000_101_000), (1_101_101_000, 2_950_101_000 if missing_tail else 3_000_101_000)]
-    scoped = limit_to_comparable_flow(plan, flow)
-    groups, gaps = plan_interval_groups(IntervalInputs(scoped.rows, scoped.sources, scoped.reviews, scoped.operation,
-        scoped.operation_scopes, admitted_ranges=scoped.admitted_ranges, admitted_stages=scoped.admitted_stages), scoped.targets)
-    assert not gaps
-    assert [[window['source_id'] for window in group['windows']] for group in groups] == [
-        ['shared-target', 'shared-baseline'], ['target-tail', 'baseline-tail']]
+    assert flow['stages']==[] and flow['windows']=={} and 'fragment_comparisons' not in execution
+    assert execution['counts']=={'target':2,'baseline':1}
+    assert set(execution['frame_refs']['target']) == {'shared-target','target-tail'}
+    [bounds] = seen
+    assert set(bounds)=={'shared-target','target-tail','shared-baseline','baseline-tail'}
+    assert bounds=={sid:(plan.sources[sid]['trace_start_ns'],plan.sources[sid]['trace_end_ns']) for sid in bounds}
+    assert {row['source_id']:(row['start_ns'],row['end_ns']) for row in execution['operation_captures']}==bounds
+    notes,details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '同次操作两侧的已录观测可供对照' in notes and '当前没有可比区间' not in notes
+    assert f'目标 {app}，基线 {app}' in details and all(sid in details for sid in bounds)
 
 
 @pytest.mark.parametrize('layer', ['guest', 'android', 'harmony'])

@@ -269,7 +269,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     if framewise and flow is not None:
         strategy['execution_flow']=dict(basis=flow.get('basis','operation_events/1'),windows=flow['windows'])
         reference_windows=[(item['execution_id'],item.get('occurrence'),item['reference_windows'])
-            for execution in flow.get('executions', ()) for item in (execution,*execution.get('fragment_comparisons', ()))
+            for execution in flow.get('executions', ()) for item in
+            (execution,*execution.get('fragment_comparisons', ()),*execution.get('fragment_reference_ranges', ()))
             if item.get('reference_windows')]
         if reference_windows:
             strategy['execution_flow']['reference_windows']=reference_windows
@@ -629,7 +630,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     from .operation_evidence import compare
     from . import operation_ledger
     from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow, review_execution_flow
-    from .operation_radar import align_operation_events
+    from .operation_radar import align_operation_events, collect_operation_captures
     from .summary_sources import SummarySourceInputs
     from .summary_statistics import SavedStatistics
     if not operations:return result
@@ -680,7 +681,27 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                   identity, target, baseline)
                     return None
 
+            def collect(bounds, *, operation_boundaries):
+                observations=[]
+                for sid, span in bounds.items():
+                    check()
+                    try:
+                        capture=collect_operation_captures(sources,{sid:span},operation['app_name'],
+                            lambda:(check() or False),operation_boundaries=operation_boundaries,
+                            landmarks_without_store=lightweight)
+                    except native_unit.NativeUnitCancelled:raise
+                    except (OSError, RuntimeError, ValueError):
+                        check()
+                        LOG.exception('stage=operation_fragment_capture operation_id=%s source=%s',identity,sid)
+                        capture=None
+                    if isinstance(capture,list):
+                        observations.extend(capture)
+                    else:
+                        observations.append(capture or dict(source_id=sid,reason='operation_events_unchecked'))
+                return observations
+
             flow=(review_execution_flow(plan, align if sources is not None else None,
+                                        collect_captures=collect if sources is not None else None,
                                         source_summaries=source_summaries, catalog_status=catalog_status,
                                         high_level_behavior=sources is not None, source_inputs=sources)
                   if operation.get('has_baseline',True) else None)
