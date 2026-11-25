@@ -2341,15 +2341,17 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 execution_details += f'<details><summary>操作时长核对</summary><p>{note}</p></details>'
         if execution_notes:
             notes = ['<ul>', *execution_notes, '</ul>']
-            if ranked_evidence is None:
+            if ranked_evidence is None and execution_flow['windows']:
                 out[1:1] = notes
-            else:
+            elif execution_flow['windows']:
                 out.extend(notes)
         flow_notes = behavior_notes + stage_notes + event_notes + flow_notes
         if not execution_flow['windows']:
             if flow_notes:
                 out.extend(('<ol>', *flow_notes, '</ol>'))
-            out.append('<p>当前操作没有可比区间可用于丢帧归因，原因待核实。</p></section>')
+            if execution_notes:
+                out.extend(notes)
+            out.append('<p>当前操作没有可比区间，暂无法逐帧核实这些差异对丢帧的影响。</p></section>')
             return ''.join(out), execution_details
     conclusions = defaultdict(dict)
     paired_baselines = defaultdict(dict)

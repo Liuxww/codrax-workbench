@@ -249,10 +249,13 @@ def render_behavior(executions):
             notes.append(f'<li>实际运行的应用待核实。执行 <code>{execution}</code>，'
                          f'目标 {apps["target"]}，基线 {apps["baseline"]}。</li>')
         if behavior['order_difference']:
-            notes.append(f'<li>执行 <code>{execution}</code>，两侧已观测的共同事件发生顺序不同。</li>')
-            for change in behavior.get('order_changes', ()):
+            order_changes = behavior.get('order_changes', ())
+            if not order_changes:
+                notes.append(f'<li>执行 <code>{execution}</code>，两侧已观测的共同事件发生顺序不同。</li>')
+            for change in order_changes:
                 values = '，'.join(f'{label} '+ ' → '.join(event_label(event) or escape(_object(event)) for event in change[side])
                                    for side,label in _SIDES)
+                notes.append(f'<li><strong>应用事件顺序不同</strong>。执行 <code>{execution}</code>，{values}。</li>')
                 detail.append(f'<p>事件顺序差异，{values}。</p>')
         for gap in behavior['event_differences']:
             position = _POSITION[gap['position']]
@@ -263,7 +266,13 @@ def render_behavior(executions):
             for count in gap.get('counts', ()):
                 t,b = count['target'],count['baseline']
                 coverage = tuple(count[f'{side}_coverage_complete'] for side, _ in _SIDES)
-                differences[position, _object(count['event']), (t>b)-(t<b), coverage].update(
+                event = count['event']
+                label = event_label(event) or escape(_object(event))
+                if event.get('name') and event['name'] != event.get('trace_point'):
+                    label += f' · {escape(event["name"])}'
+                scope = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
+                where = f'{position}（{scope}）' if scope else position
+                differences[where, label, (t>b)-(t<b), coverage].update(
                     target=t, baseline=b, executions=1)
             if gap['status']=='ambiguous_alignment':
                 detail.append(f'<p>{position}的重复事件对应待核实。</p>')
@@ -278,9 +287,9 @@ def render_behavior(executions):
                               f'基线 {phase["baseline_ns"]/1e6:.2f} ms，差值 {phase["delta_ns"]/1e6:+.2f} ms。</p>')
         details.append(f'<details><summary>执行 <code>{execution}</code> 高层行为证据</summary>'
                        + ''.join(detail) + '</details>')
-    for (position, key, _, coverage), counts in sorted(differences.items()):
+    for (where, label, _, coverage), counts in sorted(differences.items()):
         sides = '，'.join(f'{label}观测到 {counts[side]} 次' if counts[side] else
                          f'{label}未观测到' if covered else f'{label}侧采集证据不足'
                          for (side, label), covered in zip(_SIDES, coverage))
-        notes.append(f'<li>{position}的 {escape(key)}，{counts["executions"]} 处，{sides}。</li>')
+        notes.append(f'<li>{where}，{label}（{counts["executions"]} 处），{sides}。</li>')
     return notes, ''.join(details)

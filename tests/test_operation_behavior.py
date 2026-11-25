@@ -329,6 +329,33 @@ def test_ambiguous_repeat_does_not_create_a_stage():
     assert result['event_differences'][0]['status']=='ambiguous_alignment'
 
 
+@pytest.mark.parametrize(('layer', 'focus'), [
+    ('android', 'MSG_WINDOW_FOCUS_CHANGED'), ('guest', 'MSG_WINDOW_FOCUS_CHANGED'),
+    ('harmony', 'H:onWindowFocusChanged'),
+])
+def test_summary_keeps_application_behavior_difference_without_comparable_frames(layer, focus):
+    app = 'com.example.app'
+    resume = (1, 'resume', 'Main', 'lifecycle')
+    stop = (12, 'stop', 'Main', 'lifecycle')
+    target = _app_capture('target', 1000, layer, (app, 1, [
+        resume, (4, 'focus_change', 'Main', 'window'), (6, 'focus_change', 'Main', 'window'), stop]))
+    baseline = _app_capture('baseline', 101000, layer, (app, 2, [resume, stop]))
+    for event in target['events'][1:3]:
+        event['trace_point'] = focus
+        event['evidence'][0]['trace_point'] = focus
+    behavior = _compare(target, baseline, application=app)
+    assert not behavior['segments']
+    flow = dict(basis='operation_behavior/1', windows={}, executions=[
+        dict(execution_id='1.2.3.4', counts=dict(target=3, baseline=1), behavior=behavior,
+             status='unverified', reason='operation_trace_coverage', source_ids=dict(target=[], baseline=[]))])
+    summary, _ = render_sections(operation=dict(target_count=3, baseline_count=1, count_comparison_available=True),
+                                 execution_flow=flow)
+    observation = f'<code>{focus}</code>'
+    assert observation in summary
+    assert '目标观测到 2 次，基线侧采集证据不足' in summary
+    assert summary.index(observation) < summary.index('没有可比区间')
+
+
 def test_event_absence_requires_coverage_of_its_own_category():
     resume = (1,'resume','Main','lifecycle')
     target = _capture('target',1000,[resume,(2,'focus_gain','Main','window')])
