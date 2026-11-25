@@ -184,13 +184,15 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       if(!summary)return html;
       if(hasRankedSummary){
         summary=summary.replace('逐帧 CPU 对照见明细。','');
-        if(!independentOperationSections.some(label=>html.includes(label))){
+        if(!html.includes('codrax-frame-result')&&!independentOperationSections.some(label=>html.includes(label))){
           const body=/(<body\b[^>]*>)[\s\S]*?(<\/body\s*>)/i;
           return body.test(html)?html.replace(body,(_,start,end)=>start+summary+end):summary;
         }
         const report=new DOMParser().parseFromString(html,'text/html');
         report.head.append(...report.body.querySelectorAll(':scope > style'));
-        report.body.replaceChildren(...standaloneOperationStatistics(report));
+        const investigations=new Set(Array.from(report.body.querySelectorAll(':scope > section > details.codrax-frame-result'),
+          result=>result.parentElement));
+        report.body.replaceChildren(...standaloneOperationStatistics(report),...investigations);
         report.body.insertAdjacentHTML('afterbegin',summary);
         return (report.doctype?'<!doctype html>':'')+report.documentElement.outerHTML;
       }
