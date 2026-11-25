@@ -19,6 +19,7 @@
 #include "analysis_unit_contract.h"
 #include "mapped_input.h"
 #include "summary_text_index.h"
+#include "trace_export_outputs.h"
 #include "unit_json.h"
 
 #ifdef _WIN32
@@ -1141,72 +1142,66 @@ static thread_local std::string ftrace_export_error;
 EXPORT int perfsage_ftrace_text_export_abi() noexcept {return 1;}
 EXPORT const char* perfsage_ftrace_text_export_error() noexcept {return ftrace_export_error.c_str();}
 template<typename NextLine>
-static int export_ftrace_lines(const char* source,const char* destination,
-        const std::int64_t* windows,std::size_t count,std::uint64_t max_input,
-        std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
-        const std::uint32_t* cancelled,std::uint64_t* stats,NextLine next_line) {
-        if(!source||!destination||!windows||!count||!stats||!max_input||!max_events||!max_line)
-            throw std::invalid_argument("invalid ftrace text export request");
-        std::fill(stats,stats+6,0);
-        std::vector<std::pair<std::int64_t,std::int64_t>> ranges;
-        for(std::size_t i=0;i<count;++i) {
-            if(windows[i*2]<0||windows[i*2+1]<=windows[i*2])throw std::invalid_argument("invalid half-open export window");
-            ranges.emplace_back(windows[i*2],windows[i*2+1]);
+static int export_ftrace_lines(const char* source,const char* const* destinations,
+        const std::int64_t* windows,std::size_t count,std::size_t output_count,
+        std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
+        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses,NextLine next_line) {
+    if(!stats||!max_input||!max_events||!max_line)throw std::invalid_argument("invalid ftrace text export request");
+    perfsage::TraceExportOutputs outputs(source,destinations,windows,count,output_count,max_output);
+    std::string_view line;
+    bool header=true;
+    std::uint64_t scanned=0,unknown=0;
+    std::vector<std::size_t> last_selected;
+    const perfsage::unit::SummaryTextRow* saved=nullptr;
+    while(next_line(line,saved)) {
+        if(cancelled&&*cancelled){ftrace_export_error="ftrace export cancelled";return 5;}
+        if(line.size()>max_line){ftrace_export_error="ftrace line budget exceeded";return 3;}
+        if(scanned++==0 && line.rfind("# tracer",0)!=0)
+            for(std::size_t i=0;i<output_count;++i)outputs.write(i,"# tracer: nop\n");
+        PerfSageTraceLine row{};
+        const bool event=saved?saved->event!=0:parse_header(line.data(),0,line.size(),row,false);
+        if(event) {
+            header=false;
+            last_selected.clear();
+            outputs.selected(saved?saved->timestamp_ns:row.timestamp_ns,[&](std::size_t index) {
+                auto& output=outputs.rows[index];
+                if(++output.stats[1]>max_events){output.fail(3,"selected event budget exceeded");return;}
+                if(outputs.write(index,line,true)) {
+                    ++output.stats[2];
+                    last_selected.push_back(index);
+                }
+            });
+        } else {
+            std::size_t left=0,right=line.size();
+            trim(line.data(),left,right);
+            if(is_ftrace_metadata(line.substr(left,right-left))) {
+                if(header) {
+                    for(std::size_t i=0;i<output_count;++i)outputs.write(i,line,true);
+                } else {
+                    for(const auto index:last_selected)outputs.write(index,line,true);
+                }
+            } else if(left<right)++unknown;
         }
-        std::sort(ranges.begin(),ranges.end());
-        const auto input_path=perfsage::native_io_path(source),output_path=perfsage::native_io_path(destination);
-        if(input_path.lexically_normal()==output_path.lexically_normal())throw std::invalid_argument("export cannot overwrite source");
-        std::ofstream output(output_path,std::ios::binary|std::ios::trunc);
-        if(!output){ftrace_export_error="cannot open ftrace export output";return 6;}
-        std::string_view line;bool header=true,last_selected=false;
-        const perfsage::unit::SummaryTextRow* saved=nullptr;
-        while(next_line(line,saved)) {
-            if(cancelled&&*cancelled){ftrace_export_error="ftrace export cancelled";return 5;}
-            if(line.size()>max_line){ftrace_export_error="ftrace line budget exceeded";return 3;}
-            // Perfetto's format sniffing requires a standard ftrace marker;
-            // unpadded raw event lines alone are not a recognized file type.
-            if(stats[0]==0&&line.rfind("# tracer",0)!=0) {
-                constexpr char marker[]="# tracer: nop\n";
-                if(max_output&&sizeof(marker)-1>max_output){ftrace_export_error="output byte budget exceeded";return 3;}
-                output.write(marker,sizeof(marker)-1);stats[4]+=sizeof(marker)-1;
-                if(!output){ftrace_export_error="ftrace output write failed";return 6;}
-            }
-            ++stats[0];PerfSageTraceLine row{};
-            const bool event=saved?saved->event!=0:parse_header(line.data(),0,line.size(),row,false);
-            std::size_t left=0,right=line.size();trim(line.data(),left,right);
-            const bool metadata=!event&&is_ftrace_metadata(std::string_view(line).substr(left,right-left));
-            bool selected=(header||last_selected)&&metadata;
-            if(event) {
-                header=false;
-                const auto stamp=saved?saved->timestamp_ns:row.timestamp_ns;
-                selected=std::any_of(ranges.begin(),ranges.end(),[&](const auto& range){return range.first<=stamp&&stamp<range.second;});
-                last_selected=selected;
-                if(selected){++stats[1];if(stats[1]>max_events){ftrace_export_error="selected event budget exceeded";return 3;}}
-            } else if(left<right&&!metadata)++stats[3];
-            if(!selected)continue;
-            if(max_output&&line.size()+1>max_output-stats[4]){ftrace_export_error="output byte budget exceeded";return 3;}
-            output.write(line.data(),static_cast<std::streamsize>(line.size()));output.put('\n');
-            if(!output){ftrace_export_error="ftrace output write failed";return 6;}
-            stats[4]+=line.size()+1;if(event)++stats[2];
-        }
-        output.flush();if(!output){ftrace_export_error="ftrace output flush failed";return 6;}
-        return 0;
+        if(!statuses&&outputs.rows.front().status)break;
+    }
+    for(auto& output:outputs.rows)output.stats[3]=unknown;
+    return outputs.finish(scanned,stats,statuses,ftrace_export_error);
 }
 
-EXPORT int perfsage_ftrace_export_text(const char* source,const char* destination,
-        const std::int64_t* windows,std::size_t count,std::uint64_t max_input,
-        std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
-        const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+static int export_ftrace_file(const char* source,const char* const* destinations,
+        const std::int64_t* windows,std::size_t count,std::size_t output_count,
+        std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
+        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses) noexcept {
     ftrace_export_error.clear();
     try {
-        if(!source||!destination)throw std::invalid_argument("invalid ftrace text export request");
+        if(!source)throw std::invalid_argument("invalid ftrace text export request");
         const auto path=perfsage::native_io_path(source);
         if(std::filesystem::file_size(path)>max_input){ftrace_export_error="input byte budget exceeded";return 3;}
         std::ifstream input(path,std::ios::binary);
         if(!input){ftrace_export_error="cannot open ftrace export input/output";return 6;}
         std::string buffer;
-        const auto code=export_ftrace_lines(source,destination,windows,count,max_input,max_events,max_line,max_output,
-            cancelled,stats,[&](std::string_view& line,const perfsage::unit::SummaryTextRow*&){
+        const auto code=export_ftrace_lines(source,destinations,windows,count,output_count,max_input,max_events,max_line,max_output,
+            cancelled,stats,statuses,[&](std::string_view& line,const perfsage::unit::SummaryTextRow*&){
                 if(!std::getline(input,buffer))return false;
                 line=buffer;return true;
             });
@@ -1215,6 +1210,21 @@ EXPORT int perfsage_ftrace_export_text(const char* source,const char* destinatio
     } catch(const std::bad_alloc&) {ftrace_export_error="allocation failed";return 4;}
       catch(const std::exception& error) {ftrace_export_error=error.what();return 2;}
       catch(...) {ftrace_export_error="unknown ftrace export error";return 2;}
+}
+
+EXPORT int perfsage_ftrace_export_text(const char* source,const char* destination,
+        const std::int64_t* windows,std::size_t count,std::uint64_t max_input,
+        std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
+        const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
+    return export_ftrace_file(source,&destination,windows,count,1,max_input,max_events,max_line,max_output,cancelled,stats,nullptr);
+}
+
+EXPORT int perfsage_ftrace_export_text_batch(const char* source,const char* const* destinations,
+        const std::int64_t* windows,std::size_t count,std::uint64_t max_input,
+        std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
+        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses) noexcept {
+    if(!statuses){ftrace_export_error="missing batch export statuses";return 2;}
+    return export_ftrace_file(source,destinations,windows,count,count,max_input,max_events,max_line,max_output,cancelled,stats,statuses);
 }
 
 EXPORT int perfsage_summary_export_ftrace(void* owner,const char* source_json,const char* destination,
@@ -1234,8 +1244,8 @@ EXPORT int perfsage_summary_export_ftrace(void* owner,const char* source_json,co
         if(!raw_index.empty())indexed=std::make_unique<perfsage::unit::SummaryTextCursor>(raw_index);
         const auto* current=reinterpret_cast<const char*>(mapped.data);
         const auto* end=current+mapped.size;
-        return export_ftrace_lines(path.c_str(),destination,windows,count,max_input,max_events,max_line,max_output,
-            cancelled,stats,[&](std::string_view& line,const perfsage::unit::SummaryTextRow*& saved){
+        return export_ftrace_lines(path.c_str(),&destination,windows,count,1,max_input,max_events,max_line,max_output,
+            cancelled,stats,nullptr,[&](std::string_view& line,const perfsage::unit::SummaryTextRow*& saved){
                 if(current==end)return false;
                 if(indexed) {
                     const auto& record=indexed->next();

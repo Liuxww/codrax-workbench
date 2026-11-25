@@ -8,6 +8,46 @@ import pytest
 from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,PAGE_SIZE
 
 
+@pytest.mark.parametrize('binary',[False,True])
+def test_batch_crops_match_individual_streams(tmp_path,caplog,binary):
+    from perfsage.native_trace_text import TraceWindowEmpty,export_window,export_windows
+    from perfsage.native_unit import NativeUnitCancelled
+
+    second=1_000_000_000
+    if binary:
+        path=capture(tmp_path/'capture.sys',[
+            (10,'print',10,dict(buf='B|10|draw')),
+            (20,'custom_event',10,dict(value=7)),
+            (30,'print',10,dict(buf='E')),
+            (60,'print',11,dict(buf='B|11|commit'))],names={10:'worker',11:'render'})
+        path.write_bytes(path.read_bytes().replace(b'value; offset:8;',b'value; offset:9;'))
+    else:
+        path=tmp_path/'capture.ftrace'
+        path.write_bytes(b'# clock_sync: boot\n'
+            b'worker-10 [000] .... 1.000000010: tracing_mark_write: B|10|draw\n'
+            b'# clock_sync: event\n'
+            b'worker-10 [000] .... 1.000000030: tracing_mark_write: E\n'
+            b'render-11 [000] .... 1.000000060: tracing_mark_write: B|11|commit\n')
+    source=dict(path=str(path),format='openharmony_sys' if binary else 'text_ftrace')
+    windows=[(tmp_path/f'batch-{i}.ftrace',second+a,second+b)
+             for i,(a,b) in enumerate(((30,40),(10,40),(60,61),(80,90)))]
+    caplog.set_level('INFO',logger='perfsage.native_trace_text')
+    result=export_windows(source,windows)
+    assert isinstance(result[-1],TraceWindowEmpty) and not windows[-1][0].exists()
+    readings=[record.message for record in caplog.records if record.message.startswith('stage=trace_export_batch')]
+    assert len(readings)==1 and 'windows=4 source_passes=1' in readings[0]
+    for i,((path,start,end),receipt) in enumerate(zip(windows[:-1],result)):
+        reference=tmp_path/f'single-{i}.ftrace'
+        assert receipt==export_window(source,reference,start,end)
+        assert path.read_bytes()==reference.read_bytes()
+    blocked=tmp_path/'file-instead-of-directory'
+    blocked.write_text('keep this file')
+    partial=export_windows(source,[(blocked/'clip.ftrace',*windows[0][1:]),windows[1]])
+    assert isinstance(partial[0],OSError) and partial[1]==result[1]
+    with pytest.raises(NativeUnitCancelled):export_windows(source,windows,cancelled=lambda:True)
+    assert not list(tmp_path.glob('*.part'))
+
+
 def capture(path,events,names=None,processes=None,cpus=None):
     schemas={}
     for _,kind,_,fields in events:

@@ -1,4 +1,5 @@
 """Review saved pairings, run ordinary Codrax requests per aligned interval, retain prose."""
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import nullcontext
 from copy import copy
@@ -11,7 +12,7 @@ import re
 
 from perfsage import native_unit
 from perfsage.codrax_capacity import endpoint_pool_slot, SUMMARY_ENDPOINT_CONCURRENCY
-from perfsage.native_trace_text import export_window
+from perfsage.native_trace_text import export_window,export_windows
 from perfsage.report_recovery import atomic_json, atomic_text
 from .contracts import stable_id
 from .execution_control import check_cancelled
@@ -519,22 +520,14 @@ class FramewisePlan:
         if identity in errors:return self.record(identity,'failed',**errors[identity])
         return self._frame_interval_result(identity,self.investigate_group(groups[0],deadline,cancelled))
 
-    def investigate_group(self,group,deadline,cancelled):
-        from .agent_report import invoke_report
+    def _interval_materials(self,group):
         from perfsage.stage_cache_vnext import _native_path
-        tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
-        def check():
-            check_cancelled(cancelled)
-            if monotonic()>=local_deadline:raise TimeoutError('interval investigation deadline exhausted, including queue/preparation')
-            return False
-        ids=group['frame_ids'];targets=group['target_ids'];windows=group['windows']
+        targets=group['target_ids'];windows=group['windows']
         request_mode='trace_difference' if len(windows)>1 else 'single_trace_interval'
         guide=Path(__file__).with_name('guides')/('trace-difference-request.md' if len(windows)>1 else 'single-trace-interval-request.md')
         prompt=guide.read_text('utf8');prompt_sha256=digest(guide)
         identity=stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256))
         directory=Path(_native_path(self.directory/'intervals'/identity))
-        directory.mkdir(parents=True,exist_ok=True)
-        marker=directory/'completed.json'
         attachment_source_ids=[window['source_id'] for window in windows]
         source_ids=list(dict.fromkeys(attachment_source_ids+[window['source_id'] for window in group.get('operation_windows',[])]))
         cache_identity=dict(facts=self.input_sha256,reviews=[self.reviews[i] for i in targets],
@@ -544,6 +537,20 @@ class FramewisePlan:
             executables=self.executable_identity)
         if self.operation_configuration is not None:
             cache_identity['operation_evidence']=OPERATION_EVIDENCE_VERSION
+        return directory,request_mode,prompt,prompt_sha256,attachment_source_ids,source_ids,cache_identity
+
+    def investigate_group(self,group,deadline,cancelled,*,materials=None,batches=None):
+        from .agent_report import invoke_report
+        tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
+        def check():
+            check_cancelled(cancelled)
+            if monotonic()>=local_deadline:raise TimeoutError('interval investigation deadline exhausted, including queue/preparation')
+            return False
+        ids=group['frame_ids'];targets=group['target_ids'];windows=group['windows']
+        directory,request_mode,prompt,prompt_sha256,attachment_source_ids,source_ids,cache_identity=(
+            materials or self._interval_materials(group))
+        directory.mkdir(parents=True,exist_ok=True)
+        marker=directory/'completed.json'
         if marker.is_file():
             old=json.loads(marker.read_text('utf8'))
             if old.get('cache_identity')==cache_identity and old.get('status')=='succeeded':
@@ -558,24 +565,33 @@ class FramewisePlan:
         try:
             check()
             clips=[]
-            borrowed=self.source_inputs.borrow(source_ids,check) if self.source_inputs is not None else nullcontext(self.sources)
+            prepared={}
+            for side,(future,index) in (batches or {}).items():
+                receipt=future.result()[index]
+                if isinstance(receipt,Exception):raise receipt
+                prepared[side]=receipt
+            operation_windows=group.get('operation_windows',[])
+            needed=list(dict.fromkeys([window['source_id'] for window in windows if window['side'] not in prepared]+
+                [window['source_id'] for window in operation_windows]))
+            borrowed=self.source_inputs.borrow(needed,check) if needed and self.source_inputs is not None else nullcontext(self.sources)
             with borrowed as actual_sources:
-                sources={sid:dict(actual_sources[sid]) for sid in source_ids}
+                sources={sid:dict(actual_sources[sid]) for sid in needed}
                 for source in sources.values():
                     if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
                 for window in windows:
-                    check();source=sources[window['source_id']]
+                    check()
                     path=directory/(window['side']+'.ftrace')
-                    admission=getattr(self.source_inputs,'compute_admission',None)
-                    options=dict(compute_admission=admission) if admission is not None else {}
-                    exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],
-                        cancelled=check,**options)
+                    exported=prepared.get(window['side'])
+                    if exported is None:
+                        admission=getattr(self.source_inputs,'compute_admission',None)
+                        options=dict(compute_admission=admission) if admission is not None else {}
+                        exported=export_window(sources[window['source_id']],path,window['export_start_ns'],window['export_end_ns'],
+                            cancelled=check,**options)
                     original=self.sources[window['source_id']]
                     clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
                         trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
                 observations=[]
                 comparable_stage=group.get('comparable_stage',False)
-                operation_windows=group.get('operation_windows',[])
                 operation_clips=[]
                 for window in operation_windows:
                     source=sources[window['source_id']]
@@ -684,6 +700,63 @@ class FramewisePlan:
         if operation_observation:result.update(operation_observation=operation_observation,operation_observation_id=operation_observation_id)
         atomic_json(marker,result,ensure_ascii=False);return result
 
+    def _submit_clip_batches(self,pool,groups,deadline,cancelled):
+        def check():
+            check_cancelled(cancelled)
+            if deadline is not None and monotonic()>=deadline:
+                raise TimeoutError('interval investigation deadline exhausted, including queue/preparation')
+            return False
+
+        def export(sid,windows):
+            check()
+            borrowed=self.source_inputs.borrow([sid],check) if self.source_inputs is not None else nullcontext(self.sources)
+            with borrowed as sources:
+                source=dict(sources[sid])
+                if source.get('format') in (None,'unverified_trace'):
+                    source['format']=detect(source['path'],max_bytes=1024*1024)
+                return export_windows(source,windows,cancelled=check,
+                    compute_admission=getattr(self.source_inputs,'compute_admission',None))
+
+        by_source=defaultdict(list);source_keys={};materials={}
+        for group in groups:
+            check_cancelled(cancelled)
+            try:
+                item=self._interval_materials(group)
+                directory,*_,cache_identity=item
+                marker=directory/'completed.json'
+                if marker.is_file():
+                    saved=json.loads(marker.read_text('utf8'))
+                    if saved.get('status')=='succeeded' and saved.get('cache_identity')==cache_identity:
+                        continue
+            except (OSError,ValueError):
+                # Keep malformed saved requests isolated in their normal worker.
+                continue
+            materials[group['id']]=item
+            for window in group['windows']:
+                sid=window['source_id']
+                if sid not in source_keys:
+                    source=self.sources[sid]
+                    physical=source.get('acquisition_ref') or source.get('acquired_ref')
+                    if source.get('path'):
+                        path=Path(source['path']).resolve()
+                        try:stat=path.stat()
+                        except OSError:physical=physical or path
+                        else:physical=(stat.st_dev,stat.st_ino) if stat.st_ino else path
+                    snapshot=source.get('local_copy_identity') or source.get('file_identity')
+                    source_keys[sid]=(physical or sid,source.get('format'),source.get('sha256'),
+                        source.get('status'),source.get('size_bytes'),json.dumps(snapshot,sort_keys=True))
+                side=window['side']
+                by_source[source_keys[sid]].append((sid,group['id'],side,
+                    (directory/(side+'.ftrace'),window['export_start_ns'],window['export_end_ns'])))
+
+        batches=defaultdict(dict)
+        for entries in by_source.values():
+            if len(entries)<2:continue
+            future=pool.submit(export,entries[0][0],[entry[3] for entry in entries])
+            for index,(_,identity,side,_) in enumerate(entries):
+                batches[identity][side]=(future,index)
+        return materials,batches
+
     def run(self,deadline,cancelled):
         from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
@@ -720,7 +793,10 @@ class FramewisePlan:
         if results:publish(force=not groups)
         if not groups:return [results[i] for i in targets]
         with ThreadPoolExecutor(max_workers=len(self.endpoints)*SUMMARY_ENDPOINT_CONCURRENCY) as pool:
-            pending={pool.submit(self.investigate_group,group,deadline,cancelled):group for group in groups}
+            materials,batches=self._submit_clip_batches(pool,groups,deadline,cancelled)
+            pending={pool.submit(self.investigate_group,group,deadline,cancelled,
+                **(dict(materials=materials[group['id']],batches=batches[group['id']])
+                   if group['id'] in batches else {})):group for group in groups}
             while pending:
                 check_cancelled(cancelled)
                 done,_=wait(pending,timeout=.25,return_when=FIRST_COMPLETED)

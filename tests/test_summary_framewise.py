@@ -27,13 +27,20 @@ def plan(tmp_path,*,baseline=False):
 
 
 def fake_export(source,path,start_ns,end_ns,**kwargs):
+    Path(path).parent.mkdir(parents=True,exist_ok=True)
     Path(path).write_text('bounded clip',encoding='utf8')
     return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
 
 
+def mock_exports(monkeypatch,export=fake_export):
+    monkeypatch.setattr(module,'export_window',export)
+    monkeypatch.setattr(module,'export_windows',lambda source,windows,**options:
+        [export(source,path,start,end,**options) for path,start,end in windows])
+
+
 def test_structured_interval_requests_json_and_saves_it_alongside_the_report(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path)
-    monkeypatch.setattr(module,'export_window',fake_export)
+    mock_exports(monkeypatch)
     owner.use_native_matching()
 
     def invoke(endpoint,directory,packet,*args,argument_builder,**kwargs):
@@ -84,6 +91,8 @@ def test_available_comparisons_survive_unavailable_roots_and_shared_frames_count
 
 
 def test_published_frame_resume_dispatches_only_frames_without_valid_html(tmp_path,monkeypatch):
+    from perfsage.vnext.summary_trace_intervals import plan_interval_groups
+
     _,_,owner=plan(tmp_path)
     first,second,third=owner.targets
     html=tmp_path/'investigation.html';html.write_text('<p>saved answer</p>',encoding='utf8')
@@ -97,7 +106,7 @@ def test_published_frame_resume_dispatches_only_frames_without_valid_html(tmp_pa
     calls=[]
     def plan_groups(inputs,targets):
         assert targets==[third]
-        return [dict(id='new',target_ids=targets)],{}
+        return plan_interval_groups(inputs,targets)
     def investigate(group,*args):
         calls.extend(group['target_ids'])
         return dict(status='succeeded')
@@ -203,7 +212,7 @@ def test_review_cannot_remove_an_existing_baseline(tmp_path,decision):
 
 def test_missing_codrax_answer_retries_once_and_preserves_other_frames(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path);calls={};commands=[]
-    monkeypatch.setattr(module,'export_window',fake_export)
+    mock_exports(monkeypatch)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         identity=packet['frame'];calls[identity]=calls.get(identity,0)+1
         commands.append(argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json'))
@@ -229,7 +238,7 @@ def test_deadline_never_starts_a_process(tmp_path,monkeypatch):
 
 def test_call_timeout_does_not_retry_or_stop_other_intervals(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path);calls=[]
-    monkeypatch.setattr(module,'export_window',fake_export)
+    mock_exports(monkeypatch)
     def invoke(endpoint,directory,packet,*args,**kwargs):
         identity=packet['frame'];calls.append(identity)
         if identity=='f0':raise TimeoutError('Codrax exceeded scheduled call budget')
@@ -260,7 +269,7 @@ def test_trace_preparation_precedes_admission_and_records_only_command_time(tmp_
         command_timing['elapsed_seconds']=0.125
         raise PermissionError('access denied')
     monkeypatch.setattr(module,'endpoint_pool_slot',slot)
-    monkeypatch.setattr(module,'export_window',export)
+    mock_exports(monkeypatch,export)
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     results=owner.run(None,lambda:False)
     receipts=[json.loads(p.read_text('utf8')) for p in tmp_path.rglob('completed.json')]
@@ -311,7 +320,7 @@ def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monke
             decision='insufficient',candidate_observation_id='',reason='no baseline') for r in rows]))))
     responses.extend([AIMessage(content=json.dumps(answer(rows),ensure_ascii=False)),AIMessage(content='{"amendments":[]}')])
     monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model(responses=responses))
-    monkeypatch.setattr(module,'export_window',fake_export)
+    mock_exports(monkeypatch)
     def invoke(endpoint,directory,packet,timeout,cancelled,**kwargs):
         assert owner.ready
         md=directory/'report.md';html=directory/'report.html'
@@ -491,7 +500,7 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     def forbidden(*a,**k):raise AssertionError('host reprojection must not analyze or review frames')
     monkeypatch.setattr(module.FramewisePlan,'run',forbidden)
     monkeypatch.setattr(module.FramewisePlan,'review',forbidden)
-    monkeypatch.setattr(module,'export_window',forbidden)
+    mock_exports(monkeypatch,forbidden)
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',forbidden)
     monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',forbidden)
     output=module.reproject_saved_operation(tmp_path/'reprojected',manifest,analysis)
@@ -768,7 +777,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     saved=owner.rows['f0']['comparison']['codrax_context']
     saved['basis']='paired_key_events'
     saved['baseline']=dict(saved['target'],source_id='bs')
-    monkeypatch.setattr(module,'export_window',fake_export)
+    mock_exports(monkeypatch)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         calls.append(packet)
         material=Path(packet['preanalysis']['path']);text=material.read_text('utf8')

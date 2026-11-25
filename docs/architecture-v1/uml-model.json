@@ -2521,7 +2521,7 @@
     "NativeStartupTextExport": {
       "kind": "native-service",
       "members": [
-        "SYS/ftrace text export ABI 1: half-open windows, budgets, cancellation, stats[6]",
+        "SYS/ftrace text export ABI 1: half-open windows, budgets, cancellation, stats[6]; batch symbols add ordered destination status and preserve independent stats[6] per destination",
         "reuse SYS decoder and ftrace parse_header; streaming selected events only"
       ],
       "implementation": "native/sys_decoder.cpp; native/trace_lexer.cpp"
@@ -2784,7 +2784,7 @@
         "summary ftrace raw input -> disk-backed physical-line index shared by the window builder and clip export; bounded scratch, original offsets retained",
         "summary full frame profile and compatible Sleep queries -> verified preanalysis Store when raw identity and parser match; other scopes keep their original source view",
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
-        "borrowed IntervalInputs -> TraceIntervalPlan; native export_window -> natural-language preanalysis and standard Trace-vs-Trace/single-Trace request",
+        "borrowed IntervalInputs -> TraceIntervalPlan; ready windows grouped by actual source -> native export_windows -> independent receipts and standard Trace-vs-Trace/single-Trace requests",
         "frame requests read preanalysis first and default to 20 pipeline steps; SYS export receipt aggregates escaped events",
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",

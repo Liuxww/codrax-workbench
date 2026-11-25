@@ -81,11 +81,12 @@ def test_published_preanalysis_continues_directly_into_missing_frame_investigati
     monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
     calls=[]
     def plan_groups(inputs,targets):
-        return [dict(target_ids=[identity]) for identity in targets],{}
+        return [dict(id=identity,target_ids=[identity]) for identity in targets],{}
     def investigate(plan,group,*args):
         calls.extend(group['target_ids'])
         return dict(status='succeeded')
     monkeypatch.setattr('perfsage.vnext.summary_trace_intervals.plan_interval_groups',plan_groups)
+    monkeypatch.setattr(summary_framewise.FramewisePlan,'_submit_clip_batches',lambda *args: ({},{}))
     monkeypatch.setattr(summary_framewise.FramewisePlan,'investigate_group',investigate)
     output=run_publication.resume_frame_investigation(context,result,result['findings'],cancelled=lambda:False)
     assert calls==['target-1']

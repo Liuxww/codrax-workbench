@@ -274,6 +274,7 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
     def export(source,path,start_ns,end_ns,**options):
         exports.append((source['source_id'],start_ns,end_ns))
         if fail_export:raise RuntimeError('native export rejected the requested source window')
+        Path(path).parent.mkdir(parents=True,exist_ok=True)
         Path(path).write_text('bounded interval',encoding='utf-8')
         return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**options):
@@ -288,6 +289,8 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
         html.write_text('<body><h1>回答</h1><p>Unique shared interval explanation</p></body>',encoding='utf-8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
     monkeypatch.setattr(module,'export_window',export)
+    monkeypatch.setattr(module,'export_windows',lambda source,windows,**options:
+        [export(source,path,start,end,**options) for path,start,end in windows])
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     return exports,calls,commands
 
@@ -334,6 +337,44 @@ def test_shared_interval_calls_once_and_preserves_each_frame_mapping(tmp_path,mo
     assert not any('frame-comparison' in arg for arg in args)
     assert all(source['path'] not in args for source in plan.sources.values())
     assert {clip['source_id'] for clip in calls[0]['clips']}=={'s','b'}
+
+
+@pytest.mark.parametrize('paired',[False,True])
+def test_frame_dispatch_exports_all_known_windows_once_per_source(tmp_path,monkeypatch,caplog,paired):
+    from perfsage.native_trace_text import export_window,export_windows
+
+    plan=owner(tmp_path,paired=paired)
+    if paired:
+        second=plan.rows['f1']['comparison']['codrax_context']
+        second['target']['end_ns']=1_600_000_000
+        second['baseline']['end_ns']=3_600_000_000
+    else:
+        alias=dict(plan.sources['s'],source_id='alias')
+        plan.sources['alias']=alias
+        plan.rows['f1']['source_id']='alias'
+        plan.rows['f1']['comparison']['codrax_context']['target']['source_id']='alias'
+    for sid,thread,prefix in [('s',10,1)]+([('b',20,3)] if paired else []):
+        Path(plan.sources[sid]['path']).write_text('# tracer: nop\n'+''.join(
+            f'worker-{thread} [000] .... {prefix}.{offset:06d}: tracing_mark_write: B|{thread}|draw\n'
+            for offset in (100_000,300_000,900_000)),encoding='utf8')
+    _,calls,_=stub_codrax(monkeypatch)
+    monkeypatch.setattr(module,'export_windows',export_windows)
+    monkeypatch.setattr(module,'export_window',lambda *a,**kw:pytest.fail('unexpected individual export'))
+    caplog.set_level('INFO',logger='perfsage.native_trace_text')
+
+    result=plan.run(None,lambda:False)
+    assert len(calls)==2
+    assert {row['status'] for row in result}=={'succeeded'}
+    messages=[record.message for record in caplog.records if record.message.startswith('stage=trace_export_batch')]
+    assert len(messages)==(2 if paired else 1)
+    assert all('windows=2 source_passes=1 scanned_records=4' in message for message in messages)
+    for i,packet in enumerate(calls):
+        for clip in packet['clips']:
+            reference=tmp_path/f"reference-{i}-{clip['side']}.ftrace"
+            receipt=export_window(plan.sources[clip['source_id']],reference,clip['export_start_ns'],clip['export_end_ns'])
+            assert clip['export_receipt']==receipt
+            assert Path(clip['path']).read_bytes()==reference.read_bytes()
+    assert plan.run(None,lambda:False)==result and len(calls)==2
 
 
 def test_shared_interval_report_is_embedded_once_with_each_frame_navigable(tmp_path,monkeypatch):

@@ -23,6 +23,7 @@
 #include "analysis_unit_contract.h"
 #include "unit_json.h"
 #include "sys_text_export.h"
+#include "trace_export_outputs.h"
 #include <fstream>
 #include <locale>
 #ifdef _WIN32
@@ -379,7 +380,6 @@ SYS_API int perfsage_sys_facts_abi()noexcept{return 1;}
 namespace {
 thread_local std::string sys_export_error;
 struct ExportCancelled:std::runtime_error {using std::runtime_error::runtime_error;};
-struct ExportIO:std::runtime_error {using std::runtime_error::runtime_error;};
 std::pair<std::string,bool> export_single_line(const std::string& value) {
     const bool invalid=!perfsage::facts::valid_utf8(value);
     if(!invalid&&value.find_first_of("\r\n")==std::string::npos&&value.find('\0')==std::string::npos)
@@ -398,33 +398,18 @@ std::pair<std::string,bool> export_single_line(const std::string& value) {
 }
 int perfsage_sys_text_export_abi() noexcept{return 1;}
 const char* perfsage_sys_text_export_error() noexcept{return sys_export_error.c_str();}
-static int export_sys_text(const char* source,const char* destination,const std::int64_t* windows,
-    std::size_t count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
-    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats,
+static int export_sys_text(const char* source,const char* const* destinations,const std::int64_t* windows,
+    std::size_t count,std::size_t output_count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
+    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses,
     perfsage::unit::SummaryFactCache* cache=nullptr,const perfsage::facts::Value* asset=nullptr) noexcept {
-    sys_export_error.clear();if(stats)std::fill(stats,stats+6,0);
+    sys_export_error.clear();
     try {
-        if(!source||!destination||!windows||!count||count>100000||!stats||
+        if(count>100000||!stats||
                 !max_input||!max_events||!max_line)
             throw std::invalid_argument("invalid SYS text export arguments");
         const auto check=[&](){if(cancelled&&*cancelled)throw ExportCancelled("SYS text export cancelled");};
         check();
-        std::vector<std::pair<std::int64_t,std::int64_t>> ranges;
-        for(std::size_t i=0;i<count;++i) {
-            const auto start=windows[2*i],end=windows[2*i+1];
-            if(start<0||end<=start)throw std::invalid_argument("windows require 0 <= start_ns < end_ns");
-            ranges.emplace_back(start,end);
-        }
-        std::sort(ranges.begin(),ranges.end());
-        std::vector<std::pair<std::int64_t,std::int64_t>> merged;
-        for(const auto& range:ranges) {
-            if(!merged.empty()&&range.first<=merged.back().second)merged.back().second=std::max(merged.back().second,range.second);
-            else merged.push_back(range);
-        }
-        const auto input_path=perfsage::native_io_path(source),output_path=perfsage::native_io_path(destination);
-        if(input_path.lexically_normal()==output_path.lexically_normal()||
-            (std::filesystem::exists(output_path)&&std::filesystem::equivalent(input_path,output_path)))
-            throw std::invalid_argument("SYS source and destination must differ");
+        perfsage::TraceExportOutputs outputs(source,destinations,windows,count,output_count,max_output);
         perfsage::MappedInput mapped(cache?cache->open_input(source,*asset):
             std::make_shared<perfsage::OpenTraceFile>(source),max_input);
         Reader reader(mapped.data,mapped.size,max_events);
@@ -442,79 +427,95 @@ static int export_sys_text(const char* source,const char* destination,const std:
         }
         std::sort(reader.pages.begin(),reader.pages.end(),[](const Page& a,const Page& b){
             return std::tie(a.stamp,a.offset,a.base,a.cpu)<std::tie(b.stamp,b.offset,b.base,b.cpu);});
-        std::ofstream output(output_path,std::ios::binary|std::ios::trunc);
-        if(!output)throw ExportIO("SYS text export: cannot open output scratch file");
-        const auto write=[&](const std::string& text) {
-            // A zero output budget explicitly requests an unlimited stream.
-            if(max_output&&text.size()>max_output-stats[4])throw FactsBudgetExceeded("SYS text export output byte budget exceeded");
-            output.write(text.data(),std::streamsize(text.size()));
-            if(!output)throw ExportIO("SYS text export: output write failed");stats[4]+=text.size();
-        };
-        write("# tracer: nop\n");
-        write("# codrax native SYS text export; strict event-time windows [start_ns,end_ns)\n");
-        for(const auto& range:merged)write("# window_ns "+std::to_string(range.first)+" "+std::to_string(range.second)+"\n");
-        // Keep original textual clock/header annotations as comments, without
-        // copying binary sections or inventing boundary events.
+        std::vector<std::string> annotations;
         if(prefix&&prefix<=1024*1024) {
             const std::string annotation(reinterpret_cast<const char*>(mapped.data),std::size_t(prefix));
             if(perfsage::facts::valid_utf8(annotation)&&annotation.find('\0')==std::string::npos) {
                 std::istringstream lines(annotation);std::string line;
-                while(std::getline(lines,line))write((line.rfind("#",0)==0?"":"# ")+line+"\n");
+                while(std::getline(lines,line))annotations.push_back((line.rfind("#",0)==0?"":"# ")+line+"\n");
             }
         }
+        for(std::size_t i=0;i<output_count;++i) {
+            outputs.write(i,"# tracer: nop\n");
+            outputs.write(i,"# codrax native SYS text export; strict event-time windows [start_ns,end_ns)\n");
+            for(const auto& range:outputs.rows[i].ranges)
+                outputs.write(i,"# window_ns "+std::to_string(range.first)+" "+std::to_string(range.second)+"\n");
+            for(const auto& line:annotations)outputs.write(i,line);
+        }
         Cursor cursor;
-        std::string first_field_error;
-        while(reader.next(cursor)) {
-            if((stats[0]&4095u)==0)check();
-            if(++stats[0]>max_events)throw FactsBudgetExceeded("SYS text export event budget exceeded");
+        std::uint64_t scanned=0;
+        std::vector<std::size_t> selected;
+        while((statuses||!outputs.rows.front().status)&&reader.next(cursor)) {
+            if((scanned&4095u)==0)check();
+            if(++scanned>max_events)throw FactsBudgetExceeded("SYS text export event budget exceeded");
             const auto stamp=std::get<0>(cursor);
             if(stamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::invalid_argument("SYS timestamp exceeds int64 nanoseconds");
-            // Regressed timestamps inside damaged raw pages keep the existing
-            // decoder order. A monotone window cursor/early break would lose
-            // later records that return to an earlier requested interval.
-            auto range=std::upper_bound(merged.begin(),merged.end(),std::int64_t(stamp),
-                [](auto time,const auto& candidate){return time<candidate.first;});
-            if(range==merged.begin())continue;
-            --range;if(stamp>=std::uint64_t(range->second))continue;
+            // SYS ordering can regress within a damaged page. Route each record
+            // by its own timestamp and keep its original decoder order.
+            selected.clear();
+            outputs.selected(std::int64_t(stamp),[&](auto index){selected.push_back(index);});
+            if(selected.empty())continue;
             const auto record=std::get<1>(cursor),length=std::get<2>(cursor);
-            if(length<2)throw std::invalid_argument("SYS selected event has no event ID");
+            if(length<2) {
+                for(const auto index:selected)outputs.rows[index].fail(2,"SYS selected event has no event ID");
+                continue;
+            }
             const auto id=std::uint32_t(reader.number(record,2));
-            if(!reader.formats.count(id)){++stats[3];continue;}
-            ++stats[1];reader.text.clear();reader.scheduler_values.clear();SysRow row{};
+            if(!reader.formats.count(id)){
+                for(const auto index:selected)++outputs.rows[index].stats[3];
+                continue;
+            }
+            for(const auto index:selected)++outputs.rows[index].stats[1];
+            reader.text.clear();reader.scheduler_values.clear();SysRow row{};
             try {
                 reader.decode(cursor,id,row);
             } catch(const EventFieldDecodeError& error) {
-                if(first_field_error.empty())
-                    first_field_error=event_names.at(id)+" at "+std::to_string(stamp)+" ns: "+error.what();
+                for(const auto index:selected) {
+                    auto& first=outputs.rows[index].first_malformed;
+                    if(first.empty())first=event_names.at(id)+" at "+std::to_string(stamp)+" ns: "+error.what();
+                }
                 continue;
             }
-            if(reader.text.size()>max_line)throw FactsBudgetExceeded("SYS decoded payload exceeds line byte budget");
+            if(reader.text.size()>max_line){
+                for(const auto index:selected)outputs.rows[index].fail(3,"SYS decoded payload exceeds line byte budget");
+                continue;
+            }
             const auto name=names.find(row.pid);
             const auto thread=row.pid==0?std::string("<idle>"):name==names.end()?std::string("<...>"):name->second;
             const auto body=export_single_line(reader.text),thread_text=export_single_line(thread);
-            if(body.second||thread_text.second)++stats[5];
             const auto process=processes.find(row.pid);std::ostringstream line;line.imbue(std::locale::classic());
             line<<thread_text.first<<'-'<<row.pid;
             if(process!=processes.end())line<<" ("<<process->second<<')';
             line<<" ["<<std::setw(3)<<std::setfill('0')<<std::get<5>(cursor)<<"] .... "<<stamp/1000000000ULL
                 <<'.'<<std::setw(9)<<std::setfill('0')<<stamp%1000000000ULL<<": "<<event_names.at(id)<<": "<<body.first<<'\n';
-            const auto rendered=line.str();if(rendered.size()>max_line)throw FactsBudgetExceeded("SYS rendered record exceeds line byte budget");
-            write(rendered);++stats[2];
+            const auto rendered=line.str();
+            for(const auto index:selected) {
+                auto& output=outputs.rows[index];
+                if(rendered.size()>max_line){output.fail(3,"SYS rendered record exceeds line byte budget");continue;}
+                if(body.second||thread_text.second)++output.stats[5];
+                if(outputs.write(index,rendered))++output.stats[2];
+            }
         }
-        check();write("# selected_unknown_event_ids "+std::to_string(stats[3])+"\n");
-        if(!first_field_error.empty()) {
-            const auto skipped=std::to_string(stats[1]-stats[2]);
-            if(!stats[2])throw std::runtime_error("no decodable SYS events ("+skipped+" skipped); "+first_field_error);
-            write("# selected_malformed_event_payloads "+skipped+"\n");
-            write("# first_malformed_event_payload "+first_field_error+"\n");
+        check();
+        for(std::size_t i=0;i<output_count;++i) {
+            auto& output=outputs.rows[i];
+            const auto& stats=output.stats;
+            outputs.write(i,"# selected_unknown_event_ids "+std::to_string(stats[3])+"\n");
+            if(!output.first_malformed.empty()) {
+                const auto skipped=std::to_string(stats[1]-stats[2]);
+                if(!stats[2]){
+                    output.fail(2,"no decodable SYS events ("+skipped+" skipped); "+output.first_malformed);
+                    continue;
+                }
+                outputs.write(i,"# selected_malformed_event_payloads "+skipped+"\n");
+                outputs.write(i,"# first_malformed_event_payload "+output.first_malformed+"\n");
+            }
         }
-        output.flush();if(!output)throw ExportIO("SYS text export: flush failed");
-        output.close();if(output.fail())throw ExportIO("SYS text export: close failed");return 0;
+        return outputs.finish(scanned,stats,statuses,sys_export_error);
     } catch(const ExportCancelled& error){sys_export_error=error.what();return 5;}
       catch(const FactsBudgetExceeded& error){sys_export_error=error.what();return 3;}
       catch(const perfsage::InputSizeLimitExceeded& error){sys_export_error=error.what();return 3;}
-      catch(const ExportIO& error){sys_export_error=error.what();return 6;}
       catch(const std::bad_alloc&){sys_export_error="SYS text export allocation failed";return 4;}
       catch(const std::exception& error){sys_export_error=error.what();return cancelled&&*cancelled?5:2;}
       catch(...){sys_export_error="unknown native SYS export failure";return 2;}
@@ -523,7 +524,14 @@ static int export_sys_text(const char* source,const char* destination,const std:
 int perfsage_sys_export_text(const char* source,const char* destination,const std::int64_t* windows,
     std::size_t count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
     std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats) noexcept {
-    return export_sys_text(source,destination,windows,count,max_input,max_events,max_line,max_output,cancelled,stats);
+    return export_sys_text(source,&destination,windows,count,1,max_input,max_events,max_line,max_output,cancelled,stats,nullptr);
+}
+
+SYS_API int perfsage_sys_export_text_batch(const char* source,const char* const* destinations,const std::int64_t* windows,
+    std::size_t count,std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,
+    std::uint64_t max_output,const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses) noexcept {
+    if(!statuses){sys_export_error="missing batch export statuses";return 2;}
+    return export_sys_text(source,destinations,windows,count,count,max_input,max_events,max_line,max_output,cancelled,stats,statuses);
 }
 
 SYS_API int perfsage_summary_export_sys(void* owner,const char* source_json,const char* destination,
@@ -533,8 +541,8 @@ SYS_API int perfsage_summary_export_sys(void* owner,const char* source_json,cons
         if(!owner||!source_json)throw std::invalid_argument("summary SYS export requires a source session");
         const auto asset=perfsage::unit::parse_json(source_json);
         const auto path=asset.at("path").text();
-        return export_sys_text(path.c_str(),destination,windows,count,max_input,max_events,max_line,max_output,
-            cancelled,stats,static_cast<perfsage::unit::SummaryFactCache*>(owner),&asset);
+        return export_sys_text(path.c_str(),&destination,windows,count,1,max_input,max_events,max_line,max_output,
+            cancelled,stats,nullptr,static_cast<perfsage::unit::SummaryFactCache*>(owner),&asset);
     } catch(const std::bad_alloc&){sys_export_error="SYS text export allocation failed";return 4;}
       catch(const std::exception& error){sys_export_error=error.what();return 2;}
       catch(...){sys_export_error="unknown native SYS export failure";return 2;}
