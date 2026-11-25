@@ -374,9 +374,9 @@ def test_summary_keeps_application_behavior_difference_without_comparable_frames
     assert '执行对照明细' in details
     assert '高层行为证据' not in summary + details
     observation = f'<code>{focus}</code>'
-    assert observation in summary
-    assert '目标观测到 2 次，基线侧采集证据不足' in summary
-    assert summary.index(observation) < summary.index('没有可比区间')
+    assert observation in details and observation not in summary
+    assert '目标观测到 2 次，基线侧采集证据不足' in details
+    assert '没有可比区间' in summary
 
 
 @pytest.mark.parametrize('layer',['android','guest','harmony'])

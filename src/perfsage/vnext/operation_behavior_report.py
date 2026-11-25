@@ -185,40 +185,116 @@ def render_application_review(review):
     return '<ul>' + ''.join(lines) + '</ul>'
 
 
-def render_behavior(executions):
+def append_application_review(summary, review):
+    before, closing, after = summary.rpartition('</section>')
+    note = render_application_review(review)
+    return before+note+closing+after if closing else summary+note
+
+
+def _application_comparisons(executions):
+    scopes = {}
+    for index,item in enumerate(executions):
+        behavior = item['behavior']
+        captures = {capture['side']:capture for capture in behavior['captures']}
+        bounds = []
+        for side,_ in _SIDES:
+            capture = captures.get(side,{})
+            source = (item.get('paired_sources') or {}).get(side) or capture.get('source_id')
+            operation = (item.get('operation_windows') or {}).get(source)
+            observed = (item.get('observed_windows') or {}).get(source)
+            if capture.get('start_ns') is not None and capture.get('end_ns') is not None:
+                observed = capture['start_ns'],capture['end_ns']
+            if source:
+                bounds.append((source,tuple(operation or ()),tuple(observed or ())))
+        execution, occurrence = item['execution_id'], item.get('occurrence')
+        matched = execution and len(bounds)==2 and all(operation and observed for _,operation,observed in bounds)
+        key = (execution,occurrence,tuple(bounds)) if matched else (index,)
+        scope = scopes.setdefault(key,dict(execution=execution,occurrence=occurrence,bounds=bounds,
+            apps={side:defaultdict(set) for side,_ in _SIDES},switches=set(),material=False))
+        for side,capture in captures.items():
+            apps = scope['apps'][side]
+            for app in capture['applications']:
+                if app['role'] in ('foreground_candidate','dispatch_recipient'):
+                    apps[app['layer']].add(app['application'])
+            activations = defaultdict(dict)
+            for event in capture.get('events',()):
+                if event.get('activation') and event['application'] in apps.get(event['layer'],()):
+                    activations[event['layer']].setdefault(event['application'],event['timestamp_ns'])
+            scope['switches'].update((side,layer) for layer,names in activations.items()
+                                     if len(set(names.values()))>1)
+        scope['material'] |= (item.get('reason')=='actual_application_difference' or behavior['application_difference'])
+    return scopes.values()
+
+
+def render_behavior(executions, *, application_checks=None, comparison_details=None):
     notes = []
     differences = defaultdict(Counter)
+    different_apps = defaultdict(set)
+    executions = [item for item in executions if item.get('behavior') is not None]
+    for scope in _application_comparisons(executions):
+        execution = escape(scope['execution'] or '')
+        if scope['occurrence'] is not None:
+            execution += f' · 第 {scope["occurrence"]} 次同名操作'
+        source_spans = []
+        for source,operation,observed in scope['bounds']:
+            span = observed or operation
+            source_spans.append(f'{source} [{span[0]}, {span[1]}) ns' if span else source)
+        bounds = ' / '.join(source_spans)
+        layers = sorted(set().union(*scope['apps'].values()))
+        for layer in layers or [None]:
+            identities = {side:scope['apps'][side].get(layer,()) for side,_ in _SIDES}
+            apps = {side:'、'.join(map(escape,sorted(names))) or '待核实' for side,names in identities.items()}
+            single = all(len(names)==1 for names in identities.values())
+            different = single and identities['target']!=identities['baseline']
+            detail = f'执行 <code>{execution}</code>，目标 {apps["target"]}，基线 {apps["baseline"]}'
+            if layer:
+                detail += f'（{escape(layer)}）'
+            if bounds:
+                detail += ' · '+escape(bounds)
+            if different and (comparison_details is not None or layer!='host'):
+                destination = notes if comparison_details is None else comparison_details
+                destination.append(f'<li><strong>两侧实际运行的应用不同</strong>。{detail}。</li>')
+                if scope['material'] and layer!='host':
+                    different_apps[apps['target'],apps['baseline']].add((execution,bounds))
+            elif not single or application_checks is not None:
+                checks = notes if application_checks is None else application_checks
+                qualification = [label+('观测到应用切换' if (side,layer) in scope['switches'] else '应用归属不明确')
+                                 for side,label in _SIDES if len(identities[side])>1]
+                prefix = '实际运行的应用待核实。' if not single else ''
+                suffix = '，'+'、'.join(qualification) if qualification else ''
+                checks.append(f'<li>{prefix}{detail}{suffix}。</li>')
     for item in executions:
-        behavior = item.get('behavior')
-        if behavior is None:
-            continue
-        execution = escape(item['execution_id'])
-        if occurrence := item.get('occurrence'):
+        behavior = item['behavior']
+        execution = escape(item['execution_id'] or '')
+        if (occurrence := item.get('occurrence')) is not None:
             execution += f' · 第 {occurrence} 次同名操作'
-        apps = {capture['side']: '、'.join(map(escape, actual_applications(capture))) or '待核实'
-                for capture in behavior['captures']}
-        if behavior['application_difference']:
-            notes.append(f'<li><strong>两侧实际运行的应用不同</strong>。执行 <code>{execution}</code>，'
-                         f'目标 {apps["target"]}，基线 {apps["baseline"]}。</li>')
-        elif '待核实' in apps.values():
-            notes.append(f'<li>实际运行的应用待核实。执行 <code>{execution}</code>，'
-                         f'目标 {apps["target"]}，基线 {apps["baseline"]}。</li>')
+        material = (item.get('reason')=='aligned_stage_unavailable' and item.get('event_scope_complete') or
+                    item.get('reason')=='actual_application_difference')
+        destination = notes if material or comparison_details is None else comparison_details
         if behavior['order_difference']:
             order_changes = behavior.get('order_changes', ())
             if not order_changes:
-                notes.append(f'<li>执行 <code>{execution}</code>，两侧已观测的共同事件发生顺序不同。</li>')
+                destination.append(f'<li>执行 <code>{execution}</code>，两侧已观测的共同事件发生顺序不同。</li>')
             for change in order_changes:
-                values = '，'.join(f'{label} '+ ' → '.join(event_label(event) or escape(_object(event)) for event in change[side])
-                                   for side,label in _SIDES)
-                notes.append(f'<li><strong>应用事件顺序不同</strong>。执行 <code>{execution}</code>，{values}。</li>')
+                target,baseline = (' → '.join(event_label(event) or escape(_object(event)) for event in change[side])
+                                   for side,_ in _SIDES)
+                if target!=baseline:
+                    destination.append(f'<li><strong>应用事件顺序不同</strong>。执行 <code>{execution}</code>，'
+                                       f'目标 {target}，基线 {baseline}。</li>')
+                elif comparison_details is not None:
+                    comparison_details.append(f'<li>执行 <code>{execution}</code> 的事件顺序有差异，'
+                                              '现有事件显示名不足以区分对应实例。</li>')
         for gap in behavior['event_differences']:
             position = _POSITION[gap['position']]
             if gap.get('actual_applications') and not behavior['application_difference']:
                 observed = gap['actual_applications']
-                notes.append(f'<li><strong>{position}实际运行的应用不同</strong>。执行 <code>{execution}</code>，'
-                    f'目标 {escape(observed["target"])}，基线 {escape(observed["baseline"])}。</li>')
+                if observed['target'] and observed['baseline'] and observed['target']!=observed['baseline']:
+                    destination.append(f'<li><strong>{position}实际运行的应用不同</strong>。执行 <code>{execution}</code>，'
+                        f'目标 {escape(observed["target"])}，基线 {escape(observed["baseline"])}。</li>')
             for count in gap.get('counts', ()):
                 t,b = count['target'],count['baseline']
+                if t==b:
+                    continue
                 coverage = tuple(count[f'{side}_coverage_complete'] for side, _ in _SIDES)
                 event = count['event']
                 label = event_label(event) or escape(_object(event))
@@ -226,11 +302,20 @@ def render_behavior(executions):
                     label += f' · {escape(event["name"])}'
                 scope = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
                 where = f'{position}（{scope}）' if scope else position
-                differences[where, label, (t>b)-(t<b), coverage].update(
+                differences[where,label,(t>b)-(t<b),coverage,material].update(
                     target=t, baseline=b, executions=1)
-    for (where, label, _, coverage), counts in sorted(differences.items()):
+    if comparison_details is not None and different_apps:
+        count = len(set.union(*different_apps.values()))
+        if len(different_apps) == 1:
+            target, baseline = next(iter(different_apps))
+            detail = f'目标为 {target}，基线为 {baseline}'
+        else:
+            detail = f'涉及 {len(different_apps)} 种应用组合，具体应用见执行明细'
+        notes.append(f'<li><strong>{count} 组执行对照中，两侧实际运行的应用不同</strong>。{detail}。</li>')
+    for (where, label, _, coverage, material), counts in sorted(differences.items()):
         sides = '，'.join(f'{label}观测到 {counts[side]} 次' if counts[side] else
                          f'{label}未观测到' if covered else f'{label}侧采集证据不足'
                          for (side, label), covered in zip(_SIDES, coverage))
-        notes.append(f'<li>{where}，{label}（{counts["executions"]} 处），{sides}。</li>')
+        destination = comparison_details if comparison_details is not None and not (material and all(coverage)) else notes
+        destination.append(f'<li>{where}，{label}（{counts["executions"]} 处），{sides}。</li>')
     return notes

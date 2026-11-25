@@ -1088,6 +1088,49 @@ def saved_summary_frames(plan):
     return frames
 
 
+def saved_mechanism_frames(plan, saved_frames):
+    """Attach only the already verified paired contributions to saved scope rows."""
+    paired = {row['observation_id']:row['paired_causes'] for row in saved_frames if row['paired_causes']}
+    return tuple(dict(row,paired_causes=paired[identity]) if identity in paired else row
+                 for identity,row in plan.rows.items())
+
+
+def _mechanism_comparison_facts(groups):
+    facts, detail = [], []
+    for group in groups:
+        if group['direction']!='target_increase' or group['evidence_level']!='admitted_attribution':
+            continue
+        pairs = []
+        for frame in group['frame_members']:
+            evidence = [row for row in frame['evidence'] if row.get('baseline_source_id') and
+                        row.get('baseline_observation_id') and row.get('contribution_delta_ns',0)>0]
+            if evidence:
+                pairs.append(max(evidence,key=lambda row:row['contribution_delta_ns']))
+        if not pairs:
+            continue
+        label = escape(group['title'])
+        count = len(pairs)
+        deltas = [row['contribution_delta_ns'] for row in pairs]
+        scope = '帧线程' if group['attribution_scope']=='frame_thread' else '已保存的归因范围'
+        environment = {'aosp':'安卓','harmony':'鸿蒙','guest':'卓易通客体','host':'宿主'}.get(group.get('environment'))
+        if environment:
+            scope = environment+scope
+        if worth_highlight(count,max(deltas)):
+            facts.append(fact_html(f'<li><strong>{label}</strong>。{count} 个目标丢帧在{scope}内的已核实配对中，'
+                                   f'代表记录贡献分别比各自基线多 {_range_ms(deltas)}。</li>',
+                                   'mechanism-paired',count))
+        measurements = []
+        for row in pairs:
+            target_ref = f'{row["source_id"]} / {row["observation_id"]}'
+            baseline_ref = f'{row["baseline_source_id"]} / {row["baseline_observation_id"]}'
+            measurements.append(f'<li>目标 {row["target_contribution_ns"]/1e6:.3f} ms，'
+                                f'基线 {row["baseline_contribution_ns"]/1e6:.3f} ms，'
+                                f'差值 {row["contribution_delta_ns"]/1e6:+.3f} ms。'
+                                f'目标 <code>{escape(target_ref)}</code>，基线 <code>{escape(baseline_ref)}</code>。</li>')
+        detail.append(f'<details><summary>{label} · {count} 帧</summary><ul>{"".join(measurements)}</ul></details>')
+    return facts, ''.join(detail)
+
+
 def _range_ms(values):
     values = sorted(values)
     first, last = values[0]/1e6, values[-1]/1e6
@@ -2033,12 +2076,13 @@ def _net_frame_summary(ledger):
 
 
 def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, coverage=None, saved_frames=(),
-                    execution_flow=None, ranked_evidence=None, resources=None):
+                    execution_flow=None, ranked_evidence=None, resources=None, mechanism_frames=()):
     from .operation_behavior_report import event_label, frame_scope_label, render_behavior, stage_interval_label
     from .summary_frame_review import ADMITTED_FRAME_BASES
 
     out = ['<section><h2>操作总结</h2>']
     operation, coverage = operation or {}, coverage or {}
+    comparison_prose = bool(operation) and operation.get('has_baseline',True) and execution_flow is not None
     shared_executions = coverage.get('common_executions')
     no_shared = shared_executions == 0
     target, baseline = operation.get('target_count'), operation.get('baseline_count')
@@ -2066,7 +2110,10 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             states.append(f'{len(unmatched)} 帧未匹配到基线帧')
         if paired['baseline_only_jank']:
             states.append(f'目标正常、基线丢帧 {len(paired["baseline_only_jank"])} 对')
-        out.append(f'<p data-operation-jank-overview>目标丢帧 {target} 帧，基线丢帧 {baseline} 帧，'
+        delta = target-baseline
+        delta_text = f'{delta:+d}' if delta else '0'
+        separator = f'，净差 {delta_text} 帧。' if comparison_prose else '，'
+        out.append(f'<p data-operation-jank-overview>目标丢帧 {target} 帧，基线丢帧 {baseline} 帧{separator}'
                    f'逐帧核实{"、".join(states)}。</p>')
     else:
         out.append('<!-- operation-summary-totals:start -->')
@@ -2087,14 +2134,19 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         background = render_background_summary(resources,ranked_evidence,
             execution_flow=execution_flow,summary_findings=resource_findings)
     flow_notes = []
+    flow_coverage_notes = []
     execution_details = ''
     formatted_titles = {}
     if execution_flow is not None:
         behavior_executions = (item for row in execution_flow['executions']
                                for item in (row, *row.get('fragment_comparisons', ())))
-        behavior_notes = render_behavior(behavior_executions)
+        application_checks = []
+        comparison_details = []
+        behavior_notes = render_behavior(behavior_executions, application_checks=application_checks,
+            comparison_details=comparison_details if comparison_prose else None)
         missing_by_side = defaultdict(list)
-        coverage_pending = []
+        coverage_reasons = {}
+        partial_comparisons = set()
         duration_differences = defaultdict(list)
         duration_checked = 0
         stage_comparisons = defaultdict(lambda: dict(counts=Counter(), executions=0))
@@ -2123,6 +2175,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        operation_trace_coverage='操作窗口或 Trace 覆盖未核实',
                        operation_window_no_trace_events='操作窗口内未采到可用的 Trace 事件',
                        operation_behavior_followup_pending='高层点位待补查',
+                       startup_state='两侧启动状态不同',
                        actual_application_difference='两侧实际运行的应用不同',
                        operation_application_unverified='未核实两侧同一被测应用及其主线程',
                        aligned_stage_unavailable='Trace 中缺少能界定同一阶段的双侧对应事件',
@@ -2148,20 +2201,32 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     item.get('reason') in ('operation_trace_coverage', 'operation_window_unavailable',
                                            'execution_identity_unavailable', 'identical_capture') and not gap_notes):
                 gap_notes.append(reasons[item['reason']])
-            coverage_pending.extend(f'{name}，{note}' for note in gap_notes if note not in fragment_notes)
-            if fragment_notes:
-                flow_notes.append(f'<li>{name}，{"。".join(fragment_notes)}。</li>')
+            if not execution_flow['windows']:
+                for note in gap_notes:
+                    if note not in fragment_notes and note!=reasons['identical_capture']:
+                        coverage_reasons[note] = None
+            if any(note not in fragment_notes and note!=reasons['identical_capture'] for note in gap_notes) or any(
+                    gap == 'operation_fragment_recording_gap' for gaps in item.get('coverage_gaps', {}).values()
+                    for gap in gaps.values()):
+                partial_comparisons.add((execution, item.get('occurrence')))
             duration_detail = ''
             if duration := item.get('duration_comparison'):
                 duration_checked += 1
                 if duration['suspected']:
                     duration_differences[duration['delta_ns'] > 0].append(item)
-                if duration['suspected'] or duration.get('trace_coverage_complete') is False:
-                    duration_detail = (f'操作时长目标 {duration["target_ns"]/1e9:.3f} 秒、'
-                                       f'基线 {duration["baseline_ns"]/1e9:.3f} 秒，'
-                                       f'相差 {duration["delta_ns"]/1e9:+.3f} 秒。')
-                    if duration.get('trace_coverage_complete') is False:
-                        duration_detail += '时长按操作列表起止计算，包含分段录制间隙。'
+                duration_detail = (f'操作时长目标 {duration["target_ns"]/1e9:.3f} 秒、'
+                                   f'基线 {duration["baseline_ns"]/1e9:.3f} 秒，'
+                                   f'相差 {duration["delta_ns"]/1e9:+.3f} 秒。'
+                                   '时长按操作列表起止计算')
+                if duration.get('trace_coverage_complete') is False:
+                    duration_detail += '，包含分段录制间隙'
+                duration_detail += '。'
+                if item.get('complete'):
+                    duration_detail += '两侧操作区间已核实为同一阶段。'
+                elif item['status'] == 'comparable':
+                    duration_detail += '同阶段仅在表列区间内核实。'
+                else:
+                    duration_detail += '两侧操作的同阶段范围待核实。'
             for difference in item.get('event_differences', ()):
                 occurrence = (difference['target'] or difference['baseline'])[0]
                 label = event_label(occurrence) or escape(difference['name'] or difference['kind'])
@@ -2175,7 +2240,10 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     else:
                         sides.append(f'{side_label}侧应用活动证据不足')
                 scope = '操作窗口内' if item['event_scope_complete'] else '已采到的操作区间内'
-                event_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>操作事件差异</strong>。'
+                material = item['event_scope_complete'] and item.get('reason') in (
+                    'actual_application_difference','aligned_stage_unavailable')
+                destination = comparison_details if comparison_prose and not material else event_notes
+                destination.append(f'<li data-conclusion-kind="execution-variation"><strong>操作事件差异</strong>。'
                                    f'{name}，{scope} {label}，{"，".join(sides)}。</li>')
             for region in item.get('event_relative_counts', ()):
                 label = event_label(region['anchor']['target']) or '锚点待核实'
@@ -2221,7 +2289,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 difference = '从启动前段分叉。'+'。'.join(sides)+'。'
                 flow_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>测试流程存在差异</strong>。'
                                   f'{name}，{difference}{impact}</li>')
-            if item['status'] != 'different' or item.get('behavior'):
+            if item['status'] != 'different' or item.get('behavior') or duration_detail:
                 reason = reasons.get(item.get('reason'), '其余区间的应用行为待核实')
                 stage, stage_counts, durations = '—', '—', '—'
                 if item['status'] == 'timing_comparable':
@@ -2293,7 +2361,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 if reason == 'missing_execution':
                     coverage_notes.append(f'{missing}缺少 {len(items)} 次可对照的执行记录（{ids}），{observations}。')
                 else:
-                    coverage_pending.append(f'{missing}侧待核实 {len(items)} 次执行的对照记录（{ids}），{observations}')
+                    coverage_reasons[f'{missing}侧执行记录不完整'] = None
+                    partial_comparisons.update((item['execution_id'], item.get('occurrence')) for item in items)
         stage_notes = []
         ordered = sorted(stage_comparisons.items(),
                          key=lambda item: (item[1]['counts']['target'] - item[1]['counts']['baseline'],
@@ -2311,8 +2380,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                                f'基线 {counts["baseline"]} 帧。</li>')
         execution_notes = []
         if coverage_notes:
-            execution_notes.append('<li data-conclusion-kind="execution-variation"><strong>测试执行有差异</strong>。'
-                                   + ''.join(coverage_notes) + '</li>')
+            flow_coverage_notes.append('<li data-conclusion-kind="execution-variation"><strong>测试执行有差异</strong>。'
+                                       + ''.join(coverage_notes) + '</li>')
         for target_longer, items in duration_differences.items():
             deltas = [abs(item['duration_comparison']['delta_ns']) for item in items]
             lower, upper = min(deltas)/1e9, max(deltas)/1e9
@@ -2331,36 +2400,24 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 f'{len(items)} {unit}中，目标操作用时比基线{direction} {span} 秒。'
                 f'{scope}的整段丢帧为目标 {counts["target"]} 帧、基线 {counts["baseline"]} 帧（{frame_delta}）。'
                 '时长差的原因和它对丢帧的影响待核实。</li>')
-        if coverage_pending:
-            execution_notes.append('<li data-conclusion-kind="execution-variation"><strong>执行与采集覆盖待核实</strong>。'
-                                   + '。'.join(coverage_pending) + '。</li>')
+        if partial_comparisons and execution_flow['windows']:
+            flow_coverage_notes.append(f'<li>{len(partial_comparisons)} 组执行对照的计时或采集覆盖不完整，'
+                                       '逐帧比较仅覆盖已核实的区间。</li>')
         if duration_checked and not duration_differences and not coverage_notes:
             unit = '组操作对照' if any('occurrence' in item for item in execution_flow['executions']) else '对执行'
             note = f'未发现明显操作时长差异。已核对 {duration_checked} {unit}。'
-            if ranked_evidence is None:
-                execution_notes.append(f'<li><strong>未发现明显操作时长差异</strong>。已核对 {duration_checked} {unit}。</li>')
-            else:
-                execution_details += f'<details><summary>操作时长核对</summary><p>{note}</p></details>'
-        if execution_notes:
-            notes = ['<ul>', *execution_notes, '</ul>']
-            if ranked_evidence is None and execution_flow['windows']:
-                out[1:1] = notes
-            elif execution_flow['windows']:
-                out.extend(notes)
+            execution_details += f'<details><summary>操作时长核对</summary><p>{note}</p></details>'
+        if application_checks or comparison_details:
+            execution_details += ('<details><summary>应用与操作事件核对</summary><ul>'
+                                  + ''.join(application_checks + comparison_details) + '</ul></details>')
         flow_notes = behavior_notes + stage_notes + event_notes + flow_notes
+        if execution_flow['windows']:
+            flow_notes.extend(execution_notes)
         if not execution_flow['windows']:
             if flow_notes:
                 out.extend(('<ol>', *flow_notes, '</ol>'))
-            if execution_notes:
-                out.extend(notes)
-            if not counts_available:
-                observed = [f'{label} {count} 帧' for label, count in (('目标', target), ('基线', baseline))
-                            if type(count) is int and count > 0]
-                if observed:
-                    out.insert(1, f'<p>已保存的丢帧记录中，{"，".join(observed)}。完整丢帧数待核实。</p>')
-            out.append('<p>当前已取得的证据尚无法确认可比区间，高层点位待补查。</p>'
-                       if execution_flow.get('behavior_followup_pending')
-                       else '<p>当前操作没有可比区间，暂无法逐帧核实这些差异对丢帧的影响。</p>')
+            if execution_notes or flow_coverage_notes:
+                out.extend(('<ul>', *execution_notes, *flow_coverage_notes, '</ul>'))
             side_notes = []
             for side, label in (('target', '目标'), ('baseline', '基线')):
                 roots = []
@@ -2373,11 +2430,32 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 if roots:
                     highlights = '、'.join(f'{escape(title)}（{count} 帧）'
                                          for count, title in sorted(roots, key=lambda item: (-item[0], item[1]))[:3])
-                    side_notes.append(f'<li>{label}侧：{highlights}。</li>')
+                    side_notes.append(f'{label}侧观测到{highlights}')
+            observations = []
+            if not counts_available:
+                observed = [f'{label} {count} 帧' for label, count in (('目标', target), ('基线', baseline))
+                            if type(count) is int and count > 0]
+                if observed:
+                    observations.append(f'已保存的丢帧记录中，{"，".join(observed)}')
             if side_notes:
-                out.extend(('<p>两侧已记录的主要丢帧问题</p><ul>', *side_notes, '</ul>'))
+                observations.append('；'.join(side_notes))
+            reason = '、'.join(coverage_reasons)
+            if not reason and application_checks:
+                reason = '尚未确认两侧实际运行的应用'
+            scope = '尚未确认可比区间' if execution_flow.get('behavior_followup_pending') else '当前没有可比区间'
+            observations.append((reason + '，' if reason else '') + scope + '，无法判断哪些丢帧由版本变化引起')
+            out.append('<p>' + '。'.join(observations) + '。</p>')
             out.append('</section>')
             return ''.join(out), execution_details
+    mechanism_facts = []
+    if comparison_prose and mechanism_frames:
+        from .operation_mechanism_summary import operation_mechanism_groups
+        grouped = operation_mechanism_groups(mechanism_frames,preanalysis_statistics)
+        mechanism_facts, mechanism_details = _mechanism_comparison_facts(grouped['groups'])
+        if mechanism_details:
+            execution_details += ('<details><summary>配对机制证据</summary>'
+                                  '<p>同一帧可能出现在多组，组间帧数和时长不可相加。</p>'
+                                  +mechanism_details+'</details>')
     conclusions = defaultdict(dict)
     paired_baselines = defaultdict(dict)
     lock_groups = defaultdict(lambda: defaultdict(Counter))
@@ -2422,7 +2500,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         frame = row['observation_id']
         if not no_shared and row.get('normal_to_jank_ms') is not None:
             transitions[frame] = row['normal_to_jank_ms']
-        for cause in row.get('paired_causes', ()):
+        for cause in (() if comparison_prose and mechanism_frames else row.get('paired_causes', ())):
             label = cause['root_cause']
             function = cause.get('function')
             if isinstance(function, str) and function and function not in label:
@@ -2563,18 +2641,21 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 return f'{lo/1e6:+.3f} ms'
             return f'{lo/1e6:+.3f} 至 {hi/1e6:+.3f} ms'
 
+        from .operation_frame_work import detail_window_min_ns
+        detail_minimums = {row['identity']:detail_window_min_ns(row) for row in ranked_evidence.get('frames', ())}
         for group in ranked_evidence.get('frame_milestones', ()):
             measured = group['rows']
             scope=group.get('scope','target_only_jank')
             scope_label=MILESTONE_SCOPE_LABELS[scope]
             unit='对' if scope in ('target_only_jank','shared_jank') else '个'
-            slower = [row for row in measured if row['duration']['delta_ns']>0]
+            slower = [row for row in measured if row['duration']['delta_ns'] >=
+                      max(1,detail_minimums.get(row['target_frame'],1))]
             def scope_points(row):
                 focal = row.get('focal') or {}
                 return focal.get('start_point'), focal.get('end_point')
+            deltas = [row['duration']['delta_ns'] for row in slower]
+            difference = sum(deltas)
             if slower:
-                deltas = [row['duration']['delta_ns'] for row in slower]
-                difference = sum(deltas)
                 points = {scope_points(row) for row in measured}
                 label = frame_scope_label(group['id'], next(iter(points)) if len(points)==1 else None)
                 slower_label=(f'{scope_label}的样本中，{len(slower)}/{len(measured)} '
@@ -2839,7 +2920,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         test_note += '。'
     if (compare_versions or conclusions or findings or target_locks or transitions
             or different_coverage or reference_findings or render_waits or class_groups or unresolved_phase
-            or crossings or measured_shared or flow_notes or (no_shared and has_case_comparison)):
+            or crossings or measured_shared or flow_notes or flow_coverage_notes or mechanism_facts
+            or (no_shared and has_case_comparison)):
         for marker, cases in class_groups.items():
             lower = [sample['lower_increase_ns']/1e6 for sample in cases]
             increase = f'{lower[0]:.2f}' if min(lower)==max(lower) else f'{min(lower):.2f}–{max(lower):.2f}'
@@ -3068,10 +3150,6 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 findings.append(Candidate('root-increase', 0, None, None,
                     '<li data-conclusion-kind="root-increase"><strong>同类根因增量</strong>。'
                     +root_note+'</li>', role='status'))
-            if shared_executions:
-                findings.append(Candidate('scenario-difference', 0, None, None,
-                    '<li data-conclusion-kind="scenario-difference"><strong>对应场景的差异根因</strong>。'
-                    '暂无能单独列出的场景差异。</li>', role='status'))
             strict = 0 if no_shared else (packet or {}).get('strict_normal_pair_count', 0)
             if strict and not crossings:
                 findings.append(Candidate('threshold-crossing', 0, None, None,
@@ -3097,19 +3175,25 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     unknown_note += '另有样本尚未核查'+'、'.join(remaining)+'。'
             elif remaining:
                 unknown_note = '尚未核查'+'、'.join(remaining)+'。'
-            elif packet is None:
-                unknown_note = '暂无补查回执，尚未核实的原因待确认。'
-            elif any(row['status']!='reused_verified' for row in packet['frames']):
+            elif packet and any(row['status']!='reused_verified' for row in packet['frames']):
                 unknown_note = '部分丢帧缺少可用的 Trace 回执或双侧归因证据。'
             else:
-                unknown_note = '当前回执未列出需要继续核查的样本。'
-            findings.append(Candidate('unresolved', 0, None, None,
-                '<li data-conclusion-kind="unresolved"><strong>原因待确认</strong>。'+unknown_note+'</li>',
-                role='status'))
+                unknown_note = ''
+            if unknown_note:
+                findings.append(Candidate('unresolved', 0, None, None,
+                    '<li data-conclusion-kind="unresolved"><strong>原因待确认</strong>。'+unknown_note+'</li>',
+                    role='status'))
         top_findings, _ = select_conclusions(findings, verified_ranking=ranked_evidence is not None)
         visible = top_findings
+        if comparison_prose:
+            visible = [item for item in visible if not (
+                item.source=='root-increase' and item.baseline_count is None or
+                item.role=='status' and item.source=='root-increase')]
+        behavior_facts = ([fact_html(note,'operation-behavior') for note in flow_notes]
+                          +[fact_html(note,'operation-coverage') for note in flow_coverage_notes]
+                          if comparison_prose else flow_notes+flow_coverage_notes)
         if operation_highlights and not frame_cpu:
-            visible = [item for item in top_findings if item.source!='scenario-difference'
+            visible = [item for item in visible if item.source!='scenario-difference'
                        or item.verified_delta is not None]
         if frame_cpu:
             scope_notes = [item.html for item in visible if item.source=='execution-variation' and item.role!='status']
@@ -3125,16 +3209,45 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     problems.append(resource)
             facts = [fact_html(item.html,item.source,item.target_count,item.delta_ns) for item in problems]
             statuses = [item.html for item in visible if item.role=='status']
-            out.append(section_html('frames',[*flow_notes,*scope_notes,*facts,_AGENT_CONCLUSIONS,*statuses]))
+            if facts or mechanism_facts or scope_notes or behavior_facts or statuses:
+                out.append(section_html('frames',
+                    [*facts,*mechanism_facts,*behavior_facts,*scope_notes,_AGENT_CONCLUSIONS,*statuses]))
         else:
-            out.extend(('<ol class="summary-problems">', *flow_notes, *(item.html for item in visible if item.role != 'status'),
-                         _AGENT_CONCLUSIONS, *(item.html for item in visible if item.role == 'status'), '</ol>'))
+            single_frame_roots = [item for item in visible if item.metric == 'root_occurrence'
+                                  and item.target_count == 1 and item.baseline_count == 0
+                                  and item.label] if counts_available and target == 1 and baseline == 0 else []
+            main_items = [item for item in visible if item.role != 'status']
+            single_frame_note = ''
+            if len(single_frame_roots) > 1:
+                durations = {group.get('display_title') or group['title']: group['statistics'].get('target_ns')
+                             for group in preanalysis_statistics}
+                names = [escape(item.label) + (f'（{durations[item.label]/1e6:.2f} ms）'
+                         if durations.get(item.label) is not None else '') for item in single_frame_roots]
+                main_items = [item for item in main_items if item not in single_frame_roots]
+                single_frame_note = ('<li data-conclusion-kind="root-increase">这一个目标丢帧同时记录到'
+                                     + '、'.join(names) + '。各项为记录影响时长，可能重叠。</li>')
+                execution_details += ('<details><summary>单帧根因记录</summary><ul>'
+                                      + ''.join(item.html for item in single_frame_roots) + '</ul></details>')
+            statuses = [item.html for item in visible if item.role=='status']
+            if comparison_prose:
+                lead = [fact_html(single_frame_note,'root-increase',1)] if single_frame_note else []
+                main_notes = [fact_html(item.html,item.source,item.target_count,item.delta_ns) for item in main_items]
+                if lead or main_notes or mechanism_facts or behavior_facts or statuses:
+                    out.append(section_html('frames',
+                        [*lead,*main_notes,*mechanism_facts,*behavior_facts,_AGENT_CONCLUSIONS,*statuses]))
+            else:
+                out.extend(('<ol class="summary-problems">', single_frame_note, *(item.html for item in main_items),
+                            *behavior_facts,_AGENT_CONCLUSIONS,*statuses,'</ol>'))
             if ranked_note:
                 out.append(f'<p>{ranked_note}</p>')
             if ranked_evidence is not None and sum(item.source == 'scenario-difference' for item in visible) > 1:
                 out.append('<p>同一帧可能涉及多项差异，以上帧数和耗时不可相加。</p>')
         if incomplete_comparison:
-            out.append('<p>基线根因记录不完整，记录数差只用于核对样本。</p>')
+            note = '<p>基线根因记录不完整，记录数差只用于核对样本。</p>'
+            if comparison_prose:
+                execution_details += note
+            else:
+                out.append(note)
     else:
         out.append('<p>现有证据还无法确认这组丢帧的具体原因。</p>')
     if background and not frame_cpu:

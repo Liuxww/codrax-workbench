@@ -32,6 +32,8 @@ _TOPICS = {
     'display': ('系统合成与呈现的差异',),
     'vsync': ('绘帧与 VSync 的对照',),
     'other': ('其他有证据的耗时变化',),
+    'operation-behavior': ('',),
+    'operation-coverage': ('',),
 }
 _BRIDGES = ('', '另外，', '进一步看，', '换一个对照口径看，', '补充证据是，')
 _TIERS = {
@@ -83,6 +85,8 @@ def _inputs(html):
 
 
 def _topic(kind, text, ref):
+    if kind in ('operation-behavior', 'operation-coverage'):
+        return kind
     if kind.startswith('measured-'):
         return kind.removeprefix('measured-')
     if kind in ('milestone-difference','phase-elapsed','frame-cpu-unique-point','cpu-running'):
@@ -133,6 +137,8 @@ def _units(sections):
 
 
 def _priority(section, kind):
+    if kind in ('operation-behavior', 'operation-coverage'):
+        return 20 if kind=='operation-behavior' else 21
     if kind.startswith('codrax-investigation-conclusion-'):
         return int(kind.removeprefix('codrax-investigation-conclusion-'))
     if kind.startswith('single-problem-'):
@@ -231,11 +237,12 @@ def _apply(html, sections, units, answer):
     return html
 
 
-def edit(settings, html, check, *, guide='', prompt_prefix=''):
+def edit(settings, html, check, *, guide='', prompt_prefix='', operation_comparison=False):
     """Compose checked evidence references and selected investigation excerpts."""
     sections = _inputs(html)
-    if not settings or not sections:
-        return html, dict(status='deterministic')
+    if not sections or (not settings and not operation_comparison):
+        receipt = dict(input_fact_count=0) if operation_comparison else {}
+        return html, dict(receipt,status='deterministic')
     units=_units(sections)
     payload = {'sections': [], 'bridges': _BRIDGES}
     for name,entries in units.items():
@@ -248,12 +255,30 @@ def edit(settings, html, check, *, guide='', prompt_prefix=''):
                       duration_delta_ns=int(delta) if delta else None)
             if kind.startswith('codrax-investigation-conclusion-'):
                 item['observation']=unescape(fact_content(body))
+            if operation_comparison:
+                if kind=='operation-coverage':
+                    item['evidence_grade']='coverage_limit'
+                elif kind=='mechanism-paired':
+                    item['evidence_grade']='admitted_attribution'
+                elif kind.startswith('root-'):
+                    item['evidence_grade']='recorded_preanalysis'
+                else:
+                    item['evidence_grade']='bounded_trace_observation'
             items.append(item)
         facts={key:fact for key,(_,fact) in entries.items()}
         topics=[dict(topic=topic,titles=_titles(topic,group),refs=list(group),
                      draft='另外，'.join('{{'+key+'}}' for key in group))
                 for topic,group in _group_facts(facts).items()]
         payload['sections'].append(dict(section=name,topics=topics,facts=items))
+    counts = dict(input_fact_count=sum(len(entries) for entries in units.values())) if operation_comparison else {}
+    deterministic = html
+    if operation_comparison:
+        draft = {'sections': [dict(section=section['section'],paragraphs=[
+            dict(topic=topic['topic'],title=topic['titles'][0],text=topic['draft'])
+            for topic in section['topics']]) for section in payload['sections']]}
+        deterministic = _apply(html,sections,units,draft)
+        if not settings:
+            return deterministic, dict(counts,status='deterministic')
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
 
@@ -270,12 +295,12 @@ def edit(settings, html, check, *, guide='', prompt_prefix=''):
                                              validate=validate))
         if result is not None:
             rendered,answer=result
-            return rendered,dict(status='langchain_verified',plan=answer)
-        return html,dict(status='deterministic_fallback',reason='model_unavailable')
+            return rendered,dict(counts,status='langchain_verified',plan=answer)
+        return deterministic,dict(counts,status='deterministic_fallback',reason='model_unavailable')
     except native_unit.NativeUnitCancelled:
         raise
     except Exception as error:
         check()
         reason=str(error) if isinstance(error,InvalidSummaryResponse) else type(error).__name__
         LOG.warning('stage=summary_editor status=retained reason=%s',reason)
-        return html,dict(status='deterministic_fallback',reason=reason)
+        return deterministic,dict(counts,status='deterministic_fallback',reason=reason)

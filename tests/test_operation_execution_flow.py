@@ -444,7 +444,7 @@ def test_fragmented_coverage_preserves_source_gaps_and_platform(gap_ns, platform
     assert comparison['target_ns'] == comparison['baseline_ns'] == 3_000_000_000
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
     note = '多段 Trace 合计覆盖完整' if complete else 'Trace 分段之间有录制间隙'
-    assert note in summary and note in details
+    assert note not in summary and note in details
     if not complete:
         assert coverage['recording_gaps_ns'] == [(1_000_000_000, 2_000_000_000)]
         assert comparison['trace_coverage_complete'] is False
@@ -479,7 +479,7 @@ def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
     assert flow['executions'][0]['reason']=='startup_state'
     summary, table = render_sections(operation=plan.operation, execution_flow=flow)
     assert all(value in summary for value in ('从启动前段分叉','目标冷启动','基线热启动','0.00 ms','bindApplication',
-                                               '没有可比区间','target-only'))
+                                               '没有可比区间','基线侧执行记录不完整'))
     assert 'target-only' in table and '1 / —' in table
 
 
@@ -512,8 +512,8 @@ def test_alignment_with_no_anomalous_frames():
     flow = review_execution_flow(plan, aligned_events)
     assert flow['executions'][0]['comparable_counts'] == {'target': 0, 'baseline': 0}
     assert flow['windows'] == {'shared-target': (1000,11000), 'shared-baseline': (101000,111000)}
-    summary, _ = render_sections(operation=plan.operation, execution_flow=flow)
-    assert '未发现明显操作时长差异' in summary
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '未发现明显操作时长差异' not in summary and '未发现明显操作时长差异' in details
 
 
 def test_reports_missing_event_and_relative_jank_without_admitting_attribution():

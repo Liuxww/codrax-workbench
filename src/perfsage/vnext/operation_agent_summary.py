@@ -96,10 +96,8 @@ def _attach(result,selected,analyses,*,revise=False):
             if 'comparison_ledger' in revision and 'targeted_resources_path' not in revision:
                 evidence.pop('targeted_resources_path',None)
             if 'summary_html' in revision and (review:=evidence.get('application_name_inference')):
-                from .operation_behavior_report import render_application_review
-                heading='<h2>操作总结</h2>'
-                evidence['summary_html']=evidence['summary_html'].replace(
-                    heading,heading+render_application_review(review),1)
+                from .operation_behavior_report import append_application_review
+                evidence['summary_html']=append_application_review(evidence['summary_html'],review)
             clean['operation_evidence']=evidence
         if revise and evidence and evidence.get('summary_html'):
             if 'comparison_ledger' in evidence:
@@ -391,7 +389,9 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
                 summary,details=operation_ledger.render_sections(operation=packet_operation,
                     coverage=operation.get('operation_comparison_coverage'),execution_flow=flow,
                     ranked_evidence=updated['comparison_ledger'],resources=resource_facts,
-                    preanalysis_statistics=preanalysis_statistics)
+                    preanalysis_statistics=preanalysis_statistics,
+                    mechanism_frames=operation_ledger.saved_mechanism_frames(investigations,
+                        operation_ledger.saved_summary_frames(investigations)))
                 if resource_facts:
                     details+=operation_resources.render(resource_facts, execution_flow=flow)
                 details+=updated.pop('file_io_html','')+updated.pop('runnable_html','')
@@ -695,9 +695,11 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 for row in plan.rows.values():comparable.add(row)
                 summary_groups=comparable.display_groups(list(comparable.roots))
                 evidence[identity]['preanalysis_statistics']=summary_groups
+            saved_frames=operation_ledger.saved_summary_frames(plan)
             summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
-                saved_frames=operation_ledger.saved_summary_frames(plan),execution_flow=flow,
-                preanalysis_statistics=summary_groups)
+                saved_frames=saved_frames,execution_flow=flow,preanalysis_statistics=summary_groups)
+            if flow is not None and operation.get('has_baseline',True):
+                summary_facts[identity]['mechanism_frames']=operation_ledger.saved_mechanism_frames(plan,saved_frames)
             return operation, plan, flow, directory, unscoped_plan
         except native_unit.NativeUnitCancelled:raise
         except Exception:
@@ -864,9 +866,10 @@ def edit_operation_summary(row, settings, check):
     from .summary_editor import edit
 
     evidence=row.get('operation_evidence') or {}
-    if not settings or not (html := evidence.get('summary_html')):
+    if not (html := evidence.get('summary_html')):
         return row
-    rendered,receipt=edit(settings,html,check)
+    rendered,receipt=edit(settings,html,check,operation_comparison=True,
+        prompt_prefix='先保留已写明的丢帧净差，再组织主要机制，最后说明有影响的执行差异和覆盖缺口。')
     return dict(row,operation_evidence=dict(evidence,summary_html=rendered,editor_receipt=receipt))
 
 
@@ -922,22 +925,21 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         try:
             snapshot=with_saved_version(snapshot)
             overview=snapshot['overview']
-            if config:
-                comparison=overview['operation_comparison']
-                fields=('app_name','test_scene_name','atom_scene_operation')
-                selected_keys={tuple(row[field] for field in fields) for row in selected}
-                rows=[edit_operation_summary(row,config,check)
-                      if tuple(row[field] for field in fields) in selected_keys else row
-                      for row in comparison['rows']]
-                overview=dict(overview,operation_comparison=dict(comparison,rows=rows))
-                if version_requested:
-                    from .summary_editor import edit
-                    summary=overview['agent_version_summary']
-                    html,receipt=edit(config,summary['html'],check,prompt_prefix=version_summary.COMPARISON_EDITOR_PREFIX)
-                    summary=dict(summary,html=html,editor_receipt=receipt)
-                    if receipt['status']=='langchain_verified':
-                        summary['generation_mode']='langchain_verified_operations'
-                    overview['agent_version_summary']=summary
+            comparison=overview['operation_comparison']
+            fields=('app_name','test_scene_name','atom_scene_operation')
+            selected_keys={tuple(row[field] for field in fields) for row in selected}
+            rows=[edit_operation_summary(row,config,check)
+                  if tuple(row[field] for field in fields) in selected_keys else row
+                  for row in comparison['rows']]
+            overview=dict(overview,operation_comparison=dict(comparison,rows=rows))
+            if config and version_requested:
+                from .summary_editor import edit
+                summary=overview['agent_version_summary']
+                html,receipt=edit(config,summary['html'],check,prompt_prefix=version_summary.COMPARISON_EDITOR_PREFIX)
+                summary=dict(summary,html=html,editor_receipt=receipt)
+                if receipt['status']=='langchain_verified':
+                    summary['generation_mode']='langchain_verified_operations'
+                overview['agent_version_summary']=summary
             on_progress(dict(snapshot,overview=dict(overview,operation_summary_deep_pending=True)),
                         finished=0,total=len(selected))
         except native_unit.NativeUnitCancelled:
@@ -1007,8 +1009,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         publish_progress()
     application_reviews=[]
     if initial_investigation and config and not resume_investigation:
-        from .operation_behavior_report import (application_mismatch_evidence,
-            render_application_review, review_application_name)
+        from .operation_behavior_report import (append_application_review, application_mismatch_evidence,
+            review_application_name)
         selected_ids={item['operation_id'] for item in selected}
         medium=context.manifest['config'].get('analysis_intensity','medium')=='medium'
         for row in base['overview']['operation_comparison']['rows']:
@@ -1064,8 +1066,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 if review:
                     with publication_lock:
                         saved=operation['operation_evidence']
-                        heading='<h2>操作总结</h2>'
-                        summary=saved['summary_html'].replace(heading,heading+render_application_review(review),1)
+                        summary=append_application_review(saved['summary_html'],review)
                         operation['operation_evidence']=dict(saved,application_name_inference=review,summary_html=summary)
                         publish_progress()
                 continue
@@ -1100,12 +1101,14 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     except (OSError, RuntimeError, ValueError) as error:
                         check()
                         LOG.warning('stage=operation_followup status=retained reason=%s',type(error).__name__)
-                    row=edit_operation_summary(dict(row,operation_evidence=evidence),config,check)
+                    row=dict(row,operation_evidence=evidence)
+                if not resume_investigation:
+                    row=edit_operation_summary(row,config,check)
                 frames=(row.get('agent_analysis') or {}).get('frame_comparisons') or ()
                 ranked=rank_investigations(frames,compare=True)
                 evidence=row.get('operation_evidence') or {}
                 if ranked and evidence.get('summary_html'):
-                    evidence=refresh_investigation_html(evidence,'summary_html',[('', ranked)],config,check,
+                    evidence=refresh_investigation_html(evidence,'summary_html',[('', ranked)],None,check,
                                                         compare=True,section='frames')
                     row=dict(row,operation_evidence=dict(evidence,codrax_ranked_comparisons=ranked))
                 return row

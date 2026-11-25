@@ -409,11 +409,65 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
     assert inputs[-1] == paths[operation['operation_id']][0]
     assert (tmp_path/evidence['ledger']['path']).is_file()
     flow['windows'] = {}
+    flow['executions'] = [dict(execution_id='r1', status='unknown', reason='operation_trace_coverage',
+                              counts=dict(target=1, baseline=0), source_ids=dict(target=[], baseline=[]))]
+    groups = [dict(title='I/O 阻塞', statistics=dict(target_frames=1,
+                   baseline_comparison=dict(target_frames=None)))]
+    monkeypatch.setattr(summary_framewise, 'assemble_framewise',
+                        lambda *args: dict(html_path=statistics, comparison_coverage={}, retained_statistics=groups))
     stopped = summary._attach_statistics(context, result, [operation], paths, lambda: None,
                                          investigate=True, allow_trace=False)
     evidence = stopped['overview']['operation_comparison']['rows'][0]['operation_evidence']
     assert calls == [True] and resource_calls == [flow['stages']]
-    assert 'ledger' not in evidence and '没有可比区间' in evidence['summary_html']
+    html = evidence['summary_html']
+    assert 'ledger' not in evidence and '没有可比区间' in html
+    assert '操作窗口或 Trace 覆盖未核实' in html
+    assert '已保存的丢帧记录中，目标 1 帧' in html
+    assert '目标侧观测到I/O 阻塞（1 帧）' in html
+    assert '基线 0 帧' not in html and '基线侧观测到' not in html
+
+
+def test_no_comparable_window_keeps_capture_reason_and_moves_routine_checks_to_detail():
+    from perfsage.vnext.operation_ledger import render_sections
+
+    execution = dict(execution_id='test-1', status='unverified', reason='operation_trace_coverage',
+        counts=dict(target=2, baseline=0), source_ids=dict(target=['t'], baseline=['b']),
+        coverage_gaps=dict(baseline={'b':'operation_outside_trace'}),
+        duration_comparison=dict(target_ns=100, baseline_ns=100, delta_ns=0, suspected=False),
+        behavior=dict(captures=[dict(side=side, applications=[]) for side in ('target','baseline')],
+                      application_difference=False, order_difference=False, event_differences=[]))
+    group = dict(title='CPU 供给不足', statistics=dict(target_frames=1))
+    summary, details = render_sections(operation=dict(target_count=2), preanalysis_statistics=[group],
+                                      execution_flow=dict(executions=[execution], windows={}))
+    assert '目标侧观测到CPU 供给不足（1 帧）' in summary
+    assert '基线侧操作窗口在 Trace 覆盖范围之外' in summary
+    assert '无法判断哪些丢帧由版本变化引起' in summary
+    for text in ('实际运行的应用待核实', '未发现明显操作时长差异', 'test-1'):
+        assert text not in summary and text in details
+
+
+def test_one_frame_summary_groups_root_records_and_repeated_execution_caveats():
+    captures = [dict(side=side, applications=[dict(application=app, layer='guest', role='foreground_candidate')])
+                for side, app in [('target','app.A'), ('baseline','app.B')]]
+    rows = [dict(execution_id=identity, counts=dict(target=count, baseline=0),
+                 status='unverified', reason='operation_trace_coverage',
+                 source_ids=dict(target=[], baseline=[]), coverage_gaps=dict(target={'t':'operation_outside_trace'}),
+                 duration_comparison=dict(target_ns=100, baseline_ns=100, delta_ns=0, suspected=False),
+                 behavior=dict(captures=captures, application_difference=True, order_difference=False,
+                               event_differences=[])) for identity,count in [('run-1',1),('run-2',0)]]
+    groups = [dict(title=name, statistics=dict(target_frames=1, target_ns=ns,
+                   baseline_comparison=dict(target_frames=0,frame_delta=1,root_facts_complete=True)))
+              for name, ns in [('优先级反转',3_000_000),('高负载',2_000_000)]]
+    summary, details = operation_ledger.render_sections(operation=dict(target_count=1, baseline_count=0,
+        count_comparison_available=True), preanalysis_statistics=groups, coverage=dict(common_executions=2),
+        execution_flow=dict(executions=rows, windows={'t':(1,2)}))
+    assert '优先级反转（3.00 ms）' in summary and '高负载（2.00 ms）' in summary
+    assert summary.count('两侧实际运行的应用不同') == 1
+    assert summary.index('同时记录到') < summary.index('两侧实际运行的应用不同')
+    assert '2 组执行对照的计时或采集覆盖不完整' in summary
+    assert '暂无补查回执' not in summary and '暂无能单独列出' not in summary
+    for text in ('run-1','run-2','未发现明显操作时长差异','操作窗口在 Trace 覆盖范围之外'):
+        assert text not in summary and text in details
 
 
 def test_operation_summary_distinguishes_counts_mechanism_and_missing_evidence():
