@@ -748,7 +748,8 @@ def _summary_causes(causes):
             'thread_name','priority','causal_claim','target_contribution_ns','baseline_contribution_ns',
             'contribution_delta_ns','thread_id','thread_role','root_cause_thread_id','root_cause_scope',
             'measurement_basis','impact_is_additive','investigation_parent','original_root_cause_id',
-            'original_root_cause_ids','source') if key in cause}
+            'original_root_cause_ids','source','lock_kind','lock_group','application',
+            'application_environment') if key in cause}
         measured=cause.get('state_hypothesis') or {}
         if isinstance(measured,dict):
             scope={key:measured[key] for key in ('source_id','thread_id','thread_role','root_cause_scope',
@@ -806,7 +807,7 @@ def _frame(row):
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
     value['scope']={key:value for key,value in (row.get('scope') or {}).items() if key in (
         'test_case_execution_id','operation_index','operation_type','operation_start_us','operation_end_us',
-        'page_name','platform','frame_type','frame_types')}
+        'page_name','platform','application_environment','frame_type','frame_types')}
     for key in ('operation_alignment','baseline_operation_alignment','preanalysis_candidates'):
         if key in page:value[key]=page[key]
         elif key in row:value[key]=row[key]
