@@ -114,7 +114,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const title=document.getElementById('operationAnalysisTitle');
     const close=document.getElementById('operationAnalysisClose');
     const returnButton=document.getElementById('frameReturnToOperationSummary');
-    const independentOperationSections=['测试任务执行与对照覆盖','预分析根因统计','差异统计'];
+    const independentOperationSections=['测试任务执行与对照覆盖','执行对照明细','预分析根因统计','差异统计'];
     const operationSectionTitle=node=>node.querySelector(':scope > summary, :scope > h2, :scope > h3')?.textContent.trim()
       ||(/^(H2|H3|H4)$/.test(node.tagName)?node.textContent.trim():'');
     function standaloneOperationStatistics(report){

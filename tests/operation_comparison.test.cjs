@@ -233,3 +233,39 @@ assert(rawOrder.body.innerHTML.indexOf('raw-first')<rawOrder.body.innerHTML.inde
 const rawNegative=fixture([{...rows[0],frame_count_delta:-4,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:1,excluded_test_execution_frames:5}}}]);
 assert(rawNegative.body.innerHTML.includes('+1（排除测试用例执行差异 5 帧）'));
 assert(rawNegative.body.innerHTML.includes('var(--success-text,#15803d)'));
+
+if(process.argv.includes('--chrome')){
+  (async()=>{
+    const {chromium}=require('playwright');
+    const browser=await chromium.launch({headless:true,chromiumSandbox:true,channel:'chrome'});
+    try{
+      const page=await browser.newPage();
+      await page.setContent('<table><tbody id="operationComparisonRows"></tbody></table>'+
+        '<div id="operationComparisonPager"></div><dialog id="operationAnalysisDialog">'+
+        '<button id="operationAnalysisClose"></button><h2 id="operationAnalysisTitle"></h2>'+
+        '<div id="operationAnalysisAnswer"></div></dialog>');
+      const reportRow={...rows[0],operation_statistics:{html:'<body><section>'+
+        '<details><summary>测试任务执行与对照覆盖</summary></details>'+
+        '<!-- operation-difference-details --></section></body>'},
+        operation_evidence:{summary_html:summaryList,comparison_ledger:{findings:[]},
+          details_html:'<details class="root-statistics-section"><summary><h3>执行对照明细</h3></summary>'+
+            '<table><tbody><tr><td>1.1.1.1</td><td>5 / 2</td></tr></tbody></table></details>'+
+            '<details><summary>查看对照明细</summary><p>旧逐帧明细</p></details>'}};
+      await page.addScriptTag({content:`const REPORT_DATA={report_layout:{has_baseline:true},
+        overview:{operation_comparison:{rows:[${JSON.stringify(reportRow)}]}}};
+        const ov=REPORT_DATA.overview;let operationSummaryReturn=null;
+        ${helpers}${functionCode}initOperationComparison();`});
+      await page.locator('[data-operation-analysis]').click();
+      const projected=await page.evaluate(()=>{
+        const html=document.getElementById('operationAnalysisAnswer').srcdoc;
+        const drawer=new DOMParser().parseFromString(html,'text/html');
+        return {titles:Array.from(drawer.querySelectorAll('summary'),node=>node.textContent),
+          cells:Array.from(drawer.querySelectorAll('tbody td'),cell=>cell.textContent)};
+      });
+      assert(projected.titles.includes('执行对照明细'));
+      assert.deepEqual(projected.cells,['1.1.1.1','5 / 2']);
+      assert(!projected.titles.includes('查看对照明细'));
+      console.log('ranked drawer keeps the execution comparison rows');
+    }finally{await browser.close();}
+  })().catch(error=>{console.error(error);process.exitCode=1;});
+}
