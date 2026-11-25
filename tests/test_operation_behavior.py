@@ -368,10 +368,14 @@ def test_summary_keeps_application_behavior_difference_without_comparable_frames
     assert not behavior['segments']
     flow = dict(basis='operation_behavior/1', windows={}, executions=[
         dict(execution_id='1.2.3.4', counts=dict(target=3, baseline=1), behavior=behavior,
-             status='unverified', reason='operation_trace_coverage', source_ids=dict(target=[], baseline=[]))])
+             status='unverified', reason='operation_trace_coverage', source_ids=dict(target=[], baseline=[]),
+             duration_comparison=dict(target_ns=2_100_000_000, baseline_ns=2_000_000_000,
+                                      delta_ns=100_000_000, suspected=False))])
     summary, details = render_sections(
         operation=dict(target_count=3, baseline_count=1, count_comparison_available=True), execution_flow=flow)
     assert '执行对照明细' in details
+    assert '操作时长目标 2.100 秒、基线 2.000 秒，相差 +0.100 秒。' in details
+    assert '两侧操作的同阶段范围待核实' in details
     assert '高层行为证据' not in summary + details
     observation = f'<code>{focus}</code>'
     assert observation in details and observation not in summary

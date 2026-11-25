@@ -2240,7 +2240,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 duration_detail = (f'操作时长目标 {duration["target_ns"]/1e9:.3f} 秒、'
                                    f'基线 {duration["baseline_ns"]/1e9:.3f} 秒，'
                                    f'相差 {duration["delta_ns"]/1e9:+.3f} 秒。'
-                                   '时长按操作列表起止计算')
+                                   '时长按原始操作区间起止计算')
                 if duration.get('trace_coverage_complete') is False:
                     duration_detail += '，包含分段录制间隙'
                 duration_detail += '。'

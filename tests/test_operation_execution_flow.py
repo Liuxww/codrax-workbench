@@ -443,12 +443,15 @@ def test_fragmented_coverage_preserves_source_gaps_and_platform(gap_ns, platform
     comparison = execution['duration_comparison']
     assert comparison['target_ns'] == comparison['baseline_ns'] == 3_000_000_000
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
-    note = '多段 Trace 合计覆盖完整' if complete else 'Trace 分段之间有录制间隙'
-    assert note not in summary and note in details
+    assert '操作时长目标 3.000 秒、基线 3.000 秒，相差 +0.000 秒。' in details
+    assert '两侧操作的同阶段范围待核实' in details
     if not complete:
         assert coverage['recording_gaps_ns'] == [(1_000_000_000, 2_000_000_000)]
         assert comparison['trace_coverage_complete'] is False
+        assert '包含分段录制间隙' in details
         assert '操作时长 3 秒，已录制 2 秒，分段间隙 1 秒' in details
+    note = '多段 Trace 合计覆盖完整' if complete else 'Trace 分段之间有录制间隙'
+    assert note not in summary and note in details
 
 
 def test_saved_frame_card_sources_keep_platform_for_fragment_coverage():
@@ -481,6 +484,8 @@ def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
     assert all(value in summary for value in ('从启动前段分叉','目标冷启动','基线热启动','0.00 ms','bindApplication',
                                                '没有可比区间','基线侧执行记录不完整'))
     assert 'target-only' in table and '1 / —' in table
+    assert '<code>shared</code></td>' in table
+    assert '操作时长目标 0.000 秒、基线 0.000 秒，相差 +0.000 秒。' in table
 
 
 def test_same_id_and_saved_frame_match_cannot_admit_operation():
@@ -503,17 +508,26 @@ def test_truncated_operation_tail_keeps_aligned_observed_stage():
     assert execution['coverage_gaps']['target'] == {'shared-target': 'operation_trace_truncated'}
     assert 'duration_comparison' not in execution
     assert flow['windows']['shared-target']==(1000,11000)
+    _, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '操作时长目标' not in details
     assert review_execution_flow(plan, lambda *args: None)['windows']=={}
 
 
-def test_alignment_with_no_anomalous_frames():
+@pytest.mark.parametrize('whole_operation', [False, True])
+def test_alignment_with_no_anomalous_frames(whole_operation):
     plan = make_plan()
     plan.rows = {}
+    if whole_operation:
+        for scope in plan.operation_scopes[:2]:
+            scope['end_us'] = scope['start_us'] + 10
     flow = review_execution_flow(plan, aligned_events)
     assert flow['executions'][0]['comparable_counts'] == {'target': 0, 'baseline': 0}
     assert flow['windows'] == {'shared-target': (1000,11000), 'shared-baseline': (101000,111000)}
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
     assert '未发现明显操作时长差异' not in summary and '未发现明显操作时长差异' in details
+    note = '两侧操作区间已核实为同一阶段' if whole_operation else '同阶段仅在表列区间内核实'
+    assert '操作时长目标 0.000 秒、基线 0.000 秒，相差 +0.000 秒。' in details
+    assert note in details
 
 
 def test_reports_missing_event_and_relative_jank_without_admitting_attribution():
