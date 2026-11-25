@@ -36,6 +36,8 @@ def input_kind(path):
 def shared_directory_kind(path):
     """Raw shared intake: hitrace/.sys or .ftrace, named operation TXT, inode."""
     path=PurePosixPath(str(path).replace('\\','/'))
+    if path.name.lower().endswith('.txt.ftrace'):
+        return None
     if operation_case_name(path) is not None:
         return 'operations'
     # Other StepInfo-derived formats remain explicit/legacy inputs only.

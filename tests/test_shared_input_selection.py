@@ -15,7 +15,8 @@ from perfsage.workbench.input_inventory import shared_directory_kind,input_kind,
 @pytest.mark.parametrize('path,kind',[
     ('a/hitrace/one.sys','trace'),('prefix/HiTrace/one.SYS','trace'),
     ('hitrace/nested/one.sys',None),('foo_hitrace/one.sys',None),
-    ('hitrace/one.ftrace',None),('hitrace/one.sys.gz',None),('one.sys',None),
+    ('hitrace/one.ftrace','trace'),('hitrace/one.TXT.FTRACE',None),
+    ('hitrace/one.sys.gz',None),('one.sys',None),
     ('case/casesteptime/raw_stepinfo.txt','operations'),('case/CaseStepTime/case_stepinfo.TXT','operations'),
     ('case/casesteptime/nested/x_stepinfo.txt','operations'),('case/foo_casesteptime/x_stepinfo.txt','operations'),
     ('central/anywhere/music_stepinfo.txt','operations'),('_stepinfo.txt',None),
@@ -35,9 +36,9 @@ def discover(store,sources,events=None,**kwargs):
 
 def test_shared_filters_before_leaf_stat_and_keeps_directory_auxiliaries(environment,monkeypatch):
     store,root=environment
-    accepted=['a/hitrace/one.sys','b/HiTrace/two.SYS','a/casesteptime/raw_stepinfo.TXT','a/inode/nested/map.bin',
+    accepted=['a/hitrace/one.sys','b/HiTrace/two.SYS','a/hitrace/one.ftrace','a/casesteptime/raw_stepinfo.TXT','a/inode/nested/map.bin',
               'a/foo_casesteptime/raw_stepinfo.txt','a/casesteptime/nested/x_stepinfo.txt']
-    rejected=['one.sys','foo_hitrace/one.sys','hitrace/nested/one.sys','a/hitrace/one.ftrace',
+    rejected=['one.sys','foo_hitrace/one.sys','hitrace/nested/one.sys','a/hitrace/one.txt.ftrace',
               'a/report.html','a/note.json','a/operations.xlsx','outputs/hitrace/hidden.sys',
               'a/stepinfo/derived.txt','a/casesteptime/not.json',
               'a/casesteptime/notes.txt','a/casesteptime/stepinfo.txt','a/casesteptime/x_stepinfo.txt.gz']
