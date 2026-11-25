@@ -644,6 +644,8 @@ def test_artifact_survives_command_error_without_content_based_redispatch(tmp_pa
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     result=plan.run(None,lambda:False)
     assert all(r['status']=='succeeded' and r['attempts'][0]['failure']['error_type']==failure.__name__ for r in result)
+    if name=='report.html':
+        assert all(r['answer_html']==content for r in result)
     assert plan.run(None,lambda:False)==result
     plan.restore_frame_reports({},cancelled=lambda:False)
     assert set(plan.completed_frames)==set(plan.dispatch_targets)

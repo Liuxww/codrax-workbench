@@ -145,6 +145,39 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       }
       return sections;
     }
+    function operationWithInvestigation(html,evidence,frames,single){
+      const summary=evidence.summary_html||'';
+      const parts=summary.split(/<!-- (?:codrax|single-version)-investigation-summary -->/,2);
+      const investigation=evidence.investigation_html||parts[1]||'';
+      const intervals=new Set();
+      const links=[];
+      for(const result of frames){
+        const target=result.target_frame;
+        if(!target)continue;
+        const identity=result.investigation_id||result.comparison_id;
+        if(intervals.has(identity))continue;
+        intervals.add(identity);
+        const hasAnswer=Boolean(result.answer_html||result.answer_markdown);
+        const structured=result.investigation_json;
+        const status=result.status==='succeeded'&&!hasAnswer&&!structured?.roots?.length&&!structured?.comparisons?.length
+          ?'inconclusive':result.status;
+        const generation=hostGeneration(status,hasAnswer,result.in_progress);
+        const key=target.report_frame_keys?.[0]||target.observation_id;
+        const label=target.vsync_id==null?'区间调查':'VSync '+esc(target.vsync_id);
+        const original=result.answer_markdown
+          ?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.answer_markdown)}</pre>`
+          :result.answer_html?`<iframe sandbox title="codrax agent 原始调查结果" srcdoc="${esc('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'+result.answer_html)}"></iframe>`:'';
+        links.push(`<li><details><summary>${label} · ${esc(generation.label)}</summary>${original}<button type="button" data-codrax-observation="${esc(key)}">查看调查帧</button></details></li>`);
+      }
+      const deep=investigation||links.length
+        ? '<section><h2>codrax agent 深入调查</h2>'+investigation+(links.length?'<ul>'+links.join('')+'</ul>':'')+'</section>'
+        : '';
+      if(!single)html=withOperationEvidence(html,{...evidence,summary_html:parts[0]});
+      const title='<h2>辅助统计与快速分析</h2>';
+      const content=stats=>'<section>'+title+stats.replace(title,'')+(single?parts[0]:'')+'</section>'+deep;
+      const body=/(<body\b[^>]*>)([\s\S]*?)(<\/body\s*>)/i;
+      return body.test(html)?html.replace(body,(_,start,stats,end)=>start+content(stats)+end):content(html);
+    }
     function withOperationEvidence(html,evidence){
       let summary=evidence?.summary_html||evidence?.html||'';
       const hasRankedSummary=Boolean(evidence?.summary_html&&evidence?.comparison_ledger?.findings);
@@ -265,11 +298,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const openOperationSummary=row=>{
         const evidence=row?.operation_evidence;
         const agent=legacyAgent(row);
-        const analysis=agent?.status==='succeeded'?agent:row?.operation_statistics;
+        const stagedComparison=hasBaseline&&evidence?.summary_html&&row.operation_statistics&&
+          (evidence.investigation_html||agent?.frame_comparisons?.length||ov.operation_summary_completed_stages);
+        const analysis=(!stagedComparison&&agent?.status==='succeeded'?agent:row?.operation_statistics);
         if(!analysis&&!evidence)return;
         const documentHtml=analysis?.html||`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||'')}</p>`;
-        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,
-          withOperationEvidence(documentHtml,evidence));
+        const single=!hasBaseline&&evidence?.schema==='single-version-summary/1';
+        const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
+          item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
+        const html=single||stagedComparison?operationWithInvestigation(documentHtml,evidence,
+          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single):withOperationEvidence(documentHtml,evidence);
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html);
       };
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');

@@ -141,6 +141,7 @@ def _investigate_published_frames(context,result,groups,publication,cancelled,*,
 
 def resume_frame_investigation(context,result,rows,*,cancelled):
     from .operation_agent_summary import add_summaries
+    from .single_version_summary import eligible as single_version, selected_operation_keys
     from .summary_framewise import ARCHITECTURE
     from .summary_publication import SummaryPublication
     from .trace_frame_analysis import frame_groups
@@ -148,7 +149,9 @@ def resume_frame_investigation(context,result,rows,*,cancelled):
     aligned=(context.config.get('summary_architecture')==ARCHITECTURE
              and (result['overview'].get('operation_summary_deep_pending')
                   or any('execution_flow' in (row.get('operation_evidence') or {}) for row in operations.get('rows',()))))
-    groups=[] if aligned else frame_groups(result,lambda:check_cancelled(cancelled))
+    selected=(selected_operation_keys(result['overview'],context.manifest['config'])
+              if single_version(context.manifest,result) else None)
+    groups=[] if aligned else frame_groups(result,lambda:check_cancelled(cancelled),operation_keys=selected)
     publication=SummaryPublication(context,result,rows,cancelled,total=sum(len(group['target_ids']) for group in groups))
     if not aligned:publication.state['unit']='frames'
     with publication:
@@ -169,13 +172,15 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         try:
             if summarize_version:
                 from .operation_agent_summary import add_summaries,select
-                from .single_version_summary import SCHEMA as SINGLE_VERSION_SCHEMA, eligible as single_version
+                from .single_version_summary import (
+                    SCHEMA as SINGLE_VERSION_SCHEMA, eligible as single_version, selected_operation_keys)
                 if single_version(context.manifest,result):
                     from perfsage.output_branding import report_path
                     from .summary_publication import SummaryPublication
                     from .trace_frame_analysis import frame_groups
                     config=context.manifest['config']
-                    total=len(result['overview']['operation_comparison']['rows'])
+                    selected=selected_operation_keys(result['overview'],config)
+                    total=len(selected)
                     with SummaryPublication(context,result,rows,cancelled,total=total) as summaries:
                         first_summary=result['overview'].get('agent_version_summary') or {}
                         has_first_summary=first_summary.get('schema')==SINGLE_VERSION_SCHEMA
@@ -183,7 +188,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                             result=add_summaries(context,result,cancelled=cancelled)
                         if (config.get('analysis_intensity')!='low'
                                 and (config.get('codrax') or {}).get('executables')):
-                            groups=frame_groups(result,lambda:check_cancelled(cancelled))
+                            groups=frame_groups(result,lambda:check_cancelled(cancelled),operation_keys=selected)
                             if groups:
                                 result=_investigate_published_frames(context,result,groups,summaries,cancelled,
                                     publish_first=not has_first_summary or not report_path(context.run).is_file())

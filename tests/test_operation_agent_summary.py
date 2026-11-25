@@ -386,8 +386,10 @@ def test_operation_selection_extends_until_strictly_above_version_delta(version_
 
 
 @pytest.mark.parametrize('partial',[False,True])
-def test_single_version_covers_all_operations_without_model(tmp_path,monkeypatch,partial):
+@pytest.mark.parametrize('intensity,expected',[('medium',5),('high',7)])
+def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeypatch,partial,intensity,expected):
     context,result=setup(tmp_path,[1,6,3,5,4,2,0])
+    context.manifest['config']['analysis_intensity']=intensity
     context.summary_model=None
     result['report_layout']=dict(has_baseline=False)
     result['findings'].rows=[row for row in result['findings'].rows if row['side']=='target']
@@ -402,13 +404,92 @@ def test_single_version_covers_all_operations_without_model(tmp_path,monkeypatch
     assert '分布在 7 项操作' in summary['html']
     assert '增量' not in summary['html'] and '基线影响' not in summary['html']
     assert ('未完整对账' in summary['html']) is partial
-    for row in output['overview']['operation_comparison']['rows']:
-        html=row['operation_evidence']['summary_html']
-        assert html.startswith('<section><h2>操作总结</h2>')
-        assert f'共 {row["target_count"]} 帧丢帧' in html
+    rows=output['overview']['operation_comparison']['rows']
+    assert [row['atom_scene_operation'] for row in rows if 'operation_evidence' in row]==[
+        'Op1','Op3','Op4','Op2','Op5','Op0','Op6'][:expected]
+    for row in rows:
+        if evidence:=row.get('operation_evidence'):
+            html=evidence['summary_html']
+            assert html.startswith('<section><h2>操作总结</h2>')
+            assert f'共 {row["target_count"]} 帧丢帧' in html
         statistics=row['operation_statistics']['html']
         assert '测试任务执行覆盖' in statistics and '预分析根因统计' in statistics
         assert '基线丢帧' not in statistics and '基线影响' not in statistics
+
+
+@pytest.mark.parametrize('resume',[False,True])
+def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,monkeypatch,resume):
+    context,result=setup(tmp_path,[3,1])
+    context.config=context.manifest['config']
+    context.config['summary_architecture']='langchain-framewise-codrax/1'
+    context.config.pop('report_summary_scope')
+    context.manifest['sources']=[]
+    for side in ('target','baseline'):
+        source=tmp_path/f'{side}.ftrace'
+        source.write_text('# tracer: nop\n'
+            'worker-1 [000] .... 0.300000: tracing_mark_write: B|1|draw\n'
+            'worker-1 [000] .... 0.349999: tracing_mark_write: E\n',encoding='utf8')
+        context.manifest['sources'].append(dict(source_id=f'source-{side}',side=side,path=str(source),
+            status='observed',format='text_ftrace',test_case_name='Case',test_case_execution_id='execution',
+            trace_start_ns=0,trace_end_ns=1_000_000_000))
+    for row in result['findings'].rows[:2]:
+        row.update(start_ns=300_000_000,end_ns=350_000_000)
+    events=[]
+
+    def fast_analysis(base):
+        overview=base['overview']
+        rows=overview['operation_comparison']['rows']
+        for index,row in enumerate(rows):
+            spans={source['source_id']:[250_000_000,400_000_000] for source in context.manifest['sources']} if index==0 else {}
+            stages=[dict(execution_id='execution',index=0,windows=spans)] if spans else []
+            flow=dict(windows={key:[span] for key,span in spans.items()},stages=stages,executions=[])
+            row['operation_evidence']=dict(summary_html='<p>首版操作总结</p>',execution_flow=flow)
+            row['operation_statistics']=dict(html='<p>辅助统计与快速分析</p>')
+        return base
+
+    def attach(context,base,operations,paths,check,**kwargs):
+        assert not resume and kwargs['investigate']
+        events.append('quick')
+        snapshot=fast_analysis(base)
+        kwargs['publish_first'](snapshot)
+        return snapshot
+
+    def invoke(endpoint,directory,packet,*args,**kwargs):
+        assert packet['operation']['atom_scene_operation']=='Op0'
+        assert packet['analysis_task']=='trace_difference_analysis'
+        events.append('investigate')
+        operands={}
+        for clip in packet['clips']:
+            assert 'B|1|draw' in Path(clip['path']).read_text(encoding='utf8')
+            key='baseline' if clip['side']=='baseline' else 'current'
+            duration=20 if key=='baseline' else 80
+            operands[key]=dict(measurement_id=key,source_ref=clip['path'],source_generation='fixture',
+                status='available',query_ref='query',metric='layout',start_ns=300_000_000,end_ns=300_000_000+duration,
+                value=duration,thread_id=1,caliber='closed_sync_span',coverage='complete')
+        fact=dict(status='available',metric='layout',quantity_kind='measured_duration',
+            operation='current_minus_baseline',unit='ns',delta=60,**operands)
+        (directory/'root-causes.json').write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',
+            comparison_report=dict(schema_version=1,status='available',comparisons=[fact]))),encoding='utf8')
+        report=directory/'report.md'
+        report.write_text('# 回答\n\n原始区间调查',encoding='utf8')
+        return dict(markdown_path=str(report))
+
+    monkeypatch.setattr(ops,'_attach_statistics',attach)
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    if resume:
+        fast_analysis(result)['overview']['operation_comparison']['rows'][0]['agent_analysis']=dict(status='pending')
+    output=ops.add_summaries(context,result,resume_investigation=resume,
+        on_progress=lambda snapshot,**progress:events.append('publish'))
+    if not resume:
+        assert events[:2]==['quick','publish']
+    assert events.count('investigate')==1 and events[-1]=='publish'
+    first,second=output['overview']['operation_comparison']['rows']
+    assert first['operation_statistics']['html']=='<p>辅助统计与快速分析</p>'
+    assert first['operation_evidence']['summary_html']=='<p>首版操作总结</p>'
+    assert 'layout' in first['operation_evidence']['investigation_html']
+    assert first['agent_analysis']['frame_comparisons'][0]['answer_markdown']=='原始区间调查'
+    assert 'agent_analysis' not in second
 
 
 def test_single_version_impact_deduplicates_frames_and_separates_estimates(tmp_path):

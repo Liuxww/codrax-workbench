@@ -107,6 +107,29 @@ def test_missing_operation_statistics_still_requires_frame_completion_receipt(tm
         dict(run_id=context.manifest['run_id'],terminal_published=True))
 
 
+@pytest.mark.parametrize('resume',[False,True])
+def test_single_version_medium_investigates_only_top_five_operations(tmp_path,monkeypatch,resume):
+    from perfsage.vnext.single_version_summary import SCHEMA
+
+    context,result=ordinary(tmp_path,'medium',deltas=[1,6,3,5,4,2])
+    context.config=context.manifest['config']
+    context.config['report_summary_scope']='version'
+    result['overview']['agent_version_summary']=dict(schema=SCHEMA)
+    seen=[]
+
+    def investigate(context,result,groups,**kwargs):
+        seen.extend(group['atom_scene_operation'] for group in groups)
+        return result
+
+    monkeypatch.setattr(trace,'analyze',investigate)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
+    if resume:
+        run_publication.resume_frame_investigation(context,result,result['findings'],cancelled=lambda:False)
+    else:
+        run_publication.publish_trace(context,result,[])
+    assert set(seen)=={'Op1','Op2','Op3','Op4','Op5'} and len(seen)==5
+
+
 @pytest.mark.parametrize('entry',['first_publication','summary_resume','investigation_resume'])
 def test_single_version_automatically_investigates_and_refreshes_published_summary(tmp_path,monkeypatch,entry):
     from perfsage.output_branding import report_path
@@ -190,7 +213,8 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
     version=output['agent_version_summary']
     operation=output['operation_comparison']['rows'][0]['operation_evidence']
     assert '<p>版本首版</p>' in version['html'] and '结构化额外等待' in version['html']
-    assert '<p>操作首版</p>' in operation['summary_html'] and '结构化额外等待' in operation['summary_html']
+    assert operation['summary_html']=='<p>操作首版</p>'
+    assert '结构化额外等待' in operation['investigation_html']
     assert version['investigation_editor_receipt']['status']=='langchain_verified'
 
 

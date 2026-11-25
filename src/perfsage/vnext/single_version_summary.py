@@ -16,6 +16,7 @@ from .summary_statistics import SavedStatistics, _project, ms, root_group_ref, s
 
 LOG = logging.getLogger(__name__)
 SCHEMA = 'single-version-summary/1'
+OPERATION_FIELDS = ('app_name', 'test_scene_name', 'atom_scene_operation')
 _TITLES = {
     'art_runtime_lock': 'ART 运行时锁等待',
     'java_monitor': 'Java Monitor 锁等待',
@@ -38,6 +39,14 @@ def eligible(manifest, result):
             and (result.get('report_layout') or {}).get('has_baseline') is False
             and (result.get('overview', {}).get('operation_comparison') or {}).get('status') == 'available'
             and _version_scope(manifest))
+
+
+def selected_operation_keys(overview, config):
+    from .operation_agent_summary import select
+
+    intensity = config.get('analysis_intensity', 'medium')
+    rows = select(overview, has_baseline=False, intensity=intensity, statistics_only=intensity != 'medium')
+    return {tuple(row[field] for field in OPERATION_FIELDS) for row in rows}
 
 
 def _admitted(cause):
@@ -650,18 +659,21 @@ def _render(packet, *, version=False, focus=None, themes=None):
 def add_summary(context, result, check):
     overview = result['overview']
     comparison = overview['operation_comparison']
+    selected = selected_operation_keys(overview, context.manifest['config'])
     frames, operations, groups, global_groups, saved_frames = _read_facts(result, check)
     packets = {}
     for row in comparison['rows']:
         check()
-        key = tuple(row[name] for name in ('app_name', 'test_scene_name', 'atom_scene_operation'))
+        key = tuple(row[name] for name in OPERATION_FIELDS)
         total = _count(frames, operations[key])
         covered = {index for group in groups[key].values() for index in group}
         packets[key] = dict(operation=list(key), total_frames=total,
             complete=comparison.get('count_comparison_available') and total == row['target_count'],
             findings=_project_findings(groups[key], frames),
             unexplained_frames=_count(frames, operations[key] - covered))
-    _trace_samples(context, packets, saved_frames, check)
+    selected_packets = {key: packet for key, packet in packets.items() if key in selected}
+    if selected_packets:
+        _trace_samples(context, selected_packets, saved_frames, check)
     themes = []
     leaders = {packet['findings'][0]['id'] for packet in packets.values() if packet['findings']}
     for item in _project_findings(global_groups, frames):
@@ -689,12 +701,14 @@ def add_summary(context, result, check):
     directory = context.run / 'version-summary'
     directory.mkdir(exist_ok=True)
     atomic_json(directory / 'single-version-evidence.json',
-        dict(schema=SCHEMA, version=version, operations=list(packets.values())), ensure_ascii=False, allow_nan=False)
+        dict(schema=SCHEMA, version=version, operations=list(selected_packets.values())), ensure_ascii=False, allow_nan=False)
     rows = []
     for row in comparison['rows']:
-        key = tuple(row[name] for name in ('app_name', 'test_scene_name', 'atom_scene_operation'))
-        rows.append(dict(row, operation_evidence=dict(schema=SCHEMA, summary_html=_render(packets[key]),
-            generation_mode='deterministic', editor_receipt=dict(status='deterministic'))))
+        key = tuple(row[name] for name in OPERATION_FIELDS)
+        if key in selected:
+            row = dict(row, operation_evidence=dict(schema=SCHEMA, summary_html=_render(packets[key]),
+                generation_mode='deterministic', editor_receipt=dict(status='deterministic')))
+        rows.append(row)
     return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
         agent_version_summary=dict(status='succeeded', schema=SCHEMA, html=_render(version, version=True),
             generation_mode='deterministic', editor_receipt=dict(status='deterministic'))))
@@ -800,7 +814,7 @@ def edit_summaries(context, result, check, *, on_progress=None):
     overview = result['overview']
     comparison = overview['operation_comparison']
     rows = [dict(row, operation_evidence=compose(row['operation_evidence'],'summary_html'))
-            for row in comparison['rows']]
+            if row.get('operation_evidence', {}).get('summary_html') else row for row in comparison['rows']]
     result = dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
         agent_version_summary=compose(overview['agent_version_summary'],'html')))
     if on_progress is not None:
@@ -817,7 +831,7 @@ def refresh_investigation_summaries(context, result, check):
     conclusions = {}
     for group in overview['trace_frame_analysis']['groups']:
         check()
-        key = tuple(group[field] for field in ('app_name', 'test_scene_name', 'atom_scene_operation'))
+        key = tuple(group[field] for field in OPERATION_FIELDS)
         conclusions[key] = rank_investigations(group['agent_analysis']['frame_comparisons'], compare=False)
     if not any(conclusions.values()):
         return result
@@ -828,10 +842,11 @@ def refresh_investigation_summaries(context, result, check):
 
     rows = []
     for row in comparison['rows']:
-        key = tuple(row[field] for field in ('app_name', 'test_scene_name', 'atom_scene_operation'))
+        key = tuple(row[field] for field in OPERATION_FIELDS)
         evidence = row.get('operation_evidence') or {}
         if conclusions.get(key) and evidence.get('summary_html'):
-            row = dict(row, operation_evidence=refresh_investigation_html(evidence, 'summary_html',
+            row = dict(row, operation_evidence=refresh_investigation_html(
+                {'investigation_html': '', **evidence}, 'investigation_html',
                 [('', conclusions[key])], settings, check, compare=False, section='frames'))
         rows.append(row)
     batches = [(f'{" / ".join(key)}：', items) for key,items in conclusions.items() if items]

@@ -79,7 +79,7 @@ def _clean(overview):
     return clean
 
 
-def _attach(result,selected,analyses,*,revise=False):
+def _attach(result,selected,analyses,*,revise=False,keep_statistics=False):
     overview=result['overview'];comparison=overview.get('operation_comparison')
     if not comparison:return result
     if revise:
@@ -108,7 +108,7 @@ def _attach(result,selected,analyses,*,revise=False):
                 summary=revise_summary(evidence['summary_html'],legacy_frames)
                 if summary!=evidence['summary_html']:
                     clean['operation_evidence']=dict(evidence,summary_html=summary,summary_revision=2)
-        if analysis.get('summary_architecture')=='langchain-framewise-codrax/1' and analysis.get('html'):
+        if not keep_statistics and analysis.get('summary_architecture')=='langchain-framewise-codrax/1' and analysis.get('html'):
             clean.pop('operation_statistics',None)
         rows.append(clean)
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows,agent_analysis_enabled=True)))
@@ -1011,7 +1011,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     def publish_progress(snapshot=None):
         if on_progress is None:return
         try:
-            if snapshot is None:snapshot=_attach(base,selected,dict(analyses))
+            if snapshot is None:snapshot=_attach(base,selected,dict(analyses),keep_statistics=initial_investigation)
             on_progress(snapshot,finished=len(completed_operations),total=len(selected))
         except native_unit.NativeUnitCancelled:raise
         except Exception:
@@ -1096,7 +1096,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 completed_operations.add(operation['operation_id'])
                 publish_progress()
         check()
-        combined=_attach(base,selected,analyses,revise=framewise)
+        combined=_attach(base,selected,analyses,revise=framewise,keep_statistics=initial_investigation)
         if initial_investigation and selected:
             from .summary_investigation_json import rank_investigations, refresh_investigation_html
             overview=combined['overview']
@@ -1123,8 +1123,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 ranked=rank_investigations(frames,compare=True)
                 evidence=row.get('operation_evidence') or {}
                 if ranked and evidence.get('summary_html'):
-                    evidence=refresh_investigation_html(evidence,'summary_html',[('', ranked)],None,check,
-                                                        compare=True,section='frames')
+                    evidence=refresh_investigation_html({'investigation_html':'',**evidence},'investigation_html',
+                        [('',ranked)],None,check,compare=True,section='frames')
                     row=dict(row,operation_evidence=dict(evidence,codrax_ranked_comparisons=ranked))
                 return row
             edited=list(pool.map(edit_selected,comparison['rows']))

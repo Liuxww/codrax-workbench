@@ -219,7 +219,7 @@ def _matching_reference_markdown(plan,group):
 
 
 def _saved_interval_output(attempt,clips,report=None):
-    from .summary_answer import answer_markdown
+    from .summary_answer import answer_html, answer_markdown
     from .summary_investigation_json import read_investigation
     if report is None:
         report={}
@@ -232,8 +232,11 @@ def _saved_interval_output(attempt,clips,report=None):
     if not report and not has_json:return None
     raw=Path(report['markdown_path']).read_text('utf-8-sig',errors='replace') if report.get('markdown_path') else ''
     answer=answer_markdown(raw).strip() if '# 问题' not in raw or '# 回答' in raw else ''
-    return dict(report=report,answer_markdown=answer,investigation_json=read_investigation(json_path,clips),
+    output=dict(report=report,answer_markdown=answer,investigation_json=read_investigation(json_path,clips),
                 investigation_json_path=str(json_path) if has_json else None)
+    if not answer and (path:=report.get('html_path')):
+        output['answer_html']=answer_html(Path(path).read_text('utf-8-sig',errors='replace'))
+    return output
 
 
 def _interval_question(plan,group,clips,prompt,readable):
@@ -691,7 +694,7 @@ class FramewisePlan:
                 output=_saved_interval_output(attempt,clips,report)
                 structured=output['investigation_json'] if output else {}
                 attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
-                    output_available=bool(output and output['answer_markdown']),
+                    output_available=bool(output and (output['answer_markdown'] or output.get('answer_html'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                 if output:

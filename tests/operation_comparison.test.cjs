@@ -41,11 +41,26 @@ assert(nativeEvidence.answer.srcdoc.includes('<body><section>操作劣化证据<
 const summaryList='<section><h2>操作总结</h2><ol><li>甲</li><li>乙</li><li>丙</li><li>丁</li></ol></section>';
 const singleDrawer=fixture([{...rows[0],
  agent_analysis:{status:'succeeded',html:'<p>旧版模型总结</p>',generation_in_progress:true},
- operation_evidence:{schema:'single-version-summary/1',summary_html:summaryList}}],true,false);
+ operation_statistics:{html:'<html><body><p>执行覆盖</p></body></html>'},
+ operation_evidence:{schema:'single-version-summary/1',summary_html:summaryList,
+  investigation_html:'<p>单侧结构化结论</p>'}}],true,false);
 singleDrawer.open(0);
 assert(singleDrawer.answer.srcdoc.includes(summaryList));
 assert(!singleDrawer.answer.srcdoc.includes('旧版模型总结'));
 assert(!singleDrawer.body.innerHTML.includes('结论生成中'));
+assert(singleDrawer.answer.srcdoc.indexOf('辅助统计与快速分析')<singleDrawer.answer.srcdoc.indexOf('执行覆盖'));
+assert(singleDrawer.answer.srcdoc.indexOf('执行覆盖')<singleDrawer.answer.srcdoc.indexOf('codrax agent 深入调查'));
+assert(singleDrawer.answer.srcdoc.includes('<p>单侧结构化结论</p>'));
+const comparisonInvestigation=fixture([{...rows[0],
+ operation_statistics:{html:'<html><body><section><h2>辅助统计与快速分析</h2><p>执行对照</p></section></body></html>'},
+ agent_analysis:{status:'succeeded',frame_comparisons:[{status:'succeeded',investigation_id:'interval',
+  target_frame:{observation_id:'target-frame',vsync_id:23},answer_markdown:'原始调查 <script>'}]},
+ operation_evidence:{summary_html:summaryList,investigation_html:'<p>双侧结构化结论</p>'}}]);
+comparisonInvestigation.open(0);
+const investigationHtml=comparisonInvestigation.answer.srcdoc;
+assert(investigationHtml.indexOf('执行对照')<investigationHtml.indexOf('codrax agent 深入调查'));
+assert(investigationHtml.includes('双侧结构化结论')&&investigationHtml.includes('原始调查 &lt;script&gt;'));
+assert(investigationHtml.includes('data-codrax-observation="target-frame"'));
 const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
 for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
  const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';

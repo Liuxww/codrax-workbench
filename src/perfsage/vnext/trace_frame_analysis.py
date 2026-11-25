@@ -22,8 +22,8 @@ def eligible(manifest,result):
         and not _version_scope(manifest))
 
 
-def frame_groups(result,check=lambda:None):
-    """Retain native context boundaries for export; never rank or drop a group."""
+def frame_groups(result,check=lambda:None,*,operation_keys=None):
+    """Retain native context boundaries for export within the selected operations."""
     records=result['findings'];read=getattr(records,'summary_records',None)
     statistics={(r['app_name'],r['test_scene_name'],r['atom_scene_operation']):r
         for r in (result.get('overview',{}).get('operation_comparison') or {}).get('rows') or []}
@@ -32,7 +32,9 @@ def frame_groups(result,check=lambda:None):
     for row in read() if read else records:
         check()
         if row.get('side')!='target' or row.get('metric_kind')!='jank' or row.get('count',1)<=0:continue
-        key=operation_key(row);identity=row['observation_id']
+        key=operation_key(row)
+        if operation_keys is not None and key not in operation_keys:continue
+        identity=row['observation_id']
         if identity in seen:
             if seen[identity]!=key:raise ValueError('saved frame identity has conflicting context')
             continue
