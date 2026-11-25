@@ -314,6 +314,60 @@ def test_streamed_reduction_returns_compute_while_writing(monkeypatch):
     finally:pool.close()
 
 
+def test_summary_trace_queries_use_shared_pool_capacity(tmp_path, monkeypatch):
+    from perfsage import native_unit
+    from perfsage.vnext.summary_sources import SummarySourceInputs, map_summary_queries
+
+    sources = []
+    entered = {}
+    for index in range(4):
+        source_id = str(index)
+        path = tmp_path / f'{source_id}.hitrace'
+        path.write_text('# tracer: nop\n', encoding='utf8')
+        sources.append(dict(source_id=source_id, path=str(path), format='text_ftrace', status='observed'))
+        entered[source_id] = Event()
+    release = Event()
+
+    def native(request, *, cancelled):
+        source_id = request['source']['source_id']
+        entered[source_id].set()
+        assert release.wait(10)
+        return source_id
+
+    monkeypatch.setenv('PERFSAGE_SUMMARY_FACT_REUSE', '0')
+    monkeypatch.setattr(native_unit, 'execute', native)
+    pool = ComputePool(4)
+    pool.start()
+    pool.register('analysis', (1, 'analysis'))
+    pool.register('summary', (2, 'summary'))
+    analysis = ComputeClient(pool.address, 'analysis', 4)
+    inputs = SummarySourceInputs(tmp_path, dict(sources=sources, config={}),
+                                 compute_admission=ComputeClient(pool.address, 'summary', 4))
+
+    def query(source_id):
+        with inputs.borrow([source_id], lambda: None) as prepared:
+            return inputs.execute(dict(source=prepared[source_id]), cancelled=lambda: False)
+
+    try:
+        with inputs.cached(), ThreadPoolExecutor(max_workers=1) as runner:
+            try:
+                with analysis.acquire(1, lambda: None):
+                    result = runner.submit(lambda: list(map_summary_queries(inputs, query, entered)))
+                    deadline = monotonic() + 5
+                    while sum(event.is_set() for event in entered.values()) < 3 and not result.done():
+                        assert monotonic() < deadline
+                        sleep(.01)
+                    assert sum(event.is_set() for event in entered.values()) == 3
+                    assert pool._call(lambda: pool.used) == 4
+                assert all(event.wait(5) for event in entered.values())
+            finally:
+                release.set()
+            assert result.result(timeout=5) == list(entered)
+            assert pool._call(lambda: pool.used) == 0
+    finally:
+        pool.close()
+
+
 def test_summary_frame_comparison_uses_available_compute(tmp_path,monkeypatch):
     from perfsage.vnext import operation_frame_review as review
     from perfsage.vnext.summary_sources import SummarySourceInputs

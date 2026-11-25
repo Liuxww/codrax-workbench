@@ -531,7 +531,7 @@ class Scheduler:
                 options={}
                 if compute_owner:
                     self.active[job['id']]['compute_token']=token
-                    options['compute_pool']=(self.compute_pool.address,min(64,self.compute_pool.capacity))
+                    options['compute_pool']=(self.compute_pool.address,self.compute_pool.capacity)
                 if self.summary_model is not None:options['summary_model']=self.summary_model
                 tree.release(token,**options)
         except Exception:

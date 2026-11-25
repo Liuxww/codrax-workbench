@@ -42,16 +42,17 @@ def test_launch_order_uses_submission_across_projects_and_task_kinds(store,monke
     assert launched==['first','second','third']
 
 
-def test_launch_registers_attempt_priority_without_reserving_plan_width(store,monkeypatch):
+@pytest.mark.parametrize('capacity', [4, 80])
+def test_launch_registers_attempt_priority_without_reserving_plan_width(store,monkeypatch,capacity):
     job(store,'launch',created=3)
     tree=Mock(pid=123,identity='synthetic-owned')
     monkeypatch.setattr('perfsage.workbench.scheduler.ProcessTree',lambda *a,**kw:tree)
-    scheduler=Scheduler(store,dict(workers=4))
-    scheduler.compute_pool=Mock(address=('127.0.0.1',12345),capacity=4)
+    scheduler=Scheduler(store,dict(workers=capacity))
+    scheduler.compute_pool=Mock(address=('127.0.0.1',12345),capacity=capacity)
     with store.db() as db:
         row=db.execute("SELECT * FROM jobs WHERE id='launch'").fetchone()
     scheduler._launch(row,3)
     active=scheduler.active['launch']
     assert active['workers']==0
     scheduler.compute_pool.register.assert_called_once_with(active['compute_token'],(3,'launch'))
-    tree.release.assert_called_once_with(active['compute_token'],compute_pool=(('127.0.0.1',12345),4))
+    tree.release.assert_called_once_with(active['compute_token'],compute_pool=(('127.0.0.1',12345),capacity))

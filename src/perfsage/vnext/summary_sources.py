@@ -2,13 +2,12 @@
 from contextlib import contextmanager, ExitStack, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from itertools import islice
 import json
 import logging
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from uuid import uuid4
 from perfsage import native_unit
 from perfsage.native_trace_text import export_frame_window, export_window
@@ -18,7 +17,6 @@ from .source_preparation import prepare_sources, native_raw_format
 from .source_snapshot import _source_location_error, _source_snapshot_error
 
 
-_TRACE_CONCURRENCY = 2
 _RECEIPT_CACHE_BYTES = 8 * 1024 * 1024
 LOG = logging.getLogger(__name__)
 
@@ -36,12 +34,7 @@ def uncached_summary_executor(inputs):
 
 def map_summary_queries(inputs, query, items):
     pool = getattr(inputs, 'query_pool', None)
-    if pool is None:
-        yield from map(query, items)
-        return
-    items = iter(items)
-    while batch := tuple(islice(items, _TRACE_CONCURRENCY)):
-        yield from pool.map(query, batch)
+    yield from (map(query, items) if pool is None else pool.map(query, items))
 
 
 class SummarySourceInputs:
@@ -56,7 +49,6 @@ class SummarySourceInputs:
         self._source_keys = {sid: row.get('acquisition_ref') or row.get('acquired_ref') or row.get('path') or sid
                              for sid, row in self.sources.items()}
         self._source_locks = {key: Lock() for key in self._source_keys.values()}
-        self._trace_slots = BoundedSemaphore(_TRACE_CONCURRENCY)
         self._receipt_lock = Lock()
         self.query_pool = None
         self._query = None
@@ -69,8 +61,9 @@ class SummarySourceInputs:
             if environ.get('PERFSAGE_SUMMARY_FACT_REUSE') != '0':
                 directory = stack.enter_context(TemporaryDirectory(prefix='summary-facts-', dir=self.run))
                 self._query = stack.enter_context(native_unit.summary_fact_cache(directory))
-            # Bound the number of resident native queries across all operations.
-            self.query_pool = ThreadPoolExecutor(max_workers=_TRACE_CONCURRENCY, thread_name_prefix='summary-trace')
+            # Each native query obtains its own permit from the shared pool.
+            workers = self.compute_admission.capacity if self.compute_admission is not None else 2
+            self.query_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='summary-trace')
             try:
                 yield self
             finally:
@@ -148,7 +141,7 @@ class SummarySourceInputs:
         planned = [self.sources[identity] for identity in identities]
         with ExitStack() as guards:
             locks = [self._source_locks[key] for key in sorted({self._source_keys[identity] for identity in identities})]
-            for lock in (*locks, self._trace_slots):
+            for lock in locks:
                 while True:
                     check()
                     if lock.acquire(timeout=.1):

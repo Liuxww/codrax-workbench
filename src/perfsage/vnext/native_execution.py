@@ -92,7 +92,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # The parallel case consumer already checks deadlines and task
         # authority. Waiting unit threads observe its abort without polling SQL.
         return compute_admission.acquire(required,check_compute_wait) if compute_admission is not None else nullcontext(required)
-    compute_workers=compute_admission.capacity if compute_admission is not None else workers
+    compute_workers=min(64,compute_admission.capacity) if compute_admission is not None else workers
     tools=(ToolSession(run,codrax=config.get('codrax',{}),io_conversion=({} if deferred_io else config.get('io_conversion',{})),cancelled=stopped,guard=guard,compute=compute) if
            trace_jobs and (config.get('codrax',{}).get('enabled') or
                           (io_config.get('enabled') and not directory_io and not deferred_io)) else None)
