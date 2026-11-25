@@ -155,7 +155,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         decisions.append(decision)
         operation_bounds, capture_bounds, boundaries, durations, selected = {}, {}, {}, {}, {}
         trace_windows = {}
-        duration_by_side = {}
+        duration_by_side, reference_timing = {}, {}
         repeated = False
         selected_indexes = {}
         for side in _SIDES:
@@ -250,6 +250,9 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 elif duration is not None:
                     durations[sid] = (duration, 'unix' if domain == 'unix' else 'trace', window_basis)
                 basis = (window_basis or 'operation_list') if duration is not None else 'saved_frame_scope'
+                if (duration is not None and not uncertainty and basis != 'capture_envelope'
+                        and domain in ('trace', 'absolute', 'unix') and gaps.get(sid) != 'trace_loss_observed'):
+                    reference_timing[sid] = (duration, 'unix' if domain == 'unix' else 'trace', basis)
                 platforms = (source.get('frame_platform'), source.get('analysis_platform'), source.get('platform'))
                 platform = next((value for value in platforms if value in ('guest', 'host')), None)
                 platform = platform or next((value for value in platforms if value not in (None, '', 'all')), None)
@@ -377,6 +380,11 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                     decision['status'] = 'timing_comparable'
                 if high_level_behavior and align_events is not None:
                     fragments = list(_fragment_queries(decision, selected))
+                    if decision.get('duration_comparison') and not decision['duration_comparison']['suspected']:
+                        for part, a, b in fragments:
+                            if not sources[a].get('sha256') or (sources[a]['sha256'], sources[a].get('archive_member')) != (
+                                    sources[b]['sha256'], sources[b].get('archive_member')):
+                                part['reference_windows'] = part['observed_windows']
                     decision['fragment_comparisons'] = [part for part, _, _ in fragments]
                     pending.extend((part, a, b, True) for part, a, b in fragments
                                    if not sources[a].get('sha256') or (
@@ -385,6 +393,13 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             else:
                 decision['reason'] = 'operation_trace_coverage'
             continue
+        if high_level_behavior and a in reference_timing and b in reference_timing:
+            target, *target_basis = reference_timing[a]
+            baseline, *baseline_basis = reference_timing[b]
+            delta = abs(target-baseline)
+            if target_basis == baseline_basis and (delta < _DURATION_DIFFERENCE_NS or
+                                                   delta*100 < baseline*_DURATION_DIFFERENCE_PERCENT):
+                decision['reference_windows'] = {sid: capture_bounds[sid] for sid in (a,b)}
         pending.append((decision, a, b, repeated or occurrence is not None))
 
     # Give the existing event query the verified range from each operation's
@@ -431,6 +446,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             sid = comparison['source_id']
             decision['reason'] = comparison['reason']
             decision['coverage_gaps'].setdefault(sources[sid]['side'], {})[sid] = comparison['reason']
+            if comparison['reason'] == 'trace_loss_observed':
+                decision.pop('reference_windows', None)
             continue
         if comparison.get('schema') == 'native-operation-behavior-comparison/1':
             decision['behavior'] = comparison
@@ -439,6 +456,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                               for sid in (a, b))
                           or any((capture['trace_integrity'] or {}).get('status') == 'loss_observed'
                                  for capture in comparison['captures']))
+            if lost_trace:
+                decision.pop('reference_windows', None)
             compatible = []
             for index, segment in enumerate(comparison['segments'] if not lost_trace else ()):
                 bounds = {a: segment['target'], b: segment['baseline']}
@@ -526,7 +545,12 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     return result
 
 
-def limit_to_comparable_flow(plan, flow):
+def has_reference_windows(flow):
+    return any(item.get('reference_windows') for decision in flow.get('executions', ())
+               for item in (decision, *decision.get('fragment_comparisons', ())))
+
+
+def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
     """Project a report-only plan onto the confirmed Trace ranges."""
     scoped = copy(plan)
     scoped.admitted_stages = flow.get('stages')
@@ -590,4 +614,25 @@ def limit_to_comparable_flow(plan, flow):
               for side in ('target', 'baseline')}
     scoped.operation = dict(plan.operation, target_count=counts['target'], baseline_count=counts['baseline'],
                             frame_count_delta=counts['target']-counts['baseline'])
+    if allow_reference_work and modern:
+        scoped.reference_frames = {identity: plan.rows[identity] for identity in plan.targets
+                                   if plan.rows[identity].get('metric_kind') == 'jank'}
+        scopes = defaultdict(list)
+        indexes = defaultdict(int)
+        for decision in flow['executions']:
+            for item in (decision, *decision.get('fragment_comparisons', ())):
+                if not (windows := item.get('reference_windows')):
+                    continue
+                execution = item['execution_id']
+                target, = (sid for sid in windows if plan.sources[sid]['side']=='target')
+                # Negative indexes identify reference windows only. Strict stage indexes stay frozen.
+                indexes[execution] -= 1
+                scopes[target].append(dict(execution_id=execution, index=indexes[execution], windows=windows,
+                    occurrence=item.get('occurrence'), operation_windows=item['operation_windows']))
+                for sid in windows:
+                    scoped.sources[sid] = plan.sources[sid]
+        for frame in scoped.reference_frames.values():
+            sid = frame['source_id']
+            scoped.sources[sid] = plan.sources[sid]
+        scoped.reference_scopes = dict(scopes)
     return scoped

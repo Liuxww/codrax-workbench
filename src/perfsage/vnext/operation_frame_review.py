@@ -427,6 +427,13 @@ def review_operation_frames(plan, settings, check):
             previous_frame_id=plan.frame(old)['vsync_id'] if old else None,
             admitted=[], rejected=[], decision='unreviewed', model_reason='缺少可核对的应用线程帧目录。',
             **({'preanalysis_candidates':row['preanalysis_candidates']} if 'preanalysis_candidates' in row else {})))
+    reported = {row['observation_id'] for row in rows}
+    for identity, frame in getattr(plan, 'reference_frames', {}).items():
+        if identity not in reported:
+            rows.append(dict(execution_id=plan.sources[frame['source_id']]['test_case_execution_id'], side='target',
+                frame_id=(frame.get('frame_metrics') or {}).get('vsync_id',frame.get('vsync_id')),
+                observation_id=identity, admitted=[], rejected=[], decision='unreviewed',
+                model_reason='目标帧不在严格可比阶段内。'))
     atomic_json(plan.directory/'operation-frame-candidate-review.json', dict(policy=REVIEW_POLICY,
         input_sha256=plan.input_sha256, rows=rows), ensure_ascii=False)
     return rows

@@ -357,6 +357,20 @@ class FramewisePlan:
                 base=dict(base,side='baseline',operation_id=operation['operation_id'])
                 self.rows.setdefault(base['observation_id'],base)
                 self.candidates[identity]=base['observation_id']
+        self.saved_operation_references={}
+        for identity in self.targets:
+            row=self.rows[identity]
+            if row.get('metric_kind')!='jank' or not operation.get('has_baseline',True):
+                continue
+            references=list(row.get('preanalysis_candidates') or ())
+            match=row.get('comparison') or {}
+            if (candidate_id:=self.candidates.get(identity)) and match.get('reference_scope')!='cross_execution':
+                candidate=self.rows[candidate_id]
+                state={'normal':0,'jank':1}.get(candidate.get('frame_status'),candidate.get('native_decision_state'))
+                if state in (0,1):
+                    references.append(dict(candidate,frame_id=(candidate.get('frame_metrics') or {}).get(
+                        'vsync_id',candidate.get('vsync_id')),state=state))
+            self.saved_operation_references[identity]=references
         if not operation.get('has_baseline',True):
             self.reviews={identity:dict(target_observation_id=identity,decision='target_only',
                 candidate_observation_id='',reason='单版本任务，不适用基线匹配。') for identity in self.targets}

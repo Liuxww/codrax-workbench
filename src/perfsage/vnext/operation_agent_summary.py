@@ -268,6 +268,11 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         strategy['operation_evidence']=OPERATION_EVIDENCE_VERSION
     if framewise and flow is not None:
         strategy['execution_flow']=dict(basis=flow.get('basis','operation_events/1'),windows=flow['windows'])
+        reference_windows=[(item['execution_id'],item.get('occurrence'),item['reference_windows'])
+            for execution in flow.get('executions', ()) for item in (execution,*execution.get('fragment_comparisons', ()))
+            if item.get('reference_windows')]
+        if reference_windows:
+            strategy['execution_flow']['reference_windows']=reference_windows
         if review_candidates:
             strategy['execution_flow']['stages']=flow['stages']
             strategy['matching_guide']=digest(Path(__file__).with_name('guides')/'operation-comparison.md')
@@ -330,8 +335,9 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             investigations=FramewisePlan(directory,context.manifest,packet_operation,frozen,endpoints)
             investigations.matching_review_enabled=False
             if flow is not None:
-                from .operation_execution_flow import limit_to_comparable_flow
-                investigations=limit_to_comparable_flow(investigations,flow)
+                from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow
+                investigations=limit_to_comparable_flow(investigations,flow,
+                    **({'allow_reference_work':True} if has_reference_windows(flow) else {}))
                 if review_candidates or review_snapshot is not None:
                     investigations.candidate_review_enabled=True
                     investigations.operation_configuration=context.manifest['config']
@@ -517,7 +523,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
     work=dict(schema='operation-frame-work-comparison/1',rows=[],focus_windows=[],source_windows={})
     radar=[]
     frame_pairs,frame_findings=[],[]
-    measurements=dict(pairs=[],samples={},shared_cpu={})
+    measurements=dict(pairs=[],samples={},shared_cpu={},reference_windows={})
     stage_scan={}
     measured=False
     queried_targeted=False
@@ -534,7 +540,8 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
         ledger=operation_ledger.comparison_ledger(operation,ledger_rows,pairs,findings,
                                                   execution_flow=scoped_flow,work=local)
         operation_ledger.supplement_render_waits(plan,local,ledger,check)
-        radar_rows=operation_radar_work.collect(plan,local,rows,check,ledger=ledger)
+        radar_work=dict(local,rows=[row for row in local['rows'] if not row.get('reference_context_only')])
+        radar_rows=operation_radar_work.collect(plan,radar_work,rows,check,ledger=ledger)
         operation_ledger.handoff_dependency_resources(local,ledger,radar_rows)
         radar.extend(radar_rows)
         frame_pairs.extend(pairs)
@@ -545,7 +552,8 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
             work['rows'].extend(local['rows'])
             work['focus_windows'].extend(local['focus_windows'])
             work['source_windows'].update(local['source_windows'])
-        if not any(row.get('candidates') or (row['side']=='target' and row.get('point_comparisons'))
+        if not any(row.get('candidates') or (row['side']=='target' and row.get('point_comparisons')) or
+                   (row.get('reference_context_only') and row.get('stage_windows'))
                    for row in local['rows']):
             continue
         background_stages=()
@@ -573,6 +581,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
         measurements['pairs'].extend(result['pairs'])
         measurements['samples'].update(result['samples'])
         measurements['shared_cpu'].update(result['shared_cpu'])
+        measurements['reference_windows'].update(result.get('reference_windows', {}))
         for sid, scan in result.get('stage_scan',{}).items():
             stage_scan.setdefault(sid,{}).update(scan)
     directory=plan.directory
@@ -619,7 +628,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     from .summary_framewise import FramewisePlan,assemble_framewise
     from .operation_evidence import compare
     from . import operation_ledger
-    from .operation_execution_flow import limit_to_comparable_flow, review_execution_flow
+    from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow, review_execution_flow
     from .operation_radar import align_operation_events
     from .summary_sources import SummarySourceInputs
     from .summary_statistics import SavedStatistics
@@ -646,7 +655,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         check()
         identity=operation['operation_id'];path,_=paths[identity]
         flow=evidence.get(identity, {}).get('execution_flow') if reuse else None
-        if reuse and (identity not in statistics or (flow is not None and not flow['windows'])):
+        if reuse and (identity not in statistics or
+                      (flow is not None and not flow['windows'] and not (investigate and has_reference_windows(flow)))):
             return None
         try:
             directory=path.parent/('statistics-'+identity);directory.mkdir(exist_ok=True)
@@ -685,7 +695,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         for row in flow['executions'] for part in (row, *row.get('fragment_comparisons', ()))):
                     flow['behavior_followup_pending']=True
                 evidence[identity]=dict(execution_flow=flow)
-                if not flow['windows']:
+                if not flow['windows'] and not (investigate and has_reference_windows(flow)):
                     summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
                                                 execution_flow=flow,preanalysis_statistics=summary_groups)
                     return None
@@ -739,7 +749,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         operation, plan, flow, directory, unscoped_plan, selected_for_work, depth = item
         identity=operation['operation_id']
         raw_delta=operation.get('frame_count_delta')
-        modern=investigate and bool(getattr(plan,'admitted_stages',None))
+        reference_work=bool(investigate and flow and has_reference_windows(flow))
+        modern=investigate and (bool(getattr(plan,'admitted_stages',None)) or reference_work)
         def save_background(scoped_flow, *, stage_scan=None):
             try:
                 resources = operation_resources.collect(sources,unscoped_plan,scoped_flow,check,
@@ -760,6 +771,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         try:
             if depth:
                 from .operation_frame_review import review_operation_frames
+                if reference_work:
+                    plan=limit_to_comparable_flow(unscoped_plan,flow,allow_reference_work=True)
                 plan.operation_configuration=context.manifest['config']
                 plan.source_inputs=sources
                 before=set(plan.rows)
@@ -795,8 +808,9 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             operation, plan, flow, _, _ = item
             delta=operation.get('frame_count_delta')
             within_budget=_within_operation_budget(intensity,depth_count,depth_delta,version_delta,delta or 0)
-            depth=bool(investigate and getattr(plan,'admitted_stages',None) and within_budget and
-                       delta is not None and delta>=0 and plan.operation['target_count'])
+            depth=bool(investigate and within_budget and delta is not None and delta>=0 and (
+                       getattr(plan,'admitted_stages',None) and plan.operation['target_count'] or
+                       flow and has_reference_windows(flow) and operation['target_count']))
             selected_for_work=investigate
             if medium:
                 # Positive operations with a comparable window consume the same
@@ -960,6 +974,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             investigate=initial_investigation,allow_trace=not initial_investigation,source_inputs=source_inputs,
             publish_first=publish_first if initial_investigation and on_progress is not None else None)
     if initial_investigation:
+        from .operation_execution_flow import has_reference_windows
         comparison=base['overview']['operation_comparison']
         admissible=[]
         coverage_by_operation={}
@@ -971,7 +986,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         for row in comparison['rows']:
             evidence=row.get('operation_evidence') or {}
             flow=evidence.get('execution_flow')
-            if flow and flow['windows']:
+            if flow and (flow['windows'] or has_reference_windows(flow)):
                 admissible.append(row)
                 identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
                 coverage_by_operation[identity]=flow

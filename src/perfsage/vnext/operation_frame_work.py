@@ -14,6 +14,64 @@ def detail_window_min_ns(frame):
     return min((frame['end_ns']-frame['start_ns']+99)//100,1_000_000)
 
 
+def _reference_context(plan, identity, focal, stage, review):
+    sid = focal['source_id']
+    first, last = focal['start_ns'], focal['end_ns']
+    occurrence = [item for item in plan.reference_scopes.get(sid, ())
+                  if item['execution_id'] == str(review['execution_id'])
+                  and item['windows'][sid][0] <= first < last <= item['windows'][sid][1]]
+    operation = occurrence[0] if len(occurrence) == 1 else None
+    scope = operation or stage
+    saved = plan.saved_operation_references.get(identity, ())
+    controls, unused, seen = [], [], set()
+    for frame in saved:
+        source = frame['source_id']
+        start, end = frame['start_ns'], frame['end_ns']
+        token = (source,frame['thread_id'],start,end,frame['frame_id'])
+        if token in seen:
+            continue
+        seen.add(token)
+        source_identity = plan.sources.get(source, {})
+        if (source_identity.get('side') != 'baseline' or
+                str(source_identity.get('test_case_execution_id')) != str(review['execution_id']) or
+                str(frame.get('execution_id',review['execution_id'])) != str(review['execution_id'])):
+            reason = 'different_execution_or_side'
+        elif (scope is None or source not in scope['windows'] or
+              not scope['windows'][source][0] <= start < end <= scope['windows'][source][1]):
+            reason = 'outside_covered_operation_occurrence'
+        elif (type(frame['frame_id']) is not int or frame['frame_id'] < 0 or
+              type(frame['thread_id']) is not int or frame['thread_id'] <= 0 or frame['state'] not in (0,1)):
+            reason = 'saved_frame_identity_unavailable'
+        else:
+            controls.append(frame)
+            continue
+        unused.append(dict(source_id=source,thread_id=frame['thread_id'],frame_id=frame['frame_id'],
+                           start_ns=start,end_ns=end,reason=reason))
+    if controls:
+        level = 'saved_operation_frames'
+    elif stage is not None:
+        scope, level = stage, 'common_stage'
+    elif operation is not None:
+        bounds = operation['operation_windows']
+        relative_start = max(lo-bounds[source][0] for source,(lo,_) in operation['windows'].items())
+        relative_end = min(hi-bounds[source][0] for source,(_,hi) in operation['windows'].items())
+        if relative_start <= first-bounds[sid][0] < last-bounds[sid][0] <= relative_end:
+            scope = dict(operation, windows={source:(lo+relative_start,lo+relative_end)
+                                             for source,(lo,_) in bounds.items()})
+            level = 'operation_window'
+        else:
+            scope = dict(operation,windows={sid:operation['windows'][sid]})
+            level = 'target_only'
+    else:
+        level = 'unavailable'
+    reason = ('saved_reference_used' if controls else
+              'baseline_recording_unavailable_at_frame' if level=='target_only' else
+              'no_usable_saved_reference' if unused else 'no_saved_operation_reference' if scope is not None else
+              'ambiguous_operation_reference_window' if occurrence else 'operation_reference_coverage_unavailable')
+    return scope, controls, dict(level=level,reason=reason,unused_candidates=unused,
+                                 occurrence=operation.get('occurrence') if operation else None)
+
+
 def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None, previous_work=None):
     """Return step-four rows and bounded evidence locations for resource queries.
 
@@ -38,7 +96,9 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
     for review in frame_reviews:
         check()
         identity = review['observation_id']
-        focal = plan.rows[identity]
+        focal = plan.rows.get(identity)
+        if focal is None:
+            focal = plan.reference_frames[identity]
         sid = focal['source_id']
         matching_stages = [stage for stage in stages_by_source[sid]
                            if stage['execution_id'] == review['execution_id']
@@ -51,16 +111,35 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                               source_id=sid, thread_id=focal['thread_id'], start_ns=focal['start_ns'],
                               end_ns=focal['end_ns'], state=1),
                    gaps=[], status='unavailable')
-        if review.get('matching_scope') == 'same_operation_stage':
+        admitted = review['admitted']
+        stage = matching_stages[0] if len(matching_stages) == 1 else None
+        if review['side']=='target' and identity in getattr(plan,'reference_frames', {}):
+            if stage is not None and admitted and review.get('matching_scope') != 'same_operation_stage':
+                level = 'strict_frame' if review['decision']=='retain' else 'verified_frame_group'
+                opposite = next(source for source in stage['windows'] if source!=sid)
+                used = {(frame.get('source_id',opposite),frame['frame_id'],frame['start_ns'],frame['end_ns'])
+                        for frame in admitted}
+                unused = [dict(source_id=frame['source_id'],thread_id=frame['thread_id'],frame_id=frame['frame_id'],
+                               start_ns=frame['start_ns'],end_ns=frame['end_ns'],reason='native_verified_control_preferred')
+                          for frame in plan.saved_operation_references.get(identity, ())
+                          if (frame['source_id'],frame['frame_id'],frame['start_ns'],frame['end_ns']) not in used]
+                row['reference'] = dict(level=level,reason='native_verified_control',unused_candidates=unused)
+            else:
+                scope, controls, reference = _reference_context(plan,identity,focal,stage,review)
+                if stage is not None and not controls and review.get('point_comparisons'):
+                    row['reference'] = dict(reference,level='shared_points',reason='whole_frame_identity_unverified')
+                else:
+                    stage, admitted = scope, controls
+                    row.update(reference=reference,reference_context_only=True,decision='reference_only')
+        if review.get('matching_scope') == 'same_operation_stage' and not row.get('reference_context_only'):
             row['stage_comparison_note'] = review['verification_reason']
         rows.append(row)
-        if len(matching_stages) != 1:
+        if stage is None:
             row['gaps'].append('unique_admitted_stage_unavailable')
             continue
-        stage = matching_stages[0]
         row['stage_index'] = stage['index']
         row['stage_windows'] = stage['windows']
-        if not review['admitted']:
+        if not admitted and not row.get('reference_context_only'):
             if review.get('point_comparisons'):
                 row['point_comparisons'] = review['point_comparisons']
                 row['status'] = 'shared_points_only'
@@ -70,14 +149,14 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
             continue
         other = next((source for source in stage['windows']
                       if plan.sources[source]['side'] != review['side']), None)
-        if other is None:
+        if other is None and not row.get('reference_context_only'):
             row['gaps'].append('opposite_stage_source_unavailable')
             continue
         stage_threads = getattr(plan, 'stage_application_review_threads', {})
         control_thread = stage_threads.get((stage['execution_id'], stage['index'], other))
         controls = [(other, candidate.get('thread_id') or control_thread or plan.application_review_threads.get(other),
                      candidate['start_ns'], candidate['end_ns'], candidate['frame_id'], candidate.get('state'),
-                     None) for candidate in review['admitted']]
+                     None) for candidate in admitted]
         members = [(sid, focal['thread_id'], focal['start_ns'], focal['end_ns'], review['frame_id'], 1, identity)]
         for source, thread, start, end, frame_id, state, observed in members + controls:
             lo, hi = stage['windows'][source]
@@ -90,7 +169,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                 # The report may begin a radar frame before its doFrame marker.
                 # Only a stage-reviewed marker of this observation can open the
                 # native work window. Keep the original report identity and span.
-                if 'focal_start_ns' in review:
+                if 'focal_start_ns' in review and not row.get('reference_context_only'):
                     marker = review['focal_start_ns']
                     close = review['focal_end_ns']
                     if review['focal_thread_id'] != thread or not (start <= marker < end and lo <= marker < close <= hi):
@@ -156,7 +235,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
 
     pairs = []
     for row in rows:
-        if not row['candidates']:
+        if not row['candidates'] and not row.get('reference_context_only'):
             continue
         for frame in [row['focal'], *row['candidates']]:
             work = measurements.get(frame.get('work_id'))
@@ -172,6 +251,10 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                 continue
             frame['work'] = work
         focal = row['focal']
+        if row.get('reference_context_only'):
+            row['status'] = 'reference_observed' if 'work' in focal and all(
+                'work' in frame for frame in row['candidates']) else 'partial' if 'work' in focal else 'unavailable'
+            continue
         if 'work' in focal:
             pairs.append(dict(id=row['observation_id'], focal=focal['work'],
                               focal_thread_id=focal['thread_id'],

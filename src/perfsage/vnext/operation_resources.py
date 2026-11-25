@@ -278,6 +278,7 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
                     prior[(sid, frame['observation_id'], frame['thread_id'], frame['start_ns'], frame['end_ns'],
                            frame.get('frame_id'))] = (frame, source_receipt)
     grouped, samples, reused, pairs = defaultdict(dict), {}, {}, []
+    reference_requests = defaultdict(dict)
     native_queries, aliases = {}, {}
     shared_cpu = {}
 
@@ -344,7 +345,8 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
         check()
         minimum=pair.get('detail_min_ns',0)
         key = pair['execution_id'], pair.get('stage_index')
-        stage_windows = stages.get(key, {})
+        reference_only = pair.get('reference_context_only', False)
+        stage_windows = pair.get('stage_windows', {}) if reference_only else stages.get(key, {})
         if pair['side']=='target' and pair.get('point_comparisons'):
             shared_cpu[pair['observation_id']] = [
                 dict(frame_id=control['frame_id'], point=point['point'], windows=[
@@ -360,6 +362,16 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
                 continue
         entry = dict(execution_id=key[0], stage_index=key[1], stage_windows=stage_windows, side=pair['side'],
                      observation_id=pair['observation_id'], focal=None, candidates=[], gaps=list(pair.get('gaps', ())))
+        if reference_only:
+            entry['reference_context_only'] = True
+            if not pair['candidates']:
+                entry['reference_window_ids'] = {}
+                for sid,(start,end) in stage_windows.items():
+                    identity = stable_id('operation-resource-context',(sid,start,end))
+                    reference_requests[sid].setdefault(identity,dict(id=identity,start_ns=start,end_ns=end,frames=[]))
+                    entry['reference_window_ids'][sid] = identity
+                pairs.append(entry)
+                continue
         file_detail=runnable_detail=True
         if on_demand:
             # Use the same request on both sides. Missing scheduler coverage
@@ -388,6 +400,10 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
                 platform = plan.sources[sid].get('platform') or plan.sources[sid].get('analysis_platform')
                 frame = dict(frame, frame_platform='aosp' if platform in ('android','aosp','guest') else platform)
                 result['frame'] = schedule(frame, frame, stage_windows, dependency=False, **detail)
+                if reference_only:
+                    result['intervals'] = []
+                    sides.append(result)
+                    continue
                 measured = (frame.get('work') or {}).get('in_frame') or {}
                 if ((pair.get('comparison') or {}).get('in_frame', {}).get('status')=='measured'
                         and (measured.get('start_ns'), measured.get('end_ns')) ==
@@ -442,6 +458,8 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
         pairs.append(entry)
 
     requests = {sid: list(by_range.values()) for sid, by_range in grouped.items()}
+    for sid, windows in reference_requests.items():
+        requests.setdefault(sid,[]).extend(windows.values())
     background_ids = defaultdict(dict)
     for stage in background_stages:
         key = stage['execution_id'], stage['index']
@@ -518,18 +536,41 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
         sample.update(status='observed' if covered or any(evidence['families'].values()) or
                       evidence.get('content_paths') or presented else 'unavailable', scheduler_coverage=scheduler,
                       gaps=gaps, evidence=evidence, origin='saved' if query_id in reused else 'targeted_query')
-    return dict(pairs=pairs, samples=samples, shared_cpu=shared_cpu, stage_scan=stage_scan)
+    reference_windows = {}
+    for sid, windows in reference_requests.items():
+        source = sources.get(sid, {})
+        for identity, request in windows.items():
+            receipt = measured.get(sid, {}).get(identity)
+            loss = (source.get('trace_integrity') or {}).get('status') == 'loss_observed'
+            reason = None
+            if loss:
+                reason = 'trace_loss_observed'
+            elif receipt is None:
+                reason = source.get('reason') or ('stage_window_exceeds_native_query_budget'
+                    if identity in source.get('outside_budget', ()) else 'native_interval_receipt_missing')
+            families = receipt['families'] if receipt is not None and not loss else {}
+            if reason is None and not any(family['status']=='observed' for family in families.values()):
+                reason = 'reference_window_evidence_unavailable'
+            reference_windows[identity] = dict(source_id=sid,start_ns=request['start_ns'],end_ns=request['end_ns'],
+                status='unavailable' if reason else 'observed', reason=reason,
+                capture_layer=source.get('layer'), platform=source.get('platform'),
+                families=families)
+    return dict(pairs=pairs, samples=samples, shared_cpu=shared_cpu, stage_scan=stage_scan,
+                **({'reference_windows':reference_windows} if reference_windows else {}))
 
 
 def compare_targeted(inputs, plan, work, measured, check):
     pairs, samples, shared_cpu = (measured[key] for key in ('pairs','samples','shared_cpu'))
     execute = uncached_summary_executor(inputs)
-    file_io = _compare_file_io(plan, pairs, samples, check, execute=execute)
-    runnable = _compare_runnable(pairs, samples, check, execute=execute)
-    local = _compare_local_resources(pairs, samples, check, execute=execute)
+    causal_pairs = [pair for pair in pairs if not pair.get('reference_context_only')]
+    file_io = _compare_file_io(plan, causal_pairs, samples, check, execute=execute)
+    runnable = _compare_runnable(causal_pairs, samples, check, execute=execute)
+    local = _compare_local_resources(causal_pairs, samples, check, execute=execute)
     return dict(schema='operation-targeted-resources/1', pairs=pairs, samples=samples, shared_cpu=shared_cpu,
                 file_io=file_io, runnable=runnable, local_comparisons=local,
-                resource_assessments=_compare_resource_dimensions(pairs, samples, work, check, execute=execute), causal_claim=False)
+                resource_assessments=_compare_resource_dimensions(causal_pairs, samples, work, check, execute=execute),
+                **({'reference_windows':measured['reference_windows']} if measured.get('reference_windows') else {}),
+                causal_claim=False)
 
 
 def collect_targeted(inputs, plan, flow, work, check, *, background=None, on_demand=False):

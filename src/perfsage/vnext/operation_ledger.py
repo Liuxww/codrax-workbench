@@ -244,7 +244,26 @@ def comparison_ledger(operation, rows, pairs=(), findings=(), *, execution_flow=
     measurements = []
     point_comparisons = []
     dependency_waits = []
-    for item in (work or {}).get('rows', ()):
+    work_rows = (work or {}).get('rows', ())
+    strict_rows = [row for row in work_rows if not row.get('reference_context_only')]
+    resources_by_frame = {item['observation_id']:item for item in (targeted or {}).get('pairs', ())
+                          if item.get('reference_context_only')}
+    frame_references = []
+    for item in work_rows:
+        if not (reference := item.get('reference')):
+            continue
+        measured = resources_by_frame.get(item['observation_id'], {})
+        controls = [{key: frame[key] for key in ('observation_id','source_id','thread_id','frame_id',
+                                                'start_ns','end_ns','state','work_id','gap') if key in frame}
+                    for frame in item['candidates']]
+        frame_references.append(dict(reference,observation_id=item['observation_id'],execution_id=item['execution_id'],
+            frame_id=item['frame_id'],windows=item.get('stage_windows',{}),status=item['status'],
+            controls=controls or item.get('point_comparisons', []),gaps=item['gaps'],
+            resource_window_ids=measured.get('reference_window_ids',{}),
+            resource_frame_ids=[frame['frame']['query_id'] for frame in
+                [measured.get('focal'), *measured.get('candidates', ())]
+                if frame and (frame.get('frame') or {}).get('query_id')]))
+    for item in strict_rows:
         if points:=item.get('point_comparisons'):
             point_comparisons.append(dict(observation_id=item['observation_id'],side=item['side'],
                 frame_id=item['frame_id'],execution_id=item['execution_id'],stage_index=item['stage_index'],
@@ -290,7 +309,7 @@ def comparison_ledger(operation, rows, pairs=(), findings=(), *, execution_flow=
                 execution_id=item['execution_id'],stage_index=item.get('stage_index'),reasons=reasons))
     stage_comparisons = [dict(side=row['side'],frame_id=row['frame_id'],note=row['stage_comparison_note'],
                               candidates=[frame['frame_id'] for frame in row['candidates']])
-                         for row in (work or {}).get('rows', ()) if row.get('stage_comparison_note') and row['candidates']]
+                         for row in strict_rows if row.get('stage_comparison_note') and row['candidates']]
     return dict(schema=COMPARISON_SCHEMA, raw=raw, comparable=comparable,
         deltas=dict(raw=raw['target']-raw['baseline'] if all(type(v) is int for v in raw.values()) else None,
                     comparable=comparable['target']-comparable['baseline'],
@@ -298,9 +317,11 @@ def comparison_ledger(operation, rows, pairs=(), findings=(), *, execution_flow=
         paired_jank=paired_jank, transitions=transitions, frames=list(frames.values()),
         findings=grouped, attributed_target_frames=explained, dependency_waits=dependency_waits,
         shared_point_comparisons=point_comparisons,
+        **({'frame_references':frame_references} if frame_references else {}),
         **({'stage_frame_comparisons':stage_comparisons} if stage_comparisons else {}),
-        frame_cpu=frame_cpu_evidence(work, targeted=targeted, inventory=frames.values()),
-        frame_milestones=project_frame_milestones((work or {}).get('rows', ()),aliases,frames.values(),transitions),
+        frame_cpu=frame_cpu_evidence(dict(work,rows=strict_rows) if work is not None else work,
+                                     targeted=targeted, inventory=frames.values()),
+        frame_milestones=project_frame_milestones(strict_rows,aliases,frames.values(),transitions),
         gaps=dict(outside_comparable_or_unbound={side: raw[side]-comparable[side]
                   if type(raw[side]) is int and raw[side]>=comparable[side] else None for side in _SIDES},
                   no_unique_pair=[frame['identity'] for frame in frames.values() if frame['jank'] and frame['identity'] not in matched_ids],
@@ -537,6 +558,8 @@ def frame_step_evidence(plan, work, check):
              if review.get('decision')=='retain' and review.get('candidate_observation_id') in plan.rows]
     findings = []
     for row in (work or {}).get('rows', ()):
+        if row.get('reference_context_only'):
+            continue
         focal = row.get('focal')
         if focal is None:
             continue
