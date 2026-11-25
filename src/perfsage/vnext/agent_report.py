@@ -41,7 +41,7 @@ def _verified_fact_packet(packet,cancelled):
         saved_supported_lines=supported_lines)
 
 
-def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,endpoint_concurrency=None,endpoint_admitted=False):
+def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,endpoint_concurrency=None,endpoint_admitted=False,command_timing=None):
     from perfsage.workbench.processes import ProcessTree
     from perfsage.codrax_capacity import endpoint_slot
     from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running,invocation_timeout_seconds
@@ -88,7 +88,10 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                 while True:
                     check();remaining=deadline-time.monotonic()
                     if remaining<=0:raise TimeoutError('%s agent exceeded %.1f seconds'%(task_name,timeout))
-                    try:tree.process.wait(timeout=min(.25,remaining));break
+                    try:
+                        tree.process.wait(timeout=min(.25,remaining))
+                        if command_timing is not None:command_timing['elapsed_seconds']=time.monotonic()-started
+                        break
                     except subprocess.TimeoutExpired:tree.sample()
             if tree.process.returncode:
                 with (directory/'agent.log').open('rb') as stream:
@@ -109,6 +112,8 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
             return report
         except BaseException as exc:
             failure=exc
+            if tree is not None and command_timing is not None:
+                command_timing.setdefault('elapsed_seconds',time.monotonic()-started)
             log('failed',error_type=type(exc).__name__,error=str(exc))
             raise
         finally:

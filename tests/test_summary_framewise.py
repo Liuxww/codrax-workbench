@@ -242,6 +242,33 @@ def test_call_timeout_does_not_retry_or_stop_other_intervals(tmp_path,monkeypatc
     assert sorted(calls)==['f0','f1','f2']
 
 
+def test_trace_preparation_precedes_admission_and_records_only_command_time(tmp_path,monkeypatch):
+    from contextlib import contextmanager
+    from threading import local
+    _,_,owner=plan(tmp_path)
+    worker=local()
+    @contextmanager
+    def slot(endpoints,capacity,check):
+        worker.admitted=True
+        try:yield endpoints[0]
+        finally:worker.admitted=False
+    def export(*args,**kwargs):
+        assert not getattr(worker,'admitted',False)
+        return fake_export(*args,**kwargs)
+    def invoke(endpoint,directory,packet,*args,command_timing,**kwargs):
+        assert worker.admitted
+        command_timing['elapsed_seconds']=0.125
+        raise PermissionError('access denied')
+    monkeypatch.setattr(module,'endpoint_pool_slot',slot)
+    monkeypatch.setattr(module,'export_window',export)
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    results=owner.run(None,lambda:False)
+    receipts=[json.loads(p.read_text('utf8')) for p in tmp_path.rglob('completed.json')]
+    assert len(receipts)==len(results)==3
+    assert all(r['error_type']=='PermissionError' and len(r['attempts'])==1
+               and r['elapsed_seconds']==0.125 for r in receipts)
+
+
 def test_paired_scope_excludes_unpaired_targets(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.reviews={i:dict(target_observation_id=i,decision='no_correspondence',candidate_observation_id='',reason='none') for i in owner.targets}

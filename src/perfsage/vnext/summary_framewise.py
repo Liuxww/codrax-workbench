@@ -524,6 +524,7 @@ class FramewisePlan:
             selected=dict(selected,investigation_json=first['investigation_json'])
         return dict(selected,status='partial' if second.get('trace_context_gap') or second['status']!='succeeded' else 'succeeded',
             elapsed_seconds=first['elapsed_seconds']+second['elapsed_seconds'],
+            interval_wall_seconds=sum(item.get('interval_wall_seconds',item['elapsed_seconds']) for item in (first,second)),
             context_expansion=dict(first_clips=first['clips'],first_attempts=first['attempts'],first_report=first['report'],
                 status=second['status'],clips=second.get('clips',[]),attempts=second.get('attempts',[]),
                 error=second.get('error')))
@@ -565,137 +566,140 @@ class FramewisePlan:
                     self._operation_observation_queue.put((old['operation_observation_id'],old['operation_observation']))
                 return old
         operation_observation=None
+        attempts=[]
         try:
             check()
-            with endpoint_pool_slot(self.endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check) as endpoint:
-                clips=[]
-                borrowed=self.source_inputs.borrow(source_ids,check) if self.source_inputs is not None else nullcontext(self.sources)
-                with borrowed as actual_sources:
-                    sources={sid:dict(actual_sources[sid]) for sid in source_ids}
-                    for source in sources.values():
-                        if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
-                    for window in windows:
-                        check();source=sources[window['source_id']]
-                        path=directory/(window['side']+'.ftrace')
-                        admission=getattr(self.source_inputs,'compute_admission',None)
-                        options=dict(compute_admission=admission) if admission is not None else {}
-                        exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],
-                            cancelled=check,**options)
-                        original=self.sources[window['source_id']]
-                        clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
-                            trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
-                    observations=[]
-                    comparable_stage=group.get('comparable_stage',False)
-                    operation_windows=group.get('operation_windows',[])
-                    operation_clips=[]
-                    for window in operation_windows:
-                        source=sources[window['source_id']]
-                        attachment=next((clip for clip in clips if clip['source_id']==window['source_id']
-                            and clip['export_start_ns']<=window['export_start_ns']
-                            and clip['export_end_ns']>=window['export_end_ns']),None)
-                        operation_clips.append(dict(window,path=attachment['path'] if attachment else source['path'],
-                            format='text_ftrace' if attachment else source['format'],
-                            export_receipt=attachment['export_receipt'] if attachment else {},
-                            trace_name=self.sources[window['source_id']].get('trace_name') or Path(source['path']).name))
-                    segments=group.get('operation_timing_segment')
-                    if comparable_stage and segments:
-                        if all(clip['start_ns']<=start<end<=clip['end_ns']
-                                for clip,(start,end) in zip(operation_clips,segments)):
-                            shortest=min(end-start for start,end in segments)
-                            bins=max(1,min(80,shortest//50_000_000))
-                            for clip,(start,end) in zip(operation_clips,segments):
-                                clip['timing_segment']=dict(start_ns=start,end_ns=end,bins=bins)
-                    operation_context=(_operation_clip_markdown(operation_clips,sources,self.operation_configuration,check,observations,self.source_inputs)
-                        if operation_clips else '')
-                if observations:
-                    operation_observation=dict(sides=observations,comparable_stage=comparable_stage)
-                    operation_observation_id=group['operation_observation_id']
-                    self._operation_observation_queue.put((operation_observation_id,operation_observation))
-                selected=directory/'selected-facts.jsonl';preanalysis_rows=[]
-                for item in ids:
-                    value=dict(self.rows[item])
-                    for field in ('agent_investigation','agent_candidates','baseline','comparison','matching_review','baseline_operation_alignment'):
-                        value.pop(field,None)
-                    # Pair deltas remain reference material only for a retained
-                    # saved pair; the interval request does not invent new pairs.
-                    if item in self.reviews and self.reviews[item]['decision']!='retain':
-                        for field in ('difference_results','difference_investigation'):value.pop(field,None)
-                    preanalysis_rows.append(value)
-                atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
-                readable=directory/'preanalysis.md'
-                preanalysis_text=(_native_preanalysis_markdown(preanalysis_rows,self.sources)+
-                    _matching_reference_markdown(self,group)+_startup_evidence_markdown(self.operation,attachment_source_ids))
-                if source_ids==attachment_source_ids:preanalysis_text+=operation_context
-                atomic_text(readable,preanalysis_text)
-                preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
-                    observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
-                question=_interval_question(self,group,clips,prompt,readable)
-                question+='\n\n已保存的原生首因摘录（供调查参考）：'
-                for clip in clips:
-                    roots=[]
-                    for row in preanalysis_rows:
-                        if row['source_id']!=clip['source_id']:continue
-                        causes=row.get('conclusions') or row.get('analysis_results') or []
-                        name=causes[0].get('root_cause') if causes else None
-                        if name and name not in roots:
-                            roots.append(name)
-                            if len(roots)==3:break
-                    side='目标' if clip['side']=='target' else '基线'
-                    question+='\n'+side+'：'+('、'.join(roots) or '未提供')+'。'
-                packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
-                    request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
-                    operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
-                    clips=clips,preanalysis=preanalysis,question=question)
-                def arguments(endpoint,packet,html,md,request):
-                    args=list(endpoint.get('runtime_args') or [])+['--request',question]
-                    if len(clips)==1:args+=['--htrace',clips[0]['path']]
-                    if not any(arg.split('=',1)[0]=='--pipeline-max-steps' for arg in args):
-                        args+=['--pipeline-max-steps','20']
-                    if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
-                        args+=['--cache-dir',str(html.parent/'cache')]
-                    return args+['--report-html',str(html),'--report-md',str(md),
-                                 '--root-causes-out',str(html.parent/'root-causes.json')]
-                check()
-                from .summary_answer import answer_markdown
-                attempts=[];result=None
-                for number in (1,2):
-                    check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
-                    json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
-                    started=monotonic();failure=None
+            clips=[]
+            borrowed=self.source_inputs.borrow(source_ids,check) if self.source_inputs is not None else nullcontext(self.sources)
+            with borrowed as actual_sources:
+                sources={sid:dict(actual_sources[sid]) for sid in source_ids}
+                for source in sources.values():
+                    if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
+                for window in windows:
+                    check();source=sources[window['source_id']]
+                    path=directory/(window['side']+'.ftrace')
+                    admission=getattr(self.source_inputs,'compute_admission',None)
+                    options=dict(compute_admission=admission) if admission is not None else {}
+                    exported=export_window(source,path,window['export_start_ns'],window['export_end_ns'],
+                        cancelled=check,**options)
+                    original=self.sources[window['source_id']]
+                    clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
+                        trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
+                observations=[]
+                comparable_stage=group.get('comparable_stage',False)
+                operation_windows=group.get('operation_windows',[])
+                operation_clips=[]
+                for window in operation_windows:
+                    source=sources[window['source_id']]
+                    attachment=next((clip for clip in clips if clip['source_id']==window['source_id']
+                        and clip['export_start_ns']<=window['export_start_ns']
+                        and clip['export_end_ns']>=window['export_end_ns']),None)
+                    operation_clips.append(dict(window,path=attachment['path'] if attachment else source['path'],
+                        format='text_ftrace' if attachment else source['format'],
+                        export_receipt=attachment['export_receipt'] if attachment else {},
+                        trace_name=self.sources[window['source_id']].get('trace_name') or Path(source['path']).name))
+                segments=group.get('operation_timing_segment')
+                if comparable_stage and segments:
+                    if all(clip['start_ns']<=start<end<=clip['end_ns']
+                            for clip,(start,end) in zip(operation_clips,segments)):
+                        shortest=min(end-start for start,end in segments)
+                        bins=max(1,min(80,shortest//50_000_000))
+                        for clip,(start,end) in zip(operation_clips,segments):
+                            clip['timing_segment']=dict(start_ns=start,end_ns=end,bins=bins)
+                operation_context=(_operation_clip_markdown(operation_clips,sources,self.operation_configuration,check,observations,self.source_inputs)
+                    if operation_clips else '')
+            if observations:
+                operation_observation=dict(sides=observations,comparable_stage=comparable_stage)
+                operation_observation_id=group['operation_observation_id']
+                self._operation_observation_queue.put((operation_observation_id,operation_observation))
+            selected=directory/'selected-facts.jsonl';preanalysis_rows=[]
+            for item in ids:
+                value=dict(self.rows[item])
+                for field in ('agent_investigation','agent_candidates','baseline','comparison','matching_review','baseline_operation_alignment'):
+                    value.pop(field,None)
+                # Pair deltas remain reference material only for a retained
+                # saved pair; the interval request does not invent new pairs.
+                if item in self.reviews and self.reviews[item]['decision']!='retain':
+                    for field in ('difference_results','difference_investigation'):value.pop(field,None)
+                preanalysis_rows.append(value)
+            atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
+            readable=directory/'preanalysis.md'
+            preanalysis_text=(_native_preanalysis_markdown(preanalysis_rows,self.sources)+
+                _matching_reference_markdown(self,group)+_startup_evidence_markdown(self.operation,attachment_source_ids))
+            if source_ids==attachment_source_ids:preanalysis_text+=operation_context
+            atomic_text(readable,preanalysis_text)
+            preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
+                observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
+            question=_interval_question(self,group,clips,prompt,readable)
+            question+='\n\n已保存的原生首因摘录（供调查参考）：'
+            for clip in clips:
+                roots=[]
+                for row in preanalysis_rows:
+                    if row['source_id']!=clip['source_id']:continue
+                    causes=row.get('conclusions') or row.get('analysis_results') or []
+                    name=causes[0].get('root_cause') if causes else None
+                    if name and name not in roots:
+                        roots.append(name)
+                        if len(roots)==3:break
+                side='目标' if clip['side']=='target' else '基线'
+                question+='\n'+side+'：'+('、'.join(roots) or '未提供')+'。'
+            packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
+                request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
+                operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
+                clips=clips,preanalysis=preanalysis,question=question)
+            def arguments(endpoint,packet,html,md,request):
+                args=list(endpoint.get('runtime_args') or [])+['--request',question]
+                if len(clips)==1:args+=['--htrace',clips[0]['path']]
+                if not any(arg.split('=',1)[0]=='--pipeline-max-steps' for arg in args):
+                    args+=['--pipeline-max-steps','20']
+                if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
+                    args+=['--cache-dir',str(html.parent/'cache')]
+                return args+['--report-html',str(html),'--report-md',str(md),
+                             '--root-causes-out',str(html.parent/'root-causes.json')]
+            check()
+            from .summary_answer import answer_markdown
+            result=None
+            for number in (1,2):
+                check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
+                json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
+                command_timing={};failure=None
+                with endpoint_pool_slot(self.endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check) as endpoint:
                     try:
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
                             argument_builder=arguments,task_name='Trace interval standard request attempt %d'%number,preserve_original=True,
-                            endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True)
+                            endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing)
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:
                         failure=dict(error_type=type(error).__name__,error=str(error));report=None
                         md=attempt/'report.md';html=attempt/'report.html'
                         if md.is_file() and html.is_file() and md.stat().st_size and html.stat().st_size:
                             report=dict(markdown_path=str(md),html_path=str(html),markdown_sha256=digest(md),html_sha256=digest(html))
-                    structured=read_investigation(json_path,clips)
-                    usable_json=bool(structured['roots'] or structured['comparisons'])
-                    raw=Path(report['markdown_path']).read_text('utf-8-sig') if report and report.get('markdown_path') else ''
-                    answer=answer_markdown(raw).strip() if raw else ''
-                    if '# 问题' in raw and '# 回答' not in raw:answer=''
-                    attempts.append(dict(attempt=number,elapsed_seconds=monotonic()-started,output_available=bool(answer),
-                                         structured_output_available=usable_json,failure=failure))
-                    atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
-                    if answer or usable_json:
-                        result=self._interval_record(group,'partial' if failure or not answer else 'succeeded',
-                            report=report,attempts=attempts,clips=clips,investigation_json=structured)
-                        _,_,gap=('\n'+answer).partition('\n'+TRACE_CONTEXT_GAP_HEADING+'\n')
-                        if not failure and gap.strip():result['trace_context_gap']=gap.strip()[:512]
-                        result['answer_markdown']=answer;break
-                    if failure and failure['error_type']=='TimeoutError':
-                        result=self._interval_record(group,'timed_out',error_type='TimeoutError',
-                            error=failure['error'],attempts=attempts,clips=clips)
-                        break
-                if result is None:
-                    result=self._interval_record(group,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts,clips=clips)
+                structured=read_investigation(json_path,clips)
+                usable_json=bool(structured['roots'] or structured['comparisons'])
+                raw=Path(report['markdown_path']).read_text('utf-8-sig') if report and report.get('markdown_path') else ''
+                answer=answer_markdown(raw).strip() if raw else ''
+                if '# 问题' in raw and '# 回答' not in raw:answer=''
+                attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),output_available=bool(answer),
+                                     structured_output_available=usable_json,failure=failure))
+                atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
+                if answer or usable_json:
+                    result=self._interval_record(group,'partial' if failure or not answer else 'succeeded',
+                        report=report,attempts=attempts,clips=clips,investigation_json=structured)
+                    _,_,gap=('\n'+answer).partition('\n'+TRACE_CONTEXT_GAP_HEADING+'\n')
+                    if not failure and gap.strip():result['trace_context_gap']=gap.strip()[:512]
+                    result['answer_markdown']=answer;break
+                if failure and failure['error_type'] in ('TimeoutError','FileNotFoundError','PermissionError'):
+                    status='timed_out' if failure['error_type']=='TimeoutError' else 'failed'
+                    result=self._interval_record(group,status,error_type=failure['error_type'],
+                        error=failure['error'],attempts=attempts,clips=clips)
+                    break
+            if result is None:
+                result=self._interval_record(group,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts,clips=clips)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
             result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',error_type=type(error).__name__,error=str(error))
-        result.update(cache_identity=cache_identity,elapsed_seconds=monotonic()-tick,request_mode=request_mode,
+        result.update(cache_identity=cache_identity,elapsed_seconds=sum(item['elapsed_seconds'] for item in attempts),
+            interval_wall_seconds=monotonic()-tick,request_mode=request_mode,
             prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
         if operation_observation:result.update(operation_observation=operation_observation,operation_observation_id=operation_observation_id)
         atomic_json(marker,result,ensure_ascii=False);return result
@@ -712,12 +716,20 @@ class FramewisePlan:
         investigation_count=len(groups)
         results=dict(self.completed_frames)
         results.update({identity:self.record(identity,'failed',**error) for identity,error in errors.items()})
-        def publish():
+        next_refresh=0.0
+        refresh_pending=False
+        def publish(*,force=False):
+            nonlocal next_refresh,refresh_pending
             progress=dict(completed=len(results),total=len(targets),frames=[results[i] for i in targets if i in results],
                 investigation_count=investigation_count,scope='aligned_trace_intervals')
             try:
                 atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
-                if self.frame_observer is not None:self.frame_observer(progress['frames'])
+                if self.frame_observer is not None:
+                    refresh_pending=True
+                    if force or monotonic()>=next_refresh:
+                        next_refresh=monotonic()+5
+                        self.frame_observer(progress['frames'])
+                        refresh_pending=False
             except native_unit.NativeUnitCancelled:raise
             except Exception:
                 check_cancelled(cancelled)
@@ -739,6 +751,8 @@ class FramewisePlan:
                     if self.frame_observer is not None and new_observations and _operation_sequence_summary(
                             new_observations,self.operation.get('has_baseline',True))[0]:
                         publish()
+                    elif refresh_pending and monotonic()>=next_refresh:
+                        publish()
                     continue
                 for future in done:
                     group=pending.pop(future)
@@ -746,7 +760,7 @@ class FramewisePlan:
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:shared=self._interval_record(group,'failed',error_type=type(error).__name__,error=str(error))
                     for identity in group['target_ids']:results[identity]=self._frame_interval_result(identity,shared)
-                publish()
+                publish(force=not pending)
         return [results[i] for i in targets]
 
     def restore_frame_reports(self,published,*,cancelled):
