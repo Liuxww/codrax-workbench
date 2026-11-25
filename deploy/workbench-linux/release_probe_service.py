@@ -31,9 +31,10 @@ p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-cau
 p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log',action='append',default=[]);p.add_argument('--mode');p.add_argument('--calls',required=True);p.add_argument('--cache-dir');p.add_argument('--pipeline-max-steps',type=int)
 a=p.parse_args();packet=json.loads(Path(a.request_json or 'request.json').read_text('utf-8'))
 kind=packet.get('analysis_task');mode='frame'
+interval=kind in ('trace_difference_analysis','single_trace_interval_analysis')
 if kind in ('frame_difference_analysis','single_frame_analysis','trace_difference_analysis','single_trace_interval_analysis'):
  mode='frame_standard'
- assert not a.root_causes_out and len(a.htrace)<=1 and a.request==packet['question']
+ assert len(a.htrace)<=1 and a.request==packet['question']
  assert (len(packet['clips'])==2)==(kind in ('frame_difference_analysis','trace_difference_analysis'))
  facts=Path(packet['preanalysis']['path']);assert facts.is_file()
  assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
@@ -41,9 +42,10 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
  assert facts.name=='preanalysis.md' and '## 目标帧' in text
  assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in json.loads('['+','.join((facts.parent/'selected-facts.jsonl').read_text('utf-8').splitlines())+']'))
  assert not any(path.endswith('.jsonl') for path in a.log)
- assert a.request.startswith('目标 Trace：') and '；线程 ID：' in a.request
+ assert any(line.startswith('目标 Trace：') for line in a.request.splitlines()) and '；线程 ID：' in a.request
  assert '匹配复核' not in a.request and 'reference_only' not in a.request
- if kind in ('trace_difference_analysis','single_trace_interval_analysis'):
+ if interval:
+  assert a.root_causes_out and Path(a.root_causes_out)==Path(a.report_md).with_name('root-causes.json')
   assert not a.log, 'Trace interval requests provide preanalysis by path in the question'
   assert '；帧号：' in a.request and ('预分析详细结果：'+str(facts)) in a.request
   assert '已保存的原生首因摘录' in a.request and 'read_file' in a.request
@@ -58,7 +60,7 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
    assert clip['export_receipt']['end_ns']==clip['export_end_ns']
    assert clip['export_receipt']['event_count']>0
  else:
-  assert str(facts) in a.log and '；帧 Vsync：' in a.request
+  assert not a.root_causes_out and str(facts) in a.log and '；帧 Vsync：' in a.request
 elif kind=='application_startup':
  mode='startup'
  assert len(a.htrace)<=1
@@ -91,10 +93,11 @@ elif kind=='operation_degradation_comparison':
 
 else:
  assert a.root_causes_out and len(a.htrace)==1 and Path(a.htrace[0]).is_file()
- # Explicitly unknown: protocol acceptance must never invent a confirmed cause.
- Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')),encoding='utf-8')
  assert a.report_md
  Path(a.report_md).write_text('Synthetic frame analysis found no confirmed cause.',encoding='utf-8')
+if interval or mode=='frame':
+ # Explicitly unknown: protocol acceptance must never invent a confirmed cause.
+ Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')),encoding='utf-8')
 if mode!='frame':
  text='SYNTHETIC_AGENT_'+mode.upper()
  Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1><p>'+text+' saved evidence comparison.</p></body></html>',encoding='utf-8')
@@ -666,8 +669,13 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert summary['editor_receipt']['status']=='langchain_verified'
                     assert len(operation_rows)==2 and all(row['target_count']==1 and
                         row['operation_evidence']['editor_receipt']['status']=='langchain_verified' for row in operation_rows)
-                    assert evidence['summary_phases'].count('compose')==3,evidence
-                    assert evidence['summary_tool_calls']==0 and not evidence['agent_modes'],evidence
+                    assert evidence['summary_phases']==['followup','compose','compose','compose'],evidence
+                    assert evidence['summary_tool_calls']==0,evidence
+                    assert evidence['agent_modes']==['frame_standard']*count,evidence
+                    assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*count,evidence
+                    groups=analysis['overview']['trace_frame_analysis']['groups']
+                    frames=[frame for group in groups for frame in group['agent_analysis']['frame_comparisons']]
+                    assert len(frames)==count and all(frame['status']=='succeeded' for frame in frames),frames
                     assert sum(row['action']=='download' for row in calls)-before>=count
                     return dict(evidence,analyzed=count,cases=['music','scroll'],sides=['target'])
                 operations=[row['agent_analysis'] for row in operation_rows if row.get('agent_analysis')]
@@ -693,8 +701,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert summary['investigated_operation_count']==0 and summary['operation_count']==2
                     assert '本轮没有已保存的操作调查结果' in summary['html']
                     assert '未生成逐帧根因汇总，不能据此判断没有性能问题' in summary['html']
-                    assert evidence['summary_model_calls']==0 and evidence['summary_investigations']==0,evidence
-                    assert evidence['summary_operation_ids']==[] and evidence['summary_phases']==[],evidence
+                    # The initial statistics report is edited even without a deep investigation.
+                    assert evidence['summary_model_calls']==1 and evidence['summary_phases']==['compose'],evidence
+                    assert evidence['summary_investigations']==0 and evidence['summary_operation_ids']==[],evidence
                     assert evidence['agent_modes']==[] and evidence['agent_request_kinds']==[],evidence
                     assert not frames and 'SYNTHETIC_' not in summary['html']
                 intervals={frame.get('investigation_id') or frame['comparison_id']:frame for frame in frames}
@@ -745,6 +754,7 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert stage['status']=='succeeded' and stage['finished']==stage['total']==1,stage
                     frames=[frame for row in stage['groups'] for frame in row['agent_analysis']['frame_comparisons']]
                     assert len(frames)==1 and frames[0]['status']=='succeeded',frames
+                    assert frames[0]['investigation_json']['reason_code']=='synthetic_protocol_only',frames
                 return dict(evidence,analysis_intensity=level)
             for level in ('low','medium','high'):
                 run('agent_'+level,lambda level=level:intensity_case(level))
