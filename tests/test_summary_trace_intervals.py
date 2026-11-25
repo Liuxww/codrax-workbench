@@ -579,23 +579,34 @@ def test_aligned_behavior_stage_keeps_comparison_and_attachment_ranges_separate(
         assert (window['export_start_ns'],window['export_end_ns'])==(start-200_000_000,end+200_000_000)
 
 
-@pytest.mark.parametrize('expanded_has_gap',[False,True])
-def test_explicit_boundary_gap_expands_once_and_reuses_both_attempts(tmp_path,monkeypatch,expanded_has_gap):
+def test_explicit_boundary_gap_is_published_without_another_request(tmp_path,monkeypatch):
     plan=owner(tmp_path)
     gap='已有等待证据。\n\n## 裁切边界缺证\n\n基线 TID 20 在 4.2 秒处仍未收到回复。'
-    exports,calls,_=stub_codrax(monkeypatch,answers=(gap,gap if expanded_has_gap else '已找到回复端点。'))
+    exports,calls,_=stub_codrax(monkeypatch,answers=(gap,))
     result=plan.run(None,lambda:False)
-    assert len(calls)==2 and len(exports)==4
-    assert {r['status'] for r in result}=={'partial' if expanded_has_gap else 'succeeded'}
-    first,second=calls
-    assert '基线 TID 20 在 4.2 秒处仍未收到回复' in second['question']
-    for narrow,expanded in zip(first['clips'],second['clips']):
-        assert (narrow['start_ns'],narrow['end_ns'])==(expanded['start_ns'],expanded['end_ns'])
-        assert expanded['export_start_ns']==narrow['export_start_ns']-200_000_000
-        assert expanded['export_end_ns']==narrow['export_end_ns']+200_000_000
-        assert expanded['path']!=narrow['path']
-    assert result[0]['context_expansion']['first_clips']==first['clips']
-    assert plan.run(None,lambda:False)==result and len(calls)==2
+    assert len(calls)==1 and len(exports)==2
+    assert all(r['status']=='succeeded' and r['answer_markdown']==gap for r in result)
+    assert plan.run(None,lambda:False)==result and len(calls)==1
+
+
+@pytest.mark.parametrize('name,content',[
+    ('report.html','<p>saved</p>'),('report.md','# 问题'),('root-causes.json','{}')])
+@pytest.mark.parametrize('failure',[TimeoutError,RuntimeError])
+def test_artifact_survives_command_error_without_content_based_redispatch(tmp_path,monkeypatch,name,content,failure):
+    plan=owner(tmp_path)
+    stub_codrax(monkeypatch)
+    calls=[]
+    def invoke(endpoint,directory,*args,**kwargs):
+        calls.append(directory)
+        (directory/name).write_text(content,'utf8')
+        raise failure('command ended after writing output')
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    result=plan.run(None,lambda:False)
+    assert all(r['status']=='succeeded' and r['attempts'][0]['failure']['error_type']==failure.__name__ for r in result)
+    assert plan.run(None,lambda:False)==result
+    plan.restore_frame_reports({},cancelled=lambda:False)
+    assert set(plan.completed_frames)==set(plan.dispatch_targets)
+    assert len(calls)==1
 
 
 def test_generic_inconclusive_answer_does_not_expand(tmp_path,monkeypatch):
