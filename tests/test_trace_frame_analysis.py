@@ -1,5 +1,7 @@
 """Ordinary Trace publishes first, investigates every jank frame, refreshes cards."""
 import copy
+import json
+from pathlib import Path
 import pytest
 from perfsage import native_unit
 from perfsage.vnext import trace_frame_analysis as trace
@@ -105,13 +107,24 @@ def test_missing_operation_statistics_still_requires_frame_completion_receipt(tm
         dict(run_id=context.manifest['run_id'],terminal_published=True))
 
 
-@pytest.mark.parametrize('first_published',[False,True])
-def test_single_version_automatically_investigates_and_refreshes_published_summary(tmp_path,monkeypatch,first_published):
+@pytest.mark.parametrize('entry',['first_publication','summary_resume','investigation_resume'])
+def test_single_version_automatically_investigates_and_refreshes_published_summary(tmp_path,monkeypatch,entry):
     from perfsage.output_branding import report_path
     from perfsage.vnext import single_version_summary, summary_agent
 
     context,result=ordinary(tmp_path,'medium',deltas=[1])
-    context.manifest['config']['report_summary_scope']='version'
+    context.config=context.manifest['config']
+    context.config['report_summary_scope']='version'
+    result['findings'].rows[0].update(start_ns=300_000_000,end_ns=350_000_000)
+    # Deferred imports record identity and acquisition details. Native
+    # preanalysis discovers the clock bounds, even without a frame match.
+    source=tmp_path/'input.ftrace'
+    source.write_text('# tracer: nop\n'
+        'worker-1 [000] .... 0.300000: tracing_mark_write: B|1|draw\n'
+        'worker-1 [000] .... 0.349999: tracing_mark_write: E\n',encoding='utf8')
+    context.manifest['sources']=[dict(source_id='source-target',side='target',path=str(source),
+        format='text_ftrace',status='observed')]
+    result['sources']=[dict(source_id='source-target',side='target',trace_start_ns=0,trace_end_ns=1_000_000_000)]
     events=[]
 
     def first_summary(context,result,**kwargs):
@@ -121,7 +134,7 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
         overview['operation_comparison']['rows'][0]['operation_evidence']=dict(summary_html='<p>操作首版</p>')
         return result
 
-    if first_published:
+    if entry!='first_publication':
         first_summary(context,result)
         report_path(context.run).write_text('首版',encoding='utf8')
         events.clear()
@@ -135,15 +148,21 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
             events.append('final_report')
         return validated.result
 
-    def investigate(plan,deadline,cancelled):
+    def investigate(endpoint,directory,packet,*args,**kwargs):
         events.append('investigation')
-        root=dict(summary='结构化额外等待',mechanism='sleep_blocking',side='target',source_id='source-target',
-                  thread_name='UI',resource_name=None,phase_name=None,impact_ms=2,
-                  impact_caliber='effective_attribution',causal_qualifier='frame_unproven',window_scope=None)
-        return [plan.record(identity,'succeeded',answer_markdown='## 结论\n- 原始回答只供展示。',
-                            investigation_id='interval',investigation_target_ids=[identity],
-                            investigation_json=dict(roots=[root],comparisons=[]))
-                for identity in plan.targets]
+        assert packet['analysis_task']=='single_trace_interval_analysis'
+        clip,=packet['clips']
+        assert (clip['source_id'],clip['start_ns'],clip['end_ns'])==('source-target',300_000_000,350_000_000)
+        assert (clip['export_start_ns'],clip['export_end_ns'])==(100_000_000,550_000_000)
+        assert 'B|1|draw' in Path(clip['path']).read_text(encoding='utf8')
+        root=dict(rank=1,category='phase_high_load',phase_name='layout',artifact_label=Path(clip['path']).name,
+                  thread_name='UI',impact_seconds=.002,impact_caliber='effective_attribution',
+                  causal_qualifier='frame_unproven',summary='结构化额外等待',evidence=['独占等待'])
+        (directory/'root-causes.json').write_text(json.dumps(dict(artifact_schema_version=1,status='available',
+            trace_root_causes=dict(schema_version=2,root_causes=[root]))),encoding='utf8')
+        report=directory/'report.md'
+        report.write_text('# 回答\n\n原始回答只供展示。',encoding='utf8')
+        return dict(markdown_path=str(report))
 
     async def compose(settings,prompt,evidence,check,**kwargs):
         unit,=evidence['sections']
@@ -157,10 +176,16 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
 
     monkeypatch.setattr(operation_agent_summary,'add_summaries',first_summary)
     monkeypatch.setattr(run_publication,'persist_analysis',persist)
-    monkeypatch.setattr(summary_framewise.FramewisePlan,'run',investigate)
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',investigate)
     monkeypatch.setattr(summary_agent,'request_operation_json',compose)
-    output=run_publication.publish_trace(context,result,[])['overview']
-    assert events==([] if first_published else ['first_summary','first_report'])+[
+    if entry=='investigation_resume':
+        published=run_publication.resume_frame_investigation(context,result,result['findings'],cancelled=lambda:False)
+    else:
+        published=run_publication.publish_trace(context,result,[])
+    output=published['overview']
+    frame,=output['trace_frame_analysis']['groups'][0]['agent_analysis']['frame_comparisons']
+    assert frame['status']=='succeeded',frame.get('error')
+    assert events==(['first_summary','first_report'] if entry=='first_publication' else [])+[
         'investigation','frames','version','final_report']
     version=output['agent_version_summary']
     operation=output['operation_comparison']['rows'][0]['operation_evidence']
@@ -196,7 +221,6 @@ def test_refresh_failure_does_not_stop_codrax_or_final_publication(tmp_path,monk
 @pytest.mark.parametrize('level',['low','medium'])
 def test_low_and_medium_keep_preanalysis_without_codrax_or_pending_summary(tmp_path,monkeypatch,level):
     from perfsage.vnext.summary_publication import summary_publication_pending,summary_run_pending
-    import json
     context,result=ordinary(tmp_path,level)
     monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**k:validated.result)
     monkeypatch.setattr(trace,'analyze',lambda *a,**k:pytest.fail('preanalysis called Codrax'))

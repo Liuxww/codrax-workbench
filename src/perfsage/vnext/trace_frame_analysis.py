@@ -74,6 +74,12 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     from .codrax_runner import validate_config
     from .run_control import cancellation_requested
     root=context.run/'trace-frame-analysis'
+    native_bounds={source['source_id']:dict(trace_start_ns=source['trace_start_ns'],trace_end_ns=source['trace_end_ns'])
+        for source in result.get('sources',()) if 'trace_start_ns' in source and 'trace_end_ns' in source}
+    # A deferred import can lack clock bounds until native preanalysis reads it.
+    # Retain the manifest's source identity and acquisition information.
+    manifest=dict(context.manifest,sources=[dict(source,**native_bounds.get(source['source_id'],{}))
+        for source in context.manifest['sources']])
     stop=Event();lock=RLock();saved={};finished=set()
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     def check():check_cancelled(stopped)
@@ -128,7 +134,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
                 raise RuntimeError('Trace frame preparation failed: '+str(preparation_error)) from preparation_error
             path,_=paths[identity];directory=root/identity;directory.mkdir(exist_ok=True)
             operation={k:v for k,v in group.items() if k not in ('target_ids','target_frames')}
-            plan=FramewisePlan(directory,context.manifest,operation,path,endpoints)
+            plan=FramewisePlan(directory,manifest,operation,path,endpoints)
             admitted=set(group['target_ids'])
             plan.targets=[i for i in plan.targets if i in admitted]
             if set(plan.targets)!=admitted:raise ValueError('saved Trace frame identities changed during preparation')
