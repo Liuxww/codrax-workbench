@@ -9,6 +9,11 @@ from .operation_radar import investigate_capture
 from .summary_sources import map_summary_queries
 
 
+def detail_window_min_ns(frame):
+    """Smallest integer window satisfying min(1% of full frame, 1 ms)."""
+    return min((frame['end_ns']-frame['start_ns']+99)//100,1_000_000)
+
+
 def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None, previous_work=None):
     """Return step-four rows and bounded evidence locations for resource queries.
 
@@ -41,6 +46,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                            <= stage['windows'][sid][1]]
         row = dict(observation_id=identity, execution_id=review['execution_id'], side=review['side'],
                    frame_id=review['frame_id'], decision=review['decision'], candidates=[],
+                   detail_min_ns=detail_window_min_ns(focal),
                    focal=dict(observation_id=identity, frame_id=review['frame_id'], side=review['side'],
                               source_id=sid, thread_id=focal['thread_id'], start_ns=focal['start_ns'],
                               end_ns=focal['end_ns'], state=1),
@@ -98,11 +104,16 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                 continue
             key = (source, thread, work_start, frame_id, lo, hi)
             frame['work_id'] = stable_id('operation-frame-work', key)
-            if key not in saved:
-                by_source[source][key] = dict(id=frame['work_id'], thread_id=thread, start_ns=work_start,
-                    frame_id=frame_id, stage_start_ns=lo, stage_end_ns=hi)
+            minimum=row['detail_min_ns']
+            if key in saved and saved[key].get('detail_min_ns',0)<=minimum:
+                continue
+            request=by_source[source].setdefault(key,dict(id=frame['work_id'],thread_id=thread,start_ns=work_start,
+                frame_id=frame_id,stage_start_ns=lo,stage_end_ns=hi,detail_min_ns=minimum))
+            request['detail_min_ns']=min(request['detail_min_ns'],minimum)
 
-    measurements = {stable_id('operation-frame-work', key): value for key, value in saved.items()}
+    minimums={item['id']:item['detail_min_ns'] for requests in by_source.values() for item in requests.values()}
+    measurements = {stable_id('operation-frame-work', key): value for key, value in saved.items()
+                    if value.get('detail_min_ns',0)<=minimums.get(stable_id('operation-frame-work',key),1_000_000)}
     source_windows = {source: [min(key[-2] for key in items), max(key[-1] for key in items)]
                       for source, items in by_source.items()}
     if previous_work and previous_work.get('schema') == 'operation-frame-work-comparison/1':
@@ -111,7 +122,8 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
             for frame in (row['focal'], *row['candidates']):
                 source = frame['source_id']
                 if (source in source_windows and previous_windows.get(source) == source_windows[source]
-                        and (work := frame.get('work')) is not None):
+                        and (work := frame.get('work')) is not None
+                        and work.get('detail_min_ns',0)<=minimums.get(frame['work_id'],1_000_000)):
                     measurements.setdefault(frame['work_id'], work)
 
     cancelled = lambda: (check() or False)
@@ -138,7 +150,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                if (missing := [item for item in items.values() if item['id'] not in measurements]))
     for source, measured, gap in map_summary_queries(inputs, measure, pending):
         if measured is not None:
-            measurements.update((item['id'], item) for item in measured)
+            measurements.update((item['id'],dict(item,detail_min_ns=minimums[item['id']])) for item in measured)
         else:
             source_gaps[source] = gap
 
@@ -184,6 +196,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
         if comparison is None:
             continue
         row['comparison'] = comparison
+        minimum=row['detail_min_ns']
         row['status'] = ('measured' if all(comparison[phase]['status'] == 'measured'
                                           for phase in ('before_frame', 'in_frame')) else 'partial')
         frames = [row['focal'], *row['candidates']]
@@ -197,6 +210,9 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
             else:
                 cpu_lower = milestone.get('scheduler_bounds', {}).get('running_ns', {}).get('delta_lower_ns', 0)
             if wall['focal_ns'] <= wall['max_ns'] or cpu_lower <= 0:
+                continue
+            if any(window['end_ns']-window['start_ns']<minimum
+                   for window in [milestone['focal'],*milestone['candidates']]):
                 continue
             for frame, window in zip(frames, [milestone['focal'], *milestone['candidates']], strict=True):
                 start, end = window['start_ns'], window['end_ns']
@@ -215,13 +231,16 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                              observation_id=frame['observation_id'], frame_id=frame['frame_id'], phase=phase,
                              execution_id=row['execution_id'], stage_index=row['stage_index'])
                 for edge in window.get('wakeup_observations', ()):
-                    if window['start_ns'] <= edge['start_ns'] < edge['end_ns'] <= window['end_ns']:
+                    if (window['start_ns'] <= edge['start_ns'] < edge['end_ns'] <= window['end_ns']
+                            and edge['end_ns']-edge['start_ns']>=minimum):
                         key = (frame['work_id'], phase, edge['start_ns'], edge['end_ns'], 'wakeup')
                         focus[key] = dict(owner, start_ns=edge['start_ns'], end_ns=edge['end_ns'],
                                           reason='closing_wakeup_origin_unconfirmed', evidence=edge)
                 for link in window.get('dependency_records', ()):
                     for interval in link.get('relationship', {}).get('intervals', ()):
                         start, end = interval['start_ns'], interval['end_ns']
+                        if end-start<minimum:
+                            continue
                         key = (frame['work_id'], phase, start, end, 'dependency', link['id'])
                         focus[key] = dict(owner, start_ns=start, end_ns=end, reason='dependency_interval',
                                           family=link['family'], worker_tid=link.get('worker_tid'),
@@ -231,6 +250,8 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                         if (change.get('delta_ns') or 0) <= 0:
                             continue
                         for start, end in change.get('focal_intervals') or ():
+                            if end-start<minimum:
+                                continue
                             key = (frame['work_id'], phase, start, end, change['name'], change['state'])
                             focus[key] = dict(owner, start_ns=start, end_ns=end, reason='work_delta',
                                               name=change['name'], state=change['state'])
@@ -238,6 +259,8 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                         if (delta.get('delta_ns') or 0) <= 0:
                             continue
                         for start, end in window.get('operation_scheduler_intervals', {}).get(state, ()):
+                            if end-start<minimum:
+                                continue
                             key = (frame['work_id'], phase, start, end, state)
                             focus[key] = dict(owner, start_ns=start, end_ns=end,
                                               reason='scheduler_delta', state=state)

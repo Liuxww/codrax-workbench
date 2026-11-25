@@ -35,6 +35,7 @@ def collect(plan, work, reviews, check, *, ledger=None):
     samples = {}
     scopes = []
     members_by_token = {}
+    minimums = {}
     reviewed = {row['observation_id']:row for row in reviews}
     for row in work['rows']:
         focal = row['focal']
@@ -57,13 +58,16 @@ def collect(plan, work, reviews, check, *, ledger=None):
             token = stable_id('operation-radar-work',(source,thread,start,frame['frame_id'],lo,hi))
             members.append((token,frame['frame_id']))
             members_by_token[token] = source, thread, plan.rows.get(frame.get('observation_id'))
+            minimum=row.get('detail_min_ns',0)
+            minimums[token]=min(minimums.get(token,minimum),minimum)
             if 'radar_before_frame' in work_packet:
                 samples[token] = work_packet['radar_before_frame']
             elif thread and lo<=start<hi:
                 by_source[source][token] = dict(id=token,thread_id=thread,start_ns=start,
                     frame_id=frame['frame_id'],stage_start_ns=lo,stage_end_ns=hi)
         scopes.append((row,members))
-    source_requests = {source: [item for token,item in items.items() if token not in samples]
+    source_requests = {source: [dict(item,detail_min_ns=minimums[token])
+                                for token,item in items.items() if token not in samples]
                        for source,items in by_source.items()}
 
     def read_source(item):
@@ -97,27 +101,31 @@ def collect(plan, work, reviews, check, *, ledger=None):
         projected[token] = sample
         covered = {tuple(span) for dep in sample.get('dependencies', ()) for span in dep.get('intervals', ())}
         for wake in sample.get('wakeups', ()):
-            if (wake['start_ns'], wake['end_ns']) not in covered:
-                pending.append((source, thread, wake))
+            minimum=minimums[token] or operation_sleep.LONG_SLEEP_NS
+            if wake['end_ns']-wake['start_ns']>=minimum and (wake['start_ns'], wake['end_ns']) not in covered:
+                pending.append((source,thread,dict(wake,detail_min_ns=minimum)))
     frame_wakes = []
     worker_wakes = []
     if ledger is not None:
         frames = {row['identity']:row for row in ledger['frames']}
+        minimum_by_frame={row['observation_id']:row.get('detail_min_ns') for row in work['rows']}
         for finding in ledger['findings']:
+            focal_key='baseline_frame' if finding['direction']=='baseline' else 'target_frame'
             for record in finding['records']:
                 wakes = (record.get('comparison') or {}).get('wait_wakeups', ())
+                minimum=minimum_by_frame.get(record.get(focal_key)) or operation_sleep.LONG_SLEEP_NS
                 for key, wake in zip(('target_frame','baseline_frame'), wakes):
-                    if not wake:
+                    if not wake or wake['end_ns']-wake['start_ns']<minimum:
                         continue
                     if frame := frames.get(record.get(key)):
                         source, thread = frame['source_id'], frame['thread_id']
                         if render := wake.get('render_work'):
-                            if render.get('scheduler_ns',{}).get('sleep_ns',0)>=operation_sleep.LONG_SLEEP_NS:
-                                scope=dict(start_ns=wake['start_ns'],end_ns=wake['end_ns'],worker_scope=True)
+                            if render.get('scheduler_ns',{}).get('sleep_ns',0)>=minimum:
+                                scope=dict(start_ns=wake['start_ns'],end_ns=wake['end_ns'],worker_scope=True,detail_min_ns=minimum)
                                 pending.append((source,wake['waker_tid'],scope))
                                 worker_wakes.append((source,wake['waker_tid'],wake,render))
                         elif not wake.get('saved_sleep_root'):
-                            pending.append((source, thread, wake))
+                            pending.append((source,thread,dict(wake,detail_min_ns=minimum)))
                             frame_wakes.append((source, thread, wake))
     supplemental = operation_sleep.investigate(plan, pending, check)
     for source, thread, wake in frame_wakes:
@@ -134,12 +142,16 @@ def collect(plan, work, reviews, check, *, ledger=None):
                 if evidence['status'] in ('root_verified', 'blocker_verified'):
                     sample['dependencies'].append(dict(evidence, kind='scoped_sleep',
                         wait_ns=wake['end_ns']-wake['start_ns']))
-    def project(member):
+    def project(member, minimum):
         token, frame = member
-        return dict(projected.get(token) or _project(member, samples), frame_id=frame)
+        sample=dict(projected.get(token) or _project(member, samples),frame_id=frame)
+        if 'wakeups' in sample:
+            sample['wakeups']=[wake for wake in sample['wakeups'] if wake['end_ns']-wake['start_ns']>=minimum]
+        return sample
     return [dict(observation_id=row['observation_id'],side=row['side'],frame_id=row['frame_id'],
                  decision=row['decision'],execution_id=row['execution_id'],
-                 focal=project(members[0]), references=[project(ref) for ref in members[1:]]) for row,members in scopes]
+                 focal=project(members[0],row.get('detail_min_ns',0)),
+                 references=[project(ref,row.get('detail_min_ns',0)) for ref in members[1:]]) for row,members in scopes]
 
 
 def _project(member, samples, saved=None):

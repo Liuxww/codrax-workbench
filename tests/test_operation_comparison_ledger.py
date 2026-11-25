@@ -347,12 +347,14 @@ def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path
                     focus_windows=[dict(execution_id=execution,stage_index=0)] if execution=='a' else [],
                     source_windows={execution:(10,20)})
 
-    def measure(inputs,plan,local_flow,work,check,*,background,on_demand):
+    def measure(inputs,plan,local_flow,work,check,*,background,on_demand,background_stages=()):
         assert on_demand
         execution,=(stage['execution_id'] for stage in local_flow['stages'])
         assert work['rows'][0]['execution_id']==execution
         calls.append(('resource',execution))
-        return dict(pairs=[execution],samples={},shared_cpu={})
+        assert list(background_stages)==(stages[:1] if execution=='a' else [])
+        scan={execution:{(execution,0):('receipt',{})}} if background_stages else {}
+        return dict(pairs=[execution],samples={},shared_cpu={},stage_scan=scan)
 
     def compare(inputs,plan,work,measured,check):
         assert [row['execution_id'] for row in work['rows']]==['a','b']
@@ -373,11 +375,12 @@ def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path
     monkeypatch.setattr(operation_ledger,'attach_dependency_resources',lambda *args: None)
     monkeypatch.setattr(operation_radar_work,'collect',lambda *args,**kwargs: [])
 
-    def background(scoped_flow):
+    def background(scoped_flow, *, stage_scan):
         assert scoped_flow['stages']==stages[:1]
+        assert stage_scan=={'a':{('a',0):('receipt',{})}}
         calls.append(('background','a'))
     operation_agent_summary._measure_operation_comparison(tmp_path,plan,{},flow,None,
-        dict(rows=reviews),lambda:None,collect_background=background)
+        dict(rows=reviews),lambda:None,collect_background=background,batch_background=True)
     assert calls==[('work','a'),('resource','a'),('work','b'),('resource','b'),('compare',None),('background','a')]
 
 

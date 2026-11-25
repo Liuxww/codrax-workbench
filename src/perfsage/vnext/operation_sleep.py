@@ -19,7 +19,7 @@ def investigate(plan, waits, check):
     by_source = defaultdict(dict)
     for source, thread, wake in waits:
         start, end = wake['start_ns'], wake['end_ns']
-        if (end-start < LONG_SLEEP_NS or
+        if (end-start < wake.get('detail_min_ns',LONG_SLEEP_NS) or
                 (not wake.get('worker_scope') and (wake['state']!=3 or wake['waker_tid']<=0))):
             continue
         by_source[source][thread, start, end] = wake

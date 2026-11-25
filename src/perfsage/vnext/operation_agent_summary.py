@@ -275,7 +275,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             strategy['matching_guide']=digest(Path(__file__).with_name('guides')/'operation-comparison.md')
     if framewise and review_snapshot is not None:
         strategy['deterministic_review']=stable_id('operation-frame-review',review_snapshot)
-        strategy['operation_conclusion_projection']='verified-pair-summary/11'
+        strategy['operation_conclusion_projection']='verified-pair-summary/12'
     if framewise and resource_facts:
         strategy['operation_resources']=stable_id('operation-resources',resource_facts)
     if framewise and preanalysis_statistics:
@@ -488,14 +488,15 @@ def attach_single_version_statistics(context,result,check):
 
 
 def _measure_operation_comparison(run,plan,operation,flow,resources,review,check,*,strict=False,previous_work=None,
-                                  collect_background=None):
+                                  collect_background=None,batch_background=False):
     from . import operation_ledger, operation_radar_work, operation_resources
     from .operation_frame_work import build_frame_work_comparison
 
     reuse=dict(previous_work=previous_work) if previous_work is not None else {}
     inputs=plan.source_inputs
     stages=flow.get('stages', ())
-    groups=[(flow,review['rows'])]
+    review_rows=review['rows']
+    groups=[(flow,review_rows)]
     if not strict and previous_work is None and getattr(inputs,'shared_store',False):
         by_execution={}
         source_execution={}
@@ -517,8 +518,11 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
     radar=[]
     frame_pairs,frame_findings=[],[]
     measurements=dict(pairs=[],samples={},shared_cpu={})
+    stage_scan={}
     measured=False
+    queried_targeted=False
     single_group=len(groups)==1
+    batch_background=batch_background and getattr(inputs,'shared_store',False)
     LOG.info('stage=operation_measurement_schedule operation_id=%s execution_batches=%d',operation.get('operation_id'),len(groups))
     for scoped_flow,rows in groups:
         local=build_frame_work_comparison(plan,check,frame_reviews=rows,**reuse)
@@ -544,12 +548,18 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
         if not any(row.get('candidates') or (row['side']=='target' and row.get('point_comparisons'))
                    for row in local['rows']):
             continue
-        if single_group:
+        background_stages=()
+        if batch_background:
+            focused={(item['execution_id'],item['stage_index']) for item in local['focus_windows']}
+            background_stages=[stage for stage in scoped_flow['stages']
+                               if (stage['execution_id'],stage['index']) in focused]
+        if single_group and not background_stages:
             measured=True
             continue
         try:
+            batch=dict(background_stages=background_stages) if background_stages else {}
             result=operation_resources.measure_targeted(inputs,plan,scoped_flow,local,check,
-                                                        background=resources,on_demand=True)
+                                                        background=resources,on_demand=True,**batch)
         except native_unit.NativeUnitCancelled:
             raise
         except (OSError, RuntimeError, ValueError):
@@ -559,9 +569,12 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
             LOG.exception('stage=operation_targeted_resource_comparison operation_id=%s',operation['operation_id'])
             continue
         measured=True
+        queried_targeted=True
         measurements['pairs'].extend(result['pairs'])
         measurements['samples'].update(result['samples'])
         measurements['shared_cpu'].update(result['shared_cpu'])
+        for sid, scan in result.get('stage_scan',{}).items():
+            stage_scan.setdefault(sid,{}).update(scan)
     directory=plan.directory
     work_path=directory/'operation-frame-work.json'
     atomic_json(work_path,work,ensure_ascii=False,allow_nan=False)
@@ -569,8 +582,8 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
     targeted=None
     if measured:
         try:
-            targeted=(operation_resources.collect_targeted(inputs,plan,flow,work,check,background=resources,on_demand=True)
-                      if single_group else operation_resources.compare_targeted(inputs,plan,work,measurements,check))
+            targeted=(operation_resources.compare_targeted(inputs,plan,work,measurements,check) if queried_targeted
+                      else operation_resources.collect_targeted(inputs,plan,flow,work,check,background=resources,on_demand=True))
             path=directory/'operation-targeted-resources.json'
             atomic_json(path,operation_resources.targeted_resource_artifact(targeted),ensure_ascii=False,allow_nan=False)
             saved.update(targeted_resources_path=path.relative_to(run).as_posix(),
@@ -588,7 +601,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
         focused={(item['execution_id'],item['stage_index']) for item in work['focus_windows']}
         stages=[stage for stage in stages if (stage['execution_id'],stage['index']) in focused]
         if stages:
-            resources=collect_background(dict(flow,stages=stages))
+            resources=collect_background(dict(flow,stages=stages),**(dict(stage_scan=stage_scan) if stage_scan else {}))
     pairs,findings=operation_ledger.step_evidence(plan,resources=resources,work=work,targeted=targeted,check=check,
                                                frame_evidence=(frame_pairs,frame_findings))
     ledger=operation_ledger.comparison_ledger(operation,plan.rows,pairs,findings,
@@ -725,10 +738,10 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         identity=operation['operation_id']
         raw_delta=operation.get('frame_count_delta')
         modern=investigate and bool(getattr(plan,'admitted_stages',None))
-        def save_background(scoped_flow):
+        def save_background(scoped_flow, *, stage_scan=None):
             try:
                 resources = operation_resources.collect(sources,unscoped_plan,scoped_flow,check,
-                                                        include_frame_evidence=False)
+                    include_frame_evidence=False,**(dict(stage_scan=stage_scan) if stage_scan else {}))
                 if resources is not None:
                     resource_path = directory/'operation-resource-evidence.json'
                     check()
@@ -753,7 +766,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                     control_rows={key:row for key,row in plan.rows.items() if key not in before})
                 saved=evidence[identity]
                 saved.update(_measure_operation_comparison(context.run,plan,operation,flow,
-                    saved.get('resources'),snapshot,check,collect_background=save_background))
+                    saved.get('resources'),snapshot,check,collect_background=save_background,batch_background=True))
                 summary_facts[identity].update(ranked_evidence=saved['comparison_ledger'], saved_frames=())
             elif selected_for_work and not modern and (raw_delta or 0)>0:
                 plan.source_inputs=sources

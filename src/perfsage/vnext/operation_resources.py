@@ -151,7 +151,7 @@ def _measure_windows(inputs, application, by_source, check):
     return measured, coverage
 
 
-def collect(inputs, plan, flow, check, *, include_frame_evidence=True):
+def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_scan=None):
     """Batch half-open windows per source, with one bounded native load per source."""
     stages = flow.get('stages') or ()
     if not stages:
@@ -181,7 +181,24 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True):
             frames = [frame for frame in frames_by_source[sid]
                       if start <= frame['start_ns'] < frame['end_ns'] <= end]
             by_source[sid].append(dict(id=stage_id, start_ns=start, end_ns=end, frames=frames))
-    measured, coverage = _measure_windows(inputs, plan.operation['app_name'], by_source, check)
+    measured, coverage = {}, {}
+    pending = {}
+    for sid, windows in by_source.items():
+        saved = (stage_scan or {}).get(sid, {})
+        keys = [(stages[window['id']]['execution_id'], stages[window['id']]['index']) for window in windows]
+        if include_frame_evidence or any(key not in saved for key in keys):
+            pending[sid] = windows
+            continue
+        source_coverage = saved[keys[0]][1]
+        coverage[sid] = dict(source_coverage, outside_budget=[window['id'] for window in windows
+            if window['end_ns']-window['start_ns']>_WINDOW_LIMIT_NS])
+        measured[sid] = {window['id']: dict(receipt, id=window['id'])
+            for window, key in zip(windows, keys) if (receipt := saved[key][0]) is not None}
+    if pending:
+        pending_measured, pending_coverage = _measure_windows(inputs, plan.operation['app_name'], pending, check)
+        measured.update(pending_measured)
+        coverage.update(pending_coverage)
+    coverage = {sid: coverage[sid] for sid in by_source}
     pairs = []
     for stage_id, stage in enumerate(stages):
         by_side = {plan.sources[sid]['side']: sid for sid in stage['windows']}
@@ -236,7 +253,7 @@ def shared_cpu_intervals(row):
                 (focal, point['focal']), (control, point['control']))
 
 
-def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_demand=False):
+def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_demand=False, background_stages=()):
     """Query the fourth-step handoff without assigning phase totals to frames.
 
     Accepts operation-frame-work-comparison/1 (rows and focus_windows).
@@ -325,6 +342,7 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
 
     for pair in work['rows']:
         check()
+        minimum=pair.get('detail_min_ns',0)
         key = pair['execution_id'], pair.get('stage_index')
         stage_windows = stages.get(key, {})
         if pair['side']=='target' and pair.get('point_comparisons'):
@@ -334,7 +352,8 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
                                   stage_windows, dependency=True), source_id=frame['source_id'],
                          start_line=mark['start_line'], end_line=mark['end_line'])
                     for frame, mark in moments])
-                for control, point, moments in shared_cpu_intervals(pair)]
+                for control, point, moments in shared_cpu_intervals(pair)
+                if all(mark['end_ns']-mark['start_ns']>=minimum for _,mark in moments)]
             if not pair['candidates'] and not any(
                     interval.get('pair_observation_id')==pair['observation_id']
                     for interval in focus[pair['focal']['source_id'],pair['focal']['thread_id'],pair['frame_id']]):
@@ -389,8 +408,11 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
                                     continue
                                 selected.extend(dict(source_id=sid, frame_id=frame['frame_id'],
                                     thread_id=frame['thread_id'], phase=phase, reason='counterpart_work',
-                                    name=marker['name'], state=state, start_ns=lo, end_ns=hi) for lo, hi in ranges)
+                                    name=marker['name'], state=state, start_ns=lo, end_ns=hi)
+                                    for lo, hi in ranges if hi-lo>=minimum)
                 for interval in selected:
+                    if interval['end_ns']-interval['start_ns']<minimum:
+                        continue
                     if on_demand and (interval['reason']=='closing_wakeup_origin_unconfirmed' or (
                             interval['reason'] in ('work_delta','counterpart_work','scheduler_delta')
                             and interval.get('state')=='running_ns')):
@@ -419,8 +441,30 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
             entry['gaps'].append('verified_control_frame_unavailable')
         pairs.append(entry)
 
-    measured, sources = _measure_windows(inputs, plan.operation['app_name'],
-        {sid: list(by_range.values()) for sid, by_range in grouped.items()}, check)
+    requests = {sid: list(by_range.values()) for sid, by_range in grouped.items()}
+    background_ids = defaultdict(dict)
+    for stage in background_stages:
+        key = stage['execution_id'], stage['index']
+        identity = stable_id('operation-background-window', key)
+        for sid, (start, end) in stage['windows'].items():
+            # Only fold background into a source already needed by the targeted read.
+            if sid in requests and end-start <= _WINDOW_LIMIT_NS:
+                requests[sid].append(dict(id=identity,start_ns=start,end_ns=end,frames=[]))
+                background_ids[sid][identity] = key
+    measured, sources = _measure_windows(inputs, plan.operation['app_name'], requests, check)
+    stage_scan = {}
+    for sid, ids in background_ids.items():
+        source = sources[sid]
+        if source.get('reason') == 'resource_query_failed':
+            # Preserve independent failure handling if a combined batch fails.
+            windows, coverage = _measure_windows(inputs, plan.operation['app_name'],
+                {sid: [window for window in requests[sid] if window['id'] not in ids]}, check)
+            sources[sid] = coverage[sid]
+            if sid in windows:
+                measured[sid] = windows[sid]
+            continue
+        windows = measured.get(sid, {})
+        stage_scan[sid] = {key: (windows.pop(identity,None), source) for identity, key in ids.items()}
     LOG.info('stage=operation_targeted_query_batch samples=%d native_measurements=%d shared_measurements=%d saved_samples=%d',
              len(samples),len(native_queries),len(aliases),len(reused))
     indexed = {frame['observation_id']: (frame, sources[sid])
@@ -474,7 +518,7 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_dem
         sample.update(status='observed' if covered or any(evidence['families'].values()) or
                       evidence.get('content_paths') or presented else 'unavailable', scheduler_coverage=scheduler,
                       gaps=gaps, evidence=evidence, origin='saved' if query_id in reused else 'targeted_query')
-    return dict(pairs=pairs, samples=samples, shared_cpu=shared_cpu)
+    return dict(pairs=pairs, samples=samples, shared_cpu=shared_cpu, stage_scan=stage_scan)
 
 
 def compare_targeted(inputs, plan, work, measured, check):

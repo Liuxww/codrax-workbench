@@ -419,6 +419,61 @@ def test_resource_orchestration_preserves_single_side_failure(monkeypatch):
     assert packet['sources']['b']['reason'] == 'resource_query_failed'
 
 
+@pytest.mark.parametrize('platform,mixed_failure', [('aosp',False), ('harmony',False), ('guest',False), ('aosp',True)])
+def test_targeted_and_stage_resources_share_only_the_same_source(platform, mixed_failure):
+    sources = {sid: dict(source_id=sid, side=side, platform=platform)
+               for sid, side in (('a', 'target'), ('b', 'baseline'))}
+    plan = SimpleNamespace(operation={'app_name': 'app'}, sources=sources)
+    stage = dict(execution_id='execution', index=3, windows={'a': [0, 40], 'b': [100, 140]})
+    flow = dict(stages=[stage])
+    frames = [dict(source_id=sid, observation_id=sid, frame_id=1, thread_id=1,
+                   start_ns=start+10, end_ns=start+20, state=1)
+              for sid, (start, _) in stage['windows'].items()]
+    work = dict(schema='operation-frame-work-comparison/1', focus_windows=[], rows=[dict(
+        execution_id='execution', stage_index=3, side='target', observation_id='a',
+        focal=frames[0], candidates=frames[1:])])
+    requests = []
+
+    @contextmanager
+    def borrow(ids, check):
+        sid, = ids
+        yield {sid: sources[sid]}
+
+    def execute(request, *, cancelled):
+        sid = request['source']['source_id']
+        windows = request['operation_resource_windows']
+        modes = tuple(window.get('evidence_only', 0) for window in windows)
+        requests.append((sid, modes))
+        if mixed_failure and sid=='a' and modes==(1,0):
+            raise OSError('combined read failed')
+        return dict(schema='native-operation-resource-windows/1', platform=platform,
+                    layer='host_or_guest_unresolved' if platform=='guest' else 'native',
+                    windows=[dict(window, families={}, frames=[dict(frame, families={}, scheduler={'covered_ns': 10})
+                             for frame in window['frames']]) for window in windows])
+
+    def compare(request, *, cancelled):
+        return dict(schema='native-operation-resource-comparison/1', stages=[dict(
+            row, frames={side: row[side]['frames'] for side in ('target', 'baseline')})
+            for row in request['operation_resource_pairs']])
+
+    inputs = SimpleNamespace(configuration={}, borrow=borrow, execute=execute, execute_uncached=compare)
+    check = lambda: None
+    separate = operation_resources.measure_targeted(inputs, plan, flow, work, check)
+    separate_stages = operation_resources.collect(inputs, plan, flow, check, include_frame_evidence=False)
+    assert requests==[('a',(1,)),('b',(1,)),('a',(0,)),('b',(0,))]
+    requests.clear()
+
+    batched = operation_resources.measure_targeted(inputs, plan, flow, work, check, background_stages=[stage])
+    batched_stages = operation_resources.collect(inputs, plan, flow, check, include_frame_evidence=False,
+                                                 stage_scan=batched.pop('stage_scan'))
+    assert batched=={key: value for key, value in separate.items() if key!='stage_scan'}
+    assert batched_stages==separate_stages
+    expected = [('a',(1,0)),('b',(1,0))]
+    if mixed_failure:
+        expected += [('a',(1,)),('a',(0,))]
+    assert requests==expected
+
+
 @pytest.mark.parametrize('target_io,expected',[(0,0),(2,1),(None,1)])
 def test_on_demand_resource_details_use_both_sides(monkeypatch,target_io,expected):
     sources={sid:dict(source_id=sid,side=side,platform='aosp')
@@ -446,6 +501,36 @@ def test_on_demand_resource_details_use_both_sides(monkeypatch,target_io,expecte
     assert all(len(windows)==1 for windows in calls.values())
     assert {sid:(w[0]['frames'][0]['file_storage'],w[0]['frames'][0]['runnable_detail'])
             for sid,w in calls.items()}==dict.fromkeys(sources,(expected,int(target_io is None)))
+
+
+def test_detail_cutoff_keeps_whole_frames_and_shared_sample_needed_by_shorter_frame(monkeypatch):
+    sources={sid:dict(source_id=sid,side=side,platform='aosp')
+             for sid,side in (('a','target'),('b','baseline'))}
+    scale=1_000_000
+    def frame(sid,identity,number,end):
+        return dict(source_id=sid,observation_id=identity,frame_id=number,thread_id=1,
+                    start_ns=10*scale,end_ns=end,state=1)
+    shared=frame('b','control',3,10*scale+750_000)
+    rows=[dict(execution_id='r',stage_index=0,side='target',observation_id=name,
+               focal=frame('a',name,i,(10+length)*scale),candidates=[shared],detail_min_ns=minimum)
+          for i,(name,length,minimum) in enumerate((('long',100,scale),('short',50,500_000)),1)]
+    start=10*scale
+    work=dict(schema='operation-frame-work-comparison/1',rows=rows,focus_windows=[
+        dict(source_id='b',thread_id=1,frame_id=3,reason='aligned_frame_milestone',
+             phase='in_frame',name='layout_to_draw',start_ns=start,end_ns=start+width)
+        for width in (499_999,500_000)])
+    flow=dict(stages=[dict(execution_id='r',index=0,windows=dict.fromkeys(sources,(0,120*scale)))])
+    requests={}
+    def measure(inputs,app,by_source,check):
+        requests.update(by_source)
+        return {},{}
+    monkeypatch.setattr(operation_resources,'_measure_windows',measure)
+    result=operation_resources.measure_targeted(None,SimpleNamespace(sources=sources,operation={'app_name':'app'}),
+                                                 flow,work,lambda:None)
+    assert [w['end_ns']-w['start_ns'] for w in requests['b']]==[750_000,500_000]
+    long,short=result['pairs']
+    assert long['candidates'][0]['frame']==short['candidates'][0]['frame']
+    assert not long['candidates'][0]['intervals'] and len(short['candidates'][0]['intervals'])==1
 
 
 def test_targeted_uses_native_windows_only_for_admitted_frames_and_work(monkeypatch):

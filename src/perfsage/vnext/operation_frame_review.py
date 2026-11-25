@@ -11,7 +11,7 @@ from .contracts import stable_id
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
 from .summary_sources import map_summary_queries, uncached_summary_executor
 
-REVIEW_POLICY = 'native-verified-frame-proposals/8'
+REVIEW_POLICY = 'native-verified-frame-proposals/9'
 COUNTER_EVIDENCE_LABELS = {
     'outside_progress_window': '超出双向局部进度范围',
     'different_window_update': '两侧窗口参数更新不同',
@@ -30,9 +30,16 @@ def _stage_profiles(plan, check):
     for identity, row in plan.rows.items():
         if row.get('metric_kind') == 'jank':
             selected[row['source_id']].add(row['thread_id'])
-            jank[row['source_id']].append(row)
-            if row['side']=='target' and row.get('preanalysis_candidates'):
-                saved_by_source[row['source_id']].append((plan.frame(identity)['vsync_id'], row))
+            frame_id = plan.frame(identity)['vsync_id']
+            jank[row['source_id']].append((frame_id, row))
+            if row['side']=='target':
+                candidates = row.get('preanalysis_candidates')
+                if candidates is None and (previous := plan.candidates.get(identity)):
+                    saved = plan.frame(previous)
+                    candidates = [dict(saved, frame_id=saved['vsync_id'], rank=1,
+                        execution_id=plan.sources[saved['source_id']]['test_case_execution_id'])]
+                if candidates:
+                    saved_by_source[row['source_id']].append((frame_id, row, candidates))
     for sid, thread in plan.application_review_threads.items():
         selected[sid] = {thread}
     stage_threads = getattr(plan, 'stage_application_review_threads', {})
@@ -48,7 +55,7 @@ def _stage_profiles(plan, check):
                 threads[sid] = thread
         if len(threads) != len(stage['windows']) or not any(
                 lo <= row['start_ns'] < row['end_ns'] <= hi
-                for sid, (lo, hi) in stage['windows'].items() for row in jank[sid]):
+                for sid, (lo, hi) in stage['windows'].items() for _, row in jank[sid]):
             continue
         stages.append((stage, threads))
         for sid, span in stage['windows'].items():
@@ -81,15 +88,15 @@ def _stage_profiles(plan, check):
         baseline_sid, baseline = captures['baseline']
         saved = [dict(frame_id=frame_id, thread_id=row['thread_id'],
                       start_ns=row['start_ns'], end_ns=row['end_ns'],
-                      candidates=[candidate for candidate in row['preanalysis_candidates']
+                      candidates=[candidate for candidate in candidates
                                   if candidate['source_id']==baseline_sid and
                                   candidate['execution_id']==stage['execution_id']])
-                 for frame_id, row in saved_by_source[target_sid]
+                 for frame_id, row, candidates in saved_by_source[target_sid]
                  if row['thread_id']==threads[target_sid] and
                  target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']]
         pairs = uncached_summary_executor(plan.source_inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_match_pairs=[dict(target=target, baseline=baseline,
-                                        target_preanalysis=saved)]),
+                                        target_preanalysis=saved, existing_candidates_only=True)]),
             cancelled=lambda: (check() or False))
         yield stage, captures, pairs['rows'], threads
 
@@ -255,6 +262,8 @@ def review_operation_frames(plan, settings, check):
         rows.append(result)
         if 'preanalysis_candidates' in plan.rows[identity]:
             result['preanalysis_candidates'] = plan.rows[identity]['preanalysis_candidates']
+        elif saved_status and old:
+            result['preanalysis_candidates'] = [dict(plan.frame(old), frame_id=previous, rank=1)]
         processed.add(identity)
         reviewed = (kind in ('unique', 'group', 'reference') and isinstance(reason, str) and bool(reason.strip())
                     and isinstance(refs, list) and all(isinstance(c, str) for c in refs))

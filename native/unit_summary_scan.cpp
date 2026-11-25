@@ -143,6 +143,8 @@ static Value operation_match_candidates(const Value& pairs,const ControlView& co
         return draw<0||submit<0||draw==submit?0:draw<submit?1:-1;
     };
     for(const auto& pair:pairs.items()) {
+        const auto* only_saved=std::get_if<bool>(&pair.at("existing_candidates_only").data);
+        const bool existing_only=only_saved&&*only_saved;
         const Value* sides[]={&pair.at("target"),&pair.at("baseline")};
         const Array* frames[]={&sides[0]->at("frames").items(),&sides[1]->at("frames").items()};
         std::map<I,std::vector<const Value*>> saved_targets;
@@ -244,7 +246,7 @@ static Value operation_match_candidates(const Value& pairs,const ControlView& co
                     return Span{aligned&&segment?stamp(s,updates[s][segment-1]):sides[s]->at("start_ns").integer(),
                         aligned&&std::size_t(segment)<updates[s].size()?stamp(s,updates[s][segment]):sides[s]->at("end_ns").integer()};
                 };
-                if(saved||(aligned&&cadence[0]&&cadence[1])) {
+                if(saved||(!existing_only&&aligned&&cadence[0]&&cadence[1])) {
                     const auto [x0,x1]=bounds(side);const auto [y0,y1]=bounds(other);
                     const bool window=segment&&updates[side][segment-1]==i;
                     if(x1>x0&&y1>y0) {
@@ -920,7 +922,7 @@ Value compare_operation_evidence(const Value& request,const ControlView& control
 }
 
 static Value operation_scheduler_evidence(const facts::Store& store,I tid,I start,I end,
-        const ControlView& control,Object* intervals=nullptr) {
+        const ControlView& control,Object* intervals=nullptr,I detail_min_ns=0) {
     const auto& states=store.state_rows(tid);
     std::array<I,5> totals{};
     I covered=0;
@@ -931,7 +933,7 @@ static Value operation_scheduler_evidence(const facts::Store& store,I tid,I star
         const I duration=std::min(end,row->end)-std::max(start,row->start);
         if(duration>0&&row->kind>=1&&row->kind<=4) {
             totals[std::size_t(row->kind)]+=duration;covered+=duration;
-            if(intervals)scheduler_intervals[std::size_t(row->kind)].emplace_back(
+            if(intervals&&duration>=detail_min_ns)scheduler_intervals[std::size_t(row->kind)].emplace_back(
                 Array{std::max(start,row->start),std::min(end,row->end)});
         }
     }
@@ -943,7 +945,7 @@ static Value operation_scheduler_evidence(const facts::Store& store,I tid,I star
 }
 
 static Value operation_layout_to_draw(const facts::Store& store,I tid,const facts::Function& root,
-                                      const Value& frame_work,const ControlView& control) {
+                                      const Value& frame_work,const ControlView& control,I detail_min_ns) {
     const auto& calls=store.function_rows(tid);
     const auto first=std::lower_bound(calls.begin(),calls.end(),root.start,
         [](const auto& call,I stamp){return call.start<stamp;});
@@ -970,6 +972,7 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
     if(bracket==std::string::npos||bracket==9)
         return Object{{"status","milestone_identity_ambiguous"}};
     const I start=layout->end,end=draw->start;
+    if(end-start<detail_min_ns)return Object{{"status","short_detail_window"}};
     auto scheduler=operation_scheduler_evidence(store,tid,start,end,control);
     const I running=scheduler.at("running_ns").integer();
     Array points;
@@ -1011,12 +1014,12 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
 }
 
 static Value operation_window_evidence(const facts::Store& store,I tid,I start,I end,
-        bool aosp_scope,const ControlView& control,bool trace_waits=false,bool exact_work=false) {
+        bool aosp_scope,const ControlView& control,bool trace_waits=false,bool exact_work=false,I detail_min_ns=0) {
     const auto check=[&](){if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation evidence cancelled");};
     Value result=Object{};
     Object scheduler_intervals;
     result["operation_scheduler"]=operation_scheduler_evidence(store,tid,start,end,control,
-                                                               exact_work?&scheduler_intervals:nullptr);
+                                                               exact_work?&scheduler_intervals:nullptr,detail_min_ns);
     if(exact_work)result["operation_scheduler_intervals"]=std::move(scheduler_intervals);
     const auto& states=store.state_rows(tid);
     // An interval contributes at most once, to the innermost synchronous
@@ -1093,7 +1096,8 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
             Object intervals;
             for(std::size_t i=0;i<names.size();++i) {
                 Array bounds;
-                for(const auto& [lo,hi]:slice.spans[i+1])bounds.emplace_back(Array{lo,hi});
+                for(const auto& [lo,hi]:slice.spans[i+1])
+                    if(hi-lo>=detail_min_ns)bounds.emplace_back(Array{lo,hi});
                 intervals.emplace(names[i],std::move(bounds));
             }
             details.back()["intervals"]=std::move(intervals);
@@ -1117,7 +1121,8 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
             return value.stamp<time;});
         for(;wake!=wakes.end()&&(wake->stamp<end||(exact_work&&wake->stamp==end));++wake) {
             check();
-            if(wake->wait_start<0||wake->wait_start>=wake->stamp)continue;
+            if(wake->wait_start<0||wake->wait_start>=wake->stamp||
+               wake->stamp-std::max(start,wake->wait_start)<detail_min_ns)continue;
             const auto* name=store.thread_name(wake->waker);
             waits.emplace_back(Object{{"start_ns",wake->wait_start},{"end_ns",wake->stamp},
                 {"waker_tid",wake->waker},{"waker_name",name?Value(*name):Value()},
@@ -1369,13 +1374,17 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                     if(work!=work_requests.end()) {
                         const auto& item=*work->second;
                         const I lo=item.at("stage_start_ns").integer(-1),hi=item.at("stage_end_ns").integer(-1);
+                        const I detail_min_ns=item.at("detail_min_ns").integer();
+                        if(detail_min_ns<0||detail_min_ns>1000000)
+                            throw std::invalid_argument("invalid frame work detail minimum");
                         if(lo<start||hi>end||lo>frame.start_ns||hi<frame.end_ns)
                             throw std::invalid_argument("frame work request outside its admitted stage");
                         Value receipt=Object{{"id",item.at("id")},{"state",I(frame.detection_state)},
                             {"frame_start_ns",frame.start_ns},{"frame_end_ns",frame.end_ns},
                             {"status",close>frame.start_ns&&close<=hi?"measured":"frame_work_boundary_unavailable"}};
                         const auto measure=[&](I left,I right,bool exact_work=true) {
-                            auto sample=operation_window_evidence(store,frame.tid,left,right,frame.frame_platform==1,control,true,exact_work);
+                            auto sample=operation_window_evidence(store,frame.tid,left,right,frame.frame_platform==1,
+                                                                  control,true,exact_work,detail_min_ns);
                             sample["start_ns"]=left;sample["end_ns"]=right;
                             sample["trace_integrity"]=store.metadata.at("trace_integrity");
                             if(frame.frame_platform==1&&exact_work)
@@ -1397,7 +1406,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                                 sample["capture_points"]=Array(recorded.begin(),recorded.end());
                             const auto sleep=sample.at("operation_scheduler").at("sleep_ns").integer();
                             const auto blocked=sample.at("operation_scheduler").at("blocked_ns").integer();
-                            if(sleep||blocked) {
+                            if((sleep||blocked)&&right-left>=detail_min_ns) {
                                 if(!lifecycle_index) {
                                     const auto& configured=policy.at("explanation_policy");
                                     lifecycle_index=std::make_unique<LifecycleFactsSource>(store,
@@ -1439,7 +1448,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                         if(close>frame.start_ns&&close<=hi) {
                             receipt["in_frame"]=measure(frame.start_ns,close);
                             receipt["milestones"]=Object{{"layout_to_draw",frame.frame_platform==1?
-                                operation_layout_to_draw(store,frame.tid,*marker,receipt.at("in_frame"),control):
+                                operation_layout_to_draw(store,frame.tid,*marker,receipt.at("in_frame"),control,detail_min_ns):
                                 Value(Object{{"status","platform_milestone_not_defined"}})}};
                         }
                         if(previous_platform==frame.frame_platform&&lo<=previous_work_end&&previous_work_end<frame.start_ns)

@@ -379,14 +379,15 @@ def supplement_render_waits(plan, work, ledger, check):
         if item['direction'] != 'target':
             continue
         for record in item['records']:
-            if not worth_highlight(1,record['delta_ns']):
-                continue
             wakes = (record.get('comparison') or {}).get('wait_wakeups', ())
             row = rows.get(record['target_frame'])
             if not row or not wakes or not wakes[0] or wakes[0]['waker_name']!='RenderThread':
                 continue
+            if 'detail_min_ns' not in row and not worth_highlight(1,record['delta_ns']):
+                continue
             for frame, wake in zip((row['focal'], *row['candidates']), wakes, strict=True):
-                if not wake or wake['waker_name']!='RenderThread' or wake.get('render_work'):
+                if (not wake or wake['waker_name']!='RenderThread' or wake.get('render_work')
+                        or wake['end_ns']-wake['start_ns']<row.get('detail_min_ns',0)):
                     continue
                 source_id = frame['source_id']
                 requests[source_id, tuple(row['stage_windows'][source_id])].append((frame, wake))
@@ -431,7 +432,7 @@ def handoff_dependency_resources(work, ledger, radar):
     scopes = {}
 
     def add(row, frame, worker, start, end, name, evidence, *, phase='in_frame'):
-        if not worker or worker<=0 or start>=end:
+        if not worker or worker<=0 or start>=end or end-start<row.get('detail_min_ns',0):
             return
         source = frame['source_id']
         key = row['observation_id'],source,frame['frame_id'],worker,start,end,name

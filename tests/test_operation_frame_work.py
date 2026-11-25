@@ -387,6 +387,14 @@ def test_work_stage_uses_reviewed_marker_without_replacing_observation_span(tmp_
     assert 'comparison' not in rejected
 
 
+@pytest.mark.parametrize('width,minimum',[
+    (50_000_000,500_000),(50_000_001,500_001),(100_000_000,1_000_000),(250_000_000,1_000_000)])
+def test_frame_detail_min_uses_full_frame_and_one_millisecond_cap(width,minimum):
+    from perfsage.vnext.operation_frame_work import detail_window_min_ns
+
+    assert detail_window_min_ns(dict(start_ns=123,end_ns=123+width))==minimum
+
+
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
 def test_native_work_scan_preserves_raw_frame_endpoint(tmp_path, platform, capfd):
     from test_native_parallel_1_sources_scopes import _config
@@ -436,6 +444,13 @@ def test_native_work_scan_preserves_raw_frame_endpoint(tmp_path, platform, capfd
             dict(id='frame', thread_id=100, start_ns=1_015_000_000, frame_id=4,
                  stage_start_ns=lo, stage_end_ns=hi)])
     output = native_unit.execute(request)
+    bounded=dict(request,operation_work_frames=[dict(request['operation_work_frames'][0],detail_min_ns=1_000_000)])
+    [work_receipt]=native_unit.execute(bounded)['frame_work']
+    [work_unpruned]=output['frame_work']
+    assert work_receipt['in_frame']['operation_scheduler']==work_unpruned['in_frame']['operation_scheduler']
+    spans=[(span[1]-span[0]) for row in work_receipt['in_frame']['operation_state_slices']
+           for group in row['intervals'].values() for span in group]
+    assert 1_000_000 in spans and min(spans)==1_000_000
     with native_unit.summary_fact_cache(tmp_path) as execute:
         assert execute(request, cancelled=lambda: False) == output
         assert execute(request, cancelled=lambda: False) == output
