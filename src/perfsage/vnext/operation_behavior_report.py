@@ -6,7 +6,6 @@ import re
 
 _SIDES = (('target', '目标'), ('baseline', '基线'))
 _POSITION = dict(opening='开头', between='中段', closing='收尾', whole='操作窗口')
-_LAYER = dict(harmony='鸿蒙原生', android='安卓', guest='卓易通客体', host='卓易通宿主')
 EVENT_KIND_LABELS = dict(start='启动回调', resume='回到前台', pause='进入后台', stop='停止回调', bind='应用绑定',
              focus_gain='窗口获得焦点', focus_loss='窗口失去焦点', focus_change='窗口焦点变化回调',
              visibility_change='窗口可见性变化回调', touch='触摸', touch_cancelled='触摸取消',
@@ -14,9 +13,6 @@ EVENT_KIND_LABELS = dict(start='启动回调', resume='回到前台', pause='进
              operation_start='操作开始', operation_end='操作结束')
 _PHASE = dict(dispatch='派发', receive='应用接收', recognition='识别结果', request='发起',
               callback='回调', process='进程')
-_COVERAGE = dict(partial='部分可见', unknown='采集证据不足', trace_loss='观测到 Trace 丢失',
-                 complete='已核实', truncated='覆盖截断', disabled='采集关闭')
-_CATEGORY = dict(lifecycle='生命周期与前后台', window='窗口', input='输入', page='页面')
 
 
 def trace_endpoint_label(meaning, point=None):
@@ -190,7 +186,7 @@ def render_application_review(review):
 
 
 def render_behavior(executions):
-    notes, details = [], []
+    notes = []
     differences = defaultdict(Counter)
     for item in executions:
         behavior = item.get('behavior')
@@ -199,49 +195,8 @@ def render_behavior(executions):
         execution = escape(item['execution_id'])
         if occurrence := item.get('occurrence'):
             execution += f' · 第 {occurrence} 次同名操作'
-        captures = {capture['side']: capture for capture in behavior['captures']}
-        application_scope = behavior.get('application_scope', {})
-        detail = []
-        apps = {}
-        for side, label in _SIDES:
-            capture = captures[side]
-            apps[side] = '、'.join(map(escape, actual_applications(capture))) or '待核实'
-            coverage = '；'.join(f'{_LAYER[row["layer"]]} {_CATEGORY[row["category"]]} {_COVERAGE[row["status"]]}'
-                                 for row in capture['coverage'])
-            if scope := application_scope.get(side):
-                status = scope['status']
-                if status == 'confirmed':
-                    detail.append(f'<p>{label}阶段取证主线程 {scope["main_thread"]["thread_id"]}，'
-                                  f'<code>{escape(scope["application"])}</code>。</p>')
-                else:
-                    reason = '存在多条候选主线程' if status == 'ambiguous' else '缺少能确认应用身份及主线程的证据'
-                    detail.append(f'<p>{label}被测应用归属待核实，{reason}。</p>')
-            detail.append(f'<p>{label}窗口 [{capture["start_ns"]}, {capture["end_ns"]}) ns。{coverage}。'
-                          + ('宿主与客体的事件关联待核实。' if capture['host_guest_association']=='unverified' else '')
-                          + '</p>')
-            if boundary := capture.get('operation_boundaries'):
-                basis = {'operation_list':'操作列表', 'capture_envelope':'采集首尾',
-                         'saved_frame_scope':'已保存帧范围',
-                         'validation_trace_extent_assumed_operation':'验证假设：Trace 首尾视为操作首尾'}.get(
-                             boundary['basis'], boundary['basis'])
-                complete = (boundary['status']=='verified' and
-                            (capture.get('trace_integrity') or {}).get('status')!='loss_observed')
-                status = '已核实' if complete else '覆盖待核实'
-                detail.append(f'<p>{label}操作边界 [{boundary["start_ns"]}, {boundary["end_ns"]}) ns，'
-                              f'{escape(basis)}，{status}。</p>')
-            for app in capture['applications']:
-                main = app.get('main_thread') or {}
-                ref = app['evidence']
-                detail.append(f'<p>{label} {_LAYER[app["layer"]]} <code>{escape(app["application"])}</code>，'
-                              f'候选主线程 {main.get("thread_id", "待核实")} '
-                              f'{escape(main.get("name", ""))}，'
-                              f'<code>{escape(ref["trace_point"])}</code> @ {ref["timestamp_ns"]} ns。</p>')
-            evidence = [(f'{_LAYER[event["layer"]]} {_object(event)}', ref)
-                        for event in capture['events'] for ref in event['evidence']]
-            evidence.extend(('归属或边界待核实', ref) for ref in capture['unattributed'])
-            for name, ref in evidence:
-                detail.append(f'<div>{label} {trace_endpoint_label(name, ref["trace_point"])} '
-                              f'@ {ref["timestamp_ns"]} ns，线程 {ref["thread_id"]}，行 {ref["line"]}。</div>')
+        apps = {capture['side']: '、'.join(map(escape, actual_applications(capture))) or '待核实'
+                for capture in behavior['captures']}
         if behavior['application_difference']:
             notes.append(f'<li><strong>两侧实际运行的应用不同</strong>。执行 <code>{execution}</code>，'
                          f'目标 {apps["target"]}，基线 {apps["baseline"]}。</li>')
@@ -256,7 +211,6 @@ def render_behavior(executions):
                 values = '，'.join(f'{label} '+ ' → '.join(event_label(event) or escape(_object(event)) for event in change[side])
                                    for side,label in _SIDES)
                 notes.append(f'<li><strong>应用事件顺序不同</strong>。执行 <code>{execution}</code>，{values}。</li>')
-                detail.append(f'<p>事件顺序差异，{values}。</p>')
         for gap in behavior['event_differences']:
             position = _POSITION[gap['position']]
             if gap.get('actual_applications') and not behavior['application_difference']:
@@ -274,22 +228,9 @@ def render_behavior(executions):
                 where = f'{position}（{scope}）' if scope else position
                 differences[where, label, (t>b)-(t<b), coverage].update(
                     target=t, baseline=b, executions=1)
-            if gap['status']=='ambiguous_alignment':
-                detail.append(f'<p>{position}的重复事件对应待核实。</p>')
-        for stage in item.get('stages', ()):
-            scope = stage_interval_label(stage) or '区间起止事件待核实'
-            detail.append(f'<p>可比段 {stage["index"]+1}，{scope}。'
-                          f'目标 {stage["target_ns"]/1e6:.2f} ms，基线 {stage["baseline_ns"]/1e6:.2f} ms。</p>')
-        for phase in behavior['milestones']:
-            if phase['delta_ns']:
-                scope = stage_interval_label(phase) or '区间起止事件待核实'
-                detail.append(f'<p>{scope}，目标 {phase["target_ns"]/1e6:.2f} ms，'
-                              f'基线 {phase["baseline_ns"]/1e6:.2f} ms，差值 {phase["delta_ns"]/1e6:+.2f} ms。</p>')
-        details.append(f'<details><summary>执行 <code>{execution}</code> 高层行为证据</summary>'
-                       + ''.join(detail) + '</details>')
     for (where, label, _, coverage), counts in sorted(differences.items()):
         sides = '，'.join(f'{label}观测到 {counts[side]} 次' if counts[side] else
                          f'{label}未观测到' if covered else f'{label}侧采集证据不足'
                          for (side, label), covered in zip(_SIDES, coverage))
         notes.append(f'<li>{where}，{label}（{counts["executions"]} 处），{sides}。</li>')
-    return notes, ''.join(details)
+    return notes

@@ -259,7 +259,7 @@ def test_split_opening_middle_and_closing_and_clip_without_crossing(tmp_path):
             text = clip.read_text('utf8')
             assert marker in text and 'excluded_marker' not in text
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
-    assert all(text in summary+details for text in ('开头','中段','收尾','采集证据不足','可比段 2'))
+    assert all(text in summary+details for text in ('开头','中段','收尾','采集证据不足','执行对照明细'))
 
 
 @pytest.mark.parametrize(('basis','truncated','divergence','has_tail'), [
@@ -318,10 +318,10 @@ def test_actual_app_mismatch_and_incomplete_capture():
     baseline = _capture('baseline',101000,markers,'com.example.chat')
     comparison = _compare(target,baseline)
     assert comparison['application_difference'] and not comparison['segments']
-    notes, details = render_behavior([dict(execution_id='test01',behavior=comparison)])
-    assert '两侧实际运行的应用不同' in ''.join(notes)
-    assert 'com.example.video' in details and 'com.example.chat' in details
-    assert '疑似跑错应用' not in ''.join(notes)
+    notes = ''.join(render_behavior([dict(execution_id='test01',behavior=comparison)]))
+    assert '两侧实际运行的应用不同' in notes
+    assert 'com.example.video' in notes and 'com.example.chat' in notes
+    assert '疑似跑错应用' not in notes
     comparison = _compare(target,_capture('baseline',101000,[]))
     assert not comparison['application_difference'] and not comparison['segments']
 
@@ -369,8 +369,10 @@ def test_summary_keeps_application_behavior_difference_without_comparable_frames
     flow = dict(basis='operation_behavior/1', windows={}, executions=[
         dict(execution_id='1.2.3.4', counts=dict(target=3, baseline=1), behavior=behavior,
              status='unverified', reason='operation_trace_coverage', source_ids=dict(target=[], baseline=[]))])
-    summary, _ = render_sections(operation=dict(target_count=3, baseline_count=1, count_comparison_available=True),
-                                 execution_flow=flow)
+    summary, details = render_sections(
+        operation=dict(target_count=3, baseline_count=1, count_comparison_available=True), execution_flow=flow)
+    assert '执行对照明细' in details
+    assert '高层行为证据' not in summary + details
     observation = f'<code>{focus}</code>'
     assert observation in summary
     assert '目标观测到 2 次，基线侧采集证据不足' in summary
@@ -495,7 +497,7 @@ def test_directionless_focus_stays_observation_until_app_has_positive_evidence(t
     result = _compare(target,baseline,application='com.example.one')
     assert not result['application_difference']
     assert all('actual_applications' not in gap for gap in result['event_differences'])
-    text = ''.join(render_behavior([dict(execution_id='E1',behavior=result)])[0])
+    text = ''.join(render_behavior([dict(execution_id='E1',behavior=result)]))
     assert '实际运行的应用待核实' in text
     assert '两侧实际运行的应用不同' not in text
 

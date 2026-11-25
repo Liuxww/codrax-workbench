@@ -2091,7 +2091,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     if execution_flow is not None:
         behavior_executions = (item for row in execution_flow['executions']
                                for item in (row, *row.get('fragment_comparisons', ())))
-        behavior_notes, behavior_details = render_behavior(behavior_executions)
+        behavior_notes = render_behavior(behavior_executions)
         missing_by_side = defaultdict(list)
         coverage_pending = []
         duration_differences = defaultdict(list)
@@ -2279,7 +2279,6 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 '<div class="root-cause-table-wrap"><table class="root-cause-table"><thead><tr>'
                 + ''.join(f'<th scope="col">{label}</th>' for label in headers)
                 + '</tr></thead><tbody>' + ''.join(execution_rows) + '</tbody></table></div></details>')
-        execution_details += behavior_details
         coverage_notes = []
         for side, other, missing, observed in (('baseline','target','基线','目标'),
                                               ('target','baseline','目标','基线')):
