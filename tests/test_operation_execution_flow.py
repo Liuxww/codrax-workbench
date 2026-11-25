@@ -81,9 +81,10 @@ def test_execution_alignment_queries_two_shared_executions_concurrently():
     assert {row['execution_id'] for row in result['executions'] if row['status']=='comparable'} == {'shared', 'other'}
 
 
-@pytest.mark.parametrize('catalogue_rejected',[False,True])
-def test_landmark_only_alignment_defers_store_on_text_sources(catalogue_rejected):
-    sources={side:dict(source_id=side,side=side,format='text_ftrace',path=f'{side}.ftrace')
+@pytest.mark.parametrize(('format','catalogue_rejected'),[
+    ('text_ftrace',False),('openharmony_sys',False),('text_ftrace',True),('trace_streamer_db',False)])
+def test_landmark_only_alignment_defers_full_store(format,catalogue_rejected):
+    sources={side:dict(source_id=side,side=side,format=format,path=f'{side}.trace')
              for side in ('target','baseline')}
     calls=[]
 
@@ -103,10 +104,43 @@ def test_landmark_only_alignment_defers_store_on_text_sources(catalogue_rejected
 
     inputs=SimpleNamespace(shared_store=True,borrow=lambda *_:nullcontext(sources),configuration={},
                            execute=cached,execute_uncached=uncached)
-    align_operation_events(inputs,'target','baseline',dict(target=(1,10),baseline=(11,20)),
-                           'app',lambda:None,behavior=True,landmarks_without_store=True)
-    assert calls==[(kind,side) for side in sources
-                   for kind in (('landmarks','store') if catalogue_rejected else ('landmarks',))]
+    result=align_operation_events(inputs,'target','baseline',dict(target=(1,10),baseline=(11,20)),
+                                  'app',lambda:None,behavior=True,landmarks_without_store=True)
+    if catalogue_rejected or format=='trace_streamer_db':
+        assert result['reason']=='operation_behavior_followup_pending'
+        assert calls==([('landmarks','target')] if catalogue_rejected else [])
+    else:
+        assert calls==[('landmarks',side) for side in sources]
+
+
+@pytest.mark.parametrize(('platform','format','resume','focus'),[
+    ('aosp','text_ftrace','activityResume','MSG_WINDOW_FOCUS_CHANGED'),
+    ('guest','text_ftrace','activityResume','MSG_WINDOW_FOCUS_CHANGED'),
+    ('harmony','openharmony_sys','H:JsUIAbility::OnForeground()','H:onWindowFocusChanged'),
+])
+def test_first_report_landmarks_use_native_catalogue(tmp_path,capfd,platform,format,resume,focus):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+    from test_sys_native_facts import capture
+
+    sources=[]
+    for side in ('target','baseline'):
+        path=tmp_path/(side+('.sys' if format=='openharmony_sys' else '.ftrace'))
+        markers=(f'B|100|{resume}','E',f'B|100|{focus}','E')
+        if format=='openharmony_sys':
+            capture(path,[(i,'print',100,dict(buf=point)) for i,point in enumerate(markers,1)],
+                    names={100:'app'},processes={100:100})
+        else:
+            path.write_text(''.join(f' app-100 (100) [000] .... 1.{i:06d}: tracing_mark_write: {point}\n'
+                                    for i,point in enumerate(markers,1)),encoding='utf-8')
+        sources.append(dict(source_id=side,side=side,status='observed',platform=platform,format=format,path=str(path)))
+    inputs=SummarySourceInputs(tmp_path,dict(sources=sources,config={}))
+    with inputs.cached():
+        result=align_operation_events(inputs,'target','baseline',
+            dict.fromkeys(('target','baseline'),(1_000_000_000,1_001_000_000)),
+            'app',lambda:None,behavior=True,landmarks_without_store=True)
+    assert [event['target']['trace_point'] for event in result['matched_events']]==[resume,focus]
+    log=capfd.readouterr().err
+    assert '[native_summary_shared_store_build]' not in log and 'status=saved' not in log
 
 
 @pytest.mark.parametrize(('platform','format'), [('aosp','text_ftrace'),('guest','text_ftrace'),

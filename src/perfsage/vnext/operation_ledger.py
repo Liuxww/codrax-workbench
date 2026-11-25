@@ -2120,6 +2120,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        identical_capture='两侧使用了相同的 Trace 内容，缺少独立采集',
                        operation_trace_coverage='操作窗口或 Trace 覆盖未核实',
                        operation_window_no_trace_events='操作窗口内未采到可用的 Trace 事件',
+                       operation_behavior_followup_pending='高层点位待补查',
                        actual_application_difference='两侧实际运行的应用不同',
                        operation_application_unverified='未核实两侧同一被测应用及其主线程',
                        aligned_stage_unavailable='Trace 中缺少能界定同一阶段的双侧对应事件',
@@ -2351,7 +2352,30 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 out.extend(('<ol>', *flow_notes, '</ol>'))
             if execution_notes:
                 out.extend(notes)
-            out.append('<p>当前操作没有可比区间，暂无法逐帧核实这些差异对丢帧的影响。</p></section>')
+            if not counts_available:
+                observed = [f'{label} {count} 帧' for label, count in (('目标', target), ('基线', baseline))
+                            if type(count) is int and count > 0]
+                if observed:
+                    out.insert(1, f'<p>已保存的丢帧记录中，{"，".join(observed)}。完整丢帧数待核实。</p>')
+            out.append('<p>当前已取得的证据尚无法确认可比区间，高层点位待补查。</p>'
+                       if execution_flow.get('behavior_followup_pending')
+                       else '<p>当前操作没有可比区间，暂无法逐帧核实这些差异对丢帧的影响。</p>')
+            side_notes = []
+            for side, label in (('target', '目标'), ('baseline', '基线')):
+                roots = []
+                for group in preanalysis_statistics:
+                    stats = group['statistics']
+                    if side == 'baseline':
+                        stats = stats.get('baseline_comparison') or {}
+                    if count := stats.get('target_frames'):
+                        roots.append((count, group.get('display_title') or group['title']))
+                if roots:
+                    highlights = '、'.join(f'{escape(title)}（{count} 帧）'
+                                         for count, title in sorted(roots, key=lambda item: (-item[0], item[1]))[:3])
+                    side_notes.append(f'<li>{label}侧：{highlights}。</li>')
+            if side_notes:
+                out.extend(('<p>两侧已记录的主要丢帧问题</p><ul>', *side_notes, '</ul>'))
+            out.append('</section>')
             return ''.join(out), execution_details
     conclusions = defaultdict(dict)
     paired_baselines = defaultdict(dict)

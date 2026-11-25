@@ -180,19 +180,43 @@ def test_framewise_statistics_are_available_during_and_after_failed_investigatio
         return combined
     monkeypatch.setattr(version_summary,'add_investigation',version)
     output=run_publication.publish_trace(context,result,[])
+    assert publications[0][0]['overview']['operation_summary_deep_pending'] is True
+    assert 'operation_summary_deep_pending' not in output['overview']
     for snapshot in (publications[0][0],output):
         rows=snapshot['overview']['operation_comparison']['rows']
         assert len(rows)==8 and all(row['operation_statistics']['retained_statistics'] for row in rows)
-    assert [terminal for _,terminal in publications]==[False]*(expected+2)+[True]
+    assert [terminal for _,terminal in publications]==[False]*(expected+3)+[True]
     first=next(row for row in publications[0][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
+    measured=next(row for row in publications[1][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
     revised=next(row for row in publications[-2][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
     assert first['operation_evidence'].get('summary_revision') is None
+    assert 'comparison_ledger' not in first['operation_evidence']
     assert revised['operation_evidence']['summary_revision']==2
-    assert revised['operation_evidence']['comparison_ledger']==first['operation_evidence']['comparison_ledger']
+    assert revised['operation_evidence']['comparison_ledger']==measured['operation_evidence']['comparison_ledger']
     assert revised['operation_evidence']['summary_html']=='<p>候选复核后重算了同一操作的比较证据。</p>'
-    pending=[row for row in publications[0][0]['overview']['operation_comparison']['rows'] if 'agent_analysis' in row]
+    pending=[row for row in publications[1][0]['overview']['operation_comparison']['rows'] if 'agent_analysis' in row]
     assert len(pending)==expected and all(row['agent_analysis']['status']=='pending' for row in pending)
     assert sorted(investigated,reverse=True)==[8,7,6,5,4,1][:expected]
+
+
+def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeypatch):
+    from perfsage.vnext.run_publication import resume_frame_investigation
+    from perfsage.vnext import run_publication
+
+    context,result=setup(tmp_path,[2])
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    context.config=context.manifest['config']
+    result['overview']['operation_summary_deep_pending']=True
+    calls=[]
+    def complete(context,snapshot,**kwargs):
+        calls.append(kwargs)
+        return dict(snapshot,overview=ops._clean(snapshot['overview']))
+    monkeypatch.setattr(ops,'_add_summaries',complete)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
+    completed=resume_frame_investigation(context,result,[],cancelled=lambda:False)
+    assert calls[0]['source_inputs'].shared_store is False  # The cache scope has exited.
+    assert not calls[0].get('resume_investigation')
+    assert 'operation_summary_deep_pending' not in completed['overview']
 
 
 @pytest.mark.parametrize('raises', [False, True])

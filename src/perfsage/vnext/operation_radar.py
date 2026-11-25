@@ -24,14 +24,17 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
     cancelled = lambda: (check() or False)
     captures, observed = [], {}
     shared = behavior and getattr(inputs, 'shared_store', False)
-    scratch_context = nullcontext() if shared else TemporaryDirectory(dir=inputs.run)
+    scratch_context = nullcontext() if shared or landmarks_without_store else TemporaryDirectory(dir=inputs.run)
     with inputs.borrow([target, baseline], check) as sources, scratch_context as scratch:
         for identity in (target, baseline):
             check()
             source = sources[identity]
             start, end = bounds[identity]
-            lightweight = shared and landmarks_without_store and source['format']=='text_ftrace'
-            if not shared and source['format'] in ('text_ftrace', 'openharmony_sys'):
+            native_landmarks = source['format'] in ('text_ftrace', 'openharmony_sys')
+            if landmarks_without_store and not native_landmarks:
+                return dict(schema='operation-event-alignment-gap/1', source_id=identity,
+                            reason='operation_behavior_followup_pending')
+            if not shared and not landmarks_without_store and native_landmarks:
                 clip = Path(scratch) / (source['side'] + '.ftrace')
                 exported = _export_operation_window(inputs,source,clip,start,end,bounded=True,cancelled=cancelled)
                 if exported is None:
@@ -46,15 +49,14 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
                 request['operation_behavior_only'] = True
             else:
                 request.update(catalogue_application=application, operation_landmarks_only=True)
-            execute = inputs.execute if shared and not lightweight else uncached_summary_executor(inputs)
+            execute = inputs.execute if shared and not landmarks_without_store else uncached_summary_executor(inputs)
             try:
                 result = execute(request, cancelled=cancelled)
             except native_unit.NativeUnitRejected:
-                if not lightweight:
+                if not landmarks_without_store:
                     raise
-                # Preserve the existing native evidence-gap response if the
-                # catalogue reader cannot produce a behavior receipt.
-                result = inputs.execute(request, cancelled=cancelled)
+                return dict(schema='operation-event-alignment-gap/1', source_id=identity,
+                            reason='operation_behavior_followup_pending')
             if result.get('schema') == 'native-operation-trace-gap/1':
                 return dict(schema='operation-event-alignment-gap/1',source_id=identity,reason=result['reason'])
             if behavior:

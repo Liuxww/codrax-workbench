@@ -2833,7 +2833,8 @@
         "borrow(source_ids, check): at most one target and one baseline from frozen manifest",
         "reuse acquisition owner and existing source preparation; raw text/SYS directly exported without per-frame full copies",
         "borrow for bounded clip export or scoped comparison summary queries; release on success, failure and cancellation",
-        "comparison summary sends an internal shared Store marker; native cache keys use frozen source and parser identity independent of query windows",
+        "first comparison publication reads native behavior catalogues without the shared Store marker; deferred behavior and deep queries use the shared Store",
+        "comparison summary sends an internal shared Store marker for deep queries; native cache keys use frozen source and parser identity independent of query windows",
         "single-source native queries lease a budgeted resident Store; per-source lease protects lazy projections and snapshot I/O runs outside the cache directory lock"
       ]
     },

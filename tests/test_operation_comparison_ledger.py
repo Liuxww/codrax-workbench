@@ -423,9 +423,15 @@ def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_
     monkeypatch.setattr(operation_resources,'collect_targeted',resource)
     context=SimpleNamespace(run=tmp_path,manifest=dict(sources=sources,config={}))
     result=dict(overview=dict(operation_comparison=dict(status='available',rows=[operation])))
+    def publish_first(snapshot):
+        [row]=snapshot['overview']['operation_comparison']['rows']
+        assert row['operation_statistics']['retained_statistics']
+        assert '13 比 13' in row['operation_evidence']['summary_html']
+        assert 'comparison_ledger' not in row['operation_evidence']
+        calls.append('first_report')
     output=operation_agent_summary._attach_statistics(context,result,[dict(operation,operation_id=identity)],
-        {identity:(facts,2)},lambda:None,investigate=True,allow_trace=False)
-    assert calls==['background','matches','work','render_wait','radar_wait','targeted']
+        {identity:(facts,2)},lambda:None,investigate=True,allow_trace=False,publish_first=publish_first)
+    assert calls==['first_report','background','matches','work','render_wait','radar_wait','targeted']
     evidence=output['overview']['operation_comparison']['rows'][0]['operation_evidence']
     assert evidence['comparison_ledger']['raw']=={'target':13,'baseline':13}
     assert evidence['comparison_ledger']['transitions']['target_only_jank']
