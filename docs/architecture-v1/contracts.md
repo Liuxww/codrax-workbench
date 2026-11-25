@@ -10106,7 +10106,9 @@ JSON、SHA256、token、指纹、预算准入与证据检查完全沿用原规�
 
 `regenerate-version-summary` 仅对已完成、版本汇总失败或部分可用且保存输入证明有效的任务开放。它经既有 `job_authority.request_resume` CAS、`job_intents` outbox 和新 attempt 运行；`projection.resume_stage=version_summary_only` 逐级传给 worker、`execute_window_task` 与 `analyze_run`，可选参数默认 `None`，不进入冻结分析配置或原生缓存身份。取消后恢复同一重试阶段。
 
-已发布帧卡 Trace 报告的任务显式恢复时使用 `published_frame_investigation`。Workbench 核对报告登记及原 run，执行入口核对本地报告、可读取的帧卡分析结果和 run ID。原分析指纹随保存的预分析事实继续使用；允许当前内核身份变化，无需重新执行原生预分析或匹配复核。已有操作对齐范围和候选复核沿用已发布数据。按目标帧 ID 从原报告、进度快照或区间完成收据复用非空且 SHA-256 一致的 HTML，然后只对其余帧规划调查区间并按需获取原 Trace。沿用原任务所有权、取消及渐进发布。此 Python 编排共用于鸿蒙、卓易通与安卓，缺源的待调查帧通过既有调查错误路径呈现。
+已发布帧卡 Trace 报告的任务显式恢复时使用 `published_frame_investigation`。Workbench 核对报告登记及原 run，执行入口核对本地报告、可读取的帧卡分析结果和 run ID。原分析指纹随保存的预分析事实继续使用，允许当前内核身份变化。已有操作对齐范围和候选复核沿用已发布数据。
+
+单版本和版本对比均按调查窗口续跑。先从报告、进度快照和完成收据恢复已有结果，再按操作 ID、事实 SHA-256、窗口 ID 和各侧边界接回未写完成收据的 agent 输出。非空 HTML、Markdown 或结果 JSON 任一存在即补记完成和进度，结构化证据可按既有规则解析和展示。只有请求、日志或空文件时才重新裁切并调用 agent。沿用原任务所有权、取消及渐进发布。此 Python 编排共用于鸿蒙、卓易通与安卓，缺源的待调查帧通过既有调查错误路径呈现。
 
 `version_summary_retry_input` 检查实际 run 目录身份、保存版本输入 SHA、分析指纹、操作集合、逐帧答案/配对/边界及辅助统计一致性。engine 另保留源快照、kernel、成功状态和帧卡 schema 校验；任一不符应拒绝该阶段，不能退回 native 或操作/逐帧调查。保存 findings 经既有 `JsonRows` 流式保留，旧版本输入与失败 receipt 不覆盖，新独立目录承载本次重试材料。
 

@@ -81,9 +81,13 @@ def test_high_selects_every_positive_operation_medium_retains_existing_selection
     assert len(single)==12 and all(row['target_count']>0 for row in single)
 
 
-def test_published_comparison_resumes_with_saved_flow_and_frame_review(tmp_path,monkeypatch):
+@pytest.mark.parametrize('deep_pending',[False,True])
+def test_published_comparison_resumes_with_saved_flow_and_frame_review(tmp_path,monkeypatch,deep_pending):
+    from perfsage.vnext import run_publication
     context,result=setup(tmp_path,[3])
     context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    context.config=context.manifest['config']
+    if deep_pending:result['overview']['operation_summary_deep_pending']=True
     row=result['overview']['operation_comparison']['rows'][0]
     flow=dict(windows={'source-target':[0,500],'source-baseline':[0,500]})
     review=dict(rows=[],reviews={},control_rows={})
@@ -91,7 +95,10 @@ def test_published_comparison_resumes_with_saved_flow_and_frame_review(tmp_path,
     row['operation_evidence']=dict(execution_flow=flow,frame_review_snapshot=review)
     row['agent_analysis']=dict(frame_comparisons=[frame])
     def forbidden(*args,**kwargs):pytest.fail('resume repeated operation preanalysis')
-    monkeypatch.setattr(ops,'_attach_statistics',forbidden)
+    def finish_preanalysis(*args,**kwargs):
+        return dict(result,overview={key:value for key,value in result['overview'].items()
+                                    if key!='operation_summary_deep_pending'})
+    monkeypatch.setattr(ops,'_attach_statistics',finish_preanalysis if deep_pending else forbidden)
     monkeypatch.setattr(ops,'model_settings',lambda context:None)
     monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
     calls=[]
@@ -101,7 +108,8 @@ def test_published_comparison_resumes_with_saved_flow_and_frame_review(tmp_path,
         calls.append(operation['operation_id'])
         return saved_investigation
     monkeypatch.setattr(ops,'_run',investigate)
-    output=ops.add_summaries(context,result,resume_investigation=True,on_progress=lambda *a,**k:None)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
+    output=run_publication.resume_frame_investigation(context,result,[],cancelled=lambda:False)
     assert len(calls)==1
     assert output['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons']==[frame]
 
@@ -215,7 +223,7 @@ def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeyp
     monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
     completed=resume_frame_investigation(context,result,[],cancelled=lambda:False)
     assert calls[0]['source_inputs'].shared_store is False  # The cache scope has exited.
-    assert not calls[0].get('resume_investigation')
+    assert calls[0]['resume_investigation'] is True
     assert 'operation_summary_deep_pending' not in completed['overview']
 
 

@@ -447,7 +447,8 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
             inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
                 compute_admission=getattr(context,'compute_admission',None))
             with inputs.cached():
-                return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs)
+                return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
+                                      resume_investigation=resume_investigation)
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
@@ -933,10 +934,12 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
 
     saved_analyses={}
     if resume_investigation:
-        base=result
         for row in result['overview']['operation_comparison']['rows']:
             identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
             saved_analyses[identity]=row.get('agent_analysis') or {}
+    reuse_preanalysis=resume_investigation and not result['overview'].get('operation_summary_deep_pending')
+    if reuse_preanalysis:
+        base=result
     else:
         base=_attach_statistics(context,base,operations,paths,check,
             investigate=initial_investigation,allow_trace=not initial_investigation,source_inputs=source_inputs,

@@ -217,6 +217,24 @@ def _matching_reference_markdown(plan,group):
     return '\n'.join(lines)+'\n'
 
 
+def _saved_interval_output(attempt,clips,report=None):
+    from .summary_answer import answer_markdown
+    from .summary_investigation_json import read_investigation
+    if report is None:
+        report={}
+        for key,path in (('html',attempt/'report.html'),('markdown',attempt/'report.md')):
+            if path.is_file() and path.stat().st_size:
+                report[key+'_path']=str(path)
+                report[key+'_sha256']=digest(path)
+    json_path=attempt/'root-causes.json'
+    has_json=json_path.is_file() and json_path.stat().st_size>0
+    if not report and not has_json:return None
+    raw=Path(report['markdown_path']).read_text('utf-8-sig',errors='replace') if report.get('markdown_path') else ''
+    answer=answer_markdown(raw).strip() if '# 问题' not in raw or '# 回答' in raw else ''
+    return dict(report=report,answer_markdown=answer,investigation_json=read_investigation(json_path,clips),
+                investigation_json_path=str(json_path) if has_json else None)
+
+
 def _interval_question(plan,group,clips,prompt,readable):
     def seconds(value):return '%d.%09d'%(value//1_000_000_000,value%1_000_000_000)
     lines=['不读取或分析源码，只根据 Trace 和前置分析取证。'];baseline_references=[]
@@ -503,7 +521,6 @@ class FramewisePlan:
 
     def investigate_group(self,group,deadline,cancelled):
         from .agent_report import invoke_report
-        from .summary_investigation_json import read_investigation
         from perfsage.stage_cache_vnext import _native_path
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
@@ -628,7 +645,6 @@ class FramewisePlan:
                 return args+['--report-html',str(html),'--report-md',str(md),
                              '--root-causes-out',str(html.parent/'root-causes.json')]
             check()
-            from .summary_answer import answer_markdown
             result=None
             for number in (1,2):
                 check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
@@ -641,24 +657,16 @@ class FramewisePlan:
                             endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing)
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:
-                        failure=dict(error_type=type(error).__name__,error=str(error));report={}
-                        for key,path in (('html',attempt/'report.html'),('markdown',attempt/'report.md')):
-                            if path.is_file() and path.stat().st_size:
-                                report[key+'_path']=str(path)
-                                report[key+'_sha256']=digest(path)
-                has_json=json_path.is_file() and json_path.stat().st_size>0
-                structured=read_investigation(json_path,clips)
-                usable_json=bool(structured['roots'] or structured['comparisons'])
-                raw=Path(report['markdown_path']).read_text('utf-8-sig',errors='replace') if report and report.get('markdown_path') else ''
-                answer=answer_markdown(raw).strip() if raw else ''
-                if '# 问题' in raw and '# 回答' not in raw:answer=''
-                attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),output_available=bool(answer),
-                                     structured_output_available=usable_json,failure=failure))
+                        failure=dict(error_type=type(error).__name__,error=str(error));report=None
+                output=_saved_interval_output(attempt,clips,report)
+                structured=output['investigation_json'] if output else {}
+                attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
+                    output_available=bool(output and output['answer_markdown']),
+                    structured_output_available=bool(structured.get('roots') or structured.get('comparisons')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
-                if report or has_json:
-                    result=self._interval_record(group,'succeeded',report=report,attempts=attempts,clips=clips,
-                        investigation_json=structured,investigation_json_path=str(json_path) if has_json else None)
-                    result['answer_markdown']=answer
+                if output:
+                    result=self._interval_record(group,'succeeded',attempts=attempts,clips=clips)
+                    result.update(output)
                     break
                 if failure and failure['error_type'] in ('TimeoutError','FileNotFoundError','PermissionError'):
                     status='timed_out' if failure['error_type']=='TimeoutError' else 'failed'
@@ -681,11 +689,13 @@ class FramewisePlan:
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
         targets=list(self.dispatch_targets)
         remaining=[i for i in targets if i not in self.completed_frames]
-        if not remaining:return [self.completed_frames[i] for i in targets]
-        if self.candidate_review_enabled and not self.endpoints and not self.resume_investigation:return []
-        if not self.endpoints:raise ValueError('no configured Codrax executables')
+        if not targets:return []
+        if remaining and not self.endpoints:
+            if self.candidate_review_enabled and not self.resume_investigation:return []
+            raise ValueError('no configured Codrax executables')
         groups,errors=plan_interval_groups(self._interval_inputs(),remaining)
-        investigation_count=len(groups)
+        investigation_count=len(groups)+len({frame['investigation_id'] for frame in self.completed_frames.values()
+                                             if frame.get('investigation_id')})
         results=dict(self.completed_frames)
         results.update({identity:self.record(identity,'failed',**error) for identity,error in errors.items()})
         next_refresh=0.0
@@ -707,7 +717,8 @@ class FramewisePlan:
                 check_cancelled(cancelled)
                 import logging
                 logging.getLogger(__name__).exception('stage=interval_summary_refresh status=deferred; investigations continue')
-        if results:publish()
+        if results:publish(force=not groups)
+        if not groups:return [results[i] for i in targets]
         with ThreadPoolExecutor(max_workers=len(self.endpoints)*SUMMARY_ENDPOINT_CONCURRENCY) as pool:
             pending={pool.submit(self.investigate_group,group,deadline,cancelled):group for group in groups}
             while pending:
@@ -736,22 +747,22 @@ class FramewisePlan:
         return [results[i] for i in targets]
 
     def restore_frame_reports(self,published,*,cancelled):
-        """Recover durable frame HTML before interval grouping or Trace acquisition."""
+        """Restore saved investigation outputs before dispatch or Trace acquisition."""
         progress=self.directory/'frame-progress.json'
         checked={}
         targets=set(self.dispatch_targets)
         def available(frame):
             saved=frame.get('report') or {};expected=saved.get('html_sha256')
-            if not saved.get('html_path') or not expected:
-                for name in (frame.get('investigation_json_path'),saved.get('markdown_path')):
-                    if name and Path(name).is_file() and Path(name).stat().st_size:return True
-                receipt=frame.get('investigation_json') or {}
-                return bool(receipt.get('roots') or receipt.get('comparisons'))
-            path=Path(saved['html_path']);key=(path,expected)
-            if key not in checked:
-                try:checked[key]=path.stat().st_size>0 and digest(path)==expected
-                except OSError:checked[key]=False
-            return checked[key]
+            if saved.get('html_path') and expected:
+                path=Path(saved['html_path']);key=(path,expected)
+                if key not in checked:
+                    try:checked[key]=path.stat().st_size>0 and digest(path)==expected
+                    except OSError:checked[key]=False
+                if checked[key]:return True
+            for name in (frame.get('investigation_json_path'),saved.get('markdown_path')):
+                if name and Path(name).is_file() and Path(name).stat().st_size:return True
+            receipt=frame.get('investigation_json') or {}
+            return bool(receipt.get('roots') or receipt.get('comparisons'))
         candidates=[[published[i] for i in self.dispatch_targets if i in published]]
         if progress.is_file():candidates.append(json.loads(progress.read_text('utf8'))['frames'])
         for frame in (frame for batch in candidates for frame in batch):
@@ -767,6 +778,51 @@ class FramewisePlan:
             missing=[i for i in shared.get('investigation_target_ids',()) if i in targets and i not in self.completed_frames]
             if missing and available(shared):
                 for identity in missing:self.completed_frames[identity]=self._frame_interval_result(identity,shared)
+
+        # A stopped caller may leave the agent's output before it commits either receipt.
+        if targets<=self.completed_frames.keys():return
+        from itertools import chain
+        from .summary_trace_intervals import plan_interval_groups
+        requests=sorted((self.directory/'intervals').glob('*/attempt-*/request.json'),reverse=True)
+        if self.directory.name.startswith('operation-summary-'):
+            # Operation summary paths also encode the model and presentation policy.
+            def previous_requests():
+                size=self.facts_path.stat().st_size
+                for directory in self.directory.parent.glob('operation-summary-*'):
+                    check_cancelled(cancelled)
+                    if directory==self.directory:continue
+                    facts=directory/'input.jsonl'
+                    if facts.is_file() and facts.stat().st_size==size and digest(facts)==self.input_sha256:
+                        yield from sorted((directory/'intervals').glob('*/attempt-*/request.json'),reverse=True)
+            requests=chain(requests,previous_requests())
+        for request in requests:
+            check_cancelled(cancelled)
+            packet=json.loads(request.read_text('utf8'))
+            if ((packet.get('operation') or {}).get('operation_id')!=self.operation['operation_id']
+                    or (packet.get('preanalysis') or {}).get('source_facts_sha256')!=self.input_sha256):
+                continue
+            missing=targets.intersection(packet['frames']).difference(self.completed_frames)
+            if not missing:continue
+            if not targets.issuperset(packet['frames']):continue
+            groups,_=plan_interval_groups(self._interval_inputs(),packet['frames'])
+            group=next((g for g in groups if g['id']==packet['investigation_id']),None)
+            if group is None:continue
+            clips=packet['clips']
+            if len(clips)!=len(group['windows']) or any(
+                    any(clip.get(key)!=value for key,value in window.items())
+                    for clip,window in zip(clips,group['windows'])):
+                continue
+            output=_saved_interval_output(request.parent,clips)
+            if output is None:continue
+            directory=request.parent.parent
+            attempts=directory/'attempts.json'
+            shared=self._interval_record(group,'succeeded',clips=clips,request_mode=packet['request_mode'],
+                prompt_version=packet['prompt_version'],recovered_from=str(request.parent),
+                attempts=json.loads(attempts.read_text('utf8')) if attempts.is_file() else [])
+            shared.update(output)
+            atomic_json(directory/'completed.json',shared,ensure_ascii=False)
+            for identity in missing:self.completed_frames[identity]=self._frame_interval_result(identity,shared)
+            if targets<=self.completed_frames.keys():break
 
 
 def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_name,scans,plan):

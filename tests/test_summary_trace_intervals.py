@@ -616,6 +616,59 @@ def test_generic_inconclusive_answer_does_not_expand(tmp_path,monkeypatch):
     assert len(calls)==1
 
 
+@pytest.mark.parametrize('paired,artifact,body',[
+    (False,'root-causes.json','{}'),
+    (False,'report.md','# 回答\n保存的 Markdown'),
+    (True,'report.html','<p>saved</p>'),
+])
+def test_resume_picks_up_raw_agent_outputs_before_reexport(tmp_path,monkeypatch,paired,artifact,body):
+    plan=owner(tmp_path,paired=paired)
+    if paired:
+        plan.directory=tmp_path/'operation-summary-before'
+        plan.directory.mkdir()
+        (plan.directory/'input.jsonl').write_bytes(plan.facts_path.read_bytes())
+    exports,calls,_=stub_codrax(monkeypatch)
+    from perfsage.vnext import agent_report
+    original=agent_report.invoke_report
+    def invoke(endpoint,directory,packet,*args,**kwargs):
+        (directory/'request.json').write_text(json.dumps(packet),'utf8')
+        return original(endpoint,directory,packet,*args,**kwargs)
+    monkeypatch.setattr(agent_report,'invoke_report',invoke)
+    first=plan.run(None,lambda:False)
+    intervals=plan.directory/'intervals'
+    for marker in intervals.glob('*/completed.json'):marker.unlink()
+    (plan.directory/'frame-progress.json').unlink()
+    requests=sorted(intervals.glob('*/attempt-1/request.json'))
+    assert len(requests)==(1 if paired else 2)
+    for i,request in enumerate(requests):
+        attempt=request.parent
+        (attempt/'report.md').unlink()
+        (attempt/'report.html').unlink()
+        (attempt.parent/'attempts.json').unlink()
+        if i==0:
+            (attempt/artifact).write_text(body,'utf8')
+            recovered=json.loads(request.read_text('utf8'))['frames']
+        else:
+            (attempt/'agent.log').write_text('started','utf8')
+            (attempt/'report.html').touch()
+    calls.clear();exports.clear()
+    resumed=owner(tmp_path,paired=paired)
+    if paired:
+        resumed.directory=tmp_path/'operation-summary-after'
+        resumed.directory.mkdir()
+    resumed.resume_investigation=True
+    resumed.restore_frame_reports({},cancelled=lambda:False)
+    assert set(resumed.completed_frames)==set(recovered)
+    assert not calls and not exports
+    assert (requests[0].parent.parent/'completed.json').is_file()
+    frames=resumed.run(None,lambda:False)
+    assert len(frames)==len(first) and all(f['status']=='succeeded' for f in frames)
+    assert len(calls)==len(exports)==(0 if paired else 1)
+    assert not calls or set(calls[0]['frames']).isdisjoint(recovered)
+    progress=json.loads((resumed.directory/'frame-progress.json').read_text('utf8'))
+    assert progress['completed']==progress['total']==len(first)
+
+
 def test_export_failure_never_calls_codrax_with_raw_trace(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch,fail_export=True)
     result=plan.run(None,lambda:False)
