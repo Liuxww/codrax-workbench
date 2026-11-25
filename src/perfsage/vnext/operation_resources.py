@@ -151,13 +151,13 @@ def _measure_windows(inputs, application, by_source, check):
     return measured, coverage
 
 
-def collect(inputs, plan, flow, check):
+def collect(inputs, plan, flow, check, *, include_frame_evidence=True):
     """Batch half-open windows per source, with one bounded native load per source."""
     stages = flow.get('stages') or ()
     if not stages:
         return None
     frames_by_source = defaultdict(list)
-    for identity, row in plan.rows.items():
+    for identity, row in (plan.rows.items() if include_frame_evidence else ()):
         if row.get('metric_kind') != 'jank':
             continue
         frame = dict(observation_id=identity, start_ns=row['start_ns'], end_ns=row['end_ns'],
@@ -236,7 +236,7 @@ def shared_cpu_intervals(row):
                 (focal, point['focal']), (control, point['control']))
 
 
-def measure_targeted(inputs, plan, flow, work, check, *, background=None):
+def measure_targeted(inputs, plan, flow, work, check, *, background=None, on_demand=False):
     """Query the fourth-step handoff without assigning phase totals to frames.
 
     Accepts operation-frame-work-comparison/1 (rows and focus_windows).
@@ -264,7 +264,7 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
     native_queries, aliases = {}, {}
     shared_cpu = {}
 
-    def schedule(frame, region, stage_windows, *, dependency):
+    def schedule(frame, region, stage_windows, *, dependency, file_detail=True, runnable_detail=True):
         sid = frame['source_id']
         start, end = region['start_ns'], region['end_ns']
         tid = region.get('thread_id')
@@ -286,11 +286,16 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
         workload = region.get('workload')
         token = frame.get('frame_id') if not dependency else None
         aligned = region.get('reason')=='aligned_frame_milestone'
+        details=not dependency or aligned or verified_worker
+        worker=verified_worker or tid!=frame['thread_id']
+        flags=(int(details and (file_detail or worker)),int(details and (runnable_detail or worker)),int(details))
         identity = (sid, tid, start, end, token, frame.get('frame_platform'), workload, dependency)
         if aligned or verified_worker:
             identity += (region['reason'],)
         if shared_point:
             identity += ('shared_cpu_point',)
+        if on_demand:
+            identity += flags
         query_id = stable_id('operation-resource-window', identity)
         if query_id in samples:
             return dict(ref, query_id=query_id)
@@ -302,11 +307,10 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
         if recorded is not None:
             reused[query_id] = recorded
         else:
-            details=int(not dependency or aligned or verified_worker)
             # Keep separate evidence IDs for separate comparisons. Share the
             # native measurement only when all of its inputs are identical.
             native_key=(sid,tid,start,end,token,workload,frame.get('frame_platform'),
-                        samples[query_id]['query_kind'],details,shared_point)
+                        samples[query_id]['query_kind'],flags,shared_point)
             original=native_queries.setdefault(native_key,query_id)
             if original!=query_id:
                 aliases[query_id]=original
@@ -315,7 +319,7 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
                                                                 evidence_only=1, frames=[]))
             window['frames'].append(dict(ref, observation_id=query_id, frame_id=token, workload=workload,
                  frame_platform=frame.get('frame_platform'), query_kind=samples[query_id]['query_kind'],
-                 file_storage=details, runnable_detail=details, resource_assessment=details,
+                 file_storage=flags[0], runnable_detail=flags[1], resource_assessment=flags[2],
                  scheduler_only=int(shared_point)))
         return dict(ref, query_id=query_id)
 
@@ -337,6 +341,19 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
                 continue
         entry = dict(execution_id=key[0], stage_index=key[1], stage_windows=stage_windows, side=pair['side'],
                      observation_id=pair['observation_id'], focal=None, candidates=[], gaps=list(pair.get('gaps', ())))
+        file_detail=runnable_detail=True
+        if on_demand:
+            # Use the same request on both sides. Missing scheduler coverage
+            # cannot establish a zero; preserve detail if a window is unknown.
+            frames=[pair['focal'], *pair['candidates']] if 'focal' in pair else []
+            windows=[window for frame in frames for phase in ('before_frame','in_frame')
+                     if (window:=(frame.get('work') or {}).get(phase))]
+            complete=bool(frames) and all((frame.get('work') or {}).get('in_frame') for frame in frames)
+            complete=complete and all(w.get('operation_scheduler')
+                and w['operation_scheduler'].get('covered_ns')==w['end_ns']-w['start_ns'] for w in windows)
+            file_detail=not complete or any(w['operation_scheduler'].get('io_wait_ns',0)>0 for w in windows)
+            runnable_detail=not complete or any(w['operation_scheduler'].get('runnable_ns',0)>0 for w in windows)
+        detail=dict(file_detail=file_detail,runnable_detail=runnable_detail)
         for role, frames in (('focal', [pair['focal']] if 'focal' in pair else []),
                              ('candidates', pair['candidates'])):
             sides = []
@@ -351,7 +368,7 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
                     continue
                 platform = plan.sources[sid].get('platform') or plan.sources[sid].get('analysis_platform')
                 frame = dict(frame, frame_platform='aosp' if platform in ('android','aosp','guest') else platform)
-                result['frame'] = schedule(frame, frame, stage_windows, dependency=False)
+                result['frame'] = schedule(frame, frame, stage_windows, dependency=False, **detail)
                 measured = (frame.get('work') or {}).get('in_frame') or {}
                 if ((pair.get('comparison') or {}).get('in_frame', {}).get('status')=='measured'
                         and (measured.get('start_ns'), measured.get('end_ns')) ==
@@ -364,7 +381,8 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
                         measured = frame.get('work', {}).get(phase) or {}
                         differences = pair.get('comparison', {}).get(phase, {})
                         active = {(change['name'], change['state']) for change in differences.get('work', ())
-                                  if (change.get('delta_ns') or 0)>0}
+                                  if (change.get('delta_ns') or 0)>0
+                                  and (not on_demand or change['state']!='running_ns')}
                         for marker in measured.get('operation_state_slices', ()):
                             for state, ranges in marker.get('intervals', {}).items():
                                 if (marker['name'], state) not in active:
@@ -373,6 +391,12 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
                                     thread_id=frame['thread_id'], phase=phase, reason='counterpart_work',
                                     name=marker['name'], state=state, start_ns=lo, end_ns=hi) for lo, hi in ranges)
                 for interval in selected:
+                    if on_demand and (interval['reason']=='closing_wakeup_origin_unconfirmed' or (
+                            interval['reason'] in ('work_delta','counterpart_work','scheduler_delta')
+                            and interval.get('state')=='running_ns')):
+                        # Step four already measured CPU work and investigated
+                        # the wakeup. These slices have no new resource question.
+                        continue
                     if interval.get('pair_observation_id',pair['observation_id'])!=pair['observation_id']:
                         continue
                     if (interval.get('observation_id') and frame.get('observation_id')
@@ -382,11 +406,11 @@ def measure_targeted(inputs, plan, flow, work, check, *, background=None):
                         'source_id','frame_id','phase','reason','name','state','evidence_ref','evidence',
                         'family','worker_tid') if k in interval}
                     region = dict(interval, workload=interval.get('name'))
-                    intervals.append(dict(schedule(frame, region, stage_windows, dependency=True),
+                    intervals.append(dict(schedule(frame, region, stage_windows, dependency=True, **detail),
                                          relation=interval['reason'], evidence_refs=refs))
                     if (worker := interval.get('worker_tid')) and worker != frame['thread_id'] and interval.get('evidence_ref'):
                         worker_region = dict(region, thread_id=worker)
-                        intervals.append(dict(schedule(frame, worker_region, stage_windows, dependency=True),
+                        intervals.append(dict(schedule(frame, worker_region, stage_windows, dependency=True, **detail),
                                               relation='dependency_worker_overlap', evidence_refs=refs))
                 result['intervals'] = intervals
                 sides.append(result)
@@ -464,8 +488,8 @@ def compare_targeted(inputs, plan, work, measured, check):
                 resource_assessments=_compare_resource_dimensions(pairs, samples, work, check, execute=execute), causal_claim=False)
 
 
-def collect_targeted(inputs, plan, flow, work, check, *, background=None):
-    measured = measure_targeted(inputs, plan, flow, work, check, background=background)
+def collect_targeted(inputs, plan, flow, work, check, *, background=None, on_demand=False):
+    measured = measure_targeted(inputs, plan, flow, work, check, background=background, on_demand=on_demand)
     return compare_targeted(inputs, plan, work, measured, check)
 
 
@@ -624,7 +648,8 @@ def _compare_resource_dimensions(pairs, samples, work, check, *, execute=None):
                                  or source['scheduler_coverage']=='complete')]
                             for source in receipts]
             if 'system_cpu' in allowed and all(source['scheduler_coverage']=='complete'
-                    and (source['evidence'].get('runnable_detail') or {}).get('long_ns')==0
+                    and ((source['evidence'].get('runnable_detail') or {}).get('long_ns')==0
+                         or (source['evidence'].get('scheduler') or {}).get('runnable_ns')==0)
                     for source in receipts):
                 dimensions['system_cpu'].update(status='not_applicable',reason='no_long_runnable')
             for family in allowed:
@@ -824,6 +849,9 @@ def render_runnable(packet):
             if pair['side']=='baseline':
                 label += '（反向参考）'
             if detail is None:
+                if (sample.get('scheduler_coverage')=='complete'
+                        and (evidence.get('scheduler') or {}).get('runnable_ns')==0):
+                    continue
                 rows.append((label, '调度证据不足', '—', '—'))
                 continue
             waits = evidence['scheduler'].get('runnable_ns', 0)

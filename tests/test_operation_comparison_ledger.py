@@ -333,7 +333,7 @@ def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path
     from perfsage.vnext import (operation_agent_summary, operation_frame_work, operation_ledger,
                                operation_radar_work, operation_resources)
 
-    stages=[dict(execution_id=execution,windows={execution:(10,20)}) for execution in ('a','b')]
+    stages=[dict(execution_id=execution,index=0,windows={execution:(10,20)}) for execution in ('a','b')]
     flow=dict(stages=stages)
     reviews=[dict(execution_id=execution,observation_id=execution) for execution in ('a','b')]
     plan=SimpleNamespace(source_inputs=SimpleNamespace(shared_store=True),directory=tmp_path,rows={})
@@ -344,9 +344,11 @@ def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path
         calls.append(('work',execution))
         return dict(schema='operation-frame-work-comparison/1',
                     rows=[dict(frame_reviews[0],candidates=[execution])],
-                    focus_windows=[execution],source_windows={execution:(10,20)})
+                    focus_windows=[dict(execution_id=execution,stage_index=0)] if execution=='a' else [],
+                    source_windows={execution:(10,20)})
 
-    def measure(inputs,plan,local_flow,work,check,*,background):
+    def measure(inputs,plan,local_flow,work,check,*,background,on_demand):
+        assert on_demand
         execution,=(stage['execution_id'] for stage in local_flow['stages'])
         assert work['rows'][0]['execution_id']==execution
         calls.append(('resource',execution))
@@ -371,9 +373,12 @@ def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path
     monkeypatch.setattr(operation_ledger,'attach_dependency_resources',lambda *args: None)
     monkeypatch.setattr(operation_radar_work,'collect',lambda *args,**kwargs: [])
 
+    def background(scoped_flow):
+        assert scoped_flow['stages']==stages[:1]
+        calls.append(('background','a'))
     operation_agent_summary._measure_operation_comparison(tmp_path,plan,{},flow,None,
-                                                          dict(rows=reviews),lambda:None)
-    assert calls==[('work','a'),('resource','a'),('work','b'),('resource','b'),('compare',None)]
+        dict(rows=reviews),lambda:None,collect_background=background)
+    assert calls==[('work','a'),('resource','a'),('work','b'),('resource','b'),('compare',None),('background','a')]
 
 
 def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_path, monkeypatch):
@@ -399,7 +404,11 @@ def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_
     calls=[]
     monkeypatch.setattr(operation_execution_flow,'review_execution_flow',lambda *a,**k:flow)
     monkeypatch.setattr(operation_evidence,'compare',lambda *a,**k:None)
-    monkeypatch.setattr(operation_resources,'collect',lambda *a,**k:calls.append('background'))
+    def background(inputs,plan,local_flow,check,*,include_frame_evidence):
+        assert not include_frame_evidence
+        assert local_flow['stages']==flow['stages']
+        calls.append('background')
+    monkeypatch.setattr(operation_resources,'collect',background)
     def review(plan,settings,check):
         assert settings is None and plan.admitted_stages==flow['stages']
         calls.append('matches')
@@ -409,10 +418,12 @@ def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_
         calls.append('work')
         control = dict(source_id='baseline',side='baseline',thread_id=1,start_ns=60,end_ns=80,
                        frame_id=5,state=0,observation_id=None,work={})
-        return dict(schema='operation-frame-work-comparison/1',focus_windows=[], rows=[
+        return dict(schema='operation-frame-work-comparison/1',
+            focus_windows=[dict(execution_id='e',stage_index=0)],rows=[
             dict(observation_id='target',side='target',decision='retain',execution_id='e',stage_index=0,
                  frame_id=4,focal=dict(plan.rows['target'],frame_id=4),candidates=[control],comparison={})])
-    def resource(inputs,plan,admitted,work,check,*,background):
+    def resource(inputs,plan,admitted,work,check,*,background,on_demand):
+        assert on_demand and background is None
         assert admitted is flow and work['rows'][0]['candidates'][0]['frame_id']==5
         calls.append('targeted')
         return dict(schema='operation-targeted-resources/1',pairs=[],samples={})
@@ -431,7 +442,7 @@ def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_
         calls.append('first_report')
     output=operation_agent_summary._attach_statistics(context,result,[dict(operation,operation_id=identity)],
         {identity:(facts,2)},lambda:None,investigate=True,allow_trace=False,publish_first=publish_first)
-    assert calls==['first_report','background','matches','work','render_wait','radar_wait','targeted']
+    assert calls==['first_report','matches','work','render_wait','radar_wait','targeted','background']
     evidence=output['overview']['operation_comparison']['rows'][0]['operation_evidence']
     assert evidence['comparison_ledger']['raw']=={'target':13,'baseline':13}
     assert evidence['comparison_ledger']['transitions']['target_only_jank']

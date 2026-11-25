@@ -293,8 +293,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                     gaps['operation'] = 'other_operation_windows_uncovered'
             if len(viable) > 1:
                 gaps['operation'] = 'ambiguous_capture'
-                if not complete and len(declared_windows) == 1 and all(sid in coverage_fragments for sid in viable):
-                    fragments = {sid: coverage_fragments[sid] for sid in viable}
+                fragments = {sid: coverage_fragments[sid] for sid in viable if sid in coverage_fragments}
+                if not complete and len(declared_windows) == 1 and fragments:
                     keys = {fragment[:5] for fragment in fragments.values()}
                     if len(keys) == 1:
                         duration, domain, basis, _, clock_identity = next(iter(keys))
@@ -435,8 +435,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if comparison.get('schema') == 'native-operation-behavior-comparison/1':
             decision['behavior'] = comparison
             decision['event_scope_complete'] = capture_bounds == operation_bounds
-            lost_trace = (any('trace_loss_observed' in gaps.values()
-                              for gaps in decision['coverage_gaps'].values())
+            lost_trace = (any(decision['coverage_gaps'].get(sources[sid]['side'], {}).get(sid)=='trace_loss_observed'
+                              for sid in (a, b))
                           or any((capture['trace_integrity'] or {}).get('status') == 'loss_observed'
                                  for capture in comparison['captures']))
             compatible = []

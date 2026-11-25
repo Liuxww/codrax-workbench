@@ -54,7 +54,8 @@ def _app_capture(side, start, layer, *participants):
 
 
 @pytest.mark.parametrize(('platform', 'layer'), [('aosp', 'android'), ('guest', 'guest'), ('harmony', 'harmony')])
-def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(platform, layer):
+@pytest.mark.parametrize('missing_tail',[False,True])
+def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(platform, layer, missing_tail):
     plan = make_plan()
     app = 'com.example.app'
     plan.operation['app_name'] = app
@@ -65,10 +66,21 @@ def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(p
         clock = dict(status='aligned', offset_ns=1_700_000_000_000_000_000, uncertainty_ns=0)
         first.update(trace_end_ns=start+1_000_000_000, clock_alignment=clock, platform=platform)
         tail = scope['side']+'-tail'
-        plan.sources[tail] = dict(first, source_id=tail, trace_start_ns=start+2_000_000_000,
-                                  trace_end_ns=scope['end_us']*1000)
+        trailing_gap=50_000_000 if missing_tail and scope['side']=='target' else 0
+        plan.sources[tail] = dict(first, source_id=tail, trace_start_ns=start+1_101_000_000,
+                                  trace_end_ns=scope['end_us']*1000-trailing_gap)
+        outside = scope['side']+'-outside'
+        plan.sources[outside] = dict(first,source_id=outside,trace_start_ns=start+4_000_000_000,
+                                     trace_end_ns=start+5_000_000_000)
+        unbound = scope['side']+'-unbound'
+        plan.sources[unbound] = dict(first,source_id=unbound,clock_alignment={'status':'unavailable'})
+        scope['time_domain']='unix'
+        scope['start_us']+=clock['offset_ns']//1000
+        scope['end_us']+=clock['offset_ns']//1000
+    plan.sources['target-lost'] = dict(plan.sources['shared-target'],source_id='target-lost',
+                                       trace_integrity={'status':'loss_observed'})
     plan.rows['target-tail'] = dict(plan.rows['shared-target'], observation_id='target-tail', source_id='target-tail',
-                                   start_ns=2_000_003_000, end_ns=2_000_005_000)
+                                   start_ns=1_101_003_000, end_ns=1_101_005_000)
     plan.targets.append('target-tail')
     plan.reviews['shared-target'] = dict(candidate_observation_id='shared-baseline')
     seen = []
@@ -87,12 +99,20 @@ def test_recording_gap_and_small_timing_difference_still_admit_observed_stages(p
     flow = review_execution_flow(plan, align, high_level_behavior=True)
     execution = flow['executions'][0]
     assert execution['status'] == 'comparable' and not execution['fragment_coverage']['target']['complete']
-    assert execution['duration_comparison']['delta_ns'] == -80_000_000
+    assert execution['fragment_coverage']['target']['recording_gaps_ns'] == [(1_000_000_000,1_101_000_000)]
+    assert execution['coverage_gaps']['target']['target-lost'] == 'trace_loss_observed'
+    assert execution['coverage_gaps']['target']['target-outside'] == 'operation_outside_trace'
+    assert execution['coverage_gaps']['target']['target-unbound'] == 'operation_clock_unbound'
+    if missing_tail:
+        assert 'duration_comparison' not in execution
+    else:
+        assert execution['duration_comparison']['delta_ns'] == -80_000_000
+        assert execution['duration_comparison']['trace_coverage_complete'] is False
     assert [stage['index'] for stage in flow['stages']] == [0, 1]
-    assert flow['windows'] == {'shared-target': [[2000, 13000]], 'target-tail': [[2_000_002_000, 2_000_013_000]],
-                               'shared-baseline': [[103000, 115000]], 'baseline-tail': [[2_000_103_000, 2_000_115_000]]}
+    assert flow['windows'] == {'shared-target': [[2000, 13000]], 'target-tail': [[1_101_002_000, 1_101_013_000]],
+                               'shared-baseline': [[103000, 115000]], 'baseline-tail': [[1_101_103_000, 1_101_115_000]]}
     assert [bounds[next(sid for sid in bounds if 'baseline' in sid)] for bounds in seen] == [
-        (101000, 1_000_101_000), (2_000_101_000, 3_000_101_000)]
+        (101000, 1_000_101_000), (1_101_101_000, 2_950_101_000 if missing_tail else 3_000_101_000)]
     scoped = limit_to_comparable_flow(plan, flow)
     groups, gaps = plan_interval_groups(IntervalInputs(scoped.rows, scoped.sources, scoped.reviews, scoped.operation,
         scoped.operation_scopes, admitted_ranges=scoped.admitted_ranges, admitted_stages=scoped.admitted_stages), scoped.targets)
@@ -180,7 +200,8 @@ def test_scoped_stage_keeps_app_divergence_and_confirmed_replacement():
             target=_app_capture('target',1000,'guest',(app,10,[resume,focus,(8,'focus_loss','Main','window'),touch,stop]))
             baseline=_app_capture('baseline',101000,'guest',(app,20,common))
         result=_compare(target,baseline,application=app)
-        assert [row['target'] for row in result['segments']]==[[2000,4000],[17000,21000]]
+        assert [row['target'] for row in result['segments']]==(
+            [[2000,4000],[17000,21000]] if replacement else [[2000,21000]])
         [gap]=result['event_differences']
         if replacement:
             assert gap['actual_applications']==dict(target='com.example.video',baseline='com.example.chat')
@@ -339,7 +360,7 @@ def test_summary_keeps_application_behavior_difference_without_comparable_frames
     stop = (12, 'stop', 'Main', 'lifecycle')
     target = _app_capture('target', 1000, layer, (app, 1, [
         resume, (4, 'focus_change', 'Main', 'window'), (6, 'focus_change', 'Main', 'window'), stop]))
-    baseline = _app_capture('baseline', 101000, layer, (app, 2, [resume, stop]))
+    baseline = _app_capture('baseline', 101000, layer, (app, 2, [resume]))
     for event in target['events'][1:3]:
         event['trace_point'] = focus
         event['evidence'][0]['trace_point'] = focus
@@ -355,6 +376,23 @@ def test_summary_keeps_application_behavior_difference_without_comparable_frames
     assert '目标观测到 2 次，基线侧采集证据不足' in summary
     assert summary.index(observation) < summary.index('没有可比区间')
 
+
+@pytest.mark.parametrize('layer',['android','guest','harmony'])
+def test_local_window_difference_keeps_stage_between_verified_app_boundaries(layer):
+    app='com.example.app'
+    start=(1,'resume','Main','lifecycle')
+    stop=(12,'stop','Main','lifecycle')
+    target=_app_capture('target',1000,layer,(app,1,[
+        start,(5,'focus_change','Main','window'),stop]))
+    baseline=_app_capture('baseline',101000,layer,(app,2,[start,(20,*stop[1:])]))
+    result=_compare(target,baseline,application=app)
+    [stage]=result['segments']
+    assert (stage['target_ns'],stage['baseline_ns'])==(11000,19000)
+    assert result['event_differences'][0]['counts'][0]['target']==1
+
+    target['events'][1].update(kind='pause',category='lifecycle')
+    structural=_compare(target,baseline,application=app)
+    assert structural['event_differences'] and not structural['segments']
 
 def test_event_absence_requires_coverage_of_its_own_category():
     resume = (1,'resume','Main','lifecycle')

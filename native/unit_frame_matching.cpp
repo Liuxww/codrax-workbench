@@ -2944,7 +2944,17 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
             }
             return false;
         });
-        if(gap||!same_app||!same_observation||replacement) {
+        // Established boundaries of the same app still bracket a useful
+        // comparison when the app receives extra input or window callbacks.
+        // Lifecycle and page divergences can change the scope itself.
+        const auto local_callbacks=[&](std::size_t side,std::size_t end) {
+            return std::all_of(rows[side].begin()+cursor[side],rows[side].begin()+end,[](const V* event) {
+                const auto category=event->at("category").text();
+                return category=="input"||category=="window";
+            });
+        };
+        const bool divergent_scope=gap&&(application.empty()||!local_callbacks(0,a)||!local_callbacks(1,b));
+        if(divergent_scope||!same_app||!same_observation||replacement) {
             if(k)close(k-1);
         }
         if(same_observation) {

@@ -436,6 +436,7 @@ def handoff_dependency_resources(work, ledger, radar):
         source = frame['source_id']
         key = row['observation_id'],source,frame['frame_id'],worker,start,end,name
         scopes[key] = dict(pair_observation_id=row['observation_id'],source_id=source,
+            execution_id=row['execution_id'],stage_index=row.get('stage_index'),
             frame_id=frame['frame_id'],observation_id=frame['observation_id'],thread_id=worker,
             caller_thread_id=frame['thread_id'],start_ns=start,end_ns=end,
             phase=phase,reason='verified_dependency_worker',name=phase+':'+name,evidence=evidence)

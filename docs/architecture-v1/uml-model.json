@@ -2835,6 +2835,7 @@
         "borrow for bounded clip export or scoped comparison summary queries; release on success, failure and cancellation",
         "first comparison publication reads native behavior catalogues without the shared Store marker; deferred behavior and deep queries use the shared Store",
         "comparison summary sends an internal shared Store marker for deep queries; native cache keys use frozen source and parser identity independent of query windows",
+        "summary resource requests use observed work and dependency intervals; stage background skips duplicate frame detail",
         "single-source native queries lease a budgeted resident Store; per-source lease protects lazy projections and snapshot I/O runs outside the cache directory lock"
       ]
     },

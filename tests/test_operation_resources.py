@@ -419,6 +419,35 @@ def test_resource_orchestration_preserves_single_side_failure(monkeypatch):
     assert packet['sources']['b']['reason'] == 'resource_query_failed'
 
 
+@pytest.mark.parametrize('target_io,expected',[(0,0),(2,1),(None,1)])
+def test_on_demand_resource_details_use_both_sides(monkeypatch,target_io,expected):
+    sources={sid:dict(source_id=sid,side=side,platform='aosp')
+             for sid,side in (('a','target'),('b','baseline'))}
+    frames=[]
+    for sid in sources:
+        covered=5 if sid=='a' and target_io is None else 10
+        scheduler=dict(covered_ns=covered,io_wait_ns=(target_io or 0) if sid=='a' else 0,runnable_ns=0)
+        frames.append(dict(source_id=sid,observation_id=sid,frame_id=1,thread_id=1,start_ns=10,end_ns=20,state=1,
+                           work=dict(in_frame=dict(start_ns=10,end_ns=20,operation_scheduler=scheduler))))
+    row=dict(execution_id='r',stage_index=0,side='target',observation_id='a',
+             focal=frames[0],candidates=frames[1:])
+    owner=dict(source_id='a',thread_id=1,frame_id=1,phase='in_frame',start_ns=12,end_ns=15)
+    work=dict(schema='operation-frame-work-comparison/1',rows=[row],focus_windows=[
+        dict(owner,reason='work_delta',state='running_ns',name='traversal'),
+        dict(owner,reason='closing_wakeup_origin_unconfirmed',evidence={'waker_tid':2})])
+    flow=dict(stages=[dict(execution_id='r',index=0,windows=dict.fromkeys(sources,(0,30)))])
+    calls={}
+    def measure(inputs,app,requests,check):
+        calls.update(requests)
+        return {},{}
+    monkeypatch.setattr(operation_resources,'_measure_windows',measure)
+    operation_resources.measure_targeted(None,SimpleNamespace(sources=sources,operation={'app_name':'app'}),
+                                         flow,work,lambda:None,on_demand=True)
+    assert all(len(windows)==1 for windows in calls.values())
+    assert {sid:(w[0]['frames'][0]['file_storage'],w[0]['frames'][0]['runnable_detail'])
+            for sid,w in calls.items()}==dict.fromkeys(sources,(expected,int(target_io is None)))
+
+
 def test_targeted_uses_native_windows_only_for_admitted_frames_and_work(monkeypatch):
     sources = {'a':dict(source_id='a',side='target',platform='guest'),
                'b':dict(source_id='b',side='baseline',platform='guest')}

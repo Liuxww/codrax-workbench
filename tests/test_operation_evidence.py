@@ -387,7 +387,8 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
     monkeypatch.setattr(operation_ledger, 'build', build)
     flow = dict(executions=[], windows={'trace': (1, 2)}, stages=[{'index':0}])
     resource_calls = []
-    def collect(inputs, plan, saved_flow, check):
+    def collect(inputs, plan, saved_flow, check, *, include_frame_evidence):
+        assert not include_frame_evidence
         resource_calls.append(saved_flow['stages'])
         return dict(stages=[dict(execution_id='r',index=0,
             families={'system_cpu':dict(target=None, baseline=None, shared_metrics=[])})])

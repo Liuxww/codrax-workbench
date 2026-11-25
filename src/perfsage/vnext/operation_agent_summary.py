@@ -484,7 +484,8 @@ def attach_single_version_statistics(context,result,check):
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
-def _measure_operation_comparison(run,plan,operation,flow,resources,review,check,*,strict=False,previous_work=None):
+def _measure_operation_comparison(run,plan,operation,flow,resources,review,check,*,strict=False,previous_work=None,
+                                  collect_background=None):
     from . import operation_ledger, operation_radar_work, operation_resources
     from .operation_frame_work import build_frame_work_comparison
 
@@ -544,7 +545,8 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
             measured=True
             continue
         try:
-            result=operation_resources.measure_targeted(inputs,plan,scoped_flow,local,check,background=resources)
+            result=operation_resources.measure_targeted(inputs,plan,scoped_flow,local,check,
+                                                        background=resources,on_demand=True)
         except native_unit.NativeUnitCancelled:
             raise
         except (OSError, RuntimeError, ValueError):
@@ -564,7 +566,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
     targeted=None
     if measured:
         try:
-            targeted=(operation_resources.collect_targeted(inputs,plan,flow,work,check,background=resources)
+            targeted=(operation_resources.collect_targeted(inputs,plan,flow,work,check,background=resources,on_demand=True)
                       if single_group else operation_resources.compare_targeted(inputs,plan,work,measurements,check))
             path=directory/'operation-targeted-resources.json'
             atomic_json(path,operation_resources.targeted_resource_artifact(targeted),ensure_ascii=False,allow_nan=False)
@@ -579,6 +581,11 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
             if strict:
                 raise
             LOG.exception('stage=operation_targeted_resource_comparison operation_id=%s',operation['operation_id'])
+    if collect_background is not None:
+        focused={(item['execution_id'],item['stage_index']) for item in work['focus_windows']}
+        stages=[stage for stage in stages if (stage['execution_id'],stage['index']) in focused]
+        if stages:
+            resources=collect_background(dict(flow,stages=stages))
     pairs,findings=operation_ledger.step_evidence(plan,resources=resources,work=work,targeted=targeted,check=check,
                                                frame_evidence=(frame_pairs,frame_findings))
     ledger=operation_ledger.comparison_ledger(operation,plan.rows,pairs,findings,
@@ -715,22 +722,24 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         identity=operation['operation_id']
         raw_delta=operation.get('frame_count_delta')
         modern=investigate and bool(getattr(plan,'admitted_stages',None))
-        try:
-            if selected_for_work and flow and flow.get('stages'):
-                try:
-                    resources = operation_resources.collect(sources, unscoped_plan, flow, check)
-                    if resources is not None:
-                        resource_path = directory/'operation-resource-evidence.json'
-                        check()
-                        atomic_json(resource_path,resources,ensure_ascii=False,allow_nan=False)
-                        evidence[identity].update(resources=resources, resource_ledger=dict(
-                            path=resource_path.relative_to(context.run).as_posix(),
-                            schema=resources.get('schema')))
-                except native_unit.NativeUnitCancelled:
-                    raise
-                except (OSError, RuntimeError, ValueError):
+        def save_background(scoped_flow):
+            try:
+                resources = operation_resources.collect(sources,unscoped_plan,scoped_flow,check,
+                                                        include_frame_evidence=False)
+                if resources is not None:
+                    resource_path = directory/'operation-resource-evidence.json'
                     check()
-                    LOG.exception('stage=operation_resource_comparison operation_id=%s', identity)
+                    atomic_json(resource_path,resources,ensure_ascii=False,allow_nan=False)
+                    evidence[identity].update(resources=resources, resource_ledger=dict(
+                        path=resource_path.relative_to(context.run).as_posix(),schema=resources.get('schema')))
+                return resources
+            except native_unit.NativeUnitCancelled:
+                raise
+            except (OSError, RuntimeError, ValueError):
+                check()
+                LOG.exception('stage=operation_resource_comparison operation_id=%s', identity)
+
+        try:
             if depth:
                 from .operation_frame_review import review_operation_frames
                 plan.operation_configuration=context.manifest['config']
@@ -741,10 +750,12 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                     control_rows={key:row for key,row in plan.rows.items() if key not in before})
                 saved=evidence[identity]
                 saved.update(_measure_operation_comparison(context.run,plan,operation,flow,
-                    saved.get('resources'),snapshot,check))
+                    saved.get('resources'),snapshot,check,collect_background=save_background))
                 summary_facts[identity].update(ranked_evidence=saved['comparison_ledger'], saved_frames=())
             elif selected_for_work and not modern and (raw_delta or 0)>0:
                 plan.source_inputs=sources
+                if flow and flow.get('stages'):
+                    save_background(flow)
                 packet=operation_ledger.build(context,plan,plan.operation,check)
                 if packet is not None:
                     ledger_path=directory/'operation-evidence-ledger.json'
