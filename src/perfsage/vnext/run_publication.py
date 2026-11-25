@@ -124,11 +124,26 @@ def _render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
     return path
 
+def _investigate_published_frames(context,result,groups,publication,cancelled,*,publish_first=False):
+    from .run_control import cancellation_requested
+    from .single_version_summary import eligible, refresh_investigation_summaries
+    from .trace_frame_analysis import analyze
+
+    publication.state.update(unit='frames',total=sum(len(group['target_ids']) for group in groups))
+    if publish_first:
+        publication.refresh(result,finished=0)
+    result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
+    if eligible(context.manifest,result) and (result['overview'].get('agent_version_summary') or {}).get('html'):
+        result=refresh_investigation_summaries(context,result,
+            lambda:check_cancelled(lambda:cancelled() or cancellation_requested(context.run)))
+    return result
+
+
 def resume_frame_investigation(context,result,rows,*,cancelled):
     from .operation_agent_summary import add_summaries
     from .summary_framewise import ARCHITECTURE
     from .summary_publication import SummaryPublication
-    from .trace_frame_analysis import analyze,frame_groups
+    from .trace_frame_analysis import frame_groups
     operations=result['overview'].get('operation_comparison') or {}
     aligned=(context.config.get('summary_architecture')==ARCHITECTURE
              and (result['overview'].get('operation_summary_deep_pending')
@@ -140,7 +155,7 @@ def resume_frame_investigation(context,result,rows,*,cancelled):
         if aligned:
             result=add_summaries(context,result,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
         else:
-            result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
+            result=_investigate_published_frames(context,result,groups,publication,cancelled)
         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
         publication.published()
         return result
@@ -154,14 +169,26 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         try:
             if summarize_version:
                 from .operation_agent_summary import add_summaries,select
-                from .single_version_summary import eligible as single_version
+                from .single_version_summary import SCHEMA as SINGLE_VERSION_SCHEMA, eligible as single_version
                 if single_version(context.manifest,result):
+                    from perfsage.output_branding import report_path
                     from .summary_publication import SummaryPublication
+                    from .trace_frame_analysis import frame_groups
+                    config=context.manifest['config']
                     total=len(result['overview']['operation_comparison']['rows'])
                     with SummaryPublication(context,result,rows,cancelled,total=total) as summaries:
-                        result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.refresh)
+                        first_summary=result['overview'].get('agent_version_summary') or {}
+                        has_first_summary=first_summary.get('schema')==SINGLE_VERSION_SCHEMA
+                        if not has_first_summary:
+                            result=add_summaries(context,result,cancelled=cancelled)
+                        if (config.get('analysis_intensity')!='low'
+                                and (config.get('codrax') or {}).get('executables')):
+                            groups=frame_groups(result,lambda:check_cancelled(cancelled))
+                            if groups:
+                                result=_investigate_published_frames(context,result,groups,summaries,cancelled,
+                                    publish_first=not has_first_summary or not report_path(context.run).is_file())
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
-                        summaries.state.update(finished=total,report_available=True)
+                        summaries.state.update(finished=summaries.state['total'],report_available=True)
                         summaries.published()
                         return result
                 from .trace_frame_analysis import eligible as ordinary_trace,frame_groups,analyze,without_narratives

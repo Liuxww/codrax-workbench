@@ -31,6 +31,58 @@ def fake_export(source,path,start_ns,end_ns,**kwargs):
     return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
 
 
+def test_structured_interval_requests_json_and_saves_it_alongside_the_report(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path)
+    monkeypatch.setattr(module,'export_window',fake_export)
+    owner.use_native_matching()
+
+    def invoke(endpoint,directory,packet,*args,argument_builder,**kwargs):
+        html=directory/'report.html';md=directory/'report.md'
+        argv=argument_builder(endpoint,packet,html,md,directory/'request.json')
+        artifact=Path(argv[argv.index('--root-causes-out')+1])
+        root=dict(rank=1,category='phase_high_load',phase_name='layout',artifact_label='target.ftrace',
+                  impact_seconds=.003,impact_caliber='effective_attribution',causal_qualifier='frame_unproven',
+                  summary='布局耗时',evidence=['布局区间内工作'])
+        artifact.write_text(json.dumps(dict(artifact_schema_version=1,status='available',
+                            trace_root_causes=dict(schema_version=2,root_causes=[root]))),encoding='utf8')
+        html.write_text('<p>final</p>',encoding='utf8');md.write_text('# 回答\n\n文字展示',encoding='utf8')
+        return dict(markdown_path=str(md),html_path=str(html),
+                    markdown_sha256=module.digest(md),html_sha256=module.digest(html))
+
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
+    frames=owner.run(None,lambda:False)
+    assert all(frame['investigation_json']['roots'][0]['impact_ms']==3 for frame in frames)
+    assert all(frame['answer_markdown']=='文字展示' for frame in frames)
+
+
+def test_available_comparisons_survive_unavailable_roots_and_shared_frames_count_once(tmp_path):
+    from perfsage.vnext.summary_investigation_json import read_investigation, rank_investigations
+
+    clips = [dict(side=side,source_id=side,path=str(tmp_path/f'{side}.ftrace'),export_start_ns=0,export_end_ns=100)
+             for side in ('baseline','target')]
+    baseline,current = [dict(measurement_id=clip['side'],source_ref=clip['path'],source_generation='generation',
+                             query_ref='query',metric='layout',caliber='closed_sync_span',coverage='complete',thread_id=1,
+                             status='available',start_ns=10,end_ns=10+value,value=value)
+                        for clip,value in zip(clips,(10,30),strict=True)]
+    fact=dict(comparison_id='comparison',metric='layout',quantity_kind='measured_duration',
+              operation='current_minus_baseline',unit='ns',delta=20,status='available',
+              baseline=baseline,current=current,causal_status='unresolved')
+    payload=dict(artifact_schema_version=1,status='unavailable',reason_code='valid_model_root_cause_selection_unavailable',
+                 comparison_report=dict(schema_version=1,status='partial',
+                   comparisons=[fact,dict(fact,delta=999),dict(fact,current=baseline)]))
+    path=tmp_path/'root-causes.json';path.write_text(json.dumps(payload),encoding='utf8')
+    receipt=read_investigation(path,clips)
+    assert receipt['status']=='unavailable' and len(receipt['comparisons'])==1
+    ranked=rank_investigations([dict(status='succeeded',investigation_id='shared',investigation_json=receipt)]*2,
+                               compare=True)
+    assert ranked[0]['example']['delta']==20 and ranked[0]['sample_count']==1
+    payload.update(status='available',trace_root_causes=dict(schema_version=2,root_causes=[
+        dict(rank=1,category=[],summary='invalid root category')]))
+    path.write_text(json.dumps(payload),encoding='utf8')
+    receipt=read_investigation(path,clips)
+    assert receipt['status']=='invalid' and len(receipt['comparisons'])==1
+
+
 def test_published_frame_resume_dispatches_only_frames_without_valid_html(tmp_path,monkeypatch):
     _,_,owner=plan(tmp_path)
     first,second,third=owner.targets
@@ -703,7 +755,8 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert 'selected-facts.jsonl' not in packet['question']
         row=owner.rows[packet['frame']]
         label=f"{prefix} {row['frame_metrics']['vsync_id']}"
-        assert packet['question'].startswith('目标 Trace：'+row['trace_name']+'；帧号：'+label+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
+        assert packet['question'].startswith('不读取或分析源码，只根据 Trace 和前置分析取证。\n目标 Trace：'+row['trace_name']+
+                                            '；帧号：'+label+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
         assert packet['question'].count(label)==1 and '帧号：'+label in text
         assert '调查区间依据' not in packet['question']
         assert '已保存的操作窗口' not in packet['question'] and '同执行、同操作窗口' not in packet['question']
@@ -745,6 +798,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     assert by_frame['f1']['analysis_task']=='single_trace_interval_analysis'
     assert '单侧' in by_frame['f1']['question']
     assert '分析指定目标帧的丢帧问题和深层根因' in by_frame['f1']['question']
+    assert all(r.get('report') for r in results), results
     original_paths=[r['report']['html_path'] for r in results]
     owner.run(monotonic()+30,lambda:False)
     assert len(calls)==2

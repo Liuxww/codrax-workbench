@@ -784,11 +784,9 @@ def edit_summaries(context, result, check, *, on_progress=None):
     except ValueError:
         return result
     guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
-    if on_progress is not None:
-        on_progress(result, finished=0)
-
     def compose(evidence, field):
-        html, receipt = edit(settings, evidence[field], check, guide=guide)
+        html, receipt = edit(settings, evidence[field], check, guide=guide,
+                             prompt_prefix='不读取或分析源码，只根据 Trace 和前置分析取证。')
         return dict(evidence, generation_mode='langchain' if receipt['status']=='langchain_verified' else 'deterministic',
                     editor_receipt=receipt, **{field:html})
 
@@ -803,5 +801,41 @@ def edit_summaries(context, result, check, *, on_progress=None):
     comparison = overview['operation_comparison']
     rows = [dict(row, operation_evidence=compose(row['operation_evidence'],'summary_html'))
             for row in comparison['rows']]
-    return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
+    result = dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
         agent_version_summary=compose(overview['agent_version_summary'],'html')))
+    if on_progress is not None:
+        on_progress(result, finished=0)
+    return result
+
+
+def refresh_investigation_summaries(context, result, check):
+    from .summary_investigation_json import rank_investigations, refresh_investigation_html
+    from .summary_llm import model_settings
+
+    overview = result['overview']
+    comparison = overview['operation_comparison']
+    conclusions = {}
+    for group in overview['trace_frame_analysis']['groups']:
+        check()
+        key = tuple(group[field] for field in ('app_name', 'test_scene_name', 'atom_scene_operation'))
+        conclusions[key] = rank_investigations(group['agent_analysis']['frame_comparisons'], compare=False)
+    if not any(conclusions.values()):
+        return result
+    try:
+        settings = model_settings(context)
+    except ValueError:
+        settings = None
+
+    rows = []
+    for row in comparison['rows']:
+        key = tuple(row[field] for field in ('app_name', 'test_scene_name', 'atom_scene_operation'))
+        evidence = row.get('operation_evidence') or {}
+        if conclusions.get(key) and evidence.get('summary_html'):
+            row = dict(row, operation_evidence=refresh_investigation_html(evidence, 'summary_html',
+                [('', conclusions[key])], settings, check, compare=False, section='frames'))
+        rows.append(row)
+    batches = [(f'{" / ".join(key)}：', items) for key,items in conclusions.items() if items]
+    version = refresh_investigation_html(overview['agent_version_summary'], 'html', batches,
+                                        settings, check, compare=False, section='version')
+    return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
+                                     agent_version_summary=version))

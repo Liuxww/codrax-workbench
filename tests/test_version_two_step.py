@@ -27,6 +27,23 @@ def test_version_reuses_operation_findings_without_resending_other_frame_answers
     assert len(version_summary._operation_frame_handoff(analysis,[])) == 2
 
 
+def test_version_report_rolls_up_ranked_structured_comparisons(tmp_path):
+    path = tmp_path/'input.jsonl'
+    path.write_text('{}\n',encoding='utf8')
+    context = SimpleNamespace(run=tmp_path, publication_guard=nullcontext, manifest=dict(run_id='example',
+        config=dict(report_summary_scope='version', summary_architecture='langchain-framewise-codrax/1')))
+    ranked = dict(example=dict(metric='layout',delta=2_000_000,baseline=dict(value=1_000_000),
+                              current=dict(value=3_000_000,caliber='closed_sync_span')),sample_count=1)
+    row = dict(app_name='app',test_scene_name='case',atom_scene_operation='open',
+               operation_evidence=dict(codrax_ranked_comparisons=[ranked]),
+               agent_analysis=dict(status='succeeded',frame_comparisons=[dict(answer_markdown='旧文字')]))
+    result = dict(overview=dict(operation_comparison=dict(rows=[row])),report_layout=dict(has_baseline=True))
+    summary = version_summary.add_investigation(context,result,(path,1),None)['overview']['agent_version_summary']
+
+    assert '代表差值 +2.000 ms' in summary['html'] and '丢帧因果待核实' in summary['html']
+    assert '旧文字' not in summary['html']
+
+
 def test_two_step_uses_saved_ranges_and_publishes_account(tmp_path, monkeypatch):
     steps = {
         ('target', 'one-side'): ('open',),

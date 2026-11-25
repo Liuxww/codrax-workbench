@@ -64,9 +64,12 @@ def test_frame_selection_uses_saved_frames_when_operation_statistics_are_missing
     assert sum(len(g['target_ids']) for g in groups)==10
 
 
-def test_published_preanalysis_continues_directly_into_missing_frame_investigation(tmp_path,monkeypatch):
+@pytest.mark.parametrize('version_scope',[False,True])
+def test_published_preanalysis_continues_directly_into_missing_frame_investigation(tmp_path,monkeypatch,version_scope):
     context,result=ordinary(tmp_path,'medium',deltas=[3,2])
     context.config=context.manifest['config']
+    if version_scope:
+        context.config['report_summary_scope']='version'
     html=tmp_path/'codrax-frame.html';html.write_text('<p>existing Codrax answer</p>',encoding='utf8')
     report=dict(html_path=str(html),html_sha256=summary_framewise.digest(html))
     saved=dict(target_observation_id='target-0',status='succeeded',report=report)
@@ -99,6 +102,70 @@ def test_missing_operation_statistics_still_requires_frame_completion_receipt(tm
     assert summary_publication_pending(context.manifest,result,None)
     assert not summary_publication_pending(context.manifest,result,
         dict(run_id=context.manifest['run_id'],terminal_published=True))
+
+
+@pytest.mark.parametrize('first_published',[False,True])
+def test_single_version_automatically_investigates_and_refreshes_published_summary(tmp_path,monkeypatch,first_published):
+    from perfsage.output_branding import report_path
+    from perfsage.vnext import single_version_summary, summary_agent
+
+    context,result=ordinary(tmp_path,'medium',deltas=[1])
+    context.manifest['config']['report_summary_scope']='version'
+    events=[]
+
+    def first_summary(context,result,**kwargs):
+        events.append('first_summary')
+        overview=result['overview']
+        overview['agent_version_summary']=dict(schema=single_version_summary.SCHEMA,html='<p>版本首版</p>')
+        overview['operation_comparison']['rows'][0]['operation_evidence']=dict(summary_html='<p>操作首版</p>')
+        return result
+
+    if first_published:
+        first_summary(context,result)
+        report_path(context.run).write_text('首版',encoding='utf8')
+        events.clear()
+
+    def persist(context,validated,*,terminal=True,**kwargs):
+        overview=validated.result['overview']
+        if not terminal and 'trace_frame_analysis' not in overview:
+            events.append('first_report')
+            assert overview['agent_version_summary']['html']=='<p>版本首版</p>'
+        if terminal:
+            events.append('final_report')
+        return validated.result
+
+    def investigate(plan,deadline,cancelled):
+        events.append('investigation')
+        root=dict(summary='结构化额外等待',mechanism='sleep_blocking',side='target',source_id='source-target',
+                  thread_name='UI',resource_name=None,phase_name=None,impact_ms=2,
+                  impact_caliber='effective_attribution',causal_qualifier='frame_unproven',window_scope=None)
+        return [plan.record(identity,'succeeded',answer_markdown='## 结论\n- 原始回答只供展示。',
+                            investigation_id='interval',investigation_target_ids=[identity],
+                            investigation_json=dict(roots=[root],comparisons=[]))
+                for identity in plan.targets]
+
+    async def compose(settings,prompt,evidence,check,**kwargs):
+        unit,=evidence['sections']
+        events.append(unit['section'])
+        fact,=unit['facts']
+        assert '结构化额外等待' in fact['observation']
+        assert '原始回答' not in fact['observation']
+        topic,=unit['topics']
+        return dict(sections=[dict(section=unit['section'],paragraphs=[dict(
+            topic=topic['topic'],title='',text=topic['draft'])])])
+
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',first_summary)
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    monkeypatch.setattr(summary_framewise.FramewisePlan,'run',investigate)
+    monkeypatch.setattr(summary_agent,'request_operation_json',compose)
+    output=run_publication.publish_trace(context,result,[])['overview']
+    assert events==([] if first_published else ['first_summary','first_report'])+[
+        'investigation','frames','version','final_report']
+    version=output['agent_version_summary']
+    operation=output['operation_comparison']['rows'][0]['operation_evidence']
+    assert '<p>版本首版</p>' in version['html'] and '结构化额外等待' in version['html']
+    assert '<p>操作首版</p>' in operation['summary_html'] and '结构化额外等待' in operation['summary_html']
+    assert version['investigation_editor_receipt']['status']=='langchain_verified'
 
 
 def test_missing_executable_marks_each_frame_failed_and_keeps_native_statistics(tmp_path):

@@ -1,6 +1,6 @@
 """Compose report prose from checked evidence references."""
 import asyncio
-from html import escape
+from html import escape, unescape
 import logging
 import re
 
@@ -133,6 +133,8 @@ def _units(sections):
 
 
 def _priority(section, kind):
+    if kind.startswith('codrax-investigation-conclusion-'):
+        return int(kind.removeprefix('codrax-investigation-conclusion-'))
     if kind.startswith('single-problem-'):
         return int(kind.removeprefix('single-problem-'))
     if kind in ('problem-before-drawing','problem-drawing'):
@@ -229,8 +231,8 @@ def _apply(html, sections, units, answer):
     return html
 
 
-def edit(settings, html, check, *, guide=''):
-    """Return the published HTML and a receipt without sending raw report text."""
+def edit(settings, html, check, *, guide='', prompt_prefix=''):
+    """Compose checked evidence references and selected investigation excerpts."""
     sections = _inputs(html)
     if not settings or not sections:
         return html, dict(status='deterministic')
@@ -240,10 +242,13 @@ def edit(settings, html, check, *, guide=''):
         items=[]
         for key,(scope,fact) in entries.items():
             kind,frames,delta,body=fact.groups()
-            items.append(dict(id=key,kind=kind,points=[point for point in _POINTS if point in body],
-                              priority=_priority(scope,kind),scope=scope,
-                              frames=int(frames) if frames else None,
-                              duration_delta_ns=int(delta) if delta else None))
+            item=dict(id=key,kind=kind,points=[point for point in _POINTS if point in body],
+                      priority=_priority(scope,kind),scope=scope,
+                      frames=int(frames) if frames else None,
+                      duration_delta_ns=int(delta) if delta else None)
+            if kind.startswith('codrax-investigation-conclusion-'):
+                item['observation']=unescape(fact_content(body))
+            items.append(item)
         facts={key:fact for key,(_,fact) in entries.items()}
         topics=[dict(topic=topic,titles=_titles(topic,group),refs=list(group),
                      draft='另外，'.join('{{'+key+'}}' for key in group))
@@ -260,7 +265,7 @@ def edit(settings, html, check, *, guide=''):
             raise
 
     try:
-        prompt = _PROMPT+'\n\n'+guide if guide else _PROMPT
+        prompt = '\n\n'.join(part for part in (prompt_prefix, _PROMPT, guide) if part)
         result=asyncio.run(request_report_json(settings,prompt,payload,check,max_tokens=3200,temperature=0,
                                              validate=validate))
         if result is not None:

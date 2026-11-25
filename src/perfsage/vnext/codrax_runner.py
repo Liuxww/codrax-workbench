@@ -291,7 +291,7 @@ def _normalize_result(payload,request=None):
         caliber=item.get('impact_caliber')
         if caliber not in CODRAX_IMPACT_CALIBERS:raise ValueError('Codrax root cause impact_caliber is invalid')
         mechanism_qualifier=item.get('mechanism_qualifier') or ''
-        if mechanism_qualifier not in ('','lower_priority_dependency_candidate'):
+        if mechanism_qualifier not in ('','lower_priority_dependency_candidate','same_cpu_runnable_overlap_candidate'):
             raise ValueError('Codrax root cause mechanism_qualifier is invalid')
         impact=item.get('impact_seconds')
         if isinstance(impact,bool) or not isinstance(impact,(int,float)) or not math.isfinite(impact) or impact<=0:
@@ -326,6 +326,7 @@ def _normalize_result(payload,request=None):
         rows.append(dict(cause=cause,mechanism=category,function=resource_name or phase_name,
             thread_name=thread_name,resource_name=resource_name,phase_name=phase_name,
             artifact_label=item.get('artifact_label'),window_scope=item.get('window_scope'),
+            query_subject_scope=item.get('query_subject_scope'),
             evidence=[value.strip() for value in evidence],impact_ms=float(impact)*1000,
             impact_caliber=caliber,impact_breakdown=impact_breakdown,
             mechanism_qualifier=mechanism_qualifier or None,causal_qualifier=qualifier,

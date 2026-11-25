@@ -222,7 +222,7 @@ def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeyp
 @pytest.mark.parametrize('raises', [False, True])
 def test_agent_starts_even_when_first_operation_report_refresh_fails(tmp_path,monkeypatch,raises):
     from perfsage.vnext.frame_card_records import SCHEMA
-    from perfsage.vnext import operation_execution_flow
+    from perfsage.vnext import operation_execution_flow, summary_editor
 
     context,result=setup(tmp_path,[8])
     context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
@@ -234,8 +234,19 @@ def test_agent_starts_even_when_first_operation_report_refresh_fails(tmp_path,mo
     monkeypatch.setattr(operation_execution_flow,'limit_to_comparable_flow',lambda plan,flow:plan)
     def run(*args,**kwargs):
         assert publications
+        overview=publications[0]['overview']
+        first=overview['operation_comparison']['rows'][0]
+        assert first['operation_evidence']['editor_receipt']['status']=='langchain_verified'
+        assert overview['agent_version_summary']['editor_receipt']['status']=='langchain_verified'
         calls.append(True)
         return dict(status='succeeded')
+    def edit(row, settings, check):
+        check()
+        return dict(row,operation_evidence=dict(row['operation_evidence'],
+            editor_receipt=dict(status='langchain_verified')))
+    monkeypatch.setattr(ops,'edit_operation_summary',edit)
+    monkeypatch.setattr(summary_editor,'edit',lambda settings,html,check,**kwargs:
+                        (html,dict(status='langchain_verified')))
     monkeypatch.setattr(ops,'_run',run)
     monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
     def reject(snapshot,**kwargs):
@@ -498,8 +509,10 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
     attempts=[]
     previews=[]
     def publish(result, *, finished):
-        assert not attempts and finished==0
-        assert result['overview']['agent_version_summary']['generation_mode']=='deterministic'
+        assert attempts.count('frames')==attempts.count('version')==(3 if rewrite else 1)
+        assert finished==0
+        mode='deterministic' if rewrite else 'langchain'
+        assert result['overview']['agent_version_summary']['generation_mode']==mode
         previews.append(result)
     async def compose(settings,prompt,evidence,check,**kwargs):
         section, = evidence['sections']

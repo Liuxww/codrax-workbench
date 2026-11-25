@@ -85,7 +85,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
         previous=base_overview.get('trace_frame_analysis') or {}
         for row in [*comparison.get('rows',()),*previous.get('groups',())]:
             for frame in (row.get('agent_analysis') or {}).get('frame_comparisons',()):
-                if (frame.get('report') or {}).get('html_path'):
+                if (frame.get('report') or {}).get('html_path') or frame.get('investigation_json'):
                     prior_frames[frame['target_observation_id']]=frame
     def snapshot(final=False):
         ordered=[saved[g['operation_id']] for g in groups if g['operation_id'] in saved]

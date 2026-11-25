@@ -1,0 +1,170 @@
+"""Read Codrax interval artifacts and project ranked evidence for summaries."""
+import json
+import math
+from html import escape
+from pathlib import Path
+
+from .contracts import stable_id
+
+
+def read_investigation(path, clips):
+    from .codrax_runner import _normalize_result
+
+    try:
+        payload = json.loads(path.read_text('utf-8-sig'))
+        if not isinstance(payload, dict) or (payload.get('artifact_schema_version') != 1
+                                              and payload.get('schema_version') != 2):
+            raise ValueError('unsupported Codrax investigation artifact schema')
+    except (OSError, ValueError) as error:
+        return dict(status='unavailable', reason_code=type(error).__name__, roots=[], comparisons=[])
+
+    sides = {clip['side']: clip for clip in clips}
+    labels = {Path(clip['path']).name: clip for clip in clips}
+    try:
+        normalized = _normalize_result(payload)
+        roots = []
+        for root in normalized['conclusions']:
+            label, scope = root['artifact_label'], root['window_scope']
+            clip = labels.get(label) if isinstance(label, str) and label else clips[0] if not label and len(clips) == 1 else None
+            if clip is None:
+                continue
+            if scope is not None and not isinstance(scope, dict):
+                continue
+            if scope and scope.get('role') != 'unknown_query_window':
+                left, right = scope.get('query_window_start_ts', 0), scope.get('query_window_end_ts')
+                if (not all(type(value) in (int, float) and math.isfinite(value) for value in (left, right))
+                        or not clip['export_start_ns'] <= round(left*1e9) < round(right*1e9) <= clip['export_end_ns']):
+                    continue
+                root = dict(root, window_scope=dict(scope, query_window_start_ts=left))
+            subject = root.get('query_subject_scope')
+            if subject is not None and (not isinstance(subject, dict) or
+                    not isinstance(subject.get('query_target'), dict)):
+                continue
+            roots.append(dict(root, source_id=clip['source_id'], side=clip['side']))
+        root_status = payload.get('status')
+        reason = normalized.get('reason_code')
+    except (TypeError, ValueError) as error:
+        roots, root_status, reason = [], 'invalid', str(error)
+
+    comparison = payload.get('comparison_report')
+    comparisons = []
+    if len(sides) == 2 and isinstance(comparison, dict) and comparison.get('schema_version') == 1:
+        records = comparison.get('comparisons')
+        if isinstance(records, list):
+            for record in records:
+                if not isinstance(record, dict) or record.get('status') != 'available':
+                    continue
+                if (record.get('quantity_kind'), record.get('operation'), record.get('unit')) != (
+                        'measured_duration', 'current_minus_baseline', 'ns'):
+                    continue
+                operands = []
+                for key, side in (('baseline', 'baseline'), ('current', 'target')):
+                    measurement = record.get(key)
+                    clip = sides[side]
+                    if (not isinstance(measurement, dict) or measurement.get('status') != 'available'
+                            or not isinstance(measurement.get('source_ref'), str)
+                            or Path(measurement['source_ref']) != Path(clip['path'])
+                            or not all(isinstance(measurement.get(field), str) and measurement[field]
+                                       for field in ('measurement_id','source_generation','caliber','coverage','query_ref','metric'))
+                            or not all(type(measurement.get(field)) is int for field in ('thread_id','start_ns','end_ns','value'))
+                            or not clip['export_start_ns'] <= measurement['start_ns'] < measurement['end_ns'] <= clip['export_end_ns']
+                            or measurement['value'] < 0):
+                        break
+                    operands.append(dict(measurement, source_id=clip['source_id']))
+                if len(operands) != 2:
+                    continue
+                baseline, current = operands
+                delta = record.get('delta')
+                if (baseline['metric'] != current['metric'] or current['metric'] != record.get('metric')
+                        or baseline['caliber'] != current['caliber'] or type(delta) is not int
+                        or delta != current['value'] - baseline['value']):
+                    continue
+                comparisons.append(dict(record, baseline=baseline, current=current))
+    return dict(status=root_status, reason_code=reason, roots=roots, comparisons=comparisons,
+                comparison_status=comparison.get('status') if isinstance(comparison, dict) else None)
+
+
+def rank_investigations(frames, *, compare):
+    by_interval = {}
+    for frame in frames:
+        if frame.get('investigation_json') and frame.get('status') in ('succeeded', 'partial'):
+            by_interval.setdefault(frame['investigation_id'], frame)
+    grouped = {}
+    for identity, frame_record in by_interval.items():
+        receipt = frame_record['investigation_json']
+        if compare:
+            for fact in receipt['comparisons']:
+                baseline, current = fact['baseline'], fact['current']
+                key = (fact['metric'], current['caliber'], baseline['coverage'], current['coverage'],
+                       (fact['delta'] > 0) - (fact['delta'] < 0))
+                group = grouped.setdefault(key, dict(samples=set(), example=fact))
+                pair = tuple((side['source_id'], side['start_ns'], side['end_ns'], side['value'], side.get('thread_id'))
+                             for side in (baseline,current))
+                group['samples'].add(pair)
+                if abs(fact['delta']) > abs(group['example']['delta']):
+                    group['example'] = fact
+        else:
+            for root in receipt['roots']:
+                if root['side'] != 'target':
+                    continue
+                key = (root['mechanism'], root['thread_name'], root['resource_name'], root['phase_name'],
+                       root['impact_caliber'], root['causal_qualifier'], root.get('mechanism_qualifier'))
+                group = grouped.setdefault(key, dict(intervals=set(), frames=set(), example=root))
+                group['intervals'].add(identity)
+                scope = root['window_scope'] or {}
+                subject = root.get('query_subject_scope') or {}
+                if (root['causal_qualifier'] == 'proven' and scope.get('role') == 'requested_scope_principal'
+                        and len(frame_record['investigation_target_ids']) == 1):
+                    frame = frame_record['target_frame']
+                    if (frame['source_id'] == root['source_id']
+                            and subject.get('request_binding') == 'requested_thread_id'
+                            and (subject.get('query_target') or {}).get('tid') == frame['thread_id']
+                            and round(scope['query_window_start_ts']*1e9) == frame['start_ns']
+                            and round(scope['query_window_end_ts']*1e9) == frame['end_ns']):
+                        group['frames'].add((frame['source_id'],frame['thread_id'],frame['start_ns'],frame['end_ns']))
+                if root['impact_ms'] > group['example']['impact_ms']:
+                    group['example'] = root
+    ranked = ([dict(example=group['example'], sample_count=len(group['samples'])) for group in grouped.values()]
+              if compare else [dict(example=group['example'], frame_count=len(group['frames']),
+                                    sample_count=len(group['intervals'])) for group in grouped.values()])
+    return sorted(ranked, key=lambda row: _ranking_key(row, compare))
+
+
+def _ranking_key(row, compare):
+    value = row['example']
+    if compare:
+        return (value['delta'] <= 0, -row['sample_count'], -abs(value['delta']))
+    return (-row['frame_count'], value['impact_caliber'] != 'effective_attribution', -value['impact_ms'])
+
+
+def refresh_investigation_html(evidence, field, batches, settings, check, *, compare, section):
+    from .summary_editor import edit, fact_html, section_html
+
+    if not batches:
+        return evidence
+    marker = '<!-- codrax-investigation-summary -->'
+    identity = stable_id('codrax-investigation-summary', batches)
+    if (evidence.get('investigation_editor_receipt') or {}).get('identity') == identity and marker in evidence[field]:
+        return evidence
+    facts = []
+    ordered = sorted(((label, row) for label, rows in batches for row in rows),
+                     key=lambda item: _ranking_key(item[1], compare))
+    for index, (label, row) in enumerate(ordered):
+        value = row['example']
+        if compare:
+            baseline, current = value['baseline'], value['current']
+            text = (f"{value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms，"
+                    f"代表差值 {value['delta']/1e6:+.3f} ms，{row['sample_count']} 组测量，口径 {current['caliber']}，丢帧因果待核实。")
+        else:
+            bound = f"已核实关联 {row['frame_count']} 帧，" if row['frame_count'] else ''
+            caliber = '有效归因' if value['impact_caliber']=='effective_attribution' else '窗口投影'
+            text = (f"{value['summary']}。{bound}{row['sample_count']} 个调查区间，"
+                    f"代表影响 {value['impact_ms']:.3f} ms（{caliber}）。")
+        facts.append(fact_html(f'<li>{escape(label+text)}</li>', f'codrax-investigation-conclusion-{index}'))
+    check()
+    body, receipt = edit(settings, section_html(section, facts), check,
+                         prompt_prefix='使用结构化调查证据组织补充说明，保留已有排序及测量和因果限定。')
+    html = evidence[field].partition(marker)[0]
+    html = html.partition('<!-- single-version-investigation-summary -->')[0]
+    html += marker+'<section><h3>codrax agent 调查补充</h3>'+body+'</section>'
+    return dict(evidence, investigation_editor_receipt=dict(receipt, identity=identity), **{field:html})

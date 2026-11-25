@@ -19,7 +19,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/10'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/11'
 TRACE_CONTEXT_GAP_HEADING='## 裁切边界缺证'
 
 ROOT_STATISTIC_SECTIONS={
@@ -220,7 +220,7 @@ def _matching_reference_markdown(plan,group):
 
 def _interval_question(plan,group,clips,prompt,readable):
     def seconds(value):return '%d.%09d'%(value//1_000_000_000,value%1_000_000_000)
-    lines=[];baseline_references=[]
+    lines=['不读取或分析源码，只根据 Trace 和前置分析取证。'];baseline_references=[]
     for clip in clips:
         side=clip['side'];label='目标' if side=='target' else '基线'
         source=plan.sources[clip['source_id']]
@@ -517,6 +517,11 @@ class FramewisePlan:
         expanded=dict(group,windows=windows,context_expansion=True,context_gap_reason=first['trace_context_gap'])
         second=self._investigate_interval(expanded,deadline,cancelled)
         selected=second if second.get('answer_markdown') else first
+        structured=second.get('investigation_json') or {}
+        if structured.get('roots') or structured.get('comparisons'):
+            selected=dict(selected,investigation_json=structured)
+        elif first.get('investigation_json'):
+            selected=dict(selected,investigation_json=first['investigation_json'])
         return dict(selected,status='partial' if second.get('trace_context_gap') or second['status']!='succeeded' else 'succeeded',
             elapsed_seconds=first['elapsed_seconds']+second['elapsed_seconds'],
             context_expansion=dict(first_clips=first['clips'],first_attempts=first['attempts'],first_report=first['report'],
@@ -525,6 +530,7 @@ class FramewisePlan:
 
     def _investigate_interval(self,group,deadline,cancelled):
         from .agent_report import invoke_report
+        from .summary_investigation_json import read_investigation
         from perfsage.stage_cache_vnext import _native_path
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
@@ -647,12 +653,14 @@ class FramewisePlan:
                         args+=['--pipeline-max-steps','20']
                     if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
                         args+=['--cache-dir',str(html.parent/'cache')]
-                    return args+['--report-html',str(html),'--report-md',str(md)]
+                    return args+['--report-html',str(html),'--report-md',str(md),
+                                 '--root-causes-out',str(html.parent/'root-causes.json')]
                 check()
                 from .summary_answer import answer_markdown
                 attempts=[];result=None
                 for number in (1,2):
                     check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
+                    json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
                     started=monotonic();failure=None
                     try:
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
@@ -664,13 +672,17 @@ class FramewisePlan:
                         md=attempt/'report.md';html=attempt/'report.html'
                         if md.is_file() and html.is_file() and md.stat().st_size and html.stat().st_size:
                             report=dict(markdown_path=str(md),html_path=str(html),markdown_sha256=digest(md),html_sha256=digest(html))
-                    raw=Path(report['markdown_path']).read_text('utf-8-sig') if report else ''
+                    structured=read_investigation(json_path,clips)
+                    usable_json=bool(structured['roots'] or structured['comparisons'])
+                    raw=Path(report['markdown_path']).read_text('utf-8-sig') if report and report.get('markdown_path') else ''
                     answer=answer_markdown(raw).strip() if raw else ''
                     if '# 问题' in raw and '# 回答' not in raw:answer=''
-                    attempts.append(dict(attempt=number,elapsed_seconds=monotonic()-started,output_available=bool(answer),failure=failure))
+                    attempts.append(dict(attempt=number,elapsed_seconds=monotonic()-started,output_available=bool(answer),
+                                         structured_output_available=usable_json,failure=failure))
                     atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
-                    if answer:
-                        result=self._interval_record(group,'partial' if failure else 'succeeded',report=report,attempts=attempts,clips=clips)
+                    if answer or usable_json:
+                        result=self._interval_record(group,'partial' if failure or not answer else 'succeeded',
+                            report=report,attempts=attempts,clips=clips,investigation_json=structured)
                         _,_,gap=('\n'+answer).partition('\n'+TRACE_CONTEXT_GAP_HEADING+'\n')
                         if not failure and gap.strip():result['trace_context_gap']=gap.strip()[:512]
                         result['answer_markdown']=answer;break
@@ -744,7 +756,9 @@ class FramewisePlan:
         targets=set(self.dispatch_targets)
         def available(frame):
             saved=frame.get('report') or {};expected=saved.get('html_sha256')
-            if not saved.get('html_path') or not expected:return False
+            if not saved.get('html_path') or not expected:
+                receipt=frame.get('investigation_json') or {}
+                return bool(receipt.get('roots') or receipt.get('comparisons'))
             path=Path(saved['html_path']);key=(path,expected)
             if key not in checked:
                 try:checked[key]=path.stat().st_size>0 and digest(path)==expected

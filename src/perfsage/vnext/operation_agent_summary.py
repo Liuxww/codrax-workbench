@@ -105,7 +105,9 @@ def _attach(result,selected,analyses,*,revise=False):
             if 'comparison_ledger' in evidence:
                 clean['operation_evidence']=revise_native_stage_observations(evidence,analysis.get('operation_observations'))
             else:
-                summary=revise_summary(evidence['summary_html'],analysis.get('frame_comparisons') or ())
+                legacy_frames=(frame for frame in analysis.get('frame_comparisons') or ()
+                               if 'investigation_json' not in frame)
+                summary=revise_summary(evidence['summary_html'],legacy_frames)
                 if summary!=evidence['summary_html']:
                     clean['operation_evidence']=dict(evidence,summary_html=summary,summary_revision=2)
         if analysis.get('summary_architecture')=='langchain-framewise-codrax/1' and analysis.get('html'):
@@ -905,7 +907,24 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         check()
         try:
             snapshot=with_saved_version(snapshot)
-            on_progress(dict(snapshot,overview=dict(snapshot['overview'],operation_summary_deep_pending=True)),
+            overview=snapshot['overview']
+            if config:
+                comparison=overview['operation_comparison']
+                fields=('app_name','test_scene_name','atom_scene_operation')
+                selected_keys={tuple(row[field] for field in fields) for row in selected}
+                rows=[edit_operation_summary(row,config,check)
+                      if tuple(row[field] for field in fields) in selected_keys else row
+                      for row in comparison['rows']]
+                overview=dict(overview,operation_comparison=dict(comparison,rows=rows))
+                if version_requested:
+                    from .summary_editor import edit
+                    summary=overview['agent_version_summary']
+                    html,receipt=edit(config,summary['html'],check,prompt_prefix=version_summary.COMPARISON_EDITOR_PREFIX)
+                    summary=dict(summary,html=html,editor_receipt=receipt)
+                    if receipt['status']=='langchain_verified':
+                        summary['generation_mode']='langchain_verified_operations'
+                    overview['agent_version_summary']=summary
+            on_progress(dict(snapshot,overview=dict(overview,operation_summary_deep_pending=True)),
                         finished=0,total=len(selected))
         except native_unit.NativeUnitCancelled:
             raise
@@ -1046,7 +1065,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 publish_progress()
         check()
         combined=_attach(base,selected,analyses,revise=framewise)
-        if initial_investigation and config and selected and not resume_investigation:
+        if initial_investigation and selected:
+            from .summary_investigation_json import rank_investigations, refresh_investigation_html
             overview=combined['overview']
             comparison=overview['operation_comparison']
             selected_operations={item['operation_id']:item for item in selected}
@@ -1055,15 +1075,24 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
                 if key not in selected_operations:
                     return row
-                evidence = row.get('operation_evidence') or {}
-                try:
-                    evidence = supplement(context,selected_operations[key],evidence,config,scans.source_inputs,check)
-                except native_unit.NativeUnitCancelled:
-                    raise
-                except (OSError, RuntimeError, ValueError) as error:
-                    check()
-                    LOG.warning('stage=operation_followup status=retained reason=%s',type(error).__name__)
-                return edit_operation_summary(dict(row,operation_evidence=evidence),config,check)
+                if config and not resume_investigation:
+                    evidence = row.get('operation_evidence') or {}
+                    try:
+                        evidence = supplement(context,selected_operations[key],evidence,config,scans.source_inputs,check)
+                    except native_unit.NativeUnitCancelled:
+                        raise
+                    except (OSError, RuntimeError, ValueError) as error:
+                        check()
+                        LOG.warning('stage=operation_followup status=retained reason=%s',type(error).__name__)
+                    row=edit_operation_summary(dict(row,operation_evidence=evidence),config,check)
+                frames=(row.get('agent_analysis') or {}).get('frame_comparisons') or ()
+                ranked=rank_investigations(frames,compare=True)
+                evidence=row.get('operation_evidence') or {}
+                if ranked and evidence.get('summary_html'):
+                    evidence=refresh_investigation_html(evidence,'summary_html',[('', ranked)],config,check,
+                                                        compare=True,section='frames')
+                    row=dict(row,operation_evidence=dict(evidence,codrax_ranked_comparisons=ranked))
+                return row
             edited=list(pool.map(edit_selected,comparison['rows']))
             combined=dict(combined,overview=dict(overview,operation_comparison=dict(comparison,rows=edited)))
         if not version_requested:return combined
