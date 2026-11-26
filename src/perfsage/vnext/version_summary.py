@@ -18,7 +18,7 @@ from . import summary_editor
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 TWO_STEP_GUIDES=('version-execution-comparison.md','version-findings-summary.md')
-TWO_STEP_POLICY='version-execution-and-operation-findings/7'
+TWO_STEP_POLICY='version-execution-and-operation-findings/8'
 
 
 def _two_step_enabled(result):
@@ -261,30 +261,13 @@ def _deterministic_version_summary(account, operations, summaries):
     from html import escape
     from .operation_conclusion_policy import worth_highlight
 
-    comparable=account.get('comparable')
-    if comparable is None:
-        verdict='已确认可比范围待核实。'
-    else:
-        delta=comparable['delta']
-        change=f'净多丢 {delta} 帧' if delta>0 else f'净少丢 {-delta} 帧' if delta<0 else '丢帧净差为 0'
-        verdict=f'已确认可比范围内，目标 {comparable["target"]} 帧、基线 {comparable["baseline"]} 帧，{change}。'
-    counts=sorted(((index,row) for index,row in enumerate(operations) if row.get('frame_count_delta') is not None),
-                  key=lambda item: -item[1]['frame_count_delta'])
-    labels=[]
-    for index,row in counts:
-        label=escape(row['atom_scene_operation'])
-        if row.get('operation_evidence') or row.get('agent_analysis'):
-            label=f'<a href="#overview" data-version-operation-row="{index}">{label}</a>'
-        labels.append(f'{label} {row["target_count"]} / {row["baseline_count"]} 帧'
-                      f'（原始差值 {row["frame_count_delta"]:+d}）')
-    changes='<p>各操作 '+ '；'.join(labels)+'。</p>' if labels else ''
-    concise = _version_conclusions(operations,summaries,comparable)
+    concise = _version_conclusions(operations,summaries,account.get('comparable'))
     if concise:
         return dict(status='succeeded',schema=SCHEMA,transport='saved-operation-findings/1',
                     generation_mode='deterministic_saved_operations',operation_rollup_policy=TWO_STEP_POLICY,
                     operation_count=len(operations),investigated_operation_count=len(summaries),
                     input_coverage='saved_operation_findings',
-                    html=f'<section lang="zh-CN"><p><strong>{verdict}</strong></p>{changes}{concise}</section>')
+                    html=f'<section lang="zh-CN">{concise}</section>')
     groups=defaultdict(list)
     measurements=defaultdict(list)
     for item in summaries:
@@ -422,7 +405,7 @@ def _deterministic_version_summary(account, operations, summaries):
     investigated=sum(bool(item['operation_findings']) for item in summaries)
     body=(summary_editor.section_html('version',findings) if findings else
           '<p>已保存的操作结果中，缺少可确认的版本级根因或 CPU 差异。</p>')
-    html=f'<section lang="zh-CN"><p><strong>{verdict}</strong></p>{headline}{changes}{body}</section>'
+    html=f'<section lang="zh-CN">{headline}{body}</section>'
     return dict(status='succeeded',schema=SCHEMA,transport='saved-operation-findings/1',
                 generation_mode='deterministic_saved_operations',
                 operation_rollup_policy=TWO_STEP_POLICY,operation_count=len(operations),

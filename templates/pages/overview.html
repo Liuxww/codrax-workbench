@@ -40,33 +40,6 @@
       <p>{% if agent_summary.generation_mode | default('') == 'deterministic_no_correspondence' %}按已保存的执行与操作对应关系生成，未调用 LLM；{% elif agent_summary.codrax_investigations | default([]) %}结合 Trace 自主调查与已保存事实生成；{% else %}基于已保存分析结果生成；{% endif %}逐帧根因与统计保持原有口径。</p>
       {% endif %}
     </div></div>
-    {% if execution_account %}
-    {% if execution_account.status == 'verified' %}
-    <p>原始差值 <strong>{{ '%+d'|format(execution_account.original) }} 帧</strong>
-      {% for item in execution_account.removed.values() %} · {{ item.label }} {{ '%+d'|format(item.delta) }} 帧{% endfor %}
-      · 剔除后剩余 <strong>{{ '%+d'|format(execution_account.remaining) }} 帧</strong></p>
-    {% set scope_notes = [] %}
-    {% if execution_account.comparable is none %}{% set scope_notes = scope_notes + ['可比范围待核实'] %}{% endif %}
-    {% if execution_account.behavior.target or execution_account.behavior.baseline %}
-    {% set scope_notes = scope_notes + ['应用行为缺段 %+d 帧'|format(execution_account.behavior.delta)] %}
-    {% endif %}
-    {% if execution_account.unverified.target or execution_account.unverified.baseline %}
-    {% set scope_notes = scope_notes + ['范围待核实 %+d 帧'|format(execution_account.unverified.delta)] %}
-    {% endif %}
-    {% if scope_notes %}<p>{{ scope_notes|join(' · ') }}</p>{% endif %}
-    {% if execution_account.details %}
-    <details><summary>查看剔除明细</summary>
-      <div class="table-wrap"><table><thead><tr><th>原因</th><th>平台及操作</th><th>执行与窗口</th><th>计入原始统计的目标 / 基线</th><th>剔除净差</th></tr></thead><tbody>
-      {% for item in execution_account.details %}
-      <tr><td>{{ execution_account.removed[item.reason].label }}</td><td>{{ item.platform or '平台待核实' }} · {{ item.application }} / {{ item.case }} / {{ item.operation }}</td>
-        <td>{{ item.execution_id }}{% if item.step is not none %} · 步骤 {{ item.step }}{% endif %} · {{ item.source }}{% if item.window_ns %} · {{ item.window_ns[0] }}–{{ item.window_ns[1] }} ns{% endif %}</td>
-        <td>{{ item.target }} / {{ item.baseline }}</td><td>{{ '%+d'|format(item.delta) }}</td></tr>
-      {% endfor %}
-      </tbody></table></div>
-    </details>
-    {% endif %}
-    {% else %}<p role="status">已保存的范围统计未与原始丢帧数对齐，剔除量待核实。</p>{% endif %}
-    {% endif %}
     {% if agent_summary.status == 'succeeded' %}
     {% if agent_summary.synthesis_status | default('complete') != 'complete' %}<p role="status">{{ '调查部分完成，已保留可核验结果。' if agent_summary.synthesis_status == 'partial' else '尚未形成可靠归纳，请查看分析范围与失败说明。' }}</p>{% endif %}
     {% set fit_version_summary -%}

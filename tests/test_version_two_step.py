@@ -106,13 +106,14 @@ def test_two_step_uses_saved_ranges_and_publishes_account(tmp_path, monkeypatch)
     assert updated['overview']['agent_version_summary']['editor_receipt']['status'] == 'deterministic'
     template = Environment(loader=FileSystemLoader('templates'), autoescape=True).get_template('pages/overview.html')
     html = template.render(report_data=updated, layout=dict(has_baseline=True))
-    assert '剔除后剩余 <strong>+1 帧' in html
-    assert '应用行为缺段 +1 帧' in html
+    assert '剔除' not in html
+    assert '应用行为缺段 +1 帧' not in html
     assert '已确认可比 +0 帧' not in html
     assert '查看各平台覆盖' not in html
     assert '执行与采集范围对账' not in html
     assert '版本结论与主要发现' not in html
-    assert 'data-fit-version-summary' in html and '目标 1 帧、基线 1 帧，丢帧净差为 0' in html
+    assert 'data-fit-version-summary' in html
+    assert '丢帧净差为 0' not in html
 
     path.write_text('\n'.join(json.dumps(row) for row in [{}, *frames]) + '\n', encoding='utf8')
     updated = version_summary.add_investigation(context, result, (path, len(frames) + 1), None,
@@ -120,7 +121,7 @@ def test_two_step_uses_saved_ranges_and_publishes_account(tmp_path, monkeypatch)
     assert updated['overview']['version_execution_account'] == account
     saved = updated['overview']['agent_version_summary']
     assert saved['generation_mode']=='deterministic_saved_operations'
-    assert '目标 1 帧、基线 1 帧，丢帧净差为 0' in saved['html']
+    assert '丢帧净差为 0' not in saved['html']
 
 
 def test_version_includes_a_saved_frame_group_cpu_finding():
@@ -138,6 +139,7 @@ def test_version_includes_a_saved_frame_group_cpu_finding():
     rendered = version_summary._deterministic_version_summary(
         dict(comparable=dict(target=2,baseline=1,delta=1)),[row],
         [dict(operation=row,operation_findings=[finding])])['html']
-    assert 'data-version-operation-row="0">open</a>' in rendered
+    assert '已确认的共同阶段内' not in rendered and '各操作 ' not in rendered
+    assert '原始差值' not in rendered and 'open，涉及 1 个目标丢帧样本' in rendered
     assert '。目标帧 10' in rendered and '<p>目标帧 10' not in rendered
     assert '有保存发现的操作' not in rendered and '同一帧可能涉及多项差异' not in rendered
