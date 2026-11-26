@@ -22,7 +22,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/12'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/13'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -277,9 +277,9 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
     lines=[prompt.strip()]
     if group.get('basis')=='operation_reference':
         lines.append('本次使用已保存的操作参考窗口。结论限于参考级观察，不能写成已确认的帧对差异或归因。')
+    lines.append('只打开以下 Trace 裁片，每侧最多一份。')
     for clip in clips:
         side='目标' if clip['side']=='target' else '基线'
-        lines.append(f"{side} Trace：{clip['trace_name']}")
         lines.append(f"{side} Trace 裁片：{clip['path']}")
         malformed=clip['export_receipt'].get('malformed_events',0)
         if malformed:lines.append(f'{side}裁片跳过 {malformed} 条无法解码的事件。')

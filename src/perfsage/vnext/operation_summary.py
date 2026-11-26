@@ -14,7 +14,7 @@ from .contracts import stable_id
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/4'
+POLICY = 'operation-summary-revisions/5'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _STARTUP_LIMITS = {
     'operation_bounds_unavailable': '原生启动识别未取得操作起止点',
@@ -42,13 +42,17 @@ operation_reference 和 original_traces 只支持参考级观察。已有窗口�
 “操作级可比 N 次”统计的是双侧均有 Trace 覆盖的同次操作，和丢帧数量、已调查帧数、严格帧对数量分别陈述。
 有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
+preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因影响的样本数，时长是已记录的影响量，
+不能把它当作整帧墙钟、相加得到收益，或以单侧统计解释双侧性能差异。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
 证据不支持因果时直接陈述已观察到什么以及结论止于哪里，不把类名、点位或线程活动猜成原因。
 已经测到具体环节更慢时，直接说慢点已定位、原因未证实。双侧阶段差和有实测量级的单侧机制分别归纳。
 多条同类单侧观察写成一条，只选代表性数值，说明是否有基线同口径测量或因果证据。
 指标用 metric 的名称解释，caliber 是测量口径。不要在正文显示内部 ID、字段名或布尔值。
-调查已结束时，结合首版事实与可用的调查证据重新整理优先级。失败、无结构化结果和省略的证据
-只说明调查覆盖。全部无结构化结果时，仍根据首版事实写结论。
+调查已结束时，以 first_summary 为首版结论，结合首版事实与可用的调查证据更新。
+保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
+只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
+失败、无结构化结果和省略的证据只说明调查覆盖。全部无结构化结果时，保留有依据的首版结论。
 只返回 JSON，例如 {"overview":"一句总述","overview_refs":["F1"],"items":[{"text":"一句结论","refs":["F2"]}]}。
 总述和每条正文都必须引用实际用到的证据。证据 id 仅放在引用数组，正文不显示 id。"""
 
@@ -171,7 +175,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
 
     saved = [dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
     if startup := row.get('startup_state_comparison'):
-        saved.insert(0, dict(kind='startup_state', status=startup.get('status'), counts=startup.get('counts'),
+        saved.insert(0, dict(kind='startup_state', step=2, status=startup.get('status'), counts=startup.get('counts'),
             executions=[dict(side=item['side'], state=item['state'],
                              reason=_STARTUP_LIMITS.get(item.get('reason'), item.get('reason')))
                         for item in startup.get('executions', ())]))
@@ -180,12 +184,29 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         if type(row.get(key)) is int]
     if counts:
         saved.insert(0, dict(kind='preanalysis', observation='原始已保存丢帧计数：'+'，'.join(counts)))
+    for group in (row.get('operation_statistics') or {}).get('retained_statistics') or ():
+        statistics = group['statistics']
+        root = dict(kind='preanalysis_root', name=group['title'])
+        for side, values in [('target', statistics), ('baseline', statistics.get('baseline_comparison'))]:
+            if values is None:
+                continue
+            root[side] = dict(affected=f'{values["target_frames"]} 帧')
+            if values.get('target_ns') is not None:
+                root[side]['recorded_impact'] = f'{values["target_ns"]/1e6:.3f} ms'
+        saved.append(root)
     deep, coverage = _investigation_facts(investigation, check) if investigation is not None else ([], {})
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5)
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
     facts = {f'F{i}': fact for i, fact in enumerate(saved_facts + deep_facts, 1)}
     payload = dict(phase=phase, facts=facts, investigation=coverage,
                    omitted_facts=len(saved) + len(deep) - len(facts))
+    first_summary = existing.get('first_summary')
+    if phase == 'revised':
+        if existing.get('phase') == 'first' and existing.get('overview'):
+            first_summary = dict(overview=existing['overview']['text'],
+                                 items=[item['text'] for item in existing['items']])
+        if first_summary:
+            payload['first_summary'] = first_summary
     identity = stable_id('operation-summary', (POLICY, model_identity(settings) if settings else None, payload))
     if existing.get('input_id') == identity:
         return row
@@ -209,7 +230,8 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if summary is None:
         return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(
-        summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'))))
+        summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'),
+        **({'first_summary': first_summary} if first_summary else {}))))
 
 
 def compose_version_findings(rows, settings, check):

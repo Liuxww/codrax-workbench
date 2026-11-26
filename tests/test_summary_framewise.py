@@ -930,6 +930,8 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert not any(arg.split('=',1)[0]=='--pipeline-max-steps' for arg in arguments)
         assert '--frame-investigation-budget' not in arguments
         assert all(clip['path'] in question for clip in packet['clips'])
+        assert all(clip['trace_name'] not in question for clip in packet['clips']
+                   if clip['trace_name'] not in clip['path'])
         if packet['request_mode']=='trace_difference':
             detail=directory/'frame-request.md'
             assert str(detail.resolve()) in question and detail.read_text('utf8')==packet['question']

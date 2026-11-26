@@ -23,6 +23,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         refs = ['F1']
         item = '已保存 4 帧。'
         if evidence['phase'] == 'revised':
+            assert evidence['first_summary'] == dict(overview='布局耗时待核对。', items=['已保存 4 帧。'])
             coverage = evidence['investigation']
             assert coverage['intervals'] == 2 and coverage['failed'] == 1
             assert coverage['target_frames'] == 3
@@ -85,6 +86,9 @@ def test_reference_window_cannot_confirm_frame_cause(basis, expected):
 
 def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
     row = dict(target_count=3, baseline_count=1,
+               operation_statistics=dict(retained_statistics=[dict(title='测量高负载',
+                   statistics=dict(target_frames=2, target_ns=50_000_000,
+                                   baseline_comparison=dict(target_frames=1, target_ns=10_000_000)))]),
                operation_evidence=dict(summary_html='<p>操作级可比 1 次。</p>'),
                startup_state_comparison=dict(status='unknown', executions=[
                    dict(side='target', state='cold', reason='bindApplication_observed'),
@@ -93,12 +97,16 @@ def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
 
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         startup = evidence['facts']['F2']
+        assert startup['step'] == 2
         assert startup['status'] == 'unknown'
         assert startup['executions'] == [
             dict(side='target', state='cold', reason='bindApplication_observed'),
             dict(side='baseline', state='unknown', reason='原生启动识别未取得操作起止点'),
         ]
         assert '双侧均有 Trace 覆盖的同次操作' in prompt
+        assert evidence['facts']['F4'] == dict(kind='preanalysis_root', name='测量高负载',
+            target=dict(affected='2 帧', recorded_impact='50.000 ms'),
+            baseline=dict(affected='1 帧', recorded_impact='10.000 ms'))
         return validate(dict(overview='基线未取得操作起止点，尚不能确认两侧启动条件是否不同。',
                              overview_refs=['F2'], items=[]))
 
