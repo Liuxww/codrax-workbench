@@ -1866,7 +1866,7 @@ ToolAdmissionInput.codrax 新增可选 analysis_intensity，reserve 在 high 时
 ## 2026-11-24 逐帧调查预算与 SYS 导出诊断
 
 逐帧单侧和双侧请求先读取可读预分析。
-逐帧调用默认传 `--pipeline-max-steps 20`，部署显式传入的值优先。启动与通用交接沿用各自策略。
+逐帧调用可通过部署参数传入 `--pipeline-max-steps`，未配置时使用 codrax agent 的默认步数策略。
 
 SYS 文本导出继续以转义后的单行写入事件。`escaped_events` 在导出 receipt 汇总，
 文本不再另外写逐事件转义注释。事件选择、半开时间窗、事件顺序、聚合收据和 ABI 保持一致。

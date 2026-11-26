@@ -730,8 +730,6 @@ class FramewisePlan:
             def arguments(endpoint,packet,html,md,request):
                 args=list(endpoint.get('runtime_args') or [])+['--request',question]
                 if len(clips)==1:args+=['--htrace',clips[0]['path']]
-                if not any(arg.split('=',1)[0]=='--pipeline-max-steps' for arg in args):
-                    args+=['--pipeline-max-steps','20']
                 if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
                     args+=['--cache-dir',str(html.parent/'cache')]
                 args+=['--report-html',str(html),'--report-md',str(md),

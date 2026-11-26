@@ -877,7 +877,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert ('--htrace' in arguments)==(packet['request_mode']=='single_trace_interval')
         assert '--log' not in arguments
         question=arguments[arguments.index('--request')+1]
-        assert arguments[arguments.index('--pipeline-max-steps')+1]=='20'
+        assert not any(arg.split('=',1)[0]=='--pipeline-max-steps' for arg in arguments)
         assert '--frame-investigation-budget' not in arguments
         assert all(clip['path'] in question for clip in packet['clips'])
         if packet['request_mode']=='trace_difference':
