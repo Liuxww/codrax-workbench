@@ -774,6 +774,47 @@ def test_readable_preanalysis_preserves_measurements_without_control_metadata():
     assert not any(value in text for value in ('private-observation','private-root','private-scope-path','reference_only'))
 
 
+def test_group_request_only_selects_frames_without_a_covered_verified_pair(tmp_path):
+    from types import SimpleNamespace
+
+    def source_frame(oid, side, ns, vsync, *, platform='aosp'):
+        return dict(observation_id=oid,source_id=side,thread_id=42,start_ns=ns,end_ns=ns+10,
+            frame_metrics=dict(vsync_id=vsync),scope=dict(platform=platform))
+
+    target,base='target','baseline'
+    rows=[source_frame('a',target,150,11),source_frame('b',target,155,12),
+        source_frame('c',target,160,13),source_frame('d',target,165,14,platform='harmony'),
+        source_frame('e',target,200,15),source_frame('verified',base,380,91),
+        source_frame('outside',base,440,92)]
+    owner=SimpleNamespace(operation={'has_baseline':True},reviews={
+        'a':dict(decision='retain',candidate_observation_id='verified',reason='内部复核说明'),
+        'b':dict(decision='insufficient'),
+        'c':dict(decision='retain',candidate_observation_id='outside'),
+        'd':dict(decision='insufficient'),
+        'e':dict(decision='insufficient'),
+    })
+    clips=[dict(side=side,source_id=side,path=str(tmp_path/f'{side}.ftrace'),trace_name=side,
+        start_ns=lo,end_ns=hi,export_start_ns=lo-100,export_end_ns=hi+100,
+        export_receipt=dict(start_ns=receipt_lo,end_ns=receipt_hi))
+        for side,lo,hi,receipt_lo,receipt_hi in ((target,100,200,120,230),(base,300,450,250,430))]
+    group=dict(target_ids=['a','b','c','d','e'])
+    text=module._interval_question(owner,group,clips,'对比帧',rows)
+    assert '沿用已核验且完整覆盖的基线帧' in text
+    assert 'comparison.target_frame_vsync=11' not in text
+    assert 'comparison.target_frame_vsync=12，目标 current.pid=42（TID）' in text
+    assert 'comparison.target_frame_vsync=13' in text
+    assert 'comparison.target_frame_vsync=14' not in text
+    assert 'comparison.target_frame_vsync=15' not in text
+    assert 'time_start=0.000000120，time_end=0.000000200' in text
+    assert 'time_start=0.000000300，time_end=0.000000430' in text
+    assert '该参考帧未被本次基线裁片完整覆盖' in text
+    assert '双侧 window_stats' in text
+    assert '内部复核说明' not in text
+    single=module._interval_question(owner,group,clips[:1],'单帧调查',rows)
+    assert '本次缺少已对齐的双侧调查区间' in single
+    assert 'comparison.target_frame_vsync' not in single
+
+
 @pytest.mark.parametrize('platform,prefix',[('guest','doFrame'),('aosp','doFrame'),('harmony','ReceiveVsync')])
 def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monkeypatch,platform,prefix):
     _,_,owner=plan(tmp_path,baseline=True)
@@ -783,7 +824,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     owner.rows['f2']['source_id']='missing'
     owner.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in owner.sources.values()}
     owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',source_id='bs',side='baseline')
-    owner.rows['b0']['conclusions']=[dict(root_cause='基线布局等待',evidence='基线测量明细'*5000)]
+    owner.rows['b0']['conclusions']=[dict(root_cause='基线布局等待',evidence='基线测量明细'*6000)]
     owner.rows['f0'].update(trace_name='target-original.ftrace',frame_metrics=dict(vsync_id=899))
     owner.rows['b0'].update(trace_name='baseline-original.ftrace',frame_metrics=dict(vsync_id=898))
     owner.rows['f1'].update(trace_name='single-original.ftrace',frame_metrics=dict(vsync_id=802))
@@ -810,25 +851,25 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert facts[0]['conclusions']==owner.rows[packet['frame']]['conclusions']
         assert material.name=='preanalysis.md' and '布局高负载' in text
         assert 'historical model prose' not in text and 'cancelled pair' not in text
-        assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
+        assert 'reference_only' not in packet['question']
         assert 'selected-facts.jsonl' not in packet['question']
         row=owner.rows[packet['frame']]
         label=f"{prefix} {row['frame_metrics']['vsync_id']}"
-        assert packet['question'].startswith('不读取或分析源码，只根据 Trace 和前置分析取证。\n目标 Trace：'+row['trace_name']+
-                                            '；帧号：'+label+'；线程 ID：'+str(row['thread_id'])+'；帧窗口：[')
-        assert packet['question'].count(label)==1 and '帧号：'+label in text
+        assert packet['question'].startswith('你是 Trace 性能分析专家。')
+        assert '目标帧 '+label+'：线程号 '+str(row['thread_id']) in packet['question']
+        assert '帧号：'+label in text
         assert '调查区间依据' not in packet['question']
         assert '已保存的操作窗口' not in packet['question'] and '同执行、同操作窗口' not in packet['question']
         assert '## 裁切边界缺证' not in packet['question']
         if packet['request_mode']=='trace_difference':
-            assert '基线 Trace：baseline-original.ftrace' in packet['question']
-            assert '基线参考匹配帧：ReceiveVsync 898' in packet['question'] and '帧号：ReceiveVsync 898' in text
+            assert '基线 Trace 裁片：' in packet['question']
+            assert '的基线参考帧：ReceiveVsync 898' in packet['question'] and '帧号：ReceiveVsync 898' in text
             assert len(facts)==2 and 'difference_results' not in facts[0]
             assert [row['side'] for row in facts]==['target','baseline']
             assert '## 目标帧' in text and '## 基线帧' in text
             assert 'saved native difference' not in text
-            assert '基线：基线布局等待。' in packet['question']
-            assert '基线测量明细' in text and '基线测量明细' not in packet['question']
+            assert '预分析根因：基线布局等待' in packet['question']
+            assert '基线测量明细' in text and '基线测量明细' in packet['question']
         else:
             assert len(facts)==1 and not any(key in facts[0] for key in ('baseline','comparison','difference_results'))
         arguments=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
@@ -839,11 +880,17 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert arguments[arguments.index('--pipeline-max-steps')+1]=='20'
         assert '--frame-investigation-budget' not in arguments
         assert all(clip['path'] in question for clip in packet['clips'])
-        assert '目标：布局高负载。' in question
-        assert str(material.resolve()) in question and '分页读取需要的行' in question and text not in question
-        assert question.index('先读预分析') < question.index('定点查询')
-        assert '先调查 Trace' not in question
-        assert ('同时读取相关基线参考帧' in question) == (len(packet['clips']) > 1)
+        if packet['request_mode']=='trace_difference':
+            detail=directory/'frame-request.md'
+            assert str(detail.resolve()) in question and detail.read_text('utf8')==packet['question']
+            if platform=='harmony':
+                assert 'comparison.target_frame_vsync' not in question
+            else:
+                assert 'comparison.target_frame_vsync=899' in question
+                assert 'time_start=' in question and 'time_end=' in question and '双侧 window_stats' in question
+            question=packet['question']
+        assert '预分析根因：布局高负载' in question
+        assert not any(old in question for old in (str(material.resolve()),'分页读取','定点查询','read_file'))
         assert not any(arg.endswith('.jsonl') for arg in arguments)
         md=directory/'report.md';html=directory/'report.html'
         md.write_text('# 回答\n\nSaved '+packet['frame'],encoding='utf8');html.write_text('<p>Saved answer</p>',encoding='utf8')
@@ -853,10 +900,9 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     assert [r['target_observation_id'] for r in results]==['f0','f1']
     by_frame={packet['frame']:packet for packet in calls}
     assert by_frame['f0']['analysis_task']=='trace_difference_analysis'
-    assert '解释指定目标帧相对基线的差异根因或额外耗时' in by_frame['f0']['question']
+    assert '目标侧与基线侧的耗时差异' in by_frame['f0']['question']
     assert by_frame['f1']['analysis_task']=='single_trace_interval_analysis'
-    assert '单侧' in by_frame['f1']['question']
-    assert '分析指定目标帧的丢帧问题和深层根因' in by_frame['f1']['question']
+    assert '目标帧丢帧的深层原因' in by_frame['f1']['question']
     assert all(r.get('report') for r in results), results
     original_paths=[r['report']['html_path'] for r in results]
     owner.run(monotonic()+30,lambda:False)

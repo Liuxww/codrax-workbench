@@ -9,6 +9,7 @@ from queue import Empty, SimpleQueue
 from time import monotonic
 import json
 import re
+import subprocess
 
 from perfsage import native_unit
 from perfsage.codrax_capacity import endpoint_pool_slot, SUMMARY_ENDPOINT_CONCURRENCY
@@ -20,7 +21,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/11'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/12'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -123,8 +124,7 @@ def _agent_frame_label(row):
         top_function=row.get('top_function')))
 
 
-def _native_preanalysis_markdown(rows,sources):
-    """Present saved native facts as readable text, without deciding causes."""
+def _frame_evidence_lines(row,metrics):
     from perfsage.analysis.result_formatting import impact_text
     def text(value):return str(value) if value is not None and value!='' else '未提供'
     def measured(value,unit):return text(value)+(' '+unit if value is not None else '')
@@ -134,6 +134,49 @@ def _native_preanalysis_markdown(rows,sources):
         if isinstance(value,dict):return [line for key,item in value.items() if key in
             ('evidence','reason','description','detail','details','text','limitations','unknown_reason') for line in prose(item)]
         return []
+    lines=[]
+    if metrics.get('frame_duration_ms') is not None:lines.append('帧时长：'+measured(metrics['frame_duration_ms'],'ms')+'。')
+    if row.get('count') is not None:lines.append('已保存丢帧计数：'+text(row['count'])+'。')
+    accounting={'main_thread_time':'主线程状态时间','frame_wall_time':'帧墙钟时间'}.get(metrics.get('scheduler_accounting'),metrics.get('scheduler_accounting'))
+    if accounting:lines.append('调度测量口径：'+text(accounting)+'。')
+    threads=metrics.get('scheduler_threads') or []
+    if threads:
+        for thread in threads:
+            states=thread.get('metrics') or []
+            detail='；'.join(text(item.get('name'))+' '+measured(item.get('value'),str(item.get('unit') or '').strip()) for item in states)
+            lines.append('线程 '+text(thread.get('thread_id'))+'（'+text(thread.get('role'))+'）：'+(detail or '状态测量未提供')+'。')
+    else:
+        states=metrics.get('scheduler_states') or []
+        if states:lines.append('线程状态：'+('；'.join(text(item.get('name'))+' '+measured(item.get('duration_ms'),'ms') for item in states) or '未提供')+'。')
+    if metrics.get('function_name'):lines.append('帧函数：'+text(metrics['function_name'])+'。')
+    causes=row.get('conclusions') or row.get('analysis_results') or []
+    if causes:lines+=['', '### 预分析根因']
+    for cause in causes:
+        lines.append('- '+text(cause.get('root_cause'))+'；已保存影响量：'+impact_text(cause)+'。')
+        if cause.get('thread_id') is not None:
+            lines.append('  根因涉及线程：'+text(cause['thread_id'])+'（'+text(cause.get('thread_role'))+'）。')
+        for sentence in prose(cause):lines.append('  '+sentence)
+        original=['%s=%s'%(key,measured(cause[key],key.rsplit('_',1)[-1])) for key in
+            ('impact_duration_ns','impact_duration_ms','target_contribution_ns','baseline_contribution_ns','contribution_delta_ns') if key in cause]
+        if original:lines.append('  原始量化值：'+'；'.join(original)+'。')
+        basis=[text(cause[key]) for key in ('measurement_basis','impact_kind','scheduler_state') if key in cause]
+        if cause.get('impact_is_additive') is False:basis.append('不可直接累加')
+        if basis:lines.append('  保存口径：'+'；'.join(basis)+'。')
+    differences=row.get('difference_results') or []
+    if differences:
+        lines+=['', '### 已保存的差异预分析']
+        for cause in differences:
+            lines.append('- '+text(cause.get('root_cause'))+'。')
+            lines.extend(prose(cause))
+            for key in ('target_contribution_ns','baseline_contribution_ns','contribution_delta_ns'):
+                if key in cause:lines.append(key+'：'+measured(cause[key],'ns')+'。')
+    lines.extend(prose(row.get('difference_investigation')))
+    return lines
+
+
+def _native_preanalysis_markdown(rows,sources):
+    """Present saved native facts as readable text, without deciding causes."""
+    def text(value):return str(value) if value is not None and value!='' else '未提供'
     lines=['# 已保存的帧预分析', '',
         '以下转述已保存的原生测量和根因。时间范围为半开区间 [起点, 终点)。不同线程、包含耗时及重叠影响不能直接相加；未知或未提供不等于零。', '']
     for index,row in enumerate(rows):
@@ -142,43 +185,11 @@ def _native_preanalysis_markdown(rows,sources):
         metrics.update(row.get('frame_metrics') or {})
         lines+=['## '+('目标帧' if row.get('side','target' if index==0 else 'baseline')=='target' else '基线帧'), '',
             'Trace：'+text(row.get('trace_name') or Path(source.get('path') or '').name)+'；帧号：'+_agent_frame_label(row)+'；线程 ID：'+text(row.get('thread_id'))+'。',
-            '帧范围：['+text(row.get('start_ns'))+', '+text(row.get('end_ns'))+') ns；帧时长：'+measured(metrics.get('frame_duration_ms'),'ms')+'；保存的丢帧计数：'+text(row.get('count'))+'。',
+            '帧范围：['+text(row.get('start_ns'))+', '+text(row.get('end_ns'))+') ns。',
             '原始执行标识：'+_execution_display_label(source)+'。']
-        accounting={'main_thread_time':'主线程状态时间','frame_wall_time':'帧墙钟时间'}.get(metrics.get('scheduler_accounting'),metrics.get('scheduler_accounting'))
-        lines.append('调度测量口径：'+text(accounting)+'。')
-        threads=metrics.get('scheduler_threads') or []
-        if threads:
-            for thread in threads:
-                states=thread.get('metrics') or []
-                detail='；'.join(text(item.get('name'))+' '+measured(item.get('value'),str(item.get('unit') or '').strip()) for item in states)
-                lines.append('线程 '+text(thread.get('thread_id'))+'（'+text(thread.get('role'))+'）：'+(detail or '状态测量未提供')+'。')
-        else:
-            states=metrics.get('scheduler_states') or []
-            lines.append('线程状态：'+('；'.join(text(item.get('name'))+' '+measured(item.get('duration_ms'),'ms') for item in states) or '未提供')+'。')
-        if metrics.get('function_name'):lines.append('帧函数：'+text(metrics['function_name'])+'。')
-        causes=row.get('conclusions') or row.get('analysis_results') or []
-        lines+=['', '### 预分析根因']
-        if not causes:lines.append('未提供。')
-        for cause in causes:
-            lines.append('- '+text(cause.get('root_cause'))+'；已保存影响量：'+impact_text(cause)+'。')
-            if cause.get('thread_id') is not None:
-                lines.append('  根因涉及线程：'+text(cause['thread_id'])+'（'+text(cause.get('thread_role'))+'）。')
-            for sentence in prose(cause):lines.append('  '+sentence)
-            original=['%s=%s'%(key,measured(cause[key],key.rsplit('_',1)[-1])) for key in
-                ('impact_duration_ns','impact_duration_ms','target_contribution_ns','baseline_contribution_ns','contribution_delta_ns') if key in cause]
-            if original:lines.append('  原始量化值：'+'；'.join(original)+'。')
-            basis=[text(cause[key]) for key in ('measurement_basis','impact_kind','scheduler_state') if key in cause]
-            if cause.get('impact_is_additive') is False:basis.append('不可直接累加')
-            if basis:lines.append('  保存口径：'+'；'.join(basis)+'。')
-        differences=row.get('difference_results') or []
-        if differences:
-            lines+=['', '### 已保存的差异预分析']
-            for cause in differences:
-                lines.append('- '+text(cause.get('root_cause'))+'。')
-                lines.extend(prose(cause))
-                for key in ('target_contribution_ns','baseline_contribution_ns','contribution_delta_ns'):
-                    if key in cause:lines.append(key+'：'+measured(cause[key],'ns')+'。')
-        lines.extend(prose(row.get('difference_investigation')))
+        lines.extend(_frame_evidence_lines(row,metrics))
+        if not (row.get('conclusions') or row.get('analysis_results')):
+            lines+=['', '### 预分析根因', '未提供。']
         lines.append('')
     return '\n'.join(lines)+'\n'
 
@@ -255,50 +266,93 @@ def project_saved_answer_html(saved):
         return dict(html_render_error=str(failure))
 
 
-def _interval_question(plan,group,clips,prompt,readable):
-    def seconds(value):return '%d.%09d'%(value//1_000_000_000,value%1_000_000_000)
-    lines=['不读取或分析源码，只根据 Trace 和前置分析取证。'];baseline_references=[]
+def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
+    by_id={row['observation_id']:row for row in rows}
+    lines=[prompt.strip()]
     for clip in clips:
-        side=clip['side'];label='目标' if side=='target' else '基线'
-        source=plan.sources[clip['source_id']]
-        members=[plan.frame(identity) for identity in group['frame_ids'] if plan.rows[identity].get('source_id')==clip['source_id']]
-        listed=members[1:12] if side=='target' else members[:12]
-        frames='；'.join('%s，线程 ID %s，帧窗口 [%s, %s) 秒'%(_agent_frame_label(plan.rows[item['observation_id']]),
-            item.get('thread_id'),seconds(item['start_ns']),seconds(item['end_ns'])) for item in listed)
-        if len(members)>12:frames+='；另有 %d 个关联帧，完整自然语言清单见 preanalysis.md'%(len(members)-12)
-        trace=members[0].get('trace_name') if members else Path(source.get('path') or clip['source_id']).name
-        if members and side=='target':
-            focus=members[0]
-            lines.append('%s Trace：%s；帧号：%s；线程 ID：%s；帧窗口：[%s, %s) 秒。'%(label,trace,
-                _agent_frame_label(plan.rows[focus['observation_id']]),focus.get('thread_id'),
-                seconds(focus['start_ns']),seconds(focus['end_ns'])))
-        elif members:lines.append('%s Trace：%s。'%(label,trace))
-        else:lines.append('%s Trace：%s；未建立逐帧对应。按本次 Trace 范围提供材料。'%(label,trace))
-        execution=_execution_display_label(source)
-        if execution!='未提供':lines.append('%s原始执行标识：%s。'%(label,execution))
-        if side=='target' and frames:lines.append('其他目标帧：'+frames+'。')
-        lines+=['%s调查区间：[%s, %s) 秒；实际 Trace 范围：[%s, %s) 秒。'%(label,
-                seconds(clip['start_ns']),seconds(clip['end_ns']),
-                seconds(clip['export_start_ns']),seconds(clip['export_end_ns'])),
-            label+' Trace 路径：'+clip['path']+'。']
-        if not clip['interval_complete']:lines.append(label+'原始 Trace 未覆盖完整调查区间。')
+        side='目标' if clip['side']=='target' else '基线'
+        lines.append(f"{side} Trace：{clip['trace_name']}")
+        lines.append(f"{side} Trace 裁片：{clip['path']}")
         malformed=clip['export_receipt'].get('malformed_events',0)
-        if malformed:lines.append('%s Trace 导出跳过 %d 条无法解码的事件，裁片存在事件缺口。'%(label,malformed))
-        if side=='baseline' and frames:baseline_references.append('基线参考匹配帧：'+frames+'。')
-    if len(clips)==1 and plan.operation.get('has_baseline',True):
-        lines.append('本次缺少已对齐的双侧调查区间，仅调查目标帧。')
-    lines.append('预分析详细结果：'+str(readable.resolve())+'。')
-    lines.append('先读预分析。按指定目标帧和线程 ID 定位相关段落，用 read_file 分页读取需要的行。')
-    if len(clips)>1:
-        lines.append('同时读取相关基线参考帧，核对两侧的可比范围和统计口径。')
-    lines.extend([
-        '沿用范围明确、口径一致的已有测量，将预分析首因作为待核实的线索。',
-        '只对影响结论的证据缺口、矛盾或未解释耗时，按 Trace 侧、线程和时间窗定点查询。'
-        '原始事件与预分析冲突时，说明修正依据。证据足以回答任务时结束调查，无法补齐的证据保留为未知。',
-        '优先用聚合视图，查具体事件时用窄时间窗、小行数和明确的线程或事件类型。'
-        '已有查询结果可回答同一问题时直接复用。',
-        '',prompt.strip(),'',*baseline_references,
-    ])
+        if malformed:lines.append(f'{side}裁片跳过 {malformed} 条无法解码的事件。')
+    by_side={clip['side']:clip for clip in clips}
+    paired='target' in by_side and 'baseline' in by_side
+    if not paired and plan.operation.get('has_baseline'):
+        lines.append('本次缺少已对齐的双侧调查区间。')
+
+    def coverage(clip):
+        receipt=clip['export_receipt']
+        return (max(clip['export_start_ns'],receipt['start_ns']),
+                min(clip['export_end_ns'],receipt['end_ns']))
+
+    def covers(clip,row):
+        lo,hi=coverage(clip)
+        return row['source_id']==clip['source_id'] and lo<=row['start_ns']<row['end_ns']<=hi
+
+    if paired:
+        target,baseline=by_side['target'],by_side['baseline']
+        search={}
+        for clip in (target,baseline):
+            lo,hi=coverage(clip)
+            search[clip['side']]=(max(clip['start_ns'],lo),min(clip['end_ns'],hi))
+        target_lo,target_hi=search['target']
+        baseline_lo,baseline_hi=search['baseline']
+    selection_frames=[]
+
+    def append_frame(row,side):
+        lines.append(f"{side}帧 {_agent_frame_label(row)}：线程号 {row.get('thread_id') or '未提供'}，时间范围 [{row['start_ns']}, {row['end_ns']}) ns。")
+        if detail_path is not None:return
+        metrics=dict(row);metrics.update(row.get('frame_metrics') or {})
+        causes=row.get('conclusions') or row.get('analysis_results') or []
+        if causes:lines.append('预分析根因：'+str(causes[0].get('root_cause') or '未提供'))
+        details=_frame_evidence_lines(row,metrics)
+        if details:lines.extend(['详细预分析：',*details])
+
+    for identity in group['target_ids']:
+        lines.append('')
+        row=by_id[identity]
+        append_frame(row,'目标')
+        if not paired:continue
+        review=plan.reviews[identity]
+        references=review.get('candidate_observation_ids')
+        if references is None:
+            candidate=review.get('candidate_observation_id')
+            references=[candidate] if candidate else []
+        label=_agent_frame_label(row)
+        lines.append(f'目标帧 {label} 的基线参考帧：'+('、'.join(_agent_frame_label(by_id[i]) for i in references) or '未建立逐帧对应')+'。')
+        trusted=(review['decision']=='retain' and len(references)==1 and covers(baseline,by_id[references[0]]))
+        if trusted:
+            lines.append('沿用已核验且完整覆盖的基线帧，按所列两侧帧边界和线程测量。')
+        else:
+            number=re.fullmatch(r'doFrame ([0-9]+)',label)
+            frame_start=(row.get('scope') or {}).get('do_frame_start_ns')
+            if frame_start is None:frame_start=row['start_ns']
+            if (number and covers(target,row) and target_lo<=frame_start<target_hi and baseline_lo<baseline_hi):
+                thread=row.get('thread_id')
+                selection_frames.append(f'目标帧 {label}：comparison.target_frame_vsync={number[1]}'
+                    +(f'，目标 current.pid={thread}（TID）' if type(thread) is int and thread>0 else '')+'。')
+            else:
+                lines.append('当前裁片或帧事件不足以执行原生逐帧选帧，保留逐帧对应未知，在独立可靠的范围内继续调查。')
+            if references:lines.append('以下基线参考只作定位线索。')
+        for candidate in references:
+            ref=by_id[candidate]
+            append_frame(ref,'基线')
+            if not covers(baseline,ref):
+                lines.append('该参考帧未被本次基线裁片完整覆盖。')
+    if selection_frames:
+        def seconds(ns):
+            second,fraction=divmod(ns,1_000_000_000)
+            return f'{second}.{fraction:09d}'
+        lines.extend(['','原生选帧任务（仅适用于下列目标帧）',
+            '先调用 trace_query 的 comparison。目标 current 和基线 baseline 均用 source=path、view=frame_catalog，使用上述各自裁片路径。',
+            '搜索窗采用各自的 Trace 时钟，半开区间 [time_start, time_end)，工具参数单位为秒。',
+            f'目标 current：time_start={seconds(target_lo)}，time_end={seconds(target_hi)}。',
+            f'基线 baseline：time_start={seconds(baseline_lo)}，time_end={seconds(baseline_hi)}。',
+            *selection_frames,
+            '为每帧单独选帧，基线可以没有丢帧。选帧后执行工具返回的双侧 window_stats 测量查询，再调查丢帧及耗时差异。',
+            '若原生选帧未解决，或平台、采集缺少所需帧事件，保留逐帧对应未知，在各侧独立可靠的范围内继续调查。'])
+    if detail_path is not None:
+        lines.append('完整请求及详细预分析：'+str(detail_path))
     return '\n'.join(lines)
 
 
@@ -668,19 +722,7 @@ class FramewisePlan:
             atomic_text(readable,preanalysis_text)
             preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
                 observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
-            question=_interval_question(self,group,clips,prompt,readable)
-            question+='\n\n已保存的原生首因摘录（供调查参考）：'
-            for clip in clips:
-                roots=[]
-                for row in preanalysis_rows:
-                    if row['source_id']!=clip['source_id']:continue
-                    causes=row.get('conclusions') or row.get('analysis_results') or []
-                    name=causes[0].get('root_cause') if causes else None
-                    if name and name not in roots:
-                        roots.append(name)
-                        if len(roots)==3:break
-                side='目标' if clip['side']=='target' else '基线'
-                question+='\n'+side+'：'+('、'.join(roots) or '未提供')+'。'
+            question=_interval_question(self,group,clips,prompt,preanalysis_rows)
             packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
                 request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                 operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
@@ -692,8 +734,19 @@ class FramewisePlan:
                     args+=['--pipeline-max-steps','20']
                 if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
                     args+=['--cache-dir',str(html.parent/'cache')]
-                return args+['--report-html',str(html),'--report-md',str(md),
-                             '--root-causes-out',str(html.parent/'root-causes.json')]
+                args+=['--report-html',str(html),'--report-md',str(md),
+                       '--root-causes-out',str(html.parent/'root-causes.json')]
+                # Keep the full grouped request when it exceeds the Windows CLI limit.
+                if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
+                    detail=html.parent/'frame-request.md'
+                    atomic_text(detail,question)
+                    request_index=args.index('--request')+1
+                    args[request_index]=_interval_question(self,group,clips,prompt,preanalysis_rows,detail_path=detail.resolve())
+                    if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
+                        args[request_index]='\n'.join([prompt.strip(),*[
+                            ('目标' if c['side']=='target' else '基线')+' Trace 裁片：'+c['path'] for c in clips],
+                            '先读取完整请求，按其中每帧的搜索窗和调查动作执行：'+str(detail.resolve())])
+                return args
             check()
             result=None
             for number in (1,2):

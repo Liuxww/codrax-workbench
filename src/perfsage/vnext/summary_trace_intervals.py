@@ -193,9 +193,9 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                             raise ValueError('original Trace fallback must use the saved full source range')
                 target=_window(plan,context.get('target'),'target',row)
                 baseline=context.get('baseline')
-                if base is not None and baseline is None:
-                    raise ValueError('saved baseline frame has no native aligned Trace range')
-                baseline=_window(plan,baseline,'baseline',base) if baseline is not None else None
+                # The aligned baseline window stands on its own. A saved frame
+                # outside it can remain a lead without preventing investigation.
+                baseline=_window(plan,baseline,'baseline') if baseline is not None else None
             else:
                 raw_target,target_operation=_fallback_window(plan,row)
                 raw_baseline,baseline_operation=_fallback_window(plan,base) if base is not None else (None,True)

@@ -427,21 +427,55 @@ def test_prompt_and_preanalysis_keep_all_frames_as_reference_not_absolute_identi
     for vsync in (800,801,700,701):assert '帧号：doFrame '+str(vsync) in text
     assert text.count('## 目标帧')==2 and text.count('## 基线帧')==2
     assert '帧匹配预分析参考' in text and '不是准确率' in text
-    assert '解释指定目标帧相对基线' in packet['question']
+    assert '目标侧与基线侧的耗时差异' in packet['question']
     assert '围绕所列目标帧的丢帧问题调查' in text
-    assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
+    assert 'reference_only' not in packet['question']
 
 
 def test_difference_question_leads_with_target_scene_and_demotes_baseline_frames(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     plan.run(None,lambda:False)
     packet,=calls;question=packet['question']
-    assert question.startswith('目标 Trace：')
-    assert '现场：操作' not in question and 'scroll' not in question
-    assert question.index('请对比基线 Trace') < question.index('基线参考匹配帧：')
-    assert '基线待分析帧' not in question
-    assert '基线参考匹配帧用于定位对照证据' in question
+    assert question.startswith('你是 Trace 性能分析专家。')
+    assert '目标帧 doFrame 800 的基线参考帧：doFrame 700。' in question
+    assert '目标帧 doFrame 801 的基线参考帧：doFrame 701。' in question
+    assert 'read_file' not in question
     assert '保存的帧配对' not in Path(packet['preanalysis']['path']).read_text('utf-8')
+
+
+@pytest.mark.parametrize('baseline_window_available',[True,False])
+def test_outside_saved_baseline_does_not_block_interval_request(tmp_path,monkeypatch,baseline_window_available):
+    plan=owner(tmp_path,count=1)
+    plan.use_native_matching(persist=False)
+    plan.rows['b0'].update(start_ns=5*SECOND,end_ns=5*SECOND+20_000_000)
+    if not baseline_window_available:
+        plan.rows['f0']['comparison']['codrax_context']['baseline']=None
+    _,calls,_=stub_codrax(monkeypatch)
+    plan.run(None,lambda:False)
+    packet,=calls
+    question=packet['question']
+    if baseline_window_available:
+        assert 'comparison.target_frame_vsync=800' in question
+        assert '该参考帧未被本次基线裁片完整覆盖' in question
+        assert 'time_start=3.000000000，time_end=4.000000000' in question
+    else:
+        assert len(packet['clips'])==1
+        assert 'comparison.target_frame_vsync' not in question
+
+
+def test_grouped_prompt_keeps_each_targets_baseline_evidence(tmp_path,monkeypatch):
+    plan=owner(tmp_path)
+    plan.reviews['f0']['candidate_observation_ids']=['b0','b1']
+    plan.reviews['f1']['candidate_observation_ids']=['b1']
+    plan.rows['b0']['conclusions']=[dict(root_cause='基线等待',evidence=['基线独有证据'])]
+    _,calls,_=stub_codrax(monkeypatch)
+    plan.run(None,lambda:False)
+    packet,=calls
+    first,second=packet['question'].split('目标帧 doFrame 801：线程号')
+    assert '目标帧 doFrame 800 的基线参考帧：doFrame 700、doFrame 701。' in first
+    assert '基线独有证据' in first and '基线独有证据' not in second
+    assert '目标帧 doFrame 801 的基线参考帧：doFrame 701。' in second
+    assert '基线帧 doFrame 701：线程号' in second and '详细预分析' not in second.split('基线帧 doFrame 701：线程号')[1]
 
 
 def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_path,monkeypatch):
