@@ -73,7 +73,10 @@ def test_published_preanalysis_continues_directly_into_missing_frame_investigati
     if version_scope:
         context.config['report_summary_scope']='version'
     html=tmp_path/'codrax-frame.html'
-    html.write_text('<style>p{color:blue}</style><body><p>existing Codrax answer</p></body>',encoding='utf8')
+    original=('<!doctype html><html><head><title>原始调查</title><style>p{color:blue}</style></head>'
+              '<body><h1>问题</h1><p>原始上下文</p><h1>回答</h1><p>existing Codrax answer</p>'
+              '<h2>引用</h2><p>证据附录</p></body></html>')
+    html.write_text(original,encoding='utf8')
     report=dict(html_path=str(html),html_sha256=summary_framewise.digest(html))
     saved=dict(target_observation_id='target-0',status='succeeded',report=report,answer_markdown='saved Markdown')
     result['overview']['trace_frame_analysis']=dict(groups=[dict(agent_analysis=dict(frame_comparisons=[saved]))])
@@ -98,8 +101,7 @@ def test_published_preanalysis_continues_directly_into_missing_frame_investigati
     frames=[f for g in output['overview']['trace_frame_analysis']['groups'] for f in g['agent_analysis']['frame_comparisons']]
     restored=next(frame for frame in frames if frame['target_observation_id']=='target-0')
     assert restored['report']==report and restored['answer_markdown']=='saved Markdown'
-    assert '<p>existing Codrax answer</p>' in restored['answer_html']
-    assert '<style>p{color:blue}</style>' in restored['answer_html']
+    assert restored['answer_html']==original
 
 
 def test_missing_operation_statistics_still_requires_frame_completion_receipt(tmp_path):

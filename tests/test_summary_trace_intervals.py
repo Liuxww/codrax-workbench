@@ -612,7 +612,7 @@ def test_version_projection_keeps_frame_members_and_writes_shared_answer_once(tm
     assert [row['baseline_frames'][0]['observation_id'] for row in result]==['b0','b1']
     assert [row['status'] for row in result]==['succeeded','succeeded']
     assert sum(bool(row['answer_markdown']) for row in result)==1
-    assert result[0]['answer_markdown']=='Unique shared interval explanation'
+    assert result[0]['answer_markdown'].splitlines()==['# 回答','','Unique shared interval explanation']
     assert result[1]['answer_markdown']=='' and result[1]['shared_answer_from']=='f0'
     assert result[0]['investigation_id']==result[1]['investigation_id']
     assert json.dumps(frames,sort_keys=True)==before
@@ -660,7 +660,7 @@ def test_explicit_boundary_gap_is_published_without_another_request(tmp_path,mon
     exports,calls,_=stub_codrax(monkeypatch,answers=(gap,))
     result=plan.run(None,lambda:False)
     assert len(calls)==1 and len(exports)==2
-    assert all(r['status']=='succeeded' and r['answer_markdown']==gap for r in result)
+    assert all(r['status']=='succeeded' and r['answer_markdown'].splitlines()==('# 回答\n\n'+gap).splitlines() for r in result)
     assert plan.run(None,lambda:False)==result and len(calls)==1
 
 

@@ -3,6 +3,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import nullcontext
 from copy import copy
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -230,7 +231,6 @@ def _matching_reference_markdown(plan,group):
 
 
 def _saved_interval_output(attempt,clips,report=None):
-    from .summary_answer import answer_html, answer_markdown
     from .summary_investigation_json import read_investigation
     if report is None:
         report={}
@@ -241,29 +241,35 @@ def _saved_interval_output(attempt,clips,report=None):
     json_path=attempt/'root-causes.json'
     has_json=json_path.is_file() and json_path.stat().st_size>0
     if not report and not has_json:return None
-    raw=Path(report['markdown_path']).read_text('utf-8-sig',errors='replace') if report.get('markdown_path') else ''
-    answer=answer_markdown(raw).strip() if '# 问题' not in raw or '# 回答' in raw else ''
-    output=dict(report=report,answer_markdown=answer,investigation_json=read_investigation(json_path,clips),
+    raw=Path(report['markdown_path']).read_bytes().decode('utf-8-sig',errors='replace') if report.get('markdown_path') else ''
+    output=dict(report=report,answer_markdown=raw,investigation_json=read_investigation(json_path,clips),
                 investigation_json_path=str(json_path) if has_json else None)
-    if not answer and (path:=report.get('html_path')):
-        output['answer_html']=answer_html(Path(path).read_text('utf-8-sig',errors='replace'))
+    if not raw and (path:=report.get('html_path')):
+        output['answer_html']=Path(path).read_bytes().decode('utf-8-sig',errors='replace')
     return output
 
 
-def project_saved_answer_html(saved):
-    """Project the verified codrax agent answer and its original styles."""
-    from .summary_answer import answer_html
-    path=Path(saved['html_path'])
-    try:
-        if saved.get('html_sha256') and digest(path)!=saved['html_sha256']:
-            raise ValueError('saved Codrax HTML changed')
-        original=path.read_text('utf-8-sig')
-        styles=''.join(re.findall(r'<style\b[^>]*>.*?</style\s*>',original,re.S|re.I))
-        light_root=re.search(r':root\s*\{([^}]+)\}',styles,re.S)
-        light='<style data-codrax-light-theme>:root{'+(light_root[1] if light_root else '--fg:#202124;--bg:#fff;')+'color-scheme:light;}html,body{background:var(--bg,#fff);color:var(--fg,#202124);}</style>'
-        return dict(answer_html=styles+light+answer_html(original))
-    except Exception as failure:
-        return dict(html_render_error=str(failure))
+def project_saved_report(saved, documents):
+    """Read each shared original report once for presentation."""
+    projected={}
+    for kind in ('html','markdown'):
+        path=saved.get(kind+'_path')
+        if not path:
+            continue
+        expected=saved.get(kind+'_sha256')
+        key=(kind,path,expected)
+        if key not in documents:
+            try:
+                raw=Path(path).read_bytes()
+                if expected and sha256(raw).hexdigest()!=expected:
+                    raise ValueError('saved Codrax '+kind+' changed')
+                documents[key]=(raw.decode('utf-8-sig'),None)
+            except (OSError,ValueError) as error:
+                documents[key]=('',str(error))
+        projected['answer_'+kind],error=documents[key]
+        if error:
+            projected[kind+'_render_error']=error
+    return projected
 
 
 def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
@@ -762,7 +768,7 @@ class FramewisePlan:
                 output=_saved_interval_output(attempt,clips,report)
                 structured=output['investigation_json'] if output else {}
                 attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
-                    output_available=bool(output and (output['answer_markdown'] or output.get('answer_html'))),
+                    output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                 if output:
@@ -1382,7 +1388,8 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
         raise ValueError('saved operation evidence changed during host reprojection')
     from .operation_agent_summary import _analysis
     projected=_analysis(report,directory)
-    host_fields=('html','comparison_coverage','retained_statistics','generation_in_progress','auxiliary_conclusion')
+    host_fields=('html','comparison_coverage','retained_statistics','generation_in_progress','auxiliary_conclusion',
+                 'frame_comparisons')
     return dict(analysis,**{key:projected[key] for key in host_fields},
         host_projection=dict(input_sha256=checksum,original_frame_reports_verified=True,
             matching_review_source='saved_matching_receipt' if review is not None else 'saved_frame_results',
@@ -1665,11 +1672,11 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         f'#### {section}\n\n'+markdown_header+'\n'.join(lines)+'\n\n'
         for section,(_,lines) in statistic_sections.items())
     blocks=[];frame_markdown=[];projected=[];shared_blocks={};linked_frames={}
+    saved_documents={}
+    report_policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">'
     for frame in frames:
         frame=dict(frame)
-        # Reproject saved native HTML; no model call or Markdown conversion.
-        if (frame.get('report') or {}).get('html_path'):
-            frame.update(project_saved_answer_html(frame['report']))
+        frame.update(project_saved_report(frame.get('report') or {},saved_documents))
         projected.append(frame)
         target=frame['target_frame']
         source_sha=(plan.sources.get(target['source_id']) or {}).get('sha256')
@@ -1697,7 +1704,11 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
             shared_blocks[shared]=len(blocks);linked_frames[shared]=[escape(label)+' · '+button]
         body='<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+escape(text)+'</pre>'
         if frame.get('answer_html'):
-            document='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><main>'+frame['answer_html']+'</main>'
+            document=frame['answer_html']
+            head=re.match(r'\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>',document,re.I)
+            doctype=re.match(r'\s*<!doctype\b[^>]*>',document,re.I)
+            offset=head.end() if head else doctype.end() if doctype else 0
+            document=document[:offset]+report_policy+document[offset:]
             body='<iframe title="'+escape(label,quote=True)+' · Codrax 原始回答" sandbox="" srcdoc="'+escape(document,quote=True)+'" style="width:100%;height:720px;border:0"></iframe>'
         failure=('<p>'+escape(frame['error'])+'</p>' if frame.get('error') and not generation['in_progress'] and (frame.get('answer_html') or frame['answer_markdown']) else '')
         links='<!--interval-links:'+shared+'-->' if shared else '<p>'+escape(state)+' · '+button+'</p>'

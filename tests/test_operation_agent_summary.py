@@ -488,7 +488,7 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
     assert first['operation_statistics']['html']=='<p>辅助统计与快速分析</p>'
     assert first['operation_evidence']['summary_html']=='<p>首版操作总结</p>'
     assert 'layout' in first['operation_evidence']['investigation_html']
-    assert first['agent_analysis']['frame_comparisons'][0]['answer_markdown']=='原始区间调查'
+    assert first['agent_analysis']['frame_comparisons'][0]['answer_markdown'].splitlines()==['# 回答','','原始区间调查']
     assert 'agent_analysis' not in second
 
 

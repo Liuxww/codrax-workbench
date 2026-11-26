@@ -52,14 +52,14 @@ def test_structured_interval_requests_json_and_saves_it_alongside_the_report(tmp
                   summary='布局耗时',evidence=['布局区间内工作'])
         artifact.write_text(json.dumps(dict(artifact_schema_version=1,status='available',
                             trace_root_causes=dict(schema_version=2,root_causes=[root]))),encoding='utf8')
-        html.write_text('<p>final</p>',encoding='utf8');md.write_text('# 回答\n\n文字展示',encoding='utf8')
+        html.write_text('<p>final</p>',encoding='utf8');md.write_bytes('# 回答\n\n文字展示'.encode('utf8'))
         return dict(markdown_path=str(md),html_path=str(html),
                     markdown_sha256=module.digest(md),html_sha256=module.digest(html))
 
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     frames=owner.run(None,lambda:False)
     assert all(frame['investigation_json']['roots'][0]['impact_ms']==3 for frame in frames)
-    assert all(frame['answer_markdown']=='文字展示' for frame in frames)
+    assert all(frame['answer_markdown']=='# 回答\n\n文字展示' for frame in frames)
 
 
 def test_available_comparisons_survive_unavailable_roots_and_shared_frames_count_once(tmp_path):
@@ -218,13 +218,13 @@ def test_missing_codrax_answer_retries_once_and_preserves_other_frames(tmp_path,
         commands.append(argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json'))
         if identity=='f1' or identity=='f0' and calls[identity]==1:raise RuntimeError('no report')
         md=directory/'report.md';html=directory/'report.html'
-        md.write_text('# 回答\n\nOriginal '+identity,encoding='utf8');html.write_text('<p>Original '+identity+'</p>',encoding='utf8')
+        md.write_bytes(('# 回答\n\nOriginal '+identity).encode('utf8'));html.write_text('<p>Original '+identity+'</p>',encoding='utf8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     results=owner.run(monotonic()+30,lambda:False)
     assert [r['status'] for r in results]==['succeeded','failed','succeeded']
     assert calls=={'f0':2,'f1':2,'f2':1}
-    assert results[0]['answer_markdown']=='Original f0'
+    assert results[0]['answer_markdown']=='# 回答\n\nOriginal f0'
     assert all('--request' in args and '--htrace' in args and not any('frame-comparison' in arg for arg in args) for args in commands)
     assert results[1]['error'].startswith('分析失败')
 
@@ -400,25 +400,38 @@ def test_frame_delivery_status_is_active_only_until_terminal(tmp_path,status,ong
     if not result['generation_in_progress']:assert '结论生成中' not in html
 
 
-def test_saved_codrax_html_is_reused_with_native_styles(tmp_path):
+def test_saved_codrax_html_is_embedded_as_a_complete_document(tmp_path):
+    from html import escape
+    from perfsage.vnext.operation_agent_summary import _analysis
+
     _,_,owner=plan(tmp_path)
     owner.finish_unconfirmed('saved scope')
     source=tmp_path/'codrax.html'
-    source.write_text('<style>:root{--fg:#202124;--bg:#fff;}@media(prefers-color-scheme:dark){:root{--bg:#000;}}table{border-collapse:collapse}</style><body><h1>回答</h1><h2>原生标题</h2><table><tr><td>原生表格</td></tr></table><script>unsafe()</script></body>',encoding='utf8')
+    original=('<!doctype html><html lang="zh-CN"><head><title>区间报告</title><style>table{border-collapse:collapse}</style>'
+              '</head><body><h1>问题</h1><p>原始问题</p><h1>回答</h1><table><tr><td>原生表格</td></tr></table>'
+              '<h2>引用</h2><p>证据附录</p><script>unsafe()</script></body></html>')
+    source.write_text(original,encoding='utf8')
     frame=owner.record('f0','succeeded',report=dict(html_path=str(source),html_sha256=module.digest(source)))
     frame['answer_markdown']='## Markdown should not become literal display'
     owner.sources[frame['target_frame']['source_id']]['sha256']='a'*64
     frame['baseline_frames']=[dict(frame['target_frame'])]
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'auxiliary','auxiliary')
-    native=result['frame_comparisons'][0]['answer_html']
-    assert '<h2>原生标题</h2>' in native and '<table>' in native and '<style>' in native
-    assert '<script>' not in native
-    assert 'data-codrax-light-theme' in native and 'color-scheme:light;' in native
-    assert native.rfind('--bg:#fff')>native.rfind('--bg:#000')
+    assert result['frame_comparisons'][0]['answer_html']==original
     html=Path(result['html_path']).read_text('utf8')
-    assert 'sandbox="" srcdoc=' in html and 'Markdown should not become literal display' not in html
+    assert 'sandbox="" srcdoc=' in html and 'Content-Security-Policy' in html
+    assert escape(original.partition('<head>')[2],quote=True) in html
+    assert _analysis(result,tmp_path)['html']==html
+    assert 'Markdown should not become literal display' not in html
     assert frame.get('answer_html') is None
     assert '不构成独立版本样本' in result['frame_comparisons'][0]['source_identity_note']
+
+    markdown=tmp_path/'codrax.md'
+    original_markdown='# 问题\n\n上下文\n\n# 回答\n\n结论\n\n## 引用\n\n证据附录\n'
+    markdown.write_bytes(original_markdown.encode('utf8'))
+    frame['report']=dict(markdown_path=str(markdown),markdown_sha256=module.digest(markdown))
+    fallback=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'','')
+    assert fallback['frame_comparisons'][0]['answer_markdown']==original_markdown
+    assert original_markdown in Path(fallback['html_path']).read_text('utf8')
 
 
 def test_missing_execution_is_test_coverage_not_regression(tmp_path):
@@ -505,7 +518,9 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',forbidden)
     output=module.reproject_saved_operation(tmp_path/'reprojected',manifest,analysis)
     assert analysis==before
-    assert output['frame_comparisons']==before['frame_comparisons']
+    expected=[dict(frame,answer_html=original_files[Path(frame['report']['html_path'])].decode('utf8'),
+                   answer_markdown=original_files[Path(frame['report']['markdown_path'])].decode('utf8')) for frame in frames]
+    assert output['frame_comparisons']==expected
     assert output['codrax_investigations']==before['codrax_investigations']
     assert output['host_projection']['original_frame_reports_verified']
     assert output['html']!=analysis['html']
@@ -515,7 +530,7 @@ def test_saved_operation_host_reprojection_preserves_original_frames_and_never_i
     assert all(path.read_bytes()==raw for path,raw in original_files.items())
     review_path.unlink()
     fallback=module.reproject_saved_operation(tmp_path/'without-review-receipt',manifest,analysis)
-    assert fallback['frame_comparisons']==before['frame_comparisons']
+    assert fallback['frame_comparisons']==expected
     assert fallback['host_projection']['matching_review_source']=='saved_frame_results'
     with pytest.raises(ValueError,match='overwrite'):
         module.reproject_saved_operation(tmp_path,manifest,analysis)

@@ -217,8 +217,11 @@ def _analysis(report,directory):
             generation_mode=report.get('generation_mode'),comparison_scope=report.get('comparison_scope'),
             frame_comparisons=report.get('frame_comparisons') or [],
             frame_comparison_diagnostics=report.get('frame_comparison_diagnostics') or [])
-    from perfsage.startup_report_projection import without_request_html
-    html=without_request_html(Path(report['html_path']).read_text(encoding='utf-8-sig'))
+    html=Path(report['html_path']).read_text(encoding='utf-8-sig')
+    framewise=report.get('summary_architecture')=='langchain-framewise-codrax/1'
+    if not framewise:
+        from perfsage.startup_report_projection import without_request_html
+        html=without_request_html(html)
     parser=_Paragraphs();parser.feed(html);parser.close()
     text=next(iter(parser.paragraphs),re.sub(r'\s+',' ',''.join(parser.text)).strip())
     if not text or str(directory.parent).replace('\\','/').casefold() in text.replace('\\','/').casefold():
@@ -229,19 +232,19 @@ def _analysis(report,directory):
     response=directory/'response.json'
     if answer is None and response.is_file():answer=json.loads(response.read_text('utf-8'))['answer']
     value=dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
-    if report.get('summary_architecture')=='langchain-framewise-codrax/1':
+    if framewise:
         value.update(summary_architecture=report['summary_architecture'],frame_comparisons=report.get('frame_comparisons') or [])
         value['comparison_coverage']=report.get('comparison_coverage') or {}
         value['retained_statistics']=report.get('retained_statistics') or []
         value['operation_observations']=report.get('operation_observations') or {}
         value['generation_in_progress']=report.get('generation_in_progress') is True
         frames=value['frame_comparisons']
-        ready=sum(bool(row.get('answer_markdown')) for row in frames)
+        ready=sum(bool(row.get('answer_html') or row.get('answer_markdown')) for row in frames)
         failed=sum(row.get('status') in ('failed','timed_out') for row in frames)
         value['auxiliary_conclusion']=text
         intervals={frame['investigation_id']:frame for frame in frames if frame.get('investigation_id')}
         if intervals:
-            ready_intervals=sum(bool(frame.get('answer_markdown')) for frame in intervals.values())
+            ready_intervals=sum(bool(frame.get('answer_html') or frame.get('answer_markdown')) for frame in intervals.values())
             value['conclusion']='Codrax 区间调查：已回收 %d/%d 份区间结论，覆盖 %d/%d 个目标帧，%d 帧调查失败；区间原文为主要分析内容，快速分析与原生统计仅作辅助。'%(ready_intervals,len(intervals),ready,len(frames),failed)
         else:value['conclusion']='Codrax 逐帧调查：已回收 %d/%d 份原始结论，%d 帧分析失败；逐帧原文为主要分析内容，快速分析与原生统计仅作辅助。'%(ready,len(frames),failed)
     return value

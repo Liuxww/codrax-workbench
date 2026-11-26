@@ -40,6 +40,17 @@ const iframe=body.children[0].children[2];
 assert.equal(iframe.attributes.sandbox,'');
 assert.match(iframe.srcdoc,/default-src 'none'/);
 assert(iframe.srcdoc.endsWith(row.agent_analysis.frame_comparisons[0].answer_html));
+const original='<!doctype html><html lang="zh-CN"><head><title>完整报告</title></head><body><h1>问题</h1><h1>回答</h1><h2>引用</h2></body></html>';
+const operationDrawer=script.slice(script.indexOf('    function operationWithInvestigation('),script.indexOf('    function withOperationEvidence('));
+context.REPORT_DATA={};
+context.original=original;
+const embedded=vm.runInContext(operationDrawer+`
+  operationWithInvestigation('<body></body>',{},[{status:'succeeded',target_frame:{observation_id:'t',vsync_id:1318977},
+    answer_html:original}],true)
+`,context);
+assert.match(embedded,/<iframe sandbox/);
+assert.match(embedded,/srcdoc="<!doctype html><html lang=&quot;zh-CN&quot;><head><meta/);
+assert(embedded.includes(original.split('<head>')[1]));
 dialog.close();assert.equal(body.children.length,0);
 const single={method:'standard_request',status:'failed',error:'分析失败：重试后仍无结果',answer_markdown:'',
   target_frame:{observation_id:'single',vsync_id:0,start_ns:1000000000,end_ns:1050000000},baseline_frames:[],

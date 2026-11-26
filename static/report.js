@@ -18,6 +18,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     return {active,label:active?(hasAnswer?'部分结论已生成，其他结论生成中':'结论生成中'):
       ({succeeded:'分析完成',compared:'已完成对比',partial:'部分完成',inconclusive:'证据不足',failed:'分析失败',timed_out:'分析失败（超时）',cancelled:'分析已取消'})[status]||'状态未确认'};
   };
+  const codraxReportDocument = html => {
+    const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">';
+    const head=/^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>/i.exec(html);
+    const doctype=/^\s*<!doctype\b[^>]*>/i.exec(html);
+    const offset=head?.[0].length||doctype?.[0].length||0;
+    return html.slice(0,offset)+policy+html.slice(offset);
+  };
   const uniq = values => [...new Set(values.filter(v => v !== null && v !== undefined && String(v).trim() !== ""))]
     .sort((a,b)=>String(a).localeCompare(String(b),"zh-CN"));
   const setOptions = (el, values, current, maxLabelLength=0, labelFor=null) => {
@@ -167,7 +174,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const generation=hostGeneration(status,hasAnswer,result.in_progress);
         const label=result.target_frame.vsync_id==null?'区间调查':'VSync '+esc(result.target_frame.vsync_id);
         const original=result.answer_html
-          ?`<iframe sandbox loading="lazy" title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0" srcdoc="${esc('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'+result.answer_html)}"></iframe>`
+          ?`<iframe sandbox loading="lazy" title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0" srcdoc="${esc(codraxReportDocument(result.answer_html))}"></iframe>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.answer_markdown)}</pre>`:'';
         const related={target:new Map(),baseline:new Map()};
         for(const member of members){
@@ -483,7 +490,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           const iframe=document.createElement('iframe');
           iframe.setAttribute('sandbox','');
           iframe.title=interval?'Codrax Trace 区间分析结论':'帧对比分析结论';
-          iframe.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{font:14px/1.75 system-ui;color:#172033;background:#fff;margin:20px;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid #dce2eb;padding:6px}</style>'+result.answer_html;
+          iframe.srcdoc=codraxReportDocument(result.answer_html);
           section.appendChild(iframe);
         }else{
           const answer=document.createElement('pre');
