@@ -39,20 +39,26 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
  facts=Path(packet['preanalysis']['path']);assert facts.is_file()
  assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
  text=facts.read_text('utf-8')
+ selected=[json.loads(line) for line in (facts.parent/'selected-facts.jsonl').read_text('utf-8').splitlines()]
  assert facts.name=='preanalysis.md' and '## 目标帧' in text
- assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in json.loads('['+','.join((facts.parent/'selected-facts.jsonl').read_text('utf-8').splitlines())+']'))
+ assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in selected)
  assert not any(path.endswith('.jsonl') for path in a.log)
- assert any(line.startswith('目标 Trace：') for line in a.request.splitlines()) and '；线程 ID：' in a.request
+ assert any(line.startswith('目标 Trace：') for line in a.request.splitlines())
  assert '匹配复核' not in a.request and 'reference_only' not in a.request
  if interval:
   assert a.root_causes_out and Path(a.root_causes_out)==Path(a.report_md).with_name('root-causes.json')
-  assert not a.log, 'Trace interval requests provide preanalysis by path in the question'
-  assert '；帧号：' in a.request and ('预分析详细结果：'+str(facts)) in a.request
-  assert '已保存的原生首因摘录' in a.request and 'read_file' in a.request
+  assert not a.log, 'Trace interval requests carry the investigation context in the question'
   assert packet.get('investigation_id') and packet.get('frames')
+  frames={row['observation_id']:row for row in selected}
+  for identity in packet['frames']:
+   frame=frames[identity]
+   scope=f"线程号 {frame['thread_id']}，时间范围 [{frame['start_ns']}, {frame['end_ns']}) ns。"
+   assert scope in a.request, scope
   assert '帧匹配预分析参考' in text
   assert len({clip['side'] for clip in packet['clips']})==len(packet['clips'])
   for clip in packet['clips']:
+   side='目标' if clip['side']=='target' else '基线'
+   assert f"{side} Trace 裁片：{clip['path']}" in a.request
    assert clip['export_start_ns']==max(clip['trace_start_ns'],clip['start_ns']-200000000)
    assert clip['export_end_ns']==min(clip['trace_end_ns'],clip['end_ns']+200000000)
    assert clip['trace_start_ns']<=clip['export_start_ns']<clip['export_end_ns']<=clip['trace_end_ns']
@@ -60,7 +66,8 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
    assert clip['export_receipt']['end_ns']==clip['export_end_ns']
    assert clip['export_receipt']['event_count']>0
  else:
-  assert not a.root_causes_out and str(facts) in a.log and '；帧 Vsync：' in a.request
+  assert not a.root_causes_out and str(facts) in a.log
+  assert '；线程 ID：' in a.request and '；帧 Vsync：' in a.request
 elif kind=='application_startup':
  mode='startup'
  assert len(a.htrace)<=1
