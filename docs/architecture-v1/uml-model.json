@@ -2817,6 +2817,7 @@
         "reuse saved facts; selected operations use catalogue-only scans on streamed clips rather than constructing extra full Trace facts",
         "first publication projects native startup counts: AOSP/guest bindApplication and Harmony process birth plus application lifecycle evidence",
         "review_execution_flow verifies the same named operation and execution ID from saved catalog and capture coverage. It retains frame references and gaps and prioritizes complete windows with a duration difference of at least 2 s and 25% of baseline.",
+        "case_operation_coverage carries distinct case execution IDs and current-operation not-reached IDs per side when both saved catalogs cover the case; render_sections uses these IDs for the report summary and execution detail.",
         "application name review sends only case and operation names; compares inferred package against local Trace applications before frame admission; application_mismatch applies to the execution or specific event gap and preserves unaffected comparable stages",
         "first publication bounds comparable operation ranges from ordered pairs of native operation events; saved frame matching stays independent",
         "Native FrameWork radar_before_frame evidence binds the detector window to the app callback and projects CPU work and wait endpoints for unique, candidate-group and point-reference rows without changing frame admission",

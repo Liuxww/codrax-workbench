@@ -456,6 +456,52 @@ def test_other_operation_in_same_execution_leaves_current_operation_unpaired():
     assert decision['missing_side'] == 'baseline' and decision['counts']['target'] == 1
 
 
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
+def test_operation_summary_counts_case_runs_that_did_not_reach_the_step(platform):
+    plan = make_plan()
+    plan.sources.clear()
+    plan.rows.clear()
+    plan.candidates.clear()
+    plan.operation_scopes.clear()
+    for number in range(10):
+        for side in ('target', 'baseline'):
+            execution = f'exec<{number}>'
+            sid = f'{side}-{number}'
+            first = 1 if side == 'target' else 101
+            source = dict(source_id=sid, side=side, platform=platform, data_directory=side,
+                          test_case_name=plan.operation['test_scene_name'], test_case_execution_id=execution,
+                          trace_start_ns=first*1000, trace_end_ns=(first+30)*1000)
+            plan.sources[sid] = source
+            name = '前一步' if side == 'target' and number < 4 else plan.operation['atom_scene_operation']
+            plan.operation_scopes.append(dict(source, operation_name=name, start_us=first, end_us=first+30))
+    plan.targets.clear()
+    catalog = {'sources': [dict(side=side, data_directory=side, status='succeeded')
+                           for side in ('target', 'baseline')]}
+
+    flow = review_execution_flow(plan, aligned_events, catalog_status=catalog)
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+
+    assert ('该用例共执行 10 次，目标 4 次（<code>exec&lt;0&gt;</code>、<code>exec&lt;1&gt;</code>、'
+            '<code>exec&lt;2&gt;</code>、<code>exec&lt;3&gt;</code>）未执行到当前操作，'
+            '其余 6 次覆盖该操作。基线 10 次均覆盖该操作。') in summary
+    assert '目标未执行到当前操作' in details
+    assert '目标缺少可对照的执行记录' not in details
+    assert '计时或采集覆盖不完整' not in summary
+
+    baseline_first = next(scope for scope in plan.operation_scopes if scope['source_id'] == 'baseline-0')
+    baseline_first['operation_name'] = '前一步'
+    flow = review_execution_flow(plan, aligned_events, catalog_status=catalog)
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '该用例共执行 10 次，目标 4 次' in summary
+    assert '基线执行 10 次，其中 1 次（<code>exec&lt;0&gt;</code>）未执行到当前操作' in summary
+    assert '<td>两侧均未执行到当前操作</td>' in details
+
+    catalog['sources'][0]['status'] = 'partial'
+    flow = review_execution_flow(plan, aligned_events, catalog_status=catalog)
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert '未执行到当前操作' not in summary + details
+
+
 def test_unix_window_needs_trace_clock_and_matching_duration_basis():
     plan = make_plan()
     scope = plan.operation_scopes[1]

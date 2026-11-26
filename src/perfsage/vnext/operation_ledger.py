@@ -2165,6 +2165,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         comparison_details = []
         behavior_notes = render_behavior(execution_flow['executions'], application_checks=application_checks,
             comparison_details=comparison_details if comparison_prose else None)
+        case_coverage = execution_flow.get('case_operation_coverage') if comparison_prose else None
+        not_reached = {side: set(case_coverage[side]['not_reached_ids']) for side in _SIDES} if case_coverage else {}
         missing_by_side = defaultdict(list)
         coverage_reasons = {}
         partial_comparisons = set()
@@ -2206,6 +2208,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        operation_events_unchecked='尚未核对双侧操作事件')
         for item in execution_flow['executions']:
             execution = item['execution_id']
+            missing_side = item.get('missing_side')
+            did_not_reach = missing_side in not_reached and execution in not_reached[missing_side]
             name = f'执行 <code>{escape(execution)}</code>' if execution else '部分执行'
             if occurrence := item.get('occurrence'):
                 name += f'，第 {occurrence} 次同名操作'
@@ -2224,7 +2228,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 for gap in dict.fromkeys(gaps.values()):
                     note = f'{label}侧{reasons[gap]}'
                     gap_notes.append(note)
-                    if side not in recorded_sides and gap not in (
+                    if side not in recorded_sides and not (did_not_reach and side == missing_side) and gap not in (
                             'operation_fragments_combined', 'operation_fragment_recording_gap'):
                         missing_coverage.append(note)
             if gap := item.get('duration_comparison_gap'):
@@ -2286,11 +2290,17 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 aggregate['counts'].update(region['counts'])
                 aggregate['executions'] += 1
             if item.get('reason') in ('missing_execution', 'execution_coverage_unverified'):
-                missing_by_side[item['missing_side'], item['reason']].append(item)
-                missing = '目标' if item['missing_side'] == 'target' else '基线'
-                whole_counts = ' / '.join(str(item['counts'][side]) if side != item['missing_side'] else '—'
+                if not did_not_reach:
+                    missing_by_side[missing_side, item['reason']].append(item)
+                missing = '目标' if missing_side == 'target' else '基线'
+                whole_counts = ' / '.join(str(item['counts'][side]) if side != missing_side else '—'
                                           for side in _SIDES)
-                reason = f'{missing}缺少可对照的执行记录'
+                if did_not_reach:
+                    reason = f'{missing}未执行到当前操作'
+                elif case_coverage:
+                    reason = f'{missing}没有该用例执行 ID'
+                else:
+                    reason = f'{missing}缺少当前操作的可对照记录'
                 if item['reason'] == 'execution_coverage_unverified':
                     reason += '，操作列表或执行覆盖待核实'
                 execution_rows.append(f'<tr><td>{name}</td><td>—</td><td>—</td><td>—</td>'
@@ -2373,6 +2383,11 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     else '—' for side in _SIDES)
                 execution_rows.append('<tr>'+''.join(f'<td>{value}</td>' for value in
                     (name, stage, durations, stage_counts, whole_counts, reason))+'</tr>')
+        if case_coverage:
+            for execution in sorted(not_reached['target'] & not_reached['baseline']):
+                name = f'执行 <code>{escape(execution)}</code>'
+                execution_rows.append(f'<tr><td>{name}</td><td>—</td><td>—</td><td>—</td>'
+                                      '<td>— / —</td><td>两侧均未执行到当前操作</td></tr>')
         if execution_rows:
             headers = ('执行', '确认同阶段的区间', '区间时长（目标 / 基线）', '区间丢帧（目标 / 基线）',
                        '已观测丢帧（目标 / 基线）', '说明')
@@ -2382,6 +2397,10 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 + ''.join(f'<th scope="col">{label}</th>' for label in headers)
                 + '</tr></thead><tbody>' + ''.join(execution_rows) + '</tbody></table></div></details>')
         coverage_notes = []
+        if case_coverage:
+            from .summary_framewise import case_operation_coverage_notes
+            coverage_notes.extend(case_operation_coverage_notes(
+                case_coverage, lambda identity: f'<code>{escape(identity)}</code>'))
         for side, other, missing, observed in (('baseline','target','基线','目标'),
                                               ('target','baseline','目标','基线')):
             for reason in ('missing_execution', 'execution_coverage_unverified'):
@@ -2392,7 +2411,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 count = sum(item['counts'][other] for item in items)
                 observations = f'{observed}已观测到 {count} 帧丢帧'
                 if reason == 'missing_execution':
-                    coverage_notes.append(f'{missing}缺少 {len(items)} 次可对照的执行记录（{ids}），{observations}。')
+                    scope = '用例执行 ID' if case_coverage else '当前操作的可对照记录'
+                    coverage_notes.append(f'{missing}缺少 {len(items)} 个{scope}（{ids}），{observations}。')
                 else:
                     coverage_reasons[f'{missing}侧执行记录不完整'] = None
                     partial_comparisons.update((item['execution_id'], item.get('occurrence')) for item in items)
@@ -2413,7 +2433,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                                f'基线 {counts["baseline"]} 帧。</li>')
         execution_notes = []
         if coverage_notes:
-            flow_coverage_notes.append('<li data-conclusion-kind="execution-variation"><strong>测试执行有差异</strong>。'
+            title = '当前操作覆盖' if any(not_reached.values()) else '测试执行有差异'
+            flow_coverage_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>{title}</strong>。'
                                        + ''.join(coverage_notes) + '</li>')
         for target_longer, items in duration_differences.items():
             deltas = [abs(item['duration_comparison']['delta_ns']) for item in items]

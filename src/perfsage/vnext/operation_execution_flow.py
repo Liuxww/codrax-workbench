@@ -157,6 +157,9 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     used = set()
     pending = []
     name = operation['atom_scene_operation']
+    case_execution_ids = {side: {execution for execution, listed_side in catalog if listed_side == side}
+                          for side in _SIDES}
+    not_reached = {side: set() for side in _SIDES}
     def operation_instances():
         for execution, sides in runs.items():
             records = {side: [scope for scope in catalog[execution, side] if
@@ -172,6 +175,9 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     for execution, sides, records, occurrence in operation_instances():
         present = {side: bool(records[side] or any(rows[sid] or startup[sid] for sid in sides[side]))
                    for side in _SIDES}
+        for side in _SIDES:
+            if not present[side] and execution in case_execution_ids[side]:
+                not_reached[side].add(execution)
         if not any(present.values()):
             continue
         used.update(sides['target'] + sides['baseline'])
@@ -585,6 +591,10 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if not (high_level_behavior or multiple):
             windows.update(item.get('windows', {}))
     result = dict(executions=decisions, windows=windows, catalog_coverage=catalog_complete)
+    if all(catalog_complete.values()):
+        result['case_operation_coverage'] = {
+            side: dict(execution_ids=sorted(case_execution_ids[side]),
+                       not_reached_ids=sorted(not_reached[side])) for side in _SIDES}
     if high_level_behavior or multiple:
         result.update(basis='operation_behavior/1' if high_level_behavior else 'operation_events/1', stages=stages)
     return result

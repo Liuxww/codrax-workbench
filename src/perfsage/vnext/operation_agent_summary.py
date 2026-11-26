@@ -336,6 +336,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             investigations=FramewisePlan(directory,context.manifest,packet_operation,frozen,endpoints)
             investigations.matching_review_enabled=False
             if flow is not None:
+                investigations.case_operation_coverage=flow.get('case_operation_coverage')
                 from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow
                 investigations=limit_to_comparable_flow(investigations,flow,
                     **({'allow_reference_work':True} if has_reference_windows(flow) else {}))
@@ -728,6 +729,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                         **({'review_applications':review_applications}
                                            if application_settings and identity in application_operations else {}))
                   if operation.get('has_baseline',True) else None)
+            if flow is not None:
+                plan.case_operation_coverage=flow.get('case_operation_coverage')
             report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
             statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
                 comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])

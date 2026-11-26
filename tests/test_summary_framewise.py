@@ -696,6 +696,25 @@ def test_coverage_uses_saved_native_operation_bounds_without_catalogue(tmp_path,
     assert module._saved_operation_duration_ms(owner,'exec','target')==125
 
 
+def test_execution_coverage_lists_runs_without_current_operation_or_frames(tmp_path):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.operation.update(target_count=3,baseline_count=0)
+    ids=['exec',*[f'run-{n}' for n in range(1,10)]]
+    missed=ids[6:]
+    owner.case_operation_coverage=dict(
+        target=dict(execution_ids=ids,not_reached_ids=missed),
+        baseline=dict(execution_ids=ids,not_reached_ids=[]))
+
+    value,html,markdown=module.comparison_coverage(owner)
+
+    assert '该用例共执行 10 次，目标 4 次' in html and '基线 10 次均覆盖该操作' in markdown
+    assert [row['execution_id'] for row in value['executions'] if row['execution_id'] in missed]==missed
+    for identity in missed:
+        assert (f'<td>{identity}</td><td>不适用</td><td>未提供</td><td>不适用</td>'
+                '<td>不适用</td><td>未提供</td><td>目标未执行到当前操作</td>') in html
+        assert f'| {identity} | 不适用 | 未提供 | 不适用 | 不适用 | 未提供 | 目标未执行到当前操作 |' in markdown
+
+
 def test_single_version_retains_execution_coverage_and_duration(tmp_path):
     _,_,owner=plan(tmp_path)
     owner.operation.update(atom_scene_operation='滚动',target_count=3,has_baseline=False)

@@ -337,6 +337,7 @@ class FramewisePlan:
         self.operation=operation
         self.sources={s['source_id']:s for s in manifest['sources']}
         self.operation_scopes=manifest.get('local_scopes') or []
+        self.case_operation_coverage=None
         self.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in self.sources.values()}
         self.scope_operations={}
         for scope in self.operation_scopes:
@@ -1087,9 +1088,33 @@ def _saved_operation_duration_ms(plan,execution,side):
     return None
 
 
+def case_operation_coverage_notes(coverage, format_id=str):
+    if not coverage or not any(row['not_reached_ids'] for row in coverage.values()):
+        return []
+    shared=coverage['target']['execution_ids']==coverage['baseline']['execution_ids']
+    notes=[]
+    for side,label in (('target','目标'),('baseline','基线')):
+        total=len(coverage[side]['execution_ids'])
+        missing=coverage[side]['not_reached_ids']
+        if not missing:
+            notes.append(f'{label} {total} 次均覆盖该操作。')
+            continue
+        prefix=(f'该用例共执行 {total} 次，{label} ' if shared and side=='target'
+                else f'{label}执行 {total} 次，其中 ')
+        ids='、'.join(format_id(identity) for identity in missing)
+        note=f'{prefix}{len(missing)} 次（{ids}）未执行到当前操作'
+        if reached:=total-len(missing):
+            note+=f'，其余 {reached} 次覆盖该操作'
+        notes.append(note+'。')
+    return notes
+
+
 def comparison_coverage(plan,*,single_version_view=False):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
     has_baseline=plan.operation.get('has_baseline',True)
+    case_coverage=plan.case_operation_coverage if has_baseline and not single_version_view else None
+    unreached={side:set(row['not_reached_ids']) for side,row in (case_coverage or {}).items()}
+    unreached_ids=set().union(*unreached.values())
     baseline_executions={s.get('test_case_execution_id') for s in plan.sources.values() if s.get('side')=='baseline'}-{None,''}
     groups={}
     for identity in plan.targets:
@@ -1159,36 +1184,62 @@ def comparison_coverage(plan,*,single_version_view=False):
                 baseline_operation_ms=_saved_operation_duration_ms(plan,row['execution_id'],'baseline'),comparable_frame_delta=None))
     value['executions']=executions
     value['common_executions']=len([row for row in executions if row['category']=='common'])
-    if has_baseline:
+    if has_baseline and not unreached_ids:
         summary_parts.append(('共有执行 %d 次'%value['common_executions'],False))
+    if case_coverage:
+        value['case_operation_coverage']=case_coverage
+        shown_ids={str(row['execution_id']) for row in executions}
+        for identity in sorted(unreached_ids-shown_ids):
+            target_exists=identity in case_coverage['target']['execution_ids']
+            baseline_exists=identity in case_coverage['baseline']['execution_ids']
+            executions.append(dict(execution_id=identity,execution_label=identity,
+                category='common' if target_exists and baseline_exists else 'target_only' if target_exists else 'baseline_only',
+                target_frames=None,baseline_frames=None,
+                target_operation_ms=_saved_operation_duration_ms(plan,identity,'target') if target_exists else None,
+                baseline_operation_ms=_saved_operation_duration_ms(plan,identity,'baseline') if baseline_exists else None,
+                comparable_frame_delta=None))
     rows=[];lines=[]
     missing_execution_ids={row['execution_id'] for row in missing}
     def duration(value):return '%.3f'%value if value is not None else '未提供'
     for row in executions:
+        identity=str(row['execution_id'])
+        target_not_reached=identity in unreached.get('target',())
+        baseline_not_reached=identity in unreached.get('baseline',())
         common=row['category']=='common';target_present=row['category']!='baseline_only';baseline_present=row['category']!='target_only'
         state='有同执行基线；帧配对以复核为准' if common else '测试执行覆盖差异：'+('基线无对应执行' if target_present else '目标无对应执行')
         if not has_baseline:state='单版本；基线不适用'
         if common and row['execution_id'] in {r['execution_id'] for r in incomplete}:state='同执行基线存在；本操作/帧对照证据未保存'
-        cells=[row['execution_label'],str(row['target_frames']) if target_present else '不适用',
+        cells=[row['execution_label'],str(row['target_frames']) if target_present and row.get('target_frames') is not None else '未提供' if target_present else '不适用',
             str(row['baseline_frames']) if baseline_present and row.get('baseline_frames') is not None else '未提供' if baseline_present else '不适用',
             str(row['comparable_frame_delta']) if row['comparable_frame_delta'] is not None else '不适用',
             duration(row['target_operation_ms']) if target_present else '不适用',duration(row['baseline_operation_ms']) if baseline_present else '不适用',state]
         if single_version_view:
             cells=[cells[0],cells[1],cells[4]]
-        if not baseline_present and row['execution_id'] in missing_execution_ids:
+        if target_not_reached or baseline_not_reached:
+            label='两侧均' if target_not_reached and baseline_not_reached else '目标' if target_not_reached else '基线'
+            cells[-1]=label+'未执行到当前操作'
+            cells[3]='不适用'
+            for column,not_reached in ((1,target_not_reached),(2,baseline_not_reached)):
+                if not_reached:
+                    cells[column]=cells[column+3]='不适用'
+        if not baseline_present and not target_not_reached and row['execution_id'] in missing_execution_ids:
             leading=''.join('<td>'+escape(cell)+'</td>' for cell in cells[:2])
             rows.append('<tr>'+leading+'<td colspan="5"><strong style="color:#b91c1c">'+escape(state)+'</strong></td></tr>')
             cells[-1]='**'+state+'**'
         else:
             rows.append('<tr>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>')
-        lines.append('| '+' | '.join(cells)+' |')
-    if incomplete:
-        summary_parts.append(('%d 次共有执行缺少本操作的帧对照证据'%len(incomplete),False))
+        lines.append('| '+' | '.join(cell.replace('|','\\|').replace('\n',' ') for cell in cells)+' |')
+    incomplete_count=sum(str(row['execution_id']) not in unreached_ids for row in incomplete)
+    if incomplete_count:
+        summary_parts.append(('%d 次共有执行缺少本操作的帧对照证据'%incomplete_count,False))
     html_summary='；'.join(
         '<strong style="color:#b91c1c">'+escape(part)+'</strong>' if highlight else escape(part)
         for part,highlight in summary_parts)+'。'
     title='测试任务执行覆盖' if single_version_view else '测试任务执行与对照覆盖'
-    html=f'<details class="execution-coverage"><summary><h3 style="display:inline">{title}</h3></summary><p>{html_summary}</p>'
+    case_notes=''.join(case_operation_coverage_notes(case_coverage,lambda identity:f'<code>{escape(identity)}</code>'))
+    html=f'<details class="execution-coverage"><summary><h3 style="display:inline">{title}</h3></summary>'
+    if case_notes:html+=f'<p>{case_notes}</p>'
+    html+=f'<p>{html_summary}</p>'
     headers=(['原始执行标识','丢帧数','操作时长（ms）'] if single_version_view else
              ['原始执行标识','目标丢帧','基线丢帧','差值','目标操作时长（ms）','基线操作时长（ms）','对照状态'])
     if rows:
@@ -1197,6 +1248,8 @@ def comparison_coverage(plan,*,single_version_view=False):
         html+='<table style="table-layout:fixed;overflow-wrap:anywhere">'+columns+'<thead><tr>'+''.join('<th>'+name+'</th>' for name in headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table>'
     html+='</details>'
     summary='；'.join('**'+part+'**' if highlight else part for part,highlight in summary_parts)+'。'
+    case_notes=''.join(case_operation_coverage_notes(case_coverage,escape))
+    if case_notes:summary=case_notes+'\n\n'+summary
     markdown=f'### {title}\n\n'+summary+'\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+'\n'.join(lines)+'\n\n'
     return value,html,markdown
 
@@ -1221,6 +1274,7 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
     if review is not None and review.get('input_sha256')!=checksum:
         raise ValueError('saved matching review is not bound to the operation facts')
     plan=FramewisePlan(directory,manifest,operation,facts,[])
+    plan.case_operation_coverage=(analysis.get('comparison_coverage') or {}).get('case_operation_coverage')
     plan.operation_observations=analysis.get('operation_observations') or {}
     plan.matching_review_enabled=(review or {}).get('review_status')!='skipped_native'
     reviews=(review or {}).get('reviews') or []
