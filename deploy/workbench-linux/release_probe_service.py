@@ -261,6 +261,14 @@ def synthetic_summary_message(message):
     """Reply to the real saved-evidence tool protocol, without a model."""
     messages=message['messages']
     initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
+    if isinstance(initial,dict) and initial.get('phase') in ('first','revised'):
+        assert [row['role'] for row in messages]==['system','user']
+        assert message['response_format']=={'type':'json_object'} and not message.get('tools')
+        assert set(initial)=={'phase','facts','investigation','omitted_facts'} and initial['facts']
+        phase=initial['phase']
+        ref=next(iter(initial['facts']))
+        answer=dict(overview='SYNTHETIC_OPERATION_SUMMARY_'+phase.upper(),overview_refs=[ref],items=[])
+        return dict(role='assistant',content=json.dumps(answer)),'operation-'+phase
     if isinstance(initial,list) or (isinstance(initial,dict) and 'sections' in initial):
         assert [row['role'] for row in messages]==['system','user']
         assert message['response_format']=={'type':'json_object'} and not message.get('tools')
@@ -556,10 +564,15 @@ class ServiceProbe:
         agent_modes=[row['mode'] for row in agent_entries]
         model_entries=[row for row in self.summary_calls[model_before:] if row.get('action')=='summary_model']
         model_calls=len(model_entries)
-        prose_calls=any(row.get('phase') not in ('followup','compose') for row in model_entries)
+        phases=[row.get('phase') for row in model_entries]
+        prose_calls=any(phase not in ('followup','compose','operation-first','operation-revised') for phase in phases)
         if prose_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
             step='summary_model_report_publication',scenario=name,job_id=ack['id'],
             model_calls=model_calls,report=artifact['path'])
+        if 'operation-first' in phases:
+            final_phase='REVISED' if 'operation-revised' in phases else 'FIRST'
+            assert ('SYNTHETIC_OPERATION_SUMMARY_'+final_phase).encode() in response.body, dict(
+                step='operation_summary_report_publication',scenario=name,job_id=ack['id'],phases=phases)
         for mode in ('startup','summary','operation'):
             if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in response.body
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
@@ -568,7 +581,7 @@ class ServiceProbe:
         return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
             agent_modes=agent_modes,summary_model_calls=model_calls,
             agent_request_kinds=[row.get('request_kind') for row in agent_entries],
-            summary_phases=[row.get('phase') for row in model_entries],
+            summary_phases=phases,
             summary_investigations=sum(row.get('phase')=='review' for row in model_entries),
             summary_tool_calls=sum(row.get('phase') in ('query','read') for row in model_entries),
             summary_operation_ids=list(dict.fromkeys(operation for row in model_entries for operation in row.get('operation_reads',[]))),
@@ -667,9 +680,15 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     from perfsage.vnext.single_version_summary import SCHEMA as SINGLE_VERSION_SCHEMA
                     assert summary['schema']==SINGLE_VERSION_SCHEMA
                     assert summary['editor_receipt']['status']=='langchain_verified'
-                    assert len(operation_rows)==2 and all(row['target_count']==1 and
-                        row['operation_evidence']['editor_receipt']['status']=='langchain_verified' for row in operation_rows)
-                    assert evidence['summary_phases']==['followup','compose','compose','compose'],evidence
+                    assert len(operation_rows)==2,operation_rows
+                    for row in operation_rows:
+                        operation_summary=row['operation_evidence']['operation_summary']
+                        assert row['target_count']==1 and operation_summary['phase']=='revised',operation_summary
+                        attempt=operation_summary['last_attempt']
+                        assert attempt['status']=='succeeded' and attempt['phase']=='revised',attempt
+                        assert attempt['investigation']['without_structured_evidence']==1,attempt
+                    assert evidence['summary_phases']==[
+                        'followup','operation-first','operation-first','compose','operation-revised','operation-revised'],evidence
                     assert evidence['summary_tool_calls']==0,evidence
                     assert evidence['agent_modes']==['frame_standard']*count,evidence
                     assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*count,evidence
@@ -695,14 +714,13 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     counts=analysis['overview']['version_comparison']
                     assert paired and (counts['target_frame_count'],counts['baseline_frame_count'],counts['frame_count_delta'])==(2,2,0)
                     assert len(operation_rows)==2 and all(row['frame_count_delta']==0 for row in operation_rows)
-                    assert summary['transport']=='saved-operation-statistics/1'
-                    assert summary['generation_mode']=='no_operation_investigations'
-                    assert summary['input_coverage']=='saved_operation_statistics_only'
+                    assert analysis['overview']['operation_summary_completed_stages']==[1,2,6]
+                    assert summary['transport']=='saved-operation-findings/1',summary
+                    assert summary['generation_mode']=='deterministic_saved_operations',summary
+                    assert summary['input_coverage']=='saved_operation_findings',summary
                     assert summary['investigated_operation_count']==0 and summary['operation_count']==2
-                    assert '本轮没有已保存的操作调查结果' in summary['html']
-                    assert '未生成逐帧根因汇总，不能据此判断没有性能问题' in summary['html']
-                    # The initial statistics report is edited even without a deep investigation.
-                    assert evidence['summary_model_calls']==1 and evidence['summary_phases']==['compose'],evidence
+                    assert '测试执行、采集覆盖和应用行为差异' in summary['html'],summary
+                    assert evidence['summary_model_calls']==0 and evidence['summary_phases']==[],evidence
                     assert evidence['summary_investigations']==0 and evidence['summary_operation_ids']==[],evidence
                     assert evidence['agent_modes']==[] and evidence['agent_request_kinds']==[],evidence
                     assert not frames and 'SYNTHETIC_' not in summary['html']

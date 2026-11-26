@@ -90,7 +90,8 @@ def test_owned_mode_keeps_planning_excluded(tmp_path,mode):
         native_unit.execute_owned(request)
 
 
-def test_deployment_fence_scenario_uses_real_owned_kernel(tmp_path):
+@pytest.mark.parametrize('scenario',['fence_window','version_target','version_comparison'])
+def test_deployment_service_scenario_uses_real_owned_kernel(tmp_path,scenario):
     import json
     from pathlib import Path
     from perfsage.vnext import configuration
@@ -103,7 +104,7 @@ def test_deployment_fence_scenario_uses_real_owned_kernel(tmp_path):
     config['codrax'],calls=synthetic_agent(tmp_path)
     completed=[]
     def selected(name,action):
-        if name=='fence_window':completed.append(action())
+        if name==scenario:completed.append(action())
     # Reuse the deployment's actual upload/task/checkpoint/reduce/report and
     # loopback model path. This is a focused scenario, not a sealed release.
     probe_service_scenarios(tmp_path/'service',config,ACCEPTANCE_TRACE,selected,calls)
