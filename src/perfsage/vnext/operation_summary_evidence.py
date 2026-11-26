@@ -4,6 +4,8 @@ EVIDENCE_SCHEMA = 'codrax-summary-evidence/1'
 
 EVIDENCE_GUIDE = """
 证据读法（适用 operation 和 version）
+- execution_coverage 的 duration_comparison 只统计已有整段时长的成对执行，delta_min 和 delta_max
+  是目标减基线的范围。flagged_count 是时长差触发已有复核阈值的次数，只描述差异大小。
 - scope 描述对照边界。paired_frame 是已确认帧对，comparable_stage 是共同阶段，
   same_execution_operation 是同次操作，reference 是参考窗口，single_side 是单侧。
   context_basis 保留调查来源，不能用调查范围推定帧对应。target_coverage 和 baseline_coverage 只说明测量覆盖。

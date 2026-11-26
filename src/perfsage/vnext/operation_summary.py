@@ -15,7 +15,7 @@ from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investi
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/9'
+POLICY = 'operation-summary-revisions/10'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
@@ -33,12 +33,16 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 直接回答目标慢在什么环节。双版本写清目标比基线差在哪里，单版本写清本次耗时集中在哪。
 操作对比的总述按顺序交代测试执行、应用行为是否有差异，有差异时直接说是什么。
 区分“已核对范围内没有发现差异”和“证据不足、未确认”，不能从同执行 ID 推定整个流程一致。
+没有共同阶段且没有完整应用行为对照时，写行为差异未能核对。整段时长有已核对结果时，
+只写执行侧差异的方向和范围，再说应用行为，无须重述每次执行的数字。
 随后正文直接讲主要慢点。数值和例帧写在对应条目，正文最多三条，按影响和证据强度排序，
 同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
 用一到两个最有区分度的数值或样本佐证，把问题名写进句子，不加独立标题。
 每条正文聚焦一个问题，使用一个主证据和必要的佐证。独立的调度、编译、阻塞等只选重要的，
 不要把调查清单搬进正文。对于同一主题，预分析的影响帧数和深查的测量差放在同一条。
 总述只交代需要跨正文共同理解的事实，避免列举正文会讲的所有问题。
+总述约 65–110 字，每条正文约 60–130 字。直接用“原生统计记录”“共同阶段实测”等措辞
+交代口径，只在会改变解读时写具体的剩余问题。不要逐条解释墙钟、收益、统计口径等通用规则。
 每条有可靠的 affected 统计时写明影响帧数。只有调查 coverage 或 frames 时称涉及样本，
 不把共享区间的帧数当作某个机制的影响帧数。缺少影响帧数时不要推算。
 先写有证据定位到的环节或有意义的行为差异。丢帧计数、整段操作时长、帧窗口时长和对照次数
@@ -192,8 +196,9 @@ def _validate(answer, facts):
         raise ValueError('invalid operation summary fields')
 
     def entry(text, refs, limit):
-        if (not isinstance(text, str) or not text.strip() or len(text) > limit or
-                not isinstance(refs, list) or not refs or
+        if not isinstance(text, str) or not text.strip() or len(text) > limit:
+            raise ValueError(f'write a non-empty summary of at most {limit} characters')
+        if (not isinstance(refs, list) or not refs or
                 any(not isinstance(ref, str) or ref not in facts for ref in refs) or
                 len(set(refs)) != len(refs)):
             raise ValueError('invalid operation summary evidence reference')
@@ -206,7 +211,7 @@ def _validate(answer, facts):
             finding['causality'] = '帧级因果已核实' if confirmed else '帧级因果未证实'
         return finding
 
-    overview = entry(answer['overview'], answer['overview_refs'], 180)
+    overview = entry(answer['overview'], answer['overview_refs'], 145)
     kinds = {fact.get('kind') for fact in facts.values()}
     overview_kinds = {facts[ref].get('kind') for ref in overview['refs']}
     if ('execution_coverage' in kinds and kinds & {'application_behavior', 'startup_state'}
@@ -218,7 +223,7 @@ def _validate(answer, facts):
     for item in answer['items']:
         if not isinstance(item, dict) or set(item) != {'text', 'claim', 'refs'}:
             raise ValueError('invalid operation summary item')
-        finding = entry(item['text'], item['refs'], 250)
+        finding = entry(item['text'], item['refs'], 190)
         if len(finding['refs']) > 5:
             raise ValueError('keep each item focused: cite one primary evidence and at most four supporting facts')
         primary = facts[finding['refs'][0]]
@@ -296,9 +301,11 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     saved = [dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
     executions = (evidence.get('execution_flow') or {}).get('executions') or ()
     if executions:
-        durations = []
+        durations, deltas = [], []
         for execution in executions:
             duration = execution.get('duration_comparison') or {}
+            if duration:
+                deltas.append(duration['delta_ns'])
             if duration.get('suspected'):
                 durations.append({side: f'{duration[side + "_ns"]/1e9:.3f} 秒'
                                   for side in ('target', 'baseline', 'delta')})
@@ -307,6 +314,11 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
             missing_executions=dict(Counter(execution.get('missing_side') for execution in executions
                                             if execution.get('reason') == 'missing_execution')),
             suspected_duration_differences=durations)
+        if deltas:
+            execution_fact['duration_comparison'] = dict(
+                paired_count=len(deltas), target_longer=sum(value > 0 for value in deltas),
+                target_shorter=sum(value < 0 for value in deltas), flagged_count=len(durations),
+                delta_min=f'{min(deltas)/1e9:.3f} 秒', delta_max=f'{max(deltas)/1e9:.3f} 秒')
         stages = dict.fromkeys(
             unescape(re.sub(r'<[^>]+>', '', label))
             for execution in executions for stage in execution.get('stages', ())

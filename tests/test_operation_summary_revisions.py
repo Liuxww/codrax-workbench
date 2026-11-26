@@ -205,6 +205,27 @@ def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
     assert summary['operation_evidence']['operation_summary']['last_attempt']['status'] == 'succeeded'
 
 
+def test_first_summary_can_distinguish_observed_duration_from_review_threshold(monkeypatch):
+    execution = dict(execution_id='a', source_ids=dict(target=['t'], baseline=['b']),
+                     observed_windows={'t': (0, 1), 'b': (0, 1)},
+                     duration_comparison=dict(target_ns=9_800_000_000, baseline_ns=10_000_000_000,
+                                              delta_ns=-200_000_000, suspected=False))
+    row = dict(operation_evidence=dict(summary_html='<p>同次操作均采到。</p>',
+                                      execution_flow=dict(executions=[execution])))
+
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        facts = evidence['facts']
+        assert facts['F1']['duration_comparison'] == dict(
+            paired_count=1, target_longer=0, target_shorter=1, flagged_count=0,
+            delta_min='-0.200 秒', delta_max='-0.200 秒')
+        return validate(dict(overview='同次操作对照中目标用时略短。应用行为差异未能核对。',
+                             overview_refs=['F1', 'F2'], items=[]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    assert compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=True)['operation_evidence'][
+        'operation_summary']['last_attempt']['status'] == 'succeeded'
+
+
 def test_version_summary_uses_accepted_measurements_from_both_operations(monkeypatch):
     rows = []
     for i, delta in enumerate((2, 3)):
