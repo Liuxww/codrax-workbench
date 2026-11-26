@@ -422,15 +422,20 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
 
 
 async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
-                              validate=None):
+                              validate=None, repair_validation=False):
+    feedback = ''
+
     async def request():
-        response = await request_operation_json(settings, prompt, evidence, check, max_tokens=max_tokens,
+        nonlocal feedback
+        response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=max_tokens,
             capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS)
         if response is None or validate is None:
             return response
         try:
             return validate(response)
         except ValueError as error:
+            if repair_validation:
+                feedback = '\n上次答案未通过校验，请重新输出完整 JSON 并修正：' + str(error)
             raise InvalidSummaryResponse(str(error)) from error
 
     # The JSON transport starts its hard deadline after admission to an endpoint slot.

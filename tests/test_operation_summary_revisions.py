@@ -9,8 +9,8 @@ SETTINGS = dict(endpoints=[dict(id='test', url='https://offline.invalid', model=
 
 
 def test_summary_rejects_repeating_a_measurement_from_the_overview():
-    facts = dict(F1=dict(target='293.217 ms', difference='+59.717 ms'))
-    items = [dict(text='测量耗时 293.217 ms，差 +59.717 ms。', refs=['F1'])]
+    facts = dict(F1=dict(kind='measurement', target='293.217 ms', difference='+59.717 ms'))
+    items = [dict(text='测量耗时 293.217 ms，差 +59.717 ms。', claim='measurement', refs=['F1'])]
     with pytest.raises(ValueError, match='repeats quantities'):
         _validate(dict(overview='目标测量多 +59.717 毫秒。', overview_refs=['F1'], items=items), facts)
     assert _validate(dict(overview='目标慢在测量阶段。', overview_refs=['F1'], items=items), facts)['items']
@@ -26,7 +26,23 @@ def test_summary_does_not_accept_frame_container_timing_as_a_finding(metric):
     assert facts[0]['kind'] == 'frame_context'
     with pytest.raises(ValueError, match='top-level frame timing'):
         _validate(dict(overview='未定位到具体环节。', overview_refs=['F1'],
-                       items=[dict(text='目标帧多 2 ms。', refs=['F1'])]), {'F1': facts[0]})
+                       items=[dict(text='目标帧多 2 ms。', claim='measurement', refs=['F1'])]), {'F1': facts[0]})
+
+
+def test_root_impact_and_linked_samples_do_not_authorize_frame_cause_or_count():
+    facts = {
+        'F1': dict(kind='root', side='target', frame_cause_confirmed=False,
+                   measurement='18 ms', frames={'one': 1, 'two': 2}),
+        'F2': dict(kind='preanalysis', observation='调查涉及 2 帧'),
+    }
+    def validate(text, claim):
+        return _validate(dict(overview='观察到就绪等待。', overview_refs=['F1'],
+                              items=[dict(text=text, claim=claim, refs=['F1', 'F2'])]), facts)
+    with pytest.raises(ValueError, match='not supported'):
+        validate('就绪等待拖慢该帧。', 'frame_cause')
+    with pytest.raises(ValueError, match='without an affected-frame statistic'):
+        validate('就绪等待影响 2 帧。', 'mechanism')
+    assert validate('目标侧记录到 18 ms 的就绪等待。', 'mechanism')['items'][0]['claim'] == 'mechanism'
 
 
 @pytest.mark.parametrize('available', [True, False])
@@ -42,9 +58,9 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         facts = evidence['facts']
         assert 'Codrax 原文' not in str(evidence)
         refs = ['F1']
-        item = '已保存 4 帧。'
+        items = []
         if evidence['phase'] == 'revised':
-            assert evidence['first_summary'] == dict(overview='布局耗时待核对。', items=['已保存 4 帧。'])
+            assert evidence['first_summary'] == dict(overview='布局耗时待核对。', items=[])
             coverage = evidence['investigation']
             assert coverage['intervals'] == 2 and coverage['failed'] == 1
             assert coverage['target_frames'] == 3
@@ -55,11 +71,10 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
             if available:
                 refs = roots
                 assert len(facts[refs[0]]['frames']) == 2
-                item = '已调查样本观察到布局耗时 2 ms。'
+                items = [dict(text='已调查样本观察到布局耗时 2 ms。', claim='mechanism', refs=refs)]
             if reject_revision:
-                item = '耗时 999 ms。'
-        return validate(dict(overview='布局耗时待核对。', overview_refs=refs,
-                             items=[dict(text=item, refs=refs)]))
+                items = [dict(text='耗时 999 ms。', claim='mechanism', refs=refs)]
+        return validate(dict(overview='布局耗时待核对。', overview_refs=refs, items=items))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     first = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False)
@@ -103,6 +118,43 @@ def test_reference_window_cannot_confirm_frame_cause(basis, expected):
     record = dict(context_basis=basis, investigation_target_ids=['f1'],
                   target_frame=dict(source_id='trace', thread_id=7, start_ns=10**9, end_ns=2*10**9))
     assert root_proves_frame_cause(record, root) is expected
+
+
+def test_codrax_evidence_preserves_mechanism_and_breakdown_semantics():
+    frame = dict(status='succeeded', comparison_id='one', context_basis='operation_reference',
+                 target_frame=dict(observation_id='f', vsync_id=7),
+                 investigation_json=dict(roots=[dict(
+                     side='target', mechanism='priority_inversion', summary='低优先级依赖候选',
+                     impact_ms=12.0, impact_caliber='effective_attribution', causal_qualifier='proven',
+                     mechanism_qualifier='lower_priority_dependency_candidate',
+                     impact_breakdown=dict(runnable_seconds=.009, running_deficit_seconds=.003))]))
+    evidence, _ = _investigation_facts(dict(frame_comparisons=[frame]), lambda: None)
+    root = evidence[0]
+    assert root['scope'] == 'reference'
+    assert root['causal_qualifier'] == 'proven' and root['frame_cause_confirmed'] is False
+    assert root['mechanism_qualifier'] == 'lower_priority_dependency_candidate'
+    assert root['impact_breakdown'] == dict(runnable='9.000 ms', running_deficit='3.000 ms')
+    assert 'affected' not in root
+
+
+def test_report_json_repair_reuses_the_retry_budget_with_validation_feedback(monkeypatch):
+    import asyncio
+    attempts = []
+
+    async def request(settings, prompt, evidence, check, **kwargs):
+        attempts.append(prompt)
+        return {'attempt': len(attempts)}
+
+    def validate(response):
+        if response['attempt'] == 1:
+            raise ValueError('first reference cannot support this claim')
+        return response
+
+    monkeypatch.setattr(summary_agent, 'request_operation_json', request)
+    assert asyncio.run(summary_agent.request_report_json(
+        SETTINGS, 'prompt', {}, lambda: None, max_tokens=100, validate=validate, repair_validation=True))
+    assert attempts[0] == 'prompt'
+    assert 'first reference cannot support this claim' in attempts[1]
 
 
 def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
@@ -152,10 +204,11 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         assert evidence['scope'] == 'version'
         facts = evidence['facts']
-        assert [fact['evidence'][0]['metric'] for fact in facts.values()] == ['measure', 'measure']
+        assert [fact['metric'] for fact in facts.values()] == ['measure', 'measure']
+        assert [fact['operation'] for fact in facts.values()] == ['启动0', '启动1']
         return validate(dict(overview='两个启动样本都在 measure 阶段更慢。',
                              overview_refs=['F1', 'F2'], items=[
-                                 dict(text='两项样本分别多 2 ms 和 3 ms。', refs=['F1', 'F2']),
+                                 dict(text='两项样本分别多 2 ms 和 3 ms。', claim='measurement', refs=['F1', 'F2']),
                              ]))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)

@@ -2827,6 +2827,7 @@
         "single-version operation resources batch clock-bound whole-operation windows with TOP frame requests; a same-operation I/O outlier is investigated with native application landmarks and main-thread scheduler windows",
         "configured codrax agent investigates selected operations with operation-level coverage, verified stages or saved reference windows after the 1, 2, 6 publication; original responses appear in the operation drawer",
         "operation_summary.compose_operation_summary publishes the first LangChain summary from saved facts and revises it after investigation completion using validated JSON and coverage; retains the last valid revision on failure",
+        "operation and version summary composition share codrax-summary-evidence/1 with explicit evidence scopes, measurement and causal semantics, and validate each structured finding against its primary evidence",
         "target six-step flow: execution differences -> application behavior and comparable stages -> comparable frames -> frame work and dependencies -> targeted resource evidence plus stage background -> ranked operation conclusions and reconciliation",
         "single-version model follow-up is limited to one unresolved main finding per operation; successful light behavior reads are reused when comparison retries an operation",
         "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds",

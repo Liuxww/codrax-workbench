@@ -11,10 +11,11 @@ import re
 from perfsage import native_unit
 
 from .contracts import stable_id
+from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investigation_scope
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/7'
+POLICY = 'operation-summary-revisions/8'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
@@ -66,8 +67,15 @@ preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
 只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
 失败、无结构化结果和省略的证据只说明调查覆盖。全部无结构化结果时，保留有依据的首版结论。
-只返回 JSON，例如 {"overview":"一句总述","overview_refs":["F1"],"items":[{"text":"一句结论","refs":["F2"]}]}。
+只返回 JSON，例如 {"overview":"一句总述","overview_refs":["F1"],"items":[{"text":"一句结论","claim":"measurement","refs":["F2"]}]}。
 总述和每条正文都必须引用实际用到的证据。证据 id 仅放在引用数组，正文不显示 id。"""
+
+_STYLE_EXAMPLES = """
+成文示例（只学习表达方式，禁止使用示例的事实）
+- 不同口径：共同阶段的缓冲区提交在目标多耗时。另有目标侧工作线程出现就绪等待，现有证据尚未把等待与提交增量连起来。
+- 有行为分叉：已配对执行中，目标进入了额外的重试流程，基线未发生。先写这个分叉，再解释可比较区间内的性能表现。
+- 深查缺失：沿用首版有依据的发现。共同阶段外未完成调查时，把边界写清一次。
+"""
 
 
 def _saved_facts(html):
@@ -98,6 +106,7 @@ def _investigation_facts(analysis, check):
     coverage['target_frames'] = len({frame for interval in intervals.values() for frame in interval['frames']})
     facts = []
     frames_with_evidence = set()
+    delivery = Counter()
     for identity, interval in intervals.items():
         check()
         record = interval['record']
@@ -106,18 +115,31 @@ def _investigation_facts(analysis, check):
         coverage['failed' if status in ('failed', 'timed_out', 'cancelled') else status] += 1
         result = (record.get('investigation_json') or {}) if status in ('succeeded', 'partial') else {}
         roots, comparisons = result.get('roots', ()), result.get('comparisons', ())
+        if reason := result.get('reason_code'):
+            delivery[reason] += 1
         coverage['with_structured_evidence' if roots or comparisons else 'without_structured_evidence'] += 1
         if roots or comparisons:
             frames_with_evidence.update(interval['frames'])
         if status != 'partial' and 'partial' in (result.get('status'), result.get('comparison_status')):
             coverage['partial'] += 1
         common = dict(investigation_id=identity, context_basis=record.get('context_basis'),
-                      frames=interval['frames'])
+                      scope=investigation_scope(record), frames=interval['frames'],
+                      linked_samples=f'{len(interval["frames"])} 帧')
         for root in roots:
-            facts.append(dict(common, kind='root', side=root['side'], mechanism=root['mechanism'],
+            confirmed = root_proves_frame_cause(record, root)
+            fact = dict(common, kind='root', side=root['side'], mechanism=root['mechanism'],
                 point=root.get('phase_name'), resource=root.get('resource_name'), thread=root.get('thread_name'),
                 observation=root['summary'], measurement=f'{root["impact_ms"]:.3f} ms',
-                caliber=root['impact_caliber'], frame_cause_confirmed=root_proves_frame_cause(record, root)))
+                caliber=root['impact_caliber'], mechanism_qualifier=root.get('mechanism_qualifier'),
+                causal_qualifier=root['causal_qualifier'], frame_cause_confirmed=confirmed)
+            if confirmed:
+                fact['affected'] = '1 帧'
+            if breakdown := root.get('impact_breakdown'):
+                fact['impact_breakdown'] = {
+                    component: f'{breakdown[component + "_seconds"]*1000:.3f} ms'
+                    for component in ('runnable', 'running_deficit')
+                }
+            facts.append(fact)
         for measurement in comparisons:
             baseline, current = measurement['baseline'], measurement['current']
             metric = measurement['metric']
@@ -127,7 +149,7 @@ def _investigation_facts(analysis, check):
                 difference=f'{measurement["delta"]/1e6:+.3f} ms', caliber=current['caliber'],
                 target_coverage=current['coverage'], baseline_coverage=baseline['coverage'],
                 frame_cause_confirmed=False))
-    return facts, dict(coverage, target_frames_with_structured_evidence=len(frames_with_evidence),
+    return facts, dict(coverage, reason_codes=dict(delivery), target_frames_with_structured_evidence=len(frames_with_evidence),
                        operation_status=analysis.get('status'))
 
 
@@ -144,6 +166,18 @@ def _bounded_facts(facts, max_bytes):
 def _quantities(text):
     return {(Decimal(number) * (1000 if unit == '秒' else 1), '帧' if unit == '帧' else 'ms')
             for number, unit in _QUANTITY.findall(text)}
+
+
+def _claim_supported(claim, fact):
+    kind = fact.get('kind')
+    return (
+        claim == 'measurement' and kind == 'measurement'
+        or claim == 'mechanism' and kind in ('root', 'preanalysis_root')
+        or claim == 'frame_cause' and kind == 'root' and fact.get('frame_cause_confirmed')
+        or claim == 'behavior' and (
+            kind == 'application_behavior' and fact.get('differences')
+            or kind == 'startup_state' and fact.get('status') == 'different')
+    )
 
 
 def _validate(answer, facts):
@@ -170,11 +204,24 @@ def _validate(answer, facts):
         raise ValueError('invalid operation summary item count')
     items = []
     for item in answer['items']:
-        if not isinstance(item, dict) or set(item) != {'text', 'refs'}:
+        if not isinstance(item, dict) or set(item) != {'text', 'claim', 'refs'}:
             raise ValueError('invalid operation summary item')
         finding = entry(item['text'], item['refs'], 420)
-        if all(facts[ref].get('kind') == 'frame_context' for ref in finding['refs']):
+        primary = facts[finding['refs'][0]]
+        if primary.get('kind') == 'frame_context':
             raise ValueError('operation summary uses top-level frame timing as a finding')
+        if not _claim_supported(item['claim'], primary):
+            raise ValueError('operation summary claim is not supported by its first evidence reference')
+        finding['claim'] = item['claim']
+        affected = set()
+        for ref in finding['refs']:
+            fact = facts[ref]
+            for record in (fact, fact.get('target'), fact.get('baseline')):
+                if isinstance(record, dict):
+                    affected.update(value for value, unit in _quantities(record.get('affected', '')) if unit == '帧')
+        stated = {int(value) for value in re.findall(r'影响\s*(\d+)\s*帧', finding['text'])}
+        if not stated <= affected:
+            raise ValueError('operation summary reports affected frames without an affected-frame statistic')
         if finding['text'] in {previous['text'] for previous in items}:
             raise ValueError('operation summary repeats a finding')
         items.append(finding)
@@ -182,6 +229,24 @@ def _validate(answer, facts):
     if any(overview_quantities & _quantities(item['text']) for item in items):
         raise ValueError('operation summary repeats quantities from the overview in its findings')
     return dict(overview=overview, items=items)
+
+
+def _preanalysis_roots(row):
+    operation_statistics = row.get('operation_statistics') or {}
+    evidence = row.get('operation_evidence') or {}
+    groups = operation_statistics.get('retained_statistics') or evidence.get('preanalysis_statistics') or ()
+    for group in groups:
+        statistics = group['statistics']
+        root = dict(kind='preanalysis_root', name=group['title'])
+        if category := group.get('root_cause_id'):
+            root['category'] = category
+        for side, values in (('target', statistics), ('baseline', statistics.get('baseline_comparison'))):
+            if values is None:
+                continue
+            root[side] = dict(affected=f'{values["target_frames"]} 帧')
+            if values.get('target_ns') is not None:
+                root[side]['recorded_impact'] = f'{values["target_ns"]/1e6:.3f} ms'
+        yield root
 
 
 def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None):
@@ -231,21 +296,15 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         if type(row.get(key)) is int]
     if counts:
         saved.insert(0, dict(kind='preanalysis', observation='原始已保存丢帧计数：'+'，'.join(counts)))
-    for group in (row.get('operation_statistics') or {}).get('retained_statistics') or ():
-        statistics = group['statistics']
-        root = dict(kind='preanalysis_root', name=group['title'])
-        for side, values in [('target', statistics), ('baseline', statistics.get('baseline_comparison'))]:
-            if values is None:
-                continue
-            root[side] = dict(affected=f'{values["target_frames"]} 帧')
-            if values.get('target_ns') is not None:
-                root[side]['recorded_impact'] = f'{values["target_ns"]/1e6:.3f} ms'
-        saved.append(root)
+    saved.extend(_preanalysis_roots(row))
     deep, coverage = _investigation_facts(investigation, check) if investigation is not None else ([], {})
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5)
+    priority = {'measurement': 0, 'root': 1, 'frame_context': 3}
+    deep.sort(key=lambda fact: (priority[fact['kind']], not fact['frame_cause_confirmed']))
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
     facts = {f'F{i}': fact for i, fact in enumerate(saved_facts + deep_facts, 1)}
-    payload = dict(phase=phase, facts=facts, investigation=coverage,
+    payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
+                   phase=phase, facts=facts, investigation=coverage,
                    omitted_facts=len(saved) + len(deep) - len(facts))
     first_summary = existing.get('first_summary')
     if phase == 'revised':
@@ -262,7 +321,8 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     summary = None
     if settings and facts:
         try:
-            summary = asyncio.run(request_report_json(settings, _PROMPT, payload, check, max_tokens=1700,
+            summary = asyncio.run(request_report_json(settings, _PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES,
+                                                      payload, check, max_tokens=1700, repair_validation=True,
                                                       temperature=0, validate=lambda answer: _validate(answer, facts)))
         except native_unit.NativeUnitCancelled:
             raise
@@ -287,30 +347,35 @@ def compose_version_findings(rows, settings, check):
 
     if not settings:
         return ''
-    saved = []
+    saved, prior = [], []
     for row in rows:
         check()
         analysis = row.get('agent_analysis')
         revision = (row.get('operation_evidence') or {}).get('operation_summary') or {}
-        if not analysis or not revision.get('overview'):
+        if not revision.get('overview'):
             continue
-        evidence, _ = _investigation_facts(analysis, check)
-        evidence = _bounded_facts(evidence, INPUT_BYTES//12)
+        evidence, _ = _investigation_facts(analysis or {}, check)
+        evidence.extend(_preanalysis_roots(row))
+        operation = row['atom_scene_operation']
         if evidence:
-            saved.append(dict(operation=row['atom_scene_operation'],
-                              findings=[revision['overview']['text'], *(item['text'] for item in revision['items'])],
-                              evidence=evidence))
+            saved.extend(dict(fact, operation=operation) for fact in _bounded_facts(evidence, INPUT_BYTES//12))
+            prior.append(dict(operation=operation, overview=revision['overview']['text'],
+                              findings=[item['text'] for item in revision['items']]))
     facts = {f'F{i}': fact for i, fact in enumerate(_bounded_facts(saved, INPUT_BYTES//2), 1)}
     if not facts:
         return ''
-    prompt = _PROMPT + """
-本次生成版本总结。每个证据条目是一项已调查操作，findings 是该操作的总结，evidence 是已接纳的调查证据。
+    prompt = _PROMPT + EVIDENCE_GUIDE + _STYLE_EXAMPLES + """
+本次生成版本总结。每条证据的 operation 标识所属操作。prior 是操作总结，只用于了解上下文。
 总述优先讲多个操作共同慢在哪。只有相同指标在多个操作都有同方向测量时，才写共有的耗时差。
-正文讲共同点和少量场景特有差异，每项只写一次。不把样本内的观察扩展成整个版本的根因。
+如果只有原生根因统计支持共性，说清共同记录到的负载和统计口径。
+正文讲共同点和少量场景特有差异，每项只写一次。涉及跨操作共性时引用各操作的证据。
+不把样本内的观察扩展成整个版本的根因。
 整体操作用时、帧长和丢帧计数差不能单独成条。"""
     try:
-        summary = asyncio.run(request_report_json(settings, prompt, dict(scope='version', facts=facts), check,
-            max_tokens=1300, temperature=0, validate=lambda answer: _validate(answer, facts)))
+        summary = asyncio.run(request_report_json(settings, prompt,
+            dict(schema=EVIDENCE_SCHEMA, scope='version', facts=facts, prior=_bounded_facts(prior, INPUT_BYTES//8)),
+            check, max_tokens=1300, temperature=0, repair_validation=True,
+            validate=lambda answer: _validate(answer, facts)))
     except native_unit.NativeUnitCancelled:
         raise
     except Exception as error:
