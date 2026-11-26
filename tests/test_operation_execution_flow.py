@@ -50,6 +50,38 @@ def make_plan():
                            targets=target_ids, candidates=candidates, reviews={})
 
 
+@pytest.mark.parametrize('confirmed', [False, True])
+def test_startup_main_threads_fill_comparable_stages(confirmed):
+    plan = make_plan()
+    plan.rows.pop('shared-baseline')
+    plan.operation['startup_state_comparison'] = dict(executions=[
+        dict(side=side, source_id=f'shared-{side}', main_thread_id=thread,
+             scope=dict(test_case_execution_id=execution))
+        for side, thread, execution in [('target', 11, 'shared'), ('baseline', 22, 'shared'),
+                                        ('baseline', 99, 'other')]])
+    paired = dict(target='shared-target', baseline='shared-baseline')
+    windows = {sid: (source['trace_start_ns'], source['trace_end_ns'])
+               for sid, source in plan.sources.items() if sid in paired.values()}
+    stage = dict(execution_id='shared', index=0, windows=windows)
+    scope = dict(status='unverified')
+    expected = dict(zip(paired.values(), (11, 22)))
+    if confirmed:
+        scope = dict(status='confirmed', target=dict(main_thread=dict(thread_id=31)),
+                     baseline=dict(main_thread=dict(thread_id=32)))
+        expected = dict(zip(paired.values(), (31, 32)))
+    behavior = dict(application_scope=scope, captures=[dict(side=side, source_id=sid)
+                                                        for side, sid in paired.items()])
+    flow = dict(executions=[dict(execution_id='shared', paired_sources=paired,
+                                stages=[stage], behavior=behavior)], stages=[stage],
+                windows={sid: [span] for sid, span in windows.items()})
+
+    scoped = limit_to_comparable_flow(plan, flow)
+
+    assert scoped.application_review_threads == expected
+    assert scoped.stage_application_review_threads == {('shared', 0, sid): tid
+                                                       for sid, tid in expected.items()}
+
+
 def aligned_events(target, baseline, bounds):
     anchors = [
         {side: dict(kind=kind, name='', timestamp_ns=bounds[sid][0]+offset)

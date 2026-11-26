@@ -578,8 +578,15 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             } else if(duration==best_duration&&*operation.start_ns==best_start&&
                     best_index!=std::numeric_limits<std::size_t>::max())ambiguous=true;
         }
+        const bool assigned=best_index!=std::numeric_limits<std::size_t>::max()&&!ambiguous;
+        if(comparison&&active.size()>1)for(const auto op:active) {
+            const auto& operation=result.operations[op];
+            if(frame.end_ns<=*operation.end_ns&&
+               (!assigned||operation.identity!=result.operations[best_index].identity))
+                result.overlapping_operations[frame_index].push_back(op);
+        }
         if(ambiguous)reason="ambiguous_operation";
-        if(best_index==std::numeric_limits<std::size_t>::max()||ambiguous)continue;
+        if(!assigned)continue;
         reason="matched";
         result.frame_operation_keys[frame_index]=best_index;
     }

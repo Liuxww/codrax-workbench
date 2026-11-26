@@ -601,18 +601,29 @@ def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
     scoped.admitted_stages = flow.get('stages')
     scoped.stage_application_review_threads = {}
     review_threads = defaultdict(set)
+    startup_threads = defaultdict(set)
+    for record in (plan.operation.get('startup_state_comparison') or {}).get('executions', ()):
+        execution_id = (record.get('scope') or {}).get('test_case_execution_id')
+        if execution_id is not None and (thread := record.get('main_thread_id')):
+            startup_threads[record['side'], str(execution_id), record['source_id']].add(thread)
     executions = (item for row in flow.get('executions', ()) for item in (row, *row.get('fragment_comparisons', ())))
     for execution in executions:
         behavior = execution.get('behavior') or {}
         scope = behavior.get('application_scope') or {}
-        if scope.get('status')!='confirmed':
-            continue
-        for capture in behavior['captures']:
-            main = scope[capture['side']]['main_thread']
-            sid, thread = capture['source_id'], main['thread_id']
+        if scope.get('status') == 'confirmed':
+            threads = {capture['source_id']: scope[capture['side']]['main_thread']['thread_id']
+                       for capture in behavior['captures']}
+        else:
+            threads = {}
+            for side, sid in execution.get('paired_sources', {}).items():
+                saved = startup_threads.get((side, str(execution['execution_id']), sid), ())
+                if len(saved) == 1:
+                    threads[sid], = saved
+        for sid, thread in threads.items():
             review_threads[sid].add(thread)
             for stage in execution.get('stages', ()):
-                scoped.stage_application_review_threads[stage['execution_id'], stage['index'], sid] = thread
+                if sid in stage['windows']:
+                    scoped.stage_application_review_threads[stage['execution_id'], stage['index'], sid] = thread
     scoped.application_review_threads = {sid: next(iter(threads)) for sid, threads in review_threads.items()
                                          if len(threads) == 1}
     modern = scoped.admitted_stages is not None

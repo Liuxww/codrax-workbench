@@ -9,6 +9,31 @@ from perfsage.vnext.operation_frame_work import build_frame_work_comparison
 from perfsage.vnext.summary_sources import SummarySourceInputs
 
 
+def test_stage_with_application_threads_reads_normal_baseline_catalogue(monkeypatch):
+    stage = dict(execution_id='A', index=0, windows={'target': (10, 30), 'baseline': (40, 60)})
+    sources = {side: dict(source_id=side, side=side) for side in stage['windows']}
+    baseline_frame = dict(frame_id=9, start_ns=42, end_ns=45, state=0)
+    scans = []
+
+    def execute(request, **_):
+        if request['schema'] == 'native-summary-frame-scan-request/1':
+            sid = request['source']['source_id']
+            scans.append((sid, request['operation_match_thread']))
+            return dict(frames=[baseline_frame] if sid == 'baseline' else [])
+        assert request['operation_match_pairs'][0]['baseline']['frames'] == [baseline_frame]
+        return dict(rows=[])
+
+    monkeypatch.setattr(native_unit, 'execute', execute)
+    plan = SimpleNamespace(rows={}, admitted_stages=[stage], sources=sources, source_inputs=None,
+                           operation_configuration={}, application_review_threads={'target': 4},
+                           stage_application_review_threads={('A', 0, 'baseline'): 5})
+
+    profile, = review._stage_profiles(plan, lambda: None)
+
+    assert profile[1]['baseline'][1]['frames'] == [baseline_frame]
+    assert sorted(scans) == [('baseline', 5), ('target', 4)]
+
+
 @pytest.mark.parametrize('request_fields', [dict(operation_match_thread=2),
     dict(operation_resource_windows=[dict(id='dependency', evidence_only=1)])])
 def test_summary_reuses_exact_profile_and_resource_receipts(monkeypatch,tmp_path,request_fields):

@@ -11,7 +11,7 @@ from .contracts import stable_id
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
 from .summary_sources import map_summary_queries, uncached_summary_executor
 
-REVIEW_POLICY = 'native-verified-frame-proposals/9'
+REVIEW_POLICY = 'native-verified-frame-proposals/10'
 COUNTER_EVIDENCE_LABELS = {
     'outside_progress_window': '超出双向局部进度范围',
     'different_window_update': '两侧窗口参数更新不同',
@@ -47,13 +47,18 @@ def _stage_profiles(plan, check):
     by_source = defaultdict(list)
     for stage in plan.admitted_stages:
         threads = {}
+        baseline_application_thread = False
         for sid in stage['windows']:
             thread = stage_threads.get((stage['execution_id'], stage.get('index'), sid))
+            if plan.sources[sid]['side'] == 'baseline':
+                baseline_application_thread = thread is not None or sid in plan.application_review_threads
             if thread is None and len(selected[sid]) == 1:
                 thread = next(iter(selected[sid]))
             if thread is not None:
                 threads[sid] = thread
-        if len(threads) != len(stage['windows']) or not any(
+        if len(threads) != len(stage['windows']):
+            continue
+        if not baseline_application_thread and not any(
                 lo <= row['start_ns'] < row['end_ns'] <= hi
                 for sid, (lo, hi) in stage['windows'].items() for _, row in jank[sid]):
             continue

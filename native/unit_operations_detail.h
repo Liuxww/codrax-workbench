@@ -23,6 +23,15 @@ struct OperationBindings {
     std::vector<OperationRecord> operations;
     // Borrow operation identity by index; never copy its business JSON per frame.
     std::map<std::size_t,std::size_t> frame_operation_keys;
+    std::map<std::size_t,std::vector<std::size_t>> overlapping_operations;
+
+    template<class Visit> void visit_frame_operations(std::size_t frame, Visit visit) const {
+        const auto primary=frame_operation_keys.find(frame);
+        if(primary!=frame_operation_keys.end())visit(operations.at(primary->second));
+        const auto overlap=overlapping_operations.find(frame);
+        if(overlap!=overlapping_operations.end())for(const auto index:overlap->second)
+            visit(operations.at(index));
+    }
 };
 
 OperationBindings bind_jank_operations(const SourceSet&,const ScopePlan&,

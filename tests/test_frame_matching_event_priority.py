@@ -4,6 +4,62 @@ from test_native_frame_matching_m02 import actual_m02_candidate,isolated_marker_
 from test_native_cleanup_matching_sync import execute,frame,match_for
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_first_event_frame_uses_current_overlapping_operation(tmp_path, platform):
+    frame_platform = 'harmony' if platform == 'harmony' else 'aosp'
+    event = 'H:JsUIAbility::OnForeground' if platform == 'harmony' else 'ActivityResume'
+    result = execute(tmp_path,
+        [frame(40, 1.01, .06, platform=frame_platform), frame(41, 1.35, .004, platform=frame_platform)],
+        [frame(90, 1.09, .004, platform=frame_platform), frame(91, 1.25, .004, platform=frame_platform)],
+        target_calls=[(100, event, .99, .991)], baseline_calls=[(100, event, 1.08, 1.081)],
+        operation_windows=[(1, 850000, 1200000), (2, 1050000, 1400000)],
+        selected_platform=platform, application_name='com.example.app')
+    _, row, reference = match_for(result, 40)
+    assert reference['frame_identity'] == 90
+    assert reference['scope']['operation_index'] == 1
+    assert row['selection_tier'] == 'key_event_first_frame'
+    assert [candidate['frame_id'] for candidate in row['preanalysis_candidates']] == [90]
+
+
+def test_previous_operation_event_cannot_promote_first_frame(tmp_path):
+    result = execute(tmp_path,
+        [frame(40, 1.15, .06), frame(41, 1.42, .004)],
+        [frame(90, 1.15, .004), frame(91, 1.42, .004)],
+        target_calls=[(100, 'ActivityResume', 1.09, 1.091)],
+        baseline_calls=[(100, 'ActivityResume', 1.09, 1.091)],
+        operation_windows=[(1, 850000, 1100000), (2, 1100000, 1500000)],
+        application_name='com.example.app')
+    _, row, reference = match_for(result, 40)
+    assert reference['scope']['operation_index'] == 2
+    assert row['selection_tier'] != 'key_event_first_frame'
+
+
+def test_equal_baseline_windows_share_candidate_without_duplicate_assignment(tmp_path):
+    result = execute(tmp_path,
+        [frame(40, 1.01, .06), frame(41, 1.25, .06)], [frame(90, 1.09, .004)],
+        target_calls=[(100, 'ActivityResume', .99, .991)],
+        baseline_calls=[(100, 'ActivityResume', 1.08, 1.081)],
+        operation_windows={'target': [(1, 850000, 1200000), (2, 1050000, 1400000)],
+                           'baseline': [(1, 850000, 1400000), (2, 850000, 1400000)]},
+        application_name='com.example.app')
+    matching, row, reference = match_for(result, 40)
+    assert matching['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
+    assert row['selection_tier'] == 'key_event_first_frame'
+    assert reference['scope']['operation_index'] == 1
+    assert reference['operation_alignment']['status'] == 'matched'
+
+
+def test_frame_crossing_operation_end_cannot_get_first_frame_tier(tmp_path):
+    result = execute(tmp_path,
+        [frame(40, 1.12, .12)], [frame(90, 1.12, .01)],
+        target_calls=[(100, 'ActivityResume', 1.10, 1.101)],
+        baseline_calls=[(100, 'ActivityResume', 1.10, 1.101)],
+        operation_windows=[(1, 850000, 1200000), (2, 1200000, 1400000)],
+        application_name='com.example.app')
+    _, row, _ = match_for(result, 40)
+    assert row['selection_tier'] != 'key_event_first_frame'
+
+
 @pytest.mark.parametrize('stamp',[1.999,2.001])
 def test_one_second_boundary_does_not_displace_closer_candidate(tmp_path,stamp):
     result=execute(tmp_path,

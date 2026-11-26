@@ -41,7 +41,7 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
             baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all',operation_window_basis=None,
-            application_name='shared.app'):
+            application_name='shared.app', operation_windows=None):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
@@ -49,11 +49,15 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
         source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id='A')
         source.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_directory=str(path.parent.parent))
         sources.append(source)
-        operations.append(dict(source_id=side,side=side,application_name=application_name,test_case_name='case',
-            test_case_execution_id='A',operation_index=1,operation_name='open' if side=='target' else baseline_operation,
-            start_us=800000,end_us=4000000,time_domain='trace'))
-        if operation_window_basis:
-            operations[-1]['operation_window_basis']=operation_window_basis
+        windows = operation_windows or [(1, 800000, 4000000)]
+        if isinstance(windows, dict):
+            windows = windows[side]
+        for index, start, end in windows:
+            operations.append(dict(source_id=side,side=side,application_name=application_name,test_case_name='case',
+                test_case_execution_id='A',operation_index=index,operation_name='open' if side=='target' else baseline_operation,
+                start_us=start,end_us=end,time_domain='trace'))
+            if operation_window_basis:
+                operations[-1]['operation_window_basis']=operation_window_basis
     config=_config(mode);config['frame_platform']=selected_platform;config['jank_detection']['frame_duration_ms']=50
     config['jank_detection']['jank_frame_period_ms']=period_ms
     if windowed:config['frame_fact_window_ms']=500
