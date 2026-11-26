@@ -191,7 +191,7 @@ def _claim_supported(claim, fact):
     )
 
 
-def _validate(answer, facts):
+def _validate(answer, facts, *, version=False):
     if not isinstance(answer, dict) or set(answer) != {'overview', 'overview_refs', 'items'}:
         raise ValueError('invalid operation summary fields')
 
@@ -217,6 +217,9 @@ def _validate(answer, facts):
     if ('execution_coverage' in kinds and kinds & {'application_behavior', 'startup_state'}
             and not ('execution_coverage' in overview_kinds and overview_kinds & {'application_behavior', 'startup_state'})):
         raise ValueError('overview must cite both execution and application behavior evidence')
+    if version and len({fact['operation'] for fact in facts.values()}) > 1:
+        if len({facts[ref]['operation'] for ref in overview['refs']}) < 2:
+            raise ValueError('version overview must cite evidence from at least two operations')
     if not isinstance(answer['items'], list) or len(answer['items']) > 3:
         raise ValueError('invalid operation summary item count')
     items, topics = [], set()
@@ -384,8 +387,6 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
 
 def compose_version_findings(rows, settings, check):
     """Synthesize shared slow points from the same accepted operation evidence."""
-    from .summary_agent import request_report_json
-
     if not settings:
         return ''
     saved, prior = [], []
@@ -405,24 +406,49 @@ def compose_version_findings(rows, settings, check):
     facts = {f'F{i}': fact for i, fact in enumerate(_bounded_facts(saved, INPUT_BYTES//2), 1)}
     if not facts:
         return ''
-    prompt = _PROMPT + EVIDENCE_GUIDE + _STYLE_EXAMPLES + """
-本次生成版本总结。每条证据的 operation 标识所属操作。prior 是操作总结，只用于了解上下文。
-总述优先讲多个操作共同慢在哪。只有相同指标在多个操作都有同方向测量时，才写共有的耗时差。
-如果只有原生根因统计支持共性，说清共同记录到的负载和统计口径。
-正文讲共同点和少量场景特有差异，每项只写一次。涉及跨操作共性时引用各操作的证据。
-不把样本内的观察扩展成整个版本的根因。
-整体操作用时、帧长和丢帧计数差不能单独成条。"""
     try:
-        summary = asyncio.run(request_report_json(settings, prompt,
-            dict(schema=EVIDENCE_SCHEMA, scope='version', facts=facts, prior=_bounded_facts(prior, INPUT_BYTES//8)),
-            check, max_tokens=1300, temperature=0, repair_validation=True,
-            validate=lambda answer: _validate(answer, facts)))
+        summary = asyncio.run(request_version_findings(settings, facts, prior, check))
     except native_unit.NativeUnitCancelled:
         raise
     except Exception as error:
         check()
         LOG.warning('stage=version_summary_composition status=unavailable error_type=%s', type(error).__name__)
         return ''
+    if not summary:
+        return ''
     items = ''.join(f'<li>{escape(item["text"])}</li>' for item in summary['items'])
     return '<section lang="zh-CN"><p>'+escape(summary['overview']['text'])+'</p>'+(
         '<ol>'+items+'</ol>' if items else '')+'</section>'
+
+
+async def request_version_findings(settings, facts, prior, check):
+    from .summary_agent import request_report_json
+
+    group_by_scope = {}
+    for ref, fact in facts.items():
+        if fact['kind'] != 'measurement' or fact.get('scope') not in (
+                'paired_frame', 'comparable_stage', 'same_execution_operation'):
+            continue
+        delta, = _quantities(fact['difference'])
+        direction = 'slower' if delta[0] > 0 else 'faster' if delta[0] < 0 else 'equal'
+        key = (fact['metric'], fact['caliber'], fact['scope'], direction)
+        by_operation = group_by_scope.setdefault(key, {})
+        by_operation.setdefault(fact['operation'], []).append(ref)
+    shared_measurements = [
+        dict(metric=metric, caliber=caliber, scope=scope, direction=direction, operation_refs=by_operation)
+        for (metric, caliber, scope, direction), by_operation in group_by_scope.items() if len(by_operation) > 1
+    ]
+    prompt = _PROMPT + EVIDENCE_GUIDE + _STYLE_EXAMPLES + """
+本次生成版本总结。每条证据的 operation 标识所属操作。prior 是操作总结，只用于了解上下文。
+shared_measurements 列出同指标、同口径、同方向且各有实测证据的操作。总述先交代有实测支持的共性，
+直接指出具体指标和有实测的操作数量或名称，只允许列出该组 operation_refs 的操作。
+额外操作只有原生统计时，另述原生观测，不能纳入实测结论，也不能写成已定位到同一慢点。
+如果没有共同实测，说明各操作共同观察到的现象及它的证据类型。
+正文讲共同点和少量场景特有差异，每项只写一次。涉及跨操作共性时引用各操作的证据。
+不把样本内的观察扩展成整个版本的根因。
+整体操作用时、帧长和丢帧计数差不能单独成条。"""
+    return await request_report_json(settings, prompt,
+        dict(schema=EVIDENCE_SCHEMA, scope='version', facts=facts,
+             shared_measurements=shared_measurements, prior=_bounded_facts(prior, INPUT_BYTES//8)),
+        check, max_tokens=1300, temperature=0, repair_validation=True,
+        validate=lambda answer: _validate(answer, facts, version=True))

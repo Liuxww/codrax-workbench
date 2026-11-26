@@ -244,6 +244,10 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
         facts = evidence['facts']
         assert [fact['metric'] for fact in facts.values()] == ['measure', 'measure']
         assert [fact['operation'] for fact in facts.values()] == ['启动0', '启动1']
+        assert evidence['shared_measurements'] == [dict(metric='measure', caliber='closed_sync_span',
+            scope='comparable_stage', direction='slower', operation_refs={'启动0': ['F1'], '启动1': ['F2']})]
+        with pytest.raises(ValueError, match='at least two operations'):
+            validate(dict(overview='两项操作有共同差异。', overview_refs=['F1'], items=[]))
         return validate(dict(overview='两个启动样本都在 measure 阶段更慢。',
                              overview_refs=['F1', 'F2'], items=[
                                  dict(text='measure 在两项样本中分别多 2 ms 和 3 ms。', claim='measurement', refs=['F1', 'F2']),
