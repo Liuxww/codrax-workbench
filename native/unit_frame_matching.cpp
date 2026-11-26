@@ -2783,12 +2783,34 @@ V compare_operation_landmarks(const A& captures,const ControlView& control) {
 namespace {
 using BehaviorRows=std::array<std::vector<const V*>,2>;
 
+bool same_behavior_application(std::string_view lhs,std::string_view rhs) {
+    return lhs==rhs||facts::matches_package_comm_suffix(lhs,rhs)||facts::matches_package_comm_suffix(rhs,lhs);
+}
+
 V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::string& application,
                       const A& replacements,bool operation_boundaries,const ControlView& control) {
     std::vector<OperationEvent> events[2];
     std::set<std::string> apps[2];
+    std::set<std::string> observed_names;
+    if(!application.empty())observed_names.insert(application);
+    for(const auto& side:rows)for(const auto* event:side)
+        observed_names.insert(event->at("application").text());
+    std::map<std::string,std::string> canonical_names;
+    for(const auto& package:observed_names) {
+        if(package.size()<=facts::package_comm_length)continue;
+        const auto comm=package.substr(package.size()-facts::package_comm_length);
+        if(!observed_names.count(comm))continue;
+        const auto [match,inserted]=canonical_names.emplace(comm,package);
+        // Preserve the observed comm if several packages share this suffix.
+        if(!inserted)match->second.clear();
+    }
+    const auto canonical=[&](const V& event) {
+        const auto name=event.at("application").text();
+        const auto match=canonical_names.find(name);
+        return match==canonical_names.end()||match->second.empty()?name:match->second;
+    };
     const auto key=[&](const V& event) {
-        return event.at("layer").text()+"\n"+(application.empty()?event.at("application").text():application)+"\n"+
+        return event.at("layer").text()+"\n"+(application.empty()?canonical(event):application)+"\n"+
             event.at("phase").text()+"\n"+event.at("kind").text();
     };
     bool loss=false;
@@ -2799,7 +2821,7 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
         for(const auto* row:rows[side]) {
             const auto& event=*row;
             if(truthy(get(event,"activation"))||event.at("phase").text()=="dispatch")
-                apps[side].insert(event.at("application").text());
+                apps[side].insert(canonical(event));
             events[side].push_back({key(event),event.at("name").text(),
                 double(event.at("timestamp_ns").integer()-origin)/1000.});
         }
@@ -2843,12 +2865,7 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
         return result;
     };
     const auto distinct_apps=[](const auto& lhs,const auto& rhs) {
-        const auto suffix=[](const auto& short_name,const auto& full) {
-            return short_name.size()>=8&&short_name.front()=='.'&&full.size()>short_name.size()&&
-                   full.compare(full.size()-short_name.size(),short_name.size(),short_name)==0;
-        };
-        return lhs.size()==1&&rhs.size()==1&&lhs!=rhs&&
-            !suffix(*lhs.begin(),*rhs.begin())&&!suffix(*rhs.begin(),*lhs.begin());
+        return lhs.size()==1&&rhs.size()==1&&!same_behavior_application(*lhs.begin(),*rhs.begin());
     };
     for(std::size_t k=0;k<=confirmed.size();++k) {
         check_cancelled(control);
@@ -2870,7 +2887,7 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
             std::set<std::string> observed[2];
             for(std::size_t side=0;side<2;++side)
                 for(const auto& row:difference.at(side==0?"target":"baseline").items())
-                    if(truthy(get(row,"activation")))observed[side].insert(row.at("application").text());
+                    if(truthy(get(row,"activation")))observed[side].insert(canonical(row));
             if(!loss&&distinct_apps(observed[0],observed[1]))
                 difference["actual_applications"]=O{{"target",*observed[0].begin()},{"baseline",*observed[1].begin()}};
             struct Frequency {const V* event=nullptr;std::array<I,2> count{};};
@@ -2929,7 +2946,7 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
             return !a||!b||a==b;
         };
         const bool same_app=previous&&(!application.empty()||
-            previous->at("application").text()==current.at("application").text())&&
+            canonical(*previous)==canonical(current))&&
             previous->at("layer").text()==current.at("layer").text()&&same_process(*previous,current)&&
             same_process(*rows[1][confirmed[k-1].second],baseline_event);
         const bool replacement=previous&&std::any_of(replacements.begin(),replacements.end(),[&](const V& finding) {
@@ -3043,7 +3060,6 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
             if(row.at("layer").text()!="host")observed[side].push_back(&row);
     auto context=align_behavior_rows(captures,observed,{}, {},false,control);
     if(!application.empty()) {
-        using facts::matches_package_comm_suffix;
         std::array<const V*,2> selected{};
         std::array<std::string,2> names;
         O scope;
@@ -3052,8 +3068,7 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
             for(const auto& app:captures[side].at("applications").items()) {
                 if(app.at("layer").text()=="host"||app.at("main_thread").null())continue;
                 const auto name=app.at("application").text();
-                if(name==application||matches_package_comm_suffix(name,application)||
-                        matches_package_comm_suffix(application,name))
+                if(same_behavior_application(name,application))
                     candidates.push_back(&app);
             }
             const auto label=side?"baseline":"target";
@@ -3065,7 +3080,7 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
                     const auto recipient=event->at("application").text();
                     const auto name=candidates.front()->at("application").text();
                     return recipient==name||
-                        (recipient==application&&matches_package_comm_suffix(name,recipient));
+                        (recipient==application&&same_behavior_application(name,recipient));
                 }));
             if(verified) {
                 selected[side]=candidates.front();
@@ -3074,17 +3089,21 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
                     {"layer",selected[side]->at("layer")},{"main_thread",selected[side]->at("main_thread")}};
             } else scope[label]=O{{"status",candidates.size()>1?"ambiguous":"unverified"}};
         }
-        const bool related=selected[0]&&selected[1]&&
+        const bool verified_pair=selected[0]&&selected[1];
+        const bool same_scope=verified_pair&&
             selected[0]->at("layer").text()==selected[1]->at("layer").text()&&
-            (names[0]==names[1]||matches_package_comm_suffix(names[0],names[1])||
-             matches_package_comm_suffix(names[1],names[0]));
-        scope["status"]=related?"confirmed":selected[0]&&selected[1]?"different_identity":"unverified";
+            same_behavior_application(names[0],names[1]);
+        const bool no_loss=std::none_of(captures.begin(),captures.end(),[](const V& capture) {
+            return str(capture.at("trace_integrity"),"status")=="loss_observed";
+        });
+        const bool different_apps=truthy(get(context,"application_difference"))||(no_loss&&verified_pair&&!same_scope);
+        const bool related=same_scope&&!different_apps;
+        scope["status"]=different_apps?"different_identity":related?"confirmed":"unverified";
         const auto& longest=names[0].size()>names[1].size()?names[0]:names[1];
         const auto& canonical=application.size()>longest.size()?application:longest;
         BehaviorRows scoped;
-        const bool operation_boundaries=related&&std::all_of(captures.begin(),captures.end(),[](const V& capture) {
-            return str(capture.at("operation_boundaries"),"status")=="verified"&&
-                str(capture.at("trace_integrity"),"status")!="loss_observed";
+        const bool operation_boundaries=related&&no_loss&&std::all_of(captures.begin(),captures.end(),[](const V& capture) {
+            return str(capture.at("operation_boundaries"),"status")=="verified";
         });
         std::array<std::array<V,2>,2> anchors;
         if(related)for(std::size_t side=0;side<2;++side) {
@@ -3121,7 +3140,7 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
             gap["counts"]=A{};
             std::get<A>(comparison["event_differences"].data).push_back(std::move(gap));
         }
-        comparison["application_difference"]=context.at("application_difference");
+        comparison["application_difference"]=different_apps;
         comparison["application_scope"]=std::move(scope);
         context=std::move(comparison);
     }

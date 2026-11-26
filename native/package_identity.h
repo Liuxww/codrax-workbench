@@ -2,9 +2,10 @@
 #include <string_view>
 
 namespace perfsage::facts {
+inline constexpr std::size_t package_comm_length=15;
+
 inline bool matches_package_comm_suffix(std::string_view comm,std::string_view package) {
-    constexpr std::size_t comm_length=15;
-    return comm.size()==comm_length&&package.size()>comm_length&&
-        package.substr(package.size()-comm_length)==comm;
+    return comm.size()==package_comm_length&&package.size()>package_comm_length&&
+        package.substr(package.size()-package_comm_length)==comm;
 }
 }

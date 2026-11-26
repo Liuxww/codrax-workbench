@@ -157,11 +157,35 @@ def test_app_scope_rejects_ambiguous_process_and_keeps_actual_mismatch():
     baseline=_app_capture('baseline',101000,'android',('com.example.chat',20,markers))
     result=_compare(target,baseline,application=app)
     assert result['application_difference'] and not result['segments']
+    assert result['application_scope']['status']=='different_identity'
     assert result['event_differences'][0]['actual_applications']==dict(target=app,baseline='com.example.chat')
     baseline=_app_capture('baseline',101000,'android',('org.example.abcdefghijklmn',20,markers))
     result=_compare(target,baseline,application=comm)
     assert result['application_scope']['status']=='different_identity'
     assert result['application_difference'] and not result['segments']
+
+
+@pytest.mark.parametrize('layer', ['android', 'guest', 'harmony'])
+def test_operation_app_identity_normalizes_proc_comm_without_rewriting_evidence(layer):
+    app = 'com.example.activity.decoder'
+    comm = app[-15:]
+    assert not comm.startswith('.')
+    markers = [(1, 'resume', 'Main', 'lifecycle'), (8, 'focus_gain', 'Main', 'window')]
+    target = _app_capture('target', 1000, layer, (app, 10, markers))
+    baseline = _app_capture('baseline', 101000, layer, (comm, 20, markers))
+    result = _compare(target, baseline, application=app)
+    assert result['application_scope']['status']=='confirmed'
+    assert not result['application_difference'] and not result['event_differences']
+    assert result['captures']==[target, baseline]
+    unscoped = _compare(target, baseline)
+    assert not unscoped['application_difference'] and not unscoped['event_differences']
+
+    baseline = _app_capture('baseline', 101000, layer, ('com.example.other', 20, markers))
+    target['events'][-1].update(application=comm, activation=True)
+    result = _compare(target, baseline, application=app)
+    assert result['application_scope']['status']=='different_identity'
+    assert result['application_difference']
+    assert result['event_differences'][0]['actual_applications']==dict(target=app, baseline='com.example.other')
 
 
 def test_scoped_input_uses_explicit_recipient_without_admitting_other_apps():
