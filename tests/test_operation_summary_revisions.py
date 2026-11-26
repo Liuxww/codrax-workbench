@@ -45,6 +45,23 @@ def test_root_impact_and_linked_samples_do_not_authorize_frame_cause_or_count():
     assert validate('目标侧记录到 18 ms 的就绪等待。', 'mechanism')['items'][0]['claim'] == 'mechanism'
 
 
+def test_measured_stage_must_be_named_and_merged_with_same_topic_statistics():
+    facts = dict(F1=dict(kind='measurement', metric='FlushLayoutTask', caliber='closed_sync_span',
+                        difference='+5 ms', topic='phase:flushlayouttask'),
+                 F2=dict(kind='preanalysis_root', name='布局高负载', topic='phase:flushlayouttask',
+                         target=dict(affected='2 帧')))
+    def validate(items):
+        return _validate(dict(overview='布局阶段出现差异。', overview_refs=['F1'], items=items), facts)
+    with pytest.raises(ValueError, match='must name its measured metric'):
+        validate([dict(text='完整同步区间耗时多 5 ms。', claim='measurement', refs=['F1'])])
+    measurement = dict(text='FlushLayoutTask 多 5 ms。', claim='measurement', refs=['F1'])
+    with pytest.raises(ValueError, match='same primary topic'):
+        validate([measurement, dict(text='布局高负载影响 2 帧。', claim='mechanism', refs=['F2'])])
+    combined = dict(measurement, text='FlushLayoutTask 多 5 ms，预分析记录布局高负载影响 2 帧。',
+                    refs=['F1', 'F2'])
+    assert validate([combined])['items']
+
+
 @pytest.mark.parametrize('available', [True, False])
 @pytest.mark.parametrize('reject_revision', [True, False])
 def test_operation_summary_revises_saved_facts_after_incomplete_investigation(monkeypatch, available, reject_revision):
@@ -208,7 +225,7 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
         assert [fact['operation'] for fact in facts.values()] == ['启动0', '启动1']
         return validate(dict(overview='两个启动样本都在 measure 阶段更慢。',
                              overview_refs=['F1', 'F2'], items=[
-                                 dict(text='两项样本分别多 2 ms 和 3 ms。', claim='measurement', refs=['F1', 'F2']),
+                                 dict(text='measure 在两项样本中分别多 2 ms 和 3 ms。', claim='measurement', refs=['F1', 'F2']),
                              ]))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)

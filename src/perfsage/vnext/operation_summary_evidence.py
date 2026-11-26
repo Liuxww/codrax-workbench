@@ -12,6 +12,8 @@ EVIDENCE_GUIDE = """
   只能定位在对应窗口内哪个指标不同。kind=frame_context 是整帧或顶层帧函数，总结可用作背景。
 - kind=root 是一条 Codrax 机制记录。mechanism 区分类别，side 指证据归属，
   thread、point、resource 标识观测对象。相同线程名或类别不等于两侧已匹配。
+  window_role 区分请求主窗口、支持性取证窗口、分析选择窗口及窗口未知。
+  subject_binding 说明查询起点绑定请求线程、进程还是未绑定。起点匹配不能外推到所有依赖成员。
   causal_qualifier=proven 只描述 Codrax 对该条证据的判断。frame_cause_confirmed 才是宿主核验的目标帧因果。
   frame_unproven 表示帧因果未闭合，not_applicable 表示该调查未裁决帧因果。
   mechanism_qualifier=lower_priority_dependency_candidate 是低优先级依赖候选，
@@ -27,6 +29,7 @@ EVIDENCE_GUIDE = """
 - claim 指正文主张。measurement 引用允许测量差的证据，mechanism 引用单侧机制或原生根因统计，
   frame_cause 引用宿主确认的帧级原因，behavior 引用已确认的应用行为或冷热启动差异。
   每条 refs 的第一项绑定主张，其余引用给数字、统计或范围作佐证。
+  同一个 topic 是同一结论主题。多个来源对同一主题提供的测量、影响帧数应放在同一条。
 """
 
 

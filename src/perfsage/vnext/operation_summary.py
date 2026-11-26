@@ -15,7 +15,7 @@ from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investi
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/8'
+POLICY = 'operation-summary-revisions/9'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
@@ -36,7 +36,9 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 随后正文直接讲主要慢点。数值和例帧写在对应条目，正文最多三条，按影响和证据强度排序，
 同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
 用一到两个最有区分度的数值或样本佐证，把问题名写进句子，不加独立标题。
-同一问题即使同时出现在预分析和深查，也合为一条，区分两种证据的测量口径。
+每条正文聚焦一个问题，使用一个主证据和必要的佐证。独立的调度、编译、阻塞等只选重要的，
+不要把调查清单搬进正文。对于同一主题，预分析的影响帧数和深查的测量差放在同一条。
+总述只交代需要跨正文共同理解的事实，避免列举正文会讲的所有问题。
 每条有可靠的 affected 统计时写明影响帧数。只有调查 coverage 或 frames 时称涉及样本，
 不把共享区间的帧数当作某个机制的影响帧数。缺少影响帧数时不要推算。
 先写有证据定位到的环节或有意义的行为差异。丢帧计数、整段操作时长、帧窗口时长和对照次数
@@ -62,7 +64,8 @@ preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因
 已经测到具体环节更慢时，直接指出慢在哪。双侧阶段差和有实测量级的单侧机制分别归纳。
 多条同类单侧观察写成一条，只选代表性数值，说明是否有基线同口径测量或因果证据。
 不写“帧级因果未证实”之类的固定标签。只有会影响本条解读时才用具体措辞说明缺少什么，并且只写一次。
-指标用 metric 的名称解释，caliber 是测量口径。不要在正文显示内部 ID、字段名或布尔值。
+双侧测量必须直接写出 metric 对应的环节，包含该名称。caliber 只说明怎么量，
+不能用“完整同步区间”等口径描述替代具体指标。不要在正文显示内部 ID、字段名或布尔值。
 调查已结束时，以 first_summary 为首版结论，结合首版事实与可用的调查证据更新。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
 只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
@@ -131,7 +134,11 @@ def _investigation_facts(analysis, check):
                 point=root.get('phase_name'), resource=root.get('resource_name'), thread=root.get('thread_name'),
                 observation=root['summary'], measurement=f'{root["impact_ms"]:.3f} ms',
                 caliber=root['impact_caliber'], mechanism_qualifier=root.get('mechanism_qualifier'),
-                causal_qualifier=root['causal_qualifier'], frame_cause_confirmed=confirmed)
+                causal_qualifier=root['causal_qualifier'], frame_cause_confirmed=confirmed,
+                window_role=(root.get('window_scope') or {}).get('role'),
+                subject_binding=(root.get('query_subject_scope') or {}).get('request_binding'),
+                topic=('phase:'+root['phase_name'].casefold() if root.get('phase_name') else
+                       'mechanism:'+':'.join(filter(None, (root['mechanism'], root.get('resource_name'))))))
             if confirmed:
                 fact['affected'] = '1 帧'
             if breakdown := root.get('impact_breakdown'):
@@ -144,7 +151,7 @@ def _investigation_facts(analysis, check):
             baseline, current = measurement['baseline'], measurement['current']
             metric = measurement['metric']
             kind = 'frame_context' if metric=='frame.window_duration' or _FRAME_CONTEXT.search(metric) else 'measurement'
-            facts.append(dict(common, kind=kind, metric=metric,
+            facts.append(dict(common, kind=kind, metric=metric, topic='phase:'+metric.casefold(),
                 target=f'{current["value"]/1e6:.3f} ms', baseline=f'{baseline["value"]/1e6:.3f} ms',
                 difference=f'{measurement["delta"]/1e6:+.3f} ms', caliber=current['caliber'],
                 target_coverage=current['coverage'], baseline_coverage=baseline['coverage'],
@@ -199,19 +206,32 @@ def _validate(answer, facts):
             finding['causality'] = '帧级因果已核实' if confirmed else '帧级因果未证实'
         return finding
 
-    overview = entry(answer['overview'], answer['overview_refs'], 360)
+    overview = entry(answer['overview'], answer['overview_refs'], 180)
+    kinds = {fact.get('kind') for fact in facts.values()}
+    overview_kinds = {facts[ref].get('kind') for ref in overview['refs']}
+    if ('execution_coverage' in kinds and kinds & {'application_behavior', 'startup_state'}
+            and not ('execution_coverage' in overview_kinds and overview_kinds & {'application_behavior', 'startup_state'})):
+        raise ValueError('overview must cite both execution and application behavior evidence')
     if not isinstance(answer['items'], list) or len(answer['items']) > 3:
         raise ValueError('invalid operation summary item count')
-    items = []
+    items, topics = [], set()
     for item in answer['items']:
         if not isinstance(item, dict) or set(item) != {'text', 'claim', 'refs'}:
             raise ValueError('invalid operation summary item')
-        finding = entry(item['text'], item['refs'], 420)
+        finding = entry(item['text'], item['refs'], 250)
+        if len(finding['refs']) > 5:
+            raise ValueError('keep each item focused: cite one primary evidence and at most four supporting facts')
         primary = facts[finding['refs'][0]]
         if primary.get('kind') == 'frame_context':
             raise ValueError('operation summary uses top-level frame timing as a finding')
         if not _claim_supported(item['claim'], primary):
             raise ValueError('operation summary claim is not supported by its first evidence reference')
+        if item['claim'] == 'measurement' and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
+            raise ValueError('a measurement finding must name its measured metric (metric), not its caliber')
+        if topic := primary.get('topic'):
+            if topic in topics:
+                raise ValueError('merge findings with the same primary topic into one focused item')
+            topics.add(topic)
         finding['claim'] = item['claim']
         affected = set()
         for ref in finding['refs']:
@@ -239,7 +259,16 @@ def _preanalysis_roots(row):
         statistics = group['statistics']
         root = dict(kind='preanalysis_root', name=group['title'])
         if category := group.get('root_cause_id'):
+            if category in ('unknown', 'content_submission_observed'):
+                continue
             root['category'] = category
+        points = [item.get('function') for item in statistics.get('roots', ())]
+        if points and all(point and _FRAME_CONTEXT.search(point) for point in points):
+            root['kind'] = 'frame_context'
+        if len(set(points))==1 and points[0]:
+            root['topic'] = 'phase:'+points[0].casefold()
+        elif category and category != 'function_load':
+            root['topic'] = 'mechanism:'+category
         for side, values in (('target', statistics), ('baseline', statistics.get('baseline_comparison'))):
             if values is None:
                 continue
