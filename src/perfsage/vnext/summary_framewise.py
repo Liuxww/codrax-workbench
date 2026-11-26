@@ -239,6 +239,22 @@ def _saved_interval_output(attempt,clips,report=None):
     return output
 
 
+def project_saved_answer_html(saved):
+    """Project the verified codrax agent answer and its original styles."""
+    from .summary_answer import answer_html
+    path=Path(saved['html_path'])
+    try:
+        if saved.get('html_sha256') and digest(path)!=saved['html_sha256']:
+            raise ValueError('saved Codrax HTML changed')
+        original=path.read_text('utf-8-sig')
+        styles=''.join(re.findall(r'<style\b[^>]*>.*?</style\s*>',original,re.S|re.I))
+        light_root=re.search(r':root\s*\{([^}]+)\}',styles,re.S)
+        light='<style data-codrax-light-theme>:root{'+(light_root[1] if light_root else '--fg:#202124;--bg:#fff;')+'color-scheme:light;}html,body{background:var(--bg,#fff);color:var(--fg,#202124);}</style>'
+        return dict(answer_html=styles+light+answer_html(original))
+    except Exception as failure:
+        return dict(html_render_error=str(failure))
+
+
 def _interval_question(plan,group,clips,prompt,readable):
     def seconds(value):return '%d.%09d'%(value//1_000_000_000,value%1_000_000_000)
     lines=['不读取或分析源码，只根据 Trace 和前置分析取证。'];baseline_references=[]
@@ -1530,18 +1546,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         frame=dict(frame)
         # Reproject saved native HTML; no model call or Markdown conversion.
         if (frame.get('report') or {}).get('html_path'):
-            try:
-                from .summary_answer import answer_html
-                saved=frame['report'];path=Path(saved['html_path'])
-                if saved.get('html_sha256') and digest(path)!=saved['html_sha256']:
-                    raise ValueError('saved Codrax HTML changed')
-                original=path.read_text('utf-8-sig')
-                styles=''.join(re.findall(r'<style\b[^>]*>.*?</style\s*>',original,re.S|re.I))
-                light_root=re.search(r':root\s*\{([^}]+)\}',styles,re.S)
-                light='<style data-codrax-light-theme>:root{'+(light_root[1] if light_root else '--fg:#202124;--bg:#fff;')+'color-scheme:light;}html,body{background:var(--bg,#fff);color:var(--fg,#202124);}</style>'
-                frame['answer_html']=styles+light+answer_html(original)
-            except Exception as failure:
-                frame['html_render_error']=str(failure)
+            frame.update(project_saved_answer_html(frame['report']))
         projected.append(frame)
         target=frame['target_frame']
         source_sha=(plan.sources.get(target['source_id']) or {}).get('sha256')

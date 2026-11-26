@@ -149,26 +149,40 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const summary=evidence.summary_html||'';
       const parts=summary.split(/<!-- (?:codrax|single-version)-investigation-summary -->/,2);
       const investigation=evidence.investigation_html||parts[1]||'';
-      const intervals=new Set();
-      const links=[];
+      const intervals=new Map();
       for(const result of frames){
-        const target=result.target_frame;
-        if(!target)continue;
+        if(!result.target_frame)continue;
         const identity=result.investigation_id||result.comparison_id;
-        if(intervals.has(identity))continue;
-        intervals.add(identity);
+        if(!intervals.has(identity))intervals.set(identity,[]);
+        intervals.get(identity).push(result);
+      }
+      const frameKeys={target:new Set((REPORT_DATA.frame?.items||[]).map(card=>card.frame_key)),
+        baseline:new Set((REPORT_DATA.frame?.baseline_items||[]).map(card=>card.frame_key))};
+      const links=Array.from(intervals.values(),members=>{
+        const result=members.find(member=>member.answer_html)||members.find(member=>member.answer_markdown)||members[0];
         const hasAnswer=Boolean(result.answer_html||result.answer_markdown);
         const structured=result.investigation_json;
         const status=result.status==='succeeded'&&!hasAnswer&&!structured?.roots?.length&&!structured?.comparisons?.length
           ?'inconclusive':result.status;
         const generation=hostGeneration(status,hasAnswer,result.in_progress);
-        const key=target.report_frame_keys?.[0]||target.observation_id;
-        const label=target.vsync_id==null?'区间调查':'VSync '+esc(target.vsync_id);
-        const original=result.answer_markdown
-          ?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.answer_markdown)}</pre>`
-          :result.answer_html?`<iframe sandbox title="codrax agent 原始调查结果" srcdoc="${esc('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'+result.answer_html)}"></iframe>`:'';
-        links.push(`<li><details><summary>${label} · ${esc(generation.label)}</summary>${original}<button type="button" data-codrax-observation="${esc(key)}">查看调查帧</button></details></li>`);
-      }
+        const label=result.target_frame.vsync_id==null?'区间调查':'VSync '+esc(result.target_frame.vsync_id);
+        const original=result.answer_html
+          ?`<iframe sandbox loading="lazy" title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0" srcdoc="${esc('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'+result.answer_html)}"></iframe>`
+          :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.answer_markdown)}</pre>`:'';
+        const related={target:new Map(),baseline:new Map()};
+        for(const member of members){
+          const target=member.target_frame;
+          related.target.set(target.observation_id,target);
+          for(const frame of member.baseline_frames||[])related.baseline.set(frame.observation_id,frame);
+        }
+        const frameLinks=Object.entries(related).flatMap(([side,byId])=>Array.from(byId.values(),frame=>{
+          const key=(frame.report_frame_keys||[frame.observation_id]).find(value=>frameKeys[side].has(value));
+          const name=`${side==='target'?'目标':'基线'} VSync ${esc(frame.vsync_id??'未记录')}`;
+          return key?`<li><button type="button" data-codrax-investigation-frame="${esc(key)}" data-codrax-side="${side}">查看${name}</button></li>`
+            :`<li>${name}（报告未保存帧卡）</li>`;
+        }));
+        return `<li><details><summary>${label} · ${esc(generation.label)}</summary>${original}<p>本区间关联帧</p><ul>${frameLinks.join('')}</ul></details></li>`;
+      });
       const deep=investigation||links.length
         ? '<section><h2>codrax agent 深入调查</h2>'+investigation+(links.length?'<ul>'+links.join('')+'</ul>':'')+'</section>'
         : '';
@@ -244,13 +258,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         activeAnalysis=row;
         title.textContent=label;
         // The iframe has an opaque origin. Restore focus inside it by message.
-        const restoreLink=`<script>window.addEventListener('message',function(event){
+        const frameNavigation=`<script>document.addEventListener('click',function(event){
+          const button=event.target.closest('[data-codrax-investigation-frame]');
+          if(button)parent.postMessage({type:'codrax-focus-frame',observation_id:button.dataset.codraxInvestigationFrame,
+            side:button.dataset.codraxSide},'*');
+        });window.addEventListener('message',function(event){
           if(event.source!==parent||event.data?.type!=='codrax-restore-frame-link')return;
           const {comparison_id,observation_id,side}=event.data;
-          const selector=comparison_id?'[data-codrax-frame]':'[data-codrax-observation]';
+          const selector=comparison_id?'[data-codrax-frame]':'[data-codrax-investigation-frame],[data-codrax-observation]';
           const button=Array.from(document.querySelectorAll(selector))
             .find(link=>comparison_id?link.dataset.codraxFrame===comparison_id:
-              link.dataset.codraxObservation===observation_id&&(link.dataset.codraxSide||'target')===side);
+              (link.dataset.codraxInvestigationFrame||link.dataset.codraxObservation)===observation_id&&(link.dataset.codraxSide||'target')===side);
           if(button){
             for(let detail=button.closest('details');detail;detail=detail.parentElement?.closest('details'))detail.open=true;
             button.scrollIntoView({block:'center'});
@@ -258,8 +276,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           }
         });<\/script>`;
         const summaryStyles=document.getElementById('summaryProblemStyles')?.innerHTML||'';
-        const restore=html?.includes('data-codrax-frame=')||html?.includes('data-codrax-observation=');
-        answer.srcdoc=(html||'')+summaryStyles+(restore?restoreLink:'');
+        const hasFrameLinks=html?.includes('data-codrax-frame=')||html?.includes('data-codrax-observation=')||
+          html?.includes('data-codrax-investigation-frame=');
+        answer.srcdoc=(html||'')+summaryStyles+(hasFrameLinks?frameNavigation:'');
         dialog.showModal();
       }
       globalThis.addEventListener('message',event=>{

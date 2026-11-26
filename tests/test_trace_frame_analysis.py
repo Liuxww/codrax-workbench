@@ -72,9 +72,10 @@ def test_published_preanalysis_continues_directly_into_missing_frame_investigati
     context.config=context.manifest['config']
     if version_scope:
         context.config['report_summary_scope']='version'
-    html=tmp_path/'codrax-frame.html';html.write_text('<p>existing Codrax answer</p>',encoding='utf8')
+    html=tmp_path/'codrax-frame.html'
+    html.write_text('<style>p{color:blue}</style><body><p>existing Codrax answer</p></body>',encoding='utf8')
     report=dict(html_path=str(html),html_sha256=summary_framewise.digest(html))
-    saved=dict(target_observation_id='target-0',status='succeeded',report=report)
+    saved=dict(target_observation_id='target-0',status='succeeded',report=report,answer_markdown='saved Markdown')
     result['overview']['trace_frame_analysis']=dict(groups=[dict(agent_analysis=dict(frame_comparisons=[saved]))])
     result['overview']['agent_version_summary']=dict(html='<p>published summary</p>')
     def forbidden(*args,**kwargs):pytest.fail('resume reran operation statistics or version synthesis')
@@ -95,7 +96,10 @@ def test_published_preanalysis_continues_directly_into_missing_frame_investigati
     assert output['overview']['trace_frame_analysis']['finished']==2
     assert output['overview']['agent_version_summary']==result['overview']['agent_version_summary']
     frames=[f for g in output['overview']['trace_frame_analysis']['groups'] for f in g['agent_analysis']['frame_comparisons']]
-    assert next(frame for frame in frames if frame['target_observation_id']=='target-0')['report']==report
+    restored=next(frame for frame in frames if frame['target_observation_id']=='target-0')
+    assert restored['report']==report and restored['answer_markdown']=='saved Markdown'
+    assert '<p>existing Codrax answer</p>' in restored['answer_html']
+    assert '<style>p{color:blue}</style>' in restored['answer_html']
 
 
 def test_missing_operation_statistics_still_requires_frame_completion_receipt(tmp_path):

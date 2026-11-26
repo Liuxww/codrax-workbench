@@ -71,7 +71,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     if not resume_investigation and context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
         return without_narratives(result)
     from .operation_agent_summary import _prepare
-    from .summary_framewise import FramewisePlan
+    from .summary_framewise import FramewisePlan, project_saved_answer_html
     from .summary_sources import SummarySourceInputs
     from .codrax_runner import validate_config
     from .run_control import cancellation_requested
@@ -82,7 +82,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     # Retain the manifest's source identity and acquisition information.
     manifest=dict(context.manifest,sources=[dict(source,**native_bounds.get(source['source_id'],{}))
         for source in context.manifest['sources']])
-    stop=Event();lock=RLock();saved={};finished=set()
+    stop=Event();lock=RLock();saved={};finished=set();projected_answers={}
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     def check():check_cancelled(stopped)
     total=sum(len(g['target_ids']) for g in groups)
@@ -111,6 +111,12 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     def update(group,frames):
         with lock:
             frames=[dict(f,report_scope=group['target_frames'][f['target_observation_id']]['report_scope']) for f in frames]
+            for frame in frames:
+                report=frame.get('report') or {}
+                if path:=report.get('html_path'):
+                    key=(path,report.get('html_sha256'))
+                    if key not in projected_answers:projected_answers[key]=project_saved_answer_html(report)
+                    frame.update(projected_answers[key])
             previous=saved.get(group['operation_id'])
             if previous is not None and previous['agent_analysis']['frame_comparisons']==frames:return
             saved[group['operation_id']]=dict({k:group[k] for k in ('app_name','test_scene_name','atom_scene_operation')},

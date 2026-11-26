@@ -4,7 +4,7 @@ const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  con
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'));
-function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[]){
+function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[],groups=[]){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
  const restoreMessages=[];
@@ -14,7 +14,7 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  const messages={},focused=[],focusedCards=[],focusedSides=[];
  const context={operationSummaryReturn:null,pages:[],tabs:[],history:{},frameUiReady:false,
    addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key,fromSummary,card,side){focused.push(key);focusedCards.push(card);focusedSides.push(side);context.showPage('frame',fromSummary);},
-   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available}},
+   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available},trace_frame_analysis:{groups}},
    document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
@@ -60,7 +60,48 @@ comparisonInvestigation.open(0);
 const investigationHtml=comparisonInvestigation.answer.srcdoc;
 assert(investigationHtml.indexOf('执行对照')<investigationHtml.indexOf('codrax agent 深入调查'));
 assert(investigationHtml.includes('双侧结构化结论')&&investigationHtml.includes('原始调查 &lt;script&gt;'));
-assert(investigationHtml.includes('data-codrax-observation="target-frame"'));
+assert(investigationHtml.includes('data-codrax-investigation-frame="target-frame"'));
+
+for(const hasBaseline of [false,true]){
+ const baseline={observation_id:'baseline',vsync_id:20};
+ const frames=[
+  {investigation_id:'shared',status:'succeeded',target_frame:{observation_id:'target-1',vsync_id:11},
+   baseline_frames:hasBaseline?[baseline]:[],answer_markdown:'Markdown for shared interval'},
+  {investigation_id:'shared',status:'succeeded',target_frame:{observation_id:'target-2',vsync_id:12,report_frame_keys:['older-key','target-2']},
+   baseline_frames:hasBaseline?[baseline]:[],answer_html:'<p>Original interval HTML</p>',answer_markdown:'Markdown for shared interval'},
+  {investigation_id:'text',status:'succeeded',target_frame:{observation_id:'target-3',vsync_id:13},answer_markdown:'Markdown fallback <example>'},
+  {investigation_id:'status',status:'timed_out',target_frame:{observation_id:'target-4',vsync_id:14}}
+ ];
+ const row={...rows[0],operation_statistics:{html:'<html><body><p>统计</p></body></html>'},
+  operation_evidence:{schema:hasBaseline?'operation-evidence-ledger/1':'single-version-summary/1',
+   summary_html:summaryList,investigation_html:'<p>结构化发现</p>'}};
+ const agent_analysis={status:'succeeded',frame_comparisons:frames};
+ if(hasBaseline)row.agent_analysis=agent_analysis;
+ const cards=frames.map(result=>({...row,frame_key:result.target_frame.observation_id}));
+ const drawer=fixture([row],true,hasBaseline,cards,hasBaseline?[{...row,frame_key:'baseline'}]:[],[{...row,agent_analysis}]);
+ drawer.open(0);
+ const html=drawer.answer.srcdoc;
+ assert(html.includes('<p>结构化发现</p>'));
+ assert.equal(html.split('Original interval HTML').length-1,1);
+ assert(html.includes('<iframe sandbox loading="lazy"')&&!html.includes('Markdown for shared interval'));
+ assert(html.includes('Markdown fallback &lt;example&gt;')&&html.includes('分析失败（超时）'));
+ for(const id of ['target-1','target-2','target-3','target-4',...(hasBaseline?['baseline']:[])])
+  assert.equal(html.split(`data-codrax-investigation-frame="${id}"`).length-1,1);
+ const script=html.match(/<script>([\s\S]*?)<\/script>$/)[1];
+ const callbacks={};
+ vm.runInNewContext(script,{document:{addEventListener(type,handler){callbacks[type]=handler;}},window:{addEventListener(){}},
+  parent:{postMessage(message){drawer.message(message);}}});
+ const click=(id,side)=>callbacks.click({target:{closest(){return {dataset:{codraxInvestigationFrame:id,codraxSide:side}};}}});
+ click('target-2','target');
+ assert.equal(drawer.focused.at(-1),'target-2');
+ drawer.returnButton.click();
+ assert.equal(drawer.restoreMessages.at(-1).observation_id,'target-2');
+ if(hasBaseline){
+  click('baseline','baseline');
+  assert.equal(drawer.focused.at(-1),'baseline');
+  assert.equal(drawer.focusedSides.at(-1),'baseline');
+ }
+}
 const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
 for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
  const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';
