@@ -578,6 +578,10 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     two_step=_two_step_enabled(result)
     unified = two_step or (has_baseline and context.manifest.get('config',{}).get('summary_architecture')
                            == 'langchain-framewise-codrax/1')
+    operation_summary_policy=None
+    if unified and not allow_trace_supplement:
+        from .operation_summary import POLICY
+        operation_summary_policy=POLICY
     account=None
     if two_step:
         from .version_comparison_scope import account as account_scope
@@ -642,6 +646,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
         **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
+        **({'operation_summary_policy': operation_summary_policy} if operation_summary_policy else {}),
         **(dict(rollup_guide_sha256=digest(Path(__file__).with_name('guides')/'version-operation-summary.md')) if summary_only else {}),
         **(dict(version_guides=_version_guides()) if two_step else {}),
         investigation=investigations.identity() if investigations is not None else None))
@@ -668,16 +673,28 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         if unified:
             atomic_json(directory/'request.json',packet,ensure_ascii=False)
             summary=_deterministic_version_summary(account or {},operation_rows,summaries)
-            summary['html'],summary['editor_receipt']=summary_editor.edit(
-                settings,summary['html'],lambda:check_cancelled(cancelled))
-            if summary['editor_receipt']['status']=='langchain_verified':
-                summary['generation_mode']='langchain_verified_operations'
-            batches=[(' / '.join(item['operation'][key] for key in
-                       ('app_name','test_scene_name','atom_scene_operation'))+'：', ranked)
-                     for item in summaries if (ranked := (item.get('codrax_ranked_comparisons') or []) +
-                         (item.get('codrax_ranked_roots') or []))]
-            summary=refresh_investigation_html(summary,'html',batches,settings,lambda:check_cancelled(cancelled),
-                                               compare=True,section='version')
+            html=''
+            if operation_summary_policy:
+                from .operation_summary import compose_version_findings
+                html=compose_version_findings(operation_rows,settings,lambda:check_cancelled(cancelled))
+            if html:
+                summary=dict(summary,html=html,generation_mode='langchain_verified_operations',
+                    editor_receipt=dict(status='langchain_verified'),
+                    investigated_operation_count=sum(bool(
+                        ((row.get('operation_evidence') or {}).get('operation_summary') or {})
+                        .get('last_attempt',{}).get('investigation',{}).get('with_structured_evidence'))
+                        for row in operation_rows))
+            else:
+                summary['html'],summary['editor_receipt']=summary_editor.edit(
+                    settings,summary['html'],lambda:check_cancelled(cancelled))
+                if summary['editor_receipt']['status']=='langchain_verified':
+                    summary['generation_mode']='langchain_verified_operations'
+                batches=[(' / '.join(item['operation'][key] for key in
+                           ('app_name','test_scene_name','atom_scene_operation'))+'：', ranked)
+                         for item in summaries if (ranked := (item.get('codrax_ranked_comparisons') or []) +
+                             (item.get('codrax_ranked_roots') or []))]
+                summary=refresh_investigation_html(summary,'html',batches,settings,lambda:check_cancelled(cancelled),
+                                                   compare=True,section='version')
             with context.publication_guard():
                 check_cancelled(cancelled)
                 atomic_json(marker,dict(identity=identity,summary=summary,report=None,error=None),ensure_ascii=False)

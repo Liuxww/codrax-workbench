@@ -197,9 +197,18 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           (links.length?'<ul>'+links.join('')+'</ul>':revision?'<p>暂无调查回执。</p>':'')+'</section>'
         : '';
       if(!single){
-        html=withOperationEvidence(html,{...evidence,summary_html:parts[0]},!revision);
+        let details=evidence.details_html;
+        if(revision&&details){
+          details=details.replace(/<details><summary>(?:操作时长核对|应用与操作事件核对)<\/summary>[\s\S]*?<\/details>/g,'')
+            .replace(/(<summary><h3(?: style="display:inline")?>执行对照明细<\/h3><\/summary>[\s\S]*?<\/table>)/,table=>
+              table.replace(/时长按原始操作区间起止计算(?:，包含分段录制间隙)?。/g,
+                text=>text.includes('录制间隙')?'含录制间隙。':'')
+                .replace(/(?:两侧操作区间已核实为同一阶段|同阶段仅在表列区间内核实|两侧操作的同阶段范围待核实)。/g,''));
+        }
+        html=withOperationEvidence(html,{...evidence,details_html:details,summary_html:parts[0]},!revision);
         if(revision){
           html=html.replace(/<details><summary><h3 style="display:inline">对照帧时长差异<\/h3><\/summary>[\s\S]*?<\/details>/,'');
+          html=html.replace(/<p><strong>启动条件(?:一致|不同|待确认) · [^<]*<\/strong><\/p>/,'');
         }
       }
       const title='<h2>辅助统计与快速分析</h2>';

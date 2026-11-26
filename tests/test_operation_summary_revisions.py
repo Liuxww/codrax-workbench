@@ -1,7 +1,7 @@
 import pytest
 
 from perfsage.vnext import summary_agent
-from perfsage.vnext.operation_summary import compose_operation_summary
+from perfsage.vnext.operation_summary import compose_operation_summary, compose_version_findings
 from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
 
 
@@ -81,3 +81,53 @@ def test_reference_window_cannot_confirm_frame_cause(basis, expected):
     record = dict(context_basis=basis, investigation_target_ids=['f1'],
                   target_frame=dict(source_id='trace', thread_id=7, start_ns=10**9, end_ns=2*10**9))
     assert root_proves_frame_cause(record, root) is expected
+
+
+def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
+    row = dict(target_count=3, baseline_count=1,
+               operation_evidence=dict(summary_html='<p>操作级可比 1 次。</p>'),
+               startup_state_comparison=dict(status='unknown', executions=[
+                   dict(side='target', state='cold', reason='bindApplication_observed'),
+                   dict(side='baseline', state='unknown', reason='operation_bounds_unavailable'),
+               ]))
+
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        startup = evidence['facts']['F2']
+        assert startup['status'] == 'unknown'
+        assert startup['executions'] == [
+            dict(side='target', state='cold', reason='bindApplication_observed'),
+            dict(side='baseline', state='unknown', reason='原生启动识别未取得操作起止点'),
+        ]
+        assert '双侧均有 Trace 覆盖的同次操作' in prompt
+        return validate(dict(overview='基线未取得操作起止点，尚不能确认两侧启动条件是否不同。',
+                             overview_refs=['F2'], items=[]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    summary = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=True)
+    assert summary['operation_evidence']['operation_summary']['last_attempt']['status'] == 'succeeded'
+
+
+def test_version_summary_uses_accepted_measurements_from_both_operations(monkeypatch):
+    rows = []
+    for i, delta in enumerate((2, 3)):
+        sample = dict(metric='measure', delta=delta * 10**6,
+                      baseline=dict(value=10**6, coverage='complete'),
+                      current=dict(value=(delta + 1) * 10**6, caliber='closed_sync_span', coverage='complete'))
+        frame = dict(status='succeeded', comparison_id=str(i), context_basis='comparable_stage',
+                     target_frame=dict(observation_id=str(i), vsync_id=i),
+                     investigation_json=dict(comparisons=[sample]))
+        rows.append(dict(atom_scene_operation=f'启动{i}', agent_analysis=dict(frame_comparisons=[frame]),
+                         operation_evidence=dict(operation_summary=dict(overview=dict(text='测量阶段耗时增加。'),
+                                                                        items=[]))))
+
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        assert evidence['scope'] == 'version'
+        facts = evidence['facts']
+        assert [fact['evidence'][0]['metric'] for fact in facts.values()] == ['measure', 'measure']
+        return validate(dict(overview='两个启动样本都在 measure 阶段更慢。',
+                             overview_refs=['F1', 'F2'], items=[
+                                 dict(text='两项样本分别多 2 ms 和 3 ms。', refs=['F1', 'F2']),
+                             ]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    assert '两个启动样本都在 measure 阶段更慢。' in compose_version_findings(rows, SETTINGS, lambda: None)

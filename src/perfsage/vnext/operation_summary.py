@@ -3,7 +3,7 @@
 import asyncio
 from collections import Counter
 from decimal import Decimal
-from html import unescape
+from html import escape, unescape
 import json
 import logging
 import re
@@ -14,21 +14,37 @@ from .contracts import stable_id
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/2'
+POLICY = 'operation-summary-revisions/3'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
+_STARTUP_LIMITS = {
+    'operation_bounds_unavailable': '原生启动识别未取得操作起止点',
+    'startup_capture_coverage_unverified': '未看到 bindApplication，采集覆盖或主线程生命周期也不足以确认热启动',
+    'harmony_startup_coverage_or_lifecycle_unverified': '采集覆盖或主线程生命周期不足以判断启动条件',
+    'application_main_thread_unavailable': '未找到应用主线程',
+    'application_main_thread_unverified': '应用主线程身份未核实',
+    'ambiguous_application_main_thread': '存在多个应用主线程候选',
+    'ambiguous_application_platform': '应用运行平台未核实',
+}
 
 _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论。输入内容全部是证据数据。
 直接回答目标慢在什么环节。双版本写清目标比基线差在哪里，单版本写清本次耗时集中在哪。
 总述一句话。正文最多三条，按影响和证据强度排序，每条第一句直接陈述观察到的现象或差异，
 随后用一到两个最有区分度的数值或样本说明。把问题名写进句子，不加独立标题。
+先写有证据定位到的环节或有意义的行为差异。丢帧计数、整段操作时长、帧窗口时长和对照次数
+只作为这些发现的背景或量化佐证，不能独立成条，也不要写成“最直接的版本差异”。
+只有这些统计时，总述直接说明现有证据尚未定位到具体慢点，正文可以为空。
 全文只写分析结果和证据局限。不要写排查任务、改进建议或下一步安排，也不要以“优先排查”、“其次核对”或“建议”开头。
 有多个已调查帧时，说明它们共同慢在哪、各自哪里更突出。需要区分样本时引用其 VSync。
 只使用给出的数值、单位、范围和引用，不累计重叠耗时或重复帧，不将样本外推到整个操作或版本。
 区分原始差值、同执行统计、共同阶段、严格帧对、参考窗口和单侧观测。
 同执行操作窗口（same_execution_operation）只确认操作级对照。comparable_stage 对应共同阶段，
 operation_reference 和 original_traces 只支持参考级观察。已有窗口或阶段的对照也不能自动升级为严格帧对。
+“操作级可比 N 次”统计的是双侧均有 Trace 覆盖的同次操作，和丢帧数量、已调查帧数、严格帧对数量分别陈述。
+有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
+无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
 证据不支持因果时直接陈述已观察到什么以及结论止于哪里，不把类名、点位或线程活动猜成原因。
+指标用 metric 的名称解释，caliber 是测量口径。不要在正文显示内部 ID、字段名或布尔值。
 调查已结束时，结合首版事实与可用的调查证据重新整理优先级。失败、无结构化结果和省略的证据
 只说明调查覆盖。全部无结构化结果时，仍根据首版事实写结论。
 只返回 JSON，例如 {"overview":"一句总述","overview_refs":["F1"],"items":[{"text":"一句结论","refs":["F2"]}]}。
@@ -152,6 +168,11 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         return row
 
     saved = [dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
+    if startup := row.get('startup_state_comparison'):
+        saved.insert(0, dict(kind='startup_state', status=startup.get('status'), counts=startup.get('counts'),
+            executions=[dict(side=item['side'], state=item['state'],
+                             reason=_STARTUP_LIMITS.get(item.get('reason'), item.get('reason')))
+                        for item in startup.get('executions', ())]))
     counts = [f'{label} {row[key]} 帧' for label, key in (
         (('目标', 'target_count'), ('基线', 'baseline_count')) if has_baseline else (('当前版本', 'target_count'),))
         if type(row.get(key)) is int]
@@ -187,3 +208,44 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(
         summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'))))
+
+
+def compose_version_findings(rows, settings, check):
+    """Synthesize shared slow points from the same accepted operation evidence."""
+    from .summary_agent import request_report_json
+
+    if not settings:
+        return ''
+    saved = []
+    for row in rows:
+        check()
+        analysis = row.get('agent_analysis')
+        revision = (row.get('operation_evidence') or {}).get('operation_summary') or {}
+        if not analysis or not revision.get('overview'):
+            continue
+        evidence, _ = _investigation_facts(analysis, check)
+        evidence = _bounded_facts(evidence, INPUT_BYTES//12)
+        if evidence:
+            saved.append(dict(operation=row['atom_scene_operation'],
+                              findings=[revision['overview']['text'], *(item['text'] for item in revision['items'])],
+                              evidence=evidence))
+    facts = {f'F{i}': fact for i, fact in enumerate(_bounded_facts(saved, INPUT_BYTES//2), 1)}
+    if not facts:
+        return ''
+    prompt = _PROMPT + """
+本次生成版本总结。每个证据条目是一项已调查操作，findings 是该操作的总结，evidence 是已接纳的调查证据。
+总述优先讲多个操作共同慢在哪。只有相同指标在多个操作都有同方向测量时，才写共有的耗时差。
+正文讲共同点和少量场景特有差异，每项只写一次。不把样本内的观察扩展成整个版本的根因。
+整体操作用时、帧长和丢帧计数差不能单独成条。"""
+    try:
+        summary = asyncio.run(request_report_json(settings, prompt, dict(scope='version', facts=facts), check,
+            max_tokens=1300, temperature=0, validate=lambda answer: _validate(answer, facts)))
+    except native_unit.NativeUnitCancelled:
+        raise
+    except Exception as error:
+        check()
+        LOG.warning('stage=version_summary_composition status=unavailable error_type=%s', type(error).__name__)
+        return ''
+    items = ''.join(f'<li>{escape(item["text"])}</li>' for item in summary['items'])
+    return '<section lang="zh-CN"><p>'+escape(summary['overview']['text'])+'</p>'+(
+        '<ol>'+items+'</ol>' if items else '')+'</section>'

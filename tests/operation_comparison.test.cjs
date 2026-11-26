@@ -339,10 +339,15 @@ if(process.argv.includes('--chrome')){
         '<div id="operationAnalysisAnswer"></div></dialog>');
       const reportRow={...rows[0],operation_statistics:{html:'<body><section>'+
         '<details><summary>测试任务执行与对照覆盖</summary></details>'+
+        '<p><strong>启动条件待确认 · 目标 无法判定 1 次；基线 无法判定 1 次</strong></p>'+
         '<!-- operation-difference-details --></section></body>'},
         operation_evidence:{summary_html:summaryList,comparison_ledger:{findings:[]},
           details_html:'<details class="root-statistics-section"><summary><h3>执行对照明细</h3></summary>'+
-            '<table><tbody><tr><td>1.1.1.1</td><td>5 / 2</td></tr></tbody></table></details>'+
+            '<table><tbody><tr><td>1.1.1.1</td><td>5 / 2</td>'+
+            '<td>相差 +2.000 秒。时长按原始操作区间起止计算，包含分段录制间隙。同阶段仅在表列区间内核实。</td>'+
+            '</tr></tbody></table></details>'+
+            '<details><summary>操作时长核对</summary><p>时长</p></details>'+
+            '<details><summary>应用与操作事件核对</summary><p>事件</p></details>'+
             '<details><summary>查看对照明细</summary><p>旧逐帧明细</p></details>'}};
       await page.addScriptTag({content:`const REPORT_DATA={report_layout:{has_baseline:true},
         overview:{operation_comparison:{rows:[${JSON.stringify(reportRow)}]}}};
@@ -356,7 +361,8 @@ if(process.argv.includes('--chrome')){
           cells:Array.from(drawer.querySelectorAll('tbody td'),cell=>cell.textContent)};
       });
       assert(projected.titles.includes('执行对照明细'));
-      assert.deepEqual(projected.cells,['1.1.1.1','5 / 2']);
+      assert.deepEqual(projected.cells,['1.1.1.1','5 / 2',
+        '相差 +2.000 秒。时长按原始操作区间起止计算，包含分段录制间隙。同阶段仅在表列区间内核实。']);
       assert(!projected.titles.includes('查看对照明细'));
       console.log('ranked drawer keeps the execution comparison rows');
 
@@ -376,12 +382,18 @@ if(process.argv.includes('--chrome')){
         return {
           headings:Array.from(drawer.querySelectorAll('body > section > h2'),node=>node.textContent),
           finding:drawer.querySelector('body > section li')?.textContent,
-          cells:Array.from(drawer.querySelectorAll('tbody td'),cell=>cell.textContent)
+          cells:Array.from(drawer.querySelectorAll('tbody td'),cell=>cell.textContent),
+          titles:Array.from(drawer.querySelectorAll('summary'),node=>node.textContent),
+          text:drawer.body.textContent
         };
       });
       assert.deepEqual(revised.headings,['总结','辅助统计与快速分析','Codrax Agent 深入调查']);
       assert.equal(revised.finding,'P1 布局耗时存在差异。 帧级因果未证实');
-      assert.deepEqual(revised.cells,projected.cells);
+      assert.deepEqual(revised.cells,['1.1.1.1','5 / 2','相差 +2.000 秒。含录制间隙。']);
+      assert(revised.titles.includes('执行对照明细'));
+      assert(!revised.titles.includes('操作时长核对'));
+      assert(!revised.titles.includes('应用与操作事件核对'));
+      assert(!revised.text.includes('启动条件待确认'));
     }finally{await browser.close();}
   })().catch(error=>{console.error(error);process.exitCode=1;});
 }
