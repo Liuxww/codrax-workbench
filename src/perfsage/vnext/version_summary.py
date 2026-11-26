@@ -19,7 +19,6 @@ SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 TWO_STEP_GUIDES=('version-execution-comparison.md','version-findings-summary.md')
 TWO_STEP_POLICY='version-execution-and-operation-findings/7'
-COMPARISON_EDITOR_PREFIX='不读取或分析源码，只根据 Trace 和前置分析取证。'
 
 
 def _two_step_enabled(result):
@@ -655,7 +654,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     identity=stable_id('version-investigation',dict(schema=summary_agent.SCHEMA,input_sha256=checksum,
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
-        **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY,COMPARISON_EDITOR_PREFIX)) if unified else {}),
+        **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
         **(dict(rollup_guide_sha256=digest(Path(__file__).with_name('guides')/'version-operation-summary.md')) if summary_only else {}),
         **(dict(version_guides=_version_guides()) if two_step else {}),
         investigation=investigations.identity() if investigations is not None else None))
@@ -683,7 +682,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
             atomic_json(directory/'request.json',packet,ensure_ascii=False)
             summary=_deterministic_version_summary(account or {},operation_rows,summaries)
             summary['html'],summary['editor_receipt']=summary_editor.edit(
-                settings,summary['html'],lambda:check_cancelled(cancelled),prompt_prefix=COMPARISON_EDITOR_PREFIX)
+                settings,summary['html'],lambda:check_cancelled(cancelled))
             if summary['editor_receipt']['status']=='langchain_verified':
                 summary['generation_mode']='langchain_verified_operations'
             from .summary_investigation_json import refresh_investigation_html

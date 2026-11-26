@@ -473,7 +473,8 @@ def _prompt(request,*,attached_preanalysis=False):
     vsync=scope.get('do_frame_vsync_id')
     if vsync is None:vsync=scope.get('vsync_id')
     if vsync is None:vsync='未知'
-    prompt=('分析所附 Trace 中以主线程 TID={tid} 定位的目标帧及其已关联参与线程，主线程 Trace 绝对时间窗 {start}..{end} 微秒。'
+    prompt=('不读取或分析源码，只根据 Trace 和前置分析取证。\n'
+            '分析所附 Trace 中以主线程 TID={tid} 定位的目标帧及其已关联参与线程，主线程 Trace 绝对时间窗 {start}..{end} 微秒。'
             '帧 VSYNC={vsync}，丢帧判据={detector}，阈值={threshold} ms。'
             '问题：该线程在此窗口内为何未及时完成绘帧？沿真实唤醒/调度/函数/锁/IO 链定位，'
             '明确导致目标帧延迟的线程 TID、函数或资源及发生区间；区分目标自身与依赖线程。'

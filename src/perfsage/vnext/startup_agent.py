@@ -19,6 +19,7 @@ SCHEMA='startup-agent-report/1'
 def prompt(packet):
     if packet.get('analysis_intensity')=='medium':
         return (
+            '不读取或分析源码，只根据 Trace 和前置分析取证。\n'
             '只调查 unresolved_questions 列出的区间。附件是一整次启动的文本 Trace，'
             '其余事件仅用于上下文。按问题编号给出结论、线程/PID/TID、原始时间戳和 Trace 证据。'
             '已有原生结论保留。证据不足时标为原因待确认，不将整个启动时长归因于局部问题。'
@@ -26,6 +27,7 @@ def prompt(packet):
             +packet['startups'][0]['trace_text_path']+'\n'
             +json.dumps(packet,ensure_ascii=False,separators=(',',':')))
     return (
+        '不读取或分析源码，只根据 Trace 和前置分析取证。\n'
         '分析任务：分析下列应用启动的关键路径、阶段耗时、线程调度、阻塞/唤醒依赖和可优化原因，'
         '由你完成全部启动分析并生成最终中文报告。若同时有目标/基线，核实可比性后分析差异；'
         '不能证明可比时明确说明。保留预分析的已观测信息，也可用 Trace 证据纠正它。'

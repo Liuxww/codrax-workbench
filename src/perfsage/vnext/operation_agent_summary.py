@@ -999,7 +999,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             if config and version_requested:
                 from .summary_editor import edit
                 summary=overview['agent_version_summary']
-                html,receipt=edit(config,summary['html'],check,prompt_prefix=version_summary.COMPARISON_EDITOR_PREFIX)
+                html,receipt=edit(config,summary['html'],check)
                 summary=dict(summary,html=html,editor_receipt=receipt)
                 if receipt['status']=='langchain_verified':
                     summary['generation_mode']='langchain_verified_operations'

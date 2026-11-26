@@ -799,8 +799,7 @@ def edit_summaries(context, result, check, *, on_progress=None):
         return result
     guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
     def compose(evidence, field):
-        html, receipt = edit(settings, evidence[field], check, guide=guide,
-                             prompt_prefix='不读取或分析源码，只根据 Trace 和前置分析取证。')
+        html, receipt = edit(settings, evidence[field], check, guide=guide)
         return dict(evidence, generation_mode='langchain' if receipt['status']=='langchain_verified' else 'deterministic',
                     editor_receipt=receipt, **{field:html})
 

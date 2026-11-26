@@ -82,7 +82,8 @@ def prompt(prepared, message, history, trace_path, exported=None):
                    trace=dict(path=str(trace_path), identity=prepared['source']['source_identity']))
     if exported is not None:
         handoff['trace']['conversion'] = exported
-    return ('这是用户发起的应用性能调查，不对应现有分析任务类型，不创建或重跑任务。'
+    return ('不读取或分析源码，只根据 Trace 和前置分析取证。\n'
+            '这是用户发起的应用性能调查，不对应现有分析任务类型，不创建或重跑任务。'
             '读取授权原始Trace，保留用户指定的应用和时间范围，不默认转换为丢帧分析。'
             'scope.time_range为用户指定的半开区间；start_ns/end_ns是整数纳秒字符串。'
             'trace-relative表示相对Trace起点，trace-local表示原Trace时钟，trace-auto需先用Trace事实核验时域；'

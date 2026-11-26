@@ -211,6 +211,7 @@ def _prompt(prepared, message, history, trace_path, exported):
             excerpts=prepared['report'].get('excerpts', [])))
     handoff['frame_window_seconds']=dict(time_start=frame['start_ns']/1e9,time_end=frame['end_ns']/1e9)
     return (
+        '不读取或分析源码，只根据 Trace 和前置分析取证。\n'
         '这是用户发起的单份 Trace 进一步调查，不是工作台新建或重跑分析任务。'
         '读取附带的文本 ftrace 片段，聚焦已保存帧、线程和半开窗口 [start_ns,end_ns)，'
         '时间为原 Trace 时钟的整数纳秒；不要把 vsync ID、展示序号和 observation_id 混用。'

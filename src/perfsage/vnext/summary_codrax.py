@@ -20,7 +20,8 @@ from .importer import detect, digest
 SCHEMA = 'codrax-summary-investigation/12-frame-answers'
 PAGE_BYTES = 16000
 
-INVESTIGATION_PROMPT = '''你是 codrax agent，本轮负责自主调查丢帧版本问题，不是改写单帧根因。
+INVESTIGATION_PROMPT = '''不读取或分析源码，只根据 Trace 和前置分析取证。
+你是 codrax agent，本轮负责自主调查丢帧版本问题，不是改写单帧根因。
 版本对比只调查已交付的同执行ID、同操作对应范围。输入计数仅覆盖这一范围；无对应Trace的执行由宿主另列，不进入本轮LLM，不推断其根因或借用别次执行。对比提供的文本是允许操作窗口的原生裁片，完整原Trace由宿主保留；不自行查找原文件或扩大到未交付操作。
 先读已附调查清单和保存事实，再自行选择假设、代表执行、正常对照、反例及查询顺序。
 先读 briefing.json 与 root-comparisons.jsonl，按每组 target/baseline 的 affected_frames、known_impact_ns、unquantified_roots 比较对应范围内的影响，再读 execution-pairs.jsonl 的可读执行标签与双方文件。根因记录的 evidence 指向 root-evidence.jsonl 的确切行范围，包含原根因名称、计量口径和事实角色。baseline_analysis 是基线独立分析，paired_baseline_reference 是配对参考；同一物理帧的两套记录可能不同，原生统计仍沿用原口径，不由此直接推断运行时性能变化。same_frame_other_analysis 只表示同帧另一个分析记录，不表示它确认该根因。briefing 的 operation_baseline_root_fact_coverage 是操作级事实覆盖，不是某根因影响帧数。facts-index.jsonl 的 original_trace_sha256 是原始文件身份，operation_windows.text.delivered_sha256 是实际交付裁片的内容身份；不从原文件哈希差推断裁片内容不同，不从文件名猜版本。没有丢帧的来源也保留在索引中。
