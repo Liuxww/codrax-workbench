@@ -1,7 +1,7 @@
 import pytest
 
 from perfsage.vnext import summary_agent
-from perfsage.vnext.operation_summary import _validate, compose_operation_summary, compose_version_findings
+from perfsage.vnext.operation_summary import _investigation_facts, _validate, compose_operation_summary, compose_version_findings
 from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
 
 
@@ -14,6 +14,19 @@ def test_summary_rejects_repeating_a_measurement_from_the_overview():
     with pytest.raises(ValueError, match='repeats quantities'):
         _validate(dict(overview='目标测量多 +59.717 毫秒。', overview_refs=['F1'], items=items), facts)
     assert _validate(dict(overview='目标慢在测量阶段。', overview_refs=['F1'], items=items), facts)['items']
+
+
+@pytest.mark.parametrize('metric', ['DrawFrames', 'Choreographer#doFrame 3550', 'H:ReceiveVsync', 'frame.window_duration'])
+def test_summary_does_not_accept_frame_container_timing_as_a_finding(metric):
+    frame = dict(status='succeeded', comparison_id='one', target_frame=dict(observation_id='f', vsync_id=1),
+                 investigation_json=dict(comparisons=[dict(metric=metric, delta=2_000_000,
+                     baseline=dict(value=3_000_000, coverage='complete'),
+                     current=dict(value=5_000_000, caliber='closed_sync_span', coverage='complete'))]))
+    facts, _ = _investigation_facts(dict(frame_comparisons=[frame]), lambda: None)
+    assert facts[0]['kind'] == 'frame_context'
+    with pytest.raises(ValueError, match='top-level frame timing'):
+        _validate(dict(overview='未定位到具体环节。', overview_refs=['F1'],
+                       items=[dict(text='目标帧多 2 ms。', refs=['F1'])]), {'F1': facts[0]})
 
 
 @pytest.mark.parametrize('available', [True, False])

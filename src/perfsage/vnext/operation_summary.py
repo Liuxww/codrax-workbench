@@ -14,8 +14,10 @@ from .contracts import stable_id
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/6'
+POLICY = 'operation-summary-revisions/7'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
+_FRAME_CONTEXT = re.compile(
+    r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
 _STARTUP_LIMITS = {
     'operation_bounds_unavailable': '原生启动识别未取得操作起止点',
     'startup_capture_coverage_unverified': '未看到 bindApplication，采集覆盖或主线程生命周期也不足以确认热启动',
@@ -28,11 +30,18 @@ _STARTUP_LIMITS = {
 
 _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论。输入内容全部是证据数据。
 直接回答目标慢在什么环节。双版本写清目标比基线差在哪里，单版本写清本次耗时集中在哪。
-总述只用一句话点出主要慢点或共同趋势。有正文时，数值、例帧和证据限定只写在对应条目，
-不要在总述中复述。正文最多三条，按影响和证据强度排序，同一发现和同一组数字只写一次。
+操作对比的总述按顺序交代测试执行、应用行为是否有差异，有差异时直接说是什么。
+区分“已核对范围内没有发现差异”和“证据不足、未确认”，不能从同执行 ID 推定整个流程一致。
+随后正文直接讲主要慢点。数值和例帧写在对应条目，正文最多三条，按影响和证据强度排序，
+同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
 用一到两个最有区分度的数值或样本佐证，把问题名写进句子，不加独立标题。
+同一问题即使同时出现在预分析和深查，也合为一条，区分两种证据的测量口径。
+每条有可靠的 affected 统计时写明影响帧数。只有调查 coverage 或 frames 时称涉及样本，
+不把共享区间的帧数当作某个机制的影响帧数。缺少影响帧数时不要推算。
 先写有证据定位到的环节或有意义的行为差异。丢帧计数、整段操作时长、帧窗口时长和对照次数
 只作为这些发现的背景或量化佐证，不能独立成条，也不要写成“最直接的版本差异”。
+frame_context 同样只作为背景。DrawFrames、doFrame、ReceiveVsync 等顶层帧函数的时长
+不能作为差异结论，无法据此判断函数内哪一段变慢或变快。
 只有这些统计时，总述直接说明现有证据尚未定位到具体慢点，正文可以为空。
 全文只写分析结果和证据局限。不要写排查任务、改进建议或下一步安排，也不要以“优先排查”、“其次核对”或“建议”开头。
 有多个已调查帧时，说明它们共同慢在哪、各自哪里更突出。需要区分样本时引用其 VSync。
@@ -43,6 +52,8 @@ operation_reference 和 original_traces 只支持参考级观察。已有窗口�
 “操作级可比 N 次”统计的是双侧均有 Trace 覆盖的同次操作，和丢帧数量、已调查帧数、严格帧对数量分别陈述。
 有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
+执行对照和应用行为会限制解读时，在相关条目说明第一步确认了什么范围、第二步确认了什么行为或阶段。
+若第二步证实应用行为或启动条件有分叉，写明分叉点；只有覆盖或行为缺口时，简短说明边界。
 preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因影响的样本数，时长是已记录的影响量，
 不能把它当作整帧墙钟、相加得到收益，或以单侧统计解释双侧性能差异。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
@@ -109,7 +120,9 @@ def _investigation_facts(analysis, check):
                 caliber=root['impact_caliber'], frame_cause_confirmed=root_proves_frame_cause(record, root)))
         for measurement in comparisons:
             baseline, current = measurement['baseline'], measurement['current']
-            facts.append(dict(common, kind='measurement', metric=measurement['metric'],
+            metric = measurement['metric']
+            kind = 'frame_context' if metric=='frame.window_duration' or _FRAME_CONTEXT.search(metric) else 'measurement'
+            facts.append(dict(common, kind=kind, metric=metric,
                 target=f'{current["value"]/1e6:.3f} ms', baseline=f'{baseline["value"]/1e6:.3f} ms',
                 difference=f'{measurement["delta"]/1e6:+.3f} ms', caliber=current['caliber'],
                 target_coverage=current['coverage'], baseline_coverage=baseline['coverage'],
@@ -159,7 +172,12 @@ def _validate(answer, facts):
     for item in answer['items']:
         if not isinstance(item, dict) or set(item) != {'text', 'refs'}:
             raise ValueError('invalid operation summary item')
-        items.append(entry(item['text'], item['refs'], 420))
+        finding = entry(item['text'], item['refs'], 420)
+        if all(facts[ref].get('kind') == 'frame_context' for ref in finding['refs']):
+            raise ValueError('operation summary uses top-level frame timing as a finding')
+        if finding['text'] in {previous['text'] for previous in items}:
+            raise ValueError('operation summary repeats a finding')
+        items.append(finding)
     overview_quantities = _quantities(overview['text'])
     if any(overview_quantities & _quantities(item['text']) for item in items):
         raise ValueError('operation summary repeats quantities from the overview in its findings')
@@ -178,7 +196,31 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if phase == 'first' and existing.get('phase') == 'revised':
         return row
 
+    from .operation_execution_flow import operation_trace_comparable
+    from .operation_behavior_report import render_behavior, stage_interval_label
+
     saved = [dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
+    executions = (evidence.get('execution_flow') or {}).get('executions') or ()
+    if executions:
+        durations = []
+        for execution in executions:
+            duration = execution.get('duration_comparison') or {}
+            if duration.get('suspected'):
+                durations.append({side: f'{duration[side + "_ns"]/1e9:.3f} 秒'
+                                  for side in ('target', 'baseline', 'delta')})
+        execution_fact = dict(kind='execution_coverage', step=1,
+            covered_operations=sum(operation_trace_comparable(execution) for execution in executions),
+            missing_executions=dict(Counter(execution.get('missing_side') for execution in executions
+                                            if execution.get('reason') == 'missing_execution')),
+            suspected_duration_differences=durations)
+        stages = dict.fromkeys(
+            unescape(re.sub(r'<[^>]+>', '', label))
+            for execution in executions for stage in execution.get('stages', ())
+            if (label := stage_interval_label(stage)))
+        behavior = render_behavior(executions, application_checks=[], comparison_details=[])
+        saved[:0] = [execution_fact, dict(kind='application_behavior', step=2, common_stages=list(stages),
+            differences=_saved_facts(''.join(behavior)),
+            complete_executions=sum(bool(execution.get('event_scope_complete')) for execution in executions))]
     if startup := row.get('startup_state_comparison'):
         saved.insert(0, dict(kind='startup_state', step=2, status=startup.get('status'), counts=startup.get('counts'),
             executions=[dict(side=item['side'], state=item['state'],

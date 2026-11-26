@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from perfsage.vnext.operation_behavior_report import execution_stage_labels
@@ -22,10 +24,13 @@ def test_execution_details_show_operation_edges_without_counting_them_as_stages(
            for side, sid in sources.items()}
     labels = execution_stage_labels(execution, [dict(start=start, end=end)]).split('<br>')
 
-    assert '从操作开始（操作列表边界）到回到前台（0.00 ms / 0.00 ms，边界重合）' == labels[0]
-    assert f'<code>{focus}</code>' in labels[1]
-    assert '到操作结束（操作列表边界）（10.00 ms / 10.00 ms，仅对照起止时长）' in labels[2]
+    assert '操作列表边界' in labels[0] and focus in labels[1]
+    assert [re.sub(r'<[^>]+>', '', label) for label in labels] == [
+        '操作开始 → 回到前台（起点重合）',
+        '回到前台 → 窗口焦点变化',
+        '窗口焦点变化 → 操作结束（仅起止时长 10.00 ms / 10.00 ms）',
+    ]
 
     end = {side: dict(kind='operation_end') for side in sources}
     labels = execution_stage_labels(execution, [dict(start=start, end=end)])
-    assert labels.count('到操作结束') == 1
+    assert labels.count('→ 操作结束') == 1

@@ -20,14 +20,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   };
   const codraxReportDocument = html => {
     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">';
-    const lightScheme='<style>:root{color-scheme:only light!important}</style>';
+    const embeddedStyle='<style>:root{color-scheme:only light!important}'+
+      '.codrax-report-deferred{content-visibility:auto;contain-intrinsic-size:auto 400px}</style>';
     html=html.replace(/<h1\b[^>]*>\s*问题\s*<\/h1>\s*<pre class="user-request">[\s\S]*?<\/pre>\s*/,'')
       .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,(_,open,css,close)=>
         open+css.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi,'@media not all')+close);
+    html=html.replace(/<(table|pre)\b[^>]*>[\s\S]*?<\/\1>/gi,block=>block.length>=16384
+      ?'<div class="codrax-report-deferred">'+block+'</div>':block);
     const head=/^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>/i.exec(html);
     const doctype=/^\s*<!doctype\b[^>]*>/i.exec(html);
     const offset=head?.[0].length||doctype?.[0].length||0;
-    return html.slice(0,offset)+policy+lightScheme+html.slice(offset);
+    return html.slice(0,offset)+policy+embeddedStyle+html.slice(offset);
   };
   const codraxReportMarkdown = text => text.replace(
     /^\s*# 问题[ \t]*\r?\n\s*```text codrax-user-request[^\r\n]*\r?\n[\s\S]*?^\s*```[ \t]*\r?\n\s*/m,'');
@@ -158,7 +161,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       }
       return sections;
     }
-    function operationWithInvestigation(html,evidence,frames,single){
+    function operationWithInvestigation(html,evidence,frames,single,originalReports){
       const revision=evidence.operation_summary;
       const summary=evidence.summary_html||'';
       const parts=summary.split(/<!-- (?:codrax|single-version)-investigation-summary -->/,2);
@@ -182,7 +185,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const label=result.target_frame.vsync_id==null?'区间调查':'VSync '+esc(result.target_frame.vsync_id);
         const scope=revision&&['operation_reference','original_traces'].includes(result.context_basis)?' · 参考窗口':'';
         const original=result.answer_html
-          ?`<iframe sandbox loading="lazy" title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0" srcdoc="${esc(codraxReportDocument(result.answer_html))}"></iframe>`
+          ?`<p data-codrax-report-status role="status">正在加载原始报告…</p><iframe sandbox hidden
+              data-codrax-report-index="${originalReports.push(result.answer_html)-1}"
+              title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0"></iframe>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(codraxReportMarkdown(result.answer_markdown))}</pre>`:'';
         const related={target:new Map(),baseline:new Map()};
         for(const member of members){
@@ -302,22 +307,42 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     }
     if(dialog&&answer&&title&&close){
       let activeAnalysis=null;
+      let activeReports=[];
       function clearAnalysis(){
         activeAnalysis=null;
+        activeReports=[];
         answer.removeAttribute('srcdoc');
       }
-      function openAnalysis(row,label,html){
+      function openAnalysis(row,label,html,originalReports){
         operationSummaryReturn=null;
         if(returnButton)returnButton.hidden=true;
         activeAnalysis=row;
+        activeReports=originalReports;
         title.textContent=label;
         // The iframe has an opaque origin. Restore focus inside it by message.
-        const frameNavigation=`<script>document.addEventListener('click',function(event){
+        const frameNavigation=`<script>document.addEventListener('toggle',function(event){
+          if(!event.target.open)return;
+          const frame=event.target.querySelector(':scope > iframe[data-codrax-report-index]');
+          if(!frame||frame.dataset.requested)return;
+          frame.dataset.requested='true';
+          parent.postMessage({type:'codrax-load-operation-report',index:Number(frame.dataset.codraxReportIndex)},'*');
+        },true);document.addEventListener('click',function(event){
           const button=event.target.closest('[data-codrax-investigation-frame]');
           if(button)parent.postMessage({type:'codrax-focus-frame',observation_id:button.dataset.codraxInvestigationFrame,
             side:button.dataset.codraxSide},'*');
         });window.addEventListener('message',function(event){
-          if(event.source!==parent||event.data?.type!=='codrax-restore-frame-link')return;
+          if(event.source!==parent)return;
+          if(event.data?.type==='codrax-operation-report-document'){
+            const frame=document.querySelector('iframe[data-codrax-report-index="'+event.data.index+'"]');
+            if(!frame)return;
+            frame.addEventListener('load',()=>{
+              frame.parentElement.querySelector('[data-codrax-report-status]').hidden=true;
+              frame.hidden=false;
+            },{once:true});
+            frame.srcdoc=event.data.html;
+            return;
+          }
+          if(event.data?.type!=='codrax-restore-frame-link')return;
           const {comparison_id,observation_id,side}=event.data;
           const selector=comparison_id?'[data-codrax-frame]':'[data-codrax-investigation-frame],[data-codrax-observation]';
           const button=Array.from(document.querySelectorAll(selector))
@@ -332,10 +357,18 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const summaryStyles=document.getElementById('summaryProblemStyles')?.innerHTML||'';
         const hasFrameLinks=html?.includes('data-codrax-frame=')||html?.includes('data-codrax-observation=')||
           html?.includes('data-codrax-investigation-frame=');
-        answer.srcdoc=(html||'')+summaryStyles+(hasFrameLinks?frameNavigation:'');
+        answer.srcdoc=(html||'')+summaryStyles+(hasFrameLinks||originalReports.length?frameNavigation:'');
         dialog.showModal();
       }
       globalThis.addEventListener('message',event=>{
+        if(event.data?.type==='codrax-load-operation-report'){
+          if(!dialog.open||event.source!==answer.contentWindow||!Number.isInteger(event.data.index))return;
+          const index=event.data.index;
+          const original=activeReports[index];
+          if(original)event.source.postMessage({type:'codrax-operation-report-document',index,
+            html:codraxReportDocument(original)},'*');
+          return;
+        }
         if(event.data?.type==='codrax-open-version-operation'){
           const frame=document.querySelector('#versionSummaryPanel [data-fit-version-summary]');
           if(frame&&event.source===frame.contentWindow&&Number.isInteger(event.data.row))
@@ -379,9 +412,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const single=!hasBaseline&&evidence?.schema==='single-version-summary/1';
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
+        const originalReports=[];
         const html=single||stagedComparison||evidence?.operation_summary?operationWithInvestigation(documentHtml,evidence,
-          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single):withOperationEvidence(documentHtml,evidence);
-        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html);
+          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports):withOperationEvidence(documentHtml,evidence);
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html,originalReports);
       };
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');

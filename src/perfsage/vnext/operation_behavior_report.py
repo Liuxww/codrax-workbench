@@ -1,6 +1,6 @@
 """Project saved high-level application evidence into the operation summary."""
 from collections import Counter, defaultdict
-from html import escape
+from html import escape, unescape
 import re
 
 
@@ -36,20 +36,36 @@ def event_label(event):
     return trace_endpoint_label(meaning, event.get('trace_point'))
 
 
-def stage_interval_label(stage):
+def stage_interval_label(stage, *, compact=False):
     endpoints = []
     for key in ('start', 'end'):
         pair = stage.get(key) or {}
-        target, baseline = (event_label(pair.get(side) or {}) for side, _ in _SIDES)
+        labels = []
+        for side, _ in _SIDES:
+            event = pair.get(side) or {}
+            if compact and event.get('kind') == 'focus_change':
+                labels.append('窗口焦点变化')
+            elif compact and (meaning := EVENT_KIND_LABELS.get(event.get('kind'))):
+                labels.append(meaning)
+            else:
+                labels.append(event_label(event))
+        target, baseline = labels
         if not target or not baseline:
             return None
         endpoints.append(target if target == baseline else f'目标 {target}、基线 {baseline}')
-    return f'从{endpoints[0]}到{endpoints[1]}'
+    return ' → '.join(endpoints) if compact else f'从{endpoints[0]}到{endpoints[1]}'
 
 
 def execution_stage_labels(execution, stages):
     """Show the operation edges without adding them to the common stages."""
-    labels = [stage_interval_label(stage) or '区间起止事件待核实' for stage in stages]
+    def display(stage, note=''):
+        label = stage_interval_label(stage, compact=True)
+        if not label:
+            return '区间起止事件待核实'
+        detail = escape(unescape(re.sub(r'<[^>]+>', '', stage_interval_label(stage))))
+        return f'<span title="{detail}">{label}</span>'+note
+
+    labels = [display(stage) for stage in stages]
     sources = execution.get('paired_sources') or {}
     boundaries = execution.get('operation_boundaries') or {}
     for index, key, direction in ((0, 'start', 1), (-1, 'end', -1)):
@@ -71,12 +87,12 @@ def execution_stage_labels(execution, stages):
         if len(times) != len(_SIDES):
             continue
         bounds = dict(start=edge, end=anchor) if key=='start' else dict(start=anchor, end=edge)
-        label = stage_interval_label(bounds)
-        if label:
+        if any(times):
             duration = ' / '.join(f'{ns/1e6:.2f} ms' for ns in times)
-            qualifier = '边界重合' if not any(times) else '仅对照起止时长'
-            labels.insert(0 if key=='start' else len(labels),
-                          f'{label}（{duration}，{qualifier}）')
+            note = f'（仅起止时长 {duration}）'
+        else:
+            note = '（起点重合）' if key=='start' else '（终点重合）'
+        labels.insert(0 if key=='start' else len(labels), display(bounds, note))
     return '<br>'.join(labels)
 
 

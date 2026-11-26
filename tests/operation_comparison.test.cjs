@@ -94,7 +94,11 @@ for(const revised of [false,true]){
  assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
  assert(!html.includes('帧级因果未证实')&&html.includes('本轮深查证据不全'));
  assert.equal(html.includes('保留已发布总结'),!revised);
- assert(html.includes('原始报告')&&html.includes('分析失败')&&!html.includes('旧版补充归纳'));
+ assert(html.includes('正在加载原始报告')&&html.includes('分析失败')&&!html.includes('旧版补充归纳'));
+ drawer.message({type:'codrax-load-operation-report',index:0},{});
+ assert.equal(drawer.restoreMessages.length,0);
+ drawer.message({type:'codrax-load-operation-report',index:0});
+ assert(drawer.restoreMessages[0].html.includes('<p>原始报告</p>'));
  assert(html.includes(' · 参考窗口</summary>'));
  assert(!html.includes(summaryList)&&!html.includes('对照帧时长差异'));
 }
@@ -120,8 +124,9 @@ for(const hasBaseline of [false,true]){
  drawer.open(0);
  const html=drawer.answer.srcdoc;
  assert(html.includes('<p>结构化发现</p>'));
- assert.equal(html.split('Original interval HTML').length-1,1);
- assert(html.includes('<iframe sandbox loading="lazy"')&&!html.includes('Markdown for shared interval'));
+ assert(!html.includes('Original interval HTML'));
+ assert.equal(html.split('data-codrax-report-index="0"').length-1,1);
+ assert(html.includes('<iframe sandbox hidden')&&!html.includes('Markdown for shared interval'));
  assert(html.includes('Markdown fallback &lt;example&gt;')&&html.includes('分析失败（超时）'));
  assert(!html.includes('Prompt omitted from drawer'));
  for(const id of ['target-1','target-2','target-3','target-4',...(hasBaseline?['baseline']:[])])
@@ -338,7 +343,7 @@ if(process.argv.includes('--chrome')){
       await page.setContent('<table><tbody id="operationComparisonRows"></tbody></table>'+
         '<div id="operationComparisonPager"></div><dialog id="operationAnalysisDialog">'+
         '<button id="operationAnalysisClose"></button><h2 id="operationAnalysisTitle"></h2>'+
-        '<iframe id="operationAnalysisAnswer"></iframe></dialog>');
+        '<iframe id="operationAnalysisAnswer" sandbox="allow-scripts"></iframe></dialog>');
       const reportRow={...rows[0],operation_statistics:{html:'<body><section>'+
         '<details><summary>测试任务执行与对照覆盖</summary></details>'+
         '<p><strong>启动条件待确认 · 目标 无法判定 1 次；基线 无法判定 1 次</strong></p>'+
@@ -405,8 +410,10 @@ if(process.argv.includes('--chrome')){
       assert(!revised.titles.includes('应用与操作事件核对'));
       assert(!revised.text.includes('启动条件待确认'));
       const drawer=page.frameLocator('#operationAnalysisAnswer');
+      assert.equal(await drawer.locator('iframe[data-codrax-report-index]').getAttribute('srcdoc'),null);
       await drawer.locator('summary').filter({hasText:'VSync 1'}).click();
       const original=drawer.frameLocator('iframe[title="codrax agent 原始调查结果"]');
+      await original.getByRole('heading',{name:'回答',exact:true}).waitFor();
       assert.deepEqual(await original.locator('body').evaluate(body=>[
         body.textContent,getComputedStyle(body).backgroundColor,getComputedStyle(body).color
       ]),['运行时附件回答Codrax 原始报告','rgb(255, 255, 255)','rgb(32, 33, 36)']);
