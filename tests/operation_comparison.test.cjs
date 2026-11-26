@@ -106,7 +106,8 @@ for(const hasBaseline of [false,true]){
    baseline_frames:hasBaseline?[baseline]:[],answer_markdown:'Markdown for shared interval'},
   {investigation_id:'shared',status:'succeeded',target_frame:{observation_id:'target-2',vsync_id:12,report_frame_keys:['older-key','target-2']},
    baseline_frames:hasBaseline?[baseline]:[],answer_html:'<p>Original interval HTML</p>',answer_markdown:'Markdown for shared interval'},
-  {investigation_id:'text',status:'succeeded',target_frame:{observation_id:'target-3',vsync_id:13},answer_markdown:'Markdown fallback <example>'},
+ {investigation_id:'text',status:'succeeded',target_frame:{observation_id:'target-3',vsync_id:13},
+   answer_markdown:'# 问题\n\n```text codrax-user-request\nPrompt omitted from drawer\n```\n\nMarkdown fallback <example>'},
   {investigation_id:'status',status:'timed_out',target_frame:{observation_id:'target-4',vsync_id:14}}
  ];
  const row={...rows[0],operation_statistics:{html:'<html><body><p>统计</p></body></html>'},
@@ -122,6 +123,7 @@ for(const hasBaseline of [false,true]){
  assert.equal(html.split('Original interval HTML').length-1,1);
  assert(html.includes('<iframe sandbox loading="lazy"')&&!html.includes('Markdown for shared interval'));
  assert(html.includes('Markdown fallback &lt;example&gt;')&&html.includes('分析失败（超时）'));
+ assert(!html.includes('Prompt omitted from drawer'));
  for(const id of ['target-1','target-2','target-3','target-4',...(hasBaseline?['baseline']:[])])
   assert.equal(html.split(`data-codrax-investigation-frame="${id}"`).length-1,1);
  const script=html.match(/<script>([\s\S]*?)<\/script>$/)[1];
@@ -379,7 +381,8 @@ if(process.argv.includes('--chrome')){
           answer_html:'<!doctype html><html><head><style>'+
             ':root{color-scheme:light dark;--bg:#fff;--fg:#202124}body{background:var(--bg);color:var(--fg)}'+
             '@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3}}'+
-            '</style></head><body><p>Codrax 原始报告</p></body></html>'
+            '</style></head><body><h1 id="heading">问题</h1><pre class="user-request">发给 Agent 的问题</pre>'+
+            '<h2>运行时附件</h2><h1>回答</h1><p>Codrax 原始报告</p></body></html>'
         }]};
       });
       await page.locator('[data-operation-analysis]').click();
@@ -406,7 +409,7 @@ if(process.argv.includes('--chrome')){
       const original=drawer.frameLocator('iframe[title="codrax agent 原始调查结果"]');
       assert.deepEqual(await original.locator('body').evaluate(body=>[
         body.textContent,getComputedStyle(body).backgroundColor,getComputedStyle(body).color
-      ]),['Codrax 原始报告','rgb(255, 255, 255)','rgb(32, 33, 36)']);
+      ]),['运行时附件回答Codrax 原始报告','rgb(255, 255, 255)','rgb(32, 33, 36)']);
     }finally{await browser.close();}
   })().catch(error=>{console.error(error);process.exitCode=1;});
 }

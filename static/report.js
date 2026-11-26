@@ -21,13 +21,16 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   const codraxReportDocument = html => {
     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">';
     const lightScheme='<style>:root{color-scheme:only light!important}</style>';
-    html=html.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,(_,open,css,close)=>
-      open+css.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi,'@media not all')+close);
+    html=html.replace(/<h1\b[^>]*>\s*问题\s*<\/h1>\s*<pre class="user-request">[\s\S]*?<\/pre>\s*/,'')
+      .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,(_,open,css,close)=>
+        open+css.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi,'@media not all')+close);
     const head=/^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>/i.exec(html);
     const doctype=/^\s*<!doctype\b[^>]*>/i.exec(html);
     const offset=head?.[0].length||doctype?.[0].length||0;
     return html.slice(0,offset)+policy+lightScheme+html.slice(offset);
   };
+  const codraxReportMarkdown = text => text.replace(
+    /^\s*# 问题[ \t]*\r?\n\s*```text codrax-user-request[^\r\n]*\r?\n[\s\S]*?^\s*```[ \t]*\r?\n\s*/m,'');
   const uniq = values => [...new Set(values.filter(v => v !== null && v !== undefined && String(v).trim() !== ""))]
     .sort((a,b)=>String(a).localeCompare(String(b),"zh-CN"));
   const setOptions = (el, values, current, maxLabelLength=0, labelFor=null) => {
@@ -180,7 +183,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const scope=revision&&['operation_reference','original_traces'].includes(result.context_basis)?' · 参考窗口':'';
         const original=result.answer_html
           ?`<iframe sandbox loading="lazy" title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0" srcdoc="${esc(codraxReportDocument(result.answer_html))}"></iframe>`
-          :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.answer_markdown)}</pre>`:'';
+          :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(codraxReportMarkdown(result.answer_markdown))}</pre>`:'';
         const related={target:new Map(),baseline:new Map()};
         for(const member of members){
           const target=member.target_frame;
@@ -541,7 +544,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           section.appendChild(iframe);
         }else{
           const answer=document.createElement('pre');
-          answer.textContent=result.answer_markdown||(generation.active?'结论生成中。':result.error||'未取得有效分析结论。');
+          answer.textContent=result.answer_markdown?codraxReportMarkdown(result.answer_markdown):
+            generation.active?'结论生成中。':result.error||'未取得有效分析结论。';
           section.appendChild(answer);
         }
         if(result.error&&!generation.active&&(result.answer_html||result.answer_markdown)){
