@@ -184,7 +184,10 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
         row,=output['overview']['operation_comparison']['rows']
         assert summary['status']=='succeeded' and summary['schema']==SCHEMA
         assert row['target_count']==3 and row['operation_evidence']['schema']==SCHEMA
-        assert not any(item['action']=='summary_model' for item in calls)
+        operation_summary=row['operation_evidence']['operation_summary']
+        assert operation_summary['phase']=='first'
+        assert operation_summary['overview']['text']=='SYNTHETIC_OPERATION_SUMMARY_FIRST'
+        assert [item['phase'] for item in calls if item['action']=='summary_model']==['operation-first']
         return
     analysis=output['overview']['operation_comparison']['rows'][0]['agent_analysis']
     assert analysis['status']=='succeeded'
