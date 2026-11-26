@@ -529,7 +529,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           note.textContent=result.source_identity_note;
           section.appendChild(note);
         }
-        if(result.matching_review&&!interval){
+        if(result.matching_review&&result.matching_review.review_origin!=='native_saved'&&!interval){
           const matching=document.createElement('p');
           const decision=({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本，不适用基线匹配'})[result.matching_review.decision]||'匹配未确认';
           matching.textContent=`匹配复核：${decision}。${result.matching_review.reason||''}`;
@@ -1157,7 +1157,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${frameComparisonButton(i)}
       </div>
       <div class="frame-body">
-        ${i.matching_review?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${['reference_only','no_correspondence','insufficient'].includes(i.matching_review.decision)?'；原匹配的双帧差异结论不再作为本帧结论展示，保留单帧原生事实。':''}</p>`:''}
+        ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">
           ${versionPanel("target",i.target||{},side==='baseline'?"基线版本":"目标版本",!matched)}

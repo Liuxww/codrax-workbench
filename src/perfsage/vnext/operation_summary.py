@@ -14,7 +14,7 @@ from .contracts import stable_id
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/3'
+POLICY = 'operation-summary-revisions/4'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _STARTUP_LIMITS = {
     'operation_bounds_unavailable': '原生启动识别未取得操作起止点',
@@ -44,6 +44,8 @@ operation_reference 和 original_traces 只支持参考级观察。已有窗口�
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
 证据不支持因果时直接陈述已观察到什么以及结论止于哪里，不把类名、点位或线程活动猜成原因。
+已经测到具体环节更慢时，直接说慢点已定位、原因未证实。双侧阶段差和有实测量级的单侧机制分别归纳。
+多条同类单侧观察写成一条，只选代表性数值，说明是否有基线同口径测量或因果证据。
 指标用 metric 的名称解释，caliber 是测量口径。不要在正文显示内部 ID、字段名或布尔值。
 调查已结束时，结合首版事实与可用的调查证据重新整理优先级。失败、无结构化结果和省略的证据
 只说明调查覆盖。全部无结构化结果时，仍根据首版事实写结论。

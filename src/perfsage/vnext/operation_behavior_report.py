@@ -47,6 +47,39 @@ def stage_interval_label(stage):
     return f'从{endpoints[0]}到{endpoints[1]}'
 
 
+def execution_stage_labels(execution, stages):
+    """Show the operation edges without adding them to the common stages."""
+    labels = [stage_interval_label(stage) or '区间起止事件待核实' for stage in stages]
+    sources = execution.get('paired_sources') or {}
+    boundaries = execution.get('operation_boundaries') or {}
+    for index, key, direction in ((0, 'start', 1), (-1, 'end', -1)):
+        kind = 'operation_' + key
+        anchor = stages[index].get(key) or {}
+        if all(anchor.get(side, {}).get('kind') == kind for side, _ in _SIDES):
+            continue
+        edge, times = {}, []
+        for side, _ in _SIDES:
+            boundary = boundaries.get(sources.get(side)) or {}
+            point = anchor.get(side) or {}
+            if boundary.get('status') != 'verified' or point.get('timestamp_ns') is None:
+                break
+            distance = direction * (point['timestamp_ns'] - boundary[key+'_ns'])
+            if distance < 0:
+                break
+            times.append(distance)
+            edge[side] = dict(kind=kind, evidence=[dict(boundary=boundary)])
+        if len(times) != len(_SIDES):
+            continue
+        bounds = dict(start=edge, end=anchor) if key=='start' else dict(start=anchor, end=edge)
+        label = stage_interval_label(bounds)
+        if label:
+            duration = ' / '.join(f'{ns/1e6:.2f} ms' for ns in times)
+            qualifier = '边界重合' if not any(times) else '仅对照起止时长'
+            labels.insert(0 if key=='start' else len(labels),
+                          f'{label}（{duration}，{qualifier}）')
+    return '<br>'.join(labels)
+
+
 def jank_stage_totals(flow, totals):
     """Roll up common stages only when they account for both raw totals."""
     if not flow or totals is None:

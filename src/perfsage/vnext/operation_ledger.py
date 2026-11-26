@@ -2100,7 +2100,7 @@ def _net_frame_summary(ledger):
 
 def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, coverage=None, saved_frames=(),
                     execution_flow=None, ranked_evidence=None, resources=None, mechanism_frames=()):
-    from .operation_behavior_report import event_label, frame_scope_label, render_behavior, stage_interval_label
+    from .operation_behavior_report import event_label, execution_stage_labels, frame_scope_label, render_behavior, stage_interval_label
     from .operation_execution_flow import operation_trace_comparable
     from .summary_frame_review import ADMITTED_FRAME_BASES
 
@@ -2353,15 +2353,16 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     stage_counts = f'{admitted["target"]} / {admitted["baseline"]}'
                     stage = '已确认同阶段'
                     if stages := item.get('stages'):
-                        stage = '<br>'.join(stage_interval_label(piece) or '区间起止事件待核实' for piece in stages)
+                        stage = execution_stage_labels(item, stages)
                         durations = ' / '.join(f'{sum(piece[side+"_ns"] for piece in stages)/1e6:.2f} ms'
                                                for side in _SIDES)
                     if anchors := item.get('aligned_events'):
-                        stage = stage_interval_label(dict(start=anchors[0],end=anchors[-1])) or '区间起止事件待核实'
+                        interval = dict(start=anchors[0], end=anchors[-1])
+                        stage = execution_stage_labels(item, [interval])
                         durations = ' / '.join(
                             f'{(anchors[-1][side]["timestamp_ns"]-anchors[0][side]["timestamp_ns"])/1e6:.2f} ms'
                             for side in _SIDES)
-                        aggregate = stage_comparisons[(stage, 'matched')]
+                        aggregate = stage_comparisons[(stage_interval_label(interval) or '区间起止事件待核实', 'matched')]
                         aggregate['counts'].update(admitted)
                         aggregate['executions'] += 1
                     if item['complete']:
