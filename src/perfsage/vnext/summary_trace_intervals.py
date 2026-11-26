@@ -19,6 +19,8 @@ class IntervalInputs:
     operation_catalogue: bool = False
     admitted_ranges: Mapping | None = None
     admitted_stages: Sequence | None = None
+    operation_search: Mapping | None = None
+    operation_reference_search: Mapping | None = None
 
 
 def _bounds(start,end,label):
@@ -100,6 +102,7 @@ def _window(plan,value,side,row=None):
     start,end=_bounds(value.get('start_ns'),value.get('end_ns'),side+' interval')
     first,last=_bounds(value.get('trace_start_ns'),value.get('trace_end_ns'),side+' original Trace')
     admitted=getattr(plan,'admitted_ranges',None)
+    export_first,export_last=first,last
     if admitted is not None:
         spans=admitted[source_id]
         stage=next(((lo,hi) for lo,hi in spans if lo<=start<end<=hi),None) if (
@@ -107,7 +110,10 @@ def _window(plan,value,side,row=None):
         if stage is None:raise ValueError(side+' aligned interval is outside its comparable behavior stage')
         stage_start,stage_end=stage
         start,end=_bounds(max(start,stage_start),min(end,stage_end),side+' comparable interval')
-    lo,hi=max(first,start-PADDING_NS),min(last,end+PADDING_NS)
+        if getattr(plan,'admitted_stages',None) is not None and (
+                len(spans)>1 or getattr(plan,'operation_search',None) is not None):
+            export_first,export_last=max(first,stage_start),min(last,stage_end)
+    lo,hi=max(export_first,start-PADDING_NS),min(export_last,end+PADDING_NS)
     _bounds(lo,hi,side+' clipped interval')
     if row is not None:
         if end<=row['start_ns'] or start>=row['end_ns']:
@@ -162,6 +168,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             comparison=row.get('comparison') or {}
             if not isinstance(comparison,dict):raise ValueError('saved frame comparison must be an object')
             context=comparison['codrax_context'] if 'codrax_context' in comparison else row.get('codrax_context')
+            reference = (getattr(plan,'operation_reference_search',None) or {}).get(identity)
+            search = reference or (getattr(plan,'operation_search',None) or {}).get(identity)
             if admitted is not None:
                 sid=row['source_id']
                 execution=plan.sources[sid]['test_case_execution_id']
@@ -169,23 +177,29 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                              operation_key=plan.operation['operation_id'])
                 segment=next((stage for (lo,hi),stage in stages_by_source.get(sid,())
                     if lo<=row['start_ns']<row['end_ns']<=hi),None)
-                if stages is not None and segment is None:
+                if stages is not None and segment is None and not search:
                     raise ValueError('saved frame is outside the comparable behavior stages')
-                pair = ((plan.sources[source_id]['side'], source_id) for source_id in segment['windows']) if segment is not None else (
+                spans = segment['windows'] if segment is not None else search
+                if search and segment is None:
+                    context['basis']='operation_reference' if reference else 'same_execution_operation'
+                pair = ((plan.sources[source_id]['side'], source_id) for source_id in spans) if spans else (
                     ('target', sid), ('baseline', baseline_by_execution[execution]))
                 for side,source_id in pair:
-                    start,end=segment['windows'][source_id] if segment is not None else admitted[source_id]
-                    try:
-                        first,last=_source_bounds(plan.sources[source_id])
-                    except ValueError:
+                    start,end=spans[source_id] if spans else admitted[source_id]
+                    if search and segment is None:
                         first,last=start,end
+                    else:
+                        try:
+                            first,last=_source_bounds(plan.sources[source_id])
+                        except ValueError:
+                            first,last=start,end
                     context[side]=dict(source_id=source_id,start_ns=start,end_ns=end,
                                        trace_start_ns=first,trace_end_ns=last)
             if context is not None:
                 if not isinstance(context,dict) or context.get('schema')!=SCHEMA:
                     raise ValueError('unsupported saved native Trace context schema')
                 basis=context.get('basis')
-                if basis not in ('paired_key_events','same_execution_operation','original_traces'):
+                if basis not in ('paired_key_events','same_execution_operation','original_traces','operation_reference'):
                     raise ValueError('unsupported saved native Trace context basis')
                 if basis=='original_traces':
                     for value in (context.get('target'),context.get('baseline')):
@@ -235,19 +249,20 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     raise ValueError('Trace comparison cannot cross test cases')
             anchors=[[window['start_ns'],window['end_ns']] for window in windows] if basis=='paired_key_events' else []
             operation_windows=_operation_catalogue_windows(plan,windows,(row,base),basis) if stages is None else None
-            if baseline is None or basis!='paired_key_events':
+            if baseline is None or basis!='paired_key_events' and not (admitted is not None and search):
                 windows=[_window(plan,dict(target,start_ns=row['start_ns'],end_ns=row['end_ns'],
                     thread_id=row['thread_id']),'target',row)]
-                basis='frame'
+                if not reference:
+                    basis='frame'
                 controls=[]
-            elif stages is not None:
+            elif stages is not None and basis=='paired_key_events':
                 basis='comparable_stage'
             material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]
             key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
                 execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),
                 case=a.get('test_case_name'),windows=material_windows,operation_windows=operation_windows))
             group=grouped.setdefault(key,dict(target_ids=[],frame_ids=[],windows=windows,basis=basis))
-            if stages is not None:
+            if stages is not None and basis=='comparable_stage':
                 group['comparable_stage']=True
                 group['aligned_segments']=[anchors]
             if operation_windows:

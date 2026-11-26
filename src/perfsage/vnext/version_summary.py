@@ -255,7 +255,7 @@ def _version_conclusions(operations, summaries, totals):
     return top+summary_editor.section_html('version',items)+gap
 
 
-def _deterministic_version_summary(account, operations, summaries):
+def _deterministic_version_summary(account, operations, summaries, *, behavior_only=False):
     """Render operation evidence when the model is disabled or unconfigured."""
     from collections import defaultdict
     from html import escape
@@ -404,6 +404,7 @@ def _deterministic_version_summary(account, operations, summaries):
             'measured-'+topic,highest['target_frames']))
     investigated=sum(bool(item['operation_findings']) for item in summaries)
     body=(summary_editor.section_html('version',findings) if findings else
+          '<p>测试执行、采集覆盖和应用行为差异见操作总结。</p>' if behavior_only else
           '<p>已保存的操作结果中，缺少可确认的版本级根因或 CPU 差异。</p>')
     html=f'<section lang="zh-CN">{headline}{body}</section>'
     return dict(status='succeeded',schema=SCHEMA,transport='saved-operation-findings/1',
@@ -565,6 +566,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                        allow_trace_supplement=True):
     """Synthesize across all saved operations, not only displayed TOP3 issues."""
     from . import summary_agent
+    from .summary_investigation_json import rank_investigations, refresh_investigation_html
     check_cancelled(cancelled)
     path,count=facts
     checksum=digest(path)
@@ -595,6 +597,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         if not analysis and not findings and not behavior:
             continue
         frames=analysis.get('frame_comparisons') or ()
+        roots=rank_investigations(frames,compare=False) if unified else []
         summaries.append(dict(operation_id=identity,operation={key:row.get(key) for key in
             ('app_name','test_scene_name','atom_scene_operation','target_count','baseline_count','frame_count_delta')},
             status='succeeded' if findings else analysis.get('status','not_selected'),
@@ -606,6 +609,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
             frame_results=_operation_frame_handoff(analysis,findings),
             **({'codrax_ranked_comparisons': ranked} if (
                 ranked := (row.get('operation_evidence') or {}).get('codrax_ranked_comparisons')) else {}),
+            **({'codrax_ranked_roots': roots} if roots else {}),
             codrax_investigations=analysis.get('codrax_investigations') or []))
     summary_only=(context.manifest.get('config',{}).get('summary_architecture')=='langchain-framewise-codrax/1' or
         any((row.get('agent_analysis') or {}).get('summary_architecture')=='langchain-framewise-codrax/1' for row in operation_rows))
@@ -668,10 +672,10 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                 settings,summary['html'],lambda:check_cancelled(cancelled))
             if summary['editor_receipt']['status']=='langchain_verified':
                 summary['generation_mode']='langchain_verified_operations'
-            from .summary_investigation_json import refresh_investigation_html
             batches=[(' / '.join(item['operation'][key] for key in
-                       ('app_name','test_scene_name','atom_scene_operation'))+'：', item['codrax_ranked_comparisons'])
-                     for item in summaries if item.get('codrax_ranked_comparisons')]
+                       ('app_name','test_scene_name','atom_scene_operation'))+'：', ranked)
+                     for item in summaries if (ranked := (item.get('codrax_ranked_comparisons') or []) +
+                         (item.get('codrax_ranked_roots') or []))]
             summary=refresh_investigation_html(summary,'html',batches,settings,lambda:check_cancelled(cancelled),
                                                compare=True,section='version')
             with context.publication_guard():

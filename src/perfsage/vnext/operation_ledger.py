@@ -2101,6 +2101,7 @@ def _net_frame_summary(ledger):
 def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, coverage=None, saved_frames=(),
                     execution_flow=None, ranked_evidence=None, resources=None, mechanism_frames=()):
     from .operation_behavior_report import event_label, frame_scope_label, render_behavior, stage_interval_label
+    from .operation_execution_flow import operation_trace_comparable
     from .summary_frame_review import ADMITTED_FRAME_BASES
 
     out = ['<section><h2>操作总结</h2>']
@@ -2177,6 +2178,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         partial_comparisons = set()
         uncovered_sides = set()
         recorded_on_both = False
+        covered_operations = 0
         duration_differences = defaultdict(list)
         duration_checked = 0
         stage_comparisons = defaultdict(lambda: dict(counts=Counter(), executions=0))
@@ -2228,6 +2230,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 recorded_sides.update(_SIDES)
             both_recorded = all(side in recorded_sides for side in _SIDES)
             recorded_on_both |= both_recorded
+            operation_comparable = operation_trace_comparable(item)
+            covered_operations += operation_comparable
             for side, gaps in item.get('coverage_gaps', {}).items():
                 label = '目标' if side == 'target' else '基线'
                 for gap in dict.fromkeys(gaps.values()):
@@ -2337,11 +2341,13 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 difference = '从启动前段分叉。'+'。'.join(sides)+'。'
                 flow_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>测试流程存在差异</strong>。'
                                   f'{name}，{difference}{impact}</li>')
-            if item['status'] != 'different' or item.get('behavior') or duration_detail:
+            if operation_comparable or item['status'] != 'different' or item.get('behavior') or duration_detail:
                 reason = reasons.get(item.get('reason'), '其余区间的应用行为待核实')
                 stage, stage_counts, durations = '—', '—', '—'
+                if operation_comparable:
+                    stage = '操作级可比'
                 if item['status'] == 'timing_comparable':
-                    stage = '已核对操作时长'
+                    stage = '操作级可比，时长已核对' if operation_comparable else '已核对操作时长'
                 if item['status'] == 'comparable':
                     admitted = item['comparable_counts']
                     stage_counts = f'{admitted["target"]} / {admitted["baseline"]}'
@@ -2464,7 +2470,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                              if side in uncovered_sides)
             limitation = f'涉及{scope}缺少可核实的操作覆盖。' if scope else ''
             flow_coverage_notes.append(f'<li>{len(partial_comparisons)} 组执行对照的计时或采集覆盖不完整，'
-                                       f'逐帧比较仅覆盖已核实的区间。{limitation}</li>')
+                                       f'两侧对照限于已核实的区间。{limitation}</li>')
         if duration_checked and not duration_differences and not coverage_notes:
             unit = '组操作对照' if any('occurrence' in item for item in execution_flow['executions']) else '对执行'
             note = f'未发现明显操作时长差异。已核对 {duration_checked} {unit}。'
@@ -2475,6 +2481,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         flow_notes = behavior_notes + stage_notes + event_notes + flow_notes
         if execution_flow['windows']:
             flow_notes.extend(execution_notes)
+        if covered_operations:
+            out.append(f'<p>操作级可比 {covered_operations} 次。同次操作两侧均有录制覆盖。</p>')
         if not execution_flow['windows']:
             if flow_notes:
                 out.extend(('<ol>', *flow_notes, '</ol>'))
@@ -2507,6 +2515,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                       if capture.get('events') or capture.get('applications')} == set(_SIDES)
                      for item in execution_flow['executions']):
                 scope = '同次操作两侧的已录观测可供对照，共同阶段和逐帧对应尚未核实'
+            elif covered_operations:
+                scope = '共同阶段和逐帧对应尚未核实'
             elif recorded_on_both:
                 scope = '同次操作两侧均有录制覆盖，共同阶段和逐帧对应尚未核实'
             else:

@@ -194,6 +194,13 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
         return dict(markdown_path=str(report))
 
     async def compose(settings,prompt,evidence,check,**kwargs):
+        if evidence.get('phase') == 'revised':
+            events.append('operation_revision')
+            ref, = [ref for ref,fact in evidence['facts'].items() if fact['kind']=='root']
+            assert evidence['facts'][ref]['observation']=='结构化额外等待'
+            assert '原始回答' not in str(evidence)
+            return dict(overview='结构化额外等待',overview_refs=[ref],
+                        items=[dict(text='等待额外增加，具体因果待核实。',refs=[ref])])
         unit,=evidence['sections']
         events.append(unit['section'])
         fact,=unit['facts']
@@ -215,12 +222,14 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
     frame,=output['trace_frame_analysis']['groups'][0]['agent_analysis']['frame_comparisons']
     assert frame['status']=='succeeded',frame.get('error')
     assert events==(['first_summary','first_report'] if entry=='first_publication' else [])+[
-        'investigation','frames','version','final_report']
+        'investigation','operation_revision','version','final_report']
     version=output['agent_version_summary']
     operation=output['operation_comparison']['rows'][0]['operation_evidence']
     assert '<p>版本首版</p>' in version['html'] and '结构化额外等待' in version['html']
     assert operation['summary_html']=='<p>操作首版</p>'
-    assert '结构化额外等待' in operation['investigation_html']
+    assert operation['operation_summary']['phase']=='revised'
+    assert operation['operation_summary']['overview']['text']=='结构化额外等待'
+    assert 'investigation_html' not in operation
     assert version['investigation_editor_receipt']['status']=='langchain_verified'
 
 

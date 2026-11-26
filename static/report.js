@@ -153,9 +153,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       return sections;
     }
     function operationWithInvestigation(html,evidence,frames,single){
+      const revision=evidence.operation_summary;
       const summary=evidence.summary_html||'';
       const parts=summary.split(/<!-- (?:codrax|single-version)-investigation-summary -->/,2);
-      const investigation=evidence.investigation_html||parts[1]||'';
+      const investigation=revision?'':evidence.investigation_html||parts[1]||'';
       const intervals=new Map();
       for(const result of frames){
         if(!result.target_frame)continue;
@@ -173,6 +174,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           ?'inconclusive':result.status;
         const generation=hostGeneration(status,hasAnswer,result.in_progress);
         const label=result.target_frame.vsync_id==null?'区间调查':'VSync '+esc(result.target_frame.vsync_id);
+        const scope=revision&&['operation_reference','original_traces'].includes(result.context_basis)?' · 参考窗口':'';
         const original=result.answer_html
           ?`<iframe sandbox loading="lazy" title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0" srcdoc="${esc(codraxReportDocument(result.answer_html))}"></iframe>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(result.answer_markdown)}</pre>`:'';
@@ -188,19 +190,52 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           return key?`<li><button type="button" data-codrax-investigation-frame="${esc(key)}" data-codrax-side="${side}">查看${name}</button></li>`
             :`<li>${name}（报告未保存帧卡）</li>`;
         }));
-        return `<li><details><summary>${label} · ${esc(generation.label)}</summary>${original}<p>本区间关联帧</p><ul>${frameLinks.join('')}</ul></details></li>`;
+        return `<li><details><summary>${label} · ${esc(generation.label)}${scope}</summary>${original}<p>本区间关联帧</p><ul>${frameLinks.join('')}</ul></details></li>`;
       });
-      const deep=investigation||links.length
-        ? '<section><h2>codrax agent 深入调查</h2>'+investigation+(links.length?'<ul>'+links.join('')+'</ul>':'')+'</section>'
+      const deep=revision||investigation||links.length
+        ? '<section><h2>'+(revision?'Codrax Agent':'codrax agent')+' 深入调查</h2>'+investigation+
+          (links.length?'<ul>'+links.join('')+'</ul>':revision?'<p>暂无调查回执。</p>':'')+'</section>'
         : '';
-      if(!single)html=withOperationEvidence(html,{...evidence,summary_html:parts[0]});
+      if(!single){
+        html=withOperationEvidence(html,{...evidence,summary_html:parts[0]},!revision);
+        if(revision){
+          html=html.replace(/<details><summary><h3 style="display:inline">对照帧时长差异<\/h3><\/summary>[\s\S]*?<\/details>/,'');
+        }
+      }
       const title='<h2>辅助统计与快速分析</h2>';
-      const content=stats=>'<section>'+title+stats.replace(title,'')+(single?parts[0]:'')+'</section>'+deep;
+      const top=revision?renderOperationSummary(revision):'';
+      const content=stats=>top+'<section>'+title+stats.replace(title,'')+(single&&!revision?parts[0]:'')+'</section>'+deep;
       const body=/(<body\b[^>]*>)([\s\S]*?)(<\/body\s*>)/i;
       return body.test(html)?html.replace(body,(_,start,stats,end)=>start+content(stats)+end):content(html);
     }
-    function withOperationEvidence(html,evidence){
-      let summary=evidence?.summary_html||evidence?.html||'';
+    function renderOperationSummary(revision){
+      const attempt=revision.last_attempt;
+      const coverage=attempt?.investigation;
+      let note='';
+      if(attempt?.phase==='revised'){
+        if(attempt.status!=='succeeded'){
+          note=revision.overview?'本轮重新归纳未完成，保留已发布总结。':'本轮重新归纳未完成。';
+        }
+        if(!coverage?.with_structured_evidence)note+='本轮深查未得到可用的结构化结论。';
+        else if(coverage.without_structured_evidence||coverage.partial){
+          note+='本轮深查证据不全，结论仅覆盖已有结构化结果。';
+        }
+        if(coverage?.target_frames_with_structured_evidence){
+          note+='本轮有 '+coverage.target_frames_with_structured_evidence+' 个目标帧关联到可用的结构化调查结果。';
+        }
+      }
+      const qualification=finding=>finding.causality?' <small>'+esc(finding.causality)+'</small>':'';
+      const overview=revision.overview?'<p data-operation-overview>'+esc(revision.overview.text)+
+        qualification(revision.overview)+'</p>':'<p>暂无 LangChain 总结。</p>';
+      const items=(revision.items||[]).map((item,index)=>
+        '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+esc(item.text)+'</span>'+
+        qualification(item)+'</p></li>');
+      return '<section><h2>总结</h2>'+overview+
+        (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
+        (note?'<p><small>'+esc(note)+'</small></p>':'')+'</section>';
+    }
+    function withOperationEvidence(html,evidence,includeSummary=true){
+      let summary=includeSummary?(evidence?.summary_html||evidence?.html||''):'';
       const hasRankedSummary=Boolean(evidence?.summary_html&&evidence?.comparison_ledger?.findings);
       const countsSlot=/<!-- operation-summary-totals:start -->[\s\S]*?<!-- operation-summary-totals:end -->/;
       if(summary.includes('data-operation-jank-overview')){
@@ -325,14 +360,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const evidence=row?.operation_evidence;
         const agent=legacyAgent(row);
         const stagedComparison=hasBaseline&&evidence?.summary_html&&row.operation_statistics&&
-          (evidence.investigation_html||agent?.frame_comparisons?.length||ov.operation_summary_completed_stages);
+          (evidence.operation_summary||evidence.investigation_html||agent?.frame_comparisons?.length||ov.operation_summary_completed_stages);
         const analysis=(!stagedComparison&&agent?.status==='succeeded'?agent:row?.operation_statistics);
         if(!analysis&&!evidence)return;
         const documentHtml=analysis?.html||`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||'')}</p>`;
         const single=!hasBaseline&&evidence?.schema==='single-version-summary/1';
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
-        const html=single||stagedComparison?operationWithInvestigation(documentHtml,evidence,
+        const html=single||stagedComparison||evidence?.operation_summary?operationWithInvestigation(documentHtml,evidence,
           group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single):withOperationEvidence(documentHtml,evidence);
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html);
       };

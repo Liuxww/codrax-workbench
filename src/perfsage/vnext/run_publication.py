@@ -140,14 +140,15 @@ def _investigate_published_frames(context,result,groups,publication,cancelled,*,
 
 
 def resume_frame_investigation(context,result,rows,*,cancelled):
-    from .operation_agent_summary import add_summaries
+    from .operation_agent_summary import COMPARISON_SUMMARY_STAGES, add_summaries
     from .single_version_summary import eligible as single_version, selected_operation_keys
     from .summary_framewise import ARCHITECTURE
     from .summary_publication import SummaryPublication
     from .trace_frame_analysis import frame_groups
     operations=result['overview'].get('operation_comparison') or {}
     aligned=(context.config.get('summary_architecture')==ARCHITECTURE
-             and (result['overview'].get('operation_summary_deep_pending')
+             and (result['overview'].get('operation_summary_completed_stages') in (COMPARISON_SUMMARY_STAGES,[1,2,3,6])
+                  or result['overview'].get('operation_summary_deep_pending')
                   or any('execution_flow' in (row.get('operation_evidence') or {}) for row in operations.get('rows',()))))
     selected=(selected_operation_keys(result['overview'],context.manifest['config'])
               if single_version(context.manifest,result) else None)

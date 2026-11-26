@@ -86,6 +86,32 @@ def test_padding_is_clamped_independently_to_each_original_trace(tmp_path):
         (950_000_000,2_050_000_000),(2_900_000_000,4_100_000_000)]
 
 
+@pytest.mark.parametrize('baseline_available',[True, False])
+def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_path,baseline_available):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+
+    plan=owner(tmp_path,count=1)
+    plan.operation['baseline_count']=0
+    bounds={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
+    observed=bounds if baseline_available else {'s':bounds['s']}
+    flow=dict(stages=[],windows={},executions=[dict(execution_id='execution-A',frame_refs={'target':['f0']},
+        observed_windows=observed,operation_windows=bounds,paired_sources={'target':'s','baseline':'b'})])
+    scoped=limit_to_comparable_flow(plan,flow,allow_operation_search=True)
+    scoped.use_native_matching(persist=False)
+    from perfsage.vnext.summary_trace_intervals import plan_interval_groups
+    selected,errors=plan_interval_groups(scoped._interval_inputs(),scoped.targets)
+    assert not errors
+    group,=selected
+    assert group['basis']==('same_execution_operation' if baseline_available else 'frame')
+    assert not group.get('comparable_stage')
+    assert group['frame_ids']==['f0']
+    expected=[('target',SECOND,1_320_000_000)]
+    if baseline_available:
+        expected.append(('baseline',3*SECOND,3_320_000_000))
+    assert [(w['side'],w['export_start_ns'],w['export_end_ns']) for w in group['windows']]==expected
+    assert not scoped.candidates
+
+
 def test_different_source_pairs_split_calls_instead_of_attaching_multiple_traces(tmp_path):
     plan=owner(tmp_path)
     other=tmp_path/'s2.ftrace';other.write_text('other saved Trace',encoding='utf-8')
@@ -532,7 +558,7 @@ def test_top_operation_submits_aligned_clips_and_keeps_whole_operation_native_co
         if not rows and plan.operation_observations:observed.set()
     plan.frame_observer=publish
     scanned=[]
-    def scan(clip,source,config,cancelled):
+    def scan(clip,source,config,cancelled,*,execute=None):
         assert Path(clip['path']).resolve()==Path(source['path']).resolve()
         expected_start=SECOND if clip['side']=='target' else 3*SECOND
         assert clip['timing_segment']==dict(start_ns=expected_start,end_ns=expected_start+SECOND,bins=20)

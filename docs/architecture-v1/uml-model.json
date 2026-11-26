@@ -2813,7 +2813,7 @@
       "members": [
         "medium default; low: deterministic auxiliary statistics, no Agent and no version summary",
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
-        "medium version comparison shares the selected operations between the LangChain six-step summary, including application identity review, and codrax agent investigations; saved statistics and execution coverage remain available for version accounting",
+        "version comparison first publication completes 1, 2, 6 from execution coverage and application behavior, including optional identity review; saved frame and root statistics remain auxiliary",
         "complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged",
         "reuse saved facts; selected operations use catalogue-only scans on streamed clips rather than constructing extra full Trace facts",
         "first publication projects native startup counts: AOSP/guest bindApplication and Harmony process birth plus application lifecycle evidence",
@@ -2821,13 +2821,14 @@
         "case_operation_coverage carries distinct case execution IDs and current-operation not-reached IDs per side when both saved catalogs cover the case; render_sections uses these IDs for the report summary and execution detail.",
         "FramewisePlan retains the original saved report population alongside the verified stage plan; report assembly shows original counts and root evidence with a verified-stage count and affected execution IDs.",
         "application name review sends only case and operation names; compares inferred package against local Trace applications before frame admission; application_mismatch applies to the execution or specific event gap and preserves unaffected comparable stages",
-        "first publication bounds comparable operation ranges from ordered pairs of native operation events; saved frame matching stays independent",
+        "first publication flags operation-level comparability when both sides have recorded coverage of the same case, execution ID and operation occurrence; native ordered event pairs separately bound verified stages and saved frame matching stays independent",
         "Native FrameWork radar_before_frame evidence binds the detector window to the app callback and projects CPU work and wait endpoints for unique, candidate-group and point-reference rows without changing frame admission",
-        "Operation resources consumes admitted two-sided stages and batches native resource queries per source. The first publication retains measured metrics and coverage in operation details.",
+        "Operation resources consumes admitted two-sided stages in the extended comparison path; current version comparison first publication skips candidate review, frame work and resource queries",
         "single-version operation resources batch clock-bound whole-operation windows with TOP frame requests; a same-operation I/O outlier is investigated with native application landmarks and main-thread scheduler windows",
-        "current version comparison invokes native candidate verification with model proposals for configured operations with confirmed stages; the no-model path uses saved native matching",
+        "configured codrax agent investigates selected operations with operation-level coverage, verified stages or saved reference windows after the 1, 2, 6 publication; original responses appear in the operation drawer",
+        "operation_summary.compose_operation_summary publishes the first LangChain summary from saved facts and revises it after investigation completion using validated JSON and coverage; retains the last valid revision on failure",
         "target six-step flow: execution differences -> application behavior and comparable stages -> comparable frames -> frame work and dependencies -> targeted resource evidence plus stage background -> ranked operation conclusions and reconciliation",
-        "current resource background precedes candidate review; candidate-driven work and resource stages and unified ranking remain planned integrations",
+        "single-version model follow-up is limited to one unresolved main finding per operation; successful light behavior reads are reused when comparison retries an operation",
         "publish partial results without stopping investigation on refresh failure; complete only after final publication succeeds",
         "explicit version_summary_only retry: verify saved version input SHA and operation/frame answers, reproject host HTML, rerun version rollup only; no native, matching or Codrax calls",
         "version rollup: saved operation results only; Codrax frame answers primary; complete paging and retained guide in final/review; superseded policy requires explicit retry",
@@ -2881,7 +2882,7 @@
       "kind": "dataclass",
       "implementation": "vnext/summary_trace_intervals.py",
       "members": [
-        "frozen borrowed rows, sources, reviews, operation and operation_scopes only",
+        "frozen borrowed rows, sources, reviews, operation scopes, confirmed stages, bounded same-operation search and saved reference windows",
         "no fact copies or runtime scheduling/process/publication capabilities"
       ]
     },
@@ -2890,7 +2891,8 @@
       "implementation": "vnext/summary_trace_intervals.py",
       "members": [
         "plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors",
-        "single actual frame or paired native key events / admitted behavior stage; one attachment per side; +/-200ms intersect original source bounds",
+        "single actual frame, paired native key events, admitted behavior stage or saved reference window; one attachment per side; +/-200ms intersect original source bounds",
+        "operation_reference context basis remains reference-grade for summary and presentation",
         "operation windows for native frame catalogue are independent of attachment windows and frame review",
         "FramewisePlan retries a reported attachment boundary gap once with +/-200ms of additional source context; analytical scope stays fixed",
         "saved source fallback only; invalid/missing bounds fail closed without new scans",
@@ -5090,7 +5092,7 @@
           "CurrentOperationSummary",
           "FramewisePlan",
           "dependency",
-          "selected operations, configured unique program pool capacity"
+          "post-publication interval investigation for selected operations with admitted windows"
         ],
         [
           "FramewisePlan",

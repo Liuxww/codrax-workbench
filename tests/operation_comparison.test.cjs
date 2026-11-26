@@ -51,6 +51,17 @@ assert(!singleDrawer.body.innerHTML.includes('结论生成中'));
 assert(singleDrawer.answer.srcdoc.indexOf('辅助统计与快速分析')<singleDrawer.answer.srcdoc.indexOf('执行覆盖'));
 assert(singleDrawer.answer.srcdoc.indexOf('执行覆盖')<singleDrawer.answer.srcdoc.indexOf('codrax agent 深入调查'));
 assert(singleDrawer.answer.srcdoc.includes('<p>单侧结构化结论</p>'));
+
+const revisedSingle=fixture([{...rows[0],
+ operation_statistics:{html:'<body><section><h2>辅助统计与快速分析</h2><h3>预分析根因统计</h3></section></body>'},
+ operation_evidence:{schema:'single-version-summary/1',
+  summary_html:'<section><h2>操作总结</h2><h3>主要问题</h3><p>旧版确定性正文</p></section>',
+  operation_summary:{phase:'revised',overview:{text:'新版结论'},items:[]}}}],true,false);
+revisedSingle.open(0);
+assert(revisedSingle.answer.srcdoc.includes('新版结论'));
+assert(revisedSingle.answer.srcdoc.includes('预分析根因统计'));
+assert(!revisedSingle.answer.srcdoc.includes('主要问题'));
+assert(!revisedSingle.answer.srcdoc.includes('旧版确定性正文'));
 const comparisonInvestigation=fixture([{...rows[0],
  operation_statistics:{html:'<html><body><section><h2>辅助统计与快速分析</h2><p>执行对照</p></section></body></html>'},
  agent_analysis:{status:'succeeded',frame_comparisons:[{status:'succeeded',investigation_id:'interval',
@@ -61,6 +72,32 @@ const investigationHtml=comparisonInvestigation.answer.srcdoc;
 assert(investigationHtml.indexOf('执行对照')<investigationHtml.indexOf('codrax agent 深入调查'));
 assert(investigationHtml.includes('双侧结构化结论')&&investigationHtml.includes('原始调查 &lt;script&gt;'));
 assert(investigationHtml.includes('data-codrax-investigation-frame="target-frame"'));
+
+for(const revised of [false,true]){
+ const row={...rows[0],
+  operation_statistics:{html:'<body><section><h2>辅助统计与快速分析</h2><p>原有执行对照</p>'+
+    '<details><summary><h3 style="display:inline">对照帧时长差异</h3></summary><table></table></details></section></body>'},
+  operation_evidence:{summary_html:summaryList,investigation_html:'<p>旧版补充归纳</p>',
+   operation_summary:{phase:revised?'revised':'first',overview:{text:revised?'二版结论':'首版结论'},
+    items:[{text:'类校验 <原证据>',causality:'帧级因果未证实'}],
+    last_attempt:{phase:'revised',status:revised?'succeeded':'unavailable',
+     investigation:{with_structured_evidence:1,without_structured_evidence:1}}}},
+  agent_analysis:{status:'succeeded',frame_comparisons:[
+   {status:'succeeded',investigation_id:'r',context_basis:'operation_reference',
+    target_frame:{observation_id:'r'},answer_html:'<p>原始报告</p>'},
+   {status:'failed',investigation_id:'f',target_frame:{observation_id:'f'}}]}};
+ const drawer=fixture([row]);drawer.open(0);
+ const html=drawer.answer.srcdoc;
+ assert(html.indexOf('<h2>总结</h2>')<html.indexOf('<h2>辅助统计与快速分析</h2>'));
+ assert(html.indexOf('原有执行对照')<html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
+ assert(html.includes(revised?'二版结论':'首版结论'));
+ assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
+ assert(html.includes('帧级因果未证实')&&html.includes('本轮深查证据不全'));
+ assert.equal(html.includes('保留已发布总结'),!revised);
+ assert(html.includes('原始报告')&&html.includes('分析失败')&&!html.includes('旧版补充归纳'));
+ assert(html.includes(' · 参考窗口</summary>'));
+ assert(!html.includes(summaryList)&&!html.includes('对照帧时长差异'));
+}
 
 for(const hasBaseline of [false,true]){
  const baseline={observation_id:'baseline',vsync_id:20};
@@ -322,6 +359,29 @@ if(process.argv.includes('--chrome')){
       assert.deepEqual(projected.cells,['1.1.1.1','5 / 2']);
       assert(!projected.titles.includes('查看对照明细'));
       console.log('ranked drawer keeps the execution comparison rows');
+
+      await page.evaluate(()=>{
+        document.getElementById('operationAnalysisDialog').close();
+        const row=REPORT_DATA.overview.operation_comparison.rows[0];
+        row.operation_evidence.operation_summary={
+          overview:{text:'深查后的结论'},
+          items:[{text:'布局耗时存在差异。',causality:'帧级因果未证实'}],
+          last_attempt:{phase:'revised',status:'succeeded',investigation:{with_structured_evidence:1}}
+        };
+      });
+      await page.locator('[data-operation-analysis]').click();
+      const revised=await page.evaluate(()=>{
+        const drawer=new DOMParser().parseFromString(
+          document.getElementById('operationAnalysisAnswer').srcdoc,'text/html');
+        return {
+          headings:Array.from(drawer.querySelectorAll('body > section > h2'),node=>node.textContent),
+          finding:drawer.querySelector('body > section li')?.textContent,
+          cells:Array.from(drawer.querySelectorAll('tbody td'),cell=>cell.textContent)
+        };
+      });
+      assert.deepEqual(revised.headings,['总结','辅助统计与快速分析','Codrax Agent 深入调查']);
+      assert.equal(revised.finding,'P1 布局耗时存在差异。 帧级因果未证实');
+      assert.deepEqual(revised.cells,projected.cells);
     }finally{await browser.close();}
   })().catch(error=>{console.error(error);process.exitCode=1;});
 }

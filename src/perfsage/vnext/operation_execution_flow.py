@@ -4,7 +4,7 @@ from copy import copy
 
 from .local_tools import _source_matches
 from .summary_sources import map_summary_queries
-from .summary_trace_intervals import _bounds, _operation_bounds, _source_bounds
+from .summary_trace_intervals import PADDING_NS, _bounds, _operation_bounds, _source_bounds
 
 
 _SIDES = ('target', 'baseline')
@@ -600,12 +600,87 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     return result
 
 
+def resolve_operation_reference(plan, identity, focal, stage, execution_id):
+    """Bind saved operation references and fallback windows without promoting a match."""
+    sid = focal['source_id']
+    first, last = focal['start_ns'], focal['end_ns']
+    occurrence = [item for item in getattr(plan,'reference_scopes',{}).get(sid, ())
+                  if item['execution_id'] == str(execution_id)
+                  and item['windows'][sid][0] <= first < last <= item['windows'][sid][1]]
+    operation = occurrence[0] if len(occurrence) == 1 else None
+    scope = operation or stage
+    saved = getattr(plan,'saved_operation_references',{}).get(identity, ())
+    controls, unused, seen = [], [], set()
+    for frame in saved:
+        source = frame['source_id']
+        start, end = frame['start_ns'], frame['end_ns']
+        token = (source,frame['thread_id'],start,end,frame['frame_id'])
+        if token in seen:
+            continue
+        seen.add(token)
+        source_identity = plan.sources.get(source, {})
+        if (source_identity.get('side') != 'baseline' or
+                str(source_identity.get('test_case_execution_id')) != str(execution_id) or
+                str(frame.get('execution_id',execution_id)) != str(execution_id)):
+            reason = 'different_execution_or_side'
+        elif (scope is None or source not in scope['windows'] or
+              not scope['windows'][source][0] <= start < end <= scope['windows'][source][1]):
+            reason = 'outside_covered_operation_occurrence'
+        elif (type(frame['frame_id']) is not int or frame['frame_id'] < 0 or
+              type(frame['thread_id']) is not int or frame['thread_id'] <= 0 or frame['state'] not in (0,1)):
+            reason = 'saved_frame_identity_unavailable'
+        else:
+            controls.append(frame)
+            continue
+        unused.append(dict(source_id=source,thread_id=frame['thread_id'],frame_id=frame['frame_id'],
+                           start_ns=start,end_ns=end,reason=reason))
+    if controls:
+        level = 'saved_operation_frames'
+    elif stage is not None:
+        scope, level = stage, 'common_stage'
+    elif operation is not None:
+        bounds = operation['operation_windows']
+        relative_start = max(lo-bounds[source][0] for source,(lo,_) in operation['windows'].items())
+        relative_end = min(hi-bounds[source][0] for source,(_,hi) in operation['windows'].items())
+        if relative_start <= first-bounds[sid][0] < last-bounds[sid][0] <= relative_end:
+            scope = dict(operation, windows={source:(lo+relative_start,lo+relative_end)
+                                             for source,(lo,_) in bounds.items()})
+            level = 'operation_window'
+        else:
+            scope = dict(operation,windows={sid:operation['windows'][sid]})
+            level = 'target_only'
+    else:
+        level = 'unavailable'
+    reason = ('saved_reference_used' if controls else
+              'baseline_recording_unavailable_at_frame' if level=='target_only' else
+              'no_usable_saved_reference' if unused else 'no_saved_operation_reference' if scope is not None else
+              'ambiguous_operation_reference_window' if occurrence else 'operation_reference_coverage_unavailable')
+    return scope, controls, dict(level=level,reason=reason,unused_candidates=unused,
+                                 occurrence=operation.get('occurrence') if operation else None)
+
+
 def has_reference_windows(flow):
     return any(item.get('reference_windows') for decision in flow.get('executions', ())
                for item in (decision, *decision.get('fragment_comparisons', ()), *decision.get('fragment_reference_ranges', ())))
 
 
-def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
+def operation_trace_comparable(execution):
+    """Identify a covered operation pair from the saved execution facts."""
+    if (execution.get('execution_id') is None or execution.get('missing_side')
+            or execution.get('reason') == 'operation_occurrence_unmatched'):
+        return False
+    observed = execution.get('observed_windows', {})
+    if paired := execution.get('paired_sources'):
+        return all(paired.get(side) in observed for side in _SIDES)
+    sources = execution.get('source_ids', {})
+    gaps = execution.get('coverage_gaps', {})
+    return all(any(sid in observed for sid in sources.get(side, ()))
+               and gaps.get(side, {}).get('operation') not in (
+                   'ambiguous_operation_window', 'other_operation_windows_uncovered')
+               for side in _SIDES)
+
+
+def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_reference_work=False):
     """Project a report-only plan onto the confirmed Trace ranges."""
     scoped = copy(plan)
     scoped.admitted_stages = flow.get('stages')
@@ -701,6 +776,67 @@ def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
                     scoped.sources[sid] = plan.sources[sid]
         for frame in scoped.reference_frames.values():
             sid = frame['source_id']
-            scoped.sources[sid] = plan.sources[sid]
+            if sid in plan.sources:
+                scoped.sources[sid] = plan.sources[sid]
         scoped.reference_scopes = dict(scopes)
+    if allow_operation_search and modern:
+        scoped.operation_search = {}
+        scoped.operation_reference_search = {}
+        scoped.admitted_ranges = {sid:list(spans) for sid,spans in scoped.admitted_ranges.items()}
+        for execution in flow['executions']:
+            operation_comparable = operation_trace_comparable(execution)
+            mismatch = execution.get('reason') == 'application_mismatch'
+            if mismatch and not operation_comparable:
+                continue
+            observed = execution.get('observed_windows', {})
+            paired = execution.get('paired_sources', {})
+            mismatches = defaultdict(list)
+            for part in (execution, *execution.get('fragment_comparisons', ())):
+                if part.get('reason') == 'application_mismatch':
+                    for sid, bounds in part.get('observed_windows', {}).items():
+                        mismatches[sid].append(bounds)
+                for gap in (part.get('behavior') or {}).get('event_differences', ()):
+                    for sid, bounds in (gap.get('application_mismatch') or {}).get('windows', {}).items():
+                        mismatches[sid].append(bounds)
+            for identity in (execution.get('frame_refs') or {}).get('target', ()):
+                if identity in scoped.rows or identity in scoped.operation_search or identity not in plan.rows:
+                    continue
+                frame = plan.rows[identity]
+                sid = frame['source_id']
+                span = observed.get(sid)
+                if not span or not span[0]<=frame['start_ns']<frame['end_ns']<=span[1]:
+                    continue
+                lo = max(span[0],frame['start_ns']-PADDING_NS)
+                hi = min(span[1],frame['end_ns']+PADDING_NS)
+                windows = {sid:(lo,hi)}
+                baseline = paired.get('baseline')
+                if (not mismatch and execution.get('reason') != 'identical_capture'
+                        and paired.get('target')==sid and baseline in observed):
+                    operation_windows = execution['operation_windows']
+                    offset = operation_windows[baseline][0]-operation_windows[sid][0]
+                    first,last = observed[baseline]
+                    base_lo,base_hi = max(first,lo+offset),min(last,hi+offset)
+                    if base_lo<base_hi:
+                        windows[baseline] = (base_lo,base_hi)
+                if any(lo < end and start < hi for source, (lo, hi) in windows.items()
+                       for start, end in mismatches[source]):
+                    if not operation_comparable:
+                        continue
+                    windows = {sid: (lo, hi)}
+                scoped.operation_search[identity] = windows
+        for identity, frame in getattr(scoped,'reference_frames',{}).items():
+            if identity in scoped.rows or identity in scoped.operation_search:
+                continue
+            execution = scoped.sources[frame['source_id']]['test_case_execution_id']
+            scope, _, _ = resolve_operation_reference(scoped, identity, frame, None, execution)
+            if scope is not None:
+                scoped.operation_reference_search[identity] = scope['windows']
+        for identity, windows in (scoped.operation_search | scoped.operation_reference_search).items():
+            scoped.rows[identity] = dict(plan.rows[identity],baseline=None,difference_results=[])
+            for source, bounds in windows.items():
+                scoped.sources[source] = plan.sources[source]
+                ranges = scoped.admitted_ranges.setdefault(source,[])
+                if bounds not in ranges:
+                    ranges.append(bounds)
+        scoped.targets = [identity for identity in plan.targets if identity in scoped.rows]
     return scoped

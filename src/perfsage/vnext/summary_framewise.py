@@ -275,6 +275,8 @@ def project_saved_report(saved, documents):
 def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
     by_id={row['observation_id']:row for row in rows}
     lines=[prompt.strip()]
+    if group.get('basis')=='operation_reference':
+        lines.append('本次使用已保存的操作参考窗口。结论限于参考级观察，不能写成已确认的帧对差异或归因。')
     for clip in clips:
         side='目标' if clip['side']=='target' else '基线'
         lines.append(f"{side} Trace：{clip['trace_name']}")
@@ -605,7 +607,9 @@ class FramewisePlan:
         return IntervalInputs(self.rows,self.sources,self.reviews,self.operation,self.operation_scopes,
             operation_catalogue=self.operation_configuration is not None,
             admitted_ranges=getattr(self,'admitted_ranges',None),
-            admitted_stages=getattr(self,'admitted_stages',None))
+            admitted_stages=getattr(self,'admitted_stages',None),
+            operation_search=getattr(self,'operation_search',None),
+            operation_reference_search=getattr(self,'operation_reference_search',None))
 
     def investigate_frame(self,identity,deadline,cancelled):
         """Compatibility entry for a caller explicitly investigating one frame."""
@@ -1022,7 +1026,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
                     if saved['input_sha256']==plan.input_sha256:
                         plan.reviews.update((r['target_observation_id'],r) for r in saved['reviews']
                                             if r['target_observation_id'] in plan.reviews)
-            if not plan.resume_investigation and plan.candidate_review_enabled and settings and frozen is None:
+            if (not plan.resume_investigation and plan.candidate_review_enabled and settings and frozen is None
+                    and not getattr(plan,'focused_investigation',False)):
                 from .operation_frame_review import review_operation_frames
                 before=set(plan.rows)
                 plan.candidate_review_rows=review_operation_frames(plan,None,check)
@@ -1069,7 +1074,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
-    if not plan.resume_investigation and not plan.matching_review_enabled and plan.candidate_review_enabled and settings:
+    if (not plan.resume_investigation and not plan.matching_review_enabled and plan.candidate_review_enabled and settings
+            and not getattr(plan,'focused_investigation',False)):
         from .operation_frame_review import review_operation_frames, verified_candidate_signature
         review_plan=copy(plan)
         review_plan.rows=plan.rows.copy()

@@ -1,0 +1,83 @@
+import pytest
+
+from perfsage.vnext import summary_agent
+from perfsage.vnext.operation_summary import compose_operation_summary
+from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
+
+
+SETTINGS = dict(endpoints=[dict(id='test', url='https://offline.invalid', model='fixture')])
+
+
+@pytest.mark.parametrize('available', [True, False])
+@pytest.mark.parametrize('reject_revision', [True, False])
+def test_operation_summary_revises_saved_facts_after_incomplete_investigation(monkeypatch, available, reject_revision):
+    calls = []
+    row = dict(target_count=4, operation_evidence=dict(
+        summary_html='<section><h2>操作总结</h2><p>预分析观察到布局负载。</p></section>'),
+        operation_statistics=dict(html='<p>原统计</p>'))
+
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        calls.append(evidence['phase'])
+        facts = evidence['facts']
+        assert 'Codrax 原文' not in str(evidence)
+        refs = ['F1']
+        item = '已保存 4 帧。'
+        if evidence['phase'] == 'revised':
+            coverage = evidence['investigation']
+            assert coverage['intervals'] == 2 and coverage['failed'] == 1
+            assert coverage['target_frames'] == 3
+            assert coverage.get('with_structured_evidence', 0) == int(available)
+            assert coverage['target_frames_with_structured_evidence'] == (2 if available else 0)
+            roots = [ref for ref, fact in facts.items() if fact['kind'] == 'root']
+            assert len(roots) == int(available)
+            if available:
+                refs = roots
+                assert len(facts[refs[0]]['frames']) == 2
+                item = '已调查样本观察到布局耗时 2 ms。'
+            if reject_revision:
+                item = '耗时 999 ms。'
+        return validate(dict(overview='布局耗时待核对。', overview_refs=refs,
+                             items=[dict(text=item, refs=refs)]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    first = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False)
+    initial = first['operation_evidence']['operation_summary']
+    assert initial['phase'] == 'first'
+    assert 'operation_summary' not in row['operation_evidence']
+
+    root = dict(side='target', mechanism='layout', summary='布局负载',
+                impact_ms=2.0, impact_caliber='window_projection', causal_qualifier='frame_unproven')
+    frames = [dict(investigation_id='shared', status='succeeded', answer_markdown='Codrax 原文',
+                   target_frame=dict(observation_id=f'f{i}', vsync_id=i),
+                   investigation_json=dict(roots=[root] if available else [], comparisons=[]))
+              for i in range(2)]
+    frames.append(dict(comparison_id='failed', status='failed', target_observation_id='f2',
+                       target_frame=dict(observation_id='f2')))
+    analysis = dict(status='partial', frame_comparisons=frames)
+    revised = compose_operation_summary(first, SETTINGS, lambda: None, has_baseline=False, investigation=analysis)
+    summary = revised['operation_evidence']['operation_summary']
+    assert calls == ['first', 'revised']
+    assert revised['operation_statistics'] == row['operation_statistics']
+    assert revised['operation_evidence']['summary_html'] == row['operation_evidence']['summary_html']
+    if reject_revision:
+        assert summary['overview'] == initial['overview'] and summary['items'] == initial['items']
+        assert summary['phase'] == 'first' and summary['last_attempt']['status'] == 'unavailable'
+    else:
+        assert summary['phase'] == 'revised'
+        assert summary['last_attempt']['status'] == 'succeeded'
+        if available:
+            assert summary['items'][0]['causality'] == '帧级因果未证实'
+        assert compose_operation_summary(revised, SETTINGS, lambda: None,
+                                         has_baseline=False, investigation=analysis) is revised
+        assert calls == ['first', 'revised']
+
+
+@pytest.mark.parametrize('basis,expected', [('frame', True), ('operation_reference', False)])
+def test_reference_window_cannot_confirm_frame_cause(basis, expected):
+    root = dict(side='target', source_id='trace', causal_qualifier='proven',
+                window_scope=dict(role='requested_scope_principal',
+                                  query_window_start_ts=1.0, query_window_end_ts=2.0),
+                query_subject_scope=dict(request_binding='requested_thread_id', query_target=dict(tid=7)))
+    record = dict(context_basis=basis, investigation_target_ids=['f1'],
+                  target_frame=dict(source_id='trace', thread_id=7, start_ns=10**9, end_ns=2*10**9))
+    assert root_proves_frame_cause(record, root) is expected

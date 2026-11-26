@@ -1,6 +1,6 @@
 import pytest
 
-from perfsage.vnext import operation_agent_summary, operation_ledger, operation_mechanism_summary, summary_agent
+from perfsage.vnext import operation_ledger, operation_mechanism_summary, summary_agent, summary_editor
 from perfsage.vnext.operation_behavior_report import render_behavior
 
 
@@ -71,11 +71,9 @@ def test_comparison_editor_uses_the_same_facts_for_model_and_deterministic_draft
         preanalysis_statistics=statistics,mechanism_frames=[frame])
     assert '基线未知的锁' not in summary and '实际运行的应用待核实' not in summary
     assert '目标 8.000 ms，基线 2.000 ms，差值 +6.000 ms' in details
-    row = dict(operation_evidence=dict(summary_html=summary,details_html=details))
     check = lambda: None
-    deterministic=operation_agent_summary.edit_operation_summary(row,None,check)['operation_evidence']
-    assert deterministic['editor_receipt']==dict(status='deterministic',input_fact_count=2)
-    html = deterministic['summary_html']
+    html,receipt=summary_editor.edit(None,summary,check,operation_comparison=True)
+    assert receipt==dict(status='deterministic',input_fact_count=2)
     assert html.index('多 1 帧') < html.index('主线程负载') < html.index('计时或采集覆盖不完整')
     assert '1 个目标丢帧' in html and html.count('6.00 ms')==1
 
@@ -88,9 +86,9 @@ def test_comparison_editor_uses_the_same_facts_for_model_and_deterministic_draft
             paragraphs[0]['text']+='导致 99 帧丢帧。'
         return validate({'sections':[dict(section=section['section'],paragraphs=paragraphs)]})
     monkeypatch.setattr(summary_agent,'request_report_json',response)
-    verified=operation_agent_summary.edit_operation_summary(row,{'enabled':True},check)['operation_evidence']
-    assert verified['editor_receipt']['status']=='langchain_verified' and verified['editor_receipt']['input_fact_count']==2
-    assert verified['summary_html']==html and verified['details_html']==details
-    failed=operation_agent_summary.edit_operation_summary(row,{'invalid':True},check)['operation_evidence']
-    assert failed['editor_receipt']['status']=='deterministic_fallback' and failed['editor_receipt']['input_fact_count']==2
-    assert failed['summary_html']==html and failed['details_html']==details
+    verified,receipt=summary_editor.edit({'enabled':True},summary,check,operation_comparison=True)
+    assert receipt['status']=='langchain_verified' and receipt['input_fact_count']==2
+    assert verified==html
+    failed,receipt=summary_editor.edit({'invalid':True},summary,check,operation_comparison=True)
+    assert receipt['status']=='deterministic_fallback' and receipt['input_fact_count']==2
+    assert failed==html

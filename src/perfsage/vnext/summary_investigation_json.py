@@ -84,6 +84,21 @@ def read_investigation(path, clips):
                 comparison_status=comparison.get('status') if isinstance(comparison, dict) else None)
 
 
+def root_proves_frame_cause(frame_record, root):
+    scope = root.get('window_scope') or {}
+    subject = root.get('query_subject_scope') or {}
+    if (frame_record.get('context_basis') in ('operation_reference', 'original_traces') or root['side'] != 'target'
+            or root['causal_qualifier'] != 'proven' or scope.get('role') != 'requested_scope_principal'
+            or len(frame_record.get('investigation_target_ids') or ()) != 1):
+        return False
+    frame = frame_record['target_frame']
+    return (frame['source_id'] == root['source_id']
+            and subject.get('request_binding') == 'requested_thread_id'
+            and (subject.get('query_target') or {}).get('tid') == frame['thread_id']
+            and round(scope['query_window_start_ts']*1e9) == frame['start_ns']
+            and round(scope['query_window_end_ts']*1e9) == frame['end_ns'])
+
+
 def rank_investigations(frames, *, compare):
     by_interval = {}
     for frame in frames:
@@ -95,38 +110,36 @@ def rank_investigations(frames, *, compare):
         if compare:
             for fact in receipt['comparisons']:
                 baseline, current = fact['baseline'], fact['current']
+                basis = frame_record.get('context_basis')
                 key = (fact['metric'], current['caliber'], baseline['coverage'], current['coverage'],
-                       (fact['delta'] > 0) - (fact['delta'] < 0))
-                group = grouped.setdefault(key, dict(samples=set(), example=fact))
+                       (fact['delta'] > 0) - (fact['delta'] < 0), basis)
+                group = grouped.setdefault(key, dict(samples=set(), example=fact, context_basis=basis))
                 pair = tuple((side['source_id'], side['start_ns'], side['end_ns'], side['value'], side.get('thread_id'))
                              for side in (baseline,current))
                 group['samples'].add(pair)
                 if abs(fact['delta']) > abs(group['example']['delta']):
                     group['example'] = fact
         else:
+            basis = frame_record.get('context_basis')
+            reference = basis in ('operation_reference', 'original_traces')
             for root in receipt['roots']:
                 if root['side'] != 'target':
                     continue
                 key = (root['mechanism'], root['thread_name'], root['resource_name'], root['phase_name'],
-                       root['impact_caliber'], root['causal_qualifier'], root.get('mechanism_qualifier'))
-                group = grouped.setdefault(key, dict(intervals=set(), frames=set(), example=root))
+                       root['impact_caliber'], root['causal_qualifier'], root.get('mechanism_qualifier'), reference)
+                group = grouped.setdefault(key, dict(intervals=set(), frames=set(), example=root,
+                                                     reference=reference))
                 group['intervals'].add(identity)
-                scope = root['window_scope'] or {}
-                subject = root.get('query_subject_scope') or {}
-                if (root['causal_qualifier'] == 'proven' and scope.get('role') == 'requested_scope_principal'
-                        and len(frame_record['investigation_target_ids']) == 1):
+                if root_proves_frame_cause(frame_record, root):
                     frame = frame_record['target_frame']
-                    if (frame['source_id'] == root['source_id']
-                            and subject.get('request_binding') == 'requested_thread_id'
-                            and (subject.get('query_target') or {}).get('tid') == frame['thread_id']
-                            and round(scope['query_window_start_ts']*1e9) == frame['start_ns']
-                            and round(scope['query_window_end_ts']*1e9) == frame['end_ns']):
-                        group['frames'].add((frame['source_id'],frame['thread_id'],frame['start_ns'],frame['end_ns']))
+                    group['frames'].add((frame['source_id'],frame['thread_id'],frame['start_ns'],frame['end_ns']))
                 if root['impact_ms'] > group['example']['impact_ms']:
                     group['example'] = root
-    ranked = ([dict(example=group['example'], sample_count=len(group['samples'])) for group in grouped.values()]
+    ranked = ([dict(example=group['example'], sample_count=len(group['samples']), context_basis=group['context_basis'])
+               for group in grouped.values()]
               if compare else [dict(example=group['example'], frame_count=len(group['frames']),
-                                    sample_count=len(group['intervals'])) for group in grouped.values()])
+                                    sample_count=len(group['intervals']),
+                                    **({'reference': True} if group['reference'] else {})) for group in grouped.values()])
     return sorted(ranked, key=lambda row: _ranking_key(row, compare))
 
 
@@ -147,19 +160,25 @@ def refresh_investigation_html(evidence, field, batches, settings, check, *, com
     if (evidence.get('investigation_editor_receipt') or {}).get('identity') == identity and marker in evidence[field]:
         return evidence
     facts = []
-    ordered = sorted(((label, row) for label, rows in batches for row in rows),
-                     key=lambda item: _ranking_key(item[1], compare))
-    for index, (label, row) in enumerate(ordered):
+    ordered = [(label,row,compare and 'baseline' in row['example']) for label,rows in batches for row in rows]
+    ordered.sort(key=lambda item: (not item[2], _ranking_key(item[1], item[2])))
+    for index, (label, row, measured_pair) in enumerate(ordered):
         value = row['example']
-        if compare:
+        if measured_pair:
             baseline, current = value['baseline'], value['current']
-            text = (f"{value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms，"
+            scope = ('共同阶段' if row.get('context_basis') in ('comparable_stage', 'paired_key_events')
+                     else '双侧样本参考')
+            text = (f"{scope}内的 {value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms，"
                     f"代表差值 {value['delta']/1e6:+.3f} ms，{row['sample_count']} 组测量，口径 {current['caliber']}，丢帧因果待核实。")
         else:
             bound = f"已核实关联 {row['frame_count']} 帧，" if row['frame_count'] else ''
             caliber = '有效归因' if value['impact_caliber']=='effective_attribution' else '窗口投影'
-            text = (f"{value['summary']}。{bound}{row['sample_count']} 个调查区间，"
-                    f"代表影响 {value['impact_ms']:.3f} ms（{caliber}）。")
+            if row.get('reference'):
+                text = (f"目标侧参考窗口观察：{value['summary']}。{row['sample_count']} 个调查区间，"
+                        f"代表参考值 {value['impact_ms']:.3f} ms（{caliber}），未证实帧级因果。")
+            else:
+                text = (f"{'目标侧观测：' if compare else ''}{value['summary']}。{bound}{row['sample_count']} 个调查区间，"
+                        f"代表影响 {value['impact_ms']:.3f} ms（{caliber}）。")
         facts.append(fact_html(f'<li>{escape(label+text)}</li>', f'codrax-investigation-conclusion-{index}'))
     check()
     body, receipt = edit(settings, section_html(section, facts), check,

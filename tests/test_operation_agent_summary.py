@@ -81,37 +81,37 @@ def test_high_selects_every_positive_operation_medium_retains_existing_selection
     assert len(single)==12 and all(row['target_count']>0 for row in single)
 
 
-@pytest.mark.parametrize('deep_pending',[False,True])
-def test_published_comparison_resumes_with_saved_flow_and_frame_review(tmp_path,monkeypatch,deep_pending):
+@pytest.mark.parametrize('legacy_state', ['execution_flow', 'deep_pending', 'completed_stages'])
+def test_legacy_comparison_resumes_through_behavior_only_path(tmp_path,monkeypatch,legacy_state):
     from perfsage.vnext import run_publication
+
     context,result=setup(tmp_path,[3])
     context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
     context.config=context.manifest['config']
-    if deep_pending:result['overview']['operation_summary_deep_pending']=True
     row=result['overview']['operation_comparison']['rows'][0]
-    flow=dict(windows={'source-target':[0,500],'source-baseline':[0,500]})
-    review=dict(rows=[],reviews={},control_rows={})
-    frame=dict(target_observation_id='target-0',status='succeeded')
-    row['operation_evidence']=dict(execution_flow=flow,frame_review_snapshot=review)
-    row['agent_analysis']=dict(frame_comparisons=[frame])
-    def forbidden(*args,**kwargs):pytest.fail('resume repeated operation preanalysis')
-    def finish_preanalysis(*args,**kwargs):
-        return dict(result,overview={key:value for key,value in result['overview'].items()
-                                    if key!='operation_summary_deep_pending'})
-    monkeypatch.setattr(ops,'_attach_statistics',finish_preanalysis if deep_pending else forbidden)
-    monkeypatch.setattr(ops,'model_settings',lambda context:None)
-    monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
+    if legacy_state == 'deep_pending':
+        result['overview']['operation_summary_deep_pending']=True
+    elif legacy_state == 'completed_stages':
+        result['overview']['operation_summary_completed_stages']=[1,2,3,6]
+    else:
+        row['operation_evidence']=dict(execution_flow=dict(windows={}))
+    row['agent_analysis']=dict(frame_comparisons=[dict(target_observation_id='old-frame')])
     calls=[]
-    def investigate(context,operation,*args,saved_investigation,**kwargs):
-        assert operation['execution_flow']==flow and operation['frame_review_snapshot']==review
-        assert saved_investigation['frame_comparisons']==[frame]
-        calls.append(operation['operation_id'])
-        return saved_investigation
-    monkeypatch.setattr(ops,'_run',investigate)
+    def attach(context,base,*args,**kwargs):
+        calls.append(kwargs)
+        row=base['overview']['operation_comparison']['rows'][0]
+        assert 'agent_analysis' not in row
+        return base
+    monkeypatch.setattr(ops,'_attach_statistics',attach)
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    monkeypatch.setattr(ops,'_run',lambda *a,**kw:pytest.fail('resumed deep investigation'))
     monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
     output=run_publication.resume_frame_investigation(context,result,[],cancelled=lambda:False)
+    assert len(calls)==1 and calls[0]['behavior_only'] and not calls[0]['allow_trace']
+    assert output['overview']['operation_summary_completed_stages']==[1,2,6]
+    assert 'operation_summary_deep_pending' not in output['overview']
+    run_publication.resume_frame_investigation(context,output,[],cancelled=lambda:False)
     assert len(calls)==1
-    assert output['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons']==[frame]
 
 
 def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_path,monkeypatch):
@@ -143,68 +143,43 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
 
 
 @pytest.mark.parametrize('level,expected',[('medium',5),('high',6)])
-def test_framewise_statistics_are_available_during_and_after_failed_investigation(tmp_path,monkeypatch,level,expected):
-    from threading import Barrier
-    from perfsage.vnext import run_publication
+def test_framewise_publication_preserves_operation_selection_without_deep_tasks(tmp_path,monkeypatch,level,expected):
+    from perfsage.vnext import operation_frame_review, operation_ledger, run_publication, operation_resources
+    from perfsage.vnext import operation_summary
     from perfsage.vnext.frame_card_records import SCHEMA
 
     context,result=setup(tmp_path,[8,7,6,5,4,1,0,-5])
     context.manifest['config'].update(summary_architecture='langchain-framewise-codrax/1',analysis_intensity=level)
     result['frame_card_schema']=SCHEMA
     monkeypatch.setattr(result['findings'],'close',lambda:None,raising=False)
-    publications=[];investigated=[]
-    five_operations=Barrier(5,timeout=10)
+    publications=[];edited=[]
     def persist(context,validated,*,terminal=True,**kwargs):
         publications.append((validated.result,terminal))
         return validated.result
+    def edit(row,*args,**kwargs):
+        edited.append(row['frame_count_delta'])
+        return row
+    def forbidden(*args,**kwargs):
+        pytest.fail('unexpected frame/resource investigation')
     monkeypatch.setattr(run_publication,'persist_analysis',persist)
-
-    attach_statistics=ops._attach_statistics
-    def statistics(*args,**kwargs):
-        prepared=attach_statistics(*args,**kwargs)
-        for row in prepared['overview']['operation_comparison']['rows']:
-            # Test publication after the operation has passed the compare gate.
-            # The synthetic frame rows have no operation catalogue themselves.
-            evidence=row['operation_evidence']
-            evidence['execution_flow']['windows']={'source-target':[(0,1000)],'source-baseline':[(0,1000)]}
-            evidence['comparison_ledger']={'raw':{'target':row['target_count'],'baseline':row['baseline_count']}}
-        return prepared
-    monkeypatch.setattr(ops,'_attach_statistics',statistics)
-
-    def run(context,operation,*args,**kwargs):
-        first,terminal=publications[0]
-        assert not terminal and all(row.get('operation_statistics') for row in first['overview']['operation_comparison']['rows'])
-        if operation['frame_count_delta']>=4:
-            five_operations.wait()
-        investigated.append(operation['frame_count_delta'])
-        if operation['frame_count_delta']==8:
-            return dict(status='succeeded',operation_evidence_revision=dict(
-                summary_html='<p>候选复核后重算了同一操作的比较证据。</p>',summary_revision=2))
-        return dict(status='failed')
-    monkeypatch.setattr(ops,'_run',run)
-    def version(context,combined,*args,**kwargs):
-        rows=combined['overview']['operation_comparison']['rows']
-        assert sum('agent_analysis' in row for row in rows)==expected
-        return combined
-    monkeypatch.setattr(version_summary,'add_investigation',version)
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    monkeypatch.setattr(ops,'_run',forbidden)
+    monkeypatch.setattr(ops,'_measure_operation_comparison',forbidden)
+    monkeypatch.setattr(operation_frame_review,'review_operation_frames',forbidden)
+    monkeypatch.setattr(operation_ledger,'saved_summary_frames',forbidden)
+    monkeypatch.setattr(operation_resources,'collect',forbidden)
+    monkeypatch.setattr(operation_summary,'compose_operation_summary',edit)
     output=run_publication.publish_trace(context,result,[])
-    assert publications[0][0]['overview']['operation_summary_deep_pending'] is True
-    assert 'operation_summary_deep_pending' not in output['overview']
-    for snapshot in (publications[0][0],output):
-        rows=snapshot['overview']['operation_comparison']['rows']
-        assert len(rows)==8 and all(row['operation_statistics']['retained_statistics'] for row in rows)
-    assert [terminal for _,terminal in publications]==[False]*(expected+3)+[True]
-    first=next(row for row in publications[0][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
-    measured=next(row for row in publications[1][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
-    revised=next(row for row in publications[-2][0]['overview']['operation_comparison']['rows'] if row['frame_count_delta']==8)
-    assert first['operation_evidence'].get('summary_revision') is None
-    assert 'comparison_ledger' not in first['operation_evidence']
-    assert revised['operation_evidence']['summary_revision']==2
-    assert revised['operation_evidence']['comparison_ledger']==measured['operation_evidence']['comparison_ledger']
-    assert revised['operation_evidence']['summary_html']=='<p>候选复核后重算了同一操作的比较证据。</p>'
-    pending=[row for row in publications[1][0]['overview']['operation_comparison']['rows'] if 'agent_analysis' in row]
-    assert len(pending)==expected and all(row['agent_analysis']['status']=='pending' for row in pending)
-    assert sorted(investigated,reverse=True)==[8,7,6,5,4,1][:expected]
+    assert sorted(edited,reverse=True)==[8,7,6,5,4,1][:expected]
+    assert publications[-1][1] and output['overview']['agent_version_summary']['html']
+    assert output['overview']['operation_summary_completed_stages']==[1,2,6]
+    rows=output['overview']['operation_comparison']['rows']
+    assert len(rows)==8 and all(row['operation_statistics']['retained_statistics'] for row in rows)
+    assert all('agent_analysis' not in row for row in rows)
+    for row in rows:
+        evidence=row['operation_evidence']
+        assert 'preanalysis_statistics' not in evidence and 'frame_reference_review_path' not in evidence
+        assert '同类根因增量' not in evidence['summary_html']
 
 
 def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeypatch):
@@ -228,81 +203,21 @@ def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeyp
 
 
 @pytest.mark.parametrize('raises', [False, True])
-def test_agent_starts_even_when_first_operation_report_refresh_fails(tmp_path,monkeypatch,raises):
-    from perfsage.vnext.frame_card_records import SCHEMA
-    from perfsage.vnext import operation_execution_flow, summary_editor
-
+def test_behavior_only_report_survives_progress_refresh_failure(tmp_path,monkeypatch,raises):
     context,result=setup(tmp_path,[8])
     context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
-    result['frame_card_schema']=SCHEMA
     publications=[]
-    calls=[]
-    flow=dict(executions=[],windows={'trace':(0,1)})
-    monkeypatch.setattr(operation_execution_flow,'review_execution_flow',lambda *args,**kwargs:flow)
-    monkeypatch.setattr(operation_execution_flow,'limit_to_comparable_flow',lambda plan,flow:plan)
-    def run(*args,**kwargs):
-        assert publications
-        overview=publications[0]['overview']
-        first=overview['operation_comparison']['rows'][0]
-        assert first['operation_evidence']['editor_receipt']['status']=='langchain_verified'
-        assert overview['agent_version_summary']['editor_receipt']['status']=='langchain_verified'
-        calls.append(True)
-        return dict(status='succeeded')
-    def edit(row, settings, check):
-        check()
-        return dict(row,operation_evidence=dict(row['operation_evidence'],
-            editor_receipt=dict(status='langchain_verified')))
-    monkeypatch.setattr(ops,'edit_operation_summary',edit)
-    monkeypatch.setattr(summary_editor,'edit',lambda settings,html,check,**kwargs:
-                        (html,dict(status='langchain_verified')))
-    monkeypatch.setattr(ops,'_run',run)
-    monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
-    def reject(snapshot,**kwargs):
-        publications.append(snapshot)
+    def refresh(snapshot,**kwargs):
+        publications.append((snapshot,kwargs))
         if raises:
             raise OSError('refresh unavailable')
-        return False
-    output=ops.add_summaries(context,result,on_progress=reject)
-    assert len(publications)>=2 and calls==[True]
-    assert output['overview']['operation_comparison']['rows'][0]['operation_evidence']['ledger']
-    assert output['overview']['operation_comparison']['rows'][0]['agent_analysis']['status']=='succeeded'
-
-
-def test_medium_operation_work_and_model_review_follow_deep_investigation_scope(tmp_path,monkeypatch):
-    from perfsage.vnext import operation_behavior_report, operation_execution_flow, operation_ledger, operation_resources
-
-    context,result=setup(tmp_path,[9,8,7,6,5,4,3,2,-25])
-    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
-    compared=set();reviewed=set();investigated=set()
-
-    def flow(plan,*args,**kwargs):
-        windows={} if plan.operation['atom_scene_operation']=='Op0' else {'trace': (0,1)}
-        return dict(executions=[],windows=windows,stages=[{'index': 0}] if windows else [])
-
-    def collect(inputs,plan,*args):
-        compared.add(plan.operation['atom_scene_operation'])
-
-    async def review(operation,*args):
-        reviewed.add(operation['atom_scene_operation'])
-
-    def investigate(context,operation,*args,**kwargs):
-        investigated.add(operation['atom_scene_operation'])
-        return dict(status='failed')
-
-    monkeypatch.setattr(operation_execution_flow,'review_execution_flow',flow)
-    monkeypatch.setattr(operation_execution_flow,'limit_to_comparable_flow',lambda plan,flow:plan)
-    monkeypatch.setattr(operation_resources,'collect',collect)
-    monkeypatch.setattr(operation_ledger,'build',lambda *args:None)
-    monkeypatch.setattr(operation_behavior_report,'application_mismatch_evidence',lambda row:[{}])
-    monkeypatch.setattr(operation_behavior_report,'review_application_name',review)
-    monkeypatch.setattr(ops,'_run',investigate)
-    monkeypatch.setattr(ops,'edit_operation_summary',lambda row,*args:row)
-    monkeypatch.setattr(version_summary,'add_investigation',lambda context,result,*args,**kwargs:result)
-
-    output=ops.add_summaries(context,result)
-    rows=output['overview']['operation_comparison']['rows']
-    assert len(rows)==9 and all(row.get('operation_statistics') for row in rows)
-    assert compared==reviewed==investigated=={'Op1','Op2','Op3','Op4','Op5'}
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    output=ops.add_summaries(context,result,on_progress=refresh)
+    assert len(publications)==1
+    snapshot,progress=publications[0]
+    assert progress==dict(finished=1,total=1)
+    assert snapshot['overview']['operation_summary_completed_stages']==[1,2,6]
+    assert output['overview']['operation_comparison']['rows'][0]['operation_evidence']['summary_html']
 
 
 @pytest.mark.parametrize('deltas,expected',[
@@ -418,11 +333,16 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
 
 
 @pytest.mark.parametrize('resume',[False,True])
-def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,monkeypatch,resume):
+@pytest.mark.parametrize('aligned,reference',[(False,False),(True,False),(False,True)])
+def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,monkeypatch,resume,aligned,reference):
+    from perfsage.vnext import operation_execution_flow
+
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'codrax-capacity'))
     context,result=setup(tmp_path,[3,1])
     context.config=context.manifest['config']
     context.config['summary_architecture']='langchain-framewise-codrax/1'
-    context.config.pop('report_summary_scope')
+    if not aligned:
+        context.config.pop('report_summary_scope')
     context.manifest['sources']=[]
     for side in ('target','baseline'):
         source=tmp_path/f'{side}.ftrace'
@@ -435,28 +355,42 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
     for row in result['findings'].rows[:2]:
         row.update(start_ns=300_000_000,end_ns=350_000_000)
     events=[]
+    publications=[]
 
-    def fast_analysis(base):
-        overview=base['overview']
-        rows=overview['operation_comparison']['rows']
-        for index,row in enumerate(rows):
-            spans={source['source_id']:[250_000_000,400_000_000] for source in context.manifest['sources']} if index==0 else {}
-            stages=[dict(execution_id='execution',index=0,windows=spans)] if spans else []
-            flow=dict(windows={key:[span] for key,span in spans.items()},stages=stages,executions=[])
-            row['operation_evidence']=dict(summary_html='<p>首版操作总结</p>',execution_flow=flow)
-            row['operation_statistics']=dict(html='<p>辅助统计与快速分析</p>')
-        return base
+    def saved_flow(operation_name):
+        spans={source['source_id']:[250_000_000,400_000_000] for source in context.manifest['sources']
+               if operation_name=='Op0'}
+        if aligned and spans:
+            return dict(windows={key:[span] for key,span in spans.items()},
+                        stages=[dict(execution_id='execution',index=0,windows=spans)],executions=[])
+        if reference and spans:
+            item=dict(execution_id='execution',reference_windows=spans,operation_windows=spans)
+            return dict(windows={},stages=[],executions=[dict(execution_id='execution',
+                status='unverified',reason='fragment_stage_unverified',counts=dict(target=4,baseline=1),
+                fragment_reference_ranges=[item])])
+        executions=[]
+        if spans:
+            executions.append(dict(execution_id='execution', status='unverified', reason='aligned_stage_unavailable',
+                source_ids=dict(target=['source-target'],baseline=['source-baseline']),
+                paired_sources=dict(target='source-target',baseline='source-baseline'),
+                observed_windows=spans, operation_windows=spans, counts=dict(target=4,baseline=1),
+                frame_refs=dict(target=['target-0'],baseline=['baseline-0'])))
+        return dict(windows={},stages=[],executions=executions)
 
-    def attach(context,base,operations,paths,check,**kwargs):
-        assert not resume and kwargs['investigate']
-        events.append('quick')
-        snapshot=fast_analysis(base)
-        kwargs['publish_first'](snapshot)
-        return snapshot
+    def execution_flow(plan, *args, **kwargs):
+        assert not resume
+        return saved_flow(plan.operation['atom_scene_operation'])
+
+    def publish(snapshot, **progress):
+        events.append('publish')
+        publications.append(snapshot)
 
     def invoke(endpoint,directory,packet,*args,**kwargs):
+        assert 'publish' in events or resume
         assert packet['operation']['atom_scene_operation']=='Op0'
         assert packet['analysis_task']=='trace_difference_analysis'
+        assert {clip['side'] for clip in packet['clips']}=={'target','baseline'}
+        assert ('结论限于参考级观察' in packet['question']) is reference
         events.append('investigate')
         operands={}
         for clip in packet['clips']:
@@ -474,22 +408,40 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
         report.write_text('# 回答\n\n原始区间调查',encoding='utf8')
         return dict(markdown_path=str(report))
 
-    monkeypatch.setattr(ops,'_attach_statistics',attach)
+    monkeypatch.setattr(operation_execution_flow,'review_execution_flow',execution_flow)
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     monkeypatch.setattr(ops,'model_settings',lambda *_:None)
     if resume:
-        fast_analysis(result)['overview']['operation_comparison']['rows'][0]['agent_analysis']=dict(status='pending')
+        result['overview']['operation_summary_completed_stages']=[1,2,6]
+        for row in result['overview']['operation_comparison']['rows']:
+            flow=saved_flow(row['atom_scene_operation'])
+            row['operation_evidence']=dict(summary_html='<p>首版操作总结</p>',execution_flow=flow)
+            row['operation_statistics']=dict(html='<p>辅助统计与快速分析</p>')
+        publications.append(result)
     output=ops.add_summaries(context,result,resume_investigation=resume,
-        on_progress=lambda snapshot,**progress:events.append('publish'))
-    if not resume:
-        assert events[:2]==['quick','publish']
+        on_progress=publish)
     assert events.count('investigate')==1 and events[-1]=='publish'
+    assert publications[0]['overview']['operation_summary_completed_stages']==[1,2,6]
+    original=publications[0]['overview']['operation_comparison']['rows'][0]
     first,second=output['overview']['operation_comparison']['rows']
-    assert first['operation_statistics']['html']=='<p>辅助统计与快速分析</p>'
-    assert first['operation_evidence']['summary_html']=='<p>首版操作总结</p>'
-    assert 'layout' in first['operation_evidence']['investigation_html']
-    assert first['agent_analysis']['frame_comparisons'][0]['answer_markdown'].splitlines()==['# 回答','','原始区间调查']
+    assert '辅助统计与快速分析' in first['operation_statistics']['html']
+    assert first['operation_evidence']['summary_html']==original['operation_evidence']['summary_html']
+    assert 'investigation_html' not in original['operation_evidence']
+    if not aligned and not reference and not resume:
+        assert '操作级可比 1 次' in original['operation_evidence']['summary_html']
+        assert '共同阶段和逐帧对应尚未核实' in original['operation_evidence']['summary_html']
+    assert first['operation_evidence']['codrax_ranked_comparisons'][0]['example']['metric']=='layout'
+    assert first['operation_evidence']['operation_summary']['last_attempt']['investigation']['with_structured_evidence']==1
+    assert 'investigation_html' not in first['operation_evidence']
+    [frame]=first['agent_analysis']['frame_comparisons']
+    assert frame['answer_markdown'].splitlines()[-1]=='原始区间调查'
+    assert frame['context_basis']==('comparable_stage' if aligned else
+        'operation_reference' if reference else 'same_execution_operation')
     assert 'agent_analysis' not in second
+    if aligned:
+        assert '共同阶段内的 layout' in output['overview']['agent_version_summary']['html']
+    else:
+        assert 'agent_version_summary' not in output['overview']
 
 
 def test_single_version_impact_deduplicates_frames_and_separates_estimates(tmp_path):
@@ -598,12 +550,18 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
     attempts=[]
     previews=[]
     def publish(result, *, finished):
-        assert attempts.count('frames')==attempts.count('version')==(3 if rewrite else 1)
         assert finished==0
         mode='deterministic' if rewrite else 'langchain'
         assert result['overview']['agent_version_summary']['generation_mode']==mode
         previews.append(result)
     async def compose(settings,prompt,evidence,check,**kwargs):
+        if isinstance(evidence,list):
+            return dict(requests=[])
+        if evidence.get('phase')=='first':
+            attempts.append('operation')
+            ref = next(ref for ref,fact in evidence['facts'].items() if '原始已保存丢帧计数' in fact['observation'])
+            return dict(overview='已有保存的丢帧计数。',overview_refs=[ref],
+                        items=[dict(text='影响 9 帧。' if rewrite else '查看已保存的丢帧范围。',refs=[ref])])
         section, = evidence['sections']
         attempts.append(section['section'])
         assert '流程从第 2 步开始' in prompt
@@ -624,7 +582,13 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
     assert '</strong><p>' in summary['html']
     assert '<strong>关键证据</strong>' not in summary['html'] and '<strong>查证断点</strong>' not in summary['html']
     assert summary['generation_mode']==('deterministic' if rewrite else 'langchain')
-    assert attempts.count('frames')==attempts.count('version')==(3 if rewrite else 1)
+    assert attempts.count('version')==(3 if rewrite else 1)
+    assert 'operation' in attempts
+    [preview_row]=previews[0]['overview']['operation_comparison']['rows']
+    revision=preview_row['operation_evidence']['operation_summary']
+    assert revision['last_attempt']['status']==('unavailable' if rewrite else 'succeeded')
+    if not rewrite:
+        assert revision['items'][0]['text']=='查看已保存的丢帧范围。'
 
 
 def test_shared_editor_retries_timeout_and_bad_json_and_recovers(monkeypatch):
@@ -706,16 +670,27 @@ def test_single_version_parallel_theme_requires_the_same_physical_frame():
 
 
 def test_single_version_cross_operation_blocking_points_require_shared_identity():
-    from perfsage.vnext.single_version_themes import validate_themes
+    from perfsage.vnext.single_version_themes import render_themes, validate_themes
 
-    wait=dict(kind='trace_wait',topic='io',point='page_load',operation='restart A',frame_ref=None)
+    wait=dict(kind='trace_wait',topic='io',point='page_load',operation='restart A',frame_ref=None,
+              queried_count=1,matching_count=1,known_ns=9_000_000,vsync=10,bound_stage=None)
     theme=dict(topic='io',relation='same_blocking_point',evidence=['T1','T2'],context=[])
     response=dict(themes=[theme])
-    assert validate_themes(response,dict(T1=wait,T2=dict(wait,operation='restart B')),version=True)==[theme]
+    evidence=dict(T1=wait,T2=dict(wait,operation='restart B'))
+    assert validate_themes(response,evidence,version=True)==[theme]
     with pytest.raises(ValueError,match='different blocking points'):
         validate_themes(response,dict(T1=wait,T2=dict(wait,point='another',operation='restart B')),version=True)
     with pytest.raises(ValueError,match='across operations'):
         validate_themes(response,dict(T1=wait,T2=wait),version=True)
+    html=render_themes(dict(operation_count=2),[theme],evidence)
+    assert '2 项操作的代表帧均定位到 page_load 的 I/O 等待' in html
+    assert '9 ms' in html and '尚未确认具体文件和设备请求' in html
+    assert '接下来需要' not in html
+    single_topic=dict(theme,relation='single_topic',evidence=['T1'])
+    html=render_themes(dict(operation_count=1),[single_topic],evidence)
+    assert '代表帧记录到 page_load 的 I/O 等待' in html and '优先查' not in html
+    html=render_themes({},[single_topic],evidence)
+    assert '优先查 I/O 等待' in html
 
 
 @pytest.mark.parametrize('baseline_status',['normal','jank'])
@@ -994,8 +969,9 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         # Loose captures have no verified common execution or operation window.
         # Preserve the native statistics and stop before interval investigation.
         summary=result['overview']['agent_version_summary']
-        assert summary['transport']=='saved-operation-statistics/1'
-        assert summary['investigated_operation_count']==0 and not calls
+        assert summary['status']=='succeeded' and summary['transport']=='saved-operation-findings/1'
+        assert result['overview']['operation_summary_completed_stages']==[1,2,6]
+        assert not calls
         row,=result['overview']['operation_comparison']['rows']
         assert row['operation_evidence']['execution_flow']['executions'][0]['reason']=='execution_identity_unavailable'
         assert 'agent_analysis' not in row
@@ -1019,13 +995,17 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         frames=[frame for group in ordinary['groups'] for frame in group['agent_analysis']['frame_comparisons']]
     else:
         summary=result['overview']['agent_version_summary']
-        assert summary['schema']=='single-version-summary/1' and not calls
+        assert summary['schema']=='single-version-summary/1' and calls
+        assert 'operation_summary_completed_stages' not in result['overview']
+        investigation=result['overview']['trace_frame_analysis']
+        assert investigation['status']=='succeeded' and investigation['finished']==investigation['total']==3
         assert '共 3 帧丢帧' in summary['html']
         row,=result['overview']['operation_comparison']['rows']
         assert row['operation_evidence']['summary_html'].startswith('<section><h2>操作总结</h2>')
         progress=Path(completed['artifacts']['analysis.json']).with_name('summary-progress.json')
         state=json.loads(progress.read_text('utf-8'))
-        assert state['terminal_published'] and state['report_available'] and state['finished']==state['total']==1
+        assert state['terminal_published'] and state['report_available']
+        assert state['unit']=='frames' and state['finished']==state['total']==3
         return
     assert len(frames)==3
     if not version_scope:

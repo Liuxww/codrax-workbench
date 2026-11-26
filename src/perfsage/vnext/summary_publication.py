@@ -129,6 +129,7 @@ def version_summary_retry_input(run,result=None):
             ('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
         if manifest.get('run_id')!=run.name or result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
         from .contracts import stable_id
+        from .summary_investigation_json import rank_investigations
         from .version_summary import _operation_frame_handoff,_saved_findings
         operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
             for row in (result['overview'].get('operation_comparison') or {}).get('rows') or []}
@@ -151,12 +152,19 @@ def version_summary_retry_input(run,result=None):
                 for item in saved:
                     row=operations[item['operation_id']]
                     analysis=row.get('agent_analysis') or {}
+                    evidence=row.get('operation_evidence') or {}
                     findings=_saved_findings(row) if two_step else []
                     frames=_operation_frame_handoff(analysis,findings)
                     if ((two_step and (item.get('operation_findings')!=findings
                                        or item.get('operation_behavior')!=behavior.get(item['operation_id'],[])))
                             or item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
                             or _coverage_facts(item.get('execution_coverage') or {})!=_coverage_facts(analysis.get('comparison_coverage') or {})):valid=False;break
+                    if ('codrax_ranked_comparisons' in item and
+                            item['codrax_ranked_comparisons']!=evidence.get('codrax_ranked_comparisons')):
+                        valid=False;break
+                    if ('codrax_ranked_roots' in item and item['codrax_ranked_roots']!=rank_investigations(
+                            analysis.get('frame_comparisons') or (),compare=False)):
+                        valid=False;break
                 if not valid:continue
                 if (request.get('run_id')==run.name and request.get('analysis_task')=='version_investigation_summary'
                         and request.get('input_sha256')==digest(facts)):

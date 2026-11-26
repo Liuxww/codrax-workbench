@@ -788,6 +788,7 @@ def _supplement_unmeasured_samples(context, result, settings, check):
 
 
 def edit_summaries(context, result, check, *, on_progress=None):
+    from .operation_summary import compose_operation_summary
     from .summary_editor import edit
     from .summary_llm import model_settings
 
@@ -796,44 +797,44 @@ def edit_summaries(context, result, check, *, on_progress=None):
     try:
         settings = model_settings(context)
     except ValueError:
-        return result
+        settings = None
     guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
     def compose(evidence, field):
         html, receipt = edit(settings, evidence[field], check, guide=guide)
         return dict(evidence, generation_mode='langchain' if receipt['status']=='langchain_verified' else 'deterministic',
                     editor_receipt=receipt, **{field:html})
 
-    try:
-        result = _supplement_unmeasured_samples(context,result,settings,check)
-    except native_unit.NativeUnitCancelled:
-        raise
-    except (OSError, RuntimeError, ValueError) as error:
-        check()
-        LOG.warning('stage=single_version_followup status=retained reason=%s',type(error).__name__)
+    if settings:
+        try:
+            result = _supplement_unmeasured_samples(context,result,settings,check)
+        except native_unit.NativeUnitCancelled:
+            raise
+        except (OSError, RuntimeError, ValueError) as error:
+            check()
+            LOG.warning('stage=single_version_followup status=retained reason=%s',type(error).__name__)
     overview = result['overview']
     comparison = overview['operation_comparison']
-    rows = [dict(row, operation_evidence=compose(row['operation_evidence'],'summary_html'))
-            if row.get('operation_evidence', {}).get('summary_html') else row for row in comparison['rows']]
+    rows = [compose_operation_summary(row, settings, check, has_baseline=False) for row in comparison['rows']]
+    version = overview['agent_version_summary']
     result = dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
-        agent_version_summary=compose(overview['agent_version_summary'],'html')))
+        agent_version_summary=compose(version,'html') if settings else version))
     if on_progress is not None:
         on_progress(result, finished=0)
     return result
 
 
 def refresh_investigation_summaries(context, result, check):
+    from .operation_summary import compose_operation_summary
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
     from .summary_llm import model_settings
 
     overview = result['overview']
     comparison = overview['operation_comparison']
-    conclusions = {}
+    investigations = {}
     for group in overview['trace_frame_analysis']['groups']:
         check()
         key = tuple(group[field] for field in OPERATION_FIELDS)
-        conclusions[key] = rank_investigations(group['agent_analysis']['frame_comparisons'], compare=False)
-    if not any(conclusions.values()):
-        return result
+        investigations[key] = group['agent_analysis']
     try:
         settings = model_settings(context)
     except ValueError:
@@ -842,13 +843,11 @@ def refresh_investigation_summaries(context, result, check):
     rows = []
     for row in comparison['rows']:
         key = tuple(row[field] for field in OPERATION_FIELDS)
-        evidence = row.get('operation_evidence') or {}
-        if conclusions.get(key) and evidence.get('summary_html'):
-            row = dict(row, operation_evidence=refresh_investigation_html(
-                {'investigation_html': '', **evidence}, 'investigation_html',
-                [('', conclusions[key])], settings, check, compare=False, section='frames'))
+        if key in investigations:
+            row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key])
         rows.append(row)
-    batches = [(f'{" / ".join(key)}：', items) for key,items in conclusions.items() if items]
+    batches = [(f'{" / ".join(key)}：', items) for key,analysis in investigations.items()
+               if (items := rank_investigations(analysis['frame_comparisons'], compare=False))]
     version = refresh_investigation_html(overview['agent_version_summary'], 'html', batches,
                                         settings, check, compare=False, section='version')
     return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
