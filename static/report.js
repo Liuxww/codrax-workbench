@@ -185,9 +185,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const label=result.target_frame.vsync_id==null?'区间调查':'VSync '+esc(result.target_frame.vsync_id);
         const scope=revision&&['operation_reference','original_traces'].includes(result.context_basis)?' · 参考窗口':'';
         const original=result.answer_html
-          ?`<p data-codrax-report-status role="status">正在加载原始报告…</p><iframe sandbox hidden
-              data-codrax-report-index="${originalReports.push(result.answer_html)-1}"
-              title="codrax agent 原始调查结果" style="width:100%;height:720px;border:0"></iframe>`
+          ?`<p data-codrax-report-index="${originalReports.push(result.answer_html)-1}" role="status">正在加载原始报告…</p>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(codraxReportMarkdown(result.answer_markdown))}</pre>`:'';
         const related={target:new Map(),baseline:new Map()};
         for(const member of members){
@@ -322,10 +320,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         // The iframe has an opaque origin. Restore focus inside it by message.
         const frameNavigation=`<script>document.addEventListener('toggle',function(event){
           if(!event.target.open)return;
-          const frame=event.target.querySelector(':scope > iframe[data-codrax-report-index]');
-          if(!frame||frame.dataset.requested)return;
-          frame.dataset.requested='true';
-          parent.postMessage({type:'codrax-load-operation-report',index:Number(frame.dataset.codraxReportIndex)},'*');
+          const placeholder=event.target.querySelector(':scope > [data-codrax-report-index]');
+          if(!placeholder||placeholder.dataset.requested)return;
+          placeholder.dataset.requested='true';
+          parent.postMessage({type:'codrax-load-operation-report',index:Number(placeholder.dataset.codraxReportIndex)},'*');
         },true);document.addEventListener('click',function(event){
           const button=event.target.closest('[data-codrax-investigation-frame]');
           if(button)parent.postMessage({type:'codrax-focus-frame',observation_id:button.dataset.codraxInvestigationFrame,
@@ -333,13 +331,19 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         });window.addEventListener('message',function(event){
           if(event.source!==parent)return;
           if(event.data?.type==='codrax-operation-report-document'){
-            const frame=document.querySelector('iframe[data-codrax-report-index="'+event.data.index+'"]');
-            if(!frame)return;
+            const placeholder=document.querySelector('[data-codrax-report-index="'+event.data.index+'"]');
+            if(!placeholder)return;
+            const frame=document.createElement('iframe');
+            frame.setAttribute('sandbox','');
+            frame.title='codrax agent 原始调查结果';
+            frame.style.cssText='width:100%;height:720px;border:0';
+            frame.hidden=true;
             frame.addEventListener('load',()=>{
-              frame.parentElement.querySelector('[data-codrax-report-status]').hidden=true;
+              placeholder.remove();
               frame.hidden=false;
             },{once:true});
             frame.srcdoc=event.data.html;
+            placeholder.after(frame);
             return;
           }
           if(event.data?.type!=='codrax-restore-frame-link')return;

@@ -126,7 +126,7 @@ for(const hasBaseline of [false,true]){
  assert(html.includes('<p>结构化发现</p>'));
  assert(!html.includes('Original interval HTML'));
  assert.equal(html.split('data-codrax-report-index="0"').length-1,1);
- assert(html.includes('<iframe sandbox hidden')&&!html.includes('Markdown for shared interval'));
+ assert(!html.includes('<iframe sandbox')&&!html.includes('Markdown for shared interval'));
  assert(html.includes('Markdown fallback &lt;example&gt;')&&html.includes('分析失败（超时）'));
  assert(!html.includes('Prompt omitted from drawer'));
  for(const id of ['target-1','target-2','target-3','target-4',...(hasBaseline?['baseline']:[])])
@@ -340,10 +340,12 @@ if(process.argv.includes('--chrome')){
     const browser=await chromium.launch({headless:true,chromiumSandbox:true,channel:'chrome'});
     try{
       const page=await browser.newPage({colorScheme:'dark'});
-      await page.setContent('<table><tbody id="operationComparisonRows"></tbody></table>'+
+      await page.route('https://report.test/fixture',route=>route.fulfill({contentType:'text/html',
+        body:'<table><tbody id="operationComparisonRows"></tbody></table>'+
         '<div id="operationComparisonPager"></div><dialog id="operationAnalysisDialog">'+
         '<button id="operationAnalysisClose"></button><h2 id="operationAnalysisTitle"></h2>'+
-        '<iframe id="operationAnalysisAnswer" sandbox="allow-scripts"></iframe></dialog>');
+        '<iframe id="operationAnalysisAnswer" sandbox="allow-scripts"></iframe></dialog>'}));
+      await page.goto('https://report.test/fixture');
       const reportRow={...rows[0],operation_statistics:{html:'<body><section>'+
         '<details><summary>测试任务执行与对照覆盖</summary></details>'+
         '<p><strong>启动条件待确认 · 目标 无法判定 1 次；基线 无法判定 1 次</strong></p>'+
@@ -410,7 +412,7 @@ if(process.argv.includes('--chrome')){
       assert(!revised.titles.includes('应用与操作事件核对'));
       assert(!revised.text.includes('启动条件待确认'));
       const drawer=page.frameLocator('#operationAnalysisAnswer');
-      assert.equal(await drawer.locator('iframe[data-codrax-report-index]').getAttribute('srcdoc'),null);
+      assert.equal(await drawer.locator('iframe').count(),0);
       await drawer.locator('summary').filter({hasText:'VSync 1'}).click();
       const original=drawer.frameLocator('iframe[title="codrax agent 原始调查结果"]');
       await original.getByRole('heading',{name:'回答',exact:true}).waitFor();
