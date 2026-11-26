@@ -20,10 +20,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   };
   const codraxReportDocument = html => {
     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">';
+    const lightScheme='<style>:root{color-scheme:only light!important}</style>';
+    html=html.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,(_,open,css,close)=>
+      open+css.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi,'@media not all')+close);
     const head=/^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>/i.exec(html);
     const doctype=/^\s*<!doctype\b[^>]*>/i.exec(html);
     const offset=head?.[0].length||doctype?.[0].length||0;
-    return html.slice(0,offset)+policy+html.slice(offset);
+    return html.slice(0,offset)+policy+lightScheme+html.slice(offset);
   };
   const uniq = values => [...new Set(values.filter(v => v !== null && v !== undefined && String(v).trim() !== ""))]
     .sort((a,b)=>String(a).localeCompare(String(b),"zh-CN"));

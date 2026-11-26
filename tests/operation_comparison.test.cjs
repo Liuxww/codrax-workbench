@@ -332,11 +332,11 @@ if(process.argv.includes('--chrome')){
     const {chromium}=require('playwright');
     const browser=await chromium.launch({headless:true,chromiumSandbox:true,channel:'chrome'});
     try{
-      const page=await browser.newPage();
+      const page=await browser.newPage({colorScheme:'dark'});
       await page.setContent('<table><tbody id="operationComparisonRows"></tbody></table>'+
         '<div id="operationComparisonPager"></div><dialog id="operationAnalysisDialog">'+
         '<button id="operationAnalysisClose"></button><h2 id="operationAnalysisTitle"></h2>'+
-        '<div id="operationAnalysisAnswer"></div></dialog>');
+        '<iframe id="operationAnalysisAnswer"></iframe></dialog>');
       const reportRow={...rows[0],operation_statistics:{html:'<body><section>'+
         '<details><summary>测试任务执行与对照覆盖</summary></details>'+
         '<p><strong>启动条件待确认 · 目标 无法判定 1 次；基线 无法判定 1 次</strong></p>'+
@@ -374,6 +374,13 @@ if(process.argv.includes('--chrome')){
           items:[{text:'布局耗时存在差异。',causality:'帧级因果未证实'}],
           last_attempt:{phase:'revised',status:'succeeded',investigation:{with_structured_evidence:1}}
         };
+        row.agent_analysis={frame_comparisons:[{
+          comparison_id:'theme',status:'succeeded',target_frame:{observation_id:'theme',vsync_id:1},
+          answer_html:'<!doctype html><html><head><style>'+
+            ':root{color-scheme:light dark;--bg:#fff;--fg:#202124}body{background:var(--bg);color:var(--fg)}'+
+            '@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3}}'+
+            '</style></head><body><p>Codrax 原始报告</p></body></html>'
+        }]};
       });
       await page.locator('[data-operation-analysis]').click();
       const revised=await page.evaluate(()=>{
@@ -394,6 +401,12 @@ if(process.argv.includes('--chrome')){
       assert(!revised.titles.includes('操作时长核对'));
       assert(!revised.titles.includes('应用与操作事件核对'));
       assert(!revised.text.includes('启动条件待确认'));
+      const drawer=page.frameLocator('#operationAnalysisAnswer');
+      await drawer.locator('summary').filter({hasText:'VSync 1'}).click();
+      const original=drawer.frameLocator('iframe[title="codrax agent 原始调查结果"]');
+      assert.deepEqual(await original.locator('body').evaluate(body=>[
+        body.textContent,getComputedStyle(body).backgroundColor,getComputedStyle(body).color
+      ]),['Codrax 原始报告','rgb(255, 255, 255)','rgb(32, 33, 36)']);
     }finally{await browser.close();}
   })().catch(error=>{console.error(error);process.exitCode=1;});
 }
