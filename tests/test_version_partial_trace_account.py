@@ -42,3 +42,32 @@ def test_other_segment_outside_trace_does_not_exclude_a_covered_execution(
         assert result['removed']['trace']['target'] == 0 and result['unverified']['target'] == 1
     else:
         assert result['removed']['trace']['target'] == 1
+
+
+def test_application_mismatch_does_not_turn_a_phase_into_a_whole_operation_difference(tmp_path):
+    windows = {'target': (100, 200), 'baseline': (500, 600)}
+    common = {'target': (150, 200), 'baseline': (550, 600)}
+    actual = {'target': 'other.app', 'baseline': 'expected.app'}
+    execution = dict(execution_id='run', status='comparable', observed_windows=windows, operation_windows=windows,
+        paired_sources={side: side for side in windows}, stages=[dict(windows=common)], event_scope_complete=True,
+        behavior=dict(application_difference=True, event_differences=[
+            dict(position='whole', status='coverage_unverified', actual_applications=actual),
+            dict(position='opening', status='coverage_unverified', actual_applications=actual,
+                 application_mismatch=dict(windows={'target': (100, 150), 'baseline': (500, 550)})),
+        ]))
+    operation = dict(atom_scene_operation='打开', test_scene_name='Expected',
+                     operation_evidence={'execution_flow': {'executions': [execution]}})
+    manifest = dict(sources=[dict(source_id=side, side=side, test_case_execution_id='run') for side in windows])
+    frames = [dict(metric_kind='jank', side=side, source_id=side, operation_id='op', start_ns=start, end_ns=start+10)
+              for side, (lo, _) in windows.items() for start in (lo+10, lo+60)]
+    path = tmp_path/'frames.jsonl'
+    path.write_text('\n'.join(json.dumps(row) for row in [{}, *frames]), encoding='utf-8')
+    overview = dict(count_comparison_available=True, target_frame_count=2, baseline_frame_count=2, frame_count_delta=0)
+
+    result, _ = account(path, manifest, {'op': operation}, overview, lambda: None)
+
+    assert result['comparable'] == {'target': 1, 'baseline': 1, 'delta': 0}
+    assert result['behavior'] == {'target': 0, 'baseline': 0, 'delta': 0}
+    assert result['unverified'] == {'target': 1, 'baseline': 1, 'delta': 0}
+    [observation] = result['operation_behavior']
+    assert not observation['application_difference'] and not observation['behavior_difference']

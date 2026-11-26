@@ -60,6 +60,48 @@ def aligned_events(target, baseline, bounds):
                 application_observed={'target': True, 'baseline': True})
 
 
+def test_application_mismatch_is_decided_before_comparable_frames_are_admitted(monkeypatch):
+    import asyncio
+
+    from perfsage.vnext.operation_behavior_report import application_mismatch_evidence, review_application_name
+    from perfsage.vnext.operation_execution_flow import apply_application_review, has_reference_windows
+    from perfsage.vnext import summary_agent
+
+    plan = make_plan()
+    plan.operation['atom_scene_operation'] = 'WhatsApp 启动'
+    for scope in plan.operation_scopes:
+        scope['operation_name'] = plan.operation['atom_scene_operation']
+
+    def align(target, baseline, windows, *, operation_boundaries):
+        return dict(schema='native-operation-behavior-comparison/1', application_difference=True,
+            captures=[dict(side=side, trace_integrity={}, applications=[dict(application=app,
+                layer='android', role='foreground_candidate')])
+                for side, app in [('target', 'com.xingin.xhs'), ('baseline', 'com.whatsapp')]],
+            segments=[dict(target=windows[target], baseline=windows[baseline])],
+            event_differences=[], matched_events=[])
+
+    async def infer(*args):
+        return dict(application='com.whatsapp', cue='WhatsApp')
+
+    def review(executions):
+        evidence = list(application_mismatch_evidence(executions))
+        result = asyncio.run(review_application_name(plan.operation, evidence, {}, lambda: None))
+        apply_application_review(evidence, result)
+
+    monkeypatch.setattr(summary_agent, 'infer_operation_application', infer)
+    flow = review_execution_flow(plan, align, high_level_behavior=True, review_applications=review)
+    shared = next(item for item in flow['executions'] if item['execution_id'] == 'shared')
+    assert shared['reason'] == 'application_mismatch'
+    assert shared['counts'] == {'target': 1, 'baseline': 1}
+    assert not flow['stages'] and not flow['windows'] and not has_reference_windows(flow)
+    scoped = limit_to_comparable_flow(plan, flow)
+    assert 'shared-target' not in scoped.rows
+    summary, details = render_sections(operation=plan.operation, execution_flow=flow)
+    assert 'data-conclusion-kind="application-mismatch"' in summary
+    assert '疑似跑错应用' in summary
+    assert '应用与操作事件核对' in details
+
+
 def test_execution_alignment_queries_two_shared_executions_concurrently():
     plan = make_plan()
     for side in ('target', 'baseline'):

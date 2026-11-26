@@ -2200,6 +2200,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                        operation_behavior_followup_pending='高层点位待补查',
                        startup_state='两侧启动状态不同',
                        actual_application_difference='两侧实际运行的应用不同',
+                       application_mismatch='用例期望应用与 Trace 实际应用不一致',
                        operation_application_unverified='未核实两侧同一被测应用及其主线程',
                        aligned_stage_unavailable='Trace 中缺少能界定同一阶段的双侧对应事件',
                        operation_events_unchecked='尚未核对双侧操作事件')
@@ -3230,7 +3231,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             visible = [item for item in visible if not (
                 item.source=='root-increase' and item.baseline_count is None or
                 item.role=='status' and item.source=='root-increase')]
-        behavior_facts = ([fact_html(note,'operation-behavior') for note in flow_notes]
+        behavior_facts = ([fact_html(note, 'application-mismatch' if note.startswith(
+                              '<li data-conclusion-kind="application-mismatch">') else 'operation-behavior')
+                           for note in flow_notes]
                           +[fact_html(note,'operation-coverage') for note in flow_coverage_notes]
                           if comparison_prose else flow_notes+flow_coverage_notes)
         if operation_highlights and not frame_cpu:

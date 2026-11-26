@@ -59,11 +59,41 @@ def _fragment_queries(decision, selected):
         if len(observed) == 2:
             yield dict(execution_id=decision['execution_id'], status='unverified', operation_windows=operation,
                        observed_windows=observed, operation_boundaries=boundaries, coverage_gaps={},
+                       paired_sources={'target': a, 'baseline': b},
                        **({'occurrence': decision['occurrence']} if 'occurrence' in decision else {})), a, b
 
 
+def apply_application_review(executions, review):
+    for mismatch in review['executions']:
+        item = executions[mismatch['execution_index']]
+        note = dict(mismatch, application=review['application'], cue=review['cue'])
+        if (index := mismatch['gap_index']) is None:
+            item.update(status='unverified', reason='application_mismatch', complete=False,
+                        application_mismatch=note)
+            for key in ('stages', 'windows', 'comparable_counts', 'reference_windows',
+                        'event_relative_counts', 'aligned_events', 'fragment_reference_ranges'):
+                item.pop(key, None)
+            continue
+        gap = item['behavior']['event_differences'][index]
+        windows = {}
+        for side, source in item.get('paired_sources', {}).items():
+            first, last = item['observed_windows'][source]
+            start = gap.get('previous', {}).get(side, {}).get('timestamp_ns', first)
+            end = gap.get('next', {}).get(side, {}).get('timestamp_ns', last)
+            if start < end:
+                windows[source] = (start, end)
+        gap['application_mismatch'] = dict(note, windows=windows)
+        # A full-operation reference could cross this gap. Common stages remain available.
+        item.pop('reference_windows', None)
+        if 'event_relative_counts' in item:
+            item['event_relative_counts'] = [region for region in item['event_relative_counts']
+                if not any(source in region['windows'] and lo < region['windows'][source][1]
+                           and region['windows'][source][0] < hi for source, (lo, hi) in windows.items())]
+
+
 def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None,
-                          high_level_behavior=False, source_inputs=None, collect_captures=None):
+                          high_level_behavior=False, source_inputs=None, collect_captures=None,
+                          review_applications=None):
     operation = plan.operation
     case = operation['test_scene_name']
     summaries = {source['source_id']: source for source in source_summaries}
@@ -525,6 +555,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         decisions.append(dict(execution_id=None, status='unverified', reason='execution_identity_unavailable',
                               counts={side: sum(row.get('count', 1) for _, row in unresolved if row['side'] == side)
                                       for side in ('target', 'baseline')}))
+    if review_applications is not None:
+        review_applications(decisions)
     multiple = any('occurrence' in item or 'fragment_comparisons' in item for item in decisions)
     stage_indexes = defaultdict(int)
     for item in decisions if multiple else aligned:

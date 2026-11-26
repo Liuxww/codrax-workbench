@@ -625,7 +625,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
 
 
 def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True,source_inputs=None,
-                       publish_first=None):
+                       publish_first=None,application_operations=(),application_settings=None):
     from .summary_framewise import FramewisePlan,assemble_framewise
     from .operation_evidence import compare
     from . import operation_ledger
@@ -700,10 +700,33 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         observations.append(capture or dict(source_id=sid,reason='operation_events_unchecked'))
                 return observations
 
+            def review_applications(executions):
+                from .operation_behavior_report import application_mismatch_evidence, review_application_name
+                from .operation_execution_flow import apply_application_review
+
+                if lightweight and any(part.get('reason') == 'operation_behavior_followup_pending'
+                        for item in executions for part in (item, *item.get('fragment_comparisons', ()))):
+                    return
+                candidates = tuple(application_mismatch_evidence(executions))
+                if not candidates:
+                    return
+                try:
+                    review = asyncio.run(review_application_name(operation, candidates, application_settings, check))
+                except native_unit.NativeUnitCancelled:
+                    raise
+                except Exception:
+                    check()
+                    LOG.exception('stage=operation_application_review status=unavailable operation_id=%s', identity)
+                    return
+                if review:
+                    apply_application_review(candidates, review)
+
             flow=(review_execution_flow(plan, align if sources is not None else None,
                                         collect_captures=collect if sources is not None else None,
                                         source_summaries=source_summaries, catalog_status=catalog_status,
-                                        high_level_behavior=sources is not None, source_inputs=sources)
+                                        high_level_behavior=sources is not None, source_inputs=sources,
+                                        **({'review_applications':review_applications}
+                                           if application_settings and identity in application_operations else {}))
                   if operation.get('has_baseline',True) else None)
             report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
             statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
@@ -993,7 +1016,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     else:
         base=_attach_statistics(context,base,operations,paths,check,
             investigate=initial_investigation,allow_trace=not initial_investigation,source_inputs=source_inputs,
-            publish_first=publish_first if initial_investigation and on_progress is not None else None)
+            publish_first=publish_first if initial_investigation and on_progress is not None else None,
+            application_operations={row['operation_id'] for row in selected},
+            application_settings=config if initial_investigation else None)
     if initial_investigation:
         from .operation_execution_flow import has_reference_windows
         comparison=base['overview']['operation_comparison']
@@ -1043,18 +1068,6 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             publish_progress()
     if framewise and not resume_investigation:
         publish_progress()
-    application_reviews=[]
-    if initial_investigation and config and not resume_investigation:
-        from .operation_behavior_report import (append_application_review, application_mismatch_evidence,
-            review_application_name)
-        selected_ids={item['operation_id'] for item in selected}
-        medium=context.manifest['config'].get('analysis_intensity','medium')=='medium'
-        for row in base['overview']['operation_comparison']['rows']:
-            identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-            if medium and identity not in selected_ids:
-                continue
-            if evidence := tuple(application_mismatch_evidence(row)):
-                application_reviews.append((row,evidence))
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     from .summary_sources import SummarySourceInputs
@@ -1072,7 +1085,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         # Keep configuration failures inside the existing per-operation result
         # path so saved statistics and the version report can still publish.
         slots=0
-    concurrency=max(1,min(len(selected)+len(application_reviews),_OPERATION_CONCURRENCY if framewise else slots))
+    concurrency=max(1,min(len(selected),_OPERATION_CONCURRENCY if framewise else slots))
     LOG.info('stage=operation_summary_admission operations=%d codrax_slots=%d concurrency=%d',
         len(selected),slots,concurrency)
     pool=ThreadPoolExecutor(max_workers=concurrency,thread_name_prefix='report-summary')
@@ -1082,30 +1095,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             path,count=paths[operation['operation_id']]
             kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
             if resume_investigation:kwargs['saved_investigation']=saved_analyses[operation['operation_id']]
-            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=('investigation',operation)
-        for row,evidence in application_reviews:
-            future=pool.submit(lambda operation,executions: asyncio.run(
-                review_application_name(operation,executions,config,check)),row,evidence)
-            futures[future]=('application',row)
+            futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=operation
         for future in as_completed(futures):
-            kind,operation=futures[future]
-            if kind=='application':
-                try:
-                    review=future.result()
-                except native_unit.NativeUnitCancelled:
-                    stop.set();raise
-                except Exception as exc:
-                    check()
-                    LOG.warning('stage=operation_application_name_inference status=unavailable error_type=%s',
-                                type(exc).__name__)
-                    continue
-                if review:
-                    with publication_lock:
-                        saved=operation['operation_evidence']
-                        summary=append_application_review(saved['summary_html'],review)
-                        operation['operation_evidence']=dict(saved,application_name_inference=review,summary_html=summary)
-                        publish_progress()
-                continue
+            operation=futures[future]
             try:
                 analysis=future.result()
             except native_unit.NativeUnitCancelled:

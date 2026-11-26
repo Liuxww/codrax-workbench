@@ -111,78 +111,84 @@ def actual_applications(capture):
                    if item['layer'] != 'host' and item['role'] in ('foreground_candidate', 'dispatch_recipient')})
 
 
-def application_mismatch_evidence(operation):
-    flow = (operation.get('operation_evidence') or {}).get('execution_flow') or {}
-    for execution in flow.get('executions', ()):
-        behavior = execution.get('behavior')
-        if behavior and (behavior['application_difference'] or any(
-                gap.get('actual_applications') for gap in behavior['event_differences'])):
-            yield execution
+def has_stage_application_difference(behavior):
+    return any(gap['position'] != 'whole' and gap.get('actual_applications')
+               for gap in behavior.get('event_differences', ()))
+
+
+def application_mismatch_evidence(executions):
+    for execution in executions:
+        for part in (execution, *execution.get('fragment_comparisons', ())):
+            behavior = part.get('behavior')
+            if behavior and (behavior['application_difference'] or any(
+                    gap.get('actual_applications') for gap in behavior['event_differences'])):
+                yield part
 
 
 async def review_application_name(operation, executions, settings, check):
     from .summary_agent import infer_operation_application
 
     case, name = operation['test_scene_name'], operation['atom_scene_operation']
-    evidence = dict(test_case_name=case, operation_name=name, executions=[])
-    for item in executions:
-        captures = []
-        for capture in item['behavior']['captures']:
-            applications = []
-            for app in capture['applications']:
-                candidate = {key: app[key] for key in ('application', 'layer', 'role')}
-                if main := app.get('main_thread'):
-                    candidate['main_thread'] = {key: main[key] for key in ('thread_id', 'name', 'basis') if key in main}
-                applications.append(candidate)
-            events = []
-            for event in capture['events']:
-                point = {key: event[key] for key in ('application', 'layer', 'category', 'phase', 'kind')}
-                if event['category'] != 'page' and event['name']:
-                    point['object'] = event['name']
-                point['offset_ns'] = event['timestamp_ns']-capture['start_ns']
-                events.append(point)
-            coverage = [{key: row[key] for key in ('layer', 'category', 'status')} for row in capture['coverage']]
-            captures.append(dict(side=capture['side'], applications=applications, events=events, coverage=coverage))
-        evidence['executions'].append(dict(captures=captures))
+    evidence = dict(test_case_name=case, operation_name=name)
     answer = await infer_operation_application(settings, evidence, check)
     if not isinstance(answer, dict):
         return None
     expected, cue = answer.get('application'), answer.get('cue')
-    if not isinstance(expected, str) or not expected or not isinstance(cue, str) or not cue.strip():
+    if not isinstance(expected, str) or not expected.strip() or not isinstance(cue, str) or not cue.strip():
         return None
-    cue_word = cue.strip().casefold()
-    if ((cue not in case and cue not in name) or re.fullmatch(r'(?:test|case)?[ _-]*\d+', cue_word)
+    cue = cue.strip()
+    cue_word = cue.casefold()
+    match = re.search(re.escape(cue), case, re.IGNORECASE) or re.search(re.escape(cue), name, re.IGNORECASE)
+    if (not match or re.fullmatch(r'(?:test|case)?[ _-]*\d+', cue_word)
             or cue_word in {'test', 'case', '启动', '打开', '应用', '启动应用', '打开应用'}):
         return None
 
+    expected = expected.strip()
+    package = expected.encode('utf-8')
+    expected_names = {package, package[-15:]}
+    if package == b'com.whatsapp':
+        # The existing WhatsApp execution uses this saved trace spelling.
+        expected_names.add(b'com.hatsapp')
     reviews = []
-    for item in executions:
+    for execution_index, item in enumerate(executions):
         behavior = item['behavior']
-        if behavior['application_difference']:
+        gaps = [(index, gap['position'], gap['actual_applications'])
+                for index, gap in enumerate(behavior['event_differences']) if gap.get('actual_applications')]
+        if has_stage_application_difference(behavior):
+            regions = [region for region in gaps if region[1] != 'whole']
+        elif ((behavior['application_difference'] or gaps) and item.get('event_scope_complete') is not False
+              and not item.get('fragment_comparisons')):
             actual = {capture['side']: actual_applications(capture) for capture in behavior['captures']}
-            regions = [('whole', {side: apps[0] for side, apps in actual.items() if len(apps)==1})]
+            actual = {side: {expected if app.encode('utf-8') in expected_names else app for app in apps}
+                      for side, apps in actual.items()}
+            whole = {side: next(iter(apps)) for side, apps in actual.items() if len(apps) == 1}
+            regions = [(None, 'whole', whole)] if whole.keys() == {'target', 'baseline'} else gaps
         else:
-            regions = [(gap['position'], gap['actual_applications'])
-                       for gap in behavior['event_differences'] if gap.get('actual_applications')]
-        for position, actual in regions:
+            regions = gaps
+        for gap_index, position, actual in regions:
             for side, peer in (('target', 'baseline'), ('baseline', 'target')):
-                if actual.get(peer)==expected and side in actual and actual[side]!=expected:
+                if (actual.get(peer, '').encode('utf-8') in expected_names and actual.get(side)
+                        and actual[side].encode('utf-8') not in expected_names):
                     reviews.append(dict(execution_id=item['execution_id'], position=position,
+                                        execution_index=execution_index, gap_index=gap_index,
                                         side=side, actual=actual[side]))
-    return dict(application=expected, cue=cue, executions=reviews) if reviews else None
+    return dict(application=expected, cue=match.group(0), executions=reviews) if reviews else None
+
+
+def _application_review_item(execution, application, cue, stage=''):
+    side = dict(_SIDES)[execution['side']]
+    position = _POSITION[execution['position']]
+    if stage:
+        position += f'（{stage}）'
+    return (f'<li data-conclusion-kind="application-mismatch">执行 <code>{escape(execution["execution_id"])}</code>，'
+            f'从名称推断的待测应用为 {escape(application)}（线索「{escape(cue)}」）。'
+            f'{position}，{side}实际运行 {escape(execution["actual"])}，'
+            f'<strong>{side}疑似跑错应用</strong>。</li>')
 
 
 def render_application_review(review):
-    inferred, cue = escape(review['application']), escape(review['cue'])
-    lines = []
-    for execution in review['executions']:
-        side = dict(_SIDES)[execution['side']]
-        position = _POSITION[execution['position']]
-        lines.append(f'<li>执行 <code>{escape(execution["execution_id"])}</code>，'
-                     f'从名称推断的待测应用为 {inferred}（线索「{cue}」）。'
-                     f'{position}，{side}实际运行 {escape(execution["actual"])}，'
-                     f'<strong>{side}疑似跑错应用</strong>。</li>')
-    return '<ul>' + ''.join(lines) + '</ul>'
+    return '<ul>' + ''.join(_application_review_item(item, review['application'], review['cue'])
+                            for item in review['executions']) + '</ul>'
 
 
 def append_application_review(summary, review):
@@ -219,7 +225,9 @@ def _application_comparisons(executions):
         key = (execution,occurrence,tuple(bounds)) if matched and not segmented else (index,)
         scope = scopes.setdefault(key,dict(execution=execution,occurrence=occurrence,bounds=bounds,
             apps={side:defaultdict(set) for side,_ in _SIDES},switches=set(),material=False,
-            segmented=segmented, capture_notes={}))
+            segmented=segmented, capture_notes={}, scoped_application_difference=False))
+        scope['scoped_application_difference'] |= any(part.get('application_mismatch') or
+            has_stage_application_difference(part.get('behavior') or {}) for part in (item, *fragments))
         for part,capture in captures:
             side = capture['side']
             apps = scope['apps'][side]
@@ -281,7 +289,7 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                 detail += ' · '+escape(bounds)
             if scope['segmented']:
                 detail = '各已录片段的应用观测：'+detail
-            if different and (comparison_details is not None or layer!='host'):
+            if different and not scope['scoped_application_difference'] and (comparison_details is not None or layer!='host'):
                 destination = notes if comparison_details is None else comparison_details
                 title = '两侧已录片段观测到的应用不同' if scope['segmented'] else '两侧实际运行的应用不同'
                 destination.append(f'<li><strong>{title}</strong>。{detail}。</li>')
@@ -300,9 +308,11 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                     qualification = []
                 suffix = '，'+'、'.join(qualification) if qualification else ''
                 checks.append(f'<li>{prefix}{detail}{suffix}。</li>')
-    for item in executions:
+    for item in (part for execution in executions for part in (execution, *execution.get('fragment_comparisons', ()))):
+        if mismatch := item.get('application_mismatch'):
+            notes.append(_application_review_item(mismatch, mismatch['application'], mismatch['cue']))
         behavior = item.get('behavior')
-        if not behavior:
+        if not behavior or item.get('reason') == 'application_mismatch':
             continue
         execution = escape(item['execution_id'] or '')
         if (occurrence := item.get('occurrence')) is not None:
@@ -323,9 +333,20 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                 elif comparison_details is not None:
                     comparison_details.append(f'<li>执行 <code>{execution}</code> 的事件顺序有差异，'
                                               '现有事件显示名不足以区分对应实例。</li>')
+        stage_app_difference = has_stage_application_difference(behavior)
         for gap in behavior['event_differences']:
+            stage = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
+            if mismatch := gap.get('application_mismatch'):
+                if not stage:
+                    stage = ' / '.join(f'{escape(source)} [{lo}, {hi}) ns'
+                                       for source, (lo, hi) in mismatch['windows'].items())
+                notes.append(_application_review_item(mismatch, mismatch['application'], mismatch['cue'], stage))
+                continue
             position = _POSITION[gap['position']]
-            if gap.get('actual_applications') and not behavior['application_difference']:
+            if stage:
+                position += f'（{stage}）'
+            if gap.get('actual_applications') and (gap['position'] != 'whole' or
+                    not stage_app_difference and not behavior['application_difference']):
                 observed = gap['actual_applications']
                 if observed['target'] and observed['baseline'] and observed['target']!=observed['baseline']:
                     destination.append(f'<li><strong>{position}实际运行的应用不同</strong>。执行 <code>{execution}</code>，'
@@ -339,9 +360,7 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                 label = event_label(event) or escape(_object(event))
                 if event.get('name') and event['name'] != event.get('trace_point'):
                     label += f' · {escape(event["name"])}'
-                scope = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
-                where = f'{position}（{scope}）' if scope else position
-                differences[where,label,(t>b)-(t<b),coverage,material].update(
+                differences[position,label,(t>b)-(t<b),coverage,material].update(
                     target=t, baseline=b, executions=1)
     if comparison_details is not None and different_apps:
         count = len(set.union(*different_apps.values()))

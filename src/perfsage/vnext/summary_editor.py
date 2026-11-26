@@ -85,6 +85,8 @@ def _inputs(html):
 
 
 def _topic(kind, text, ref):
+    if kind == 'application-mismatch':
+        return 'operation-behavior'
     if kind in ('operation-behavior', 'operation-coverage'):
         return kind
     if kind.startswith('measured-'):
@@ -137,8 +139,8 @@ def _units(sections):
 
 
 def _priority(section, kind):
-    if kind in ('operation-behavior', 'operation-coverage'):
-        return 20 if kind=='operation-behavior' else 21
+    if kind in ('application-mismatch', 'operation-behavior', 'operation-coverage'):
+        return 21 if kind == 'operation-coverage' else 20
     if kind.startswith('codrax-investigation-conclusion-'):
         return int(kind.removeprefix('codrax-investigation-conclusion-'))
     if kind.startswith('single-problem-'):

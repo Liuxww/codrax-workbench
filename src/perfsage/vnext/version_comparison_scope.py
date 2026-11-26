@@ -2,6 +2,8 @@
 from collections import Counter, defaultdict
 import json
 
+from .operation_behavior_report import has_stage_application_difference
+
 
 LABELS = {
     'execution': '无相同执行 ID',
@@ -100,7 +102,11 @@ def account(path, manifest, operations, overview, check):
                 and ('operation' in reasons or not set(source_ids.get(side, ())).difference(reasons))
                 for side, reasons in gaps.items())
             behavior = execution.get('behavior') or {}
-            differences = behavior.get('event_differences') or ()
+            mismatch = execution.get('reason') == 'application_mismatch'
+            stage_app_difference = has_stage_application_difference(behavior)
+            whole_app_difference = bool(behavior.get('application_difference')) and not mismatch and not stage_app_difference
+            differences = [gap for gap in behavior.get('event_differences', ()) if not gap.get('application_mismatch') and
+                           (not stage_app_difference or gap['position'] != 'whole' or not gap.get('actual_applications'))] if not mismatch else []
             behavior_windows = defaultdict(list)
             confirmed = []
             paired = execution.get('paired_sources') or {}
@@ -118,15 +124,15 @@ def account(path, manifest, operations, overview, check):
                     following = gap.get('next', {}).get(side, {})
                     lo, hi = observed[source]
                     behavior_windows[source].append((previous.get('timestamp_ns',lo),following.get('timestamp_ns',hi)))
-            if behavior.get('application_difference') and not windows and execution.get('event_scope_complete'):
+            if whole_app_difference and not windows and execution.get('event_scope_complete'):
                 for source,span in observed.items():
                     behavior_windows[source].append(span)
-            diverged = bool(behavior.get('application_difference') or behavior.get('order_difference') or
-                            any(gap.get('actual_applications') for gap in differences) or confirmed)
+            diverged = not mismatch and bool(whole_app_difference or behavior.get('order_difference') or
+                                             any(gap.get('actual_applications') for gap in differences) or confirmed)
             if behavior:
                 observations.append(dict(operation_id=identity, execution_id=exec_id,
                     **({'occurrence': execution['occurrence']} if 'occurrence' in execution else {}),
-                    application_difference=behavior.get('application_difference'),
+                    application_difference=whole_app_difference,
                     status=execution['status'], reason=execution.get('reason'),
                     comparable_stages=len(execution.get('stages', ())), differences=confirmed,
                     behavior_difference=diverged))
