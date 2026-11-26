@@ -1160,6 +1160,25 @@ def case_operation_coverage_notes(coverage, format_id=str):
     return notes
 
 
+def operation_phase_coverage_notes(flow):
+    outside, unmatched = {}, {}
+    for row in (flow or {}).get('executions', ()):
+        observed = (row.get('counts') or {}).get('target', 0)
+        comparable = row.get('comparable_counts')
+        if comparable is not None and observed > comparable['target']:
+            outside[row['execution_id']] = None
+        elif comparable is None and observed:
+            unmatched[row['execution_id']] = None
+    notes = []
+    for executions, text in (
+            (outside, '有目标丢帧落在已核实可比阶段之外的执行 ID'),
+            (unmatched, '有目标丢帧且缺少已核实可比阶段的执行 ID')):
+        if executions:
+            labels = '、'.join(str(identity) if identity is not None else '身份未保存' for identity in executions)
+            notes.append(f'{text}：{labels}。')
+    return notes
+
+
 def comparison_coverage(plan,*,single_version_view=False):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
     has_baseline=plan.operation.get('has_baseline',True)
@@ -1535,10 +1554,11 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
     from .legacy_report_adapter import _frame_display_name
-    has_baseline=plan.operation.get('has_baseline',True)
+    population=getattr(plan,'report_population',None) or plan
+    has_baseline=population.operation.get('has_baseline',True)
     saved_statistics=SavedStatistics()
-    saved_statistics.set_baseline_scope(plan.operation)
-    for row in plan.rows.values():saved_statistics.add(row)
+    saved_statistics.set_baseline_scope(population.operation)
+    for row in population.rows.values():saved_statistics.add(row)
     statistics=saved_statistics.display_groups(list(saved_statistics.roots))
     group_keys={id(group):key for key,group in zip(saved_statistics.groups,statistics)}
     def difference_order(group):
@@ -1550,7 +1570,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     frame_evidence={};frame_platforms={};frame_card_keys={}
     for observation,index in saved_statistics.observations.items():
         frame_evidence.setdefault(index,saved_statistics.known[observation])
-        row=plan.rows.get(observation) or {}
+        row=population.rows.get(observation) or {}
         if row.get('metric_kind')=='jank':
             frame_card_keys.setdefault(index,observation)
         platform=(row.get('scope') or {}).get('platform')
@@ -1726,24 +1746,35 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
 });</script>"""
     section_title='Codrax 区间对比结论' if shared_blocks else 'Codrax 逐帧对比结论'
     addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'
-    coverage,coverage_html,coverage_markdown=comparison_coverage(plan,single_version_view=single_version_sections)
+    coverage,coverage_html,coverage_markdown=comparison_coverage(population,single_version_view=single_version_sections)
     def count_label(value):return str(value) if type(value) is int else '未提供'
-    target_total=plan.operation.get('target_count');baseline_total=plan.operation.get('baseline_count')
+    target_total=population.operation.get('target_count');baseline_total=population.operation.get('baseline_count')
+    is_partial=population is not plan and (target_total,baseline_total)!=(
+        plan.operation['target_count'],plan.operation['baseline_count'])
     totals=['目标 '+count_label(target_total)+' 帧']
     differences=[]
     if has_baseline:
         totals.append('基线 '+count_label(baseline_total)+' 帧')
-        if coverage['common_executions']==0 and 'raw_frame_count_delta' in coverage:
+        if is_partial:
+            raw_delta=population.operation.get('frame_count_delta')
+            differences.append('原始差值 '+('%+d'%raw_delta if type(raw_delta) is int else '未提供'))
+        elif coverage['common_executions']==0 and 'raw_frame_count_delta' in coverage:
             differences.append('同执行差值不可用')
             differences.append('原始差值 %+d'%coverage['raw_frame_count_delta'])
         else:
-            delta=coverage.get('comparable_frame_count_delta',plan.operation.get('frame_count_delta'))
+            delta=coverage.get('comparable_frame_count_delta',population.operation.get('frame_count_delta'))
             differences.append('差值 '+('%+d'%delta if type(delta) is int else '未提供'))
             if coverage.get('excluded_test_execution_frames'):
                 differences[-1]+='（排除测试用例执行差异 %d 帧）'%coverage['excluded_test_execution_frames']
                 differences.append('原始差值 %+d'%coverage['raw_frame_count_delta'])
     total_items=['<strong>'+escape(value)+'</strong>' for value in totals]
     total_items.extend('<strong style="color:#b91c1c">'+escape(value)+'</strong>' for value in differences)
+    phase_notes=operation_phase_coverage_notes(getattr(plan,'report_execution_flow',None))
+    if is_partial:
+        phase_notes.insert(0,'已核实可比阶段内，目标 %d 帧，基线 %d 帧。'%(
+            plan.operation['target_count'],plan.operation['baseline_count']))
+    phase_text=''.join(phase_notes)
+    phase_html=f'<p class="operation-phase-coverage">{escape(phase_text)}</p>' if phase_text else ''
     totals_html='<div class="operation-statistics-totals">'+' · '.join(total_items)+'</div>'
     startup_comparison=_startup_comparison_text(plan.operation)
     startup_html=f'<p><strong>{escape(startup_comparison)}</strong></p>' if startup_comparison else ''
@@ -1773,11 +1804,12 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     # The saved quick-analysis prose belongs to a previous run. Only retain its
     # shared deterministic statistics implementation in this presentation.
     auxiliary=(coverage_html+statistics_html if single_version_sections else
-        '<section><h2>辅助统计与快速分析</h2>'+totals_html+startup_html+coverage_html+statistics_html+difference_html+sequence_html+review_html+'</section>')
+        '<section><h2>辅助统计与快速分析</h2>'+totals_html+startup_html+coverage_html+statistics_html+phase_html+difference_html+sequence_html+review_html+'</section>')
     html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+navigation+'</body></html>'
     startup_markdown=f'**{startup_comparison}**\n\n' if startup_comparison else ''
     markdown=(coverage_markdown+statistics_markdown if single_version_sections else
-        '# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+startup_markdown+coverage_markdown+statistics_markdown+difference_markdown+sequence_markdown+review_markdown)
+        '# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+startup_markdown+coverage_markdown+statistics_markdown+
+        (escape(phase_text)+'\n\n' if phase_text else '')+difference_markdown+sequence_markdown+review_markdown)
     if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
     paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
     atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)

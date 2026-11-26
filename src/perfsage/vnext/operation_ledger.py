@@ -2106,6 +2106,11 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     out = ['<section><h2>操作总结</h2>']
     operation, coverage = operation or {}, coverage or {}
     comparison_prose = bool(operation) and operation.get('has_baseline',True) and execution_flow is not None
+    coverage_note = ''
+    if comparison_prose:
+        from .summary_framewise import operation_phase_coverage_notes
+        if notes := operation_phase_coverage_notes(execution_flow):
+            coverage_note = f'<p class="operation-phase-coverage">{escape("".join(notes))}</p>'
     shared_executions = coverage.get('common_executions')
     no_shared = shared_executions == 0
     target, baseline = operation.get('target_count'), operation.get('baseline_count')
@@ -2508,7 +2513,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 scope += '，无法判断哪些丢帧由版本变化引起'
             observations.append((reason + '，' if reason else '') + scope)
             out.append('<p>' + '。'.join(observations) + '。</p>')
-            out.append('</section>')
+            out.extend((coverage_note, '</section>'))
             return ''.join(out), execution_details
     mechanism_facts = []
     if comparison_prose and mechanism_frames:
@@ -3318,7 +3323,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     if background and not frame_cpu:
         out.append(background)
         background = ''
-    out.append('</section>')
+    out.extend((coverage_note, '</section>'))
     summary = ''.join(out)
     table_groups = defaultdict(list)
     for item in top_findings:

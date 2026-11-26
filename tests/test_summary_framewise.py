@@ -715,6 +715,41 @@ def test_execution_coverage_lists_runs_without_current_operation_or_frames(tmp_p
         assert f'| {identity} | 不适用 | 未提供 | 不适用 | 不适用 | 未提供 | 目标未执行到当前操作 |' in markdown
 
 
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_operation_report_keeps_jank_outside_verified_stages(tmp_path,platform):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.operation.update(test_scene_name='Case',atom_scene_operation='当前操作',
+                           target_count=5,baseline_count=2,frame_count_delta=3)
+    owner.sources['s'].update(test_case_name='Case',test_case_execution_id='7.2.1.72')
+    owner.sources['other']=dict(owner.sources['s'],source_id='other',test_case_execution_id='7.2.1.73')
+    owner.sources['bs']=dict(owner.sources['s'],source_id='bs',side='baseline')
+    owner.rows['f0'].update(count=2,vsync_id=500,scope=dict(platform=platform))
+    owner.rows['f1'].update(count=2)
+    owner.rows['f2'].update(source_id='other')
+    for index in range(2):
+        row=owner.rows[f'f{index}']
+        owner.rows[f'b{index}']=dict(row,observation_id=f'b{index}',source_id='bs',side='baseline',count=1)
+    b0=owner.rows['b0']
+    flow=dict(windows={'s':(0,1),'bs':(b0['start_ns'],b0['end_ns'])},executions=[
+        dict(execution_id='7.2.1.72',counts=dict(target=4,baseline=2),comparable_counts=dict(target=0,baseline=1)),
+        dict(execution_id='7.2.1.73',counts=dict(target=1,baseline=0))])
+
+    scoped=limit_to_comparable_flow(owner,flow)
+    report=module.assemble_framewise(tmp_path,{}, {},[],scoped,True,None,'','')
+    html=Path(report['html_path']).read_text('utf8')
+    markdown=Path(report['markdown_path']).read_text('utf8')
+
+    assert scoped.targets==[] and list(scoped.rows)==['b0']
+    assert '目标 5 帧</strong> · <strong>基线 2 帧' in html
+    assert '原始差值 +3' in html
+    assert 'data-codrax-observation="f0"' in html
+    assert '已核实可比阶段内，目标 0 帧，基线 1 帧。' in markdown
+    assert '有目标丢帧落在已核实可比阶段之外的执行 ID：7.2.1.72。' in html
+    assert '有目标丢帧且缺少已核实可比阶段的执行 ID：7.2.1.73。' in html
+
+
 def test_single_version_retains_execution_coverage_and_duration(tmp_path):
     _,_,owner=plan(tmp_path)
     owner.operation.update(atom_scene_operation='滚动',target_count=3,has_baseline=False)

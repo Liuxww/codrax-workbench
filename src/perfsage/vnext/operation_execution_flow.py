@@ -680,6 +680,8 @@ def limit_to_comparable_flow(plan, flow, *, allow_reference_work=False):
               for side in ('target', 'baseline')}
     scoped.operation = dict(plan.operation, target_count=counts['target'], baseline_count=counts['baseline'],
                             frame_count_delta=counts['target']-counts['baseline'])
+    scoped.report_population = getattr(plan, 'report_population', None) or plan
+    scoped.report_execution_flow = flow
     if allow_reference_work and modern:
         scoped.reference_frames = {identity: plan.rows[identity] for identity in plan.targets
                                    if plan.rows[identity].get('metric_kind') == 'jank'}
