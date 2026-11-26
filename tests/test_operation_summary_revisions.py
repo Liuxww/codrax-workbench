@@ -1,11 +1,19 @@
 import pytest
 
 from perfsage.vnext import summary_agent
-from perfsage.vnext.operation_summary import compose_operation_summary, compose_version_findings
+from perfsage.vnext.operation_summary import _validate, compose_operation_summary, compose_version_findings
 from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
 
 
 SETTINGS = dict(endpoints=[dict(id='test', url='https://offline.invalid', model='fixture')])
+
+
+def test_summary_rejects_repeating_a_measurement_from_the_overview():
+    facts = dict(F1=dict(target='293.217 ms', difference='+59.717 ms'))
+    items = [dict(text='测量耗时 293.217 ms，差 +59.717 ms。', refs=['F1'])]
+    with pytest.raises(ValueError, match='repeats quantities'):
+        _validate(dict(overview='目标测量多 +59.717 毫秒。', overview_refs=['F1'], items=items), facts)
+    assert _validate(dict(overview='目标慢在测量阶段。', overview_refs=['F1'], items=items), facts)['items']
 
 
 @pytest.mark.parametrize('available', [True, False])

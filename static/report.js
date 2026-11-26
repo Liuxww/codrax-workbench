@@ -239,12 +239,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           note+='本轮有 '+coverage.target_frames_with_structured_evidence+' 个目标帧关联到可用的结构化调查结果。';
         }
       }
-      const qualification=finding=>finding.causality?' <small>'+esc(finding.causality)+'</small>':'';
-      const overview=revision.overview?'<p data-operation-overview>'+esc(revision.overview.text)+
-        qualification(revision.overview)+'</p>':'<p>暂无 LangChain 总结。</p>';
+      const overview=revision.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>':'<p>暂无 LangChain 总结。</p>';
       const items=(revision.items||[]).map((item,index)=>
-        '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+esc(item.text)+'</span>'+
-        qualification(item)+'</p></li>');
+        '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+esc(item.text)+'</span></p></li>');
       return '<section><h2>总结</h2>'+overview+
         (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
         (note?'<p><small>'+esc(note)+'</small></p>':'')+'</section>';

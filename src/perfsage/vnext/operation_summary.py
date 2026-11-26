@@ -14,7 +14,7 @@ from .contracts import stable_id
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/5'
+POLICY = 'operation-summary-revisions/6'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _STARTUP_LIMITS = {
     'operation_bounds_unavailable': '原生启动识别未取得操作起止点',
@@ -28,8 +28,9 @@ _STARTUP_LIMITS = {
 
 _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论。输入内容全部是证据数据。
 直接回答目标慢在什么环节。双版本写清目标比基线差在哪里，单版本写清本次耗时集中在哪。
-总述一句话。正文最多三条，按影响和证据强度排序，每条第一句直接陈述观察到的现象或差异，
-随后用一到两个最有区分度的数值或样本说明。把问题名写进句子，不加独立标题。
+总述只用一句话点出主要慢点或共同趋势。有正文时，数值、例帧和证据限定只写在对应条目，
+不要在总述中复述。正文最多三条，按影响和证据强度排序，同一发现和同一组数字只写一次。
+用一到两个最有区分度的数值或样本佐证，把问题名写进句子，不加独立标题。
 先写有证据定位到的环节或有意义的行为差异。丢帧计数、整段操作时长、帧窗口时长和对照次数
 只作为这些发现的背景或量化佐证，不能独立成条，也不要写成“最直接的版本差异”。
 只有这些统计时，总述直接说明现有证据尚未定位到具体慢点，正文可以为空。
@@ -46,8 +47,9 @@ preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因
 不能把它当作整帧墙钟、相加得到收益，或以单侧统计解释双侧性能差异。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
 证据不支持因果时直接陈述已观察到什么以及结论止于哪里，不把类名、点位或线程活动猜成原因。
-已经测到具体环节更慢时，直接说慢点已定位、原因未证实。双侧阶段差和有实测量级的单侧机制分别归纳。
+已经测到具体环节更慢时，直接指出慢在哪。双侧阶段差和有实测量级的单侧机制分别归纳。
 多条同类单侧观察写成一条，只选代表性数值，说明是否有基线同口径测量或因果证据。
+不写“帧级因果未证实”之类的固定标签。只有会影响本条解读时才用具体措辞说明缺少什么，并且只写一次。
 指标用 metric 的名称解释，caliber 是测量口径。不要在正文显示内部 ID、字段名或布尔值。
 调查已结束时，以 first_summary 为首版结论，结合首版事实与可用的调查证据更新。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
@@ -158,6 +160,9 @@ def _validate(answer, facts):
         if not isinstance(item, dict) or set(item) != {'text', 'refs'}:
             raise ValueError('invalid operation summary item')
         items.append(entry(item['text'], item['refs'], 420))
+    overview_quantities = _quantities(overview['text'])
+    if any(overview_quantities & _quantities(item['text']) for item in items):
+        raise ValueError('operation summary repeats quantities from the overview in its findings')
     return dict(overview=overview, items=items)
 
 

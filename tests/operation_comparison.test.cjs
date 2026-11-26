@@ -92,7 +92,7 @@ for(const revised of [false,true]){
  assert(html.indexOf('原有执行对照')<html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
  assert(html.includes(revised?'二版结论':'首版结论'));
  assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
- assert(html.includes('帧级因果未证实')&&html.includes('本轮深查证据不全'));
+ assert(!html.includes('帧级因果未证实')&&html.includes('本轮深查证据不全'));
  assert.equal(html.includes('保留已发布总结'),!revised);
  assert(html.includes('原始报告')&&html.includes('分析失败')&&!html.includes('旧版补充归纳'));
  assert(html.includes(' · 参考窗口</summary>'));
@@ -398,7 +398,7 @@ if(process.argv.includes('--chrome')){
         };
       });
       assert.deepEqual(revised.headings,['总结','辅助统计与快速分析','Codrax Agent 深入调查']);
-      assert.equal(revised.finding,'P1 布局耗时存在差异。 帧级因果未证实');
+      assert.equal(revised.finding,'P1 布局耗时存在差异。');
       assert.deepEqual(revised.cells,['1.1.1.1','5 / 2','相差 +2.000 秒。含录制间隙。']);
       assert(revised.titles.includes('执行对照明细'));
       assert(!revised.titles.includes('操作时长核对'));
