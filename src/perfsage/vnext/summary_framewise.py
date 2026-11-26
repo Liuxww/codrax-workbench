@@ -1056,7 +1056,7 @@ def _saved_operation_duration_ms(plan,execution,side):
     if not cases and plan.operation.get('has_baseline') is False:
         cases.add(plan.operation.get('test_scene_name'))
     sources=[source for source in plan.sources.values() if source.get('test_case_execution_id')==execution and source.get('side')==side and source.get('test_case_name') in cases]
-    windows=set()
+    durations_us=set()
     # Native findings retain the canonical, clock-aligned operation bounds even
     # when the report manifest no longer carries the input scope catalogue.
     source_ids={source['source_id'] for source in sources if source.get('source_id')}
@@ -1066,26 +1066,24 @@ def _saved_operation_duration_ms(plan,execution,side):
         if scope.get('test_case_execution_id') not in (None,execution):continue
         start,end=scope.get('operation_start_us'),scope.get('operation_end_us')
         if type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and end>start:
-            windows.add((start,end))
-    if windows:
-        if len(windows)==1:
-            start,end=next(iter(windows))
-            return (end-start)/1000
-        return None
-    for source in sources:
-        for scope in plan.operation_scopes:
-            if scope.get('source_id') and scope['source_id']!=source.get('source_id'):continue
-            if (scope.get('side')!=side or scope.get('test_case_execution_id')!=execution or
-                    scope.get('test_case_name')!=source.get('test_case_name') or
-                    scope.get('operation_name')!=plan.operation.get('atom_scene_operation')):continue
-            if scope.get('data_directory') and scope['data_directory']!=source.get('data_directory'):continue
-            start,end=scope.get('start_us'),scope.get('end_us')
-            if type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and end>start:
-                windows.add((start,end))
-    # This projection never sums frame durations or bridges separate operation windows.
-    if len(windows)==1:
-        start,end=next(iter(windows))
-        return (end-start)/1000
+            durations_us.add(end-start)
+    if not durations_us:
+        for source in sources:
+            for scope in plan.operation_scopes:
+                if scope.get('source_id') and scope['source_id']!=source.get('source_id'):continue
+                if (scope.get('side')!=side or scope.get('test_case_execution_id')!=execution or
+                        scope.get('test_case_name')!=source.get('test_case_name') or
+                        scope.get('operation_name')!=plan.operation.get('atom_scene_operation')):continue
+                if scope.get('data_directory') and scope['data_directory']!=source.get('data_directory'):continue
+                start,end=scope.get('start_us'),scope.get('end_us')
+                if type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and end>start:
+                    durations_us.add(end-start)
+    if durations_us:
+        shortest_us=min(durations_us)
+        # Trace fragments have different clock origins. The native projection
+        # floors starts and ceils ends to whole microseconds.
+        if max(durations_us)-shortest_us<=1:
+            return shortest_us/1000
     return None
 
 

@@ -664,7 +664,7 @@ def test_coverage_includes_common_execution_and_saved_operation_ms(tmp_path):
         owner.rows['b'+str(index)]=dict(owner.rows['f'+str(index)],observation_id='b'+str(index),side='baseline',source_id='bs')
         owner.candidates['f'+str(index)]='b'+str(index)
     owner.operation_scopes=[dict(side=side,test_case_name='Case',test_case_execution_id='exec',operation_name='滚动',start_us=1000,end_us=end) for side,end in [('target',126000),('baseline',151000)]]
-    owner.operation_scopes.append(dict(owner.operation_scopes[0]))
+    owner.operation_scopes.append(dict(owner.operation_scopes[0],start_us=200000,end_us=325000))
     value,html,_=module.comparison_coverage(owner)
     assert value['common_executions']==1 and not value['missing_baseline_executions']
     row=value['executions'][0]
@@ -675,18 +675,22 @@ def test_coverage_includes_common_execution_and_saved_operation_ms(tmp_path):
     assert module._saved_operation_duration_ms(owner,'exec','target') is None
 
 
-def test_coverage_uses_saved_native_operation_bounds_without_catalogue(tmp_path):
+@pytest.mark.parametrize('platform',['harmony','aosp','guest'])
+def test_coverage_uses_saved_native_operation_bounds_without_catalogue(tmp_path,platform):
     _,_,owner=plan(tmp_path,baseline=True)
-    owner.sources['s']['test_case_name']='Case'
+    owner.sources['s'].update(test_case_name='Case',platform=platform)
+    owner.sources['s-fragment']=dict(owner.sources['s'],source_id='s-fragment')
     owner.sources['bs']=dict(source_id='bs',side='baseline',test_case_name='Case',test_case_execution_id='exec')
     for row in owner.rows.values():
         if row.get('source_id')=='s':
             row['scope']=dict(test_case_execution_id='exec',operation_start_us=1000,operation_end_us=126000)
     owner.rows['baseline-bounds']=dict(observation_id='baseline-bounds',source_id='bs',side='baseline',
         scope=dict(test_case_execution_id='exec',operation_start_us=5000,operation_end_us=155000))
+    owner.rows['f1']['source_id']='s-fragment'
+    owner.rows['f1']['scope'].update(operation_start_us=2000,operation_end_us=127001)
     assert module._saved_operation_duration_ms(owner,'exec','target')==125
     assert module._saved_operation_duration_ms(owner,'exec','baseline')==150
-    owner.rows['f1']['scope']['operation_end_us']=127000
+    owner.rows['f1']['scope']['operation_end_us']=127002
     assert module._saved_operation_duration_ms(owner,'exec','target') is None
     owner.rows['f1']['scope']['test_case_execution_id']='another-execution'
     assert module._saved_operation_duration_ms(owner,'exec','target')==125
